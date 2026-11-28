@@ -1,5 +1,6 @@
 package me.love765.goodmorning;
 
+import android.annotation.SuppressLint;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
@@ -18,18 +19,18 @@ import java.util.UUID;
 
 /**
  * The widgets' ticks, kept on the phone until the server confirms them, so a tap shows at once and survives
- * being offline. Per to-do and day it holds the state and revision the server last confirmed and the taps
- * still to send. A tap not sent yet and its opposite cancel out; the rest go out one at a time, in order,
- * each with the revision the previous answer gave, and keep their retry key until the server confirms them.
- * Every widget reads the summary with these applied ({@link Sync#cached}), so they never disagree.
+ * being offline. It holds what the server last confirmed per to-do and day, the latest revision per to-do
+ * (one routine shares it across its days), and one queue of taps in the order they were made. A tap not
+ * sent yet and its opposite cancel out; the rest go out one at a time, in order. A tap takes the to-do's
+ * latest revision when it first goes out and keeps that whole request, retry key included, until the server
+ * answers it. Every widget reads the summary with these applied ({@link Sync#cached}), so they never disagree.
  */
 final class Ticks {
     static final int JOB = 5;
     /** How long a tick's Undo shows; the list keeps its order until then. */
     static final long UNDO = 5000;
-    /** How long a refused tap's message stays in the widget. */
-    private static final long NOTE = 10 * 60_000L;
-    private static final Object STATE = new Object();
+    /** How long a refused tap's message stays in the widget, at most until the day turns. */
+    static final long NOTE = 10 * 60_000L;
     private static final Object SENDING = new Object();
 
     private Ticks() {}
@@ -40,16 +41,48 @@ final class Ticks {
         return id + "|" + date;
     }
 
-    private static JSONObject items(JSONObject state) throws JSONException {
-        JSONObject items = state.optJSONObject("items");
-        if (items == null) state.put("items", items = new JSONObject());
-        return items;
+    private static JSONObject object(JSONObject state, String name) throws JSONException {
+        JSONObject value = state.optJSONObject(name);
+        if (value == null) state.put(name, value = new JSONObject());
+        return value;
     }
 
-    /** What the item shows: its last waiting tap, or what the server confirmed. */
-    static boolean shown(JSONObject item) {
-        JSONArray taps = item.optJSONArray("taps");
-        return taps != null && taps.length() > 0 ? taps.optJSONObject(taps.length() - 1).optBoolean("done") : item.optBoolean("done");
+    private static JSONArray queue(JSONObject state) throws JSONException {
+        JSONArray queue = state.optJSONArray("queue");
+        if (queue == null) state.put("queue", queue = new JSONArray());
+        return queue;
+    }
+
+    private static String key(JSONObject tap) {
+        return key(tap.optString("id"), tap.optString("date"));
+    }
+
+    /** The last waiting tap on that to-do and day, or null. */
+    private static JSONObject last(JSONObject state, String key) {
+        JSONArray queue = state.optJSONArray("queue");
+        for (int i = queue == null ? -1 : queue.length() - 1; i >= 0; i--) {
+            if (key.equals(key(queue.optJSONObject(i)))) return queue.optJSONObject(i);
+        }
+        return null;
+    }
+
+    /** What the row shows: its last waiting tap, or what the server confirmed, or else the summary's mark. */
+    static boolean shown(JSONObject state, String key, boolean summary) {
+        JSONObject last = last(state, key);
+        if (last != null) return last.optBoolean("done");
+        JSONObject item = state.optJSONObject("items") == null ? null : state.optJSONObject("items").optJSONObject(key);
+        return item == null ? summary : item.optBoolean("done");
+    }
+
+    /** Whether a tap on that row waits for the server's answer. */
+    static boolean waiting(JSONObject state, String key) {
+        return last(state, key) != null;
+    }
+
+    /** Whether any tap waits for the server's answer. */
+    static boolean pending(JSONObject state) {
+        JSONArray queue = state.optJSONArray("queue");
+        return queue != null && queue.length() > 0;
     }
 
     /**
@@ -57,19 +90,26 @@ final class Ticks {
      * the Undo unless quiet (Undo itself). Returns whether the row now shows done.
      */
     static boolean tap(JSONObject state, JSONObject task, String date, String retry, long now, boolean quiet) throws JSONException {
-        String key = key(task.getString("id"), date);
-        JSONObject item = items(state).optJSONObject(key);
-        boolean before = item == null ? task.optBoolean("done") : shown(item);
-        if (item == null) {
-            item = new JSONObject().put("id", task.getString("id")).put("date", date).put("text", task.optString("text"))
-                    .put("revision", task.optInt("revision")).put("done", task.optBoolean("done")).put("taps", new JSONArray());
-            items(state).put(key, item);
-        }
-        JSONArray taps = item.getJSONArray("taps");
-        JSONObject last = taps.length() > 0 ? taps.getJSONObject(taps.length() - 1) : null;
+        String id = task.getString("id");
+        String key = key(id, date);
+        boolean before = shown(state, key, task.optBoolean("done"));
+        JSONObject items = object(state, "items");
+        if (!items.has(key)) items.put(key, new JSONObject().put("done", task.optBoolean("done")).put("text", task.optString("text")));
+        JSONObject revisions = object(state, "revisions");
+        revisions.put(id, Math.max(revisions.optInt(id), task.optInt("revision")));
+        JSONObject last = last(state, key);
+        JSONArray queue = queue(state);
         // A tap that may have reached the server is resolved by its retry first, so only unsent ones cancel.
-        if (last != null && !last.optBoolean("sent")) taps.remove(taps.length() - 1);
-        else taps.put(new JSONObject().put("done", !before).put("key", retry));
+        if (last != null && !last.has("body")) {
+            for (int i = queue.length() - 1; i >= 0; i--) {
+                if (queue.getJSONObject(i) == last) {
+                    queue.remove(i);
+                    break;
+                }
+            }
+        } else {
+            queue.put(new JSONObject().put("id", id).put("date", date).put("done", !before).put("key", retry));
+        }
         state.remove("note");
         if (quiet) {
             state.remove("undo");
@@ -88,86 +128,123 @@ final class Ticks {
         return undo != null && undo.optLong("until") > now ? undo : null;
     }
 
-    /** The next tap to send, marked as sent so it is no longer cancelled; null when none waits. */
+    /**
+     * The request for the first waiting tap, or null when none waits. Its first time out it takes the to-do's
+     * latest revision and keeps that request, so a retry repeats it exactly and the server can recognise it.
+     */
     static JSONObject next(JSONObject state) throws JSONException {
-        JSONObject items = items(state);
-        for (Iterator<String> keys = items.keys(); keys.hasNext(); ) {
-            String key = keys.next();
-            JSONObject item = items.getJSONObject(key);
-            JSONArray taps = item.getJSONArray("taps");
-            if (taps.length() == 0) continue;
-            JSONObject tap = taps.getJSONObject(0).put("sent", true);
-            return new JSONObject().put("key", key).put("body", new JSONObject().put("id", item.getString("id"))
-                    .put("date", item.getString("date")).put("revision", item.getInt("revision"))
-                    .put("done", tap.getBoolean("done")).put("key", tap.getString("key")));
+        JSONArray queue = queue(state);
+        if (queue.length() == 0) return null;
+        JSONObject tap = queue.getJSONObject(0);
+        if (!tap.has("body")) {
+            tap.put("body", new JSONObject().put("id", tap.getString("id")).put("date", tap.getString("date"))
+                    .put("revision", object(state, "revisions").optInt(tap.getString("id"))).put("done", tap.getBoolean("done"))
+                    .put("key", tap.getString("key")));
         }
-        return null;
+        return tap.getJSONObject("body");
     }
 
-    /** The server saved the first waiting tap: the next one goes out with its new revision. */
-    static void confirmed(JSONObject state, String key, JSONObject saved) throws JSONException {
-        JSONObject item = items(state).optJSONObject(key);
-        if (item == null) return;
-        item.getJSONArray("taps").remove(0);
-        item.put("done", saved.getBoolean("done")).put("revision", saved.getInt("revision"));
+    /** The server saved the first waiting tap: later ones go out with the revision it gave. */
+    static void confirmed(JSONObject state, JSONObject saved) throws JSONException {
+        JSONArray queue = queue(state);
+        if (queue.length() == 0) return;
+        JSONObject tap = (JSONObject) queue.remove(0);
+        object(state, "items").getJSONObject(key(tap)).put("done", saved.getBoolean("done"));
+        object(state, "revisions").put(tap.getString("id"), saved.getInt("revision"));
     }
 
-    /** The server refused the first waiting tap: the row goes back to how it was before it, with the server's reason. */
-    static void refused(JSONObject state, String key, String reason, long now) throws JSONException {
-        JSONObject item = items(state).optJSONObject(key);
-        if (item == null) return;
-        item.put("taps", new JSONArray());
-        state.put("note", new JSONObject().put("text", "“" + item.optString("text") + "”: " + reason).put("until", now + NOTE));
+    /**
+     * The server refused the first waiting tap: that row drops its waiting taps and goes back to what the
+     * server last confirmed, with the server's reason until the day turns.
+     */
+    static void refused(JSONObject state, String reason, long now, String day) throws JSONException {
+        JSONArray queue = queue(state);
+        if (queue.length() == 0) return;
+        String key = key(queue.getJSONObject(0));
+        for (int i = queue.length() - 1; i >= 0; i--) if (key.equals(key(queue.getJSONObject(i)))) queue.remove(i);
+        JSONObject item = object(state, "items").getJSONObject(key);
+        state.put("note", new JSONObject().put("text", "“" + item.optString("text") + "”: " + reason)
+                .put("until", now + NOTE).put("day", day));
         JSONObject undo = state.optJSONObject("undo");
         if (undo != null && key.equals(undo.optString("key"))) state.remove("undo");
     }
 
-    /** The refused tap's message while it still shows, or "". */
-    static String note(JSONObject state, long now) {
+    /** The refused tap's message while it still shows on that day, or "". */
+    static String note(JSONObject state, long now, String day) {
         JSONObject note = state.optJSONObject("note");
-        return note != null && note.optLong("until") > now ? note.optString("text") : "";
+        return note != null && note.optLong("until") > now && note.optString("day").equals(day) ? note.optString("text") : "";
     }
 
     /** Whether a tap waits because the server could not be reached. */
     static boolean offline(JSONObject state) {
-        if (!state.optBoolean("offline")) return false;
-        JSONObject items = state.optJSONObject("items");
-        for (Iterator<String> keys = items == null ? null : items.keys(); keys != null && keys.hasNext(); ) {
-            if (items.optJSONObject(keys.next()).optJSONArray("taps").length() > 0) return true;
-        }
-        return false;
+        return state.optBoolean("offline") && pending(state);
     }
 
-    /** The summary as the widgets show it: each item's mark and latest revision, and "waiting" on rows not sent while offline. */
+    /** The summary as the widgets show it: each row's mark, its to-do's latest revision, and "waiting" while a tap on it does. */
     static JSONObject apply(JSONObject data, JSONObject state) {
+        JSONObject schedule = data.optJSONObject("schedule");
+        JSONArray days = schedule == null ? null : schedule.optJSONArray("days");
         JSONObject items = state.optJSONObject("items");
-        boolean offline = state.optBoolean("offline");
-        for (Iterator<String> keys = items == null ? null : items.keys(); keys != null && keys.hasNext(); ) {
-            JSONObject item = items.optJSONObject(keys.next());
-            JSONObject task = row(data, item.optString("id"), item.optString("date"));
-            if (task == null) continue;
-            try {
-                task.put("done", shown(item)).put("revision", item.optInt("revision"))
-                        .put("waiting", offline && item.optJSONArray("taps").length() > 0);
-            } catch (JSONException ignored) {
-                // Booleans and numbers always fit.
+        JSONObject revisions = state.optJSONObject("revisions");
+        if (items == null || revisions == null) return data;
+        for (int i = 0; days != null && i < days.length(); i++) {
+            JSONObject day = days.optJSONObject(i);
+            JSONArray tasks = day.optJSONArray("tasks");
+            for (int j = 0; tasks != null && j < tasks.length(); j++) {
+                JSONObject task = tasks.optJSONObject(j);
+                String id = task.optString("id");
+                if (id.isEmpty()) continue;
+                String key = key(id, day.optString("date"));
+                try {
+                    if (revisions.has(id)) task.put("revision", Math.max(task.optInt("revision"), revisions.optInt(id)));
+                    if (items.has(key) || waiting(state, key)) {
+                        task.put("done", shown(state, key, task.optBoolean("done"))).put("waiting", waiting(state, key));
+                    }
+                } catch (JSONException ignored) {
+                    // Booleans and numbers always fit.
+                }
             }
         }
         return data;
     }
 
-    /** Drops settled items once a summary carries their revision or no longer has the row. */
+    /**
+     * After a new summary: taps not sent yet take any newer revision it carries, and rows with no waiting
+     * tap are dropped once it carries their to-do's revision or no longer has them.
+     */
     static void prune(JSONObject state, JSONObject data) throws JSONException {
-        JSONObject items = items(state);
+        JSONObject items = object(state, "items");
+        JSONObject revisions = object(state, "revisions");
+        for (Iterator<String> ids = revisions.keys(); ids.hasNext(); ) {
+            String id = ids.next();
+            int newest = revisions.getInt(id);
+            JSONObject schedule = data.optJSONObject("schedule");
+            JSONArray days = schedule == null ? null : schedule.optJSONArray("days");
+            for (int i = 0; days != null && i < days.length(); i++) {
+                JSONObject task = row(data, id, days.getJSONObject(i).optString("date"));
+                if (task != null) newest = Math.max(newest, task.optInt("revision"));
+            }
+            revisions.put(id, newest);
+        }
         List<String> settled = new ArrayList<>();
         for (Iterator<String> keys = items.keys(); keys.hasNext(); ) {
             String key = keys.next();
-            JSONObject item = items.getJSONObject(key);
-            if (item.getJSONArray("taps").length() > 0) continue;
-            JSONObject task = row(data, item.getString("id"), item.getString("date"));
-            if (task == null || task.optInt("revision") >= item.getInt("revision")) settled.add(key);
+            if (waiting(state, key)) continue;
+            int split = key.lastIndexOf('|');
+            String id = key.substring(0, split);
+            JSONObject task = row(data, id, key.substring(split + 1));
+            if (task == null || task.optInt("revision") >= revisions.optInt(id)) settled.add(key);
         }
         for (String key : settled) items.remove(key);
+        List<String> known = new ArrayList<>();
+        for (Iterator<String> ids = revisions.keys(); ids.hasNext(); ) known.add(ids.next());
+        for (String id : known) {
+            boolean used = false;
+            for (Iterator<String> keys = items.keys(); keys.hasNext(); ) used |= keys.next().startsWith(id + "|");
+            JSONArray queue = queue(state);
+            for (int i = 0; i < queue.length(); i++) used |= id.equals(queue.getJSONObject(i).optString("id"));
+            if (!used) revisions.remove(id);
+        }
     }
 
     static JSONObject row(JSONObject data, String id, String date) {
@@ -231,14 +308,15 @@ final class Ticks {
         return list;
     }
 
-    // The saved state and the network.
+    // The saved state and the network. The state shares the summary's lock, so a tap, a new summary and
+    // its pruning never interleave.
 
     private static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("ticks", Context.MODE_PRIVATE);
     }
 
     static JSONObject load(Context context) {
-        synchronized (STATE) {
+        synchronized (Sync.CACHE) {
             try {
                 return new JSONObject(prefs(context).getString("state", "{}"));
             } catch (JSONException unreadable) {
@@ -247,20 +325,26 @@ final class Ticks {
         }
     }
 
+    /** On disk before it returns, so a tap survives the process ending right after its broadcast. */
+    @SuppressLint("ApplySharedPref")
     private static void save(Context context, JSONObject state) {
         prefs(context).edit().putString("state", state.toString()).commit();
     }
 
+    @SuppressLint("ApplySharedPref")
     static void forget(Context context) {
-        synchronized (STATE) {
+        synchronized (Sync.CACHE) {
             prefs(context).edit().clear().commit();
         }
         context.getSystemService(JobScheduler.class).cancel(JOB);
     }
 
-    /** A tap from a widget on that to-do of that day; ignored when the summary no longer has it. */
+    /**
+     * A tap from a widget on that to-do of that day, saved before this returns; ignored when the summary no
+     * longer has the row. A job sends it, so it goes out even if the app is closed right after.
+     */
     static void tap(Context context, String id, String date, boolean quiet) {
-        synchronized (STATE) {
+        synchronized (Sync.CACHE) {
             JSONObject task = row(Sync.cached(context), id, date);
             if (task == null) return;
             JSONObject state = load(context);
@@ -271,24 +355,23 @@ final class Ticks {
             }
             save(context, state);
         }
+        arm(context);
     }
 
-    /** After a new summary: forgets what it already shows. */
+    /** Called with the summary's lock held, right after a new summary is saved. */
     static void settle(Context context, JSONObject data) {
-        synchronized (STATE) {
-            JSONObject state = load(context);
-            try {
-                prune(state, data);
-            } catch (JSONException ignored) {
-                return;
-            }
-            save(context, state);
+        JSONObject state = load(context);
+        try {
+            prune(state, data);
+        } catch (JSONException ignored) {
+            return;
         }
+        save(context, state);
     }
 
     /**
-     * Sends the waiting taps one at a time and redraws the widgets after each answer. Unreachable, it stops and
-     * tries again once the phone has a network. Returns the last refusal's message, or null.
+     * Sends the waiting taps one at a time and redraws the widgets after each answer. Unreachable, it stops
+     * and leaves them for the job. Returns the last refusal's message, or null.
      */
     static String send(Context context) {
         String token = Api.token(context);
@@ -296,49 +379,50 @@ final class Ticks {
         String refusal = null;
         synchronized (SENDING) {
             while (true) {
-                JSONObject next;
-                synchronized (STATE) {
+                JSONObject body;
+                synchronized (Sync.CACHE) {
                     JSONObject state = load(context);
                     try {
-                        next = next(state);
+                        body = next(state);
                     } catch (JSONException unreadable) {
-                        next = null;
+                        body = null;
                     }
-                    if (next == null) {
-                        if (state.remove("offline") != null | state.remove("tries") != null) save(context, state);
+                    if (body == null) {
+                        if (state.remove("offline") != null) save(context, state);
                         break;
                     }
                     save(context, state);
                 }
-                String key = next.optString("key");
                 try {
-                    JSONObject saved = Api.tick(context, token, next.getJSONObject("body"));
-                    synchronized (STATE) {
+                    JSONObject saved = Api.tick(context, token, body);
+                    synchronized (Sync.CACHE) {
                         JSONObject state = load(context);
-                        confirmed(state, key, saved);
+                        confirmed(state, saved);
                         state.remove("offline");
-                        state.remove("tries");
                         save(context, state);
                     }
                 } catch (Api.Failure failure) {
                     if (failure.status == 403 || failure.status == 429 || failure.status >= 500) {
-                        waitForServer(context);  // Unlinked (the sync shows the prompt) or busy: the tap waits.
+                        unreachable(context);  // Unlinked (the sync shows the prompt) or busy: the tap waits.
                         break;
                     }
                     String reason = failure.status == 409 && !failure.error.isEmpty() ? failure.error
                             : Language.apply(context).getString(R.string.widget_tick_failed);
-                    synchronized (STATE) {
+                    long now = System.currentTimeMillis();
+                    synchronized (Sync.CACHE) {
                         JSONObject state = load(context);
+                        JSONObject today = Sync.today(Sync.cached(context), Sync.clock(context));
                         try {
-                            refused(state, key, reason, System.currentTimeMillis());
+                            refused(state, reason, now, today == null ? "" : today.optString("date"));
                         } catch (JSONException ignored) {
                             // Strings always fit.
                         }
                         save(context, state);
                     }
+                    Widgets.redrawAt(context, now + NOTE, Widgets.NOTE_ENDS);
                     refusal = reason;
                 } catch (IOException | JSONException offline) {
-                    waitForServer(context);
+                    unreachable(context);
                     break;
                 } finally {
                     Widgets.updateAll(context);
@@ -348,22 +432,29 @@ final class Ticks {
         return refusal;
     }
 
-    /** Marks the taps as waiting and tries again once there is a network: after 30 seconds, doubling up to 15 minutes. */
-    private static void waitForServer(Context context) {
-        int tries;
-        synchronized (STATE) {
+    private static void unreachable(Context context) {
+        synchronized (Sync.CACHE) {
             JSONObject state = load(context);
-            tries = state.optInt("tries");
             try {
-                state.put("offline", true).put("tries", tries + 1);
+                state.put("offline", true);
             } catch (JSONException ignored) {
-                // Booleans and numbers always fit.
+                // Booleans always fit.
             }
             save(context, state);
         }
-        context.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
-                .setMinimumLatency(Math.min(15 * 60_000L, 30_000L << Math.min(tries, 5)))
+    }
+
+    /**
+     * Makes sure the job will send the waiting taps once there is a network, even after the app is closed or
+     * the phone restarts. While it runs it is still pending, so it is not replaced from inside itself; it asks
+     * to run again instead ({@link SyncJob}), backing off from 30 seconds.
+     */
+    static void arm(Context context) {
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (!pending(load(context)) || scheduler.getPendingJob(JOB) != null) return;
+        scheduler.schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .setPersisted(true)
                 .build());
     }

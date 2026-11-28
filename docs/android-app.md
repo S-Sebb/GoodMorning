@@ -171,25 +171,39 @@ the account's today or earlier; events, deadlines and stopped habits never do. I
 Today the whole row is the target and its square box fills with a ✓; in Today's
 schedule it is the ○/✓, and the rest of the row opens the day schedule.
 
-A tap shows at once. `Ticks` keeps it on the phone until the server confirms it,
-and `Sync.cached()` applies the waiting taps over the last summary, so both widgets
-always agree. Per to-do and day, a tap not sent yet and its opposite cancel out;
-the rest go out one at a time in order (`POST /api/app/schedule/tick` with the app
-token), each with the revision the previous answer gave, and keep their retry key
-until the server confirms them, so a retry never saves twice. Unreachable (offline,
-or the server busy), the taps wait: rows say "Not sent yet", the large widget says
-so in a line above the list, and a job retries once the phone has a network (after
-30 seconds, doubling up to 15 minutes) and with every sync. A refused tap (the to-do
-changed, 409) puts the row back exactly as it was before it and shows the server's
-message in the widget (Today's schedule: a toast) for up to ten minutes.
+A tap shows at once. `Ticks` saves it on the phone before the tap's broadcast ends
+and keeps it until the server confirms it; `Sync.cached()` applies the waiting taps
+over the last summary, so both widgets always agree. The taps wait in one queue in
+the order they were made, across days. A tap not sent yet and its opposite on the
+same row cancel out; the rest go out one at a time (`POST /api/app/schedule/tick`
+with the app token). Revisions are kept per to-do, since a routine shares one across
+its days: a tap takes its to-do's latest revision (from the previous answer or a newer
+summary) when it first goes out, and from then on keeps that whole request, retry key
+included, so a retry after a lost answer never saves twice. Sending is a persisted job
+(`Ticks.arm`, job 5), so a tap still goes out after the app's process ends or the phone
+restarts. Unreachable (offline, or the server busy), the job asks to run again, backing
+off from 30 seconds, and every sync tries too. While a tap waits for its answer its row
+says "Not sent yet" in both widgets, and offline the large Today widget says so in a
+line above the list. A refused tap (the to-do changed, 409) drops that row's waiting
+taps, puts it back as the server last confirmed it and shows the server's message in
+the widget (Today's schedule: a toast) for ten minutes or until the day turns.
 
 After a tap, Today shows Undo for five seconds (in the header, or the 2×2 footer
-with "Saved" or "Not sent yet"). Rows never move under the finger: the tapped row
-flips in place, and the list redraws in its settled order when Undo ends.
+with "Saved", or "Not sent yet" while any tap waits). Rows never move under the
+finger: the tapped row flips in place, and the list redraws in its settled order when
+Undo ends (`Widgets.redrawAt`: from the app's process, with an alarm in case it ends).
 
-The day turns at 04:00 in the account's timezone (`schedule.timezone`), as on the
-website: an alarm redraws the widgets then, and they move on to the summary's cached
-next day without waiting for a sync, where its routines and to-dos tick.
+The summary's file and the tick state share one lock (`Sync.CACHE`): a tap, a new
+summary with its pruning, a chat send and a briefing's state never overwrite each
+other, and each write has its own temporary file.
+
+The day turns at 04:00 on the account's wall clock (`schedule.timezone`), as on the
+website, also on the days the clocks change. The time comes from the server's clock
+(the `Date` of the last summary), so a phone set wrong still turns on time. An alarm
+redraws the widgets then, and they move on to the summary's cached next day without
+waiting for a sync, where its routines and to-dos tick. A summary from a server that
+sent no tick IDs for the next day shows "Loading" instead until a check, started at
+the day turn, brings it.
 
 ### Quick notes
 
@@ -367,8 +381,9 @@ activity (place a widget, set when the user left a conversation, sync). Release
 builds contain neither; check with `./gradlew :app:processReleaseMainManifest`
 and the merged manifest under `app/build/intermediates/merged_manifest/release/`.
 `widget_today.py` covers the Today widget (#371): a tick with Undo, the offline
-queue sent in order once the server is back, a refused tap, a tap outside the
-rows, the 04:00 rollover to the cached next day, and the large size after a
+queue sent in order once the server is back, a refused tap, a queued tap that
+outlives the app's process, two taps racing a sync (the debug-only `TestHooks`
+`race` hook), a tap outside the rows, the 04:00 rollover to the cached next day, and the large size after a
 launcher resize, with screenshots in both schemes and languages. New widget
 checks add a script beside them and reuse their fake server, `Device` and setup
 helpers.

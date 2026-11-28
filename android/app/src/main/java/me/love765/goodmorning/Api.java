@@ -129,7 +129,10 @@ final class Api {
             }
             throw new Failure(status, error);
         }
-        return new JSONObject(text);
+        JSONObject result = new JSONObject(text);
+        // The server's clock, so the phone can tell the account's time even when its own clock is off.
+        if (connection.getDate() > 0) result.put("server_time", connection.getDate());
+        return result;
     }
 
     /**
@@ -160,7 +163,7 @@ final class Api {
         return request(context, "GET", "/api/app/pair", null, "X-GoodMorning-Pairing", secret);
     }
 
-    /** The summary; the app also says it posts notifications itself, as the website lists it then. */
+    /** The summary, with the server's clock as "server_time"; the app also says it posts notifications itself, as the website lists it then. */
     static JSONObject sync(Context context, String token, long after) throws IOException, JSONException {
         return request(context, "GET", "/api/app/sync?after=" + after, null, "X-GoodMorning-App", token, "X-GoodMorning-Notify", "app");
     }

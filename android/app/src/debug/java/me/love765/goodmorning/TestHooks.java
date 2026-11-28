@@ -8,7 +8,9 @@ import android.os.Bundle;
 /**
  * Debug builds only, for tests/android: `am start -n me.love765.goodmorning/.TestHooks` with
  * `--es pin Chat` (ask the launcher to place that widget), `--es departed <chat> --ei ago <minutes>`
- * (the user left that conversation so long ago; `--ei replied_ago <minutes>` its last reply came so long ago) and `--ez sync true` (fetch the summary, redraw the widgets).
+ * (the user left that conversation so long ago; `--ei replied_ago <minutes>` its last reply came so long ago), `--ez sync true` (fetch the summary, redraw the widgets)
+ * and `--es race <id>,<id> --es date <date>` (tap those rows, sync and mark a chat message sent, all at once, as two widgets
+ * and a sync can).
  */
 public class TestHooks extends Activity {
     @Override
@@ -27,6 +29,16 @@ public class TestHooks extends Activity {
             }
         }
         if (getIntent().getBooleanExtra("sync", false)) Sync.inBackground(this);
+        String race = getIntent().getStringExtra("race");
+        if (race != null) {
+            android.content.Context app = getApplicationContext();
+            String date = getIntent().getStringExtra("date");
+            java.util.List<Runnable> work = new java.util.ArrayList<>();
+            for (String id : race.split(",")) work.add(() -> Ticks.tap(app, id, date, true));
+            work.add(() -> Sync.run(app));
+            work.add(() -> Sync.markSent(app, null));
+            for (Runnable step : work) new Thread(step).start();
+        }
         finish();
     }
 }

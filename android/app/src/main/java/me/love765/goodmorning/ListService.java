@@ -53,7 +53,7 @@ public class ListService extends RemoteViewsService {
             }
             JSONObject data = Sync.cached(context);
             if ("today".equals(kind) || "checklist".equals(kind)) {
-                JSONObject day = Sync.today(data, java.time.Instant.now());
+                JSONObject day = Sync.today(data, Sync.clock(context));
                 if (day == null) return;
                 if ("today".equals(kind)) today(day);
                 else checklist(Ticks.checklist(day, Ticks.load(context), System.currentTimeMillis()));
@@ -101,6 +101,9 @@ public class ListService extends RemoteViewsService {
                 SpannableString text = new SpannableString(task.optString("text"));
                 if (done) text.setSpan(new StrikethroughSpan(), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 row.setTextViewText(R.id.text, text);
+                // A tap the server hasn't confirmed yet says so, as in the Today widget.
+                shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
+                Palette.text(row, schemes, R.id.waiting, p -> p.muted);
                 rows.add(row);
             }
         }

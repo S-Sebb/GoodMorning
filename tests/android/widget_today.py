@@ -4,7 +4,8 @@
 
 Needs what widget_chat.py needs, and reuses its fake server, Device and setup. The widget is placed at its
 default 2×2 size and checked through a tick, the Undo, an offline queue sent in order once the server is
-back, a refused tap, a tap outside the row, and the 04:00 rollover to the cached next day. The day is the
+back, a refused tap, a queued tap that outlives the app's process, two taps racing a sync, a tap outside
+the row, and the 04:00 rollover to the cached next day. The day is the
 account's (UTC here) from 04:00, worked out from the real clock as the server would. Logs and screenshots
 go to `--out` (default: the project scratch folder).
 """
@@ -295,7 +296,9 @@ def main():
             f"saw {list(snapshot)[:12]}",
         )
         device.screenshot("today-small-undo")
-        time.sleep(2)
+        deadline = time.time() + 10  # The job sends it, without waiting for a sync.
+        while time.time() < deadline and not fake.ticks:
+            time.sleep(0.5)
         sent = [body for _, body in fake.ticks]
         check(
             "tick reaches the server with the row's revision and today's date",
@@ -365,11 +368,60 @@ def main():
             f"saw {seen()}",
         )
         device.screenshot("today-small-refused")
+
+        # Queued while the server is down, then the app's process ends: the job still sends it once back.
+        fake.mode = "down"
+        before = len(fake.ticks)
+        parcel = shows("Pick up a parcel")
+        if parcel:
+            device.tap(parcel)
+        time.sleep(4)
+        device.shell(f"am kill {PACKAGE}")
+        time.sleep(1)
+        killed = not device.shell(f"pidof {PACKAGE}", check=False).strip()
         fake.mode = "ok"
+        deadline = time.time() + 150  # The job's backoff starts at 30 seconds.
+        delivered = []
+        while time.time() < deadline and not delivered:
+            delivered = [
+                body
+                for mode, body in fake.ticks[before:]
+                if mode == "ok" and body["id"] == "task_a"
+            ]
+            time.sleep(2)
+        check(
+            "process ended with a tap queued: the job sends it once the server is back",
+            killed and len(delivered) == 1 and delivered[0]["done"] is True,
+            f"killed {killed}; sent {[body for _, body in fake.ticks[before:]]}",
+        )
+        home()
+        check(
+            "after the job: all done and nothing waiting",
+            shows("All done", 15) is not None and not shows("Not sent yet", 2),
+            f"saw {seen()}",
+        )
+
+        # Two taps, a sync and a chat send at once: each tap goes out once, in order, and none is lost.
+        before = len(fake.ticks)
+        device.hook(f"--es race task_a,cu_b --es date {fake.day(0)}")
+        deadline = time.time() + 20
+        while time.time() < deadline and len(fake.ticks) - before < 2:
+            time.sleep(0.5)
+        time.sleep(3)
+        raced = [body for _, body in fake.ticks[before:]]
+        home()
+        check(
+            "racing a sync: both taps go out once and the widget shows them",
+            sorted(body["id"] for body in raced) == ["cu_b", "task_a"]
+            and all(body["done"] is False for body in raced)
+            and shows("0/2", 15) is not None
+            and not shows("Not sent yet", 2),
+            f"sent {raced}; saw {seen()}",
+        )
 
         # Outside the row: the day schedule in the app.
         moment = time.time()
-        count = shows("1/2")
+        count = shows("0/2")
         if count:
             device.tap(count)
         deadline = time.time() + 30

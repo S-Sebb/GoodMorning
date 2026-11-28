@@ -34,6 +34,12 @@ final class Sync {
     static final long AWAY = 15 * 60 * 1000L;
     private static final long[] SOON_DELAYS = {30_000L, 60_000L, 120_000L, 240_000L};
     private static final Object LOCK = new Object();
+    /** Guards every read-modify-write of the saved summary and of the ticks ({@link Ticks}). */
+    static final Object CACHE = new Object();
+    /** A check soon after the account's day turns, for a summary without the new day's tick IDs. */
+    static final int DAY = 6;
+    /** The account's day turns at 04:00, as on the website. */
+    static final java.time.LocalTime ROLLOVER = java.time.LocalTime.of(4, 0);
 
     private Sync() {}
 
@@ -47,7 +53,9 @@ final class Sync {
 
     /** The last summary the server sent with the ticks not yet confirmed applied, or an empty object. */
     static JSONObject cached(Context context) {
-        return Ticks.apply(stored(context), Ticks.load(context));
+        synchronized (CACHE) {
+            return Ticks.apply(stored(context), Ticks.load(context));
+        }
     }
 
     /** The last summary as the server sent it. */
@@ -59,9 +67,21 @@ final class Sync {
         }
     }
 
+    /** Now by the server's clock as of the last summary, which the account's day follows rather than the phone's. */
+    static java.time.Instant clock(Context context) {
+        return java.time.Instant.ofEpochMilli(System.currentTimeMillis() + prefs(context).getLong("clock", 0));
+    }
+
+    /** The account's date at that moment: the day turns when its wall clock reaches 04:00. */
+    static String date(java.time.Instant now, java.time.ZoneId zone) {
+        java.time.LocalDateTime local = now.atZone(zone).toLocalDateTime();
+        return (local.toLocalTime().isBefore(ROLLOVER) ? local.toLocalDate().minusDays(1) : local.toLocalDate()).toString();
+    }
+
     /**
-     * The account's today in the summary: its day turns at 04:00 in the account's timezone, as on the website,
-     * so the widgets move on to the cached next day without waiting for a sync. Null when the summary has no such day.
+     * The account's today in the summary, so the widgets move on to the cached next day at 04:00 without
+     * waiting for a sync. Null when the summary has no such day, or has it only from a server that sent no
+     * tick IDs for days still to come (the next sync brings them).
      */
     static JSONObject today(JSONObject data, java.time.Instant now) {
         JSONObject schedule = data.optJSONObject("schedule");
@@ -69,12 +89,20 @@ final class Sync {
         if (days == null || days.length() == 0) return null;
         String date;
         try {
-            date = now.atZone(java.time.ZoneId.of(schedule.optString("timezone"))).minusHours(4).toLocalDate().toString();
+            date = date(now, java.time.ZoneId.of(schedule.optString("timezone")));
         } catch (java.time.DateTimeException unknown) {
             return days.optJSONObject(0);  // A summary from before it named the timezone.
         }
         for (int i = 0; i < days.length(); i++) {
-            if (date.equals(days.optJSONObject(i).optString("date"))) return days.optJSONObject(i);
+            JSONObject day = days.optJSONObject(i);
+            if (!date.equals(day.optString("date"))) continue;
+            if (date.compareTo(schedule.optString("today", date)) <= 0) return day;
+            JSONArray tasks = day.optJSONArray("tasks");
+            for (int j = 0; tasks != null && j < tasks.length(); j++) {
+                JSONObject task = tasks.optJSONObject(j);
+                if (task.optString("id").isEmpty() && !"deadline".equals(task.optString("kind"))) return null;
+            }
+            return day;
         }
         return null;
     }
@@ -129,15 +157,20 @@ final class Sync {
             // Null when the server couldn't read the conversations; {} when there are none.
             boolean chatChecked = !data.isNull("chat");
             try {
-                JSONObject previous = stored(context);
                 if (chatChecked) observe(context, data.optJSONObject("chat"));
-                for (String part : new String[] {"schedule", "reminders", "chat", "briefings", "weather"}) {
-                    if (data.isNull(part) && previous.has(part)) data.put(part, previous.get(part));
-                }
                 JSONArray notifications = (JSONArray) data.remove("notifications");
-                data.put("synced", System.currentTimeMillis());
-                write(context, data);
-                Ticks.settle(context, data);
+                long now = System.currentTimeMillis();
+                data.put("synced", now);
+                Object server = data.remove("server_time");
+                if (server instanceof Number) prefs.edit().putLong("clock", ((Number) server).longValue() - now).apply();
+                synchronized (CACHE) {
+                    JSONObject previous = stored(context);
+                    for (String part : new String[] {"schedule", "reminders", "chat", "briefings", "weather"}) {
+                        if (data.isNull(part) && previous.has(part)) data.put(part, previous.get(part));
+                    }
+                    write(context, data);
+                    Ticks.settle(context, data);
+                }
                 long newest = Math.max(cursor, 0);
                 for (int i = 0; i < notifications.length(); i++) newest = Math.max(newest, notifications.getJSONObject(i).getLong("seq"));
                 // The first summary after linking only sets the starting point; old news stays quiet.
@@ -156,6 +189,7 @@ final class Sync {
                 // Waiting notes stay on the phone; the next run sends them.
             }
             Widgets.updateAll(context);
+            Ticks.arm(context);  // Taps the server couldn't take yet wait for the job.
             return chatChecked;
         }
     }
@@ -187,13 +221,16 @@ final class Sync {
     }
 
     static void forget(Context context) {
-        cache(context).delete();
+        synchronized (CACHE) {
+            cache(context).delete();
+        }
         Ticks.forget(context);
         new File(context.getFilesDir(), "portrait.png").delete();
         prefs(context).edit().clear().apply();
         context.getSystemService(JobScheduler.class).cancel(JOB);
         context.getSystemService(JobScheduler.class).cancel(SOON);
         context.getSystemService(JobScheduler.class).cancel(Notes.JOB);
+        context.getSystemService(JobScheduler.class).cancel(DAY);
         Notes.forgetSent(context);
         Reminders.cancelAll(context);
         Widgets.updateAll(context);
@@ -245,13 +282,15 @@ final class Sync {
     }
 
     private static void briefingState(Context context, String kind, String state) {
-        try {
-            JSONObject data = stored(context);
-            JSONObject edition = data.getJSONObject("briefings").getJSONObject("editions").getJSONObject(kind);
-            edition.put("state", state);
-            write(context, data);
-        } catch (IOException | JSONException ignored) {
-            // No summary yet; the next one shows the state either way.
+        synchronized (CACHE) {
+            try {
+                JSONObject data = stored(context);
+                JSONObject edition = data.getJSONObject("briefings").getJSONObject("editions").getJSONObject(kind);
+                edition.put("state", state);
+                write(context, data);
+            } catch (IOException | JSONException ignored) {
+                // No summary yet; the next one shows the state either way.
+            }
         }
         Widgets.updateAll(context);
     }
@@ -367,24 +406,39 @@ final class Sync {
         if (chat != null) departed(context, chat);
         prefs(context).edit().remove("soon").apply();
         soon(context, true);
-        try {
-            JSONObject data = stored(context);
-            JSONObject summary = data.optJSONObject("chat");
-            if (summary == null || !summary.optString("id").equals(chat)) summary = new JSONObject().put("id", chat == null ? "" : chat);
-            data.put("chat", summary.put("state", "running").put("reply", ""));
-            write(context, data);
-        } catch (IOException | JSONException ignored) {
-            // The next summary corrects the widget either way.
+        synchronized (CACHE) {
+            try {
+                JSONObject data = stored(context);
+                JSONObject summary = data.optJSONObject("chat");
+                if (summary == null || !summary.optString("id").equals(chat)) summary = new JSONObject().put("id", chat == null ? "" : chat);
+                data.put("chat", summary.put("state", "running").put("reply", ""));
+                write(context, data);
+            } catch (IOException | JSONException ignored) {
+                // The next summary corrects the widget either way.
+            }
         }
         Widgets.updateAll(context);
     }
 
+    /** Called with {@link #CACHE} held; each write has its own temporary file, renamed over the summary. */
     private static void write(Context context, JSONObject data) throws IOException {
-        File temporary = new File(context.getFilesDir(), "sync.json.tmp");
-        try (FileOutputStream out = new FileOutputStream(temporary)) {
-            out.write(data.toString().getBytes(StandardCharsets.UTF_8));
+        File temporary = File.createTempFile("sync", ".tmp", context.getFilesDir());
+        try {
+            try (FileOutputStream out = new FileOutputStream(temporary)) {
+                out.write(data.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (!temporary.renameTo(cache(context))) throw new IOException("Could not save the summary");
+        } finally {
+            temporary.delete();
         }
-        if (!temporary.renameTo(cache(context))) throw new IOException("Could not save the summary");
+    }
+
+    /** A check as soon as there is a network, once; used when the account's day turns. */
+    static void check(Context context, int job) {
+        if (!linked(context)) return;
+        context.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(job, new ComponentName(context, SyncJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build());
     }
 
     private static void post(Context context, JSONArray notifications, long cursor) throws JSONException {

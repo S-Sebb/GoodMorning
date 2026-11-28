@@ -21,7 +21,6 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.Looper;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.StrikethroughSpan;
@@ -37,7 +36,6 @@ import java.time.LocalDate;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 
@@ -49,10 +47,14 @@ public abstract class Widgets extends AppWidgetProvider {
     private static final String TICK = "me.love765.goodmorning.TICK";
     // Named SCHEME when it only followed the day and night switch; alarms already set still carry it.
     private static final String REDRAW = "me.love765.goodmorning.SCHEME";
+    /** The account's day turned: redraw, and check for the new day's summary. */
+    private static final String DAY = "me.love765.goodmorning.DAY";
+    /** Alarm request codes for redraws when a tick's Undo or a refused tap's message ends. */
+    static final int UNDO_ENDS = 6, NOTE_ENDS = 7;
     /** Before this hour the briefings widget opens on the morning edition, from it on the evening one. */
     private static final int EVENING = 17;
     /** Hours before this still belong to the previous day's evening, as on the website. */
-    private static final int ROLLOVER = 4;
+    private static final int ROLLOVER = Sync.ROLLOVER.getHour();
 
     /** Today's events and to-dos. */
     public static class Today extends Widgets {
@@ -329,24 +331,33 @@ public abstract class Widgets extends AppWidgetProvider {
             manager.notifyAppWidgetViewDataChanged(id, R.id.list);
             return;
         }
-        if (REDRAW.equals(action)) {
-            updateAll(context);
-            return;
-        }
-        if (TICK.equals(action) && intent.hasExtra("id")) {
-            Context app = context.getApplicationContext();
+        Context app = context.getApplicationContext();
+        if (REDRAW.equals(action) || DAY.equals(action)) {
             PendingResult pending = goAsync();
-            new Thread(() -> {
+            Background.HANDLER.post(() -> {
                 try {
-                    Ticks.tap(app, intent.getStringExtra("id"), intent.getStringExtra("date"), intent.getBooleanExtra("undo", false));
                     updateAll(app);
-                    // RemoteViews can't time anything: redraw in the settled order once the Undo ends.
-                    new Handler(Looper.getMainLooper()).postDelayed(() -> updateAll(app), Ticks.UNDO + 200);
-                    Sync.run(app);  // Sends the tap, then the rest of the summary.
+                    if (DAY.equals(action)) Sync.check(app, Sync.DAY);
                 } finally {
                     pending.finish();
                 }
-            }).start();
+            });
+            return;
+        }
+        if (TICK.equals(action) && intent.hasExtra("id")) {
+            // Saved and redrawn here; the job sends it (Ticks.arm), so the broadcast needn't wait for the network.
+            PendingResult pending = goAsync();
+            Background.HANDLER.post(() -> {
+                try {
+                    boolean undo = intent.getBooleanExtra("undo", false);
+                    Ticks.tap(app, intent.getStringExtra("id"), intent.getStringExtra("date"), undo);
+                    updateAll(app);
+                    // RemoteViews can't time anything: redraw in the settled order once the Undo ends.
+                    if (!undo) redrawAt(app, System.currentTimeMillis() + Ticks.UNDO + 200, UNDO_ENDS);
+                } finally {
+                    pending.finish();
+                }
+            });
             return;
         }
         if (!REFRESH.equals(action) && !GENERATE.equals(action)) return;
@@ -398,7 +409,10 @@ public abstract class Widgets extends AppWidgetProvider {
         else alarms.setWindow(AlarmManager.RTC, at, 60_000, intent);
     }
 
-    /** Redraws the widgets when the account's day turns at 04:00, so they move on to the cached next day. */
+    /**
+     * Redraws the widgets when the account's day turns at 04:00 on its own wall clock, so they move on to the
+     * cached next day; the time follows the server's clock, and the alarm the phone's.
+     */
     private static void dayTurns(Context context) {
         JSONObject schedule = Sync.cached(context).optJSONObject("schedule");
         ZoneId zone;
@@ -407,12 +421,35 @@ public abstract class Widgets extends AppWidgetProvider {
         } catch (java.time.DateTimeException unknown) {
             zone = ZoneId.systemDefault();
         }
-        ZonedDateTime now = ZonedDateTime.now(zone);
-        ZonedDateTime at = now.toLocalDate().atTime(ROLLOVER, 0).atZone(zone);
-        if (!at.isAfter(now)) at = now.toLocalDate().plusDays(1).atTime(ROLLOVER, 0).atZone(zone);
-        PendingIntent intent = PendingIntent.getBroadcast(context, 2, new Intent(context, Today.class).setAction(REDRAW),
+        Instant now = Sync.clock(context);
+        long at = LocalDate.parse(Sync.date(now, zone)).plusDays(1).atTime(Sync.ROLLOVER).atZone(zone).toInstant().toEpochMilli()
+                - (now.toEpochMilli() - System.currentTimeMillis());
+        PendingIntent intent = PendingIntent.getBroadcast(context, 2, new Intent(context, Today.class).setAction(DAY),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        context.getSystemService(AlarmManager.class).setWindow(AlarmManager.RTC, at.toInstant().toEpochMilli(), 10 * 60_000, intent);
+        context.getSystemService(AlarmManager.class).setWindow(AlarmManager.RTC, at, 10 * 60_000, intent);
+    }
+
+    /** Widget work off the main thread, in order: cache reads and redraws. Started on first use. */
+    private static final class Background {
+        static final Handler HANDLER = start();
+
+        private static Handler start() {
+            android.os.HandlerThread thread = new android.os.HandlerThread("widgets");
+            thread.start();
+            return new Handler(thread.getLooper());
+        }
+    }
+
+    /**
+     * Redraws every widget at that time: soon from this process, and by an alarm in case Android ends the
+     * process first (it may then come a little late). The request code keeps one alarm per reason.
+     */
+    static void redrawAt(Context context, long at, int request) {
+        Context app = context.getApplicationContext();
+        Background.HANDLER.postDelayed(() -> updateAll(app), Math.max(0, at - System.currentTimeMillis()));
+        PendingIntent intent = PendingIntent.getBroadcast(app, request, new Intent(app, Today.class).setAction(REDRAW),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        app.getSystemService(AlarmManager.class).set(AlarmManager.RTC, at, intent);
     }
 
     private static SharedPreferences choices(Context context) {
@@ -541,7 +578,7 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setTextViewText(R.id.label, context.getString(today ? R.string.widget_label_today : R.string.widget_label_week)
                 .toUpperCase(Language.of(context)));
         String title = context.getString(today ? R.string.widget_today_name : R.string.widget_week_name);
-        JSONObject shown = today ? Sync.today(data, Instant.now()) : days == null ? null : days.optJSONObject(0);
+        JSONObject shown = today ? Sync.today(data, Sync.clock(context)) : days == null ? null : days.optJSONObject(0);
         if (shown != null) {
             String first = shown.optString("date");
             title = today ? day(context, first, "EEEEMMMMd")
@@ -609,7 +646,7 @@ public abstract class Widgets extends AppWidgetProvider {
             return views;
         }
         views.setOnClickPendingIntent(R.id.root, Sync.open(context, "/schedule?view=day", 3000 + id));
-        JSONObject day = Sync.today(Sync.cached(context), Instant.now());
+        JSONObject day = Sync.today(Sync.cached(context), Sync.clock(context));
         if (day == null) {
             checklistMessage(views, small, "", context.getString(R.string.widget_loading));
             return views;
@@ -636,7 +673,7 @@ public abstract class Widgets extends AppWidgetProvider {
             views.setOnClickPendingIntent(R.id.undo, PendingIntent.getBroadcast(context, 8000 + id, again,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }
-        String refusal = Ticks.note(state, now);
+        String refusal = Ticks.note(state, now, date);
         boolean offline = Ticks.offline(state);
         if (small) {
             JSONObject next = list.open.isEmpty() ? null : list.open.get(0);
@@ -659,11 +696,9 @@ public abstract class Widgets extends AppWidgetProvider {
                 views.setOnClickPendingIntent(R.id.row, PendingIntent.getBroadcast(context, 9000 + id, tick,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             }
-            JSONObject items = state.optJSONObject("items");
-            JSONObject item = items == null ? null : items.optJSONObject(undoing);
-            boolean waiting = item != null && item.optJSONArray("taps").length() > 0;
-            String status = !refusal.isEmpty() ? refusal : undo != null ? context.getString(waiting ? R.string.checklist_waiting : R.string.checklist_saved)
-                    : offline ? context.getString(R.string.checklist_waiting) : "";
+            // Any tap still waiting says so, also after its Undo ends; a confirmed one says Saved while its Undo shows.
+            String status = !refusal.isEmpty() ? refusal : Ticks.pending(state) ? context.getString(R.string.checklist_waiting)
+                    : undo != null ? context.getString(R.string.checklist_saved) : "";
             views.setViewVisibility(R.id.note, status.isEmpty() ? View.INVISIBLE : View.VISIBLE);
             views.setTextViewText(R.id.note_text, status);
             if (refusal.isEmpty()) Palette.text(views, schemes, R.id.note_text, p -> p.muted);
