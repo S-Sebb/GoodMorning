@@ -195,7 +195,8 @@ html[data-edition="gn"] .day-event.is-past > *, html[data-style="pixel"] .day-ev
 .tl-lead { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-tag { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--wash); color: var(--ink); font-size: 11.5px; line-height: 18px; }
 .tl-note { font-size: 12.5px; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
-.tl-item.is-done :is(.tl-note, .tl-tag) { display: none; }
+/* Rows settled under Done drop their note and tags; a row just ticked or unticked keeps its height until the list settles. */
+.tl-done .tl-item :is(.tl-note, .tl-tag) { display: none; }
 p.tl-done-head { margin: 6px 0 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
 button.tl-done-head { justify-self: start; display: inline-flex; gap: 6px; align-items: center; min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 button.tl-done-head::after { content: "▾"; }

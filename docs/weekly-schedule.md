@@ -50,7 +50,8 @@ does not require a connected agent or a new morning/evening briefing.
   equal weight. A **Schedule** section shows all-day events, holidays and deadline
   markers as chips on top, then event cards with time range, place and notes, tagged
   **Now**, **Next up** or **Overlaps …**. On the current day a now line separates
-  ended events (dimmed) from upcoming ones. A **To-dos** section lists routines
+  ended events (dimmed) from upcoming ones; ended events sit above it even when a
+  longer event that is still on started earlier. A **To-dos** section lists routines
   (repeating tasks and habits, labelled with their rhythm, such as "Every Tuesday"),
   then other to-dos, each in the schedule's order, with progress ("2 of 7 done") and
   ticked rows under "Done · N". Events and deadline markers are never tickable and
@@ -139,7 +140,8 @@ schedule write; calendar events have no write endpoint.
 
 A tap on a to-do's mark (○/✓), or anywhere on its row in Day, saves at once. The
 mark flips straight away and the row stays where it is: the list settles into
-its new order (ticked rows under "Done") only when the Undo notice ends. It means exactly what the evening
+its new order (ticked rows under "Done") only when the newest Undo notice ends;
+a ticked row keeps its note and tags until then. It means exactly what the evening
 check-in's **Done** means (`TaskStore.complete_day`): a one-off task, even one
 spread over several workdays, becomes finished as a whole; a recurring task or
 habit is done only on that day. Habits save through `CustomStore.report`.

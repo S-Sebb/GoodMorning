@@ -907,9 +907,11 @@ def day_event(event, day, zone, now):
         if event["all_day"]:
             start, until, state, sort = ui.ui("All day"), "", "all-day", ""
         else:
-            span = begins, ends
+            # Same-zone datetimes compare by wall time, which misorders a repeated
+            # DST hour, so order, state and overlap use UTC instants.
+            span = begins.astimezone(UTC), ends.astimezone(UTC)
             # Untimed and continuing entries come first; the rest follow by start time.
-            sort = begins.isoformat() if begins.date().isoformat() == day else ""
+            sort = span[0].isoformat() if begins.date().isoformat() == day else ""
             start = (
                 html.escape(begins.strftime("%H:%M")) if sort else ui.ui("Continues")
             )
@@ -930,9 +932,9 @@ def day_event(event, day, zone, now):
                 ""
                 if day not in (local.date().isoformat(), briefing_day(zone, now))
                 else "past"
-                if ends <= local
+                if span[1] <= now
                 else "now"
-                if begins <= local
+                if span[0] <= now
                 else "next"
             )
         place, notes = event.get("location") or event.get("online"), event.get("notes")
@@ -1035,7 +1037,11 @@ def day_schedule(data, day, events, now):
         for task in day["tasks"]
         if checklist_kind(task) == "deadline"
     ]
-    cards = [item for item in events if item["state"] != "all-day"]
+    # Ended cards go above the now line even when a longer event started before them.
+    cards = sorted(
+        (item for item in events if item["state"] != "all-day"),
+        key=lambda item: item["state"] != "past",
+    )
     live = any(item["state"] in ("past", "now", "next") for item in cards)
     upcoming = next((item for item in cards if item["state"] == "next"), None)
     ended = sum(item["state"] == "past" for item in cards)

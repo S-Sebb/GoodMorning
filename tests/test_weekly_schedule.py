@@ -3,8 +3,10 @@
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +25,8 @@ from goodmorning.web import language as ui
 from goodmorning.web.briefing_server import BrowserApp
 from goodmorning.web.schedule import (
     compact,
+    day_event,
+    day_schedule,
     saved_week,
     schedule_query,
     snapshot,
@@ -635,6 +639,82 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("进行中", translated)
         self.assertIn("10月13日周二", translated)
 
+    def test_ended_cards_sit_above_the_now_line_in_instant_order(self):
+        def rows(day, spans, now):
+            events = sorted(
+                (
+                    day_event(
+                        {
+                            "all_day": False,
+                            "subject": title,
+                            "source": "custom",
+                            "start": start,
+                            "end": end,
+                        },
+                        day,
+                        "Europe/London",
+                        now,
+                    )
+                    for title, start, end in spans
+                ),
+                key=lambda item: item["sort"],
+            )
+            markup = day_schedule(
+                {"timezone": "Europe/London"},
+                {"tasks": [], "holidays": []},
+                events,
+                now,
+            )
+            order = [
+                markup.index(mark)
+                for mark in (
+                    "data-content>Quick call",
+                    "day-now",
+                    "data-content>Long review",
+                )
+            ]
+            self.assertEqual(order, sorted(order))
+            return {item["title"]: item["state"] for item in events}, markup
+
+        # At 13:00 a 12:00-14:00 review is live; the 12:15 call that ended goes above the line.
+        states, markup = rows(
+            "2026-10-13",
+            [
+                (
+                    "Long review",
+                    "2026-10-13T12:00:00+01:00",
+                    "2026-10-13T14:00:00+01:00",
+                ),
+                (
+                    "Quick call",
+                    "2026-10-13T12:15:00+01:00",
+                    "2026-10-13T12:30:00+01:00",
+                ),
+            ],
+            NOW,
+        )
+        self.assertEqual(states, {"Long review": "now", "Quick call": "past"})
+        self.assertIn("Overlaps Quick call", markup)
+        # London repeats 01:00 on 25 October: the first 01:30 has ended by the second 01:20.
+        states, markup = rows(
+            "2026-10-25",
+            [
+                (
+                    "Quick call",
+                    "2026-10-25T01:30:00+01:00",
+                    "2026-10-25T01:45:00+01:00",
+                ),
+                (
+                    "Long review",
+                    "2026-10-25T01:10:00+00:00",
+                    "2026-10-25T01:50:00+00:00",
+                ),
+            ],
+            datetime(2026, 10, 25, 1, 20, tzinfo=UTC),
+        )
+        self.assertEqual(states, {"Long review": "now", "Quick call": "past"})
+        self.assertNotIn("Overlaps", markup)
+
     def test_day_view_keeps_source_failures_visible(self):
         (self.root / "calendar.sqlite").write_text("not SQLite")
         markup = snapshot(self.app, 0, "day")["view"]
@@ -835,6 +915,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn(b'aria-current="page"', body)
+        # The to-do icons are data: URIs in the stylesheet, allowed as behind the gateway.
+        self.assertRegex(
+            headers["Content-Security-Policy"], r"img-src 'self'( blob:)? data:;"
+        )
         status, _, body = get("/api/schedule?week=0")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["today"], "2026-10-13")
@@ -1006,6 +1090,17 @@ class TapToTickTests(unittest.TestCase):
                         **bad,
                     },
                 )
+
+    def test_a_tap_waits_for_another_write_instead_of_failing(self):
+        # Another writer holds the inbox briefly; the tap waits its turn and saves.
+        other = sqlite3.connect(
+            self.root / "inbox.sqlite", isolation_level=None, check_same_thread=False
+        )
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        threading.Timer(0.3, other.rollback).start()
+        self.tap("Pick up a parcel", "2026-10-13", True)
+        self.assertEqual(self.stored("Pick up a parcel")[0], "done")
 
     def test_habit_tick_stays_visible_today_and_undo_restores_its_detail(self):
         store = CustomStore(self.root, write=True)

@@ -7,7 +7,6 @@ let scheduleRevision = scheduleConfig.revision;
 let scheduleController = null;
 let scheduleTimer = null;
 let scheduleChecked = scheduleConfig.checked;
-let scheduleNoticeTimer = null;
 
 function scheduleStatus() {
   const status = document.querySelector('#schedule-status');
@@ -39,8 +38,8 @@ function rememberScheduleView(mode) {
 async function refreshSchedule(query = scheduleQuery, navigate = false) {
   if (!scheduleConfig.ready || document.hidden) return;
   // While an Undo notice is up, the rows stay where they are; it refreshes when the notice ends.
-  if (scheduleHold && !navigate) return;
-  if (navigate) { scheduleHold = false; scheduleEarlierOpen = scheduleDoneOpen = false; }
+  if (scheduleNotice && !navigate) return;
+  if (navigate) { dropNotice(); scheduleEarlierOpen = scheduleDoneOpen = false; }
   clearTimeout(scheduleTimer);
   scheduleController?.abort();
   const controller = new AbortController();
@@ -69,7 +68,9 @@ async function refreshSchedule(query = scheduleQuery, navigate = false) {
         if (Math.abs(shift) > 1) row.animate([{transform: `translateY(${shift}px)`}, {transform: 'none'}], {duration: 420, easing: 'cubic-bezier(.22,1,.36,1)'});
       });
       expanded.forEach(id => { const node = document.getElementById(id); if (node) node.open = true; });
-      if (focused) document.getElementById(focused)?.focus({preventScroll: true});
+      // A row that settled into the folded Done list hands its focus to the fold's button.
+      const again = focused && document.getElementById(focused);
+      if (again) (again.closest('.tl-done[hidden]') ? scheduleView.querySelector('button.tl-done-head') : again).focus({preventScroll: true});
       scheduleRevision = result.revision;
       scheduleApplying = true;
       applyWebsiteLanguage(goodmorningLanguage);
@@ -141,10 +142,17 @@ function scheduleClock() {
 }
 
 // Rows never move under the finger: a tap flips its row in place, and the list settles into its new
-// order only when the Undo notice ends. Until then checks leave the view alone.
-let scheduleHold = false;
-function settleSchedule() {
-  scheduleHold = false;
+// order only when the Undo notice ends. Until then checks leave the view alone. Only the newest notice
+// is current; an older notice's timer or Undo answer never closes a newer one.
+let scheduleNotice = null;
+function dropNotice() {
+  if (scheduleNotice) clearTimeout(scheduleNotice.timer);
+  scheduleNotice = null;
+  document.querySelector('#schedule-notice').replaceChildren();
+}
+function closeNotice(notice = scheduleNotice) {
+  if (!notice || notice !== scheduleNotice) return;
+  dropNotice();
   refreshSchedule();
 }
 
@@ -180,14 +188,14 @@ async function saveTick(tick) {
   } catch {
     scheduleError('Couldn’t save. Check your connection and try again.', true);
   }
-  // An older Undo would sit next to this failure; the error alone says what happened.
-  clearTimeout(scheduleNoticeTimer);
-  document.querySelector('#schedule-notice').replaceChildren();
+  // An Undo would sit next to this failure; the error alone says what happened, and the list settles.
+  closeNotice();
   return null;
 }
 
 function tickNotice(title, saved, button) {
   const notice = document.querySelector('#schedule-notice');
+  const own = {};
   const message = document.createElement('span');
   message.textContent = goodmorningT(saved.done ? 'Marked “{task}” done.' : 'Marked “{task}” not done.', {task: title});
   const undo = document.createElement('button');
@@ -197,22 +205,20 @@ function tickNotice(title, saved, button) {
     if (undo.dataset.pending) return;
     undo.dataset.pending = 'true';
     const reverted = await saveTick({id: saved.id, date: saved.date, revision: saved.revision, done: !saved.done});
-    if (!reverted) { settleSchedule(); return; }
+    if (!reverted) return;
     if (button.isConnected) markTick(button, reverted.done, reverted.revision);
-    clearTimeout(scheduleNoticeTimer);
-    notice.replaceChildren();
-    settleSchedule();
+    closeNotice(own);
   });
-  clearTimeout(scheduleNoticeTimer);
+  if (scheduleNotice) clearTimeout(scheduleNotice.timer);
+  scheduleNotice = own;
   notice.replaceChildren(message, undo);
-  scheduleHold = true;
   // Stay while the Undo button has keyboard focus.
   const hide = () => {
-    if (notice.contains(document.activeElement)) { scheduleNoticeTimer = setTimeout(hide, 2000); return; }
-    notice.replaceChildren();
-    settleSchedule();
+    if (own !== scheduleNotice) return;
+    if (notice.contains(document.activeElement)) { own.timer = setTimeout(hide, 2000); return; }
+    closeNotice(own);
   };
-  scheduleNoticeTimer = setTimeout(hide, 5000);
+  own.timer = setTimeout(hide, 5000);
   keepClear(button, notice);
 }
 

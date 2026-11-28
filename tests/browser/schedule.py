@@ -459,6 +459,60 @@ def check_ticks(app, url, shots):
         expect(notice).to_contain_text("Marked “Pick up a parcel” not done.")
         page.clock.fast_forward(5500)
         expect(page.locator(".tl-done")).to_have_count(0)
+        # A slow Undo answers after a second tick: it fixes its own row and leaves the newer notice
+        # and the held rows alone. The ticked row keeps its note, so nothing below it moves.
+        page.get_by_role(
+            "button", name="Mark “Pick up a parcel” done", exact=True
+        ).click()
+        expect(notice).to_contain_text("Marked “Pick up a parcel” done.")
+        held = []
+        page.route(
+            "**/api/schedule/tick",
+            lambda route: held.append(route) if not held else route.continue_(),
+        )
+        notice.get_by_role("button", name="Undo", exact=True).click()
+        while not held:
+            page.wait_for_timeout(50)
+        rows = page.locator(".tl-item")
+        place = "rows => rows.map(row => row.getBoundingClientRect().top)"
+        tops = rows.evaluate_all(place)
+        page.get_by_role(
+            "button", name="Mark “Draft the methods” done", exact=True
+        ).click()
+        expect(notice).to_contain_text("Marked “Draft the methods” done.")
+        assert rows.evaluate_all(place) == tops
+        held[0].continue_()
+        expect(
+            page.get_by_role("button", name="Mark “Pick up a parcel” done", exact=True)
+        ).to_be_visible()
+        expect(progress).to_have_text("1 of 3 done")
+        expect(notice).to_contain_text("Marked “Draft the methods” done.")
+        page.locator("#schedule-refresh").click()
+        page.clock.fast_forward(3000)
+        expect(page.locator(".tl-done")).to_have_count(0)
+        page.clock.fast_forward(2500)
+        expect(notice).to_be_empty()
+        expect(page.locator(".tl-done .tl-item")).to_contain_text(["Draft the methods"])
+        page.unroute("**/api/schedule/tick")
+        # The last tick, from the keyboard, folds every row away; the fold's button takes the focus.
+        open_ticks = page.locator(".tl-list:not(.tl-done) button.task-tick")
+        *others, last = open_ticks.all()
+        for button in others:
+            button.click()
+        last.focus()
+        page.keyboard.press("Enter")
+        expect(progress).to_have_text("All done for today")
+        saving = page.locator("button.task-tick[data-pending]")
+        expect(saving).to_have_count(0)
+        page.clock.fast_forward(5500)
+        expect(page.locator("button.tl-done-head")).to_be_focused()
+        page.keyboard.press("Enter")
+        for button in page.locator(".tl-done button.task-tick").all():
+            button.click()
+        expect(saving).to_have_count(0)
+        page.clock.fast_forward(5500)
+        expect(progress).to_have_text("0 of 3 done")
+        expect(page.locator(".tl-done")).to_have_count(0)
         page.get_by_role("link", name="Week", exact=True).click()
         expect(page.locator(".schedule-day")).to_have_count(7)
         # Saved elsewhere since the page loaded: the save is refused and the row keeps its mark.
