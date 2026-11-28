@@ -2695,7 +2695,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(
-        target=expire_forever, args=(app.chats.uploads,), daemon=True
+        target=expire_forever,
+        args=(app.chats.uploads, app.chats.attachment_ids),
+        daemon=True,
     ).start()
     print(f"Private live viewer: http://127.0.0.1:{server.server_port}", flush=True)
     try:

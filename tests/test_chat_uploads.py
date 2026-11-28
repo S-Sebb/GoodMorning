@@ -315,6 +315,14 @@ class UploadTests(unittest.TestCase):
         # An expired ID never takes new content, so the old chat can't show another file.
         with self.assertRaises(ValueError):
             self.upload(name="photo.png", data=b"Other", identifier=image)
+        # A week on, only the tombstones a conversation still names remain.
+        self.uploads.expire(
+            now=time.time() + 8 * 24 * 60 * 60, referenced=chats.attachment_ids()
+        )
+        self.assertEqual(
+            sorted(path.name for path in self.uploads.directory.iterdir()),
+            ["a" * 32, "b" * 32, "e" * 32, "notes"],
+        )
         self.assertTrue((outside / "keep.txt").exists())
         removed, kept = chats.status(chat)["messages"][0]["attachments"]
         self.assertEqual(
@@ -626,6 +634,58 @@ class UploadHTTPTests(unittest.TestCase):
             self.fixture.cookie = cookie
         queued = json.loads(raw)
         self.assertEqual((queued.get("queued"), queued.get("depth")), (True, 1), queued)
+        # The same draft ID with other words or files is an edit: refused, never silently dropped.
+        cookie, self.fixture.cookie = self.fixture.cookie, None
+        try:
+            for changed in ({"text": "Again, edited"}, {"attachments": []}):
+                status, _, raw = self.fixture.request(
+                    "/api/app/chat",
+                    {
+                        "text": "Again",
+                        "chat": chat,
+                        "attachments": [entry["id"]],
+                        "id": "d" * 32,
+                        **changed,
+                    },
+                    headers={
+                        "Origin": "",
+                        "Sec-Fetch-Site": "",
+                        "X-GoodMorning-App": token,
+                    },
+                )
+                self.assertEqual(status, 409, raw)
+                self.assertIn("already sent", json.loads(raw)["error"])
+        finally:
+            self.fixture.cookie = cookie
+
+    def test_a_failed_attachment_check_keeps_its_status(self):
+        self.fixture.permanent()
+        status, entry = self.request_upload()
+        self.assertEqual(status, 201)
+        proxy = self.fixture.gateway.proxy
+
+        def unavailable(user, host, path, *args, **kwargs):
+            if path.startswith("/api/chat-uploads-check"):
+                return (
+                    503,
+                    {"Content-Type": "application/json"},
+                    b'{"error":"The secretary is unavailable."}',
+                )
+            return proxy(user, host, path, *args, **kwargs)
+
+        with patch.object(self.fixture.gateway, "proxy", side_effect=unavailable):
+            status, _, raw = self.fixture.request(
+                "/api/chats",
+                {
+                    "id": "a" * 32,
+                    "mode": "secretary",
+                    "text": "Read",
+                    "attachments": [entry["id"]],
+                },
+            )
+        # Nothing is known to be missing, so the browser isn't told to attach the file again.
+        self.assertEqual(status, 503, raw)
+        self.assertNotIn("no longer available", raw.decode())
 
     def test_authentication_origin_csrf_size_and_filename_boundaries(self):
         self.assertEqual(self.request_upload()[0], 403)

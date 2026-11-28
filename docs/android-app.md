@@ -153,9 +153,12 @@ then sends the message with their IDs; text may be empty when files are attached
 When a file can't be read (or changed size since it was picked) or an upload or
 the send fails, the message and its files stay with the error below them, so the
 user can send again or remove a file; a file already uploaded keeps its ID and is
-not uploaded twice. The message keeps one ID per draft, and the send outlives a
-dialog recreated by rotation or a dark-mode switch, which shows it with Send
-disabled, so a draft is never sent twice.
+not uploaded twice. The message keeps one ID per draft, and an edit after a send
+attempt makes a new one. The send outlives a dialog recreated by rotation or a
+dark-mode switch, which shows it with Send disabled, so a draft is never sent
+twice; if the dialog was closed and the send fails, a toast says so (Android 13
+and newer hide it while the app's notifications are off). Send also waits while
+picked files' names and sizes are read, which survives recreation too.
 
 ### Ticking to-dos
 

@@ -13,6 +13,7 @@ from goodmorning.runtime_files import atomic_text
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 RETENTION_SECONDS = 30 * 24 * 60 * 60
+TOMBSTONE_SECONDS = 7 * 24 * 60 * 60
 EXPIRY_INTERVAL = 60 * 60
 UPLOAD_ROUTE = re.compile(r"/api/chat-uploads/([a-f0-9]{32})")
 IMAGE_ROUTE = re.compile(r"/api/chat-uploads/([a-f0-9]{32})/image")
@@ -47,11 +48,12 @@ def upload_name(query):
     return name
 
 
-def expire_forever(uploads, interval=EXPIRY_INTERVAL):
-    """Run in each account's own backend, so cleanup only ever sees that account's runtime."""
+def expire_forever(uploads, referenced, interval=EXPIRY_INTERVAL):
+    """Run in each account's own backend, so cleanup only ever sees that account's runtime.
+    `referenced` returns the upload IDs its conversations name."""
     while True:
         try:
-            uploads.expire()
+            uploads.expire(referenced=referenced())
         except Exception:
             pass  # Background cleanup must never stop serving; the next run retries.
         time.sleep(interval)
@@ -199,26 +201,35 @@ class Uploads:
                 raise
             return self.get(identifier)
 
-    def expire(self, now=None):
+    def expire(self, now=None, referenced=frozenset()):
         """Delete uploads older than 30 days. Chats keep their names and sizes, and the
-        engine's session history keeps its own copy of each sent file. Each ID keeps an
-        empty tombstone, so an old chat's attachment can never point at new content."""
-        cutoff = (time.time() if now is None else now) - RETENTION_SECONDS
+        engine's session history keeps its own copy of each sent file. An expired ID keeps
+        an empty tombstone while a conversation names it (`referenced`), so that chat can
+        never show new content under it; an unnamed tombstone goes after a week, long after
+        any send that was waiting in the queue with it has been tried."""
+        now = time.time() if now is None else now
         with self.lock:
             if self.directory.is_symlink():
                 raise ValueError("Unsafe upload storage")
             for directory in self.directory.iterdir():
+                if (
+                    not re.fullmatch("[a-f0-9]{32}", directory.name)
+                    or directory.is_symlink()
+                    or not directory.is_dir()
+                ):
+                    continue
+                tombstone = directory / "expired"
+                if tombstone.exists():
+                    if (
+                        directory.name not in referenced
+                        and tombstone.lstat().st_mtime < now - TOMBSTONE_SECONDS
+                    ):
+                        shutil.rmtree(directory)
                 # An upload's directory changes last when its metadata lands, so its
                 # mtime is when the upload finished (or, if abandoned, when it began).
-                if (
-                    re.fullmatch("[a-f0-9]{32}", directory.name)
-                    and not directory.is_symlink()
-                    and directory.is_dir()
-                    and directory.lstat().st_mtime < cutoff
-                    and not (directory / "expired").exists()
-                ):
+                elif directory.lstat().st_mtime < now - RETENTION_SECONDS:
                     for entry in directory.iterdir():
                         shutil.rmtree(
                             entry
                         ) if entry.is_dir() and not entry.is_symlink() else entry.unlink()
-                    (directory / "expired").touch()
+                    tombstone.touch()

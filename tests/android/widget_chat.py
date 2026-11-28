@@ -47,6 +47,8 @@ class Fake:
         self.language = "en"
         self.fail_uploads = 0  # The next uploads to refuse, as a server error.
         self.upload_delay = 0  # Seconds each upload takes to answer.
+        self.fail_chats = 0  # The next messages to refuse, as a server error.
+        self.attempts = []  # Every /api/app/chat body, refused ones too
         self.widgets = "day"
         self.uploads = []  # (id, name, body, status)
         self.sent = []  # /api/app/chat bodies
@@ -110,6 +112,12 @@ class Fake:
                         {"id": identifier, "name": name, "size": len(body)}
                     )
                 if path == "/api/app/chat":
+                    fake.attempts.append(json.loads(body))
+                    if fake.fail_chats > 0:
+                        fake.fail_chats -= 1
+                        self.send_response(500)
+                        self.send_header("Content-Length", "0")
+                        return self.end_headers()
                     fake.sent.append(json.loads(body))
                     return self.reply({"chat": CHAT})
                 if path == "/api/app/pair" and self.command == "POST":
@@ -496,6 +504,77 @@ def attachments(device, fake, check):
         fake.widgets = "day"
         device.hook("--ez sync true")
         time.sleep(3)
+
+        # A retry keeps the draft's message ID; an edit after a failed attempt gets a new one.
+        fake.attempts.clear()
+        fake.sent.clear()
+        fake.fail_chats = 2
+        opened = open_ask()
+        text = next(
+            (node for node in device.nodes() if node[7].endswith(":id/text")), None
+        )
+        if text:
+            device.tap(text)
+            device.shell("input text 'First'")
+            device.shell("input keyevent KEYCODE_ESCAPE")
+            time.sleep(1)
+        for typed in ("", "%sedited"):
+            if typed:
+                device.tap(text)
+                device.shell("input keyevent KEYCODE_MOVE_END")
+                device.shell(f"input text '{typed}'")
+                device.shell("input keyevent KEYCODE_ESCAPE")
+                time.sleep(1)
+            for _ in range(1 if typed else 2):
+                send = device.find(lambda node: node == words["send"], timeout=5)
+                count = len(fake.attempts)
+                if send:
+                    device.tap(send)
+                deadline = time.time() + 15
+                while time.time() < deadline and len(fake.attempts) == count:
+                    time.sleep(1)
+                time.sleep(2)
+        ids = [attempt.get("id") for attempt in fake.attempts]
+        check(
+            f"Ask ({tag}) keeps the message ID on a retry and changes it after an edit",
+            opened
+            and len(ids) == 3
+            and ids[0] == ids[1] != ids[2]
+            and [attempt.get("text") for attempt in fake.attempts]
+            == ["First", "First", "First edited"]
+            and len(fake.sent) == 1,
+            f"attempts {[(attempt.get('id', '')[:6], attempt.get('text')) for attempt in fake.attempts]}",
+        )
+        fake.fail_chats = 0
+        device.home()
+
+        # Closed while sending, a failed send says so in a toast. Android 13 and newer show an app's toasts
+        # from the background only while its notifications are allowed.
+        device.shell(f"pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS")
+        opened = open_ask()
+        pick(NOTES, words)
+        fake.upload_delay, fake.fail_uploads = 5, 1
+        send = device.find(lambda text: text == words["send"], timeout=5)
+        if send:
+            device.tap(send)
+        time.sleep(1)
+        device.shell(
+            "input keyevent KEYCODE_BACK"
+        )  # The keyboard first, then the dialog.
+        if device.find(lambda text: text == words["send"], timeout=1):
+            device.shell("input keyevent KEYCODE_BACK")
+        deadline, toast = time.time() + 12, False
+        while time.time() < deadline and not toast:
+            toast = "Toast" in device.shell("dumpsys window windows", check=False)
+            time.sleep(0.5)
+        device.screenshot(f"closed-failed-{tag}")
+        check(
+            f"Ask ({tag}) closed while sending shows a toast when the send fails",
+            opened and toast and len(fake.uploads) >= 1 and fake.uploads[-1][3] == 500,
+            f"toast {toast}; uploads {[(entry[1], entry[3]) for entry in fake.uploads[-1:]]}",
+        )
+        fake.upload_delay = 0
+        device.home()
 
         # A long list scrolls inside the dialog, so Cancel and Send stay on screen.
         opened = open_ask()

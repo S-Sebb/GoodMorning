@@ -49,6 +49,10 @@ public class AskActivity extends Activity {
     private Palette palette;
     /** One ID per draft, kept until it is sent, so sending it again after an unclear failure is not a second message. */
     private String draft;
+    /** What the last attempt sent; a change after it is an edit and gets a new ID, which the server requires. */
+    private String attempted;
+    /** Picked files whose names and sizes are still being read; Send waits for them. */
+    private ArrayList<Uri> pending;
 
     /**
      * The one send in flight. It outlives a dialog recreated by rotation or a dark-mode switch, which binds to it again
@@ -78,6 +82,7 @@ public class AskActivity extends Activity {
         super.onCreate(state);
         chosen = state != null && state.getBoolean("chosen");  // The checkbox itself comes back with the views.
         draft = state == null ? Attachment.newId() : state.getString("draft", Attachment.newId());
+        attempted = state == null ? null : state.getString("attempted");
         if (state != null) {
             try {
                 JSONArray saved = new JSONArray(state.getString("attachments", "[]"));
@@ -142,13 +147,20 @@ public class AskActivity extends Activity {
         } else {
             showAttachments();
         }
+        ArrayList<Uri> unread = state == null ? null : state.<Uri>getParcelableArrayList("pending");
+        if (unread != null) resolve(unread);  // Recreated while reading picked files: read them again.
         send.setOnClickListener(view -> {
             String message = text.getText().toString().trim();
             if (message.isEmpty() && attachments.isEmpty()) return;
+            String target = fresh.isChecked() ? null : chat;
+            StringBuilder content = new StringBuilder(message).append('\n').append(target);
+            for (Attachment file : attachments) content.append('\n').append(file.id);
+            if (attempted != null && !attempted.contentEquals(content)) draft = Attachment.newId();
+            attempted = content.toString();
             status.setText("");
             Sending operation = inFlight = new Sending(draft, new ArrayList<>(attachments), this);
             busy(true);
-            send(getApplicationContext(), token, operation, message, fresh.isChecked() ? null : chat);
+            send(getApplicationContext(), token, operation, message, target);
         });
     }
 
@@ -189,6 +201,9 @@ public class AskActivity extends Activity {
                     // The message and its files stay, so the user can send again or remove a file first.
                     ((TextView) screen.findViewById(R.id.status)).setText(problem);
                     screen.busy(false);
+                } else {
+                    // The dialog was closed while sending, so its draft is gone too.
+                    Toast.makeText(words, R.string.ask_failed_closed, Toast.LENGTH_LONG).show();
                 }
             });
         }).start();
@@ -205,6 +220,8 @@ public class AskActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putBoolean("chosen", chosen);
         out.putString("draft", draft);
+        out.putString("attempted", attempted);
+        out.putParcelableArrayList("pending", pending);
         TextView status = findViewById(R.id.status);
         if (status != null) out.putCharSequence("status", status.getText());
         JSONArray saved = new JSONArray();
@@ -220,12 +237,18 @@ public class AskActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != PICK || result != RESULT_OK || data == null) return;
-        List<Uri> picked = new ArrayList<>();
+        ArrayList<Uri> picked = new ArrayList<>();
         if (data.getClipData() != null) {
             for (int i = 0; i < data.getClipData().getItemCount(); i++) picked.add(data.getClipData().getItemAt(i).getUri());
         } else if (data.getData() != null) {
             picked.add(data.getData());
         }
+        resolve(picked);
+    }
+
+    private void resolve(List<Uri> picked) {
+        pending = new ArrayList<>(picked);
+        controls();
         Context app = getApplicationContext();
         new Thread(() -> {
             // Each file's name and size come from its app, which can be slow; the limits apply back on the UI thread.
@@ -250,7 +273,8 @@ public class AskActivity extends Activity {
 
     /** Picked files join the message with the browser's limits; when several can't, the first reason shows. */
     private void add(List<Object[]> found) {
-        if (isFinishing() || isDestroyed()) return;
+        if (isFinishing() || isDestroyed()) return;  // A recreated dialog reads its pending files itself.
+        pending = null;
         String problem = null;
         for (Object[] file : found) {
             String name = (String) file[1];
@@ -278,11 +302,16 @@ public class AskActivity extends Activity {
     /** While sending, the files and buttons wait, as in the browser. */
     private void busy(boolean now) {
         sending = now;
-        for (int id : new int[] {R.id.send, R.id.attach}) {
-            findViewById(id).setEnabled(!now);
-            findViewById(id).setAlpha(now ? 0.45f : 1);  // The palette's custom backgrounds have no disabled look.
-        }
         showAttachments();
+    }
+
+    /** Send and Attach wait while a send runs or picked files are still being read. */
+    private void controls() {
+        boolean waiting = sending || pending != null;
+        for (int id : new int[] {R.id.send, R.id.attach}) {
+            findViewById(id).setEnabled(!waiting);
+            findViewById(id).setAlpha(waiting ? 0.45f : 1);  // The palette's custom backgrounds have no disabled look.
+        }
     }
 
     /** One row per file, its name and size as the browser shows them, with × to remove it. */
@@ -329,6 +358,7 @@ public class AskActivity extends Activity {
         View scroll = findViewById(R.id.attachments_scroll);
         scroll.getLayoutParams().height = list.getMeasuredHeight() > most ? most : ViewGroup.LayoutParams.WRAP_CONTENT;
         scroll.requestLayout();
+        controls();
     }
 
     /** The website's look in the account's day or night scheme, as in the chat widget. */

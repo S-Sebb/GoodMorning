@@ -72,6 +72,7 @@ GET_ROUTES = re.compile(
 POST_ROUTES = re.compile(
     r"(?:/api/notes(?:/sorted)?|/api/schedule/tick|/api/ideas/close|/api/about-me|/api/avatar(?:/upload/(?:day|night|profile))?|/api/(?:generate|regenerate)|/api/chat-uploads/[a-f0-9]{32}|/api/chats|/api/chats/[a-f0-9]{32}/(?:messages|seen|settings/[0-9]{1,9}/claim|(?:form|permission)/[A-Za-z0-9_]+/reply)|/api/jobs/[a-f0-9]{32}/(?:recover|(?:form|permission)/[A-Za-z0-9_]+/reply))"
 )
+MESSAGE_CHANGED = "An earlier version of this message was already sent. Check the conversation, then send the change as a new message."
 ATTACHMENT_GONE = "A file is no longer available. Remove it, then attach it again."
 # The chat widget's attachments, authorized by the app token and forwarded to /api/chat-uploads/<id>.
 APP_UPLOAD_ROUTE = re.compile(r"/api/app/chat-uploads/[a-f0-9]{32}")
@@ -151,6 +152,21 @@ def same_work(first, second):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def same_request(waiting, candidate):
+    """The same queued or active request, whatever its dispatch state or message content."""
+    ignored = ("dispatching", "content")
+    return isinstance(waiting, dict) and {
+        key: value for key, value in waiting.items() if key not in ignored
+    } == {key: value for key, value in candidate.items() if key not in ignored}
+
+
+def edited(earlier, candidate):
+    """Work saved before messages carried their content's digest is never called an edit."""
+    return None not in (earlier.get("content"), candidate.get("content")) and (
+        earlier["content"] != candidate["content"]
+    )
 
 
 class Gateway:
@@ -1445,21 +1461,18 @@ class Gateway:
             queue = self._prune_queue(self._read_queue(db), entry["enqueued"])
             if row:
                 current = json.loads(row[0])
-                if {
-                    key: value for key, value in current.items() if key != "dispatching"
-                } == {
-                    key: value
-                    for key, value in candidate.items()
-                    if key != "dispatching"
-                }:
+                if same_request(current, candidate):
                     self._write_queue(db, queue)
+                    if edited(current, candidate):
+                        return ("conflict", None, len(queue))
                     return ("active_duplicate", None, len(queue))
                 for index, waiting in enumerate(queue):
-                    if (
-                        waiting.get("kind") == kind
-                        and waiting.get("candidate") == candidate
+                    if waiting.get("kind") == kind and same_request(
+                        waiting.get("candidate"), candidate
                     ):
                         self._write_queue(db, queue)
+                        if edited(waiting["candidate"], candidate):
+                            return ("conflict", None, len(queue))
                         if duplicate is not None:
                             duplicate.append(waiting)
                         return ("queued_duplicate", index + 1, len(queue))
@@ -1471,11 +1484,12 @@ class Gateway:
                 return ("queued", len(queue), len(queue))
             if queue:
                 for index, waiting in enumerate(queue):
-                    if (
-                        waiting.get("kind") == kind
-                        and waiting.get("candidate") == candidate
+                    if waiting.get("kind") == kind and same_request(
+                        waiting.get("candidate"), candidate
                     ):
                         self._write_queue(db, queue)
+                        if edited(waiting["candidate"], candidate):
+                            return ("conflict", None, len(queue))
                         if duplicate is not None:
                             duplicate.append(waiting)
                         return ("queued_duplicate", index + 1, len(queue))
@@ -1610,7 +1624,7 @@ class Gateway:
         attachments = attachment_ids(body)
         if attachments:
             # A queued message is acknowledged before the backend reads it, so its files must exist now.
-            status, _, found = self.proxy(
+            status, upstream, found = self.proxy(
                 identifier,
                 host,
                 "/api/chat-uploads-check?ids=" + ",".join(attachments),
@@ -1619,7 +1633,13 @@ class Gateway:
                 {},
                 internal=True,
             )
-            if status != 200 or json.loads(found)["missing"]:
+            if status != 200:
+                return (
+                    status,
+                    upstream,
+                    found,
+                )  # The check itself failed; nothing is known missing.
+            if json.loads(found)["missing"]:
                 return (
                     400,
                     {"Content-Type": "application/json"},
@@ -1635,6 +1655,10 @@ class Gateway:
             "host": host,
             "chat": chat,
             "request": request,
+            # The same message ID again with other words or files is an edit, never a duplicate to drop.
+            "content": hashlib.sha256(
+                json.dumps([body["text"], attachments]).encode()
+            ).hexdigest()[:32],
             "dispatching": True,
         }
         language = self.accounts.website_language(identifier) or ui.current()
@@ -1695,6 +1719,12 @@ class Gateway:
         )
         if action in ("queued", "queued_duplicate"):
             return self.queued_response("chat", candidate, position, depth)
+        if action == "conflict":
+            return (
+                409,
+                {"Content-Type": "application/json"},
+                json.dumps({"error": ui.text(MESSAGE_CHANGED)}).encode(),
+            )
         if action == "full":
             return (
                 429,
