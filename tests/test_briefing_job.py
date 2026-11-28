@@ -15,6 +15,7 @@ from unittest.mock import patch
 from support import TEMP_ROOT, FakeChamber, ImmediateThread, complete_profile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings import briefing_guides
 from goodmorning.briefings.briefing_job import (
     act,
@@ -346,13 +347,25 @@ class JobTests(unittest.TestCase):
 
     def test_evening_outlook_placeholder_is_filled_by_code(self):
         card = ["outlook", 10, 14, "cloud", ["dry"], None, None, [["jacket"]]]
+        frame = {
+            "start": "2026-10-12T06:00",
+            "past": 0,
+            "hours": [[12, 5, None]] * 18,
+            "sun": [],
+            "night": [],
+            "snow": False,
+            "links": {
+                "forecast": "https://open-meteo.com/en/docs#api_response",
+                "air": "https://open-meteo.com/en/docs/air-quality-api#api_response",
+            },
+        }
 
         def reads(commands):
             return [
                 {
                     "command": command,
                     "exit": 0,
-                    "output": {"outlook": card}
+                    "output": {"outlook": card, "frame": frame}
                     if command.endswith("--json")
                     else "Dry.",
                 }
@@ -364,9 +377,17 @@ class JobTests(unittest.TestCase):
                 self.root, self.identifier, "weather --day 2026-10-12", [{"exit": 0}]
             )
         section = ["weather", [["outlook"]], "Sleep well.", "Weather tomorrow"]
+        filled = with_weather_frame(self.root, self.identifier, section, "en")
         self.assertEqual(
-            with_weather_frame(self.root, self.identifier, section, "en"),
-            ["weather", [card], "Sleep well.", "Weather tomorrow"],
+            filled, ["weather", [card + [frame]], "Sleep well.", "Weather tomorrow"]
+        )  # Tomorrow's hours travel with the card, so the page charts them.
+        native.validate(
+            {
+                "v": 2,
+                "greeting": "Rain tomorrow",
+                "opening": "Evening.",
+                "sections": [filled],
+            }
         )
         self.assertEqual(
             with_weather_frame(
@@ -866,7 +887,7 @@ class JobTests(unittest.TestCase):
             self.identifier,
             "ses_fixture",
             "finish",
-            {"closing": "Take care."},
+            {},
         )
         self.assertTrue(receipt["saved"])
         self.assertFalse(
@@ -965,11 +986,14 @@ class JobTests(unittest.TestCase):
                 raise OSError("Synthetic interrupted receipt")
             return result
 
-        with patch(
-            "goodmorning.briefings.briefing_preflight.amend", side_effect=interrupted
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=interrupted,
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                answer(self.root, self.job, payload)
+            answer(self.root, self.job, payload)
         self.assertIn("- [x] Ranking", path.read_text())
         self.assertTrue(
             json.loads(context_path(self.root, self.identifier).read_text())["awaiting"]
@@ -1154,11 +1178,13 @@ class JobTests(unittest.TestCase):
             },
         )
         act(self.root, self.identifier, "ses_fixture", "skip", {"position": 1})
-        with patch.object(
-            state, "save_state", side_effect=OSError("Synthetic index interruption")
+        with (
+            patch.object(
+                state, "save_state", side_effect=OSError("Synthetic index interruption")
+            ),
+            self.assertRaisesRegex(ValueError, "state_unavailable"),
         ):
-            with self.assertRaisesRegex(ValueError, "state_unavailable"):
-                act(self.root, self.identifier, "ses_fixture", "finish", {})
+            act(self.root, self.identifier, "ses_fixture", "finish", {})
         self.chamber.idle()
         self.assertEqual(self.app.status(self.identifier)["state"], "stopped")
         page = self.app.page("2026-10-11", "gm", False).decode()
@@ -2193,13 +2219,15 @@ class JobTests(unittest.TestCase):
                 ],
             },
         )
-        with patch.object(
-            state,
-            "ensure_daily_line",
-            side_effect=OSError("Synthetic marker interruption"),
+        with (
+            patch.object(
+                state,
+                "ensure_daily_line",
+                side_effect=OSError("Synthetic marker interruption"),
+            ),
+            self.assertRaises(ValueError),
         ):
-            with self.assertRaises(ValueError):
-                act(self.root, identifier, "ses_replacement", "finish", {})
+            act(self.root, identifier, "ses_replacement", "finish", {})
         source = self.root / "daily/2026-10-11.gm.json"
         saved = source.read_bytes()
         self.assertIn("ses_fixture", (self.root / "daily/2026-10-11.md").read_text())
@@ -2254,11 +2282,14 @@ class JobTests(unittest.TestCase):
                 raise OSError("Synthetic lost receipt")
             return result
 
-        with patch(
-            "goodmorning.briefings.briefing_preflight.amend", side_effect=interrupted
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=interrupted,
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                answer(self.root, self.job, payload)
+            answer(self.root, self.job, payload)
         self.chamber.idle()
         identifier, _ = self.regenerate()
         self.assertTrue(

@@ -88,9 +88,11 @@ write agent-owned cumulative drafts. Check exits and `error`/`next` after every 
    Code itself skips Today when its read has no outcome cards and the user reported
    nothing, and an evening Tasks or Reminders position whose read has 0 rows (and
    no errands); the model never receives those positions.
-4. **finish:** `{"closing":"…"}` or `{}` after every position is resolved. A v2
-   edition finishes with `{"greeting":"…","opening":"…"}` plus an optional
-   closing, written from the published sections (`docs/briefing-format.md`).
+4. **finish:** `{}` after every position is resolved. A v2 edition finishes with
+   `{"greeting":"…","opening":"…"}`, the headline and the hello above it, written
+   from the published sections (`docs/briefing-format.md`). New editions have no
+   closing line. Code rejects a headline or hello naming a time, temperature or
+   weather that no published section shows, so a failed read never feeds them.
    Code verifies owner/session/date/edition/exact preview, saves native JSON/run
    marker, and repairs its derived index. A snapshot alone never proves completion.
    New v2 editions copy no tasks to daily checklists. Already-published v1 previews
@@ -98,10 +100,9 @@ write agent-owned cumulative drafts. Check exits and `error`/`next` after every 
 
 Every finish receipt and Sunday's letter read carry `memory`, the note
 the secretary keeps about the user (`docs/workflows/secretary.md`, *Memory*), when
-memory is on and the note has text. Only the evening greeting or opening, the morning opening,
-an optional closing and the letter's sign-off may lightly mention it, and only an
-item the note dates today or tomorrow; the morning headline, sections, notes and
-progress never use it, and it never adds a closing on its own. After an evening save (not a
+memory is on and the note has text. Only the hello (`opening`) and the letter's
+sign-off may lightly mention it, and only an item the note dates today or
+tomorrow; the headline, sections and progress never use it. After an evening save (not a
 regeneration) with memory on, the finish receipt also carries the note and the
 user's chat messages since the last tidy and `activity`, the last 14 days of
 check-ins and record changes (`docs/secretary-memory.md`): the agent folds in what
@@ -164,7 +165,7 @@ completion or execution; authorized unrelated record changes retain their own sc
 - Schema/content errors: fix only unpublished input using returned field/line errors.
   Source conflicts: reread affected rows, never rewrite immutable sections. Identical
   published-position retries reuse their result. Interrupted final save: inspect,
-  then retry `finish` only in the same job with its exact document/closing. Matching
+  then retry `finish` only in the same job with its exact document. Matching
   saves/run markers are verified, not rewritten; unknown mutations are never blindly replayed.
 
 ## Presentation and delivery
@@ -189,7 +190,7 @@ After verified `finish`, do not recap sections or append an invitation in chat;
 use its `url` as a relative Markdown link. No hostname is needed. Do not search
 ports, accounts, test runners or other runtimes to construct a URL; a domain in
 documentation is not this request's website origin.
-The saved page contains the greeting, findings and closing. A failed collection
+The saved page contains the hello, headline and findings. A failed collection
 supports reporting unavailable data, not inventing a retry page, button or future
 recovery. Offer only a recovery action present in the actual receipt or website.
 

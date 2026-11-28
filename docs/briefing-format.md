@@ -6,20 +6,22 @@ them; legacy section/checklist rules do not govern new tasks.
 
 ## Document and sections
 
-Required root keys: `v:2`, `greeting`, `opening`, `sections`. Optional: `closing`,
-`lang` (selected language tag). No other keys. Strings are plain UTF-8 text, not
+Required root keys: `v:2`, `greeting`, `opening`, `sections`. Optional: `lang`
+(selected language tag), and `closing` in editions saved before #372 (new ones
+have none and the page no longer shows it). No other keys. Strings are plain UTF-8 text, not
 Markdown/HTML; no fences, duplicate keys, comments, trailing commas or NaN.
 The filename supplies date/edition; do not repeat internal IDs in visible prose.
 
-In a morning edition, `greeting` is the page's big headline: one line naming
-today's most important item (a deadline, an appointment or a weather extreme),
-at most 60 characters in English or 30 in Chinese, never a hello, memory or
-filler. Code rejects a longer or multi-line headline when the edition is saved;
-editions saved earlier keep the old 350-character limit. The warm hello and the
-user's name go in `opening`. In an evening edition, `greeting` is a short
-hello in the saved tone under the same one-line limit, and `opening` is one or
-two sentences about tonight, naming what matters most in the published sections
-(never a list of the sections).
+In both editions `greeting` is the page's big headline: one line naming the
+one or two things that matter most (morning: today's deadline, first appointment
+or weather extreme; evening: tomorrow's clash, first appointment, deadline or
+weather extreme, or what the user finished today), at most 60 characters in
+English or 30 in Chinese, never a hello, memory or filler. `opening` is the
+one-line hello above it in the saved tone (at most 80 characters in English or
+40 in Chinese), the only place for the user's name; it repeats nothing from the
+headline. Code rejects a longer or multi-line headline or hello, and one naming a
+time, temperature or weather that no published section shows, when the edition is
+saved; editions saved earlier keep the old 350-character limits.
 
 Each section is `[type,blocks,note?,title?]`. Omit trailing optional fields.
 Types: `schedule`, `tasks`, `attention`, `today`, `weather`, `news`, plus the
@@ -30,8 +32,9 @@ evening defaults to Today, Weather tomorrow, Schedule, Tasks, Reminders. A quiet
 (no Today outcome cards and nothing reported) has no Today section: code skips it, and an evening
 Tasks or Reminders read with 0 rows. Omit empty optional sections. A material failed retrieval is unavailable, not an empty/free day.
 Override section titles for the selected language or a different news window;
-published titles must match the saved browser plan. Notes are grounded takeaways,
-not repeated cards or news facts. Use `""` for note when only overriding title.
+published titles must match the saved browser plan. New v2 editions have no
+section notes: the note stays `""` (code drops any other text), and the page no longer
+shows the notes of older editions.
 
 ## Source-linked blocks
 
@@ -58,29 +61,20 @@ facts. Title and detail are not part of source validation.
   and free of project prefixes (the project heading already shows the project).
   Leave detail empty when no grounded why/state exists. Material vagueness means a
   missing object, filler opener, non-imperative title or `etc.` fog — not mere punctuation.
-  Add a short section note in the saved tone (default warm and helpful), naming the top 1–3 project groups and the next
-  useful step (for example which group to pick today); do not repeat every card.
-  A project's memory entry (`projects` on the receipt) may shape the note's wording
-  only; facts, steps, dates and progress come from the read.
+  A project's memory entry (`projects` on the receipt) may shape wording only;
+  facts, steps, dates and progress come from the read.
 - `["events",[[event_or_draft_id,revision,date,time,title,place,preparation],...]]`:
   only in Schedule. Code supplies saved events and confirmed TBC drafts;
   retain timezone in adjacent prose and actual dates.
   Preparation is concise attendee requirements only, never meeting-invitation
   boilerplate (join instructions, Meeting IDs, help/meeting-options links,
   system references or privacy footers). Join via the original invitation.
-  Add a short section note in the saved tone (default warm and helpful): for an
-  empty day say only that no appointments are saved for that day, without
-  claiming free time or availability; for a non-empty day name the count and
-  earliest time plus the single most useful preparation; use plain words only,
-  no mention of windows, glances, TBC, timed focus, or code blocks; do not
-  repeat every card.
 - `["decisions",[[entry_draft_or_calendar_id,revision,title,detail],...]]`: only in Reminders.
   These are actual pending questions, unreviewed material or due reviews.
   Code already humanizes calendar times (`Fri 23 Oct 11:00–12:00`) and uses
   `Canceled:`/`Updated:` prefixes instead of raw ISO/status dumps. Keep titles
   exact; details may be clarified for display but must stay grounded in the
-  returned source/time. Add a brief note with the count and the single next
-  action (for example review with the secretary); never paste raw timestamps.
+  returned source/time; never paste raw timestamps.
 
 IDs/revisions are hidden data references, never visible titles. One actionable
 card per occurrence; Today may separately report its historical outcome. A task
@@ -116,8 +110,9 @@ conflict, reread affected records; never infer progress or alter immutable secti
 - `["outlook",low,high,icon,sky,compare,alert,bring]`: the evening's Weather
   tomorrow card, copied from the weather read's `outlook`. Publish the
   placeholder `[["outlook"]]` alone in that section; code fills it, and the page
-  writes every fact in the website language. The note is one closing line
-  without numbers or times.
+  writes every fact in the website language. Its optional ninth field is
+  tomorrow's hourly weather frame, saved by code with the card so the page charts
+  the hours the card sums up; without it the card shows only the range.
 - `["letter",week,counts]`: only, and alone, in the `letter` section; code
   builds it when the weekly letter is published (`docs/weekly-letters.md`).
   `counts` is `[finished, habits, ideas]`, or null when the letter could not be
@@ -130,8 +125,8 @@ conflict, reread affected records; never infer progress or alter immutable secti
 - `["news",category,[[headline,summary,sources],...],country?]`: retain every
   selected story and all citations. Sources are nonempty `[[label,url],...]` with
   absolute HTTP(S) URLs and no credentials. Country is an optional uppercase
-  two-letter code, independent of translated category. Assessments belong in note,
-  not the reported summary. Default news title is the job's as-of time; override
+  two-letter code, independent of translated category. Keep assessments out of the
+  reported summary. Default news title is the job's as-of time; override
   titles for other windows/languages.
 
 Use JSON double quotes. Limits: 150,000 UTF-8 bytes, 1–80 sections, 1–100 blocks
