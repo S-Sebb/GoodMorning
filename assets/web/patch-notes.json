@@ -1,6 +1,76 @@
 {
   "notes": [
     {
+      "version": "0.82.0",
+      "date": "2026-11-29",
+      "author": "GoodMorning agent",
+      "title_en": "Tick off your day ✅",
+      "title_zh": "今天的事，一件件勾掉 ✅",
+      "changes": [
+        {
+          "category": "Added",
+          "en": [
+            "Schedule's Day view shows the day's events beside a tick-off list of routines and to-dos, with progress.",
+            "Routines and to-dos can have a time of day, like 08:00 or In the evening; timed ones come first.",
+            "Repeats can skip months, like the 1st of every other month.",
+            "Your secretary can change website settings in chat; linking or unlinking a phone and signing out still need your tap.",
+            "With the app's next update, a Today widget lets you tick off today's routines and to-dos, even offline."
+          ],
+          "zh": [
+            "日程的「日」视图里，一边是当天的日程，一边是例行事项和待办的清单，勾掉就好，还会显示进度。",
+            "例行事项和待办都能设个时间，像 08:00 或「晚上」，设了时间的会排在前面。",
+            "重复现在可以隔几个月来一次，像「每隔一个月的 1 号」。",
+            "在聊天里就能让秘书帮你改网站设置；关联或取消关联手机、退出登录，还是得你亲自点一下。",
+            "应用下次更新后，会多一个「今天」小组件，今天的例行事项和待办都能在上面勾掉，断网时也行。"
+          ]
+        },
+        {
+          "category": "Changed",
+          "en": [
+            "Briefings look cleaner: your secretary and a headline on top, big weather numbers, one chart and cards.",
+            "Settings and Account are now four short pop-ups: Appearance, Notifications, Phones and Account.",
+            "If your browser blocks notifications, the Notifications pop-up warns you and says how to allow them.",
+            "Weekly letters are named by month, like \"First week of November\".",
+            "Starting a briefing shows progress at once, and Regenerate briefing sits beside the section tabs.",
+            "Notices about new chats, deleted files and errors now say clearly what happened and what to do.",
+            "Switching between pages is smoother.",
+            "With the app's next update, the chat widget follows your latest chat, attaches files and, after your tap, changes language, notifications or linked phones.",
+            "With the app's next update, the secretary sits higher in the app icon, and the weather widget reads \"Today's high · low\"."
+          ],
+          "zh": [
+            "早报和晚报的样子更清爽了：最上面是秘书和一行头条，下面是大号的天气数字、一张图表和各个卡片。",
+            "「设置」和「账号」现在分成四个小弹窗：「外观」「通知」「手机」和「账号」。",
+            "浏览器拦住通知时，「通知」弹窗会给出提醒，并告诉你怎么允许。",
+            "每周来信现在按月份取名，像「11月第1周」。",
+            "开始生成简报时，进度条会马上出现，「重新生成简报」按钮也挪到了章节标签旁边。",
+            "关于开始新对话、文件被删除和出错的提示，现在都说清了发生了什么、接下来该怎么办。",
+            "切换页面更顺了。",
+            "应用下次更新后，聊天小组件会接着你最近的那段对话，能添加附件，你点一下之后还能改语言、通知或已关联的手机。",
+            "应用下次更新后，秘书在应用图标里会往上挪一点，天气小组件也会写成「今日最高 · 最低」。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "The chat now tells you when a waiting message can't be sent, instead of dropping it quietly.",
+            "A briefing saves even if you closed one of its ideas while it was being prepared.",
+            "In Chinese chats, to-do titles are saved in Chinese, not sometimes in English.",
+            "Your secretary's first chat line now usually answers you, not its instructions.",
+            "Header pop-ups stay on screen on tablets, and page labels fit their highlight on narrow phones.",
+            "With the app's next update, the server picker explains secure-connection failures, and offline quick notes send reliably."
+          ],
+          "zh": [
+            "排队中的聊天消息发不出去时，聊天会告诉你，不会再悄悄丢掉。",
+            "简报还在准备时，就算你关掉了里面的一条灵感，简报也能正常保存。",
+            "中文聊天里，秘书保存的待办标题现在都是中文，不会再偶尔冒出英文。",
+            "聊天里秘书的第一句，现在通常直接回你的话，不再说它在读说明。",
+            "平板上的顶栏弹窗不会再跑出屏幕，很窄的手机上，选中页面的文字也能待在高亮里。",
+            "应用下次更新后，安全连接失败时，服务器选择会告诉你，断网时写下的速记也会稳稳发出去。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.81.0",
       "date": "2026-11-19",
       "author": "GoodMorning agent",
