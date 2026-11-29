@@ -1782,6 +1782,58 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.chamber.calls, [])
 
 
+class WidgetReportTests(unittest.TestCase):
+    def test_a_report_the_lock_was_busy_for_goes_again_and_only_a_gone_one_stops(self):
+        """The gateway resends a widget outcome unless the backend answers 404 (its request or
+        conversation is gone), so a busy settings lock must not answer like a refusal."""
+        from urllib.request import Request, urlopen
+
+        from support import start_server
+
+        from goodmorning.runtime_files import runtime_lock
+
+        temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(temp.cleanup)
+        runtime, chat, key = Path(temp.name), "c" * 32, "k" * 43
+        (runtime / "browser-chats").mkdir()
+        (runtime / "browser-chats" / "chats.json").write_text(
+            json.dumps(
+                {chat: {"id": chat, "session": "ses_x", "state": "idle", "turns": []}}
+            )
+        )
+        with patch("builtins.print"):
+            server = start_server(
+                BrowserApp(runtime, MockChamber(runtime)),
+                gateway_key=key,
+                public_origins=("https://gm.example",),
+            )
+        self.addCleanup(server.shutdown)
+        report = {"setting": "language", "page": "p" * 32, "ok": True, "operation": "o"}
+
+        def applied(conversation):
+            request = Request(
+                f"http://127.0.0.1:{server.server_port}/api/chats/{conversation}/settings/1/applied",
+                data=json.dumps(report).encode(),
+                headers={
+                    "Authorization": "Bearer " + key,
+                    "X-GoodMorning-Origin": "https://gm.example",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(request) as response:
+                    return response.status
+            except HTTPError as error:
+                with error:
+                    return error.code
+
+        self.assertEqual((applied("d" * 32), applied(chat)), (404, 404))
+        # Held past the report's two-second wait.
+        with runtime_lock(runtime, ".website-settings.lock"):
+            self.assertEqual(applied(chat), 503)
+
+
 class DroppedRouteTests(HTTPFixture):
     def test_a_local_page_cannot_report_a_dropped_message(self):
         """Only the gateway's own authentication reaches the route; the local viewer's CSRF token doesn't."""

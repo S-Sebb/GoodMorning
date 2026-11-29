@@ -1038,8 +1038,9 @@ class Gateway:
             )
         )
 
-    def app_chat(self, user, body):
-        """A message from the chat widget: continues a conversation or starts one, through the usual queue."""
+    def app_chat(self, user, body, link=None):
+        """A message from the chat widget on the linked phone `link`: continues a conversation or
+        starts one, through the usual queue."""
         from goodmorning.web.briefing_chat import identifier as chat_id
 
         host = next(iter(self.hosts))
@@ -1065,7 +1066,7 @@ class Gateway:
             )
         # The widget has no page, so the gateway holds the turn's page token and applies its settings.
         payload["page"] = self.widget_page(user, chat, request)
-        payload["targets"] = self.widget_targets(user)
+        payload["targets"] = self.widget_targets(user, link)
         if "attachments" in body:
             # Files the phone sent first to /api/app/chat-uploads, in this account's own backend.
             payload["attachments"] = body["attachments"]
@@ -1101,10 +1102,11 @@ class Gateway:
         message = json.dumps([user, chat, turn]).encode()
         return hmac.new(self.widget_key(), message, hashlib.sha256).hexdigest()[:32]
 
-    def widget_candidates(self, user, setting):
+    def widget_candidates(self, user, setting, sender=None):
         """What a widget request may change for a setting, each (name, reference, write): the
         reference names one device or phone for good, so another later given the same name never
-        matches it, and reveals nothing of its ID; the write runs inside the caller's transaction."""
+        matches it, and reveals nothing of its ID; the write runs inside the caller's transaction.
+        The phone that sent the request (`sender`) is never "another device" to turn off."""
         key = self.widget_key()
 
         def ref(kind, identifier):
@@ -1138,16 +1140,18 @@ class Gateway:
                 ),
             )
             for item in app_link.links(self.accounts, user)
-            if item["notifies"]
+            if item["id"] != sender
+            and item["notifies"]
             and any(item["settings"].get(kind) for kind in web_push.KINDS)
         ]
 
-    def widget_targets(self, user):
-        """The devices and phones a widget message may name, as the pop-ups list them."""
+    def widget_targets(self, user, sender=None):
+        """The devices and phones a widget message from the linked phone `sender` may name, as the
+        pop-ups list them; the helper accepts no other."""
         return {
             key: [
                 {"name": name, "ref": ref}
-                for name, ref, _ in self.widget_candidates(user, setting)
+                for name, ref, _ in self.widget_candidates(user, setting, sender)
             ][:40]
             for key, setting in (
                 ("devices", "device_notifications_off"),
@@ -1193,15 +1197,14 @@ class Gateway:
                 if now - entry["at"] < 7 * 86400
             }
             if claimed["operation"] not in operations:
-                change = (
-                    self.widget_change(
-                        user, claimed["setting"], claimed["value"], claimed["target"]
-                    )
-                    if now <= claimed["deadline"]
-                    else None
+                change = self.widget_change(
+                    user, claimed["setting"], claimed["value"], claimed["target"]
                 )
-                if change:
+                # Read again after resolving, which takes time: no write starts past the deadline.
+                if change and time.time() <= claimed["deadline"]:
                     change[1](db)
+                else:
+                    change = None
                 operations[claimed["operation"]] = {
                     "chat": chat,
                     "seq": claimed["seq"],
@@ -1217,8 +1220,9 @@ class Gateway:
             return operations[claimed["operation"]]
 
     def widget_report(self, user, operation, entry):
-        """Tells the backend an operation's recorded outcome, for the website card; True once it took
-        it, or refused it for good (its request or conversation is gone), so it isn't sent again."""
+        """Tells the backend an operation's recorded outcome, for the website card, and records the
+        answer: "accepted", or "refused" for good (404: its request or conversation is gone), so it
+        isn't sent again. None when it should go again (a busy backend, 5xx, no answer)."""
         code, _, _ = self.proxy(
             user,
             next(iter(self.hosts)),
@@ -1235,8 +1239,9 @@ class Gateway:
             {},
             internal=True,
         )
-        if code != 200 and not 400 <= code < 500:
-            return False
+        if code not in (200, 404):
+            return None
+        reported = "accepted" if code == 200 else "refused"
         if code != 200:
             logging.getLogger(__name__).warning(
                 "Widget setting report refused (%s)", code
@@ -1249,12 +1254,20 @@ class Gateway:
             ).fetchone()
             operations = json.loads(row[0]) if row else {}
             if operation in operations:
-                operations[operation]["reported"] = True
+                operations[operation]["reported"] = reported
                 db.execute(
                     "UPDATE metadata SET value=? WHERE key=?",
                     (json.dumps(operations), key),
                 )
-        return True
+        return reported
+
+    def widget_settled(self, user, operation, entry):
+        """The changed target's name once the backend accepted the outcome, None when nothing changed
+        or the website can't show it; raises while the report should go again."""
+        reported = entry.get("reported") or self.widget_report(user, operation, entry)
+        if not reported:
+            raise RuntimeError("Widget setting report not taken")
+        return entry["name"] if reported == "accepted" else None
 
     def widget_operations(self, user):
         """The recorded widget operations, by ID."""
@@ -1333,16 +1346,22 @@ class Gateway:
         ):
             return None
         entry = self.widget_commit(user, chat, claimed | {"turn": item["from_turn"]})
-        # Done only once the backend took the outcome too; otherwise another tap reports it again.
-        if not self.widget_report(user, claimed["operation"], entry):
-            raise RuntimeError("Widget setting report not taken")
-        return entry["name"]
+        # Done only once the backend accepted the outcome too; otherwise another tap reports it again.
+        return self.widget_settled(user, claimed["operation"], entry)
 
     def widget_confirmation(self, user, chat, status):
         """The newest change asked for from the widget, for the phone to show as a row to tap once its
         reply has ended, naming the one target it would change."""
+        # One whose outcome the backend refused for good waits for nothing: another tap only says so.
+        settled = {
+            entry["seq"]
+            for entry in self.widget_operations(user).values()
+            if entry["chat"] == chat and entry.get("reported")
+        }
         for item in reversed(self.widget_requests(status)):
             action = item["action"]
+            if action["seq"] in settled:
+                continue
             change = self.widget_change(
                 user, action["setting"], action["value"], action.get("ref")
             )
@@ -1399,11 +1418,7 @@ class Gateway:
             if recorded:
                 # Written before: a replay writes nothing and shows the recorded outcome, so a tap
                 # after a lost answer or a sync's report still says done; one not reported yet is now.
-                operation, entry = recorded
-                if entry.get("reported") or self.widget_report(user, operation, entry):
-                    name = entry["name"]
-                else:
-                    raise RuntimeError("Widget setting report not taken")
+                name = self.widget_settled(user, *recorded)
             else:
                 status = self.chat_status(user, chat)
                 item = next(
@@ -3077,7 +3092,9 @@ def handler_for(gateway):
             gateway.backend(user)
             handler = {
                 "/api/app/generate": gateway.app_generate,
-                "/api/app/chat": gateway.app_chat,
+                "/api/app/chat": lambda user, body: gateway.app_chat(
+                    user, body, self.app_link
+                ),
                 "/api/app/confirm": gateway.app_confirm,
                 "/api/app/note": gateway.app_note,
                 "/api/app/notes/sort": gateway.app_sort,

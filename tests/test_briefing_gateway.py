@@ -1668,8 +1668,11 @@ class GatewayTests(GatewayFixture):
             (self.id, "/api/chats", "secretary", "Plan my day", "widget"),
         )
         self.assertRegex(new["id"], "^[a-f0-9]{32}$")
-        # With the account's names as the pop-ups list them, and the gateway's own page token, hashed.
-        self.assertEqual(new["targets"], self.gateway.widget_targets(self.id))
+        # With the account's names as the pop-ups list them for this phone, and the gateway's own page
+        # token, hashed.
+        self.assertEqual(
+            new["targets"], self.gateway.widget_targets(self.id, waiting_id)
+        )
         self.assertRegex(new["page_hash"], "^[a-f0-9]{64}$")
         with self.store.db() as db:
             (waiting,) = self.gateway._read_queue(db)
@@ -3535,7 +3538,7 @@ class GatewayTests(GatewayFixture):
                 )
             )
 
-        def widget_turn(identifier, user=None):
+        def widget_turn(identifier, user=None, sender=None):
             # What app_chat sends: the gateway's own token for this account's turn, hashed.
             token = self.gateway.widget_page(user or self.id, chat, identifier)
             return {
@@ -3545,7 +3548,7 @@ class GatewayTests(GatewayFixture):
                 "source": "widget",
                 "page": hashlib.sha256(token.encode()).hexdigest(),
                 # As app_chat lists them with the message.
-                "targets": self.gateway.widget_targets(user or self.id),
+                "targets": self.gateway.widget_targets(user or self.id, sender),
             }
 
         def ask(setting, value):
@@ -3565,6 +3568,8 @@ class GatewayTests(GatewayFixture):
                     json.dumps({"state": state["chat"], "messages": messages}).encode(),
                 )
             seq = int(path.split("/")[-2])
+            if path.endswith("/applied"):
+                state["reports"] = state.get("reports", 0) + 1
             if path.endswith("/applied") and state.get("report"):
                 return state["report"], {}, b"{}"
             try:
@@ -3685,10 +3690,11 @@ class GatewayTests(GatewayFixture):
 
         # A report the backend doesn't take is not "Done."; the change was written once and recorded,
         # so another tap only reports it, even after the user chose otherwise...
-        for retry in ("tap", "sync"):
-            with self.subTest(retry=retry):
+        # A busy settings lock once answered 400, like a refusal.
+        for retry, code in (("tap", 400), ("tap", 503), ("sync", 500)):
+            with self.subTest(retry=retry, code=code):
                 seq = ask("language", "zh-CN")
-                state["report"] = 500
+                state["report"] = code
                 self.assertEqual(tap(seq), 503)
                 self.assertEqual(
                     (self.store.website_language(self.id), states()[-1]),
@@ -3708,6 +3714,35 @@ class GatewayTests(GatewayFixture):
                 self.assertEqual(
                     (self.store.website_language(self.id), states()[-1]), ("en", "used")
                 )
+
+        # A report refused for good (its conversation is gone) is not "Done." and never goes again.
+        seq = ask("language", "zh-CN")
+        state["report"] = 404
+        self.assertEqual(tap(seq), 409)
+        del state["report"]
+        reports = state["reports"]
+        self.assertIsNone(offered())
+        self.assertEqual((tap(seq), state["reports"]), (409, reports))
+        self.store.website_language(self.id, "en")
+
+        # A claim that lapses while its target is resolved writes nothing: the deadline is read again
+        # just before the write.
+        seq = ask("language", "zh-CN")
+        clock, resolve = [time.time()], self.gateway.widget_change
+
+        def slow(*args):
+            found = resolve(*args)
+            clock[0] += 11 * 60
+            return found
+
+        with (
+            patch.object(self.gateway, "widget_change", slow),
+            patch("goodmorning.security.briefing_gateway.time.time", lambda: clock[0]),
+        ):
+            self.assertEqual(tap(seq), 409)
+        self.assertEqual(
+            (self.store.website_language(self.id), states()[-1]), ("en", "failed")
+        )
 
         # The same operation committed twice, as by a tap and a retry racing, writes once; and none
         # is written past its deadline, checked inside the write.
@@ -3776,7 +3811,7 @@ class GatewayTests(GatewayFixture):
         def link(user, name):
             paired = app_link.pair(self.store, name)
             app_link.confirm(self.store, user, paired["code"])
-            app_link.claim(self.store, paired["secret"])
+            return app_link.claim(self.store, paired["secret"])
 
         for user, name in (
             (self.id, "Pixel 8"),
@@ -3855,6 +3890,17 @@ class GatewayTests(GatewayFixture):
         )
         self.assertIsNone(offered())
         self.assertEqual(states()[-1], "used")
+
+        # The phone a request comes from is never "another device": it can't turn its own off.
+        own = link(self.id, "Pixel 9")
+        app_link.verify(self.store, own["token"], notifies=True)
+        app_link.settings(self.store, self.id, own["id"], web_push.DEFAULTS)
+        turns(widget_turn("t8", sender=own["id"]))
+        with self.assertRaisesRegex(ValueError, "^invalid_value"):
+            ask("device_notifications_off", "Pixel 9")
+        turns(widget_turn("t9"))  # From another phone, it is one to turn off.
+        seq = ask("device_notifications_off", "Pixel 9")
+        self.assertEqual(offered()["name"], "Pixel 9")
 
 
 if __name__ == "__main__":

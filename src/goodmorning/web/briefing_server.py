@@ -2686,9 +2686,21 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     # Only the gateway applies widget requests; a page never reports one.
                     if not gateway_key:
                         return self.respond({"error": "Forbidden"}, 403)
-                    return self.respond(
-                        app.chats.setting_applied(applied[1], int(applied[2]), body)
-                    )
+                    try:
+                        result = app.chats.setting_applied(
+                            applied[1], int(applied[2]), body
+                        )
+                    except ValueError as error:
+                        # The gateway sends a report again unless it is gone for good (404).
+                        if str(error).startswith("runtime_busy"):
+                            return self.respond({"error": "busy"}, 503)
+                        if str(error) in (
+                            "Unknown conversation",
+                            "Unknown settings request",
+                        ):
+                            return self.respond({"error": "gone"}, 404)
+                        raise
+                    return self.respond(result)
                 chat_seen = re.fullmatch(r"/api/chats/([a-f0-9]{32})/seen", path)
                 if chat_seen:
                     return self.respond(app.chats.seen(chat_seen[1]))
