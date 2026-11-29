@@ -783,10 +783,18 @@ CONFIRM = {
     ],
     "zh-CN": [
         ("language", "English", "把网站语言改成 English", 200, "改好了。"),
+        (
+            "device_notifications_off",
+            "Work laptop",
+            "关掉 Work laptop 上的通知",
+            409,
+            NOT_CHANGED["zh-CN"],
+        ),
         ("unlink_phone", "Pixel 8", "取消关联 Pixel 8", 503, "改好了。"),
     ],
 }
-ROW = {"en": "{} · Tap to confirm ›", "zh-CN": "{} · 点一下确认 ›"}
+# "Tap to confirm ›" never wraps apart.
+ROW = {"en": "{} · Tap\u00a0to\u00a0confirm\u00a0›", "zh-CN": "{} · 点一下确认 ›"}
 TITLE = {"en": "{}?", "zh-CN": "{}？"}
 LATER = {"en": "Not now", "zh-CN": "先不用"}
 
@@ -882,6 +890,7 @@ def confirm(device, fake, check):
             if answer == 503:
                 # The write failed: the panel says to tap again and keeps the button, which then works.
                 retry = device.find(lambda text: text == RETRY[language], timeout=15)
+                device.screenshot(f"confirm-retry-{tag}")
                 again = next(
                     (
                         node
@@ -899,6 +908,7 @@ def confirm(device, fake, check):
                     device.tap(again)
                     taps = 2
             result = device.find(lambda text: text == done, timeout=15)
+            device.screenshot(f"confirm-result-{tag}")
             check(
                 f"the button ({tag}) sends the confirmation and says "
                 + ("it is not changed" if answer == 409 else "it is done"),

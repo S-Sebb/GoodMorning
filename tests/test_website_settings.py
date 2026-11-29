@@ -306,6 +306,13 @@ class WebsiteSettingsTests(unittest.TestCase):
         self.assertEqual((code, receipt["error"]), (1, "ask_again"))
         self.assertEqual(self.requests(), [])
 
+    def test_interrupt_markers_go_with_their_conversations_requests(self):
+        old = time.time() - website_settings.KEEP_SECONDS - 60
+        with patch("goodmorning.web.website_settings.time.time", return_value=old):
+            website_settings.invalidate(self.root, "b" * 32, ["t0"])
+        website_settings.invalidate(self.root, CHAT, ["t1"])
+        self.assertEqual(website_settings.load(self.root)["void"], {CHAT: ["t1"]})
+
     def test_a_retry_records_once_and_a_reused_key_changes_nothing(self):
         self.helper({"setting": "avatar", "value": "m1"}, key="same")
         _, receipt = self.helper({"setting": "avatar", "value": "m1"}, key="same")

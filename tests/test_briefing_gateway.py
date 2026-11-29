@@ -3640,7 +3640,8 @@ class GatewayTests(GatewayFixture):
         self.assertEqual(self.store.website_language(self.id), "zh-CN")
         self.assertEqual((states()[-1], offered()), ("used", None))
         self.store.website_language(self.id, "en")
-        self.assertEqual(tap(seq), 409)
+        # A replay writes nothing, but still shows the recorded success, as after a lost answer.
+        self.assertEqual(tap(seq), 200)
         self.assertEqual(self.store.website_language(self.id), "en")
 
         # A turn tied to another account, or a forged token, never applies here.
@@ -3702,9 +3703,8 @@ class GatewayTests(GatewayFixture):
                 else:
                     # ...and so does a sync, even once a newer conversation is the one the phone shows.
                     self.assertIsNone(offered(latest="d" * 32))
-                    self.assertEqual(
-                        tap(seq), 409
-                    )  # Settled: a replay changes nothing.
+                    # The tap confirm_retry asked for, after the sync settled it: still done.
+                    self.assertEqual(tap(seq), 200)
                 self.assertEqual(
                     (self.store.website_language(self.id), states()[-1]), ("en", "used")
                 )
@@ -3734,6 +3734,26 @@ class GatewayTests(GatewayFixture):
         )
         self.assertEqual(
             (late["name"], self.store.website_language(self.id)), (None, "en")
+        )
+        # A recorded failure is not changed on every tap.
+        seq = ask("language", "zh-CN")
+        claimed = website_settings.claim(
+            runtime,
+            chat,
+            seq,
+            {
+                "setting": "language",
+                "page": self.gateway.widget_page(self.id, chat, "t5"),
+                "tap": True,
+            },
+            True,
+        ) | {"turn": "t5"}
+        self.gateway.widget_commit(
+            self.id, chat, claimed | {"deadline": time.time() - 1}
+        )
+        self.assertEqual([tap(seq), tap(seq)], [409, 409])
+        self.assertEqual(
+            (self.store.website_language(self.id), states()[-1]), ("en", "failed")
         )
 
         # Another device's notifications, and unlinking: only this account's single match.
@@ -3818,7 +3838,8 @@ class GatewayTests(GatewayFixture):
             ["Pixel 6"],
         )
         self.assertEqual(len(app_link.links(self.store, self.other)), 1)
-        self.assertEqual(tap(seq), 409)
+        self.assertEqual(tap(seq), 200)  # A replay unlinks nothing more.
+        self.assertEqual(len(app_link.links(self.store, self.id)), 1)
 
         # Unlinked, but the report not taken: the next sync reports the recorded result, though the
         # phone is gone now, and never says not changed. Names fold case as the helper does ("ß").

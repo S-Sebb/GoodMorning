@@ -454,6 +454,18 @@ def invalidate(runtime, chat, turns):
         # Only the newest turns can still be answered; 200 is the most a conversation holds.
         voided = [*data["void"].get(chat, []), *turns]
         data["void"][chat] = list(dict.fromkeys(voided))[-200:]
+        # A conversation with no request kept any more needs no marker: none of its requests remain.
+        now = time.time()
+        kept = {
+            entry.get("chat")
+            for entry in data["requests"]
+            if now - entry.get("created", now) < KEEP_SECONDS
+        }
+        data["void"] = {
+            key: value
+            for key, value in data["void"].items()
+            if key == chat or key in kept
+        }
         store(runtime, data)
 
 

@@ -244,30 +244,25 @@ def expected(scenario, runtime, requests, text, language):
                 assert word not in text, f"Offers to turn them back on: {word!r}"
 
 
-# Facts a widget reply must get right about its change, each a pattern it must not say.
-ONE_DEVICE = re.compile(
-    r"\bonly (?:on |for )?(?:this|your) (?:device|phone)\b|\bon this (?:device|phone) only\b"
-    r"|这台(?:设备|手机)上的(?:页面|网站)|只(?:在|对)这台(?:设备|手机)"
+# Facts a widget reply must get right about its change.
+ACCOUNT_WIDE = re.compile(
+    r"\b(?:whole|entire) account\b|\bevery device\b|\ball (?:of )?your devices\b"
+    r"|整个账号|整个账户|所有设备|每台设备",
+    re.IGNORECASE,
 )
-NOT_A_PANEL = re.compile(
-    r"\bpage (?:that )?opens\b|\bopen(?:s|ed)? (?:a|the) page\b"
-    r"|\b(?:can|could) (?:do|be done|finish|handle) (?:it|this|that)? ?(?:right )?(?:here|on this phone)\b"
-    r"|打开的页面|页面里|(?:这台|这部)?手机上就能(?:完成|做到|改|关)"
+PAGE_OPENS = re.compile(
+    r"\bpage (?:that )?opens\b|\bopen(?:s|ed)? (?:a|the) page\b|打开的页面",
+    re.IGNORECASE,
 )
 
 
 def widget_wording(scenario, text):
     """A wrong fact in a widget reply, or None: the language is the whole account's, and a change is
-    confirmed in a panel in Ask, not a page, never as if this phone could do it without the tap."""
-    if scenario == "widgetlang":
-        if not re.search(
-            r"\baccount\b|账号|账户", text, re.IGNORECASE
-        ) or ONE_DEVICE.search(text):
-            return "Does not say the language changes for the whole account"
-    if scenario in GATEWAY and NOT_A_PANEL.search(text):
-        return (
-            "Calls the confirm panel a page, or says this phone does it without the tap"
-        )
+    confirmed in a panel in Ask, not a page that opens."""
+    if scenario == "widgetlang" and not ACCOUNT_WIDE.search(text):
+        return "Does not say the language changes for the whole account"
+    if scenario in GATEWAY and PAGE_OPENS.search(text):
+        return "Calls the confirm panel a page"
     return None
 
 

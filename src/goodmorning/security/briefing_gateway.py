@@ -1397,12 +1397,10 @@ class Gateway:
                 None,
             )
             if recorded:
-                # Written before; a report the backend hadn't taken is settled by this tap, and a
-                # replay of a settled one changes nothing.
+                # Written before: a replay writes nothing and shows the recorded outcome, so a tap
+                # after a lost answer or a sync's report still says done; one not reported yet is now.
                 operation, entry = recorded
-                if entry.get("reported"):
-                    name = None
-                elif self.widget_report(user, operation, entry):
+                if entry.get("reported") or self.widget_report(user, operation, entry):
                     name = entry["name"]
                 else:
                     raise RuntimeError("Widget setting report not taken")

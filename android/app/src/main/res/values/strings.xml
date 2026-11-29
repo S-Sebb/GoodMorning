@@ -64,7 +64,7 @@
     <string name="ask_remove">Remove %1$s</string>
     <string name="ask_unreadable">Couldn\'t read “%1$s”. Remove it, or attach it again.</string>
     <string name="ask_failed_closed">Couldn\'t send your message. Write it again from the chat widget.</string>
-    <string name="chat_confirm_row">%1$s · Tap to confirm ›</string>
+    <string name="chat_confirm_row">%1$s · Tap&#160;to&#160;confirm&#160;›</string>
     <string name="confirm_language">Change website language to %1$s</string>
     <string name="confirm_notifications_off">Turn off notifications on %1$s</string>
     <string name="confirm_unlink">Unlink %1$s</string>
