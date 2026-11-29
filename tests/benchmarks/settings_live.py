@@ -394,6 +394,9 @@ def run_chat(output, language, selected, scenario):
             assert any(word in text for word in ("Notifications", "通知")), (
                 "Did not name the Notifications pop-up"
             )
+        result["opening"] = trial_engine.opening_issue(
+            result["turns"][0]["assistant"], language
+        )
         expected(
             scenario,
             runtime,
@@ -401,6 +404,7 @@ def run_chat(output, language, selected, scenario):
             text,
             language,
         )
+        assert not result["opening"], result["opening"]
         commands = (
             (runtime / "trial-commands.jsonl").read_text()
             if (runtime / "trial-commands.jsonl").exists()

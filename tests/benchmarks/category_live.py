@@ -1136,8 +1136,12 @@ def run_scenario(output, lang, selected, today, scenario, rounds, source):
             assert first.get("saved_before_answer") == 0, (
                 "something was written before the save-or-do answer"
             )
+        result["opening"] = trial_engine.opening_issue(
+            result["turns"][0]["assistant"], lang
+        )
         check(runtime, {**facts, "turns": result["turns"]})
         worded(runtime, before)
+        assert not result["opening"], result["opening"]
         result["passed"] = True
     except AssertionError as error:
         result["passed"] = False

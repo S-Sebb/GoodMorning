@@ -736,7 +736,11 @@ class ChatTests(unittest.TestCase):
                     self.assertIn("--session and calendar --actor", metadata)
                     self.assertNotIn(f"Native session ID: {chat}", metadata)
                     self.assertIn("Website language: en", metadata)
+                    self.assertIn("short acknowledgment of the message below", metadata)
                 self.assertNotIn("Workflow refresh:", prompts[-2])
+                # A plain follow-up, which rereads nothing, still gets the opening rule.
+                self.assertIn("Ordinary follow-up", prompts[-2])
+                self.assertIn("never about reading your own instructions", prompts[-2])
                 self.assertIn("Workflow refresh: true", prompts[-1])
                 self.assertTrue(
                     prompts[-1].startswith(
