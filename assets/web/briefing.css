@@ -1012,8 +1012,9 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
   .stories { grid-template-columns: minmax(0, 1fr); }
 }
 /* Desktop: the secretary button shrinks to its portrait and sits in the right gutter, Back to top stacked above it.
-   From 1232px the header rows and the sections share one centred column, as in the prototype, with the button
-   centred in the gutter beside it; narrower screens keep the column aligned with the other pages' gutters. */
+   From 1232px the briefing content sits in one centred column, as in the prototype, with the button centred in
+   the gutter beside it; narrower screens keep the column aligned with the other pages' gutters. The top bar and
+   masthead stay where every other page puts them, so they don't jump when switching pages. */
 @media (min-width: 701px) {
   .briefing-letter { --column: 1120px; --qc-right: clamp(8px, (100vw - var(--column) - 112px) / 4, 24px); }
   body.briefing-letter:has(#quick-chat) main:has(.briefing-section) { --quick-chat-corner: 0px; }
@@ -1025,7 +1026,7 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
   body.briefing-letter:has(#quick-chat-launcher:not([hidden])) .back-to-top { right: calc(var(--qc-right) + 4px); }
 }
 @media (min-width: 1232px) {
-  .briefing-letter :is(.toolbar-row, .masthead, main), body.briefing-letter:has(#quick-chat) main:has(.briefing-section) {
+  .briefing-letter main, body.briefing-letter:has(#quick-chat) main:has(.briefing-section) {
     max-width: calc(var(--column) + 48px); padding-left: max(24px, env(safe-area-inset-left)); padding-right: max(24px, var(--safe-right)); }
 }
 /* Phones: a reserved strip under the Sections and secretary buttons, so text never sits behind them. It steps aside

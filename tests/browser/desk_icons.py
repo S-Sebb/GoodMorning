@@ -94,28 +94,32 @@ def check(app, url, shots):
                             "document.documentElement.scrollWidth > innerWidth"
                         ), (route, width, language)
                         if width in (1500, 1280, 1024):
-                            # Top controls, page bar and date tiles end on the top bar's edge: the frame less its gutter.
+                            # Top controls and page bar end on the top bar's edge on every page: the frame less its gutter.
                             # Read the gutter from the masthead: Schedule's week grid takes a narrower one of its own.
+                            # Date tiles end there too, except from 1232 px, where a briefing centres its 1120 px column
+                            # (plus 24 px gutters) below a top bar that stays put.
                             edges = page.evaluate("""() => {
                                 const right = nodes => Math.max(...[...nodes].map(node => node.getBoundingClientRect().right));
                                 const masthead = document.querySelector('.masthead'), page = document.documentElement.clientWidth;
                                 const gutter = parseFloat(getComputedStyle(masthead).getPropertyValue('--content-gutter'));
                                 const picker = document.querySelector('.week-picker');
-                                // From 1232 px a briefing centres its 1120 px column (plus 24 px gutters) instead.
                                 const column = parseFloat(getComputedStyle(document.body).getPropertyValue('--column'));
-                                const content = document.body.classList.contains('briefing-letter') && page >= 1232
-                                    ? (page + column + 48) / 2 - 24 : (page + Math.min(page, 1440)) / 2 - gutter;
-                                return {content, toolbar: right(document.querySelectorAll('.toolbar-row > :not(#update-slot), #update-slot > *')),
+                                const frame = (page + Math.min(page, 1440)) / 2 - gutter;
+                                return {frame, column: document.body.classList.contains('briefing-letter') && page >= 1232 ? (page + column + 48) / 2 - 24 : frame,
+                                    toolbar: right(document.querySelectorAll('.toolbar-row > :not(#update-slot), #update-slot > *')),
                                     bar: right(document.querySelectorAll('.edition-switch .edition-link')), tiles: picker && picker.getBoundingClientRect().right};
                             }""")
                             assert edges["tiles"] is not None or route not in (
                                 "/gm",
                                 "/gn",
                             ), edges
-                            assert all(
-                                abs(edge - edges["content"]) <= 1
-                                for edge in edges.values()
-                                if edge is not None
+                            assert (
+                                abs(edges["toolbar"] - edges["frame"]) <= 1
+                                and abs(edges["bar"] - edges["frame"]) <= 1
+                                and (
+                                    edges["tiles"] is None
+                                    or abs(edges["tiles"] - edges["column"]) <= 1
+                                )
                             ), (route, width, language, edges)
                         if route in ("/gm", "/gn"):
                             # Morning has "Not generated" days and Evening none; both rows keep one tile height, in both styles.
