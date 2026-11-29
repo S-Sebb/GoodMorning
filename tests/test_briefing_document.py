@@ -510,6 +510,9 @@ class DocumentTests(unittest.TestCase):
             (("明天不下雪", "晚上好。"), [likely_rain]),
             (("Cool morning, rain from 15:00", "Good morning."), [weather]),
             (("午后暖和", "早上好。"), [warm]),
+            # Keeping warm is advice for a cold day, not a warm claim.
+            (("Down to −4°C tomorrow", "Good evening, 注意保暖."), [frozen]),
+            (("明天最低 −4 度，注意保暖", "晚上好。"), [frozen]),
         ):
             with self.subTest(words=words):
                 headline(words, sections)
@@ -540,6 +543,8 @@ class DocumentTests(unittest.TestCase):
             (("Cool morning", "Good morning."), [failed]),
             (("午后暖和", "早上好。"), [failed]),
             (("Warm afternoon", "Good morning."), [weather]),
+            (("Warm tomorrow", "Good evening."), [frozen]),
+            (("明天暖和", "晚上好。"), [frozen]),
         ):
             with self.subTest(words=words), self.assertRaises(ValueError):
                 headline(words, sections)
