@@ -152,7 +152,7 @@ class ChatTests(unittest.TestCase):
         self.assertNotIn("Sent from", later)
         # The phone's chat widget has no page to apply website settings on, so the secretary is told.
         # The gateway lists the account's names with it; only a widget message may carry them.
-        targets = {"devices": ["Work laptop"], "phones": []}
+        targets = {"devices": [{"name": "Work laptop", "ref": "a" * 24}], "phones": []}
         with self.assertRaises(ValueError):
             self.chats.send(self.id, {"id": "f" * 32, "text": "Hi", "targets": targets})
         self.chats.send(

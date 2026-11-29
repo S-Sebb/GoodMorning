@@ -234,8 +234,9 @@ def page_mark(body):
 
 
 def widget_targets(body):
-    """The account's device and phone names the gateway lists with a widget message, so the secretary
-    names exactly one of them; only the gateway sends them, with the widget's source."""
+    """The account's devices and phones the gateway lists with a widget message, each a name and the
+    gateway's reference to that one device, so the secretary names exactly one of them and the request
+    keeps which; only the gateway sends them, with the widget's source."""
     if "targets" not in body:
         return {}
     targets = body["targets"]
@@ -244,14 +245,18 @@ def widget_targets(body):
         or not isinstance(targets, dict)
         or set(targets) != {"devices", "phones"}
         or any(
-            not isinstance(names, list)
-            or len(names) > 40
+            not isinstance(entries, list)
+            or len(entries) > 40
             or any(
-                not isinstance(name, str)
-                or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,80}", name)
-                for name in names
+                not isinstance(entry, dict)
+                or set(entry) != {"name", "ref"}
+                or not isinstance(entry["name"], str)
+                or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,80}", entry["name"])
+                or not isinstance(entry["ref"], str)
+                or not re.fullmatch(r"[0-9a-f]{24}", entry["ref"])
+                for entry in entries
             )
-            for names in targets.values()
+            for entries in targets.values()
         )
     ):
         raise ValueError("Invalid targets")
@@ -1111,7 +1116,9 @@ class Chats:
             if busy:
                 from goodmorning.web import website_settings
 
-                website_settings.invalidate(self.runtime, chat)
+                website_settings.invalidate(
+                    self.runtime, chat, [old["id"] for old in item["turns"][:-1]]
+                )
             for entry in item.get("questions", []):
                 if entry.get("parked") and "answer" not in entry:
                     entry.setdefault("skipped", request)
@@ -1324,7 +1331,8 @@ class Chats:
                 ("phones", "Linked phones"),
             ):
                 if key in targets:
-                    prompt += f"{label}: {', '.join(targets[key]) or 'none'}\n"
+                    names = [entry["name"] for entry in targets[key]]
+                    prompt += f"{label}: {', '.join(names) or 'none'}\n"
             prompt += f"\n{text}"
             if mode == "initialize":
                 setup_flow.begin(runtime, chat_id)
@@ -1880,7 +1888,9 @@ class Chats:
             if item["turns"][-1].get("interrupt"):
                 from goodmorning.web import website_settings
 
-                website_settings.invalidate(self.runtime, chat)
+                website_settings.invalidate(
+                    self.runtime, chat, [old["id"] for old in item["turns"][:-1]]
+                )
             question["answer"] = answer
             question.pop("unsent", None)
             item["state"] = "starting"

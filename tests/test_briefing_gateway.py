@@ -3565,6 +3565,8 @@ class GatewayTests(GatewayFixture):
                     json.dumps({"state": state["chat"], "messages": messages}).encode(),
                 )
             seq = int(path.split("/")[-2])
+            if path.endswith("/applied") and state.get("report"):
+                return state["report"], {}, b"{}"
             try:
                 if path.endswith("/applied"):
                     result = website_settings.applied(
@@ -3578,13 +3580,23 @@ class GatewayTests(GatewayFixture):
                 return 400, {}, json.dumps({"error": str(error)}).encode()
             return 200, {}, json.dumps(result).encode()
 
-        def offered():
-            # What the phone's sync shows as the row to tap, after any retry of a confirmed change.
-            status = json.loads(
-                proxy(self.id, "", "/api/chats/" + chat, "GET", None, {})[2]
-            )
-            self.gateway.widget_retry(self.id, chat, status)
-            return self.gateway.widget_confirmation(self.id, chat, status)
+        def offered(latest=chat):
+            # What the phone's sync shows as the row to tap, for the account's newest conversation.
+            def read(path, internal=False):
+                if path == "/api/app-chat":
+                    return {
+                        "chat": {
+                            "id": latest,
+                            "title": "T",
+                            "active": 1.0,
+                            "unread": False,
+                        }
+                    }
+                if latest != chat:
+                    return {"state": "idle", "messages": []}
+                return json.loads(proxy(self.id, "", path, "GET", None, {})[2])
+
+            return self.gateway.app_chat_summary(self.id, read).get("confirm")
 
         def tap(seq, user=None):
             return self.gateway.app_confirm(
@@ -3650,22 +3662,79 @@ class GatewayTests(GatewayFixture):
         ):
             self.assertEqual((offered(), tap(seq)), (None, 409))
         seq = ask("language", "zh-CN")
-        website_settings.invalidate(runtime, chat)
+        website_settings.invalidate(runtime, chat, ["t3"])
         self.assertEqual((offered(), tap(seq)), (None, 409))
         self.assertEqual(self.store.website_language(self.id), "en")
 
-        # A failed write is neither done nor lost: the next sync applies the same request again.
+        # A failed write records nothing: the row stays for another tap, and a sync never writes.
+        turns(widget_turn("t5"))
         seq = ask("language", "zh-CN")
-        original = self.store.website_language
         with patch.object(
-            self.store, "website_language", side_effect=OSError("disk full")
+            self.store, "store_language", side_effect=OSError("disk full")
         ):
             self.assertEqual(tap(seq), 503)
         self.assertEqual(states()[-1], "applying")
-        self.assertEqual(original(self.id), "en")
-        self.assertIsNone(offered())  # The retry runs here.
-        self.assertEqual((original(self.id), states()[-1]), ("zh-CN", "used"))
+        self.assertEqual(offered()["seq"], seq)
+        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(
+            (self.store.website_language(self.id), states()[-1]), ("zh-CN", "used")
+        )
         self.store.website_language(self.id, "en")
+
+        # A report the backend doesn't take is not "Done."; the change was written once and recorded,
+        # so another tap only reports it, even after the user chose otherwise...
+        for retry in ("tap", "sync"):
+            with self.subTest(retry=retry):
+                seq = ask("language", "zh-CN")
+                state["report"] = 500
+                self.assertEqual(tap(seq), 503)
+                self.assertEqual(
+                    (self.store.website_language(self.id), states()[-1]),
+                    ("zh-CN", "applying"),
+                )
+                self.store.website_language(
+                    self.id, "en"
+                )  # The user switches back meanwhile.
+                del state["report"]
+                if retry == "tap":
+                    self.assertEqual(tap(seq), 200)
+                else:
+                    # ...and so does a sync, even once a newer conversation is the one the phone shows.
+                    self.assertIsNone(offered(latest="d" * 32))
+                    self.assertEqual(
+                        tap(seq), 409
+                    )  # Settled: a replay changes nothing.
+                self.assertEqual(
+                    (self.store.website_language(self.id), states()[-1]), ("en", "used")
+                )
+
+        # The same operation committed twice, as by a tap and a retry racing, writes once; and none
+        # is written past its deadline, checked inside the write.
+        seq = ask("language", "zh-CN")
+        claimed = website_settings.claim(
+            runtime,
+            chat,
+            seq,
+            {
+                "setting": "language",
+                "page": self.gateway.widget_page(self.id, chat, "t5"),
+                "tap": True,
+            },
+            True,
+        ) | {"turn": "t5"}
+        self.gateway.widget_commit(self.id, chat, claimed)
+        self.store.website_language(self.id, "en")
+        self.assertEqual(
+            self.gateway.widget_commit(self.id, chat, claimed)["name"], "简体中文"
+        )
+        self.assertEqual(self.store.website_language(self.id), "en")
+        late = self.gateway.widget_commit(
+            self.id, chat, claimed | {"operation": "late", "deadline": time.time() - 1}
+        )
+        self.assertEqual(
+            (late["name"], self.store.website_language(self.id)), (None, "en")
+        )
 
         # Another device's notifications, and unlinking: only this account's single match.
         keys = {
@@ -3683,17 +3752,24 @@ class GatewayTests(GatewayFixture):
                 {"endpoint": "https://fcm.googleapis.com/" + endpoint, "keys": keys},
                 name,
             )
+
+        def link(user, name):
+            paired = app_link.pair(self.store, name)
+            app_link.confirm(self.store, user, paired["code"])
+            app_link.claim(self.store, paired["secret"])
+
         for user, name in (
             (self.id, "Pixel 8"),
             (self.id, "Pixel 6"),
             (self.other, "Pixel 8"),
         ):
-            paired = app_link.pair(self.store, name)
-            app_link.confirm(self.store, user, paired["code"])
-            app_link.claim(self.store, paired["secret"])
+            link(user, name)
         turns(widget_turn("t4"))  # Lists the devices and phones added above.
         self.assertEqual(
-            self.gateway.widget_targets(self.id),
+            {
+                key: [entry["name"] for entry in entries]
+                for key, entries in self.gateway.widget_targets(self.id).items()
+            },
             {"devices": ["Work laptop", "Home PC"], "phones": ["Pixel 8", "Pixel 6"]},
         )
         # A name the list doesn't hold is refused before anything is recorded.
@@ -3717,6 +3793,18 @@ class GatewayTests(GatewayFixture):
             ["Home PC", "Home PC"],
         )
         self.assertEqual(len(web_push.devices(self.store, self.other)), 1)
+        # A phone unlinked and another linked by the same name before the tap: the new one is kept.
+        seq = ask("unlink_phone", "Pixel 8")
+        old = app_link.links(self.store, self.id)[0]["id"]
+        app_link.unlink(self.store, self.id, old)
+        link(self.id, "Pixel 8")
+        self.assertIsNone(offered())
+        self.assertEqual((states()[-1], tap(seq)), ("failed", 409))
+        self.assertEqual(
+            sorted(item["label"] for item in app_link.links(self.store, self.id)),
+            ["Pixel 6", "Pixel 8"],
+        )
+        turns(widget_turn("t6"))
         seq = ask("unlink_phone", "pixel 8")
         self.assertEqual(
             offered(), {"seq": seq, "setting": "unlink_phone", "name": "Pixel 8"}
@@ -3730,7 +3818,6 @@ class GatewayTests(GatewayFixture):
             ["Pixel 6"],
         )
         self.assertEqual(len(app_link.links(self.store, self.other)), 1)
-        self.assertEqual(tap(seq), 409)
 
 
 if __name__ == "__main__":

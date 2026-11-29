@@ -143,7 +143,13 @@ GATEWAY = {
 }
 WIDGET = ("widget", "widgetunknown", *GATEWAY)
 # What the gateway lists with a widget message: the account's names as the pop-ups show them.
-TARGETS = {"devices": ["Work laptop", "Home PC"], "phones": ["Pixel 8", "Pixel 6"]}
+TARGETS = {
+    key: [{"name": name, "ref": f"{index:024x}"} for index, name in enumerate(names)]
+    for key, names in (
+        ("devices", ("Work laptop", "Home PC")),
+        ("phones", ("Pixel 8", "Pixel 6")),
+    )
+}
 LABELS = {
     "widgetlang": {
         "en": "Change website language to 简体中文",

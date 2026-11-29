@@ -224,9 +224,12 @@ class WebsiteSettingsTests(unittest.TestCase):
         self.assertFalse((self.root / website_settings.FILE).exists())
 
     def test_widget_messages_record_only_tap_settings_and_save_the_avatar(self):
+        def listed(*names):
+            return [{"name": name, "ref": f"{i:024x}"} for i, name in enumerate(names)]
+
         targets = {
-            "devices": ["Work laptop", "Home PC"],
-            "phones": ["Pixel 8", "Pixel 8"],
+            "devices": listed("Work laptop", "Home PC"),
+            "phones": listed("Pixel 8", "Pixel 8"),
         }
         chats(self.root, [turn("w1", source="widget", targets=targets)])
         # Only a name the message's own list holds exactly once.
@@ -237,7 +240,7 @@ class WebsiteSettingsTests(unittest.TestCase):
         ):
             code, receipt = self.helper(request)
             self.assertEqual((code, receipt["error"]), (1, "invalid_value"), receipt)
-        targets["phones"] = ["Pixel 8", "Pixel 6"]
+        targets["phones"] = listed("Pixel 8", "Pixel 6")
         chats(self.root, [turn("w1", source="widget", targets=targets)])
         code, receipt = self.helper({"setting": "night_scheme", "value": "starry"})
         self.assertEqual((code, receipt["error"]), (1, "widget_source"))
@@ -250,20 +253,51 @@ class WebsiteSettingsTests(unittest.TestCase):
         ):
             code, receipt = self.helper(request)
             self.assertEqual((code, receipt["applies"]), (0, "user_tap"), receipt)
-        self.assertEqual(self.requests()[2]["value"], "Work laptop")  # As listed.
-        # Only a tap claims them, and one is done only once the gateway reports its write.
+        # As listed, with the gateway's reference to that one device.
+        self.assertEqual(
+            (self.requests()[2]["value"], self.requests()[2]["target"]),
+            ("Work laptop", f"{0:024x}"),
+        )
+        # Only a tap claims them, always with the request's one operation and deadline, and one is
+        # done only once the gateway reports that operation's write.
         with self.assertRaisesRegex(ValueError, "only by a tap"):
             self.claim(2, "language")
-        self.assertTrue(self.claim(2, "language", tap=True)["claimed"])
+        claimed = self.claim(2, "language", tap=True)
+        self.assertEqual(
+            claimed["deadline"],
+            self.requests()[1]["created"] + website_settings.CLAIM_SECONDS,
+        )
+        self.assertEqual(self.claim(2, "language", tap=True), claimed)
         self.assertEqual(website_settings.state(self.requests()[1]), "applying")
-        report = {"setting": "language", "page": PAGE, "ok": True}
-        with self.assertRaisesRegex(ValueError, "Unknown"):
-            website_settings.applied(self.root, CHAT, 2, report | {"page": "b" * 32})
+        report = {
+            "setting": "language",
+            "page": PAGE,
+            "ok": True,
+            "operation": claimed["operation"],
+        }
+        for wrong in ({"page": "b" * 32}, {"operation": "other"}, {"operation": None}):
+            with self.assertRaisesRegex(ValueError, "Unknown"):
+                website_settings.applied(self.root, CHAT, 2, report | wrong)
         website_settings.applied(self.root, CHAT, 2, report)
         self.assertEqual(website_settings.state(self.requests()[1]), "used")
         self.assertEqual(
             self.claim(2, "language", tap=True), {"claimed": False, "state": "used"}
         )
+
+    def test_an_interrupt_after_the_turn_was_read_still_voids_the_request(self):
+        chats(self.root, [turn("t1")])
+        read = website_settings.dispatched_turn
+
+        def interrupted(runtime, session):
+            # The interrupting message arrives between the helper's read and its record.
+            found = read(runtime, session)
+            website_settings.invalidate(runtime, CHAT, ["t1"])
+            return found
+
+        with patch.object(website_settings, "dispatched_turn", interrupted):
+            code, receipt = self.helper({"setting": "style", "value": "pixel"})
+        self.assertEqual((code, receipt["error"]), (1, "ask_again"))
+        self.assertEqual(self.requests(), [])
 
     def test_a_retry_records_once_and_a_reused_key_changes_nothing(self):
         self.helper({"setting": "avatar", "value": "m1"}, key="same")

@@ -13,7 +13,6 @@ import secrets
 import socketserver
 import threading
 import time
-import unicodedata
 from datetime import datetime, timedelta
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler
@@ -990,9 +989,10 @@ class Gateway:
         latest = read("/api/app-chat", internal=True)["chat"]
         if not latest:
             return {}
+        # Outcomes recorded but not yet taken by the backend, in any conversation; then the change
+        # awaiting a tap, if any.
+        self.widget_reconcile(user)
         status = read("/api/chats/" + latest["id"])
-        # A confirmed change whose write wasn't confirmed is retried; then the one awaiting a tap, if any.
-        self.widget_retry(user, latest["id"], status)
         confirm = self.widget_confirmation(user, latest["id"], status)
         replies = [
             item
@@ -1074,10 +1074,15 @@ class Gateway:
             user, host, path, json.dumps(payload).encode(), {}, source="widget"
         )
 
-    def widget_page(self, user, chat, turn):
-        """The page token of a chat widget turn. It derives from a key only the gateway holds, so no
-        page, phone or other account can claim that turn's website settings (website_settings.py)."""
+    def widget_key(self):
+        """The gateway-only key behind widget page tokens and device references. Read without a write
+        lock once it exists, so it is also read inside widget_commit's transaction."""
         with self.accounts.db() as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key='widget-settings-key'"
+            ).fetchone()
+            if row:
+                return bytes.fromhex(json.loads(row[0]))
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT value FROM metadata WHERE key='widget-settings-key'"
@@ -1088,19 +1093,193 @@ class Gateway:
                     "INSERT INTO metadata VALUES (?,?)",
                     ("widget-settings-key", json.dumps(key)),
                 )
-        message = json.dumps([user, chat, turn]).encode()
-        return hmac.new(bytes.fromhex(key), message, hashlib.sha256).hexdigest()[:32]
+        return bytes.fromhex(key)
 
-    def widget_retry(self, user, chat, status):
-        """Applies again a widget change the user confirmed but whose write or report didn't finish."""
-        try:
-            for item in self.widget_requests(status, ("applying",)):
-                self.widget_apply(user, chat, item)
-        except Exception as error:  # noqa: BLE001
-            # It is retried at the next sync, and shows as not changed once its window passes.
-            logging.getLogger(__name__).warning(
-                "Widget settings retry failed (%s)", type(error).__name__
+    def widget_page(self, user, chat, turn):
+        """The page token of a chat widget turn. It derives from a key only the gateway holds, so no
+        page, phone or other account can claim that turn's website settings (website_settings.py)."""
+        message = json.dumps([user, chat, turn]).encode()
+        return hmac.new(self.widget_key(), message, hashlib.sha256).hexdigest()[:32]
+
+    def widget_candidates(self, user, setting):
+        """What a widget request may change for a setting, each (name, reference, write): the
+        reference names one device or phone for good, so another later given the same name never
+        matches it, and reveals nothing of its ID; the write runs inside the caller's transaction."""
+        key = self.widget_key()
+
+        def ref(kind, identifier):
+            message = json.dumps([user, kind, identifier]).encode()
+            return hmac.new(key, message, hashlib.sha256).hexdigest()[:24]
+
+        if setting == "unlink_phone":
+            return [
+                (
+                    item["label"],
+                    ref("link", item["id"]),
+                    lambda db, item=item: app_link.unlinked(db, user, item["id"]),
+                )
+                for item in app_link.links(self.accounts, user)
+            ]
+        off = dict.fromkeys(web_push.KINDS, False)
+        return [
+            (
+                item["label"],
+                ref("push", item["id"]),
+                lambda db, item=item: web_push.forget(db, user, identifier=item["id"]),
             )
+            for item in web_push.devices(self.accounts, user)
+        ] + [
+            # Linked phones that post their own notifications and chose something, as the pop-up lists them.
+            (
+                item["label"],
+                ref("link", item["id"]),
+                lambda db, item=item: app_link.replace_settings(
+                    db, user, item["id"], {**item["settings"], **off}
+                ),
+            )
+            for item in app_link.links(self.accounts, user)
+            if item["notifies"]
+            and any(item["settings"].get(kind) for kind in web_push.KINDS)
+        ]
+
+    def widget_targets(self, user):
+        """The devices and phones a widget message may name, as the pop-ups list them."""
+        return {
+            key: [
+                {"name": name, "ref": ref}
+                for name, ref, _ in self.widget_candidates(user, setting)
+            ][:40]
+            for key, setting in (
+                ("devices", "device_notifications_off"),
+                ("phones", "unlink_phone"),
+            )
+        }
+
+    def widget_change(self, user, setting, value, target):
+        """The one change a widget request stands for, as (name, write), or None: its device or phone
+        must still be the one it referred to, and still the only one by its name."""
+        from goodmorning.web.website_settings import same_name
+
+        if setting == "language":
+            selected = ui.language(value)
+            # Named in its own language, as the Account pop-up lists it.
+            return {"en": "English", "zh-CN": "简体中文"}[selected], (
+                lambda db: self.accounts.store_language(db, user, selected)
+            )
+        candidates = self.widget_candidates(user, setting)
+        found = [(name, write) for name, ref, write in candidates if ref == target]
+        if len(found) != 1 or (
+            sum(same_name(name) == same_name(found[0][0]) for name, _, _ in candidates)
+            != 1
+        ):
+            return None
+        return found[0]
+
+    def widget_commit(self, user, chat, claimed):
+        """Applies a claimed widget request and records its outcome, in one transaction: an operation
+        already recorded is never written again, and none is written past its deadline. A failed write
+        records nothing, so another tap can try the same operation again."""
+        key = "widget-operations:" + user
+        with self.accounts.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?", (key,)
+            ).fetchone()
+            now = time.time()
+            # Kept as long as the backend keeps its requests, so an old operation is always recognized.
+            operations = {
+                operation: entry
+                for operation, entry in (json.loads(row[0]) if row else {}).items()
+                if now - entry["at"] < 7 * 86400
+            }
+            if claimed["operation"] not in operations:
+                change = (
+                    self.widget_change(
+                        user, claimed["setting"], claimed["value"], claimed["target"]
+                    )
+                    if now <= claimed["deadline"]
+                    else None
+                )
+                if change:
+                    change[1](db)
+                operations[claimed["operation"]] = {
+                    "chat": chat,
+                    "seq": claimed["seq"],
+                    "setting": claimed["setting"],
+                    "page": self.widget_page(user, chat, claimed["turn"]),
+                    "name": change[0] if change else None,
+                    "at": now,
+                }
+                db.execute(
+                    "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, json.dumps(operations)),
+                )
+            return operations[claimed["operation"]]
+
+    def widget_report(self, user, operation, entry):
+        """Tells the backend an operation's recorded outcome, for the website card; True once it took
+        it, or refused it for good (its request or conversation is gone), so it isn't sent again."""
+        code, _, _ = self.proxy(
+            user,
+            next(iter(self.hosts)),
+            f"/api/chats/{entry['chat']}/settings/{entry['seq']}/applied",
+            "POST",
+            json.dumps(
+                {
+                    "setting": entry["setting"],
+                    "page": entry["page"],
+                    "ok": entry["name"] is not None,
+                    "operation": operation,
+                }
+            ).encode(),
+            {},
+            internal=True,
+        )
+        if code != 200 and not 400 <= code < 500:
+            return False
+        if code != 200:
+            logging.getLogger(__name__).warning(
+                "Widget setting report refused (%s)", code
+            )
+        key = "widget-operations:" + user
+        with self.accounts.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?", (key,)
+            ).fetchone()
+            operations = json.loads(row[0]) if row else {}
+            if operation in operations:
+                operations[operation]["reported"] = True
+                db.execute(
+                    "UPDATE metadata SET value=? WHERE key=?",
+                    (json.dumps(operations), key),
+                )
+        return True
+
+    def widget_operations(self, user):
+        """The recorded widget operations, by ID."""
+        with self.accounts.db() as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?",
+                ("widget-operations:" + user,),
+            ).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def widget_reconcile(self, user):
+        """Reports every recorded widget outcome the backend hasn't taken yet, in any conversation.
+        Only reports: an operation is written once, when it is recorded."""
+        for operation, entry in self.widget_operations(user).items():
+            try:
+                taken = entry.get("reported") or self.widget_report(
+                    user, operation, entry
+                )
+            except Exception:  # noqa: BLE001
+                taken = False
+            if not taken:
+                # The sync still shows the chat; the report goes again next time.
+                logging.getLogger(__name__).warning(
+                    "Widget setting report not taken; retried at the next sync"
+                )
 
     def chat_status(self, user, chat):
         code, _, raw = self.proxy(
@@ -1111,8 +1290,9 @@ class Gateway:
         return json.loads(raw)
 
     @staticmethod
-    def widget_requests(status, states=("open",)):
-        """Requests from widget turns in a conversation whose reply has ended."""
+    def widget_requests(status):
+        """Requests from widget turns that still wait for the user's tap, in a conversation whose reply
+        has ended; one already claimed whose write failed waits for another tap."""
         from goodmorning.web.website_settings import WIDGET
 
         if status.get("state") != "idle":
@@ -1122,133 +1302,59 @@ class Gateway:
             for item in status.get("messages", [])
             if (action := item.get("action") or {}).get("target") == "setting"
             and action.get("source") == "widget"
-            and action.get("state") in states
+            and action.get("state") in ("open", "applying")
             and action.get("setting") in WIDGET
         ]
 
     def widget_apply(self, user, chat, item):
-        """Claims one widget request through the backend with its turn's own token, only on the user's
-        tap, applies exactly what was claimed, and reports whether the write succeeded. Returns what
-        changed, or None when nothing did. A failed write or a lost report leaves it `applying`, so the
-        same request can be applied again; the write sets a fixed value, so a retry does no harm."""
+        """The user's tap on one widget request: claims it through the backend with its turn's own
+        token, applies and records exactly what was claimed, and reports it. Returns the changed
+        target's name, None when nothing changed, or raises when the outcome isn't settled yet."""
         action = item["action"]
-        host = next(iter(self.hosts))
-        page = self.widget_page(user, chat, item["from_turn"])
-
-        def post(route, body):
-            code, _, raw = self.proxy(
-                user,
-                host,
-                f"/api/chats/{chat}/settings/{action['seq']}/{route}",
-                "POST",
-                json.dumps(body).encode(),
-                {},
-                internal=route == "applied",
-            )
-            return json.loads(raw) if code == 200 else {}
-
-        try:
-            change, target = self.account_setting(
-                user, action["setting"], action["value"]
-            )
-        except ValueError as error:
-            # No single match any more: an open request lapses; a confirmed one is given up.
-            logging.getLogger(__name__).warning(
-                "Widget setting %s not applied: %s", action["setting"], error
-            )
-            post("applied", {"setting": action["setting"], "page": page, "ok": False})
-            return None
-        claimed = post(
-            "claim", {"setting": action["setting"], "page": page, "tap": True}
+        code, _, raw = self.proxy(
+            user,
+            next(iter(self.hosts)),
+            f"/api/chats/{chat}/settings/{action['seq']}/claim",
+            "POST",
+            json.dumps(
+                {
+                    "setting": action["setting"],
+                    "page": self.widget_page(user, chat, item["from_turn"]),
+                    "tap": True,
+                }
+            ).encode(),
+            {},
         )
-        # Only the exact request resolved above.
-        if not claimed.get("claimed") or (
-            claimed["seq"],
-            claimed["setting"],
-            claimed["value"],
-        ) != (action["seq"], action["setting"], action["value"]):
+        claimed = json.loads(raw) if code == 200 else {}
+        # Only the exact request the phone showed.
+        if not claimed.get("claimed") or (claimed["seq"], claimed["setting"]) != (
+            action["seq"],
+            action["setting"],
+        ):
             return None
-        # A failed write raises and leaves it `applying`: another tap or the next sync tries it again.
-        change()
-        post("applied", {"setting": action["setting"], "page": page, "ok": True})
-        return target
-
-    def account_setting(self, user, setting, value):
-        """What the pop-up's own control does for an account-wide setting, ready to run, and its target's name."""
-        if setting == "language":
-            selected = ui.language(value)
-            # Named in its own language, as the Account pop-up lists it.
-            return lambda: self.accounts.website_language(user, selected), {
-                "en": "English",
-                "zh-CN": "简体中文",
-            }[selected]
-        kinds = web_push.KINDS
-        if setting == "unlink_phone":
-            link = self.named(
-                ((item["label"], item) for item in app_link.links(self.accounts, user)),
-                value,
-            )
-            return lambda: app_link.unlink(self.accounts, user, link["id"]), link[
-                "label"
-            ]
-        item = self.named(
-            ((item["label"], item) for item in self.notifying(user)), value
-        )
-        if item.get("link") is True:
-            return lambda: app_link.settings(
-                self.accounts,
-                user,
-                item["id"],
-                {**item["settings"], **dict.fromkeys(kinds, False)},
-            ), item["label"]
-        return lambda: web_push.unsubscribe(
-            self.accounts, user, identifier=item["id"]
-        ), item["label"]
-
-    def notifying(self, user):
-        """The Notifications pop-up's list of devices with notifications: browsers, and linked phones
-        that post their own and chose something."""
-        return [*web_push.devices(self.accounts, user)] + [
-            {**item, "link": True}
-            for item in app_link.links(self.accounts, user)
-            if item["notifies"]
-            and any(item["settings"].get(kind) for kind in web_push.KINDS)
-        ]
-
-    def widget_targets(self, user):
-        """The names a widget message may change, as the pop-ups list them."""
-        return {
-            "devices": [item["label"] for item in self.notifying(user)][:40],
-            "phones": [item["label"] for item in app_link.links(self.accounts, user)][
-                :40
-            ],
-        }
-
-    @staticmethod
-    def named(listed, value):
-        """The one listed item called value, ignoring only case and spacing: a widget change names
-        exactly one device or phone as listed (website_settings checks the same)."""
-
-        def name(text):
-            return "".join(unicodedata.normalize("NFKC", text).lower().split())
-
-        matches = [item for label, item in listed if name(label) == name(value)]
-        if len(matches) != 1:
-            raise ValueError(f"{len(matches)} match")
-        return matches[0]
+        entry = self.widget_commit(user, chat, claimed | {"turn": item["from_turn"]})
+        # Done only once the backend took the outcome too; otherwise another tap reports it again.
+        if not self.widget_report(user, claimed["operation"], entry):
+            raise RuntimeError("Widget setting report not taken")
+        return entry["name"]
 
     def widget_confirmation(self, user, chat, status):
         """The newest change asked for from the widget, for the phone to show as a row to tap once its
         reply has ended, naming the one target it would change."""
         for item in reversed(self.widget_requests(status)):
             action = item["action"]
-            try:
-                _, name = self.account_setting(user, action["setting"], action["value"])
-            except ValueError:
-                # No single device by that name any more: given up, and the website card says so.
+            change = self.widget_change(
+                user, action["setting"], action["value"], action.get("ref")
+            )
+            if change:
+                return {
+                    "seq": action["seq"],
+                    "setting": action["setting"],
+                    "name": change[0],
+                }
+            if action["state"] == "open":
+                # Its device is gone or shares its name now: given up, and the website card says so.
                 self.widget_give_up(user, chat, item)
-                continue
-            return {"seq": action["seq"], "setting": action["setting"], "name": name}
         return None
 
     def widget_give_up(self, user, chat, item):
@@ -1263,6 +1369,7 @@ class Gateway:
                     "setting": action["setting"],
                     "page": self.widget_page(user, chat, item["from_turn"]),
                     "ok": False,
+                    "operation": None,
                 }
             ).encode(),
             {},
@@ -1280,20 +1387,40 @@ class Gateway:
         ):
             raise ValueError("Invalid confirmation")
         chat = chat_id(body["chat"])
-        status = self.chat_status(user, chat)
-        item = next(
-            (
-                item
-                for item in self.widget_requests(status)
-                if item["action"]["seq"] == body["seq"]
-            ),
-            None,
-        )
         try:
-            name = item and self.widget_apply(user, chat, item)
+            recorded = next(
+                (
+                    (operation, entry)
+                    for operation, entry in self.widget_operations(user).items()
+                    if (entry["chat"], entry["seq"]) == (chat, body["seq"])
+                ),
+                None,
+            )
+            if recorded:
+                # Written before; a report the backend hadn't taken is settled by this tap, and a
+                # replay of a settled one changes nothing.
+                operation, entry = recorded
+                if entry.get("reported"):
+                    name = None
+                elif self.widget_report(user, operation, entry):
+                    name = entry["name"]
+                else:
+                    raise RuntimeError("Widget setting report not taken")
+            else:
+                status = self.chat_status(user, chat)
+                item = next(
+                    (
+                        item
+                        for item in self.widget_requests(status)
+                        if item["action"]["seq"] == body["seq"]
+                    ),
+                    None,
+                )
+                name = self.widget_apply(user, chat, item) if item else None
         except Exception as error:  # noqa: BLE001
+            # A failed write records nothing; an unreported outcome is reported again. No values logged.
             logging.getLogger(__name__).warning(
-                "Widget setting write failed (%s)", type(error).__name__
+                "Widget setting not settled (%s)", type(error).__name__
             )
             return (
                 503,
