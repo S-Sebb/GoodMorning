@@ -489,12 +489,30 @@ def text(value, path, limit=5000, empty=False):
 HEADLINE_LIMIT = {"en": 60, "zh-CN": 30}
 
 
-def headline(value, lang):
-    """A new greeting is the page's one-line headline. Saved editions keep the 350-character read limit."""
+# A headline opening like the hello ("Good morning, Sam.", "早上好") has the two lines swapped.
+SALUTATION = re.compile(
+    r"\s*(?:good\s+(?:morning|afternoon|evening|night)|hello|hi|hey)\b|\s*(?:早上好|早安|上午好|中午好|下午好|晚上好|晚安|你好)",
+    re.IGNORECASE,
+)
+
+
+def headline(value, lang, name=None):
+    """A new greeting is the page's one-line headline. Saved editions keep the 350-character read limit.
+
+    The user's name and the salutation belong to the hello, so a headline holding either is the hello swapped in."""
     limit = HEADLINE_LIMIT.get(lang, HEADLINE_LIMIT["en"])
     text(value, "greeting", limit)
     if "\n" in value:
         fail("greeting", f"the headline is one line of at most {limit} characters")
+    edge = r"\b" if name and name.isascii() else ""
+    if SALUTATION.match(value) or (
+        name and re.search(edge + re.escape(name) + edge, value, re.IGNORECASE)
+    ):
+        fail(
+            "greeting",
+            "the headline and the hello look swapped: put the greeting and the user's name in opening, and the day's "
+            "main thing in greeting",
+        )
 
 
 HELLO_LIMIT = {"en": 80, "zh-CN": 40}

@@ -1487,7 +1487,11 @@ def act(runtime, identifier, session, action, payload=None):
                     raise ValueError(
                         'Finish with only {"greeting":"…","opening":"…"}; the page has no closing line'
                     )
-                native.headline(payload["greeting"], document["lang"])
+                native.headline(
+                    payload["greeting"],
+                    document["lang"],
+                    context.get("profile", {}).get("user_name"),
+                )
                 native.hello(payload["opening"], document["lang"])
                 document.update(
                     greeting=payload["greeting"], opening=payload["opening"]

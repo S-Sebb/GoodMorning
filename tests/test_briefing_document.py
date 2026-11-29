@@ -375,6 +375,25 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.headline("牙" * 31, "zh-CN")
 
+    def test_headline_with_the_greeting_or_name_is_the_hello_swapped_in(self):
+        for value, lang in (
+            ("Good morning, Sam.", "en"),
+            ("Hi! Dentist at 10:30", "en"),
+            ("Sam, dentist at 10:30", "en"),
+            ("早上好，Sam。", "zh-CN"),
+            ("晚上好，明天发两份报告", "zh-CN"),
+            ("小林，10:30 看牙", "zh-CN"),
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "swapped"),
+            ):
+                native.headline(value, lang, "Sam" if lang == "en" else "小林")
+        # A greeting word inside the day's news, or a name inside another word, stays.
+        native.headline("Dentist at 10:30, then Samba class", "en", "Sam")
+        native.headline("Morning run, then dentist at 10:30", "en", "Sam")
+        native.headline("10:30 看牙，还要买食品", "zh-CN", "Sam")
+
     def test_headline_rejects_only_weather_the_cards_contradict(self):
         frame = {
             "start": "2026-10-13T06:00",
