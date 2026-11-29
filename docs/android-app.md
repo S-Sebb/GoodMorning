@@ -179,14 +179,19 @@ same row cancel out; the rest go out one at a time (`POST /api/app/schedule/tick
 with the app token). Revisions are kept per to-do, since a routine shares one across
 its days: a tap takes its to-do's latest revision (from the previous answer or a newer
 summary) when it first goes out, and from then on keeps that whole request, retry key
-included, so a retry after a lost answer never saves twice. Sending is a persisted job
-(`Ticks.arm`, job 5), so a tap still goes out after the app's process ends or the phone
-restarts. Unreachable (offline, or the server busy), the job asks to run again, backing
-off from 30 seconds, and every sync tries too. While a tap waits for its answer its row
+included, so a retry after a lost answer never saves twice. Every tap schedules a
+persisted job (`Ticks.arm`, job 7), replacing any one already there, so a job that has
+just found the queue empty can't swallow it, and the tap still goes out after the app's
+process ends or the phone restarts. Unreachable (offline, or the server busy), the retry
+job (job 5) asks to run again, backing off from 30 seconds, and every sync tries too.
+A known revision only goes up: an answer that arrives after a newer summary keeps the
+summary's. While a tap waits for its answer its row
 says "Not sent yet" in both widgets, and offline the large Today widget says so in a
 line above the list. A refused tap (the to-do changed, 409) drops that row's waiting
-taps, puts it back as the server last confirmed it and shows the server's message in
-the widget (Today's schedule: a toast) for ten minutes or until the day turns.
+taps, puts it back as the server last confirmed it and says "Changed elsewhere, so
+it's back as it was." in the widget (with the row's title in the large one; Today's
+schedule: a toast) for ten minutes or until the day turns. The to-do's taps on other
+days wait for the next summary's revision rather than go out with the refused one.
 
 After a tap, Today shows Undo for five seconds (in the header, or the 2×2 footer
 with "Saved", or "Not sent yet" while any tap waits). Rows never move under the

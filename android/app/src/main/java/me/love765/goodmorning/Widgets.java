@@ -21,10 +21,11 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.text.SpannableString;
 import android.text.Spanned;
-import android.text.style.StrikethroughSpan;
 import android.text.format.DateFormat;
+import android.text.style.StrikethroughSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -32,12 +33,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.time.LocalDate;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Home screen widgets drawn from the last summary the app received; see {@link Sync}. */
 public abstract class Widgets extends AppWidgetProvider {
@@ -262,7 +266,7 @@ public abstract class Widgets extends AppWidgetProvider {
             // Each earlier title takes 24dp; the front note keeps room for at least three lines.
             int height = AppWidgetManager.getInstance(context).getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 280);
             int fit = Math.max(0, Math.min(TABS.length, (height - 200) / 24));
-            java.util.List<Notes.Note> notes = Notes.visible(context);
+            List<Notes.Note> notes = Notes.visible(context);
             boolean stacked = fit > 0 && notes.size() > 1;
             views.setViewVisibility(R.id.tabs, stacked ? View.VISIBLE : View.GONE);
             views.setViewVisibility(R.id.tape, stacked ? View.GONE : View.VISIBLE);  // It would cover the nearest title.
@@ -345,7 +349,8 @@ public abstract class Widgets extends AppWidgetProvider {
             return;
         }
         if (TICK.equals(action) && intent.hasExtra("id")) {
-            // Saved and redrawn here; the job sends it (Ticks.arm), so the broadcast needn't wait for the network.
+            // Saved and redrawn before the broadcast ends; then sent at once, and by the job (Ticks.arm) if the
+            // process ends first, so the broadcast never waits for the network.
             PendingResult pending = goAsync();
             Background.HANDLER.post(() -> {
                 try {
@@ -357,6 +362,7 @@ public abstract class Widgets extends AppWidgetProvider {
                 } finally {
                     pending.finish();
                 }
+                new Thread(() -> Ticks.send(app)).start();
             });
             return;
         }
@@ -418,7 +424,7 @@ public abstract class Widgets extends AppWidgetProvider {
         ZoneId zone;
         try {
             zone = ZoneId.of(schedule == null ? "" : schedule.optString("timezone"));
-        } catch (java.time.DateTimeException unknown) {
+        } catch (DateTimeException unknown) {
             zone = ZoneId.systemDefault();
         }
         Instant now = Sync.clock(context);
@@ -434,7 +440,7 @@ public abstract class Widgets extends AppWidgetProvider {
         static final Handler HANDLER = start();
 
         private static Handler start() {
-            android.os.HandlerThread thread = new android.os.HandlerThread("widgets");
+            HandlerThread thread = new HandlerThread("widgets");
             thread.start();
             return new Handler(thread.getLooper());
         }
@@ -673,7 +679,8 @@ public abstract class Widgets extends AppWidgetProvider {
             views.setOnClickPendingIntent(R.id.undo, PendingIntent.getBroadcast(context, 8000 + id, again,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }
-        String refusal = Ticks.note(state, now, date);
+        // The 2×2 shows the row beside its message, so the message leaves out the title.
+        String refusal = Ticks.note(state, now, date, !small);
         boolean offline = Ticks.offline(state);
         if (small) {
             JSONObject next = list.open.isEmpty() ? null : list.open.get(0);
@@ -684,13 +691,7 @@ public abstract class Widgets extends AppWidgetProvider {
                 views.setViewVisibility(R.id.message, View.GONE);
                 if (pixel) views.setImageViewResource(R.id.card_row, R.drawable.note_square);
                 Palette.tint(views, schemes, R.id.card_row, p -> p.surface);
-                boolean done = next.optBoolean("done");
-                Palette.text(views, schemes, R.id.row_title, done ? (p -> p.muted) : (p -> p.ink));
-                box(views, schemes, done, pixel);
-                SpannableString text = new SpannableString(next.optString("text"));
-                if (done) text.setSpan(new StrikethroughSpan(), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                views.setTextViewText(R.id.row_title, text);
-                views.setContentDescription(R.id.row, context.getString(done ? R.string.widget_tick_open : R.string.widget_tick_done, next.optString("text")));
+                checkRow(context, views, schemes, next, pixel, R.id.row_title);
                 Intent tick = new Intent(context, Checklist.class).setAction(TICK).setData(Uri.parse("widget:" + id + "/tick"))
                         .putExtra("id", next.optString("id")).putExtra("date", date);
                 views.setOnClickPendingIntent(R.id.row, PendingIntent.getBroadcast(context, 9000 + id, tick,
@@ -735,6 +736,23 @@ public abstract class Widgets extends AppWidgetProvider {
     }
 
     /** A square tick box, as on the website: an outline when open, filled with a ✓ when done; hard corners in Pixel style. */
+    /** A Today row's box, title and spoken action, in the 2×2 widget and in the large list alike. */
+    static void checkRow(Context context, RemoteViews row, Palette.Schemes schemes, JSONObject task, boolean pixel, int title) {
+        boolean done = task.optBoolean("done");
+        box(row, schemes, done, pixel);
+        row.setTextViewText(title, struck(task.optString("text"), done));
+        // Done rows fade, as on the website; RemoteViews can't set a view's alpha everywhere, so their text mutes.
+        Palette.text(row, schemes, title, done ? (p -> p.muted) : (p -> p.ink));
+        row.setContentDescription(R.id.row, context.getString(done ? R.string.widget_tick_open : R.string.widget_tick_done, task.optString("text")));
+    }
+
+    /** A to-do's title, struck through once done. */
+    static CharSequence struck(String text, boolean done) {
+        SpannableString shown = new SpannableString(text);
+        if (done) shown.setSpan(new StrikethroughSpan(), 0, shown.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return shown;
+    }
+
     static void box(RemoteViews row, Palette.Schemes schemes, boolean done, boolean pixel) {
         row.setImageViewResource(R.id.box_line, pixel ? R.drawable.check_box_pixel : R.drawable.check_box);
         row.setImageViewResource(R.id.box_fill, pixel ? R.drawable.note_square : R.drawable.check_fill);
@@ -747,7 +765,7 @@ public abstract class Widgets extends AppWidgetProvider {
 
     /** A row's second line: a routine's repeat or a to-do's project, then its Partial, Blocked or Optional tag. */
     static String meta(Context context, JSONObject task) {
-        java.util.List<String> parts = new java.util.ArrayList<>();
+        List<String> parts = new ArrayList<>();
         String first = "routine".equals(task.optString("kind")) ? task.optString("cadence") : task.optString("project");
         if (!first.isEmpty()) parts.add(first);
         String status = task.optString("status");

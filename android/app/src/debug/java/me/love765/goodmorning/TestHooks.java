@@ -3,7 +3,11 @@ package me.love765.goodmorning;
 import android.app.Activity;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.os.Bundle;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Debug builds only, for tests/android: `am start -n me.love765.goodmorning/.TestHooks` with
@@ -31,9 +35,9 @@ public class TestHooks extends Activity {
         if (getIntent().getBooleanExtra("sync", false)) Sync.inBackground(this);
         String race = getIntent().getStringExtra("race");
         if (race != null) {
-            android.content.Context app = getApplicationContext();
+            Context app = getApplicationContext();
             String date = getIntent().getStringExtra("date");
-            java.util.List<Runnable> work = new java.util.ArrayList<>();
+            List<Runnable> work = new ArrayList<>();
             for (String id : race.split(",")) work.add(() -> Ticks.tap(app, id, date, true));
             work.add(() -> Sync.run(app));
             work.add(() -> Sync.markSent(app, null));

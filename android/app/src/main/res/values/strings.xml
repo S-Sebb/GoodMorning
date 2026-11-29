@@ -78,6 +78,7 @@
     <string name="section_todos">To-dos</string>
     <string name="widget_tick_done">Mark “%1$s” done</string>
     <string name="widget_tick_open">Mark “%1$s” not done</string>
+    <string name="widget_tick_changed">Changed elsewhere, so it’s back as it was.</string>
     <string name="widget_tick_failed">Couldn’t save. Open GoodMorning to try again.</string>
     <string name="chat_label">Secretary</string>
     <string name="chat_name_default">Your secretary</string>
@@ -235,7 +236,7 @@
     <string name="checklist_progress_short">%1$d/%2$d</string>
     <string name="checklist_all_done">All done for today</string>
     <string name="checklist_all_done_short">All done</string>
-    <string name="checklist_all_done_routines">Routines come back tomorrow.</string>
+    <string name="checklist_all_done_routines">Routines come back on their next day.</string>
     <string name="checklist_done">Done · %1$d</string>
     <string name="checklist_empty_title">Nothing on today’s list</string>
     <string name="checklist_empty">Routines and to-dos planned for today show up here. Tap a row when it’s done, or ask your secretary to add a daily routine.</string>

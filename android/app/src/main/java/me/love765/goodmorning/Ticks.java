@@ -26,7 +26,10 @@ import java.util.UUID;
  * answers it. Every widget reads the summary with these applied ({@link Sync#cached}), so they never disagree.
  */
 final class Ticks {
+    /** Retries the waiting taps with back-off, while the server can't take them. */
     static final int JOB = 5;
+    /** Sends the taps right after a tap; see {@link #schedules}. */
+    static final int TAP = 7;
     /** How long a tick's Undo shows; the list keeps its order until then. */
     static final long UNDO = 5000;
     /** How long a refused tap's message stays in the widget, at most until the day turns. */
@@ -129,13 +132,16 @@ final class Ticks {
     }
 
     /**
-     * The request for the first waiting tap, or null when none waits. Its first time out it takes the to-do's
-     * latest revision and keeps that request, so a retry repeats it exactly and the server can recognise it.
+     * The request for the first waiting tap, or null when none waits or it must wait for a new summary. Its
+     * first time out it takes the to-do's latest revision and keeps that request, so a retry repeats it
+     * exactly and the server can recognise it.
      */
     static JSONObject next(JSONObject state) throws JSONException {
         JSONArray queue = queue(state);
         if (queue.length() == 0) return null;
         JSONObject tap = queue.getJSONObject(0);
+        // Its to-do just changed elsewhere: the next summary brings the revision to send it with.
+        if (!tap.has("body") && object(state, "stale").has(tap.getString("id"))) return null;
         if (!tap.has("body")) {
             tap.put("body", new JSONObject().put("id", tap.getString("id")).put("date", tap.getString("date"))
                     .put("revision", object(state, "revisions").optInt(tap.getString("id"))).put("done", tap.getBoolean("done"))
@@ -150,29 +156,37 @@ final class Ticks {
         if (queue.length() == 0) return;
         JSONObject tap = (JSONObject) queue.remove(0);
         object(state, "items").getJSONObject(key(tap)).put("done", saved.getBoolean("done"));
-        object(state, "revisions").put(tap.getString("id"), saved.getInt("revision"));
+        // An answer can come after a newer summary; the known revision never goes back.
+        JSONObject revisions = object(state, "revisions");
+        revisions.put(tap.getString("id"), Math.max(revisions.optInt(tap.getString("id")), saved.getInt("revision")));
     }
 
     /**
      * The server refused the first waiting tap: that row drops its waiting taps and goes back to what the
-     * server last confirmed, with the server's reason until the day turns.
+     * server last confirmed, with the reason until the day turns. The to-do's taps on other days wait for
+     * the next summary's revision instead of going out with one the server no longer accepts.
      */
     static void refused(JSONObject state, String reason, long now, String day) throws JSONException {
         JSONArray queue = queue(state);
         if (queue.length() == 0) return;
         String key = key(queue.getJSONObject(0));
+        object(state, "stale").put(queue.getJSONObject(0).getString("id"), true);
         for (int i = queue.length() - 1; i >= 0; i--) if (key.equals(key(queue.getJSONObject(i)))) queue.remove(i);
         JSONObject item = object(state, "items").getJSONObject(key);
-        state.put("note", new JSONObject().put("text", "“" + item.optString("text") + "”: " + reason)
+        state.put("note", new JSONObject().put("title", item.optString("text")).put("reason", reason)
                 .put("until", now + NOTE).put("day", day));
         JSONObject undo = state.optJSONObject("undo");
         if (undo != null && key.equals(undo.optString("key"))) state.remove("undo");
     }
 
-    /** The refused tap's message while it still shows on that day, or "". */
-    static String note(JSONObject state, long now, String day) {
+    /**
+     * The refused tap's message while it still shows on that day, or "": with the row's title, or (titled
+     * false, where the row shows beside it) the reason alone.
+     */
+    static String note(JSONObject state, long now, String day, boolean titled) {
         JSONObject note = state.optJSONObject("note");
-        return note != null && note.optLong("until") > now && note.optString("day").equals(day) ? note.optString("text") : "";
+        if (note == null || note.optLong("until") <= now || !note.optString("day").equals(day)) return "";
+        return titled ? "“" + note.optString("title") + "”: " + note.optString("reason") : note.optString("reason");
     }
 
     /** Whether a tap waits because the server could not be reached. */
@@ -226,6 +240,7 @@ final class Ticks {
             }
             revisions.put(id, newest);
         }
+        state.remove("stale");  // Every to-do now has the summary's revision.
         List<String> settled = new ArrayList<>();
         for (Iterator<String> keys = items.keys(); keys.hasNext(); ) {
             String key = keys.next();
@@ -261,9 +276,9 @@ final class Ticks {
         return null;
     }
 
-    /** A row the widgets may tick: a planned to-do or habit, not a deadline, on the account's today or earlier. */
-    static boolean tickable(JSONObject task, String date, String today) {
-        return !task.optString("id").isEmpty() && !"deadline".equals(task.optString("kind")) && date.compareTo(today) <= 0;
+    /** A row the widgets may tick: a planned to-do or habit, not a deadline. They show it only on the account's today. */
+    static boolean tickable(JSONObject task) {
+        return !task.optString("id").isEmpty() && !"deadline".equals(task.optString("kind"));
     }
 
     /** A day's checklist, as the Today widget shows it. */
@@ -295,8 +310,7 @@ final class Ticks {
         for (boolean routines : new boolean[] {true, false}) {
             for (int i = 0; tasks != null && i < tasks.length(); i++) {
                 JSONObject task = tasks.optJSONObject(i);
-                if (task.optString("id").isEmpty() || "deadline".equals(task.optString("kind"))
-                        || "routine".equals(task.optString("kind")) != routines) continue;
+                if (!tickable(task) || "routine".equals(task.optString("kind")) != routines) continue;
                 String key = key(task.optString("id"), list.date);
                 boolean placed = frozen.has(key) ? frozen.optBoolean(key) : task.optBoolean("done");
                 (placed ? list.done : list.open).add(task);
@@ -337,6 +351,7 @@ final class Ticks {
             prefs(context).edit().clear().commit();
         }
         context.getSystemService(JobScheduler.class).cancel(JOB);
+        context.getSystemService(JobScheduler.class).cancel(TAP);
     }
 
     /**
@@ -355,7 +370,7 @@ final class Ticks {
             }
             save(context, state);
         }
-        arm(context);
+        arm(context, TAP);
     }
 
     /** Called with the summary's lock held, right after a new summary is saved. */
@@ -406,21 +421,23 @@ final class Ticks {
                         unreachable(context);  // Unlinked (the sync shows the prompt) or busy: the tap waits.
                         break;
                     }
-                    String reason = failure.status == 409 && !failure.error.isEmpty() ? failure.error
-                            : Language.apply(context).getString(R.string.widget_tick_failed);
+                    // The server's 409 sentence is written for its web page; the app says it in its own words.
+                    String reason = Language.apply(context).getString(failure.status == 409 ? R.string.widget_tick_changed
+                            : R.string.widget_tick_failed);
                     long now = System.currentTimeMillis();
                     synchronized (Sync.CACHE) {
                         JSONObject state = load(context);
                         JSONObject today = Sync.today(Sync.cached(context), Sync.clock(context));
+                        String day = today == null ? "" : today.optString("date");
                         try {
-                            refused(state, reason, now, today == null ? "" : today.optString("date"));
+                            refused(state, reason, now, day);
                         } catch (JSONException ignored) {
                             // Strings always fit.
                         }
                         save(context, state);
+                        refusal = note(state, now, day, true);
                     }
                     Widgets.redrawAt(context, now + NOTE, Widgets.NOTE_ENDS);
-                    refusal = reason;
                 } catch (IOException | JSONException offline) {
                     unreachable(context);
                     break;
@@ -445,17 +462,23 @@ final class Ticks {
     }
 
     /**
-     * Makes sure the job will send the waiting taps once there is a network, even after the app is closed or
-     * the phone restarts. While it runs it is still pending, so it is not replaced from inside itself; it asks
-     * to run again instead ({@link SyncJob}), backing off from 30 seconds.
+     * Whether to schedule that job for the waiting taps. A tap always schedules its own job, even while
+     * one runs: one that just found the queue empty may still count as pending until Android removes it,
+     * and would never see the tap. The retry job is scheduled once and asks to run again from inside
+     * ({@link SyncJob}), backing off from 30 seconds.
      */
-    static void arm(Context context) {
+    static boolean schedules(int job, boolean waiting, boolean scheduled) {
+        return waiting && (job == TAP || !scheduled);
+    }
+
+    /** Makes sure a job sends the waiting taps once there is a network, even after the app is closed or the phone restarts. */
+    static void arm(Context context, int job) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (!pending(load(context)) || scheduler.getPendingJob(JOB) != null) return;
-        scheduler.schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
+        if (!schedules(job, pending(load(context)), scheduler.getPendingJob(job) != null)) return;
+        JobInfo.Builder builder = new JobInfo.Builder(job, new ComponentName(context, SyncJob.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .setPersisted(true)
-                .build());
+                .setPersisted(true);
+        if (job == JOB) builder.setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+        scheduler.schedule(builder.build());
     }
 }

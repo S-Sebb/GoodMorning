@@ -10,6 +10,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.net.Uri;
 
 import org.json.JSONArray;
@@ -17,11 +23,17 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
 
 /** Reads the app summary from the server and keeps the widgets, status notifications and event reminders up to date. */
@@ -39,7 +51,7 @@ final class Sync {
     /** A check soon after the account's day turns, for a summary without the new day's tick IDs. */
     static final int DAY = 6;
     /** The account's day turns at 04:00, as on the website. */
-    static final java.time.LocalTime ROLLOVER = java.time.LocalTime.of(4, 0);
+    static final LocalTime ROLLOVER = LocalTime.of(4, 0);
 
     private Sync() {}
 
@@ -68,13 +80,13 @@ final class Sync {
     }
 
     /** Now by the server's clock as of the last summary, which the account's day follows rather than the phone's. */
-    static java.time.Instant clock(Context context) {
-        return java.time.Instant.ofEpochMilli(System.currentTimeMillis() + prefs(context).getLong("clock", 0));
+    static Instant clock(Context context) {
+        return Instant.ofEpochMilli(System.currentTimeMillis() + prefs(context).getLong("clock", 0));
     }
 
     /** The account's date at that moment: the day turns when its wall clock reaches 04:00. */
-    static String date(java.time.Instant now, java.time.ZoneId zone) {
-        java.time.LocalDateTime local = now.atZone(zone).toLocalDateTime();
+    static String date(Instant now, ZoneId zone) {
+        LocalDateTime local = now.atZone(zone).toLocalDateTime();
         return (local.toLocalTime().isBefore(ROLLOVER) ? local.toLocalDate().minusDays(1) : local.toLocalDate()).toString();
     }
 
@@ -83,14 +95,14 @@ final class Sync {
      * waiting for a sync. Null when the summary has no such day, or has it only from a server that sent no
      * tick IDs for days still to come (the next sync brings them).
      */
-    static JSONObject today(JSONObject data, java.time.Instant now) {
+    static JSONObject today(JSONObject data, Instant now) {
         JSONObject schedule = data.optJSONObject("schedule");
         JSONArray days = schedule == null ? null : schedule.optJSONArray("days");
         if (days == null || days.length() == 0) return null;
         String date;
         try {
-            date = date(now, java.time.ZoneId.of(schedule.optString("timezone")));
-        } catch (java.time.DateTimeException unknown) {
+            date = date(now, ZoneId.of(schedule.optString("timezone")));
+        } catch (DateTimeException unknown) {
             return days.optJSONObject(0);  // A summary from before it named the timezone.
         }
         for (int i = 0; i < days.length(); i++) {
@@ -188,8 +200,10 @@ final class Sync {
             } catch (IOException | JSONException offline) {
                 // Waiting notes stay on the phone; the next run sends them.
             }
+            // Taps held back by a refusal go out now with the summary's revision; any still waiting wait for the retry job.
+            if (Ticks.pending(Ticks.load(context))) Ticks.send(context);
             Widgets.updateAll(context);
-            Ticks.arm(context);  // Taps the server couldn't take yet wait for the job.
+            Ticks.arm(context, Ticks.JOB);
             return chatChecked;
         }
     }
@@ -201,18 +215,18 @@ final class Sync {
         if (path.isEmpty() || path.equals(prefs.getString("portrait", ""))) return;
         try {
             byte[] data = Api.portrait(context, token, path);
-            android.graphics.Bitmap image = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
+            Bitmap image = BitmapFactory.decodeByteArray(data, 0, data.length);
             if (image == null) return;
             // A round crop, like the built-in portraits and the website's portrait badge.
             int side = Math.min(image.getWidth(), image.getHeight());
-            android.graphics.Bitmap square = android.graphics.Bitmap.createBitmap(image, (image.getWidth() - side) / 2, (image.getHeight() - side) / 2, side, side);
-            android.graphics.Bitmap small = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888);
-            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            paint.setShader(new android.graphics.BitmapShader(android.graphics.Bitmap.createScaledBitmap(square, 128, 128, true),
-                    android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP));
-            new android.graphics.Canvas(small).drawCircle(64, 64, 64, paint);
+            Bitmap square = Bitmap.createBitmap(image, (image.getWidth() - side) / 2, (image.getHeight() - side) / 2, side, side);
+            Bitmap small = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setShader(new BitmapShader(Bitmap.createScaledBitmap(square, 128, 128, true),
+                    Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            new Canvas(small).drawCircle(64, 64, 64, paint);
             try (FileOutputStream out = new FileOutputStream(new File(context.getFilesDir(), "portrait.png"))) {
-                small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+                small.compress(Bitmap.CompressFormat.PNG, 100, out);
             }
             prefs.edit().putString("portrait", path).apply();
         } catch (IOException offline) {
@@ -379,7 +393,7 @@ final class Sync {
         entries.put(chat, value);
         while (entries.length() > 20) {
             String oldest = null;
-            for (java.util.Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
+            for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
                 String key = keys.next();
                 if (oldest == null || at(entries, key) < at(entries, oldest)) oldest = key;
             }

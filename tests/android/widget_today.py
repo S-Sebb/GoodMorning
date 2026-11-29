@@ -26,6 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from widget_chat import LINK_PROMPT, PACKAGE, Device, Fake, build, fresh_app, preflight
 
 REFUSAL = "This task changed since the page loaded."
+# The app's own words for a 409; the small widget shows them beside the row, without its title.
+CHANGED = {
+    "en": "Changed elsewhere, so it’s back as it was.",
+    "zh-CN": "这条在别处改过了，已恢复原样。",
+}
 
 
 class Schedule(Fake):
@@ -225,7 +230,7 @@ def main():
         time.sleep(2)
         for _ in range(6):
             if device.find(
-                lambda text: text.startswith(("TODAY", LINK_PROMPT)), timeout=2
+                lambda text: text.startswith(("TODAY", "今天", LINK_PROMPT)), timeout=2
             ):
                 return
             device.shell("input swipe 860 1200 200 1200 300")
@@ -352,22 +357,25 @@ def main():
             f"saw {seen()}",
         )
 
-        # A refused tap puts the row back and shows the server's reason.
+        # A refused tap puts the row back and says so in the app's words, in each language.
         fake.mode = "refuse"
-        parcel = shows("Pick up a parcel")
-        if parcel:
-            device.tap(parcel)
-        time.sleep(4)
-        home()
-        reason = device.find(
-            lambda text: text == f"“Pick up a parcel”: {REFUSAL}", timeout=10
-        )
-        check(
-            "refused: the server's reason shows and the row is open again",
-            reason is not None and shows("1/2", 5) is not None,
-            f"saw {seen()}",
-        )
-        device.screenshot("today-small-refused")
+        for language in ("en", "zh-CN"):
+            fake.language = language
+            sync()
+            parcel = shows("Pick up a parcel")
+            if parcel:
+                device.tap(parcel)
+            time.sleep(4)
+            home()
+            reason = device.find(lambda text: text == CHANGED[language], timeout=10)
+            check(
+                f"refused ({language}): the app's message shows and the row is open again",
+                reason is not None and shows("1/2", 5) is not None,
+                f"saw {seen()}",
+            )
+            device.screenshot(f"today-small-refused-{language}")
+        fake.language = "en"
+        sync()
 
         # Queued while the server is down, then the app's process ends: the job still sends it once back.
         fake.mode = "down"

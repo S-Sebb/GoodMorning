@@ -10,6 +10,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.time.Instant;
+import java.time.ZoneId;
+
 public class SyncTest {
     private static JSONObject summary() throws Exception {
         JSONArray tasks = new JSONArray()
@@ -116,10 +119,50 @@ public class SyncTest {
         JSONObject shown = task(Ticks.apply(summary(), state), 0);
         assertFalse(shown.getBoolean("done"));
         assertFalse(shown.getBoolean("waiting"));
-        assertEquals("“Pick up a parcel”: This task changed.", Ticks.note(state, 1, TODAY));
-        assertEquals("", Ticks.note(state, 1, TOMORROW));  // Gone once the day turns,
-        assertEquals("", Ticks.note(state, Ticks.NOTE, TODAY));  // or after ten minutes.
+        assertEquals("“Pick up a parcel”: This task changed.", Ticks.note(state, 1, TODAY, true));
+        assertEquals("This task changed.", Ticks.note(state, 1, TODAY, false));  // Beside the row itself.
+        assertEquals("", Ticks.note(state, 1, TOMORROW, true));  // Gone once the day turns,
+        assertEquals("", Ticks.note(state, Ticks.NOTE, TODAY, true));  // or after ten minutes.
         assertNull(Ticks.undo(state, 1));
+    }
+
+    @Test
+    public void afterARefusalTheToDosOtherTapsWaitForTheNextSummarysRevision() throws Exception {
+        // Today's and tomorrow's Stretch were ticked; today's was refused, so revision 5 is out of date.
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, stretch(summary(), 0), TODAY, "key-one-0000000000", 0, true);
+        Ticks.tap(state, stretch(summary(), 1), TOMORROW, "key-two-0000000000", 0, true);
+        Ticks.next(state);
+        Ticks.refused(state, "Changed.", 0, TODAY);
+        assertNull(Ticks.next(state));
+        JSONObject fresh = summary();
+        stretch(fresh, 0).put("revision", 6);
+        stretch(fresh, 1).put("revision", 6);
+        Ticks.prune(state, fresh);
+        JSONObject body = Ticks.next(state);
+        assertEquals(TOMORROW, body.getString("date"));
+        assertEquals(6, body.getInt("revision"));
+    }
+
+    @Test
+    public void aLateAnswerNeverLowersTheKnownRevision() throws Exception {
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 0, true);
+        Ticks.next(state);
+        JSONObject newer = summary();
+        task(newer, 0).put("revision", 4);  // Edited elsewhere after this save, and fetched before its answer.
+        Ticks.prune(state, newer);
+        Ticks.confirmed(state, new JSONObject().put("done", true).put("revision", 3));
+        assertEquals(4, state.getJSONObject("revisions").getInt("task_a"));
+    }
+
+    @Test
+    public void everyTapSchedulesItsOwnJobWhileTheRetryJobIsScheduledOnce() {
+        // A tap job that just found the queue empty can still be pending; a new tap must not count on it.
+        assertTrue(Ticks.schedules(Ticks.TAP, true, true));
+        assertFalse(Ticks.schedules(Ticks.JOB, true, true));
+        assertTrue(Ticks.schedules(Ticks.JOB, true, false));
+        assertFalse(Ticks.schedules(Ticks.TAP, false, false));
     }
 
     @Test
@@ -158,19 +201,18 @@ public class SyncTest {
     public void theDayTurnsAtFourOnTheAccountsWallClock() throws Exception {
         JSONObject data = summary();
         // 03:59 in London (BST) on the 14th is still the 13th, like the website's briefing day.
-        assertEquals(TODAY, Sync.today(data, java.time.Instant.parse("2026-10-14T02:59:00Z")).getString("date"));
-        JSONObject next = Sync.today(data, java.time.Instant.parse("2026-10-14T03:00:00Z"));
+        assertEquals(TODAY, Sync.today(data, Instant.parse("2026-10-14T02:59:00Z")).getString("date"));
+        JSONObject next = Sync.today(data, Instant.parse("2026-10-14T03:00:00Z"));
         assertEquals(TOMORROW, next.getString("date"));
         JSONObject stretch = next.getJSONArray("tasks").getJSONObject(0);
-        assertTrue(Ticks.tickable(stretch, TOMORROW, TOMORROW));
-        assertFalse(Ticks.tickable(stretch, TOMORROW, TODAY));  // The next day only once it has begun.
-        assertNull(Sync.today(data, java.time.Instant.parse("2026-10-16T12:00:00Z")));  // Beyond the cache.
+        assertTrue(Ticks.tickable(stretch));
+        assertNull(Sync.today(data, Instant.parse("2026-10-16T12:00:00Z")));  // Beyond the cache.
         // On the days the clocks change, 04:00 is still 04:00 on the wall, not four hours after midnight.
-        java.time.ZoneId london = java.time.ZoneId.of("Europe/London");
-        assertEquals("2026-03-28", Sync.date(java.time.Instant.parse("2026-03-29T02:59:00Z"), london));  // 03:59 BST
-        assertEquals("2026-03-29", Sync.date(java.time.Instant.parse("2026-03-29T03:00:00Z"), london));  // 04:00 BST
-        assertEquals("2026-10-24", Sync.date(java.time.Instant.parse("2026-10-25T03:59:00Z"), london));  // 03:59 GMT
-        assertEquals("2026-10-25", Sync.date(java.time.Instant.parse("2026-10-25T04:00:00Z"), london));  // 04:00 GMT
+        ZoneId london = ZoneId.of("Europe/London");
+        assertEquals("2026-03-28", Sync.date(Instant.parse("2026-03-29T02:59:00Z"), london));  // 03:59 BST
+        assertEquals("2026-03-29", Sync.date(Instant.parse("2026-03-29T03:00:00Z"), london));  // 04:00 BST
+        assertEquals("2026-10-24", Sync.date(Instant.parse("2026-10-25T03:59:00Z"), london));  // 03:59 GMT
+        assertEquals("2026-10-25", Sync.date(Instant.parse("2026-10-25T04:00:00Z"), london));  // 04:00 GMT
     }
 
     @Test
@@ -179,10 +221,10 @@ public class SyncTest {
         JSONObject data = summary();
         data.getJSONObject("schedule").put("today", TODAY);
         stretch(data, 1).remove("id");
-        assertEquals(TODAY, Sync.today(data, java.time.Instant.parse("2026-10-14T02:59:00Z")).getString("date"));
-        assertNull(Sync.today(data, java.time.Instant.parse("2026-10-14T03:00:00Z")));
+        assertEquals(TODAY, Sync.today(data, Instant.parse("2026-10-14T02:59:00Z")).getString("date"));
+        assertNull(Sync.today(data, Instant.parse("2026-10-14T03:00:00Z")));
         stretch(data, 1).put("id", "cu_b");
-        assertEquals(TOMORROW, Sync.today(data, java.time.Instant.parse("2026-10-14T03:00:00Z")).getString("date"));
+        assertEquals(TOMORROW, Sync.today(data, Instant.parse("2026-10-14T03:00:00Z")).getString("date"));
     }
 
     private static final long MINUTE = 60_000L;

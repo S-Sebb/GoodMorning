@@ -9,11 +9,13 @@ import android.util.Base64;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -141,7 +143,7 @@ final class Api {
      */
     static JSONObject upload(Context context, String token, Attachment file, InputStream in) throws IOException, JSONException {
         HttpURLConnection connection = connect(context, "POST", "/api/app/chat-uploads/" + file.id + "?name="
-                + java.net.URLEncoder.encode(file.name, "UTF-8").replace("+", "%20"), 60000,
+                + URLEncoder.encode(file.name, "UTF-8").replace("+", "%20"), 60000,
                 "X-GoodMorning-App", token, "Content-Type", "application/octet-stream");
         connection.setDoOutput(true);
         connection.setFixedLengthStreamingMode(file.size);
@@ -176,13 +178,13 @@ final class Api {
     /** The account's uploaded portrait, as PNG bytes. */
     static byte[] portrait(Context context, String token, String path) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(Server.get(context) + "/api/app/avatar?path="
-                + java.net.URLEncoder.encode(path, "UTF-8")).openConnection();
+                + URLEncoder.encode(path, "UTF-8")).openConnection();
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(20000);
         connection.setRequestProperty("X-GoodMorning-App", token);
         try (InputStream in = connection.getInputStream()) {
             if (connection.getResponseCode() != 200) throw new Failure(connection.getResponseCode(), "");
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[16384];
             for (int n; (n = in.read(buffer)) != -1; ) {
                 out.write(buffer, 0, n);

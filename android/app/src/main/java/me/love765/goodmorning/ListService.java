@@ -1,11 +1,9 @@
 package me.love765.goodmorning;
 
+import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.text.SpannableString;
-import android.text.Spanned;
-import android.text.style.StrikethroughSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
@@ -21,7 +19,7 @@ public class ListService extends RemoteViewsService {
     @Override
     public RemoteViewsFactory onGetViewFactory(Intent intent) {
         return new Rows(getApplicationContext(), intent.getStringExtra("kind"),
-                intent.getIntExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, 0));
+                intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 0));
     }
 
     private static final class Rows implements RemoteViewsFactory {
@@ -62,7 +60,7 @@ public class ListService extends RemoteViewsService {
             JSONObject schedule = data.optJSONObject("schedule");
             JSONArray days = schedule == null ? null : schedule.optJSONArray("days");
             if (days == null || days.length() == 0) return;
- for (int offset = 0; offset < days.length(); offset++) day(days.optJSONObject(offset), offset);
+            for (int offset = 0; offset < days.length(); offset++) day(days.optJSONObject(offset), offset);
         }
 
         private void today(JSONObject day) {
@@ -92,15 +90,12 @@ public class ListService extends RemoteViewsService {
                 Palette.text(row, schemes, R.id.mark, p -> p.accent);
                 Palette.text(row, schemes, R.id.text, done ? (p -> p.muted) : (p -> p.ink));
                 row.setTextViewText(R.id.mark, done ? "✓" : "○");
-                if (Ticks.tickable(task, day.optString("date"), day.optString("date"))) {
-                    row.setOnClickFillInIntent(R.id.mark, new Intent().putExtra("id", task.optString("id"))
-                            .putExtra("date", day.optString("date")).putExtra("revision", task.optInt("revision")).putExtra("done", !done));
+                if (Ticks.tickable(task)) {
+                    row.setOnClickFillInIntent(R.id.mark, new Intent().putExtra("id", task.optString("id")).putExtra("date", day.optString("date")));
                     row.setContentDescription(R.id.mark, context.getString(done ? R.string.widget_tick_open : R.string.widget_tick_done,
                             task.optString("text")));
                 }
-                SpannableString text = new SpannableString(task.optString("text"));
-                if (done) text.setSpan(new StrikethroughSpan(), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                row.setTextViewText(R.id.text, text);
+                row.setTextViewText(R.id.text, Widgets.struck(task.optString("text"), done));
                 // A tap the server hasn't confirmed yet says so, as in the Today widget.
                 shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
                 Palette.text(row, schemes, R.id.waiting, p -> p.muted);
@@ -179,19 +174,11 @@ public class ListService extends RemoteViewsService {
         private RemoteViews check(JSONObject task, String date, boolean pixel) {
             RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check);
             solid(row, pixel);
-            Widgets.box(row, schemes, task.optBoolean("done"), pixel);
-            boolean done = task.optBoolean("done");
-            String title = task.optString("text");
-            SpannableString text = new SpannableString(title);
-            if (done) text.setSpan(new StrikethroughSpan(), 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            row.setTextViewText(R.id.title, text);
-            // Done rows fade, as on the website; RemoteViews can't set a view's alpha everywhere, so their text mutes.
-            Palette.text(row, schemes, R.id.title, done ? (p -> p.muted) : (p -> p.ink));
+            Widgets.checkRow(context, row, schemes, task, pixel, R.id.title);
             Palette.text(row, schemes, R.id.meta, p -> p.muted);
             Palette.text(row, schemes, R.id.waiting, p -> p.muted);
             shown(row, R.id.meta, Widgets.meta(context, task));
             shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
-            row.setContentDescription(R.id.row, context.getString(done ? R.string.widget_tick_open : R.string.widget_tick_done, title));
             row.setOnClickFillInIntent(R.id.row, new Intent().putExtra("id", task.optString("id")).putExtra("date", date));
             return row;
         }
