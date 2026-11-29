@@ -21,6 +21,8 @@ import java.util.Map;
  */
 final class Palette {
     final int surface, ink, muted, accent, line, wash, paper, bubble, bubbleLine, border, warm;
+    /** The app's own error red (@color/error, day and night), for the scheme's light or dark surface. */
+    final int error;
     /** A quick note's paper and the deeper shades of the notes stacked behind it, from the scheme's warm color. */
     final int note, noteBehind, noteBack, tape;
     /** The website's background scene as a drawable (0 for flat schemes), and which height of it widgets show, 0 top to 1 bottom. */
@@ -42,6 +44,7 @@ final class Palette {
         this.warm = Color.parseColor(warm);
         // On dark schemes the warm color goes into near-black, not the bluish surface, which would turn it grey.
         boolean dark = Color.luminance(this.surface) < 0.3;
+        this.error = Color.parseColor(dark ? "#F2B8B5" : "#B3261E");
         int base = dark ? Color.rgb(24, 22, 20) : this.surface;
         this.note = mix(base, this.warm, dark ? 0.26f : 0.34f);
         this.noteBehind = mix(base, this.warm, dark ? 0.33f : 0.46f);

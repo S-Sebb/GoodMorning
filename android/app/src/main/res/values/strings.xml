@@ -65,7 +65,7 @@
     <string name="ask_unreadable">Couldn\'t read “%1$s”. Remove it, or attach it again.</string>
     <string name="ask_failed_closed">Couldn\'t send your message. Write it again from the chat widget.</string>
     <string name="chat_unsent">Not sent</string>
-    <string name="chat_unsent_reply">Your message didn’t reach %1$s: “%2$s” Tap here to send it again.</string>
+    <string name="chat_unsent_reply">Your message didn’t reach %1$s: “%2$s”. Tap here to send it again.</string>
     <string name="ask_resend">This message wasn’t sent. Check it, then send it again.</string>
     <string name="ask_resend_removed">“%1$s” is no longer kept, so it was left out. Attach it again if you need it, then send.</string>
     <string name="channel_status">Secretary updates</string>

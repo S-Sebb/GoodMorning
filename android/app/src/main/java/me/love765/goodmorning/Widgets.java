@@ -136,8 +136,9 @@ public abstract class Widgets extends AppWidgetProvider {
                 // 15-minute fresh start: a queued one can be dropped up to a day later.
                 views.setTextViewText(R.id.title, latest.optString("title"));
                 views.setTextViewText(R.id.state, context.getString(R.string.chat_unsent));
+                Palette.text(views, schemes, R.id.state, p -> p.error);  // Red like "Not sent" on the website.
                 views.setViewVisibility(R.id.state, View.VISIBLE);
-                views.setTextViewText(R.id.reply, context.getString(R.string.chat_unsent_reply, name, unsent.optString("text")));
+                views.setTextViewText(R.id.reply, context.getString(R.string.chat_unsent_reply, name, excerpt(unsent.optString("text"))));
                 views.setViewVisibility(R.id.composer, View.VISIBLE);
                 PendingIntent resend = PendingIntent.getActivity(context, "resend".hashCode(),
                         new Intent(context, AskActivity.class).putExtra(AskActivity.RESEND, true)
@@ -159,6 +160,11 @@ public abstract class Widgets extends AppWidgetProvider {
             views.setOnClickPendingIntent(R.id.composer, screen(context, AskActivity.class));
             return views;
         }
+    }
+
+    /** The words of a message quoted inside a sentence, which adds its own full stop after the quote. */
+    static String excerpt(String text) {
+        return text.trim().replaceAll("[.。!！?？…\\s]+$", "");
     }
 
     /** Just the secretary's portrait, with a dot while a reply runs or waits; opens the latest conversation. */

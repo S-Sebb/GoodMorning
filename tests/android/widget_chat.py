@@ -308,7 +308,7 @@ ASK_TEXT = {
         "failed": "Couldn't send. Check your connection and try again.",
         "remove": "Remove {}",
         "send": "Send",
-        "unsent": f"Your message didn’t reach {NAME}: “{{}}” Tap here to send it again.",
+        "unsent": f"Your message didn’t reach {NAME}: “{{}}”. Tap here to send it again.",
         "resend": "This message wasn’t sent. Check it, then send it again.",
         "gone": "“{}” is no longer kept, so it was left out. Attach it again if you need it, then send.",
     },
@@ -320,7 +320,7 @@ ASK_TEXT = {
         "failed": "没能发送。检查一下网络，再试一次吧。",
         "remove": "移除 {}",
         "send": "发送",
-        "unsent": f"你的消息没送到 {NAME}：“{{}}”点这里重新发送。",
+        "unsent": f"你的消息没送到 {NAME}：“{{}}”。点这里重新发送。",
         "resend": "这条消息没发出去。检查一下，再发送吧。",
         "gone": "“{}”已经不保留了，所以没有带上。需要的话重新附上，再发送吧。",
     },
@@ -623,7 +623,8 @@ def unsent(device, fake, check):
     Sending sends the same words and file IDs without uploading again; a deleted file is left out, and said so."""
     for language, words in ASK_TEXT.items():
         tag = "zh" if language != "en" else "en"
-        text = "Please file my notes" if tag == "en" else "请整理我的笔记"
+        # One ends in its own full stop, one doesn't; the bubble's sentence adds its own either way.
+        text = "Please file my notes." if tag == "en" else "请整理我的笔记"
         for gone in (False, True):
             fake.language = language
             fake.sent.clear()
@@ -650,7 +651,9 @@ def unsent(device, fake, check):
             )
             time.sleep(3)
             device.home()
-            bubble = device.find(lambda shown: shown == words["unsent"].format(text))
+            bubble = device.find(
+                lambda shown: shown == words["unsent"].format(text.rstrip("."))
+            )
             case = f"({tag}{', file deleted' if gone else ''})"
             if not gone:
                 device.screenshot(f"unsent-widget-{tag}")
