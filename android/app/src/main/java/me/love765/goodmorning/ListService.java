@@ -3,7 +3,11 @@ package me.love765.goodmorning;
 import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.net.Uri;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
@@ -175,12 +179,17 @@ public class ListService extends RemoteViewsService {
             RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check);
             solid(row, pixel);
             Widgets.checkRow(context, row, schemes, task, pixel, R.id.title);
-            Palette.text(row, schemes, R.id.time, p -> p.accentText);
+            // Done rows fade, time included, as on the website: muted and no longer bold.
+            boolean done = task.optBoolean("done");
+            Palette.text(row, schemes, R.id.time, done ? (p -> p.muted) : (p -> p.accentText));
             Palette.text(row, schemes, R.id.meta, p -> p.muted);
             Palette.text(row, schemes, R.id.waiting, p -> p.muted);
             // The time leads the second line, as on the website; the rest follows after a dot.
             String time = Widgets.time(context, task), meta = Widgets.meta(context, task);
-            shown(row, R.id.time, time);
+            SpannableString timed = new SpannableString(time);
+            if (!done) timed.setSpan(new StyleSpan(Typeface.BOLD), 0, time.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            row.setTextViewText(R.id.time, timed);
+            row.setViewVisibility(R.id.time, time.isEmpty() ? View.GONE : View.VISIBLE);
             shown(row, R.id.meta, !time.isEmpty() && !meta.isEmpty() ? "· " + meta : meta);
             row.setViewVisibility(R.id.line, time.isEmpty() && meta.isEmpty() ? View.GONE : View.VISIBLE);
             shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");

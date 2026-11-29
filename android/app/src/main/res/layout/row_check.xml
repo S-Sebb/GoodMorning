@@ -60,8 +60,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="4dp"
                     android:maxLines="1"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/meta"
