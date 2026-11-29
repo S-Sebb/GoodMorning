@@ -254,7 +254,7 @@ def main():
         time.sleep(1.5)
         return {
             text: (text, package, x, y, checked)
-            for text, package, x, y, checked in device.nodes()
+            for text, package, x, y, checked, *_ in device.nodes()
             if text
         }
 
@@ -384,9 +384,14 @@ def main():
         if parcel:
             device.tap(parcel)
         time.sleep(4)
-        device.shell(f"am kill {PACKAGE}")
-        time.sleep(1)
-        killed = not device.shell(f"pidof {PACKAGE}", check=False).strip()
+        # am kill skips the process while its tap job runs; force-stop would cancel the job under test.
+        killed = False
+        for _ in range(15):
+            device.shell(f"am kill {PACKAGE}")
+            time.sleep(1)
+            killed = not device.shell(f"pidof {PACKAGE}", check=False).strip()
+            if killed:
+                break
         fake.mode = "ok"
         deadline = time.time() + 150  # The job's backoff starts at 30 seconds.
         delivered = []
