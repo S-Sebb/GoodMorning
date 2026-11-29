@@ -1123,20 +1123,18 @@ class Gateway:
                 for item in app_link.links(self.accounts, user)
             ]
         off = dict.fromkeys(web_push.KINDS, False)
-        # The sender's own Chrome subscription, when the app on that phone notifies through Chrome.
-        own = {
-            web_push.device(entry["endpoint"])
-            for entry in web_push.account(self.accounts, user)["subscriptions"]
-            if sender and entry.get("link") == sender
-        }
+        # One read of the subscriptions, so the sender's own Chrome subscription (when the app on that
+        # phone notifies through Chrome) can't register between telling it apart and listing.
         return [
             (
-                item["label"],
-                ref("push", item["id"]),
-                lambda db, item=item: web_push.forget(db, user, identifier=item["id"]),
+                entry.get("label", ""),
+                ref("push", web_push.device(entry["endpoint"])),
+                lambda db, entry=entry: web_push.forget(
+                    db, user, identifier=web_push.device(entry["endpoint"])
+                ),
             )
-            for item in web_push.devices(self.accounts, user)
-            if item["id"] not in own
+            for entry in web_push.account(self.accounts, user)["subscriptions"]
+            if not (sender and entry.get("link") == sender)
         ] + [
             # Linked phones that post their own notifications and chose something, as the pop-up lists them.
             (
