@@ -736,9 +736,7 @@ class ChatTests(unittest.TestCase):
                     self.assertIn("--session and calendar --actor", metadata)
                     self.assertNotIn(f"Native session ID: {chat}", metadata)
                     self.assertIn("Website language: en", metadata)
-                    self.assertIn(
-                        "your first visible words answer the message below", metadata
-                    )
+                    self.assertIn("short acknowledgment of the message below", metadata)
                 self.assertNotIn("Workflow refresh:", prompts[-2])
                 self.assertIn("Workflow refresh: true", prompts[-1])
                 self.assertTrue(
