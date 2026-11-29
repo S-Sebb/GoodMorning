@@ -197,12 +197,12 @@ public class AskActivity extends Activity {
                     Sync.markSent(app, conversation);
                     Toast.makeText(words, R.string.ask_sent, Toast.LENGTH_LONG).show();
                     if (screen != null) screen.finish();
-                } else if (screen != null) {
+                } else if (screen != null && !screen.isFinishing()) {
                     // The message and its files stay, so the user can send again or remove a file first.
                     ((TextView) screen.findViewById(R.id.status)).setText(problem);
                     screen.busy(false);
                 } else {
-                    // The dialog was closed while sending, so its draft is gone too.
+                    // The dialog was closed (or is closing) while sending, so its draft is gone too.
                     Toast.makeText(words, R.string.ask_failed_closed, Toast.LENGTH_LONG).show();
                 }
             });

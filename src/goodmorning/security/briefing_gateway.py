@@ -92,6 +92,11 @@ OVERDUE_WATCH = (
     86400  # Seconds an overdue request is still checked so its finish can be announced.
 )
 MAX_QUEUE = 20
+# A queued chat send naming uploads is dropped after a day, like one its backend refuses; other
+# accepted work never expires. It must stay well under
+# chat_uploads.TOMBSTONE_SECONDS, so a waiting send can never name an upload ID that was reclaimed
+# and reused. The line itself moves far faster: MAX_QUEUE turns of SLOT_LIMIT is 10 hours.
+QUEUED_SEND_SECONDS = 24 * 60 * 60
 QUEUE_FULL = "The secretary queue is full. Please wait for earlier requests to finish."
 PUMP_INTERVAL = 5
 REMINDER_REFRESH = 300  # Seconds between reads of each opted-in account's upcoming events or briefings.
@@ -1373,8 +1378,19 @@ class Gateway:
             db.execute("DELETE FROM metadata WHERE key=?", (key,))
 
     def _prune_queue(self, queue, now):
-        # Accepted work must not vanish merely because another request is slow.
-        return [entry for entry in queue if self._valid_queue_entry(entry)]
+        # Accepted work must not vanish merely because another request is slow, but a chat send
+        # naming uploads and waiting past QUEUED_SEND_SECONDS (a long pause) is dropped like one
+        # its backend refuses, before its files' IDs could be reclaimed.
+        return [
+            entry
+            for entry in queue
+            if self._valid_queue_entry(entry)
+            and not (
+                entry["kind"] == "chat"
+                and entry["body"].get("attachments")
+                and now - entry["enqueued"] > QUEUED_SEND_SECONDS
+            )
+        ]
 
     def dispatch_generation(self, candidate, path, raw, headers):
         encoded = json.dumps(candidate, separators=(",", ":"))
@@ -1620,7 +1636,7 @@ class Gateway:
                 raise ValueError("Invalid conversation message")
             chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})/messages", path)[1]
         request = chat_id(body["id"])
-        message(body["text"])
+        text = message(body["text"])
         attachments = attachment_ids(body)
         if attachments:
             # A queued message is acknowledged before the backend reads it, so its files must exist now.
@@ -1655,9 +1671,10 @@ class Gateway:
             "host": host,
             "chat": chat,
             "request": request,
-            # The same message ID again with other words or files is an edit, never a duplicate to drop.
+            # The same message ID again with other words, mode or files is an edit, never a duplicate
+            # to drop. Like the backend's own check: trimmed text, and the files in their order.
             "content": hashlib.sha256(
-                json.dumps([body["text"], attachments]).encode()
+                json.dumps([text, body.get("mode"), attachments]).encode()
             ).hexdigest()[:32],
             "dispatching": True,
         }

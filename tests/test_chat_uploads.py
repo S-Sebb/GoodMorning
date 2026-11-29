@@ -655,8 +655,73 @@ class UploadHTTPTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 409, raw)
                 self.assertIn("already sent", json.loads(raw)["error"])
+            # The backend trims the text, so extra spaces are the same message.
+            status, _, raw = self.fixture.request(
+                "/api/app/chat",
+                {
+                    "text": "  Again \n",
+                    "chat": chat,
+                    "attachments": [entry["id"]],
+                    "id": "d" * 32,
+                },
+                headers={
+                    "Origin": "",
+                    "Sec-Fetch-Site": "",
+                    "X-GoodMorning-App": token,
+                },
+            )
+            self.assertEqual(status, 202, raw)
         finally:
             self.fixture.cookie = cookie
+        # A new conversation's mode is part of the message too.
+        start = {
+            "id": "c" * 32,
+            "mode": "secretary",
+            "text": "Start",
+            "attachments": [entry["id"]],
+        }
+        self.assertEqual(self.fixture.request("/api/chats", start)[0], 202)
+        self.assertEqual(self.fixture.request("/api/chats", start)[0], 202)
+        status, _, raw = self.fixture.request(
+            "/api/chats", {**start, "mode": "initialize"}
+        )
+        self.assertEqual(status, 409, raw)
+
+    def test_a_queued_send_never_outlives_an_upload_tombstone(self):
+        from goodmorning.security.briefing_gateway import QUEUED_SEND_SECONDS
+        from goodmorning.web.chat_uploads import TOMBSTONE_SECONDS
+
+        self.assertLess(QUEUED_SEND_SECONDS * 4, TOMBSTONE_SECONDS)
+        gateway = self.fixture.gateway
+        now = time.time()
+
+        def waiting(kind, age, files=("f" * 32,)):
+            return {
+                "kind": kind,
+                "candidate": {
+                    "user": self.fixture.id,
+                    "host": "gm.example.test",
+                    "chat": kind[0] * 32,
+                },
+                "user": self.fixture.id,
+                "host": "gm.example.test",
+                "path": "/api/chats",
+                "body": {"id": "a" * 32, "text": "x", "attachments": list(files)},
+                "language": "en",
+                "enqueued": now - age,
+            }
+
+        queue = [
+            waiting(
+                "chat", QUEUED_SEND_SECONDS + 60
+            ),  # Dropped, like a send its backend refuses.
+            waiting("chat", QUEUED_SEND_SECONDS - 60),
+            waiting(
+                "chat", QUEUED_SEND_SECONDS * 3, files=()
+            ),  # Without files it never expires,
+            waiting("generate", QUEUED_SEND_SECONDS * 3),  # nor does other work.
+        ]
+        self.assertEqual(gateway._prune_queue(queue, now), queue[1:])
 
     def test_a_failed_attachment_check_keeps_its_status(self):
         self.fixture.permanent()

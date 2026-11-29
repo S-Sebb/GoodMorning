@@ -13,6 +13,9 @@ from goodmorning.runtime_files import atomic_text
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 RETENTION_SECONDS = 30 * 24 * 60 * 60
+# Must stay well above briefing_gateway.QUEUED_SEND_SECONDS, the longest a queued send naming
+# uploads can wait: no send naming an unreferenced tombstone's ID can still be waiting when it
+# is reclaimed.
 TOMBSTONE_SECONDS = 7 * 24 * 60 * 60
 EXPIRY_INTERVAL = 60 * 60
 UPLOAD_ROUTE = re.compile(r"/api/chat-uploads/([a-f0-9]{32})")
