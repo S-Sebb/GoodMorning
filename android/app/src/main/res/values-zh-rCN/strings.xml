@@ -73,8 +73,8 @@
     <string name="confirm_body_unlink">它的小组件会停止更新；想再用的话，需要重新关联。</string>
     <string name="confirm_later">先不用</string>
     <string name="confirm_done">改好了。</string>
-    <string name="confirm_failed">没有改动。可以再问一次，或者在网站的 账号、通知 或 手机 里改。</string>
-    <string name="confirm_retry">这次没改成，再点一下按钮试试吧。</string>
+    <string name="confirm_failed">没改成功。可以再跟我说一次，或者到网站的「账号」「通知」或「手机」里改。</string>
+    <string name="confirm_retry">刚才没能改好，再点一下按钮试试吧。</string>
     <string name="chat_unsent">未发送</string>
     <string name="chat_unsent_reply">你的消息没送到 %1$s：“%2$s”。点这里重新发送。</string>
     <string name="ask_resend">这条消息没发出去。检查一下，再发送吧。</string>

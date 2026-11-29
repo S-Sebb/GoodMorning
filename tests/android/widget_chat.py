@@ -762,11 +762,11 @@ def unsent(device, fake, check):
 
 NOT_CHANGED = {
     "en": "Not changed. Ask again, or change it on the website in Account, Notifications or Phones.",
-    "zh-CN": "没有改动。可以再问一次，或者在网站的 账号、通知 或 手机 里改。",
+    "zh-CN": "没改成功。可以再跟我说一次，或者到网站的「账号」「通知」或「手机」里改。",
 }
 RETRY = {
     "en": "Couldn't change it just now. Tap the button again.",
-    "zh-CN": "这次没改成，再点一下按钮试试吧。",
+    "zh-CN": "刚才没能改好，再点一下按钮试试吧。",
 }
 CONFIRM = {
     # language, setting, target, row label, what the server answers the tap, then the result shown
