@@ -1123,6 +1123,12 @@ class Gateway:
                 for item in app_link.links(self.accounts, user)
             ]
         off = dict.fromkeys(web_push.KINDS, False)
+        # The sender's own Chrome subscription, when the app on that phone notifies through Chrome.
+        own = {
+            web_push.device(entry["endpoint"])
+            for entry in web_push.account(self.accounts, user)["subscriptions"]
+            if sender and entry.get("link") == sender
+        }
         return [
             (
                 item["label"],
@@ -1130,6 +1136,7 @@ class Gateway:
                 lambda db, item=item: web_push.forget(db, user, identifier=item["id"]),
             )
             for item in web_push.devices(self.accounts, user)
+            if item["id"] not in own
         ] + [
             # Linked phones that post their own notifications and chose something, as the pop-up lists them.
             (
@@ -1242,7 +1249,7 @@ class Gateway:
         if code not in (200, 404):
             return None
         reported = "accepted" if code == 200 else "refused"
-        if code != 200:
+        if reported == "refused":
             logging.getLogger(__name__).warning(
                 "Widget setting report refused (%s)", code
             )
@@ -1265,6 +1272,14 @@ class Gateway:
         """The changed target's name, None when nothing changed, once the backend accepted the
         outcome or its conversation is gone (no card left to say otherwise); raises while the report
         should go again."""
+        # A recorded "nothing changed" is final whatever its report does: sync keeps reporting it.
+        if entry["name"] is None:
+            if not entry.get("reported"):
+                try:
+                    self.widget_report(user, operation, entry)
+                except Exception:  # noqa: BLE001
+                    pass
+            return None
         if not (entry.get("reported") or self.widget_report(user, operation, entry)):
             raise RuntimeError("Widget setting report not taken")
         return entry["name"]

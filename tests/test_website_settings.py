@@ -306,12 +306,16 @@ class WebsiteSettingsTests(unittest.TestCase):
         self.assertEqual((code, receipt["error"]), (1, "ask_again"))
         self.assertEqual(self.requests(), [])
 
-    def test_interrupt_markers_go_with_their_conversations_requests(self):
+    def test_interrupt_markers_last_as_long_as_requests_do(self):
         old = time.time() - website_settings.KEEP_SECONDS - 60
         with patch("goodmorning.web.website_settings.time.time", return_value=old):
             website_settings.invalidate(self.root, "b" * 32, ["t0"])
+        website_settings.invalidate(self.root, "d" * 32, ["t2"])
+        # An interrupt elsewhere keeps a fresh marker on a conversation that has no request yet.
         website_settings.invalidate(self.root, CHAT, ["t1"])
-        self.assertEqual(website_settings.load(self.root)["void"], {CHAT: ["t1"]})
+        data = website_settings.load(self.root)
+        self.assertEqual(sorted(data["void"]), sorted(["d" * 32, CHAT]))
+        self.assertEqual(website_settings.voided(data, "d" * 32), ["t2"])
 
     def test_a_retry_records_once_and_a_reused_key_changes_nothing(self):
         self.helper({"setting": "avatar", "value": "m1"}, key="same")

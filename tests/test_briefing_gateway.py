@@ -3788,7 +3788,11 @@ class GatewayTests(GatewayFixture):
         self.gateway.widget_commit(
             self.id, chat, claimed | {"deadline": time.time() - 1}
         )
+        # Even while its report waits on a busy backend: nothing changed, so another tap can't help.
+        state["report"] = 503
         self.assertEqual([tap(seq), tap(seq)], [409, 409])
+        del state["report"]
+        offered()  # The sync reports it.
         self.assertEqual(
             (self.store.website_language(self.id), states()[-1]), ("en", "failed")
         )
@@ -3897,9 +3901,18 @@ class GatewayTests(GatewayFixture):
         own = link(self.id, "Pixel 9")
         app_link.verify(self.store, own["token"], notifies=True)
         app_link.settings(self.store, self.id, own["id"], web_push.DEFAULTS)
+        # Nor its Chrome subscription, when the app on it notifies through Chrome.
+        web_push.subscribe(
+            self.store,
+            self.id,
+            {"endpoint": "https://fcm.googleapis.com/v", "keys": keys},
+            "Chrome on Pixel 9",
+            link=own["id"],
+        )
         turns(widget_turn("t8", sender=own["id"]))
-        with self.assertRaisesRegex(ValueError, "^invalid_value"):
-            ask("device_notifications_off", "Pixel 9")
+        for name in ("Pixel 9", "Chrome on Pixel 9"):
+            with self.assertRaisesRegex(ValueError, "^invalid_value"):
+                ask("device_notifications_off", name)
         turns(widget_turn("t9"))  # From another phone, it is one to turn off.
         seq = ask("device_notifications_off", "Pixel 9")
         self.assertEqual(offered()["name"], "Pixel 9")

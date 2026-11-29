@@ -172,9 +172,14 @@ def load(runtime):
         "next": data.get("next")
         or max((entry["seq"] for entry in requests), default=0) + 1,
         "requests": requests,
-        # Per conversation, the turns an interrupt voided: no request may be tied to them any more.
+        # Per conversation, when it was last interrupted and the turns that voided: no request may be
+        # tied to them any more.
         "void": data.get("void", {}),
     }
+
+
+def voided(data, chat):
+    return data["void"].get(chat, {}).get("turns", [])
 
 
 def store(runtime, data):
@@ -307,7 +312,7 @@ def change(runtime, session, key, request):
         now = time.time()
         data = load(runtime)
         # Checked under the lock invalidate takes: an interrupt may void this turn after it was read.
-        if turn["id"] in data["void"].get(chat, []):
+        if turn["id"] in voided(data, chat):
             raise ValueError(
                 "ask_again: a newer message arrived while you worked, so this change cannot be tied "
                 "to the right message; nothing changed. Tell the user to ask again once this reply ends"
@@ -452,19 +457,14 @@ def invalidate(runtime, chat, turns):
             ):
                 entry["void"] = time.time()
         # Only the newest turns can still be answered; 200 is the most a conversation holds.
-        voided = [*data["void"].get(chat, []), *turns]
-        data["void"][chat] = list(dict.fromkeys(voided))[-200:]
-        # A conversation with no request kept any more needs no marker: none of its requests remain.
         now = time.time()
-        kept = {
-            entry.get("chat")
-            for entry in data["requests"]
-            if now - entry.get("created", now) < KEEP_SECONDS
-        }
+        turns = list(dict.fromkeys([*voided(data, chat), *turns]))[-200:]
+        data["void"][chat] = {"at": now, "turns": turns}
+        # A turn older than any kept request can never get one: its marker has no more to block.
         data["void"] = {
             key: value
             for key, value in data["void"].items()
-            if key == chat or key in kept
+            if now - value["at"] < KEEP_SECONDS
         }
         store(runtime, data)
 
@@ -511,10 +511,8 @@ def claim(runtime, chat, seq, body, finished):
             )
         if not finished:
             return {"claimed": False, "state": "running"}
-        voided = not entry.get("claimed") and entry.get("turn") in data["void"].get(
-            chat, []
-        )
-        current = "stale" if voided else state(entry)
+        stale = not entry.get("claimed") and entry.get("turn") in voided(data, chat)
+        current = "stale" if stale else state(entry)
         # A widget request stays claimable while the gateway has not reported it: the claim always
         # returns its one operation, which the gateway records with its write, at most once.
         widget = entry.get("source") == "widget"
