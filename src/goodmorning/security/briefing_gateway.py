@@ -30,6 +30,7 @@ from goodmorning.web import models as site_models
 from goodmorning.web.activity import ACTIVITY_PATH
 from goodmorning.web.activity import panel as activity_panel
 from goodmorning.web.avatar_images import AVATAR_UPLOAD_ROUTE, MAX_AVATAR_BYTES
+from goodmorning.web.briefing_chat import DROPPED_BODY_BYTES
 from goodmorning.web.briefing_reminders import line as reminder_line
 from goodmorning.web.briefing_resources import (
     ByteCache,
@@ -315,6 +316,14 @@ class Gateway:
         # Never forward cookies, user-provided proxy headers or credentials.
         if headers.get("If-None-Match"):
             forwarded["If-None-Match"] = headers["If-None-Match"][:256]
+        # A backend refuses an oversized body from its headers and closes the connection, which
+        # the sender sees as a broken pipe instead of the refusal, so refuse it here.
+        if (
+            body is not None
+            and parsed.path.endswith("/dropped")
+            and len(body) > DROPPED_BODY_BYTES
+        ):
+            return 400, {}, b'{"error": "Invalid input"}'
         request = Request(
             f"http://127.0.0.1:{backend['port']}" + path,
             data=body,
