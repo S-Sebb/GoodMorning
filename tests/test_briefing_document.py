@@ -50,7 +50,9 @@ class DocumentTests(unittest.TestCase):
             page = web.edition(
                 doc, sample["date"], sample["kind"], {sample["kind"]: True}
             )
-            expected = [doc["greeting"], doc["opening"], doc["closing"]]
+            expected = [doc["greeting"], doc["opening"]]
+            # Section notes and the closing line stay in the data but are no longer shown (#372).
+            self.assertNotIn(native.escaped(doc["closing"]), page)
             urls = []
             for section in doc["sections"]:
                 expected.extend(
@@ -60,8 +62,6 @@ class DocumentTests(unittest.TestCase):
                     )
                     if part
                 )
-                if len(section) >= 3:
-                    expected.append(section[2])
                 for value in section[1]:
                     tag = value[0]
                     if tag == "p":
@@ -94,7 +94,7 @@ class DocumentTests(unittest.TestCase):
         page = web.edition(doc, DATE, "gm", {"gm": True})
         for value in (
             "weather-tile",
-            "news-card",
+            'class="story',
             "agenda-event",
             "task-card",
             'src="briefing.js"',
@@ -712,7 +712,7 @@ class DocumentTests(unittest.TestCase):
             ],
         ]
         page = web.edition(doc, DATE, "gm", {"gm": True})
-        self.assertIn("<h4>**Research — with a dash**</h4>", page)
+        self.assertIn('<h3 class="s-head">**Research — with a dash**</h3>', page)
         self.assertIn("Facts — not punctuation-defined metadata.", page)
         for label, url in news[2][0][2]:
             self.assertIn(label, page)
@@ -817,7 +817,9 @@ class DocumentTests(unittest.TestCase):
                 ui.CURRENT.reset(token)
             for value in words:
                 self.assertIn(value, page)
-            self.assertIn("Hang your coat by the door.", page)
+            self.assertNotIn(
+                "Hang your coat by the door.", page
+            )  # Notes are no longer shown (#372).
             # Without hours, a rain chance or a weather code, the card keeps its range and says rain is unknown.
             unknown = card[:4] + [["unknown"]] + card[5:]
             token = ui.CURRENT.set(language)
@@ -849,24 +851,22 @@ class DocumentTests(unittest.TestCase):
         weather = doc["sections"][0][1][0]
         weather.append(self.weather_frame())
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
+        # Three numbers with their status lines, one combined chart, the sources; AQI leads with its word.
         for value in (
-            "Dry until 21:00",
-            "Then rain likely · up to 80%",
+            '<b class="wx-big">80%</b>',
+            "From 21:00",
             "Today&#x27;s high · low 10°",
-            "AQI 30 through the day",
+            'data-ui-text="Good">Good</bdi></b><span class="wx-status">30</span>',
             "07:36",
             "17:53",
-            "This afternoon",
-            "wx-chart temperature",
-            "wx-chart precipitation",
-            "wx-chart air",
+            "wx-chart combined",
             'href="https://open-meteo.com/en/docs?latitude=1#api_response"',
-            'aria-label="Air quality source: CAMS"',
-            'class="aqi-dot aqi-0"',
+            ">CAMS</a>",
         ):
             self.assertIn(value, page)
+        self.assertEqual(page.count("<figure"), 1)  # AQI is never a chart.
         self.assertNotIn(
-            "style=", page.split("weather-tiles", 1)[1].split("</section>", 1)[0]
+            "style=", page.split("wx-stats", 1)[1].split("</section>", 1)[0]
         )  # The page CSP blocks inline styles.
         # The large number is the high; the line under it says so.
         from goodmorning.web import language as ui
@@ -881,10 +881,14 @@ class DocumentTests(unittest.TestCase):
             ui.CURRENT.reset(token)
         weather[2] = self.weather_frame(start="2034-03-17T18:00", past=5, air=None)
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        for value in ("Dry until 09:00", "Overnight", "Sat morning"):
+        for value in ("From 09:00", "19:36", '<b class="wx-big">–</b>', "Unavailable"):
             self.assertIn(value, page)
-        self.assertNotIn("wx-chart air", page)
-        self.assertNotIn("Air quality source", page)
+        self.assertNotIn(">CAMS</a>", page)
+        # Only the last hour ahead: the numbers come from that hour alone.
+        weather[2] = self.weather_frame(past=17)
+        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
+        for value in ('<b class="wx-big">14°</b>', "Today&#x27;s high · low 14°", "All day"):
+            self.assertIn(value, page)
 
     def test_code_writes_morning_card_values_and_their_times(self):
         from goodmorning.web import language as ui
@@ -925,9 +929,7 @@ class DocumentTests(unittest.TestCase):
         )
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
         self.assertIn("Couldn&#x27;t refresh · as of 07:00", page)
-        self.assertEqual(
-            page.count("weather-asof"), 2
-        )  # Temperature and precipitation; the air read had no time.
+        self.assertEqual(page.count('class="stale"'), 1)  # The air read had no time.
         with self.assertRaises(ValueError):
             doc["sections"][0][1][0][2]["as_of"] = {
                 "forecast": ["7am", False],
@@ -958,7 +960,7 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 native.parse(json.dumps(doc))
 
-    def test_same_section_type_notes_are_not_overwritten(self):
+    def test_same_section_type_sections_keep_their_own_place(self):
         doc = {
             "v": 1,
             "greeting": "Hello.",
@@ -969,9 +971,11 @@ class DocumentTests(unittest.TestCase):
             ],
         }
         page = web.edition(doc, DATE, "gm", {"gm": True})
-        self.assertIn("First note.", page)
-        self.assertIn("Second note.", page)
-        self.assertEqual(page.count('href="#section-'), 2)
+        # Notes are no longer shown (#372); both sections keep their own place.
+        self.assertNotIn("First note.", page)
+        self.assertEqual(
+            (page.count('id="section-1"'), page.count('id="section-2"')), (1, 1)
+        )
 
     def test_done_is_distinct_from_partial_and_blocked(self):
         doc = document("gn")
@@ -1038,7 +1042,9 @@ class DocumentTests(unittest.TestCase):
         self.assertNotIn(" ib_" + "a" * 24, page)
         self.assertIn('href="https://example.org/ib_' + "a" * 24 + '"', page)
         self.assertNotIn("ses_fixture", page)
-        self.assertIn("Good night &lt;b&gt;literal", page)
+        self.assertNotIn(
+            "Good night", page
+        )  # The closing line is no longer shown (#372).
 
     def test_invalid_or_unknown_formats_never_silently_drop_content(self):
         bad = []

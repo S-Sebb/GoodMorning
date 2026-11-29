@@ -23,6 +23,10 @@ DESK_ICON_TYPES = {
         "language",
         "notifications",
         "phone",
+        "gift",
+        "stocks",
+        "tv",
+        "tag",
     )
 }
 DESK_ICON_TYPES |= {
@@ -50,9 +54,6 @@ PIXEL_SCENES = {
         "grass-block-night",
         "grass-block-stone-day",
         "grass-block-stone-night",
-        "grass-block-sun",
-        "pixel-sun",
-        "pixel-moon",
         "picnic-day",
         "picnic-night",
     )
@@ -154,6 +155,8 @@ class Resources:
                 "markdown.js": "text/javascript",
                 "starry-sky.svg": "image/svg+xml",
                 "morning-sky.svg": "image/svg+xml",
+                "morning-sky-briefing.svg": "image/svg+xml",
+                "morning-sky-briefing-phone.svg": "image/svg+xml",
                 "city-lights.svg": "image/svg+xml",
                 "morning-clouds.webp": "image/webp",
                 "first-light.svg": "image/svg+xml",
@@ -238,6 +241,8 @@ class Resources:
                     "starry-sky.svg",
                     "city-lights.svg",
                     "morning-sky.svg",
+                    "morning-sky-briefing.svg",
+                    "morning-sky-briefing-phone.svg",
                     "morning-clouds.webp",
                     "first-light.svg",
                     "morning-clouds-continuation.webp",

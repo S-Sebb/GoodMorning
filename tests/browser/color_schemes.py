@@ -245,6 +245,8 @@ def main():
                     # The briefing has no footer since #233, so scroll the document itself and
                     # check the scheme still paints the page end, not just the first screen.
                     color, image = background(page), stars(page)
+                    # A short window, so even the short synthetic briefings scroll.
+                    page.set_viewport_size({**page.viewport_size, "height": 480})
                     page.evaluate(
                         "window.scrollTo(0, document.documentElement.scrollHeight)"
                     )
@@ -336,7 +338,9 @@ def main():
                 )
                 assert background(morning) == background(chat)
                 expect(morning.locator(".briefing-section").first).to_have_css(
-                    "background-color", "rgb(255, 251, 245)"
+                    # Cards fade from the scheme wash into its surface.
+                    "background-image",
+                    re.compile(re.escape("rgb(255, 251, 245)") + " 96px"),
                 )
                 morning.screenshot(
                     path=str(artifacts / "warm-morning-full.png"), full_page=True
@@ -362,11 +366,12 @@ def main():
                         assert clouds["status"] == 200 and clouds["type"].startswith(
                             "image/webp"
                         )
-                    assert scheme + ".svg" in stars(morning) and "#" not in stars(
-                        morning
-                    )
+                    # Briefing pages use the scene's own variant (morning-sky-briefing.svg).
+                    assert "/" + scheme in stars(morning) and "#" not in stars(morning)
                     expect(morning.locator(".briefing-section").first).to_have_css(
-                        "background-color", surface
+                        # Cards fade from the scheme wash into its surface.
+                        "background-image",
+                        re.compile(re.escape(surface) + " 96px"),
                     )
                     morning.reload()
                     expect(morning.locator("html")).to_have_attribute(
@@ -493,7 +498,9 @@ def main():
                     .split(", ")
                 ) == {"no-repeat"}
                 expect(evening.locator(".briefing-section").first).to_have_css(
-                    "background-color", "rgb(17, 28, 50)"
+                    # Cards fade from the scheme wash into its surface.
+                    "background-image",
+                    re.compile(re.escape("rgb(17, 28, 50)") + " 96px"),
                 )
                 evening.locator(
                     "details.menu:has(#color-scheme-form) > summary"
@@ -541,7 +548,9 @@ def main():
                         scene in stars(evening) if scene else stars(evening) == "none"
                     )
                     expect(evening.locator(".briefing-section").first).to_have_css(
-                        "background-color", surface
+                        # Cards fade from the scheme wash into its surface.
+                        "background-image",
+                        re.compile(re.escape(surface) + " 96px"),
                     )
                     for width in (1440, 390):
                         evening.set_viewport_size({"width": width, "height": 1000})

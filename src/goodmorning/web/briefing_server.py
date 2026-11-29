@@ -28,15 +28,17 @@ from goodmorning.briefings.briefing_images import (
     checked_image,
     small_preview,
 )
+from goodmorning.briefings.briefing_layout import celestial
 from goodmorning.briefings.briefing_stream import DEFAULT_PLANS, require_final
 from goodmorning.briefings.briefing_stream import load as load_preview
 from goodmorning.briefings.briefing_web import (
     ASSETS,
     KINDS,
     build,
-    celestial,
     edition,
+    open_count,
     preview_shell,
+    section_body,
     section_markup,
 )
 from goodmorning.runtime_files import atomic_text, profile_fields, runtime_lock
@@ -517,12 +519,7 @@ class BrowserApp:
         questions = '<div id="agent-questions"></div>'
         if questions in text and "<article" in text:
             text = text.replace(questions, "", 1)
-            text = re.sub(
-                r'<nav class="briefing-section-nav"',
-                questions + '<nav class="briefing-section-nav"',
-                text,
-                count=1,
-            )
+            text = text.replace("<article", questions + "<article", 1)
         text = text.replace(
             "</head>", '<link rel="stylesheet" href="/avatar.css"></head>'
         )
@@ -767,8 +764,13 @@ class BrowserApp:
                 text,
             )
             text = text.replace('<main id="content">', '<main id="content">' + week)
+            prepared = datetime.fromtimestamp(path.stat().st_mtime, ZoneInfo(self.zone))
             text = text.replace(
-                f"{date} / {KINDS[kind]} edition", f"{KINDS[kind]} edition"
+                '<div class="hero-meta">',
+                '<div class="hero-meta"><span class="prepared">'
+                + ui.ui("Prepared at {time}", time=f"{prepared:%H:%M}")
+                + "</span>",
+                1,
             )
             text = text.replace('href="briefing.css"', 'href="/briefing.css"').replace(
                 'src="briefing.js"', 'src="/briefing.js"'
@@ -851,9 +853,6 @@ class BrowserApp:
                     .replace('href="fonts/', 'href="/fonts/')
                     .replace('href="index.html"', f'href="/{kind}"')
                 )
-                text = text.replace(
-                    f"{date} / {KINDS[kind]} edition", f"{KINDS[kind]} edition"
-                )
         text = self.briefing_layout(text, avatar, kind)
         can_restart = date == self.today() and bool(self.chamber) and self.preflight
         if can_restart:
@@ -867,20 +866,13 @@ class BrowserApp:
                 '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M16 8a6 6 0 1 0 .2 3M16 3v5h-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
                 "<span>Regenerate briefing</span></button></div>"
             )
-            # The button sits at the right end of the section tabs' row (#357).
-            text = re.sub(
-                r'(<nav class="briefing-section-nav".*?</nav>)',
-                lambda match: (
-                    '<div class="briefing-nav-row">'
-                    + match[1]
-                    + tools
-                    + "</div>"
-                    # Full width under the row, so a long message never squeezes the tabs.
-                    + '<p id="regeneration-status" role="status"></p><p id="regeneration-error" role="alert"></p>'
-                ),
-                text,
-                count=1,
-                flags=re.DOTALL,
+            # Beside the headline, with the time the edition was prepared (#372); messages go under the top.
+            text = text.replace(
+                '<div class="hero-meta">', '<div class="hero-meta">' + tools, 1
+            ).replace(
+                "<article",
+                '<p id="regeneration-status" role="status"></p><p id="regeneration-error" role="alert"></p><article',
+                1,
             )
             dialog = (
                 '<dialog id="regenerate-dialog" aria-labelledby="regenerate-title" aria-describedby="regenerate-description">'
@@ -1509,18 +1501,16 @@ class BrowserApp:
                 title = native.section_title(
                     section, job["date"], document.get("lang", "en")
                 )
-                content = "".join(
-                    native.render_block(value, images, job["date"])
-                    for value in section[1]
+                content = section_body(
+                    section, document, images, job["date"], job["kind"]
                 )
-                if len(section) >= 3 and section[2]:
-                    content += (
-                        '<p class="section-takeaway">'
-                        + native.escaped(section[2])
-                        + "</p>"
-                    )
                 change["html"] = section_markup(
-                    index + 1, native.escaped(title), content, section[0]
+                    index + 1,
+                    native.escaped(title),
+                    content,
+                    section[0],
+                    kind=job["kind"],
+                    count=open_count(section, job["date"]),
                 )
             changes.append(change)
         result = {
@@ -1538,10 +1528,9 @@ class BrowserApp:
             "opening": document["opening"],
             "lang": document.get("lang", "en"),
             "changes": changes,
-            "closing": native.escaped(document.get("closing", "")),
         }
         if after == -1:
-            result["sections"] = preview_shell(plan)
+            result["sections"] = preview_shell(plan, kind=job["kind"])
         return result
 
     def image_revision(self, job):

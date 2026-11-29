@@ -19,14 +19,14 @@ html[data-style="pixel"] {
 }
 
 /* Type: pixel headings and labels only. */
-html[data-style="pixel"] :is(h1, h2, h3, .wordmark, .eyebrow, .edition-link, .briefing-section-nav a, .week-picker a, .weather-label,
+html[data-style="pixel"] :is(h1, h2, h3, .wordmark, .eyebrow, .edition-link, .week-picker a, .weather-label,
   .weather-value, .section-number, #new-conversation, .toolbar-row .menu > summary, #site-update-toggle, #quick-chat-launcher,
   .schedule-date, .preview-eyebrow, .preview-title, .today-marker, .scheme-name, :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) legend,
   #activity-heading, .activity-title, #mobile-sections, #chat-help,
   .settings-menu-header p) { font-family: var(--px-font); letter-spacing: 0; }
 html[data-style="pixel"] :is(.wordmark, h1, h2) { font-family: var(--px-title); }
 html[data-style="pixel"] :is(.eyebrow, .weather-label, .today-marker, .preview-eyebrow, #activity-heading, .weather-tile-source) { font-family: var(--px-label); }
-html[data-style="pixel"] :is(.letter-copy > .subtitle, .section-takeaway, .briefing-closing) { font-family: var(--px-font); font-style: normal; }
+html[data-style="pixel"] :is(.letter-copy > .subtitle) { font-family: var(--px-font); font-style: normal; }
 html[data-style="pixel"] h1 { font-weight: 500; }
 html[data-style="pixel"] .wordmark { font-size: 30px; font-weight: 600; }
 html[data-style="pixel"] img { image-rendering: pixelated; }
@@ -35,8 +35,7 @@ html[data-style="pixel"] img { image-rendering: pixelated; }
 html[data-style="pixel"] :is(.briefing-section, .weather-tile, .task-card, .week-picker a, .letter-copy > .subtitle, .toolbar-row .menu > summary,
   .toolbar-row .menu-panel, .conversation-panel, #conversation-history, #chat-history a, .chat-message, .chat-page [data-special],
   .chat-input-row, #quick-chat-launcher, #quick-chat-window, .quick-chat-message, #chat-help, #chat-latest, #site-update-toggle,
-  #chat-scroll, .schedule-grid, .focus-panel, .schedule-event, .agenda-day, .section-symbol,
-  .section-takeaway, #mobile-sections, #mobile-section-dialog, #mobile-section-list a, .back-to-top, .nav-preview, #regenerate,
+  #chat-scroll, .schedule-grid, .focus-panel, .schedule-event, .agenda-day, #mobile-sections, #mobile-section-dialog, #mobile-section-list a, .back-to-top, .nav-preview, #regenerate,
   #regenerate-dialog, #activity-window, #site-patch-note, .briefing-tools .source-link, .menu-panel select, .weather-tile-source) {
   border: 0; border-radius: 0;
   box-shadow: 0 calc(-1 * var(--px)) 0 0 var(--px-line), 0 var(--px) 0 0 var(--px-line), calc(-1 * var(--px)) 0 0 0 var(--px-line),
@@ -46,10 +45,9 @@ html[data-style="pixel"] :is(.briefing-section, .weather-tile, .task-card, .week
 html[data-style="pixel"] .chat-page [data-special] { --px-hi: var(--special-color); box-shadow: 0 -3px 0 0 var(--px-line), 0 3px 0 0 var(--px-line), -3px 0 0 0 var(--px-line), 3px 0 0 0 var(--px-line), inset 6px 0 0 0 var(--special-color), 6px 6px 0 0 var(--px-drop); }
 html[data-style="pixel"] :is(.briefing-section.is-current, .week-picker [aria-current]) { --px-line: var(--accent); }
 html[data-style="pixel"] .week-picker a.is-missing:not([aria-current]) { box-shadow: 0 -2px 0 0 var(--line), 0 2px 0 0 var(--line), -2px 0 0 0 var(--line), 2px 0 0 0 var(--line); }
-html[data-style="pixel"] .section-takeaway { margin-left: var(--px); }
 html[data-style="pixel"] :is(.section-number, .check, .chat-special-icon, .chat-portrait, .quick-chat-portrait, #chat-attach, #chat-send,
   #chat-history .history-current, .chat-help-mark, #quick-chat-dot, #quick-chat-send, .quick-chat-tool, #quick-chat-text, .today-marker,
-  .edition-link, .briefing-section-nav a, .chat-page button, .schedule-navigation a, .week-arrow, .schedule-mode, .schedule-mode *,
+  .edition-link, .chat-page button, .schedule-navigation a, .week-arrow, .schedule-mode, .schedule-mode *,
   .is-today .schedule-day-number, .activity-desk, .activity-item a, .attachment-chip, .scheme-swatch,
   .scheme-swatch i, .settings-close, #close-sections) { border-radius: 0; }
 html[data-style="pixel"] .scheme-swatch { box-shadow: 0 0 0 2px var(--px-line); }
@@ -59,7 +57,7 @@ html[data-style="pixel"] .section-number { border: 0; box-shadow: 0 0 0 var(--px
 html[data-style="pixel"] :is(.chat-portrait, .quick-chat-portrait) { box-shadow: 0 0 0 var(--px) var(--px-line); }
 
 /* The current page and primary actions are solid keys. */
-html[data-style="pixel"] :is(.edition-link.selected, .briefing-section-nav a.active, .briefing-section-nav a[aria-current], #new-conversation,
+html[data-style="pixel"] :is(.edition-link.selected, #new-conversation,
   #chat-send, .initialize-button) {
   border: 0; border-radius: 0; background: var(--px-key); color: var(--px-key-ink);
   box-shadow: 0 -3px 0 0 var(--px-line), 0 3px 0 0 var(--px-line), -3px 0 0 0 var(--px-line), 3px 0 0 0 var(--px-line),
@@ -97,19 +95,17 @@ html[data-edition="gn"][data-night-scheme="picnic"] {
   --px-key: #b796ec; --px-key-hi: #d6c2f7; --px-key-lo: #7d5cb8; --px-key-ink: #23183a;
 }
 :is(html[data-style="pixel"]:not([data-edition="gn"]):is([data-day-scheme="grass-block"], [data-day-scheme="picnic"]),
-    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) :is(.edition-link:not(.selected), .briefing-section-nav a:not(.active, [aria-current]), .toolbar-row .menu > summary, #site-update-toggle,
-    #chat-help, #chat-latest, #quick-chat-launcher, #regenerate, .section-symbol, #mobile-sections, .back-to-top, .chat-page #chat-starters button,
+    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) :is(.edition-link:not(.selected), .toolbar-row .menu > summary, #site-update-toggle,
+    #chat-help, #chat-latest, #quick-chat-launcher, #regenerate, #mobile-sections, .back-to-top, .chat-page #chat-starters button,
     .schedule-navigation a, .week-arrow) {
     border: 0; border-radius: 0; background: var(--px-btn); color: var(--px-btn-ink);
     box-shadow: 0 -3px 0 0 var(--px-line), 0 3px 0 0 var(--px-line), -3px 0 0 0 var(--px-line), 3px 0 0 0 var(--px-line),
       inset 3px 3px 0 0 var(--px-btn-hi, transparent), inset -3px -3px 0 0 var(--px-btn-lo);
   }
 :is(html[data-style="pixel"]:not([data-edition="gn"]):is([data-day-scheme="grass-block"], [data-day-scheme="picnic"]),
-    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) :is(.edition-link.selected, .briefing-section-nav a.active, .briefing-section-nav a[aria-current], #new-conversation, #chat-send) { text-shadow: 2px 2px 0 var(--px-key-shadow); }
+    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) :is(.edition-link.selected, #new-conversation, #chat-send) { text-shadow: 2px 2px 0 var(--px-key-shadow); }
 :is(html[data-style="pixel"]:not([data-edition="gn"]):is([data-day-scheme="grass-block"], [data-day-scheme="picnic"]),
-    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) .edition-switch,
-:is(html[data-style="pixel"]:not([data-edition="gn"]):is([data-day-scheme="grass-block"], [data-day-scheme="picnic"]),
-    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) .briefing-section-nav { gap: 14px; }
+    html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) .edition-switch{ gap: 14px; }
 :is(html[data-style="pixel"]:not([data-edition="gn"]):is([data-day-scheme="grass-block"], [data-day-scheme="picnic"]),
     html[data-style="pixel"][data-edition="gn"]:is([data-night-scheme="grass-block"], [data-night-scheme="picnic"])) h1 { font-weight: 600; text-shadow: 4px 4px 0 color-mix(in srgb, var(--ink) 16%, transparent); }
 :is(html[data-style="pixel"]:not([data-edition="gn"]):is([data-day-scheme="grass-block"], [data-day-scheme="picnic"]),
@@ -150,22 +146,21 @@ html[data-style="pixel"][data-edition="gn"][data-night-scheme="grass-block"] .we
 :is(html[data-style="pixel"]:not([data-edition="gn"])[data-day-scheme="picnic"], html[data-style="pixel"][data-edition="gn"][data-night-scheme="picnic"]) .week-picker .today-marker { border: 0; background: var(--warm); color: var(--px-line); box-shadow: 0 0 0 3px var(--px-line); }
 :is(html:not([data-edition="gn"])[data-day-scheme="picnic"], html[data-edition="gn"][data-night-scheme="picnic"]) .chat-message.user { background: var(--your-bubble); }
 
-
 /* Chinese pixel glyphs sit on a 12px grid: they stay crisp only at 12/24/36px and without
    synthetic bold, so Chinese pixel text snaps to those sizes. Reading text keeps the system font. */
-html[data-style="pixel"]:lang(zh) :is(h1, h2, h3, .eyebrow, .edition-link, .briefing-section-nav a, .week-picker a, .weather-label,
+html[data-style="pixel"]:lang(zh) :is(h1, h2, h3, .eyebrow, .edition-link, .week-picker a, .weather-label,
   .section-number, #new-conversation, .toolbar-row .menu > summary, #site-update-toggle, #quick-chat-launcher, .scheme-name,
   :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) legend, .preview-eyebrow, .preview-title, .today-marker, #activity-heading, .activity-title, #mobile-sections) {
   font-weight: 400; font-synthesis: none; letter-spacing: 0;
 }
-html[data-style="pixel"]:lang(zh) :is(h3, .eyebrow, .edition-link, .briefing-section-nav a, .week-picker a, .weather-label,
+html[data-style="pixel"]:lang(zh) :is(h3, .eyebrow, .edition-link, .week-picker a, .weather-label,
   #new-conversation, .toolbar-row .menu > summary, #site-update-toggle, #quick-chat-launcher, .scheme-name, :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) legend,
   .settings-menu-header h2, .color-scheme-heading, .preview-eyebrow, #activity-heading, #mobile-sections, .week-picker small, .today-marker,
   #chat-help, .settings-menu-header p) { font-size: 12px; line-height: 18px; }
 html[data-style="pixel"]:lang(zh) :is(h2, .preview-title, .activity-title) { font-size: 24px; line-height: 36px; }
 html[data-style="pixel"]:lang(zh) h1 { font-size: 36px; line-height: 48px; }
 @media (max-width: 700px) { html[data-style="pixel"]:lang(zh) h1 { font-size: 24px; line-height: 36px; } }
-html[data-style="pixel"]:lang(zh) :is(.letter-copy > .subtitle, .section-takeaway, .briefing-closing) { font-family: var(--cn-sans); }
+html[data-style="pixel"]:lang(zh) :is(.letter-copy > .subtitle) { font-family: var(--cn-sans); }
 html[data-style="pixel"]:lang(zh) .week-picker a { word-break: keep-all; }
 html[data-style="pixel"]:lang(zh) .today-marker { white-space: nowrap; }
 /* The Soft style card keeps its rounded shapes so both styles stay recognizable. */
@@ -175,14 +170,7 @@ html[data-style="pixel"] :is(#prefs-menu, #notify-menu, #phones-menu, #account-m
 html[data-style="pixel"] :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) [data-swatch="style-soft"] i:nth-child(5) { border-radius: 3px; }
 
 /* Pixel sun and moon replace the soft edition artwork; Grass Block keeps its square ones. */
-html[data-style="pixel"]:not([data-edition="gn"]):not([data-day-scheme="grass-block"]) .orbit .celestial-art,
-html[data-style="pixel"][data-edition="gn"]:not([data-night-scheme="grass-block"]) .orbit .celestial-art { visibility: hidden; }
-html[data-style="pixel"]:not([data-edition="gn"]):not([data-day-scheme="grass-block"]) .orbit .sun { background: url("/pixel-sun.svg") center / 144px no-repeat; image-rendering: pixelated; }
-html[data-style="pixel"][data-edition="gn"]:not([data-night-scheme="grass-block"]) .orbit .sun { background: url("/pixel-moon.svg") center / 144px no-repeat; image-rendering: pixelated; }
-@media (max-width: 700px) {
-  html[data-style="pixel"]:not([data-edition="gn"]):not([data-day-scheme="grass-block"]) .orbit .sun,
-  html[data-style="pixel"][data-edition="gn"]:not([data-night-scheme="grass-block"]) .orbit .sun { background-size: 52px; }
-}
+
 
 /* Pixel faces read smaller than the system font, so the week strip gets a size up. */
 html[data-style="pixel"]:not(:lang(zh)) .week-picker a { font-size: 13px; }

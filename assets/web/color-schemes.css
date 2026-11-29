@@ -61,6 +61,10 @@ html:not([data-edition="gn"]):is([data-day-scheme="morning-sky"], [data-day-sche
     background-position: center top, center top, center max(62.5vw, 100svh);
   }
 }
+/* On briefing pages the flock flies higher, in the open sky beside the headline, so no bird sits between cards;
+   on phones (scene anchored right) beside the wordmark. tests/browser/day_scenes.py checks this. */
+html:not([data-edition="gn"])[data-day-scheme="morning-sky"]:has(body.briefing-letter) { --day-scene: url("/morning-sky-briefing.svg"), url("/morning-clouds.webp"), url("/morning-clouds-continuation.webp"); }
+@media (max-width: 700px) { html:not([data-edition="gn"])[data-day-scheme="morning-sky"]:has(body.briefing-letter) { --day-scene: url("/morning-sky-briefing-phone.svg"), url("/morning-clouds.webp"), url("/morning-clouds-continuation.webp"); } }
 /* Keep atmospheric details in view when a portrait screen crops the wide scene. */
 @media screen and (max-width: 700px) {
   html:not([data-edition="gn"]):is([data-day-scheme="morning-sky"], [data-day-scheme="first-light"]) body { background-position: right top; }
@@ -83,13 +87,6 @@ html[data-edition="gn"][data-night-scheme="picnic"] { color-scheme: dark; --bg: 
   html[data-edition="gn"][data-night-scheme="picnic"] body { min-height: 100svh; color: var(--ink); background: var(--bg) url("/picnic-night.svg") repeat fixed; image-rendering: pixelated; }
 }
 html[data-edition="gn"][data-night-scheme="grass-block"] .weather-tile.cool { --tile-accent: #a2cde9; }
-/* A square pixel sun by day and the pixel crescent moon by night replace the smooth edition artwork. */
-:is(html:not([data-edition="gn"])[data-day-scheme="grass-block"], html[data-edition="gn"][data-night-scheme="grass-block"]) .orbit .celestial-art > :not(path:first-child) { display: none; }
-html:not([data-edition="gn"])[data-day-scheme="grass-block"] .orbit .sun { background: url("/grass-block-sun.svg") center 38% / 96px no-repeat; image-rendering: pixelated; }
-html[data-edition="gn"][data-night-scheme="grass-block"] .orbit .sun { background: url("/pixel-moon.svg") center / 144px no-repeat; image-rendering: pixelated; }
-/* Labels that sit on the hills keep a parchment chip so they stay readable. */
-:is(html:not([data-edition="gn"])[data-day-scheme="grass-block"], html[data-edition="gn"][data-night-scheme="grass-block"]) .briefing-section-nav a:not(.active, [aria-current]) { background: color-mix(in srgb, var(--surface) 88%, transparent); }
-@media (max-width: 700px) { :is(html:not([data-edition="gn"])[data-day-scheme="grass-block"], html[data-edition="gn"][data-night-scheme="grass-block"]) .orbit .sun { background-size: 36px; background-position: center 30%; } }
 html[data-edition="gn"][data-night-scheme="picnic"] .chat-page, html[data-edition="gn"][data-night-scheme="grass-block"] .chat-page { --special-question: #ffd38a; --special-answer: #a2cde9; --special-added: #9be59b; --special-updated: #c9b6ff; --special-cancelled: #ff8a8a; }
 /* Account pages retain Classic; every other day palette uses shared site tokens. */
 html:not([data-edition="gn"])[data-day-scheme]:not([data-day-scheme="classic"]) .account-card { background: var(--surface); border-color: var(--line); }

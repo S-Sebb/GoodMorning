@@ -233,6 +233,9 @@ def main():
                     ).to_be_visible()
                     expect(page.locator("#language-config")).to_have_count(0)
                     expect(page.locator("#sign-out")).to_have_count(0)
+                    # The read-only copy keeps the two editions, not header buttons or links that need the server.
+                    expect(page.locator(".toolbar-row, #prefs-menu")).to_have_count(0)
+                    expect(page.locator(".edition-switch a")).to_have_count(2)
                     if language == "en":
                         expect(notice.locator(".offline-today")).to_have_text(
                             re.compile(

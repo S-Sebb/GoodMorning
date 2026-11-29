@@ -1070,5 +1070,17 @@
   "Every month": "每月",
   "Every {count} months": "每 {count} 个月",
   "Every year": "每年",
-  "On set dates": "指定日期"
+  "On set dates": "指定日期",
+  "Up to {peak}%": "最高 {peak}%",
+  "From {time}": "从 {time} 起",
+  "Rain": "降雨",
+  "Snow": "降雪",
+  "Overlaps {title}": "与 {title} 重叠",
+  "Up next": "接下来",
+  "Summary": "摘要",
+  "All": "全部",
+  "Show all {count} stories": "查看全部 {count} 条新闻",
+  "{count} open": "{count} 项未完成",
+  "Prepared at {time}": "生成于 {time}",
+  "Hourly forecast for tomorrow isn’t available, so this shows the day’s range only.": "明天没有逐小时预报，这里只显示全天的温度范围。"
 }
