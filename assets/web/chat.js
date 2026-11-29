@@ -1111,19 +1111,24 @@ async function sendAgain(item) {
   if (removed.length) {
     // Uploads are kept 30 days. Never send the words without the files they came with.
     textBox.value = textBox.value.trim() ? textBox.value + '\n\n' + item.text : item.text;
+    // The files still kept go back on the draft, already uploaded, so only the deleted ones need attaching.
+    const drafted = new Set(attachments.map(entry => entry.id));
+    attachments.push(...item.attachments.filter(entry => !entry.removed && !drafted.has(entry.id))
+      .map(entry => ({id: entry.id, file: {name: entry.name, size: entry.size}, uploaded: true})));
+    showAttachments();
     textBox.dispatchEvent(new Event('input'));
     composeState();
-    errorBox.textContent = chatT('“{names}” is no longer kept, so this message can’t be sent again as it was. Its words are back in the message box: attach the file again, then send.', {names: removed.map(entry => entry.name).join(', ')});
+    errorBox.textContent = chatT('“{names}” is no longer kept, so this message can’t be sent again as it was. The rest of it is back in the message box: attach that file again, then send.', {names: removed.map(entry => entry.name).join(', ')});
     return;
   }
   const request = crypto.randomUUID().replaceAll('-', '');
-  const attachments = item.attachments;
+  const files = item.attachments;
   const body = {id: request, text: item.text, page: goodmorningSettings.page};
-  if (attachments.length) body.attachments = attachments.map(entry => entry.id);
+  if (files.length) body.attachments = files.map(entry => entry.id);
   const previous = shownMessages;
   sending = true; animateMessages = true; errorBox.textContent = ''; composeState();
   // The new message replaces the one that was not sent.
-  pendingMessages.push({turn: request, text: item.text, attachments});
+  pendingMessages.push({turn: request, text: item.text, attachments: files});
   goodmorningSettings.remember(request);
   showMessages(previous.filter(entry => entry.id !== item.id)); scrollToLatest(true);
   try {

@@ -619,6 +619,88 @@ def check_attachments(browser, address, artifacts):
     page.close()
 
 
+def check_dropped(browser, address):
+    """A dropped queued message shows the waited note and Send again. Once a file is deleted, the words and the
+    files still kept go back to the draft, nothing is sent, and sending the draft reuses the kept upload."""
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors = watch(page)
+    chat = "d" * 32
+    file = {"id": "f" * 32, "name": "report.pdf", "size": 182000}
+    kept = {"id": "e" * 32, "name": "notes.txt", "size": 1200}
+    unsent = {
+        "id": "undelivered:" + "b" * 32,
+        "role": "user",
+        "kind": "undelivered",
+        "reason": "expired",
+        "text": "Synthetic file this report",
+        "attachments": [{**file, "removed": True}, kept],
+        "turn": "b" * 32,
+    }
+    phase = {"value": "unsent"}
+    posts, uploads = [], []
+
+    def status(route):
+        if route.request.method == "POST":
+            posts.append(json.loads(route.request.post_data))
+            phase["value"] = "resent"
+            return route.fulfill(status=202, json={"chat": chat})
+        messages = [unsent] if phase["value"] == "unsent" else []
+        route.fulfill(
+            json={
+                "chat": chat,
+                "mode": "secretary",
+                "state": "idle",
+                "language": "en",
+                "label": "Synthetic label",
+                "forms": [],
+                "permissions": [],
+                "messages": messages,
+            }
+        )
+
+    page.route(f"**/api/chats/{chat}**", status)
+    page.route(
+        "**/api/chat-uploads/*",
+        lambda route: uploads.append(route.request.url) or route.abort(),
+    )
+    page.goto(address + "/schedule")
+    page.evaluate(
+        """id => {
+      const key = 'goodmorning.chat.workspace.' + JSON.parse(document.querySelector('#quick-chat').dataset.config).workspaceScope;
+      sessionStorage.setItem(key, JSON.stringify({chat: id, resume: null, away: null, draft: false}));
+    }""",
+        chat,
+    )
+    page.reload()
+    page.locator("#quick-chat-launcher").click()
+    bubble = page.locator(".quick-chat-message.user").filter(
+        has=page.locator(".quick-chat-resend")
+    )
+    expect(bubble.locator(".quick-chat-footnote")).to_contain_text(
+        "waited in line for more than a day"
+    )
+    expect(bubble).to_contain_text("report.pdf · deleted")
+    bubble.locator(".quick-chat-resend").click()
+    expect(page.locator("#quick-chat-text")).to_have_value("Synthetic file this report")
+    expect(page.locator("#quick-chat-error")).to_contain_text(
+        "“report.pdf” is no longer kept"
+    )
+    chips = page.locator("#quick-chat-attachments .quick-chat-chip")
+    expect(chips).to_have_count(1)
+    expect(chips).to_contain_text("notes.txt")
+    assert posts == [], "Sent without its deleted file"
+    page.locator("#quick-chat-text").press("Enter")
+    expect(page.locator("#quick-chat-text")).to_have_value("")
+    assert (
+        len(posts) == 1
+        and posts[0]["text"] == "Synthetic file this report"
+        and posts[0]["attachments"] == ["e" * 32]
+        and not uploads
+    ), (posts, uploads)
+    assert not errors, errors
+    page.close()
+
+
 def check_reminder_cards(browser, address, runtime, artifacts):
     """A review link sends its starter line at once and keeps the draft; an idea card closes and reopens in place."""
     sys.path.insert(0, str(REPO / "src"))
@@ -726,6 +808,7 @@ def main():
                 check_waiting(browser, address, artifacts)
                 check_settings(browser, address)
                 check_attachments(browser, address, artifacts)
+                check_dropped(browser, address)
                 report["reminderCards"] = check_reminder_cards(
                     browser, address, runtime, artifacts
                 )

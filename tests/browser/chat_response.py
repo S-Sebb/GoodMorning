@@ -280,7 +280,8 @@ def settled(browser, address, width, artifacts):
 
 def dropped(browser, address, width, artifacts, language):
     """A queued message the gateway dropped after waiting too long says so, and Send again sends the
-    same words and files. Once a file is deleted, the words go back to the box instead."""
+    same words and files. Once a file is deleted, the words and the files still kept go back to the
+    box instead, so only the deleted file needs attaching again."""
     chat = "c" * 32
     page = browser.new_page(
         viewport={"width": width, "height": 900}, reduced_motion="reduce"
@@ -296,6 +297,7 @@ def dropped(browser, address, width, artifacts, language):
         },
     )
     file = {"id": "f" * 32, "name": "report.pdf", "size": 182000}
+    kept = {"id": "e" * 32, "name": "notes.txt", "size": 1200}
     unsent = {
         "id": "undelivered:" + "d" * 32,
         "role": "user",
@@ -311,7 +313,7 @@ def dropped(browser, address, width, artifacts, language):
     def status(route):
         messages = {
             "unsent": [unsent],
-            "gone": [{**unsent, "attachments": [{**file, "removed": True}]}],
+            "gone": [{**unsent, "attachments": [{**file, "removed": True}, kept]}],
             "resent": [{**unsent, "id": "m-new", "kind": None, "reason": None}],
         }[phase["value"]]
         route.fulfill(
@@ -334,6 +336,11 @@ def dropped(browser, address, width, artifacts, language):
     page.route(f"**/api/chats/{chat}?*", status)
     page.route(f"**/api/chats/{chat}", status)
     page.route(f"**/api/chats/{chat}/messages", send)
+    uploads = []
+    page.route(
+        "**/api/chat-uploads/*",
+        lambda route: uploads.append(route.request.url) or route.abort(),
+    )
     zh = language != "en"
     tag = "zh" if zh else "en"
     for gone in (True, False):
@@ -359,11 +366,23 @@ def dropped(browser, address, width, artifacts, language):
                 "“report.pdf”已经不保留了" if zh else "“report.pdf” is no longer kept"
             )
             expect(bubble).to_be_visible()
+            chips = page.locator("#chat-attachments .attachment-chip")
+            expect(chips).to_have_count(1)
+            expect(chips).to_contain_text("notes.txt")
             page.locator(".conversation-panel").screenshot(
                 path=str(artifacts / f"dropped-gone-{tag}-{width}.png")
             )
             assert posts == [], "Sent without its deleted file"
-            page.evaluate("textBox.value='';textBox.dispatchEvent(new Event('input'))")
+            # Sent from the box, the kept file goes with it without uploading again.
+            page.locator("#chat-send").click()
+            expect(page.locator("#chat-text")).to_have_value("")
+            assert (
+                len(posts) == 1
+                and posts[0]["text"] == "Synthetic file this report"
+                and posts[0]["attachments"] == ["e" * 32]
+                and not uploads
+            ), (posts, uploads)
+            posts.clear()
         else:
             expect(page.locator('[data-special="undelivered"]')).to_have_count(0)
             assert (

@@ -119,6 +119,10 @@ class Fake:
                         self.send_header("Content-Length", "0")
                         return self.end_headers()
                     fake.sent.append(json.loads(body))
+                    if (
+                        fake.chat
+                    ):  # A new message replaces one that wasn't sent, as on the server.
+                        fake.chat.pop("undelivered", None)
                     return self.reply({"chat": CHAT})
                 if path == "/api/app/pair" and self.command == "POST":
                     return self.reply(
@@ -720,6 +724,14 @@ def unsent(device, fake, check):
             if device.find(lambda shown: shown == words["send"], timeout=3):
                 device.shell("input keyevent KEYCODE_BACK")
             device.home()
+            stale = device.find(
+                lambda shown: shown == words["unsent"].format(text.rstrip(".")),
+                timeout=5,
+            )
+            check(
+                f"widget {case} stops showing the message as not sent once it is sent again",
+                stale is None,
+            )
 
 
 def fresh_app(device, apk, origin):
