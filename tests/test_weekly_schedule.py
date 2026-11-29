@@ -1055,7 +1055,16 @@ class TimeOfDayTests(unittest.TestCase):
             store.close()
 
     def test_rejects_anything_but_a_clock_time_or_part_of_day(self):
-        for value in ("8am", "8:00", "24:00", "noon", "night", 800):
+        for value in (
+            "8am",
+            "8:00",
+            "24:00",
+            "noon",
+            "night",
+            "bad",
+            "0\U0001d7e0:00",
+            800,
+        ):
             with (
                 self.subTest(value=value),
                 self.assertRaisesRegex(ValueError, "time_of_day"),
@@ -1125,6 +1134,41 @@ class TimeOfDayTests(unittest.TestCase):
                 "Pick up a parcel": "",
             },
         )
+
+    def test_an_invalid_stored_time_reads_as_untimed_on_the_page_and_in_sync(self):
+        """A value no write accepts (an older bug, a hand edit) never breaks the list or reaches the widget."""
+        receipt = self.add("stretch", title="Stretch", planned_date="2026-10-13")
+        rule = self.habit()
+        for bad in ("bad", "24:00", "0\U0001d7e0:00"):
+            with self.subTest(value=bad):
+                inbox = InboxStore(self.root, write=True)
+                try:
+                    inbox.db.execute(
+                        "UPDATE tasks SET data=json_set(data,'$.time_of_day',?) WHERE id=?",
+                        (bad, receipt["task_id"]),
+                    )
+                    inbox.db.commit()
+                finally:
+                    inbox.close()
+                store = CustomStore(self.root, write=True)
+                try:
+                    store.db.execute(
+                        "UPDATE custom_rules SET data=json_set(data,'$.time_of_day',?) WHERE id=?",
+                        (bad, rule["id"]),
+                    )
+                    store.db.commit()
+                finally:
+                    store.close()
+                day = saved_week(self.root, "Europe/London", NOW, 0)["days"][1]
+                self.assertNotIn("tl-time", day_checklist({"today": "2026-10-13"}, day))
+                rows = {t["text"]: t for t in compact(self.app)["days"][0]["tasks"]}
+                self.assertEqual(
+                    (
+                        rows["Stretch"]["time_of_day"],
+                        rows["Walk the dog"]["time_of_day"],
+                    ),
+                    ("", ""),
+                )
 
     def test_moving_and_clearing_a_habit_time_keeps_its_rule(self):
         receipt = self.habit()

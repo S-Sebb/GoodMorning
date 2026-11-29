@@ -323,16 +323,22 @@ final class Ticks {
         return list;
     }
 
-    /** Minutes from midnight for "HH:MM" or a part of day at its start, as on the website; untimed rows last. */
+    /**
+     * A row's time of day if valid, else "" (untimed): "HH:MM" from 00:00 to 23:59 in ASCII digits, or a part of
+     * day, as the server checks it. A cached value from anywhere else never breaks the widget.
+     */
+    static String timeOfDay(String time) {
+        return time.matches("morning|afternoon|evening|([01][0-9]|2[0-3]):[0-5][0-9]") ? time : "";
+    }
+
+    /** Minutes from midnight for a time of day, a part of day at its start, as on the website; untimed rows last. */
     static int minutes(String time) {
-        switch (time) {
+        switch (timeOfDay(time)) {
             case "morning": return 6 * 60;
             case "afternoon": return 12 * 60;
             case "evening": return 18 * 60;
-            default:
-                return time.matches("\\d\\d:\\d\\d")
-                        ? Integer.parseInt(time.substring(0, 2)) * 60 + Integer.parseInt(time.substring(3))
-                        : Integer.MAX_VALUE;  // Untimed, or a summary from before times of day.
+            case "": return Integer.MAX_VALUE;  // Untimed, invalid, or a summary from before times of day.
+            default: return Integer.parseInt(time.substring(0, 2)) * 60 + Integer.parseInt(time.substring(3));
         }
     }
 

@@ -147,7 +147,7 @@ def saved_week(runtime, zone, now, offset):
             confirmed_drafts,
             planned_day,
         )
-        from goodmorning.records.task_store import TaskStore
+        from goodmorning.records.task_store import TaskStore, time_of_day
 
         inbox = None
         try:
@@ -184,6 +184,8 @@ def saved_week(runtime, zone, now, offset):
                                 done=r["status"] == "done",
                                 section="nice-to-do" if r["optional"] else "flexible",
                                 rhythm=rules.get(r["id"]),
+                                # Invalid stored times read as untimed, for the page and sync alike.
+                                time_of_day=time_of_day(r.get("time_of_day")),
                                 # Deadline markers, future days and stopped habits stay read-only.
                                 tickable=day["date"] <= today.isoformat()
                                 and r.get("marker") != "due"

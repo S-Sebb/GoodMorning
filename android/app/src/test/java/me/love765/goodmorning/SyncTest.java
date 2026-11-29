@@ -231,6 +231,15 @@ public class SyncTest {
     }
 
     @Test
+    public void anInvalidCachedTimeReadsAsUntimed() {
+        for (String bad : new String[] {"bad", "24:00", "0\uD835\uDFE0:00", "99:99", "8:00", "٠٨:٠٠", "evening "}) {
+            assertEquals(bad, "", Ticks.timeOfDay(bad));
+            assertEquals(bad, Integer.MAX_VALUE, Ticks.minutes(bad));
+        }
+        assertEquals(23 * 60 + 59, Ticks.minutes("23:59"));
+    }
+
+    @Test
     public void theDayTurnsAtFourOnTheAccountsWallClock() throws Exception {
         JSONObject data = summary();
         // 03:59 in London (BST) on the 14th is still the 13th, like the website's briefing day.

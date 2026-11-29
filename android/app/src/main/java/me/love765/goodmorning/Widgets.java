@@ -789,7 +789,7 @@ public abstract class Widgets extends AppWidgetProvider {
 
     /** A row's time of day as it leads the second line: the clock time, or the part of day in words. */
     static String time(Context context, JSONObject task) {
-        String time = task.optString("time_of_day");
+        String time = Ticks.timeOfDay(task.optString("time_of_day"));
         switch (time) {
             case "morning": return context.getString(R.string.time_morning);
             case "afternoon": return context.getString(R.string.time_afternoon);
