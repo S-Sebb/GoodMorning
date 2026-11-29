@@ -145,8 +145,6 @@ html.section-picker-open { overflow: hidden; }
 #regenerate-dialog button { min-height: 44px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
 #regenerate-dialog #confirm-regenerate { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 @media print { .briefing-actions, #regeneration-status, #regeneration-error, #regenerate-dialog { display: none; } }
-.sky-scene { position: relative; width: 100%; height: 155px; }
-.sun { position: absolute; width: 200px; height: 145px; left: calc(50% - 100px); top: 0; transform: translate3d(0, calc(var(--sun-drift, 0px) * -1), 0); }
 .celestial-art { display: block; width: 100%; height: 100%; }
 .source-link { font-size: 12px; }
 .briefing-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin: 0 0 28px; }
@@ -614,7 +612,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 @media (max-width: 350px) { .week-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .desk-animation span { animation: none; } }
 @media (max-width: 700px) { :root { --content-gutter: 104px; } main { padding-right: calc(var(--content-gutter) + var(--safe-right)); } .briefing-tools { gap: 8px; } }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .hero-copy > *, .briefing-section.arriving { animation: none; } a, .reading-progress, .edition-link, .briefing-section, .briefing-section::after, .section-body li, .section-body tr, .section-body .task-card, .section-body .agenda-event, .section-body .news-card, .weather-tile, .week-picker a, .back-to-top, .back-to-top > span { transition: none; } .sun, .edition-link:hover { transform: none; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .hero-copy > *, .briefing-section.arriving { animation: none; } a, .reading-progress, .edition-link, .briefing-section, .briefing-section::after, .section-body li, .section-body tr, .section-body .task-card, .section-body .agenda-event, .section-body .news-card, .weather-tile, .week-picker a, .back-to-top, .back-to-top > span { transition: none; } .edition-link:hover { transform: none; } }
 @media (max-width: 700px) {
   .edition-link { display: inline-flex; align-items: center; justify-content: center; position: relative; isolation: isolate; min-height: 44px; padding: 0 10px; line-height: 1; }
   .edition-link::after { content: ""; position: absolute; z-index: -1; inset: 4px 0; border-radius: 999px; background: transparent; }
@@ -638,6 +636,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
   .briefing-letter main { padding: 0 16px max(88px, calc(env(safe-area-inset-bottom) + 80px)); }
   .briefing-letter .week-picker { display: flex; gap: 6px; overflow-x: auto; padding: 12px 0 2px; scrollbar-width: none; }
   .briefing-letter .week-picker a { flex: 0 0 72px; min-height: calc(1.7em + 18px); padding: 2px 4px; font-size: 10px; }
+  /* The Today badge overlaps the tile's top edge; larger text would push the date under it. */
+  .briefing-letter .week-picker a:has(.today-marker) { padding-top: calc(.9em + 2px); }
   /* Chinese dates wrap to two lines in these narrow tiles. */
   .briefing-letter:lang(zh) .week-picker a { min-height: calc(3.4em + 18px); }
   /* The section picker offers Back to top on phones, so one fewer button floats over the page. */
@@ -648,7 +648,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
   #regenerate span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* Six pages share a phone's width: each grows from its label width, and a label wraps under its icon only when the bar is too narrow. The selected highlight reaches 4px past its link so its rounded ends clear the label. */
-@media (max-width: 480px) { .edition-switch .edition-link { flex: 1 1 auto; min-width: 0; flex-direction: column; gap: 3px; padding: 6px 2px; font-size: 11px; white-space: normal; text-align: center; line-height: 1.1; } .edition-link::after { inset: 0 -4px; } }
+/* With larger text the page links no longer fit one row: they wrap to a second one instead of touching. */
+@media (max-width: 480px) { :is(.briefing-letter, .chat-page, .schedule-page, .about-page, .letters-page) .edition-switch { flex-wrap: wrap; column-gap: 2px; } }
+@media (max-width: 480px) { .edition-switch .edition-link { flex: 1 1 auto; min-width: min-content; flex-direction: column; gap: 3px; padding: 6px 2px; font-size: 11px; white-space: normal; text-align: center; line-height: 1.1; } .edition-link::after { inset: 0 -4px; } }
 @media (max-width: 360px) { .edition-switch .edition-link { font-size: 10px; } }
 @media (max-width: 350px) { :is(.briefing-letter, .chat-page, .schedule-page, .about-page, .letters-page) .masthead { display: block; } :is(.briefing-letter, .chat-page, .schedule-page, .about-page, .letters-page) .edition-switch { margin-top: 6px; justify-content: flex-start; } .briefing-letter .hero-copy { grid-template-columns: 84px minmax(0, 1fr); gap: 12px; } .briefing-letter h1 { font-size: calc(24px * var(--title-scale)); } }
 @media print { .edition-switch, .menu-panel, .briefing-avatar, .reading-progress, footer, .skip-link, .back-to-top, .decision-ask, .idea-actions { display: none; } body { background: white; color: black; } main, .masthead { padding: 0; } .hero { padding: 24px 0; } .briefing-letter .hero-copy { display: block; } .hero-copy > *, .briefing-section.arriving { animation: none; } .briefing-section { border: 0; padding: 0; break-inside: avoid; } .section-body { color: black; } }
@@ -882,7 +884,8 @@ h1 .whole { white-space: nowrap; }
 .board.lean-left { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); } .board.lean-right { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
 .board.stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-areas: "s t" "r t"; grid-template-rows: auto 1fr; }
 .board.stack > :nth-child(1) { grid-area: s; } .board.stack > :nth-child(2) { grid-area: t; } .board.stack > :nth-child(3) { grid-area: r; }
-.briefing-letter .board > .briefing-section { margin-bottom: 0; }
+/* briefing.js wraps each section in a .section-entry, so the card is not a direct child. */
+.briefing-letter .board .briefing-section { margin-bottom: 0; }
 /* Cards, not rules. */
 .briefing-letter .section-body li + li, .briefing-letter .section-body .task-card + .task-card { border-top: 0; }
 .briefing-letter .section-body hr { display: none; }
@@ -890,8 +893,6 @@ h1 .whole { white-space: nowrap; }
 .briefing-letter .task-project .task-list { border: 0; background: none; }
 .briefing-letter .task-project-heading { border-bottom: 0; padding-bottom: 4px; }
 .briefing-letter .section-body .task-card { padding-top: 10px; padding-bottom: 10px; }
-.briefing-letter .check { border-radius: 6px; border-color: color-mix(in srgb, var(--ink) 55%, transparent); }
-.briefing-letter .check.is-partial { border-color: var(--accent); }
 .briefing-letter .section-body .decision-card, .briefing-letter .section-body .agenda-event, .briefing-letter .section-body .holding-list { background: var(--card2); border-color: var(--card2-line); }
 .briefing-letter .section-body .holding-row + .holding-row, .briefing-letter .section-body .holding-indices { border-top: 0; }
 .holdings .holding-change.is-up .holding-amount::before, .holdings .holding-total.is-up .holding-amount::before { content: "▲ "; font-size: .8em; }
@@ -908,9 +909,11 @@ h1 .whole { white-space: nowrap; }
 /* Weather: three numbers lead, one compact chart in its own card, one line on what to wear, the sources. */
 .wx-alert { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; font-weight: 600; font-size: 14.5px; background: color-mix(in srgb, var(--warn) 14%, var(--surface)); }
 .wx-alert .data-icon { color: var(--warn); flex: none; margin-top: 3px; }
-.wx-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 14px; }
-.wx-stat { display: grid; gap: 2px; align-content: start; min-width: 0; padding: 14px 16px; border-radius: 18px; background: var(--card2); border: 1px solid var(--card2-line); }
-.wx-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--label); overflow-wrap: anywhere; }
+/* Cards share a row equally; one whose number can't fit wraps to a row of its own and takes its full width
+   (a long AQI word on a phone, or tomorrow's −12°–−5° with larger text). Two cards fill the row between them. */
+.wx-stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 14px; }
+.wx-stat { flex: 1 1 0; display: grid; gap: 2px; align-content: start; min-width: min-content; padding: 14px 16px; border-radius: 18px; background: var(--card2); border: 1px solid var(--card2-line); }
+.wx-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--label); overflow-wrap: normal; }
 .wx-label:lang(zh) { letter-spacing: 0; }
 .wx-big { font: 400 46px/1.1 Georgia, serif; color: var(--accent); letter-spacing: -.5px; white-space: nowrap; }
 .wx-big:lang(zh) { font-family: Georgia, var(--cn-sans, sans-serif); }
@@ -927,6 +930,7 @@ h1 .whole { white-space: nowrap; }
 .wx-chart.combined .wx-bar.past { fill: color-mix(in srgb, var(--wx-ink) 18%, var(--card2)); }
 html:not([data-edition="gn"])[data-day-scheme="warm"] .wx-chart.combined .wx-bar.wet { fill: color-mix(in srgb, var(--wx-ink) 82%, var(--card2)); }
 .wx-chart.combined .wx-values { color: var(--wx-ink); font-size: 11.5px; margin: 0 0 2px; min-height: 15px; }
+@media (max-width: 700px) { .wx-chart.combined .wx-values.staggered { min-height: calc(2.4em + 4px); align-items: flex-end; line-height: 1.2; } .wx-values.staggered .step { align-self: flex-start; } }
 .wx-chart.combined .wx-rainrow { margin: 2px 0 0; font-size: 11px; font-weight: 600; min-height: 14px; color: var(--wx-ink); }
 .wx-chart.combined .wx-axis { margin-top: 4px; padding-top: 4px; border-top: 0; font-size: 10.5px; }
 .wx-chart.combined .wx-axis .data-icon { color: var(--wx-ink); }
@@ -1002,7 +1006,6 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
   .briefing-letter .briefing-section > header h2 { font-size: 21px; gap: 10px; }
   .sec-icon { width: 36px; height: 36px; background-size: 24px; }
   .wx-stats { gap: 8px; } .wx-stat { padding: 10px; border-radius: 14px; }
-  .wx-stats:has(.wide) { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wx-stats:has(.wide) .aqi { grid-column: 1 / -1; }
   .wx-big { font-size: 30px; } .wx-stat.long .wx-big { font-size: 17px; } .wx-status { font-size: 13px; } .wx-label { font-size: 10.5px; letter-spacing: .05em; }
   .wx-chart.combined { padding: 10px 14px 8px; border-radius: 14px; } .wx-chart.combined .wx-plot { height: 60px; }
   .section-body .timeline { --time: 3.1em; }
@@ -1036,5 +1039,3 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
   .briefing-letter #quick-chat { bottom: calc(env(safe-area-inset-bottom) + 8px); }
 }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) { body.briefing-letter:has(#mobile-sections:not([hidden]))::after { transition: none; } }
-/* Every tick box is square; Partial fills its left half. */
-.briefing-letter .check, .briefing-letter .check.is-partial { border-radius: 4px; }

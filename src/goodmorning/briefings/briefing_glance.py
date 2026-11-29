@@ -123,11 +123,21 @@ def combined_chart(frame):
     top, span = max(temps), max(max(temps) - min(temps), 4)
     points = [((i + 0.5) * 10, 14 + (top - v) / span * 56) for i, v in enumerate(temps)]
     line = lambda part: " ".join(f"{x:g},{y:.1f}" for x, y in part)
-    row = lambda cells, kind: (
+    row = lambda cells, kind, steps=(): (
         f'<div class="wx-row {kind}" aria-hidden="true">'
-        + "".join(f"<span>{c}</span>" for c in cells)
+        + "".join(
+            f'<span class="step">{c}</span>' if i in steps else f"<span>{c}</span>"
+            for i, c in enumerate(cells)
+        )
         + "</div>"
     )
+    # Labels in neighbouring hours would touch on a phone's narrow chart: the second steps up a line.
+    steps, last = set(), {False: -2, True: -2}
+    for at in sorted(marks):
+        up = at - last[False] < 2
+        if up:
+            steps.add(at)
+        last[up] = at
     peak = max(future, key=lambda i: (rain[i], -i))
     night = "".join(
         f'<rect class="wx-night" x="{a * 10:g}" y="0" width="{(b - a) * 10:g}" height="100"/>'
@@ -165,7 +175,11 @@ def combined_chart(frame):
     )
     return (
         '<figure class="wx-chart combined">'
-        + row([f"{temps[i]}°" if i in marks else "" for i in range(count)], "wx-values")
+        + row(
+            [f"{temps[i]}°" if i in marks else "" for i in range(count)],
+            "wx-values" + (" staggered" if steps else ""),
+            steps,
+        )
         + plot
         + row(
             [
@@ -261,7 +275,7 @@ def outlook(value):
         return alert(words["alert"]) + head + missing + ready
     frame = value[8]
     stats = stat(
-        "temp wide",
+        "temp",
         ui.ui("Temperature"),
         f"{degrees(low)}–{degrees(high)}",
         words["compare"] or "",

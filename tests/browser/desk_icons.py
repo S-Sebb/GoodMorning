@@ -101,7 +101,11 @@ def check(app, url, shots):
                                 const masthead = document.querySelector('.masthead'), page = document.documentElement.clientWidth;
                                 const gutter = parseFloat(getComputedStyle(masthead).getPropertyValue('--content-gutter'));
                                 const picker = document.querySelector('.week-picker');
-                                return {content: (page + Math.min(page, 1440)) / 2 - gutter, toolbar: right(document.querySelectorAll('.toolbar-row > :not(#update-slot), #update-slot > *')),
+                                // From 1232 px a briefing centres its 1120 px column (plus 24 px gutters) instead.
+                                const column = parseFloat(getComputedStyle(document.body).getPropertyValue('--column'));
+                                const content = document.body.classList.contains('briefing-letter') && page >= 1232
+                                    ? (page + column + 48) / 2 - 24 : (page + Math.min(page, 1440)) / 2 - gutter;
+                                return {content, toolbar: right(document.querySelectorAll('.toolbar-row > :not(#update-slot), #update-slot > *')),
                                     bar: right(document.querySelectorAll('.edition-switch .edition-link')), tiles: picker && picker.getBoundingClientRect().right};
                             }""")
                             assert edges["tiles"] is not None or route not in (

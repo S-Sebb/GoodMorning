@@ -1,8 +1,6 @@
 // Progressive enhancement: native anchors and all content work without JavaScript.
 let sections = [];
 const progress = document.querySelector('.reading-progress');
-const touch = window.matchMedia('(pointer: coarse)');
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const backTop = document.querySelector('.back-to-top');
 const sectionButton = document.querySelector('#mobile-sections');
 const sectionDialog = document.querySelector('#mobile-section-dialog');
@@ -115,6 +113,8 @@ if ('IntersectionObserver' in window) {
 }
 function refreshBriefing() {
   const previousSections = sections;
+  markNext();
+  newsFilters();
   // Each weather headline's one-line width in em, so briefing.css can shrink a long one to its tile.
   // A language switch changes the text, so this reruns.
   document.querySelectorAll('.weather-main').forEach(value => {
@@ -181,25 +181,41 @@ if (offlineNotice) {
   const shown = ('unreachable' in offlineNotice.dataset ? 'unreachable' : 'offline') + (offlineNotice.dataset.day === today ? '-today' : '-earlier');
   for (const line of offlineNotice.querySelectorAll('span')) line.hidden = line.className !== shown;
 }
-// The morning timeline marks the next event still to come today, by this device's clock.
-const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-if (document.documentElement.dataset.edition === 'gm') {
-  const next = [...document.querySelectorAll('.timeline .ev[data-start]')].find(event => event.dataset.start.slice(0, 10) === now.slice(0, 10) && event.dataset.start >= now);
-  if (next) { next.classList.add('next'); next.querySelector('.badge.next').hidden = false; }
+// The account's local date and time as "YYYY-MM-DDTHH:MM" in `zone`, or this device's when the page has none.
+function localNow(zone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {timeZone: zone || undefined, year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).formatToParts(new Date()).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+// The morning timeline marks the next event still to come today, in the account's timezone. Streamed sections
+// arrive later, so refreshBriefing reruns this and the News filters; both are idempotent.
+function markNext() {
+  if (document.documentElement.dataset.edition !== 'gm') return;
+  const now = localNow(document.body.dataset.zone);
+  const events = [...document.querySelectorAll('.timeline .ev[data-start]')];
+  const next = events.find(event => event.dataset.start.slice(0, 10) === now.slice(0, 10) && event.dataset.start >= now);
+  for (const event of events) {
+    event.classList.toggle('next', event === next);
+    const badge = event.querySelector('.badge.next');
+    if (badge) badge.hidden = event !== next;
+  }
 }
 // News: a category button shows that category's stories; All returns to the first few. Without JavaScript the
 // buttons stay hidden and Show all opens every story.
-for (const news of document.querySelectorAll('[data-news]')) {
-  const filters = news.querySelector('.filters'), library = news.querySelector('.news-all');
-  if (!filters || !library) continue;
-  filters.hidden = false;
-  filters.addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (!button) return;
-    const group = button.dataset.group;
-    for (const other of filters.children) other.setAttribute('aria-pressed', String(other === button));
-    library.open = group !== '';
-    news.classList.toggle('filtered', group !== '');
-    for (const part of library.querySelectorAll('.news-group')) part.hidden = group !== '' && part.dataset.group !== group;
-  });
+function newsFilters() {
+  for (const news of document.querySelectorAll('[data-news]')) {
+    const filters = news.querySelector('.filters'), library = news.querySelector('.news-all');
+    if (!filters || !library || filters.dataset.ready) continue;
+    filters.dataset.ready = 'true';
+    filters.hidden = false;
+    filters.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const group = button.dataset.group;
+      for (const other of filters.children) other.setAttribute('aria-pressed', String(other === button));
+      library.open = group !== '';
+      news.classList.toggle('filtered', group !== '');
+      for (const part of library.querySelectorAll('.news-group')) part.hidden = group !== '' && part.dataset.group !== group;
+    });
+  }
 }

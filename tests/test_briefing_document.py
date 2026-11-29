@@ -889,6 +889,21 @@ class DocumentTests(unittest.TestCase):
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
         for value in ('<b class="wx-big">14°</b>', "Today&#x27;s high · low 14°", "All day"):
             self.assertIn(value, page)
+        # A frame read after its last hour (past == 18, never saved but possible in a stale read) still uses that hour.
+        from goodmorning.web import language as ui
+
+        late = self.weather_frame(past=18, air=120)
+        self.assertEqual(
+            native.weather_summary("temperature", late, ui.text),
+            ("14°", "High · low 14°"),
+        )
+        self.assertEqual(
+            native.weather_summary("precipitation", late, ui.text)[0], "Rain likely"
+        )
+        self.assertEqual(
+            native.AQI_LEVELS[native.aqi_level(late)][1],
+            "Unhealthy for sensitive groups",
+        )
 
     def test_code_writes_morning_card_values_and_their_times(self):
         from goodmorning.web import language as ui

@@ -480,19 +480,18 @@ class BrowserApp:
             avatar or self.avatar(), self.avatar_sources(), "briefing-avatar", kind
         )
 
-    def briefing_layout(self, text, avatar=None, kind="gm"):
-        text = text.replace(
-            "</head>",
-            '<link rel="stylesheet" href="/scroll-rails.css"><script src="/scroll-rails.js" defer></script></head>',
-        )
-        portrait = self.briefing_avatar(avatar, kind)
+    def letter(self, text, portrait=""):
+        """The Glance layout's body class and hero copy column, and the account timezone briefing.js reads the clock in.
+
+        Returns the page and whether it had a hero to wrap."""
+        zone = f' data-zone="{html.escape(self.zone, quote=True)}"' if self.zone else ""
         text = re.sub(
             r"<body([^>]*)>",
-            lambda match: "<body" + match[1] + ' class="briefing-letter">',
+            lambda match: "<body" + match[1] + ' class="briefing-letter"' + zone + ">",
             text,
             count=1,
         )
-        text, count = re.subn(
+        return re.subn(
             r'<div class="hero-copy">(.*?)</div>',
             lambda match: (
                 '<div class="hero-copy">'
@@ -505,6 +504,14 @@ class BrowserApp:
             count=1,
             flags=re.DOTALL,
         )
+
+    def briefing_layout(self, text, avatar=None, kind="gm"):
+        text = text.replace(
+            "</head>",
+            '<link rel="stylesheet" href="/scroll-rails.css"><script src="/scroll-rails.js" defer></script></head>',
+        )
+        portrait = self.briefing_avatar(avatar, kind)
+        text, count = self.letter(text, portrait)
         if not count:
             text = re.sub(
                 r'<div class="waiting-art">.*?</div>',
@@ -956,7 +963,8 @@ class BrowserApp:
             self.source(date, kind).stat().st_mtime, ZoneInfo(self.zone)
         )
         time_text = f"{saved:%H:%M}"
-        text = self.files(date, kind)[f"{kind}.html"].decode()
+        # The same Glance layout as the live page, without the secretary or its buttons.
+        text, _ = self.letter(self.files(date, kind)[f"{kind}.html"].decode())
         switches = "".join(
             f'<a class="edition-link{" selected" if other == kind else ""}" href="/{other}">{label}</a>'
             for other, label in KINDS.items()

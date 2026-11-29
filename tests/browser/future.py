@@ -122,6 +122,25 @@ def main():
                                     ),
                                     full_page=True,
                                 )
+                            # At the page end the last section is the current one: on phones the picker marks it.
+                            page.evaluate(
+                                "scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'})"
+                            )
+                            page.evaluate(
+                                "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))"
+                            )
+                            expect(
+                                page.locator(".briefing-section").last
+                            ).to_have_class(re.compile(r"\bis-current\b"))
+                            if width <= 700:
+                                page.locator("#mobile-sections").click()
+                                expect(
+                                    page.locator("#mobile-section-list a").last
+                                ).to_have_attribute("aria-current", "location")
+                                page.keyboard.press("Escape")
+                                expect(
+                                    page.locator("#mobile-section-dialog")
+                                ).not_to_be_visible()
                             if artifacts and day in (11, 14, 17):
                                 page.screenshot(
                                     path=str(

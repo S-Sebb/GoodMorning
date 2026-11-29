@@ -1080,7 +1080,7 @@
   "Summary": "摘要",
   "All": "全部",
   "Show all {count} stories": "查看全部 {count} 条新闻",
-  "{count} open": "{count} 项未完成",
+  "{count} open": "{count} 项待办",
   "Prepared at {time}": "生成于 {time}",
   "Hourly forecast for tomorrow isn’t available, so this shows the day’s range only.": "明天没有逐小时预报，这里只显示全天的温度范围。"
 }
