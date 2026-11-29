@@ -32,7 +32,9 @@
   const specialLabels = {question: 'Question for you', answer: 'Your answer', permission: 'Your permission', outreach: 'Your secretary reached out',
     expired: 'Question expired', skipped: 'Question skipped', undelivered: 'Not sent'};
   const footnotes = {expired: 'This question closed before it could be saved. Send a message to continue where you left off.',
-    undelivered: 'This message didn’t reach your secretary, so nothing in it was saved or done.'};
+    undelivered: 'This message didn’t reach your secretary, so nothing in it was saved or done.',
+    // A queued message that waited past the gateway's limit (QUEUED_SEND_SECONDS).
+    waited: 'This message waited in line for more than a day, so it wasn’t sent and nothing in it was saved or done.'};
   const actionTargets = {task: 'Task', event: 'Event', draft: 'Event draft', idea: 'Idea', record: 'Record', custom: 'Custom schedule'};
   const actionLabels = {added: '{target} added', updated: '{target} updated', cancelled: '{target} cancelled',
     completed: '{target} completed', approved: '{target} approved', declined: '{target} declined'};
@@ -207,7 +209,8 @@
         catch { content.classList.remove('message-markdown'); content.textContent = item.text; }
       } else content.textContent = item.text;
       bubble.append(content);
-      if (footnotes[item.kind]) bubble.append(make('p', t(footnotes[item.kind]), 'quick-chat-footnote'));
+      const footnote = footnotes[item.reason === 'expired' ? 'waited' : item.kind];
+      if (footnote) bubble.append(make('p', t(footnote), 'quick-chat-footnote'));
       if (item.kind === 'undelivered') {
         const resend = make('button', t('Send again'), 'quick-chat-resend');
         resend.type = 'button'; resend.disabled = sending || !connected || state !== 'idle';
@@ -540,9 +543,16 @@
 
   async function sendAgain(item) {
     if (sending || !chat || state !== 'idle') return;
+    const removed = item.attachments.filter(entry => entry.removed);
+    if (removed.length) {
+      // Uploads are kept 30 days. Never send the words without the files they came with.
+      textBox.value = textBox.value.trim() ? textBox.value + '\n\n' + item.text : item.text;
+      textBox.dispatchEvent(new Event('input'));
+      errorBox.textContent = t('“{names}” is no longer kept, so this message can’t be sent again as it was. Its words are back in the message box: attach the file again, then send.', {names: removed.map(entry => entry.name).join(', ')});
+      return;
+    }
     const current = chat, version = revision, request = crypto.randomUUID().replaceAll('-', '');
-    // Uploads removed after 30 days cannot be sent again.
-    const attachments = item.attachments.filter(entry => !entry.removed);
+    const attachments = item.attachments;
     const body = {id: request, text: item.text, page: goodmorningSettings.page};
     if (attachments.length) body.attachments = attachments.map(entry => entry.id);
     const previous = shownMessages;

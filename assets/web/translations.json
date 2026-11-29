@@ -1082,5 +1082,7 @@
   "Show all {count} stories": "查看全部 {count} 条新闻",
   "{count} open": "{count} 项待办",
   "Prepared at {time}": "生成于 {time}",
-  "Hourly forecast for tomorrow isn’t available, so this shows the day’s range only.": "明天没有逐小时预报，这里只显示全天的温度范围。"
+  "Hourly forecast for tomorrow isn’t available, so this shows the day’s range only.": "明天没有逐小时预报，这里只显示全天的温度范围。",
+  "This message waited in line for more than a day, so it wasn’t sent and nothing in it was saved or done.": "这条消息排队等了一天多，最后还是没发出去，里面的内容既没有保存，也没有被执行。",
+  "“{names}” is no longer kept, so this message can’t be sent again as it was. Its words are back in the message box: attach the file again, then send.": "“{names}”已经不保留了，所以这条消息没法照原样重发。文字已经放回消息框：把文件重新附上，再发送吧。"
 }

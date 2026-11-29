@@ -42,6 +42,8 @@ import java.util.List;
 /** A small dialog over the home screen for asking the secretary from the chat widget, with files as in the browser. */
 public class AskActivity extends Activity {
     private static final int PICK = 1;
+    /** Opened from the chat widget's not-sent message: start from that message, its files and its conversation. */
+    static final String RESEND = "resend";
     /** Whether the user ticked or cleared "Start a new conversation" themselves. */
     private boolean chosen;
     private final List<Attachment> attachments = new ArrayList<>();
@@ -110,6 +112,9 @@ public class AskActivity extends Activity {
         ((TextView) findViewById(R.id.heading)).setText(getString(R.string.ask_heading, name));
         portrait(secretary);
         CheckBox fresh = findViewById(R.id.fresh);
+        JSONObject unsent = state == null && getIntent().getBooleanExtra(RESEND, false) && latest != null
+                ? latest.optJSONObject("undelivered") : null;
+        if (unsent != null) resend(unsent);
         if (chat == null) {
             conversation.setText(R.string.ask_starts_new);
             fresh.setVisibility(View.GONE);
@@ -162,6 +167,29 @@ public class AskActivity extends Activity {
             busy(true);
             send(getApplicationContext(), token, operation, message, target);
         });
+    }
+
+    /** Fills in the message that wasn't sent. Its files are already on the server; one deleted since is left out, and said so. */
+    private void resend(JSONObject unsent) {
+        chosen = true;  // It goes back to its own conversation, never a fresh one.
+        ((EditText) findViewById(R.id.text)).setText(unsent.optString("text"));
+        JSONArray files = unsent.optJSONArray("attachments");
+        List<String> removed = new ArrayList<>();
+        for (int i = 0; files != null && i < files.length(); i++) {
+            JSONObject file = files.optJSONObject(i);
+            if (file.optBoolean("removed")) {
+                removed.add(file.optString("name"));
+                continue;
+            }
+            try {
+                attachments.add(Attachment.from(new JSONObject().put("uri", "").put("name", file.optString("name"))
+                        .put("size", file.optLong("size")).put("id", file.optString("id")).put("uploaded", true)));
+            } catch (JSONException ignored) {
+                // Only strings and numbers.
+            }
+        }
+        ((TextView) findViewById(R.id.status)).setText(removed.isEmpty() ? getString(R.string.ask_resend)
+                : getString(R.string.ask_resend_removed, TextUtils.join(", ", removed)));
     }
 
     /** Uploads each file, then sends the message, on its own thread; the result goes to whichever dialog shows it then. */
