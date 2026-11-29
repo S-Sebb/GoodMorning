@@ -1035,5 +1035,6 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
   .briefing-letter #mobile-sections { bottom: calc(env(safe-area-inset-bottom) + 12px); }
   .briefing-letter #quick-chat { bottom: calc(env(safe-area-inset-bottom) + 8px); }
 }
+@media (max-width: 700px) and (prefers-reduced-motion: reduce) { body.briefing-letter:has(#mobile-sections:not([hidden]))::after { transition: none; } }
 /* Every tick box is square; Partial fills its left half. */
 .briefing-letter .check, .briefing-letter .check.is-partial { border-radius: 4px; }
