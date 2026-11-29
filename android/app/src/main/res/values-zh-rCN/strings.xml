@@ -139,7 +139,7 @@
     <string name="weather_air">空气质量指数</string>
     <string name="weather_loading">正在加载天气预报…</string>
     <string name="weather_unavailable">现在暂时看不到天气预报，下次刷新时会再试一次。</string>
-    <string name="weather_high_low">最高 · 最低 %1$d°</string>
+    <string name="weather_high_low">今日最高 · 最低 %1$d°</string>
     <string name="weather_dry">无雨</string>
     <string name="weather_rain_chance">降雨概率最高 %1$d%%</string>
     <string name="weather_snow_chance">降雪概率最高 %1$d%%</string>
@@ -163,7 +163,7 @@
     <string name="weather_this_evening">晚上</string>
     <string name="weather_overnight">夜间</string>
     <string name="weather_day_morning">%1$s上午</string>
-    <string name="preview_weather_high_low">最高 · 最低 10°</string>
+    <string name="preview_weather_high_low">今日最高 · 最低 10°</string>
     <string name="preview_weather_dry_until">21:00 前无雨</string>
     <string name="preview_weather_then_rain">之后可能下雨 · 最高 89%</string>
     <string name="preview_weather_aqi">全天 AQI 23–27</string>
