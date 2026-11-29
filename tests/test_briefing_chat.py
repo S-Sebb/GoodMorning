@@ -1535,6 +1535,37 @@ class ChatTests(unittest.TestCase):
         )
         self.assertNotIn("dropped", self.chats.items[self.id])
 
+    def test_an_older_queued_message_delivered_late_keeps_a_newer_notice(self):
+        self.start()
+        self.chats.items[self.id]["state"] = "idle"
+        notice = {"id": "c" * 32, "text": "Later", "reason": "expired"}
+        self.chats.drop(self.id, notice | {"created": time.time() + 60})
+        later = self.chats.items[self.id]["dropped"]["created"]
+        self.chats.send(
+            self.id, {"id": "b" * 32, "text": "Earlier"}, arrived=later - 30
+        )
+        self.assertEqual(self.chats.items[self.id]["dropped"]["text"], "Later")
+        # One that reached the gateway after the dropped message replaces it.
+        self.chats.items[self.id]["state"] = "idle"
+        self.chats.send(self.id, {"id": "d" * 32, "text": "Newer"}, arrived=later + 30)
+        self.assertNotIn("dropped", self.chats.items[self.id])
+
+    def test_a_late_first_message_whose_takeover_failed_to_save_starts_on_the_retry(
+        self,
+    ):
+        notice = {"id": self.id, "mode": "secretary", "text": "Hello"}
+        self.chats.drop(self.id, notice | {"reason": "refused", "created": 1.0})
+        with (
+            patch.object(self.chats, "save", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            self.start()
+        self.assertEqual(self.chats.items[self.id]["turns"], [])
+        self.assertEqual(self.chamber.calls, [])
+        self.assertEqual(self.start(), {"chat": self.id})
+        self.assertTrue(self.chamber.calls)
+        self.assertNotIn("dropped", self.chats.items[self.id])
+
     def test_a_dropped_message_that_failed_to_save_is_saved_on_the_retry(self):
         self.start()
         notice = {"id": "c" * 32, "text": "Later", "reason": "refused"}

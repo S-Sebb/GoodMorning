@@ -893,6 +893,7 @@ class Chats:
             if len(self.items) >= 500 and not item:
                 raise ValueError("Conversation storage needs administrator archival")
             self.capacity({"text": text, "attachments": attachments})
+            taken = item  # The notice-only conversation this takes over, if any.
             item = {
                 "id": chat,
                 "mode": body["mode"],
@@ -914,11 +915,19 @@ class Chats:
                 "created": time.time(),
             } | ({"arrived": arrived} if arrived else {})
             self.items[chat] = item
-            if self.hold(item):
-                item["state"] = "idle"
-                self.save()
-                return {"chat": chat}
-            self.save()  # Save intent before any model request; never blindly replay.
+            try:
+                if self.hold(item):
+                    item["state"] = "idle"
+                    self.save()
+                    return {"chat": chat}
+                self.save()  # Save intent before any model request; never blindly replay.
+            except Exception:
+                # Unsaved, so a retry must start it, not find it already started.
+                if taken:
+                    self.items[chat] = taken
+                else:
+                    del self.items[chat]
+                raise
             threading.Thread(
                 target=self.dispatch, args=(chat, chat, text, True), daemon=True
             ).start()
@@ -1049,7 +1058,7 @@ class Chats:
             first = item["state"] == "idle" and all(
                 turn.get("undelivered") or turn.get("local") for turn in item["turns"]
             )
-            item["turns"].append(
+            turn = (
                 {
                     "id": request,
                     "text": text,
@@ -1064,13 +1073,18 @@ class Chats:
                 # Sent while a reply runs: website settings from then on cannot tell which message asked.
                 | ({"interrupt": True} if busy else {})
             )
+            item["turns"].append(turn)
             for entry in item.get("questions", []):
                 if entry.get("parked") and "answer" not in entry:
                     entry.setdefault("skipped", request)
             item.pop("unread", None)
-            item.pop(
-                "dropped", None
-            )  # A new message, often the same one sent again, replaces it.
+            # The same message arriving after all, or one that reached the gateway later, replaces the
+            # notice; an older queued message delivered late leaves a newer one in place.
+            dropped = item.get("dropped")
+            if dropped and (
+                dropped["id"] == request or arrival(turn) > dropped["created"]
+            ):
+                del item["dropped"]
             if self.hold(item):
                 self.save()
                 return {"chat": chat}
