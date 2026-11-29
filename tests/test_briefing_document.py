@@ -474,6 +474,19 @@ class DocumentTests(unittest.TestCase):
             "",
             "Weather tomorrow",
         ]
+        # Rain from 21:00.
+        night_rain = [
+            "weather",
+            [
+                [
+                    "weather",
+                    [["temperature", "11°C", "Jacket."]],
+                    {**frame, "hours": [[11, 5, 20]] * 15 + [[11, 70, 20]] * 3},
+                ]
+            ],
+            "",
+            "Weather",
+        ]
         partly = [
             "weather",
             [["outlook", 4, 12, "partly", ["dry"], None, None, [["jacket"]]]],
@@ -574,6 +587,11 @@ class DocumentTests(unittest.TestCase):
             (("Dry for now, rain from 15:00", "Good morning."), [weather]),
             (("暂时干爽，15:00起有雨", "早上好。"), [weather]),
             (("Dry until 3pm", "Good morning."), [weather]),
+            # A negation stays in its own clause, and a dry part contrasted with a wet one needs no time.
+            (("No meetings and rain likely", "Good morning."), [weather]),
+            (("不开会且有雨", "早上好。"), [weather]),
+            (("白天干爽，夜里记得带伞", "早上好。"), [night_rain]),
+            (("Dry today, rain tonight", "Good morning."), [night_rain]),
             (("3点前干爽", "早上好。"), [weather]),
             (
                 ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
@@ -633,6 +651,8 @@ class DocumentTests(unittest.TestCase):
             (("Dry today, dentist at 09:30", "Good morning."), [weather]),
             (("今天干爽，09:30看牙", "早上好。"), [weather]),
             (("Rain-free today", "Good morning."), [weather]),
+            (("No meetings and rain likely", "Good morning."), [drizzle]),
+            (("不开会且有雨", "早上好。"), [drizzle]),
             # Every weather word counts when no card was published.
             (("Sunshine all day", "Good morning."), [failed]),
             (("阳光明媚", "早上好。"), [failed]),

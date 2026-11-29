@@ -561,7 +561,7 @@ TITLE_FIELD = {
     "decisions": 2,
     "errands": 2,
 }
-# A claim is negated by a word just before it in the same sentence ("no rain or snow", "not a drop of rain", 没有雷暴)
+# A claim is negated by a word just before it in the same clause ("no rain or snow", "not a drop of rain", 没有雷暴)
 # or attached to it ("rain-free").
 NEGATION_BEFORE = re.compile(
     r"(?:\b(?:no|not|without|never)\s+(?:\w+\s+){0,3}|(?:不|无|没)[^，。,.\s]{0,3})$",
@@ -572,13 +572,12 @@ NEGATION_AFTER = re.compile(r"-?free\b", re.IGNORECASE)
 # such as "a high of 15°" are not times.
 QUALIFIER = re.compile(
     r"\d{1,2}:\d{2}|\b\d{1,2}\s*(?:am|pm)\b|(?:\d{1,2}|[一二三四五六七八九十两]{1,3})\s*点"
-    r"|\b(?:morning|afternoon|evening|tonight|overnight|night|until|till|before|after|later|for now)\b"
-    r"|[前后]|暂时|上午|中午|下午|傍晚|晚上|早上|夜里|今晚",
+    r"|\b(?:morning|afternoon|evening|tonight|overnight|night|daytime|until|till|before|after|later|for now)\b"
+    r"|[前后]|暂时|上午|中午|下午|午后|傍晚|晚上|早上|清晨|凌晨|白天|夜里|夜间|今晚",
     re.IGNORECASE,
 )
 PARTIAL = re.compile(r"\b(?:partly|partial|partially|some)\b|部分", re.IGNORECASE)
-SENTENCE = r"[,，.。;；!！?？\n]"
-CLAUSE = re.compile(SENTENCE + r"|\band\b|且", re.IGNORECASE)
+CLAUSE = re.compile(r"[,，.。;；!！?？\n]|\band\b|且", re.IGNORECASE)
 
 
 def weather_claims(value):
@@ -591,17 +590,13 @@ def weather_claims(value):
     for kind, pattern in WEATHER_CLAIMS.items():
         for match in re.finditer(pattern, value, re.IGNORECASE):
             start, end = match.span()
-            sentence = re.split(SENTENCE, value[:start])[-1]
-            clause = (
-                CLAUSE.split(value[:start])[-1]
-                + value[start:end]
-                + CLAUSE.split(value[end:])[0]
-            )
+            before = CLAUSE.split(value[:start])[-1]
+            clause = before + value[start:end] + CLAUSE.split(value[end:])[0]
             found.append(
                 (
                     kind,
                     bool(
-                        NEGATION_BEFORE.search(sentence)
+                        NEGATION_BEFORE.search(before)
                         or NEGATION_AFTER.match(value, end)
                     ),
                     bool(QUALIFIER.search(clause)),
@@ -732,6 +727,12 @@ def headline_facts(document):
         for kind, negated, qualified, _ in found
         if kind == "dry" and not negated and not qualified
     }
+    # "Dry today, rain tonight" contrasts two parts of the day: the dry part needs no time of its own.
+    if any(
+        kind in ("rain", "snow") and qualified and not negated
+        for kind, negated, qualified, _ in found
+    ):
+        whole_day = set()
     partly = {kind for kind, negated, _, partial in found if partial and not negated}
     known = [fact["wet"] for fact in facts]
     wet = set().union(*filter(None, known))
