@@ -54,6 +54,9 @@ class Fake:
         self.uploads = []  # (id, name, body, status)
         self.sent = []  # /api/app/chat bodies
         self.confirms = []  # /api/app/confirm bodies
+        self.confirm_answer = (
+            None  # 409 (given up) or 503 (once, then the change) instead of the change
+        )
         self.requests = []
         self.lock = threading.Lock()
 
@@ -130,7 +133,16 @@ class Fake:
                     # As the gateway: the request the row showed, once; it then leaves the summary.
                     confirm = json.loads(body)
                     fake.confirms.append(confirm)
+                    status, fake.confirm_answer = fake.confirm_answer, None
+                    if (
+                        status == 503
+                    ):  # A write that failed: the row stays for another tap.
+                        self.send_response(503)
+                        self.send_header("Content-Length", "0")
+                        return self.end_headers()
                     shown = (fake.chat or {}).pop("confirm", None)
+                    if status == 409:
+                        shown = None
                     if not shown or shown["seq"] != confirm["seq"]:
                         self.send_response(409)
                         self.send_header("Content-Length", "0")
@@ -748,21 +760,30 @@ def unsent(device, fake, check):
             )
 
 
+NOT_CHANGED = {
+    "en": "Not changed. Ask again, or change it on the website in Account, Notifications or Phones.",
+    "zh-CN": "没有改动。可以再问一次，或者在网站的 账号、通知 或 手机 里改。",
+}
+RETRY = {
+    "en": "Couldn't change it just now. Tap the button again.",
+    "zh-CN": "这次没改成，再点一下按钮试试吧。",
+}
 CONFIRM = {
-    # language, setting, target, row label, Done
+    # language, setting, target, row label, what the server answers the tap, then the result shown
     "en": [
-        ("language", "简体中文", "Change website language to 简体中文", "Done."),
+        ("language", "简体中文", "Change website language to 简体中文", 200, "Done."),
         (
             "device_notifications_off",
             "Work laptop",
             "Turn off notifications on Work laptop",
-            "Done.",
+            409,
+            NOT_CHANGED["en"],
         ),
-        ("unlink_phone", "Pixel 8", "Unlink Pixel 8", "Done."),
+        ("unlink_phone", "Pixel 8", "Unlink Pixel 8", 503, "Done."),
     ],
     "zh-CN": [
-        ("language", "English", "把网站语言改成 English", "改好了。"),
-        ("unlink_phone", "Pixel 8", "取消关联 Pixel 8", "改好了。"),
+        ("language", "English", "把网站语言改成 English", 200, "改好了。"),
+        ("unlink_phone", "Pixel 8", "取消关联 Pixel 8", 503, "改好了。"),
     ],
 }
 ROW = {"en": "{} · Tap to confirm ›", "zh-CN": "{} · 点一下确认 ›"}
@@ -775,7 +796,7 @@ def confirm(device, fake, check):
     opens with its panel, Not now sends nothing, and only the button sends the one confirmation."""
     seq = 0
     for language, cases in CONFIRM.items():
-        for setting, name, label, done in cases:
+        for setting, name, label, answer, done in cases:
             seq += 1
             tag = f"{'zh' if language != 'en' else 'en'}-{setting.split('_')[0]}"
             fake.language = language
@@ -854,14 +875,36 @@ def confirm(device, fake, check):
                 ),
                 None,
             )
+            fake.confirm_answer = answer if answer != 200 else None
             if button:
                 device.tap(button)
+            taps = 1
+            if answer == 503:
+                # The write failed: the panel says to tap again and keeps the button, which then works.
+                retry = device.find(lambda text: text == RETRY[language], timeout=15)
+                again = next(
+                    (
+                        node
+                        for node in device.nodes()
+                        if node[7].endswith(":id/confirm_apply") and node[6]
+                    ),
+                    None,
+                )
+                check(
+                    f"a failed write ({tag}) asks for another tap and keeps the button",
+                    retry is not None and again is not None,
+                    f"saw {device.texts()[:10]}",
+                )
+                if again:
+                    device.tap(again)
+                    taps = 2
             result = device.find(lambda text: text == done, timeout=15)
             check(
-                f"the button ({tag}) sends the one confirmation and says it is done",
+                f"the button ({tag}) sends the confirmation and says "
+                + ("it is not changed" if answer == 409 else "it is done"),
                 button is not None
                 and result is not None
-                and fake.confirms == [{"chat": CHAT, "seq": seq}],
+                and fake.confirms == [{"chat": CHAT, "seq": seq}] * taps,
                 f"confirms {fake.confirms}; saw {device.texts()[:10]}",
             )
             device.shell("input keyevent KEYCODE_BACK")

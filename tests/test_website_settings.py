@@ -233,13 +233,20 @@ class WebsiteSettingsTests(unittest.TestCase):
         }
         chats(self.root, [turn("w1", source="widget", targets=targets)])
         # Only a name the message's own list holds exactly once.
-        for request in (
-            {"setting": "device_notifications_off", "value": "Kitchen tablet"},
-            {"setting": "device_notifications_off", "value": "laptop"},
-            {"setting": "unlink_phone", "value": "Pixel 8"},
+        for request, pop_up in (
+            (
+                {"setting": "device_notifications_off", "value": "Kitchen tablet"},
+                "Notifications → Devices with notifications",
+            ),
+            (
+                {"setting": "device_notifications_off", "value": "laptop"},
+                "Notifications → Devices with notifications",
+            ),
+            ({"setting": "unlink_phone", "value": "Pixel 8"}, "Phones → Linked phones"),
         ):
             code, receipt = self.helper(request)
             self.assertEqual((code, receipt["error"]), (1, "invalid_value"), receipt)
+            self.assertIn(f"choose it in {pop_up}", receipt["next"])
         targets["phones"] = listed("Pixel 8", "Pixel 6")
         chats(self.root, [turn("w1", source="widget", targets=targets)])
         code, receipt = self.helper({"setting": "night_scheme", "value": "starry"})

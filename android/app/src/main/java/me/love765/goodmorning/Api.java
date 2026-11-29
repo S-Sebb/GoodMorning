@@ -210,7 +210,10 @@ final class Api {
         return request(context, "POST", "/api/app/chat", body, "X-GoodMorning-App", token);
     }
 
-    /** The user's tap on Unlink for the request the widget showed; the server checks it is still open, once. */
+    /**
+     * The user's tap on the confirm button for the change the widget showed (website language, a device's
+     * notifications off, or unlinking a phone); the server applies that one request at most once.
+     */
     static JSONObject confirm(Context context, String token, String chat, int seq) throws IOException, JSONException {
         return request(context, "POST", "/api/app/confirm", new JSONObject().put("chat", chat).put("seq", seq),
                 "X-GoodMorning-App", token);

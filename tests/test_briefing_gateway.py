@@ -3818,6 +3818,22 @@ class GatewayTests(GatewayFixture):
             ["Pixel 6"],
         )
         self.assertEqual(len(app_link.links(self.store, self.other)), 1)
+        self.assertEqual(tap(seq), 409)
+
+        # Unlinked, but the report not taken: the next sync reports the recorded result, though the
+        # phone is gone now, and never says not changed. Names fold case as the helper does ("ß").
+        link(self.id, "Straße")
+        turns(widget_turn("t7"))
+        seq = ask("unlink_phone", "STRASSE")
+        state["report"] = 500
+        self.assertEqual(tap(seq), 503)
+        del state["report"]
+        self.assertEqual(
+            [item["label"] for item in app_link.links(self.store, self.id)],
+            ["Pixel 6"],
+        )
+        self.assertIsNone(offered())
+        self.assertEqual(states()[-1], "used")
 
 
 if __name__ == "__main__":

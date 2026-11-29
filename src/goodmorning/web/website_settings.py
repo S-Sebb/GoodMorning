@@ -227,7 +227,7 @@ TARGETS = {
     "device_notifications_off": (
         "devices",
         "Devices with notifications",
-        "Notifications",
+        "Notifications → Devices with notifications",
     ),
     "unlink_phone": ("phones", "Linked phones", "Phones → Linked phones"),
 }

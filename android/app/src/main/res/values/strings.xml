@@ -74,7 +74,8 @@
     <string name="confirm_body_unlink">Its widgets stop updating, and it must be linked again to use them.</string>
     <string name="confirm_later">Not now</string>
     <string name="confirm_done">Done.</string>
-    <string name="confirm_failed">Not changed. Ask again, or use the pop-up on the website.</string>
+    <string name="confirm_failed">Not changed. Ask again, or change it on the website in Account, Notifications or Phones.</string>
+    <string name="confirm_retry">Couldn\'t change it just now. Tap the button again.</string>
     <string name="chat_unsent">Not sent</string>
     <string name="chat_unsent_reply">Your message didn’t reach %1$s: “%2$s”. Tap here to send it again.</string>
     <string name="ask_resend">This message wasn’t sent. Check it, then send it again.</string>

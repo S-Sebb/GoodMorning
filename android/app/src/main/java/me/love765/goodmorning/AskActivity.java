@@ -221,7 +221,7 @@ public class AskActivity extends Activity {
                 } catch (Api.Failure failure) {
                     // Refused: no longer open. A server error may be retried with another tap.
                     settled = failure.status < 500;
-                    result = getString(settled ? R.string.confirm_failed : R.string.ask_failed);
+                    result = getString(settled ? R.string.confirm_failed : R.string.confirm_retry);
                 } catch (JSONException refused) {
                     result = getString(R.string.confirm_failed);
                 } catch (IOException offline) {
