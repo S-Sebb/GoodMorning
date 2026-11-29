@@ -44,6 +44,8 @@ WET_HOUR_PROB = 50
 # also the page's translation keys, so the agent's read and the card say the same thing.
 SKY_TEXT = {
     "dry": "Dry all day",
+    # Without the day's hours, its rain chance or its weather code, only the range is known.
+    "unknown": "Rain unknown",
     # Without the day's hours the card can't say when.
     "likely": {"rain": "Rain likely", "snow": "Snow likely"},
     "all": {"rain": "Rain likely all day", "snow": "Snow likely all day"},
@@ -904,7 +906,8 @@ def stamp_frame(out, frame):
 def outlook(out, frame, day):
     """The evening card for a later day: [outlook, low, high, icon, sky, compare, alert, bring], decided by code.
 
-    Without the day's hours (frame None) it keeps the daily range and says only whether rain or snow is likely.
+    Without the day's hours (frame None) it keeps the daily range and says only whether rain or snow is likely,
+    or that rain is unknown when the day has neither a rain chance nor a weather code.
     """
     clock = lambda index: f"{6 + index:02d}:00"
     code, snow, low, high, chance = (out.get("days") or {}).get(day) or [None] * 5
@@ -918,7 +921,7 @@ def outlook(out, frame, day):
             for i in range(FRAME_HOURS)
             if wet[i] and (i == 0 or not wet[i - 1])
         ]
-    elif None in (low, high) or chance is None and code is None:
+    elif None in (low, high):
         raise WeatherError(f"no forecast for {day}")
     else:
         low, high = round(low), round(high)
@@ -929,7 +932,9 @@ def outlook(out, frame, day):
             else code in RAIN_WMO | SNOW_WMO
         )
         spans = [(0, 0)] if wet else []
-    if not spans:
+    if not frame and chance is None and code is None:
+        sky = ["unknown"]
+    elif not spans:
         sky = ["dry"]
     elif not frame:
         sky = ["likely", kind]
@@ -999,7 +1004,7 @@ def outlook(out, frame, day):
 def outlook_text(card, say=lambda words, **values: words.format(**values)):
     """The card's phrases; `say` translates them for the page."""
     _, _, _, _, sky, compare, alert, bring = card[:8]
-    shape = SKY_TEXT[sky[0]] if sky[0] == "dry" else SKY_TEXT[sky[0]][sky[1]]
+    shape = SKY_TEXT[sky[0]] if len(sky) == 1 else SKY_TEXT[sky[0]][sky[1]]
     times = (
         dict(zip(("start", "end"), sky[2:]))
         if sky[0] == "between"

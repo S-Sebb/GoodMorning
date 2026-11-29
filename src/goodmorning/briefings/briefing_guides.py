@@ -232,7 +232,8 @@ TEXT = {
             "sections. "
             "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
             "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
-            'and time (with none, "No appointments saved"), and a hello that is only a greeting in the saved tone, with the '
+            'and time, or only its time when the title won\'t fit the headline limit (e.g. "First appointment at 09:30"); with none, '
+            '"No appointments saved". Pair it with a hello that is only a greeting in the saved tone, with the '
             "name if set. "
             "After a verified save, reply only with one short delivery line in the saved tone plus the returned "
             "relative url as a Markdown link."
@@ -250,7 +251,8 @@ TEXT = {
             "the name. "
             "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
             "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
-            'and time (with none, "No appointments saved"), and a hello that is only a greeting in the saved tone, with the '
+            'and time, or only its time when the title won\'t fit the headline limit (e.g. "First appointment at 09:30"); with none, '
+            '"No appointments saved". Pair it with a hello that is only a greeting in the saved tone, with the '
             "name if set. "
             "After a verified save, reply only with one short delivery line in the saved tone plus the returned "
             "relative url as a Markdown link."
@@ -382,7 +384,7 @@ TEXT = {
             "”）；不重复标题里的内容，也不添加其他事实。若 `reply_context.user_name` 有值，问候里可以原样用这个称呼，也可以不称呼；"
             "整份简报只有这里可以出现这个称呼。不要罗列或预告章节。"
             "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
-            "名称和时间照章节原样（没有时写“没有已保存的约定”）；问候只写一句保存语气的问候，有称呼时可以带上。"
+            "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候只写一句保存语气的问候，有称呼时可以带上。"
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
         "finish_gm": (
@@ -393,7 +395,7 @@ TEXT = {
             "”）；不重复标题里的内容，也不添加其他事实。若 `reply_context.user_name` 有值，问候里可以原样用这个称呼，也可以不称呼；"
             "整份简报只有这里可以出现这个称呼。"
             "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
-            "名称和时间照章节原样（没有时写“没有已保存的约定”）；问候只写一句保存语气的问候，有称呼时可以带上。"
+            "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候只写一句保存语气的问候，有称呼时可以带上。"
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
     },

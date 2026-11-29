@@ -900,6 +900,30 @@ class WeatherTests(unittest.TestCase):
             text,
         )
 
+    def test_tomorrow_without_a_rain_chance_or_code_keeps_its_range_and_says_rain_is_unknown(
+        self,
+    ):
+        def provider(url, **kwargs):
+            if "geocoding" in url or "air-quality" in url:
+                return self.provider(url)
+            return forecast(
+                time=["2026-10-09", "2026-10-10"],
+                temperature_2m_min=[9, 4],
+                temperature_2m_max=[17, 12],
+                weather_code=[0, None],
+                precipitation_probability_max=[10, None],
+                snowfall_sum=[0, 0],
+            )
+
+        code, text, _ = self.run_cli(
+            "--city", "Test", "--day", "2026-10-10", "--json", provider=provider
+        )
+        self.assertEqual(code, 0)
+        card = json.loads(text)["outlook"]
+        self.assertEqual(card[1:5], [4, 12, "cloud", ["unknown"]])
+        self.assertNotIn(["umbrella"], card[7])
+        self.assertEqual(w.outlook_text(card)["sky"], "Rain unknown")
+
     def test_frame_needs_every_local_hour_and_only_air_may_be_missing(self):
         data = {**forecast(), "hourly": hourly()}
         with patch.object(w, "http_get_json", return_value=data):

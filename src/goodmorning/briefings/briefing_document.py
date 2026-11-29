@@ -14,6 +14,7 @@ from goodmorning.weather import (
     BRING_TEXT,
     COMPARE_TEXT,
     SKY_TEXT,
+    WET_HOUR_PROB,
     frame_ahead,
     outlook_text,
 )
@@ -510,13 +511,24 @@ WEATHER_WORDS = re.compile(
     r"heat|hot|cold|chilly|mild|dry|wet)\b|雨|雪|晴|雷|霜|结冰|伞|高温|降温|空气|干爽|温和|炎热|寒冷|气温",
     re.IGNORECASE,
 )
-# Conditions a headline can claim, each checked against what the weather cards show.
+# Weather a headline can claim. Each is checked against what a published card's data states (card_claims), never its wording.
 WEATHER_CLAIMS = {
     "rain": r"\b(?:rain\w*|showers?|drizzle|wet|umbrella)\b|雨|伞",
     "snow": r"\bsnow\w*|雪",
     "storm": r"\b(?:storms?|thunder\w*)\b|雷",
     "ice": r"\b(?:frost\w*|icy|freezing)\b|霜|结冰",
     "dry": r"\bdry\b|干爽",
+    "sunny": r"\b(?:sunny|sunshine)\b|晴|阳光",
+}
+# The field holding each row's title: a title is a name, so "Submit Rain Garden proposal" or "春雪展" claims no weather.
+TITLE_FIELD = {
+    "tasks": 1,
+    "flexible": 2,
+    "actions": 5,
+    "events": 4,
+    "agenda": 2,
+    "decisions": 2,
+    "errands": 2,
 }
 NO_PRECIPITATION = re.compile(
     r"\b(?:no|not|without)\s+(?:\w+\s+)?(?:rain\w*|showers?|snow\w*|umbrella)|(?:不|无|没有?)[^，。,.\s]{0,3}[雨雪伞]",
@@ -557,6 +569,44 @@ def weather_conditions(value):
     }
 
 
+def card_frame(block):
+    if block[0] == "weather" and len(block) > 2:
+        return block[2]
+    return block[8] if block[0] == "outlook" and len(block) > 8 else None
+
+
+def card_claims(block):
+    """The WEATHER_CLAIMS a weather card's data supports; its words don't count ("Dry · up to 10% chance of rain")."""
+    claims, frame = set(), card_frame(block)
+    if frame:
+        rows = frame["hours"][frame["past"] :]
+        wet = [chance >= WET_HOUR_PROB for _, chance, _ in rows]
+        if any(wet):
+            claims.add("snow" if frame["snow"] else "rain")
+        if not all(wet):
+            claims.add("dry")
+        if min(temp for temp, _, _ in rows) <= 0:
+            claims.add("ice")
+    if block[0] == "outlook":
+        _, low, _, symbol, sky, _, alert = block[:7]
+        if not frame:
+            claims |= {"dry"} if sky[0] == "dry" else set(sky[1:2])
+        claims |= {"sunny"} if symbol == "sun" else set()
+        claims |= {alert} & {"storm", "ice"}
+        claims |= {"ice"} if low <= 0 else set()
+    return claims
+
+
+def titles(document):
+    """Every row title outside the weather section, and every news headline."""
+    for section in document["sections"]:
+        for block in section[1] if section[0] != "weather" else ():
+            if block[0] == "news":
+                yield from (row[0] for row in block[2])
+            elif block[0] in TITLE_FIELD:
+                yield from (row[TITLE_FIELD[block[0]]] for row in block[1])
+
+
 def headline_facts(document):
     """The headline and hello name only times, temperatures and weather a published section shows.
 
@@ -567,12 +617,13 @@ def headline_facts(document):
     degrees = r"(-?\d+(?:\.\d+)?)\s*(?:°|度|℃)"
     for section in document["sections"]:
         for block in section[1] if section[0] == "weather" else ():
-            tag = block[0]
-            weather = weather or tag in ("weather", "outlook")
-            if tag == "outlook":
+            if block[0] not in ("weather", "outlook"):
+                continue
+            weather = True
+            conditions |= card_claims(block)
+            if block[0] == "outlook":
                 temperatures.update((round(block[1]), round(block[2])))
-                conditions |= weather_conditions(" ".join(strings(outlook_text(block))))
-            elif tag == "weather":
+            else:
                 for row in block[1]:
                     text = " ".join(strings(row[1:])).replace("−", "-")
                     # A temperature value such as 12°C (10–14°C) states every number in it.
@@ -584,24 +635,13 @@ def headline_facts(document):
                         else []
                     )
                     temperatures.update(round(float(value)) for value in found)
-                    conditions |= weather_conditions(text)
-            frame = (
-                block[2]
-                if tag == "weather" and len(block) > 2
-                else block[8]
-                if tag == "outlook" and len(block) > 8
-                else None
-            )
+            frame = card_frame(block)
             if frame:
                 ahead = frame_ahead(frame)
                 temperatures.update(round(hour[0]) for hour in frame["hours"])
                 shown += " " + " ".join(
                     filter(None, (ahead["rain_from"], ahead["rain_until"]))
                 )
-                if ahead["rain_from"]:
-                    conditions.add("snow" if frame["snow"] else "rain")
-                if ahead["rain_from"] != ahead["from"]:
-                    conditions.add("dry")
     missing = sorted(clock_minutes(words) - clock_minutes(shown))
     if missing:
         raise ValueError(
@@ -609,25 +649,24 @@ def headline_facts(document):
             "use only times from the sections"
         )
     named = {round(float(value)) for value in re.findall(degrees, words)}
-    # Task, event and source titles are names, not weather: "Submit Rain Garden proposal" claims no rain.
-    titles = {
-        text
-        for section in document["sections"]
-        if section[0] != "weather"
-        for block in section[1]
-        if block[0] != "p"
-        for text in strings(block[1:])
-        if len(text) > 3
-    }
-    for title in sorted(titles, key=len, reverse=True):
-        words = re.sub(re.escape(title), " ", words, flags=re.IGNORECASE)
+    for title in sorted({t.strip() for t in titles(document)}, key=len, reverse=True):
+        if len(title) < 2:
+            continue
+        # Whole titles only: a Latin edge needs a word boundary, a Chinese one can't have one.
+        edge = lambda char: r"\b" if char.isascii() and char.isalnum() else ""
+        words = re.sub(
+            edge(title[0]) + re.escape(title) + edge(title[-1]),
+            " ",
+            words,
+            flags=re.IGNORECASE,
+        )
     if (
         (WEATHER_WORDS.search(words) and not weather)
         or weather_conditions(words) - conditions
         or named - temperatures
     ):
         raise ValueError(
-            "The headline or hello names weather that no published section shows; use only the weather section's read, "
+            "The headline or hello names weather that no published weather card states; use only the card's facts, "
             "or leave weather out when its read failed"
         )
 
@@ -1032,6 +1071,7 @@ def block(value, path):
         sequence(sky, path + ".sky", 1, 4)
         shape = {
             "dry": 1,
+            "unknown": 1,
             "likely": 2,
             "all": 2,
             "until": 3,

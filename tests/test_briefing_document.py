@@ -387,7 +387,15 @@ class DocumentTests(unittest.TestCase):
         }
         schedule = [
             "schedule",
-            [["events", [["2026-10-13", "09:30", "10:00", "Team check-in", ""]]]],
+            [
+                [
+                    "events",
+                    [
+                        ["a" * 16, 1, "2026-10-13", "09:30", "Team check-in", "", ""],
+                        ["b" * 16, 1, "2026-10-14", "09:30", "春雪展", "", ""],
+                    ],
+                ]
+            ],
             "",
             "Schedule",
         ]
@@ -424,6 +432,31 @@ class DocumentTests(unittest.TestCase):
             "",
             "Must do",
         ]
+        # The card's words mention rain; its hours say dry.
+        drizzle = [
+            "weather",
+            [
+                [
+                    "weather",
+                    [["precipitation", "Dry", "Up to 10% chance of rain."]],
+                    {**frame, "hours": [[11, 10, 20]] * 18},
+                ]
+            ],
+            "",
+            "Weather",
+        ]
+        sunny = [
+            "weather",
+            [["outlook", 4, 12, "sun", ["dry"], None, None, [["jacket"]]]],
+            "",
+            "Weather tomorrow",
+        ]
+        unknown = [
+            "weather",
+            [["outlook", 4, 12, "cloud", ["unknown"], None, None, [["jacket"]]]],
+            "",
+            "Weather tomorrow",
+        ]
         for words, sections in (
             (
                 ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
@@ -436,8 +469,16 @@ class DocumentTests(unittest.TestCase):
             (("Dry tomorrow, no rain", "Good evening."), [dry]),
             # A task's title is a name: it claims no rain when the weather read failed.
             (("Submit Rain Garden proposal", "Good morning."), [failed, tasks]),
+            # A short Chinese title is a name too.
+            (("春雪展 09:30", "晚上好。"), [dry, schedule]),
+            (("First appointment at 09:30", "Good evening."), [dry, schedule]),
+            (("Sunny tomorrow, up to 12°", "Good evening."), [sunny]),
+            (("明天晴天适合出门", "晚上好。"), [sunny]),
+            (("Dry today", "Good morning."), [drizzle]),
+            (("4–12° tomorrow", "Good evening."), [unknown]),
         ):
-            headline(words, sections)
+            with self.subTest(words=words):
+                headline(words, sections)
         # Written last, the headline must not cite a read that failed or a time no card holds.
         for words, sections in (
             (("Rain from 15:00", "Good morning."), [failed, schedule]),
@@ -446,9 +487,43 @@ class DocumentTests(unittest.TestCase):
             (("Snow tomorrow", "Good evening."), [dry]),
             (("明天下雪", "晚上好。"), [dry]),
             (("Rain Garden proposal, and rain at noon", "Hi."), [failed, tasks]),
+            # Each weather word needs the card's data, whatever the card's wording says.
+            (("Rain likely today", "Good morning."), [drizzle]),
+            (("今天可能下雨", "早上好。"), [drizzle]),
+            (("Sunny tomorrow", "Good evening."), [dry]),
+            (("明天晴天适合出门", "晚上好。"), [dry]),
+            (("Rain likely tomorrow", "Good evening."), [unknown]),
+            (("明天有雨", "晚上好。"), [unknown]),
+        ):
+            with self.subTest(words=words), self.assertRaises(ValueError):
+                headline(words, sections)
+
+    def test_second_rejection_fallback_allows_time_only_when_the_title_is_too_long(
+        self,
+    ):
+        from goodmorning.briefings.briefing_guides import TEXT
+
+        title = "Quarterly planning review with the regional partners and the board"
+        sections = [
+            [
+                "schedule",
+                [["events", [["a" * 16, 1, "2026-10-14", "09:30", title, "", ""]]]],
+                "",
+                "Schedule",
+            ]
+        ]
+        for language, fallback in (
+            ("en", "First appointment at 09:30"),
+            ("zh-CN", "首个约定 09:30"),
         ):
             with self.assertRaises(ValueError):
-                headline(words, sections)
+                native.headline(f"{title} 09:30", language)
+            native.headline(fallback, language)
+            native.headline_facts(
+                {"greeting": fallback, "opening": "Hi.", "sections": sections}
+            )
+            for key in ("finish", "finish_gm"):
+                self.assertIn(fallback, TEXT[language][key])
 
     def test_headlines_with_dashes_and_every_citation_are_preserved(self):
         doc = document()
@@ -568,6 +643,20 @@ class DocumentTests(unittest.TestCase):
             for value in words:
                 self.assertIn(value, page)
             self.assertIn("Hang your coat by the door.", page)
+            # Without hours, a rain chance or a weather code, the card keeps its range and says rain is unknown.
+            unknown = card[:4] + [["unknown"]] + card[5:]
+            token = ui.CURRENT.set(language)
+            try:
+                native.validate({**doc, "sections": [["weather", [unknown]]]})
+                page = web.edition(
+                    {**doc, "sections": [["weather", [unknown]]]},
+                    DATE,
+                    "gn",
+                    {"gn": True},
+                )
+            finally:
+                ui.CURRENT.reset(token)
+            self.assertIn({"en": "Rain unknown", "zh-CN": "降雨不确定"}[language], page)
         for broken, reason in (
             (["outlook"], "weather read supplies"),
             (card[:7] + [[["umbrella-after"]]], "invalid outlook item"),
