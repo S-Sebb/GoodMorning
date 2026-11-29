@@ -128,13 +128,16 @@ def main():
                                     expect(button).to_be_hidden()
                                     expect(
                                         page.locator(".briefing-section-nav")
-                                    ).to_be_visible()
+                                    ).to_have_count(0)
                                     continue
                                 expect(button).to_be_visible()
+                                # A reserved strip holds the floating buttons, so text never sits behind them.
+                                strip = page.evaluate(
+                                    "() => { const s = getComputedStyle(document.body, '::after'); return [s.position, parseFloat(s.height)]; }"
+                                )
+                                assert strip == ["fixed", 72], strip
+                                assert button.bounding_box()["y"] >= height - 72
                                 page.locator("#section-6").scroll_into_view_if_needed()
-                                expect(
-                                    page.locator(".briefing-section-nav")
-                                ).not_to_be_in_viewport()
                                 expect(button).to_be_in_viewport()
                                 expect(
                                     page.locator(".back-to-top")
@@ -229,8 +232,9 @@ def main():
                     )
                     page.goto(address + "/gm")
                     expect(page.locator("#mobile-sections")).to_be_hidden()
-                    page.locator(".briefing-section-nav a").nth(1).click()
-                    expect(page).to_have_url(address + "/gm#section-2")
+                    # Without scripts the sections still have their own anchors.
+                    page.goto(address + "/gm#section-2")
+                    expect(page.locator("#section-2")).to_be_in_viewport()
                     page.close()
                     # The app's News widget opens ?section=news and lands on the news section's own anchor.
                     page = browser.new_page(

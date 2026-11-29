@@ -260,6 +260,7 @@ def fixture(runtime):
         "sun": [["sunrise", 1.3], ["sunset", 12.2]],
         "night": [[0, 1.3], [12.2, 18]],
         "snow": False,
+        "as_of": {"forecast": ["07:05", False], "air": ["07:00", False]},
         "links": {
             "forecast": "https://example.com/demo/forecast",
             "air": "https://example.com/demo/air",
@@ -268,8 +269,8 @@ def fixture(runtime):
     document = {
         "v": 2,
         "lang": "en",
-        "greeting": "Good morning. A little room for today.",
-        "opening": "London · A clear plan, one useful step at a time. Fictional demo, not a live report.",
+        "greeting": "Team check-in at 09:30, rain from 15:00",
+        "opening": "Good morning, Alex.",
         "sections": [
             [
                 "weather",
@@ -380,8 +381,8 @@ def fixture(runtime):
     document = {
         "v": 2,
         "lang": "en",
-        "greeting": "Good evening. You can put the day down.",
-        "opening": "Some things finished, some still open. Fictional demo, with reported progress rather than guesses.",
+        "greeting": "Design review and workshop overlap at 14:30",
+        "opening": "Good evening, Alex.",
         "sections": [
             [tag, [evening["blocks"][tag]], note]
             for tag, note in (

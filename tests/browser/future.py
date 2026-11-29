@@ -1,6 +1,7 @@
 """Load varied 2034 editions in real browsers without an agent or personal data."""
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,7 @@ def main():
                             page.evaluate("document.fonts.ready")
                             expect(page.locator("article")).to_be_visible()
                             expect(
-                                page.locator(".briefing-section-nav a")
+                                page.locator(".briefing-section .section-name")
                             ).to_have_count(page.locator(".briefing-section").count())
                             assert (
                                 f"CONTENT_END_{kind}_2034-03-{day}"
@@ -66,6 +67,14 @@ def main():
                             assert not page.evaluate(
                                 "document.documentElement.scrollWidth>innerWidth"
                             )
+                            # Nothing between the headline and the sections repeats a time the headline names.
+                            top = page.evaluate(
+                                "[...document.querySelectorAll('.hero-meta, [class*=notice]')].map(node => node.innerText).join(' ')"
+                            )
+                            for time in re.findall(
+                                r"\d{1,2}:\d{2}", page.locator("h1").inner_text()
+                            ):
+                                assert time not in top, (kind, day, time, top)
                             if day in (16, 17):
                                 schedule = page.locator(
                                     ".schedule" if kind == "gm" else ".tomorrow"
@@ -113,6 +122,7 @@ def main():
                                     ),
                                     full_page=True,
                                 )
+                            # At the page end the last section is the current one: on phones the picker marks it.
                             page.evaluate(
                                 "scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'})"
                             )
@@ -120,8 +130,17 @@ def main():
                                 "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))"
                             )
                             expect(
-                                page.locator(".briefing-section-nav a").last
-                            ).to_have_attribute("aria-current", "location")
+                                page.locator(".briefing-section").last
+                            ).to_have_class(re.compile(r"\bis-current\b"))
+                            if width <= 700:
+                                page.locator("#mobile-sections").click()
+                                expect(
+                                    page.locator("#mobile-section-list a").last
+                                ).to_have_attribute("aria-current", "location")
+                                page.keyboard.press("Escape")
+                                expect(
+                                    page.locator("#mobile-section-dialog")
+                                ).not_to_be_visible()
                             if artifacts and day in (11, 14, 17):
                                 page.screenshot(
                                     path=str(

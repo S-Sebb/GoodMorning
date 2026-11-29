@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests"))
-from support import TEMP_ROOT
+from support import TEMP_ROOT, scale_text
 
 sys.path.insert(0, str(REPO / "src"))
 from goodmorning.briefings.briefing_day import briefing_day
@@ -29,7 +29,10 @@ def check_avatar(page, selected, label):
     image = figure.locator(".avatar-image")
     assert image.evaluate("node => node.complete && node.naturalWidth > 0")
     assert image.get_attribute("src").startswith("/assets/")
-    assert page.locator(".celestial-art").count() == 1
+    # The briefing hero leads with the portrait alone; only a page with waiting art keeps the edition art.
+    assert (
+        page.locator(".celestial-art").count() == page.locator(".waiting-art").count()
+    )
     kind = page.locator("html").get_attribute("data-edition")
     # Morning shows the daylight scene; evening keeps the lamp-lit one.
     assert image.get_attribute("src").endswith("-day.png") == (kind == "gm"), (
@@ -37,13 +40,12 @@ def check_avatar(page, selected, label):
     )
     assert (
         page.locator("#morning-sun-body" if kind == "gm" else "#moon-light").count()
-        == 1
+        == page.locator(".waiting-art").count()
     )
     assert page.locator(".secretary-panel, .briefing-tools").count() == 0
     card = page.locator(".briefing-section").first
-    assert (
-        card.evaluate("node => getComputedStyle(node).backgroundColor")
-        != "rgba(0, 0, 0, 0)"
+    assert card.evaluate(
+        "node => getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)' || getComputedStyle(node).backgroundImage.includes('gradient')"
     )
     assert (
         float(
@@ -67,7 +69,10 @@ def check_avatar(page, selected, label):
         portrait["height"],
     ), (resized, portrait)
     title.evaluate("(node, text) => { node.textContent = text }", saved)
-    expect(page.locator(".orbit")).to_be_visible()
+    # The secretary leads the page: 256 px on desktop, 128 px on phones, on briefing and waiting pages alike.
+    assert portrait["width"] == (128 if page.viewport_size["width"] <= 700 else 256), (
+        portrait
+    )
     if page.viewport_size["width"] <= 700:
         assert (
             page.locator(".briefing-section").first.bounding_box()["width"]
@@ -288,48 +293,34 @@ def check_motion(browser, address):
     page.close()
 
 
-def check_title_scale(browser, address, root, day):
-    """Longer greetings shrink gradually and take fewer lines than at full size."""
-    greetings = [
-        "Good morning, Seb!",
-        "Good morning, Seb! Ready to make this Monday yours?",
-        "Good morning, Seb! Ready to make this Monday yours? Let's get you set for a brilliant day ahead.",
-        "早上好，Seb！准备好让这个星期一属于你了吗？我们一起为美好的一天做好准备吧。",
-    ]
+def check_title_wrap(browser, address, root, day):
+    """Headlines wrap between words: hyphenated words and times stay whole, even at 130% text on a 360 px phone."""
+    title = "Good morning, Seb! Your follow-up call at 10:30 leaves a well-earned gap before the 14:45 check-in."
     source = root / "daily" / f"{day}.gm.json"
-    for width in (1440, 390):
+    source.write_text(
+        encode(
+            {
+                "v": 1,
+                "lang": "en",
+                "greeting": title,
+                "opening": "Your day.",
+                "sections": [["notes", [["p", "Body."]]]],
+            }
+        )
+    )
+    for width, scale in ((1440, 1), (390, 1), (360, 1.3)):
         page = browser.new_page(
             viewport={"width": width, "height": 900}, reduced_motion="reduce"
         )
-        sizes = []
-        for greeting in greetings:
-            source.write_text(
-                encode(
-                    {
-                        "v": 1,
-                        "lang": "en",
-                        "greeting": greeting,
-                        "opening": "Your day.",
-                        "sections": [["notes", [["p", "Body."]]]],
-                    }
-                )
-            )
-            page.goto(address + "/gm")
-            title = page.locator(".letter-copy > h1")
-            sizes.append(
-                title.evaluate("node => parseFloat(getComputedStyle(node).fontSize)")
-            )
-            if greeting == greetings[2]:
-                lines = title.evaluate(
-                    "node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight))"
-                )
-                title.evaluate("node => node.style.removeProperty('--title-length')")
-                full = title.evaluate(
-                    "node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight))"
-                )
-                assert lines < full, (width, lines, full)
-        assert sizes[0] > sizes[1] > sizes[2] >= sizes[0] * 0.75 - 0.1, (width, sizes)
-        assert sizes[3] < sizes[1], (width, sizes)
+        page.goto(address + "/gm")
+        scale_text(page, scale)
+        heights = page.locator(".letter-copy > h1").evaluate(
+            """node => [...node.querySelectorAll('.whole')].map(part => [part.textContent, part.getClientRects().length])"""
+        )
+        assert sorted(text for text, _ in heights) == sorted(
+            ["follow-up", "10:30", "well-earned", "14:45", "check-in"]
+        ), heights
+        assert all(rects == 1 for _, rects in heights), (width, heights)
         assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
         page.close()
     source.unlink()
@@ -389,7 +380,13 @@ def check_layout_alignment(browser, address, artifacts):
         ), (width, bounds)
         # The secretary conversation has its own compact gutters: 64px on
         # tablets and 12px on phones.
-        if width > 1000:
+        if width >= 1232:
+            # Wide screens centre the briefing column and its header rows, as in the Glance design (#372).
+            assert abs(bounds["/gm"][0] - (width - bounds["/gm"][1])) < 1, (
+                width,
+                bounds,
+            )
+        elif width > 1000:
             # Shared navigation and the left edge stay put between pages; the briefing column alone ends
             # earlier, leaving the corner to the quick chat launcher that /chat does not have (#259, #274).
             assert (
@@ -477,7 +474,7 @@ def main():
                 browser = playwright.chromium.launch()
                 alignment_checks = check_layout_alignment(browser, address, artifacts)
                 check_motion(browser, address)
-                check_title_scale(browser, address, root, day)
+                check_title_wrap(browser, address, root, day)
                 (root / "website-avatar.json").write_text('{"avatar":"f1"}\n')
                 for width in (1440, 768, 390, 320):
                     page = browser.new_page(

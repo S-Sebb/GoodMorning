@@ -158,7 +158,9 @@ def main():
                                 )
                             ).to_be_visible()
                             expect(
-                                page.get_by_role("heading", name="Dentist", exact=True)
+                                page.locator(".timeline").get_by_text(
+                                    "Dentist", exact=True
+                                )
                             ).to_be_visible()
                             # A clear idea comes back in every morning and evening Reminders section from the day it is saved.
                             expect(

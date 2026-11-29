@@ -105,7 +105,7 @@ def main():
                     runtime / "browser-jobs" / (job["id"] + ".preview.json")
                 ).read_bytes()
                 page.evaluate(
-                    'window.savedNewsNode=document.querySelector("#section-1"); window.savedNewsText=savedNewsNode.querySelector(".news-copy").innerText'
+                    'window.savedNewsNode=document.querySelector("#section-1"); window.savedNewsText=savedNewsNode.querySelector(".story .copy").innerText'
                 )
                 # Fixed, valid 64x48 WebP; no network request or optional Python image dependency.
                 image = bytes.fromhex(
@@ -148,7 +148,7 @@ def main():
                 )
                 assert dimensions == [64, 48], dimensions
                 assert page.evaluate(
-                    'savedNewsNode===document.querySelector("#section-1") && savedNewsText===savedNewsNode.querySelector(".news-copy").innerText'
+                    'savedNewsNode===document.querySelector("#section-1") && savedNewsText===savedNewsNode.querySelector(".story .copy").innerText'
                 )
                 # Arrival classes can persist; reduced motion must disable their
                 # animation, and the image-only update must preserve the section.

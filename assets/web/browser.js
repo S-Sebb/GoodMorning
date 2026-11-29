@@ -112,10 +112,6 @@ async function updatePreview(state) {
       section.removeAttribute('data-pending'); section.removeAttribute('aria-busy');
     }
   }
-  if (preview.closing && !article.querySelector('.briefing-closing')) {
-    const closing = element('p', '', 'briefing-closing');
-    closing.append(fragment(preview.closing)); article.append(closing);
-  }
   resolvedSections = preview.resolved;
   previewRevision = preview.revision;
   imageRevision = preview.image_revision;

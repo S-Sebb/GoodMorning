@@ -174,7 +174,9 @@ class LiveTests(unittest.TestCase):
         self.assertIn(
             'id="mobile-section-dialog" aria-labelledby="mobile-section-heading"', page
         )
-        self.assertIn('class="briefing-section-nav"', page)
+        # Phones jump with the picker; there is no Jump-to row (#372).
+        self.assertNotIn("briefing-section-nav", page)
+        self.assertIn('id="section-1"', page)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     def test_offline_copy_is_the_latest_saved_edition_without_tokens_or_controls(self):
@@ -192,7 +194,6 @@ class LiveTests(unittest.TestCase):
         os.utime(older, (0, datetime(2026, 10, 9, 0, 5, tzinfo=UTC).timestamp()))
         page = self.app.offline_page("gm").decode()
         self.assertIn('data-edition="gm"', page)
-        self.assertIn("2026-10-08 / Morning edition", page)
         self.assertIn('data-day="2026-10-08" data-zone="Europe/London"', page)
         self.assertIn(
             "01:05", page
@@ -219,9 +220,7 @@ class LiveTests(unittest.TestCase):
         for path in re.findall(r'(?:href|src)="(/[^"]*)"', page):
             self.assertTrue(path.startswith("/assets/") or path in ("/gm", "/gn"), path)
         (self.root / "daily/2026-10-10.gm.json").write_text(GM)
-        self.assertTrue(
-            "2026-10-10 / Morning edition" in self.app.offline_page("gm").decode()
-        )
+        self.assertIn('data-day="2026-10-10"', self.app.offline_page("gm").decode())
         # While a regenerated edition awaits its check, devices keep the copy they have.
         self.app.preflight = True
         self.app.jobs["2026-10-10.gm"] = {

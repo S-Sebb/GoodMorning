@@ -207,9 +207,14 @@ def frame_clock(frame, offset):
     )
 
 
+def hours_ahead(frame):
+    """The hours from now on; a frame read after its last hour still shows that hour rather than nothing."""
+    return frame["hours"][min(frame["past"], FRAME_HOURS - 1) :]
+
+
 def aqi_level(frame):
     """Index into AQI_LEVELS for the worst hour still ahead."""
-    worst = max(a for _, _, a in frame["hours"][frame["past"] :])
+    worst = max(a for _, _, a in hours_ahead(frame) if a is not None)
     return next(index for index, (limit, _) in enumerate(AQI_LEVELS) if worst <= limit)
 
 
@@ -217,7 +222,7 @@ def weather_summary(card, frame, say=ui.ui):
     """Headline and its second line, judged only from the hours after the briefing was made.
 
     `say` renders interface text: markup for the page, ui.text for plain widget rows."""
-    rows = frame["hours"][frame["past"] :]
+    rows, now = hours_ahead(frame), min(frame["past"], FRAME_HOURS - 1)
     if card == "temperature":
         temps = [round(t) for t, _, _ in rows]
         return f"{max(temps)}°", say(
@@ -237,7 +242,7 @@ def weather_summary(card, frame, say=ui.ui):
         first = wet.index(True)
         if first:
             return (
-                say("Dry until {time}", time=frame_clock(frame, frame["past"] + first)),
+                say("Dry until {time}", time=frame_clock(frame, now + first)),
                 say(
                     "Then snow likely · up to {peak}%"
                     if snow
@@ -249,7 +254,7 @@ def weather_summary(card, frame, say=ui.ui):
         if False in wet:
             return main, say(
                 "Easing by {time} · up to {peak}%",
-                time=frame_clock(frame, frame["past"] + wet.index(False)),
+                time=frame_clock(frame, now + wet.index(False)),
                 peak=peak,
             )
         return main, say(

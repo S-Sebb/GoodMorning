@@ -674,3 +674,12 @@ def frozen_datetime(instant):
             return cls.fromtimestamp(instant.timestamp(), tz or instant.tzinfo)
 
     return Frozen
+
+
+def scale_text(page, factor):
+    """Enlarge every font on the page as a phone's text-size setting does, px sizes included."""
+    page.evaluate(
+        """factor => { const nodes = [...document.querySelectorAll('body *')];
+        nodes.map(node => parseFloat(getComputedStyle(node).fontSize)).forEach((size, i) => nodes[i].style.fontSize = size * factor + 'px'); }""",
+        factor,
+    )

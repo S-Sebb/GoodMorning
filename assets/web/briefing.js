@@ -1,19 +1,11 @@
 // Progressive enhancement: native anchors and all content work without JavaScript.
 let sections = [];
 const progress = document.querySelector('.reading-progress');
-const touch = window.matchMedia('(pointer: coarse)');
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-const hero = document.querySelector('.hero');
 const backTop = document.querySelector('.back-to-top');
 const sectionButton = document.querySelector('#mobile-sections');
 const sectionDialog = document.querySelector('#mobile-section-dialog');
 const sectionList = document.querySelector('#mobile-section-list');
 const mobile = matchMedia('(max-width: 700px)');
-// Han characters set about twice as wide as Latin ones.
-document.querySelectorAll('.hero-copy h1').forEach(title => {
-  const length = [...title.textContent.trim()].reduce((sum, char) => sum + (char.codePointAt(0) >= 0x2E80 ? 2 : 1), 0);
-  title.style.setProperty('--title-length', length);
-});
 if (sectionButton) {
   sectionButton.addEventListener('click', () => {
     sectionDialog.showModal();
@@ -47,12 +39,10 @@ if (sectionButton) {
 backTop.hidden = false;
 let scheduled = false;
 let positions = [];
-let heroVisible = true;
 let maxScroll = 0;
 let viewportHeight = innerHeight;
 let previousCurrent = -1;
 let topVisible = false;
-let previousDrift = -1;
 
 function measureSections() {
   if (!sections.length) return;
@@ -79,8 +69,6 @@ function updateReading() {
   });
   const atEnd = max <= 0 || window.scrollY >= max - 2;
   if (atEnd) current = positions.length - 1;
-  const inlineNav = document.querySelector('.briefing-section-nav');
-  const inlineLinks = inlineNav ? Array.from(inlineNav.children) : [];
   if (current !== previousCurrent) {
     const mark = (node, active) => {
       if (!node) return;
@@ -91,7 +79,6 @@ function updateReading() {
     sections.forEach((section, index) => {
       const active = index === current;
       section.classList.toggle('is-current', active);
-      mark(inlineLinks[index], active);
       mark(sectionList?.children[index], active);
     });
   }
@@ -105,14 +92,6 @@ function updateReading() {
   if (!showBackTop && document.activeElement === backTop) {
     document.querySelector('.wordmark').focus({ preventScroll: true });
   }
-  // A bounded decorative drift, only on pointer devices while the hero is visible.
-  if (heroVisible || reducedMotion.matches) {
-    const drift = reducedMotion.matches || touch.matches ? 0 : Math.min(Math.max(0, window.scrollY), 380) * .025;
-    if (drift !== previousDrift) {
-      hero.style.setProperty('--sun-drift', `${drift}px`);
-      previousDrift = drift;
-    }
-  }
   scheduled = false;
 }
 function scheduleReading() {
@@ -120,16 +99,10 @@ function scheduleReading() {
 }
 window.addEventListener('scroll', scheduleReading, { passive: true });
 window.addEventListener('resize', measureSections);
-reducedMotion.addEventListener('change', updateReading);
 const resizeObserver = 'ResizeObserver' in window ? new ResizeObserver(measureSections) : null;
 let entryObserver;
 const observedFrames = new WeakSet();
 if ('IntersectionObserver' in window) {
-  const heroObserver = new IntersectionObserver(entries => {
-    heroVisible = entries[0].isIntersecting;
-    updateReading();
-  });
-  heroObserver.observe(hero);
   // Each section fades in once; replaying the fade on every re-entry repainted sections while scrolling back.
   entryObserver = new IntersectionObserver(entries => {
     for (const entry of entries.filter(entry => entry.isIntersecting)) {
@@ -140,6 +113,8 @@ if ('IntersectionObserver' in window) {
 }
 function refreshBriefing() {
   const previousSections = sections;
+  markNext();
+  newsFilters();
   // Each weather headline's one-line width in em, so briefing.css can shrink a long one to its tile.
   // A language switch changes the text, so this reruns.
   document.querySelectorAll('.weather-main').forEach(value => {
@@ -148,68 +123,19 @@ function refreshBriefing() {
     value.style.width = '';
   });
   sections = Array.from(document.querySelectorAll('.briefing-section:not([hidden])'));
-  const inlineNav = document.querySelector('.briefing-section-nav');
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  if (inlineNav) inlineNav.replaceChildren(...sections.map(section => {
-    const link = document.createElement('a');
-    const heading = section.querySelector('h2');
-    link.href = '#' + section.id;
-    const layout = (section.className.match(/briefing-section\s+(\S+)/) || [])[1] || 'notes';
-    link.dataset.layout = layout;
-    const symbol = section.querySelector('.section-symbol svg');
-    if (symbol) link.appendChild(symbol.cloneNode(true));
-    const dateBadge = heading.querySelector('[data-date]');
-    const iso = dateBadge?.dataset.date;
-    // Base title without date badges or screen-reader-only suffixes.
-    const clean = heading.cloneNode(true);
-    clean.querySelectorAll('.section-date,.preview-date,.nav-date,.visually-hidden').forEach(node => node.remove());
-    const base = clean.textContent.trim();
-    const uiLabel = heading.querySelector('[data-ui-text]');
-    const labelSpan = document.createElement('span');
-    labelSpan.className = 'nav-label';
-    if (iso) {
-      labelSpan.textContent = base;
-      if (uiLabel) labelSpan.dataset.uiText = uiLabel.dataset.uiText;
-      else labelSpan.dataset.content = '';
-      link.appendChild(labelSpan);
-      const parts = iso.split('-').map(Number);
-      const dateSpan = document.createElement('span');
-      dateSpan.className = 'nav-date';
-      dateSpan.textContent = '· ' + months[parts[1] - 1] + ' ' + parts[2];
-      dateSpan.dataset.date = iso;
-      dateSpan.dataset.content = '';
-      link.appendChild(document.createTextNode(' '));
-      link.appendChild(dateSpan);
-      link.setAttribute('aria-label', base + ' — ' + iso);
-    } else {
-      const full = heading.textContent.trim();
-      const dated = full.match(/^(.*)\s+—\s+(\d{4}-\d{2}-\d{2})$/);
-      if (dated) {
-        labelSpan.textContent = dated[1].trim();
-        if (uiLabel) labelSpan.dataset.uiText = uiLabel.dataset.uiText;
-        else labelSpan.dataset.content = '';
-        link.appendChild(labelSpan);
-        const parts = dated[2].split('-').map(Number);
-        const dateSpan = document.createElement('span');
-        dateSpan.className = 'nav-date';
-        dateSpan.textContent = '· ' + months[parts[1] - 1] + ' ' + parts[2];
-        dateSpan.dataset.date = dated[2];
-        dateSpan.dataset.content = '';
-        link.appendChild(document.createTextNode(' '));
-        link.appendChild(dateSpan);
-        link.setAttribute('aria-label', full);
-      } else {
-        labelSpan.textContent = base || full;
-        if (uiLabel) labelSpan.dataset.uiText = uiLabel.dataset.uiText;
-        else labelSpan.dataset.content = '';
-        link.appendChild(labelSpan);
-        if (!uiLabel) link.dataset.content = '';
-      }
-    }
-    return link;
-  }));
-  if (sectionList && inlineNav) {
-    sectionList.replaceChildren(...Array.from(inlineNav.children, link => link.cloneNode(true)));
+  if (sectionList) {
+    // The phone picker lists the sections in view order, each with its icon and saved title.
+    sectionList.replaceChildren(...sections.map(section => {
+      const link = document.createElement('a');
+      link.href = '#' + section.id;
+      const symbol = section.querySelector('.sec-icon');
+      if (symbol) link.append(symbol.cloneNode(true));
+      const label = section.querySelector('.section-name').cloneNode(true);
+      label.className = 'nav-label';
+      label.querySelectorAll('.visually-hidden').forEach(node => node.remove());
+      link.append(label);
+      return link;
+    }));
     sectionButton.hidden = !sections.length;
     if (!sections.length && sectionDialog.open) sectionDialog.close();
   }
@@ -254,4 +180,42 @@ if (offlineNotice) {
   const today = new Date(Date.UTC(now.year, now.month - 1, now.day - (now.hour < 4))).toISOString().slice(0, 10);
   const shown = ('unreachable' in offlineNotice.dataset ? 'unreachable' : 'offline') + (offlineNotice.dataset.day === today ? '-today' : '-earlier');
   for (const line of offlineNotice.querySelectorAll('span')) line.hidden = line.className !== shown;
+}
+// The account's local date and time as "YYYY-MM-DDTHH:MM" in `zone`, or this device's when the page has none.
+function localNow(zone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {timeZone: zone || undefined, year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).formatToParts(new Date()).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+// The morning timeline marks the next event still to come today, in the account's timezone. Streamed sections
+// arrive later, so refreshBriefing reruns this and the News filters; both are idempotent.
+function markNext() {
+  if (document.documentElement.dataset.edition !== 'gm') return;
+  const now = localNow(document.body.dataset.zone);
+  const events = [...document.querySelectorAll('.timeline .ev[data-start]')];
+  const next = events.find(event => event.dataset.start.slice(0, 10) === now.slice(0, 10) && event.dataset.start >= now);
+  for (const event of events) {
+    event.classList.toggle('next', event === next);
+    const badge = event.querySelector('.badge.next');
+    if (badge) badge.hidden = event !== next;
+  }
+}
+// News: a category button shows that category's stories; All returns to the first few. Without JavaScript the
+// buttons stay hidden and Show all opens every story.
+function newsFilters() {
+  for (const news of document.querySelectorAll('[data-news]')) {
+    const filters = news.querySelector('.filters'), library = news.querySelector('.news-all');
+    if (!filters || !library || filters.dataset.ready) continue;
+    filters.dataset.ready = 'true';
+    filters.hidden = false;
+    filters.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const group = button.dataset.group;
+      for (const other of filters.children) other.setAttribute('aria-pressed', String(other === button));
+      library.open = group !== '';
+      news.classList.toggle('filtered', group !== '');
+      for (const part of library.querySelectorAll('.news-group')) part.hidden = group !== '' && part.dataset.group !== group;
+    });
+  }
 }

@@ -399,9 +399,10 @@ def run(artifacts):
                                 assert page.evaluate(
                                     'window.firstPublished === document.querySelector("#section-1")'
                                 ), "Earlier section was replaced"
-                                expect(
-                                    page.locator("#section-1 .section-takeaway")
-                                ).to_have_text(notes[0])
+                                # Glance pages show no section notes.
+                                expect(page.locator(".section-takeaway")).to_have_count(
+                                    0
+                                )
                         # Stopping before the final save leaves the preview readable and recoverable.
                         (root / "stop").write_text("stop")
                         expect(page.locator("#generation-status")).to_contain_text(
@@ -417,13 +418,7 @@ def run(artifacts):
                         expect(
                             page.locator(".briefing-section[data-pending]:visible")
                         ).to_have_count(0)
-                        document["closing"] = "Take care."
-                        draft.write_text(json.dumps(document))
-                        command("stream", "--job", job, "--answer-file", str(draft))
-                        expect(page.locator(".briefing-closing")).to_have_text(
-                            "Take care."
-                        )
-                        # No prior-section HTML is resent after restoration unless the page itself reloaded.
+                        # An update never resends sections the page already has, unless the page itself reloaded.
                         assert any(
                             item.get("changes") and "sections" not in item
                             for item in previews
@@ -455,9 +450,6 @@ def run(artifacts):
                         )
                         expect(page.locator(".flexible-schedule")).to_contain_text(
                             "Synthetic untimed work"
-                        )
-                        expect(page.locator(".briefing-section-nav a")).to_have_count(
-                            len(document["sections"])
                         )
                         assert not (
                             root / "browser-jobs" / (job + ".preview.json")

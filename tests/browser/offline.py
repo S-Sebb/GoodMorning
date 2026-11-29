@@ -233,6 +233,22 @@ def main():
                     ).to_be_visible()
                     expect(page.locator("#language-config")).to_have_count(0)
                     expect(page.locator("#sign-out")).to_have_count(0)
+                    # The read-only copy keeps the two editions, not header buttons or links that need the server.
+                    expect(page.locator(".toolbar-row, #prefs-menu")).to_have_count(0)
+                    expect(page.locator(".edition-switch a")).to_have_count(2)
+                    # It keeps the live page's Glance layout and reads the clock in the account's timezone.
+                    expect(page.locator("body")).to_have_class(
+                        re.compile(r"\bbriefing-letter\b")
+                    )
+                    expect(page.locator("body")).to_have_attribute(
+                        "data-zone", "Europe/London"
+                    )
+                    expect(page.locator(".hero-copy > .letter-copy h1")).to_have_count(
+                        1
+                    )
+                    assert page.evaluate(
+                        "[...document.querySelectorAll('.briefing-section')].every(card => parseFloat(getComputedStyle(card).borderTopLeftRadius) > 0)"
+                    )
                     if language == "en":
                         expect(notice.locator(".offline-today")).to_have_text(
                             re.compile(
