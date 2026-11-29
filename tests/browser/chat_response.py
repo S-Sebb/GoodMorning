@@ -363,7 +363,7 @@ def dropped(browser, address, width, artifacts, language):
                 "Synthetic file this report"
             )
             expect(page.locator("#chat-error")).to_contain_text(
-                "“report.pdf”已经不保留了" if zh else "“report.pdf” is no longer kept"
+                "“report.pdf”已经不再保留" if zh else "“report.pdf” is no longer kept"
             )
             expect(bubble).to_be_visible()
             chips = page.locator("#chat-attachments .attachment-chip")
