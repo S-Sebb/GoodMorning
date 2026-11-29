@@ -94,7 +94,7 @@ conflict, reread affected records; never infer progress or alter immutable secti
   applicable warning, then air, with no duplicates. The morning Weather step
   publishes `["weather",[[type,detail],...]]`; code fills each value from the
   weather read when the section is published, in the website language: the
-  page's headline from the frame (for example `11° – High · low 9°`), or without
+  page's headline from the frame (for example `11° – Today's high · low 9°`), or without
   hourly data the read's own figures (`10°C (9–11°C)`, `51% – Rain likely`,
   `54 – Moderate`). Missing or failed AQI is `Unavailable`, never good air; a
   warning carries no value. Detail is the model's short advice: what to wear on

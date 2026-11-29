@@ -717,7 +717,7 @@
   "Update app": "更新应用",
   "GoodMorning has new features. Refresh to use them; the app itself doesn't need updating.": "GoodMorning 网站有新功能了，刷新一下就能用；应用本身不用更新。",
   "You have the newest GoodMorning features.": "你已经用上 GoodMorning 最新的功能了。",
-  "High · low {low}°": "最高 · 最低 {low}°",
+  "Today's high · low {low}°": "今日最高 · 最低 {low}°",
   "Dry": "无雨",
   "Up to {peak}% chance of rain": "降雨概率最高 {peak}%",
   "Up to {peak}% chance of snow": "降雪概率最高 {peak}%",

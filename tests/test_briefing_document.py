@@ -677,7 +677,7 @@ class DocumentTests(unittest.TestCase):
         for value in (
             "Dry until 21:00",
             "Then rain likely · up to 80%",
-            "High · low 10°",
+            "Today&#x27;s high · low 10°",
             "AQI 30 through the day",
             "07:36",
             "17:53",
@@ -693,6 +693,17 @@ class DocumentTests(unittest.TestCase):
         self.assertNotIn(
             "style=", page.split("weather-tiles", 1)[1].split("</section>", 1)[0]
         )  # The page CSP blocks inline styles.
+        # The large number is the high; the line under it says so.
+        from goodmorning.web import language as ui
+
+        token = ui.CURRENT.set("zh-CN")
+        try:
+            self.assertIn(
+                "今日最高 · 最低 10°",
+                web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True}),
+            )
+        finally:
+            ui.CURRENT.reset(token)
         weather[2] = self.weather_frame(start="2034-03-17T18:00", past=5, air=None)
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
         for value in ("Dry until 09:00", "Overnight", "Sat morning"):

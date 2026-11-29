@@ -541,7 +541,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(
             [(row["side"], row["text"]) for row in rows],
             [
-                ("14°", "High · low 10° · Mild."),
+                ("14°", "Today's high · low 10° · Mild."),
                 (
                     "Dry until 21:00",
                     "Then rain likely · up to 80% · Umbrella after 21:00.",

@@ -327,7 +327,7 @@ class JobTests(unittest.TestCase):
             [
                 "weather",
                 [
-                    ["temperature", "12° – High · low 12°", "Mild."],
+                    ["temperature", "12° – Today's high · low 12°", "Mild."],
                     ["precipitation", "Dry – Up to 5% chance of rain", "Dry."],
                     ["air", "Good – AQI 30 through the day", "Fine air."],
                 ],

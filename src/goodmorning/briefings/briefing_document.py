@@ -220,7 +220,9 @@ def weather_summary(card, frame, say=ui.ui):
     rows = frame["hours"][frame["past"] :]
     if card == "temperature":
         temps = [round(t) for t, _, _ in rows]
-        return f"{max(temps)}°", say("High · low {low}°", low=max(min(temps), -99))
+        return f"{max(temps)}°", say(
+            "Today's high · low {low}°", low=max(min(temps), -99)
+        )
     if card == "precipitation":
         peak = max(p for _, p, _ in rows)
         wet = [p >= WET_HOUR_PROB for _, p, _ in rows]
