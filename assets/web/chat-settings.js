@@ -196,8 +196,10 @@ const goodmorningSettings = (() => {
       return;
     }
     if (setting === 'open') {
+      // The download now lives on the briefing pages' app card, not in a pop-up, so this starts it directly.
+      if (value === 'download') { location.assign('/app/download'); return; }
       const targets = {appearance: '#color-scheme-form', notifications: '#notification-form', phones: '#app-link-form', account: '#language-form',
-        password: 'a[href="/password"]', avatar: '#avatar-settings', download: 'a.app-download'};
+        password: 'a[href="/password"]', avatar: '#avatar-settings'};
       const target = $(targets[value]);
       if (!shown(target) || !reveal(target)) throw new Error(t(MISSING));
       return;

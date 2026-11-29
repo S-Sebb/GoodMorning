@@ -57,15 +57,22 @@ FIT = """() => [...document.querySelectorAll('.wx-stats')].flatMap(stats => {
         return p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1; }).map(b => a.textContent + ' / ' + b.textContent));
     return [...spill, ...out, ...covered];
 })"""
-ROWS = """() => [...document.querySelectorAll('.wx-chart .wx-row')].map(row => [...row.children].filter(cell => cell.textContent).map(cell => {
+ROWS = """() => [...document.querySelectorAll('.wx-chart .wx-row')].map(row => [...row.children].filter(cell => cell.textContent && getComputedStyle(cell).visibility !== 'hidden').map(cell => {
     const range = document.createRange(); range.selectNodeContents(cell);
     const box = range.getBoundingClientRect(); return [box.left, box.right, cell.textContent, box.top, box.bottom];
 }))"""
 RANGE = """() => [document.querySelector('.wx-stat.temp .wx-big').textContent, document.querySelector('.wx-stat.temp .wx-status').textContent,
     Object.fromEntries([...document.querySelectorAll('.wx-mark')].map(mark => [mark.classList[1],
         document.querySelector('.wx-values').children[Math.round(parseFloat(mark.getAttribute('d').slice(1)) / 10 - .5)].textContent]))]"""
-COLUMN = """() => { const card = document.querySelector('.briefing-section').getBoundingClientRect();
+COLUMN = """() => { const card = document.querySelector('.glance-grid').getBoundingClientRect();
     return [card.left, card.right, document.querySelector('#quick-chat-launcher').getBoundingClientRect().left]; }"""
+# Weather and Schedule side by side (same top, different left) from 901 px; stacked Weather first on phones.
+COLUMNS = """() => { const box = name => document.querySelector('.briefing-section.' + name).getBoundingClientRect();
+    const [w, s] = [box('weather'), box('schedule')]; return [Math.round(w.top - s.top), Math.round(w.left - s.left), w.bottom <= s.top]; }"""
+# Each tile label: its leading icon is decorative SVG, and the label's own words.
+LABELS = """() => [...document.querySelectorAll('.wx-label')].map(label => [
+    label.firstElementChild?.matches('svg.data-icon[aria-hidden="true"]'), label.querySelector('bdi')?.textContent || label.textContent.trim(),
+    label.querySelector('a.wx-source[aria-label] svg[aria-hidden="true"]') !== null])"""
 # Label colour against the background it is painted on, blending translucent layers up to the page.
 CONTRAST = """() => {
     const probe = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
@@ -164,6 +171,81 @@ def hard_cases(runtime, page, url, failures):
             failures += touching(page, where)
 
 
+# Each task circle's centre against the middle of its title's first line.
+CIRCLES = """() => [...document.querySelectorAll('.task-card .check')].map(check => {
+    const title = check.parentElement, range = document.createRange(), text = [...title.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+    range.setStart(text, 0); range.setEnd(text, 1);
+    const line = range.getClientRects()[0], box = check.getBoundingClientRect();
+    return [title.textContent.trim().slice(0, 30), (box.top + box.bottom) / 2 - (line.top + line.bottom) / 2];
+})"""
+
+
+def dry_chart_tasks_and_news(runtime, page, url, failures):
+    """A dry day draws no rain bars and a 4° swing still fills half the plot; task circles sit on the title's first
+    line; Show all and Hide switch label, chevron, aria-expanded and the stories (#422)."""
+    path = source_path(runtime, DAY, "gm")
+    original = path.read_text()
+    document = parse(original)
+    for index, hour in enumerate(document["sections"][0][1][0][2]["hours"]):
+        hour[0], hour[1] = 10 + 4 * (index % 9) / 8, 0
+    news = next(section for section in document["sections"] if section[0] == "news")
+    for block in news[1]:
+        block[2] = block[2] * 3
+    path.write_text(encode(document))
+    (runtime / "website-language.json").write_text(json.dumps({"language": "en"}))
+    for width in (1440, 390):
+        page.set_viewport_size({"width": width, "height": 1000})
+        page.goto(url)
+        where = f"dry {width}px"
+        if page.locator(".wx-chart.combined .wx-bar").count():
+            failures.append(f"{where}: a dry day draws rain bars")
+        spread = page.evaluate("""() => { const plot = document.querySelector('.wx-chart.combined .wx-plot');
+            const boxes = [...plot.querySelectorAll('.wx-line')].map(line => line.getBBox());
+            return (Math.max(...boxes.map(b => b.y + b.height)) - Math.min(...boxes.map(b => b.y))) / plot.viewBox.baseVal.height; }""")
+        if spread < 0.5:
+            failures.append(f"{where}: a 4° swing spans {spread:.0%} of the plot")
+        for title, offset in page.evaluate(CIRCLES):
+            if abs(offset) > 2:
+                failures.append(
+                    f"{where}: circle {offset:+.1f}px off the first line of {title!r}"
+                )
+        summary = page.locator(".news-all > summary")
+        chevron = "getComputedStyle(document.querySelector('.news-all > summary .chevron')).transform"
+        preview = page.locator(".news-preview .story").count()
+        if (
+            summary.get_attribute("aria-expanded") != "false"
+            or summary.inner_text() != "Show all 9 stories"
+        ):
+            failures.append(f"{where}: closed toggle reads {summary.inner_text()!r}")
+        closed = page.evaluate(chevron)
+        summary.click()
+        page.wait_for_selector(
+            '.news-all > summary[aria-expanded="true"]', timeout=2000
+        )
+        shown = page.locator(".news-all .story:visible").count()
+        if (summary.get_attribute("aria-expanded"), summary.inner_text(), shown) != (
+            "true",
+            "Hide 9 stories",
+            9,
+        ) or page.evaluate(chevron) == closed:
+            failures.append(
+                f"{where}: open toggle {summary.get_attribute('aria-expanded')} {summary.inner_text()!r} with {shown} stories"
+            )
+        page.locator(".news-hide").click()
+        if (
+            page.locator(".news-all .story:visible").count()
+            or page.locator(".news-preview .story:visible").count() != preview
+        ):
+            failures.append(f"{where}: Hide at the end left the stories open")
+        if summary.get_attribute("aria-expanded") != "false" or not summary.evaluate(
+            "node => node === document.activeElement"
+        ):
+            failures.append(
+                f"{where}: Hide at the end did not return focus to the toggle"
+            )
+    path.write_text(original)
+
+
 def main():
     failures = []
     with tempfile.TemporaryDirectory(
@@ -205,6 +287,23 @@ def main():
                                 failures.append(
                                     f"{where}: column {left}-{right}, button from {launcher}"
                                 )
+                        labels = page.evaluate(LABELS)
+                        words = (
+                            ["Temperature", "Precipitation", "AQI"]
+                            if language == "en"
+                            else ["气温", "降水", "AQI"]
+                        )
+                        if [label[1] for label in labels] != words or not all(
+                            label[0] and label[2] for label in labels
+                        ):
+                            failures.append(f"{where}: tile labels {labels}")
+                        top, left, stacked = page.evaluate(COLUMNS)
+                        if (width > 900 and (top or not left)) or (
+                            width <= 900 and not stacked
+                        ):
+                            failures.append(
+                                f"{where}: weather vs schedule top {top} left {left} stacked {stacked}"
+                            )
                         high, status, values = page.evaluate(RANGE)
                         if values.get("hi") != high or values.get("lo") not in status:
                             failures.append(
@@ -227,6 +326,7 @@ def main():
                                         f"{edition} {scheme}: {label} label contrast {ratio:.2f}"
                                     )
                 up_next(browser, url, failures)
+                dry_chart_tasks_and_news(runtime, page, url, failures)
                 hard_cases(runtime, page, url, failures)
                 browser.close()
         finally:

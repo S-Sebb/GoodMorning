@@ -850,16 +850,21 @@ h2:lang(zh) { font-family: var(--cn-sans); letter-spacing: 0; font-weight: 600; 
   .letter-streak { margin-left: 0; }
 }
 
-/* ---- Glance (#372): hello and headline, then every section as one card in the scheme's own palette ----
-   One accent per scheme and no per-section colours; --warn is the one warning colour. Inner groups are soft
-   cards (--card2), never divider lines. --label is the accent deepened toward the ink so small labels reach 4.5:1. */
-html { --warn: #a8532e; --card2: color-mix(in srgb, var(--your-bubble, var(--wash)) 78%, var(--surface));
-  --card2-line: color-mix(in srgb, var(--chat-border, var(--line)) 45%, transparent); --label: color-mix(in srgb, var(--accent) 60%, var(--ink));
-  --wx-ink: color-mix(in srgb, var(--accent) 55%, var(--ink)); --sec-shadow: 0 1px 2px #1d2b3a0f, 0 8px 22px #1d2b3a0d; }
+/* ---- Glance (#372, #422): hello and headline, then the sections as cards in two columns ----
+   Cards are the scheme's surface with a thin line and a soft shadow, so they lift off the scene; what sits inside
+   them is a very light wash (--card2), never the card's own tint and never divider lines. Weather tiles and section
+   icons carry their own pastel accents; --warn is the one warning colour. --label is the accent deepened toward
+   the ink so small labels reach 4.5:1. */
+html { --warn: #a8532e; --card2: color-mix(in srgb, var(--wash) 45%, var(--surface));
+  --card2-line: color-mix(in srgb, var(--line) 80%, transparent); --label: color-mix(in srgb, var(--accent) 60%, var(--ink));
+  --wx-ink: color-mix(in srgb, var(--accent) 30%, var(--ink)); --wx-rain: #7ea3d9; --wx-wet: #3f6db3;
+  --sec-line: color-mix(in srgb, var(--line) 75%, transparent); --sec-shadow: 0 1px 2px #1d2b3a0f, 0 8px 22px #1d2b3a0d;
+  --coral: #d0654f; --tint-weather: #e9a93b; --tint-schedule: #e0697d; --tint-tasks: #4d9a62; --tint-attention: #e3a13a; --tint-news: #d27a5c; --tint-other: #7d86c9; }
+html[data-edition="gn"] { --wx-rain: #6f8fc4; --wx-wet: #a9c4f2; --coral: #f0a08e; }
 html[data-edition="gn"] { --warn: #f2b08a; --sec-shadow: 0 1px 2px #0005, 0 10px 28px #0004; }
 .briefing-letter .hero { display: flex; align-items: center; gap: 20px; padding: 18px 0 20px; }
 .briefing-letter .hero-copy { display: flex; align-items: center; gap: 20px; flex: 1; min-width: 0; }
-.briefing-letter .hero-copy .briefing-avatar { width: 256px; height: 256px; flex: none; }
+.briefing-letter .hero-copy .briefing-avatar { width: 112px; height: 112px; flex: none; }
 .briefing-letter .letter-copy { flex: 1; min-width: 0; }
 .briefing-letter .letter-copy > .subtitle { margin: 0 0 6px; font: 15.5px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--muted); max-width: 62ch; }
 .briefing-letter h1 { margin: 0; font: 400 38px/1.15 Georgia, serif; letter-spacing: -.5px; text-wrap: balance; hyphens: manual; }
@@ -870,36 +875,57 @@ h1 .whole { white-space: nowrap; }
 .hero-meta .prepared { white-space: nowrap; }
 .briefing-letter .hero-meta .briefing-regenerate { margin: 0; }
 .briefing-letter .briefing-section { border-radius: 22px; padding: 20px 22px 18px; margin-bottom: 18px; box-shadow: var(--sec-shadow);
-  background: linear-gradient(color-mix(in srgb, var(--your-bubble, var(--wash)) 62%, var(--surface)), var(--surface) 96px); }
+  background: var(--surface); border: 1px solid var(--sec-line); }
 .briefing-letter .briefing-section > header { padding: 0; border: 0; margin: 0 0 14px; gap: 12px; }
 .briefing-letter .briefing-section > header h2 { display: flex; align-items: center; gap: 12px; margin: 0; font: 400 24px/1.2 Georgia, serif; letter-spacing: 0; text-transform: none; color: var(--ink); }
 .briefing-letter .briefing-section > header h2:lang(zh) { font-family: var(--cn-sans, sans-serif); font-weight: 600; font-size: 20px; }
 .section-count { margin-left: auto; padding: 3px 10px; border-radius: 999px; background: var(--surface); color: var(--label); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.sec-icon { width: 42px; height: 42px; flex: none; border-radius: 14px; background: var(--surface) center / 28px no-repeat; box-shadow: inset 0 0 0 1.5px var(--card2-line); }
+.sec-icon { --tint: var(--tint-other); width: 42px; height: 42px; flex: none; border-radius: 14px; background: color-mix(in srgb, var(--tint) 16%, var(--surface)) center / 28px no-repeat;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tint) 30%, transparent); }
+.weather .sec-icon { --tint: var(--tint-weather); } :is(.schedule, .tomorrow) .sec-icon { --tint: var(--tint-schedule); }
+:is(.tasks, .today, .must-do, .nice-to-do) .sec-icon { --tint: var(--tint-tasks); } :is(.attention, .reminders) .sec-icon { --tint: var(--tint-attention); }
+.news .sec-icon { --tint: var(--tint-news); }
 .sec-icon.icon-morning { background-image: url("icons/desk-morning.svg"); } .sec-icon.icon-evening { background-image: url("icons/desk-evening.svg"); }
 .sec-icon.icon-letters { background-image: url("icons/desk-letters.svg"); } .sec-icon.icon-schedule { background-image: url("icons/desk-schedule.svg"); }
 .sec-icon.icon-habit { background-image: url("icons/desk-habit.svg"); } .sec-icon.icon-done { background-image: url("icons/desk-done.svg"); }
 .sec-icon.icon-notifications { background-image: url("icons/desk-notifications.svg"); } .sec-icon.icon-stocks { background-image: url("icons/desk-stocks.svg"); }
 .sec-icon.icon-tv { background-image: url("icons/desk-tv.svg"); } .sec-icon.icon-tag { background-image: url("icons/desk-tag.svg"); }
 .sec-icon.icon-gift { background-image: url("icons/desk-gift.svg"); } .sec-icon.icon-idea { background-image: url("icons/desk-idea.svg"); }
-.board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; margin-bottom: 18px; }
-.board.lean-left { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); } .board.lean-right { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
-.board.stack { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-areas: "s t" "r t"; grid-template-rows: auto 1fr; }
-.board.stack > :nth-child(1) { grid-area: s; } .board.stack > :nth-child(2) { grid-area: t; } .board.stack > :nth-child(3) { grid-area: r; }
-/* briefing.js wraps each section in a .section-entry, so the card is not a direct child. */
-.briefing-letter .board .briefing-section { margin-bottom: 0; }
+/* Two columns that pack on their own (masonry), so a long card never leaves a gap beside a short one. Phones and
+   narrow windows stack every card in rank order: Weather, Schedule, Reminders, Tasks, News, then the rest. */
+.glance-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.glance-grid.single { grid-template-columns: minmax(0, 1fr); }
+.glance-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.briefing-letter .glance-col .briefing-section { margin-bottom: 0; }
+@media (max-width: 900px) {
+  .glance-grid, .glance-grid.single { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+  .glance-col { display: contents; }
+  .glance-col > :is(.rank-2, .section-entry:has(> .rank-2)) { order: 2; } .glance-col > :is(.rank-3, .section-entry:has(> .rank-3)) { order: 3; }
+  .glance-col > :is(.rank-4, .section-entry:has(> .rank-4)) { order: 4; } .glance-col > :is(.rank-5, .section-entry:has(> .rank-5)) { order: 5; }
+  .glance-col > :is(.rank-6, .section-entry:has(> .rank-6)) { order: 6; }
+}
 /* Cards, not rules. */
 .briefing-letter .section-body li + li, .briefing-letter .section-body .task-card + .task-card { border-top: 0; }
 .briefing-letter .section-body hr { display: none; }
 .briefing-letter .section-body .task-list, .briefing-letter .task-project { border: 1px solid var(--card2-line); background: var(--card2); border-radius: 16px; }
 .briefing-letter .task-project .task-list { border: 0; background: none; }
 .briefing-letter .task-project-heading { border-bottom: 0; padding-bottom: 4px; }
-.briefing-letter .section-body .task-card { padding-top: 10px; padding-bottom: 10px; }
+.briefing-letter .section-body .task-card { --title-lh: 1.5; padding-top: 10px; padding-bottom: 10px; }
+.briefing-letter .section-body .task-card:lang(zh) { --title-lh: 1.65; }
+/* The circle centres on the title's first line, however many lines the title wraps to; lists keep equal air
+   above the first task and below the last (#422). */
+.briefing-letter .section-body .task-card .check { top: calc(10px + (var(--title-lh) * 14px - 18px) / 2); }
+.briefing-letter .section-body .task-list { padding: 6px 0; }
 .briefing-letter .section-body .decision-card, .briefing-letter .section-body .agenda-event, .briefing-letter .section-body .holding-list { background: var(--card2); border-color: var(--card2-line); }
+/* A new reminder is a soft coral highlight; project names and due dates are small pills. */
+.briefing-letter :is(.attention, .reminders) .decision-card { background: color-mix(in srgb, var(--coral) 11%, var(--surface)); border-color: color-mix(in srgb, var(--coral) 30%, transparent); border-left: 3px solid var(--coral); }
+.briefing-letter .task-project-heading :is(.project-name, .project-due) { padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+.briefing-letter .task-project-heading .project-name { background: color-mix(in srgb, var(--tint-other) 16%, var(--surface)); color: color-mix(in srgb, var(--tint-other) 45%, var(--ink)); }
+.briefing-letter .task-project-heading .project-due { background: color-mix(in srgb, var(--tint-weather) 18%, var(--surface)); color: color-mix(in srgb, var(--warn) 55%, var(--ink)); }
 .briefing-letter .section-body .holding-row + .holding-row, .briefing-letter .section-body .holding-indices { border-top: 0; }
 .holdings .holding-change.is-up .holding-amount::before, .holdings .holding-total.is-up .holding-amount::before { content: "▲ "; font-size: .8em; }
 .holdings .holding-change.is-down .holding-amount::before, .holdings .holding-total.is-down .holding-amount::before { content: "▼ "; font-size: .8em; }
-.calm { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 16px; background: var(--card2); border: 1px dashed var(--card2-line); }
+.calm { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 16px; background: var(--card2); border: 1px solid var(--card2-line); }
 .calm .sec-icon { width: 34px; height: 34px; background-size: 24px; opacity: .8; box-shadow: none; background-color: transparent; }
 .calm p { margin: 0; font-size: 14px; color: var(--muted); } .calm p + p { margin-top: 4px; }
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
@@ -914,35 +940,55 @@ h1 .whole { white-space: nowrap; }
 /* Cards share a row equally; one whose number can't fit wraps to a row of its own and takes its full width
    (a long AQI word on a phone, or tomorrow's −12°–−5° with larger text). Two cards fill the row between them. */
 .wx-stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 14px; }
-.wx-stat { flex: 1 1 0; display: grid; gap: 2px; align-content: start; min-width: min-content; padding: 14px 16px; border-radius: 18px; background: var(--card2); border: 1px solid var(--card2-line); }
-.wx-label { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--label); overflow-wrap: normal; }
+.wx-stat { --tile-bg: var(--card2); --tile-ink: var(--label); flex: 1 1 0; display: grid; gap: 2px; align-content: start; min-width: min-content; padding: 14px 16px; border-radius: 18px;
+  background: var(--tile-bg); border: 1px solid color-mix(in srgb, var(--tile-ink) 14%, transparent); }
+/* Each tile keeps its own pastel: temperature warm or cool, precipitation lavender, AQI green turning amber and coral. */
+.wx-stat.warm { --tile-bg: #faf1e3; --tile-ink: #835519; } .wx-stat.cool { --tile-bg: #edf4f8; --tile-ink: #2c6289; }
+.wx-stat.rain { --tile-bg: #f1eef8; --tile-ink: #5f5386; } .wx-stat.aqi.level-0 { --tile-bg: #edf5ee; --tile-ink: #326c4f; }
+.wx-stat.aqi.level-1 { --tile-bg: #fbf3d9; --tile-ink: #6f5810; } .wx-stat.aqi.level-2 { --tile-bg: #fbeae5; --tile-ink: #94412b; }
+html[data-edition="gn"] .wx-stat.warm { --tile-bg: #383126; --tile-ink: #ecc891; } html[data-edition="gn"] .wx-stat.cool { --tile-bg: #203345; --tile-ink: #a2cde9; }
+html[data-edition="gn"] .wx-stat.rain { --tile-bg: #2b2b43; --tile-ink: #c8b9ea; } html[data-edition="gn"] .wx-stat.aqi.level-0 { --tile-bg: #23392f; --tile-ink: #aed4b7; }
+html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #e6cf80; } html[data-edition="gn"] .wx-stat.aqi.level-2 { --tile-bg: #3d2925; --tile-ink: #f2b4a2; }
+.wx-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--tile-ink); overflow-wrap: normal; }
+.wx-label .data-icon { width: 18px; height: 18px; color: var(--tile-ink); }
+.wx-label .aqi-dot { margin-left: 0; }
+/* Where a tile's figures come from: a small link at the label's end, at least 24 px to tap. */
+.wx-source { display: inline-grid; margin-left: auto; min-width: 24px; min-height: 24px; place-items: center; border-radius: 8px; color: var(--tile-ink); opacity: .75; }
+.wx-source:hover { opacity: 1; background: color-mix(in srgb, var(--tile-ink) 10%, transparent); }
+.wx-source:focus-visible { outline: 2px solid var(--tile-ink); outline-offset: 1px; opacity: 1; }
+.wx-label .wx-source .data-icon { width: 14px; height: 14px; }
+.wx-stat .stale { font-size: 12px; font-weight: 600; color: var(--warn); }
 .wx-label:lang(zh) { letter-spacing: 0; }
-.wx-big { font: 400 46px/1.1 Georgia, serif; color: var(--accent); letter-spacing: -.5px; white-space: nowrap; }
+.wx-big { font: 400 46px/1.1 Georgia, serif; color: var(--ink); letter-spacing: -.5px; white-space: nowrap; }
 .wx-big:lang(zh) { font-family: Georgia, var(--cn-sans, sans-serif); }
 .wx-stat.long .wx-big { font-size: 24px; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
-.wx-status { font-size: 14.5px; font-weight: 600; }
-.wx-chart.combined { margin: 0; padding: 12px 22px 10px; border-radius: 18px; background: var(--card2); border: 1px solid var(--card2-line); }
-.wx-chart.combined .wx-plot { height: 72px; }
-.wx-chart.combined .wx-night { fill: var(--accent); opacity: .035; }
-.wx-chart.combined .wx-line { stroke: var(--wx-ink); stroke-width: 1.8; }
+.wx-status { font-size: 14.5px; font-weight: 400; }
+.wx-chart.combined { margin: 0; padding: 12px 22px 10px; border-radius: 18px; background: var(--surface); border: 1px solid var(--card2-line); }
+.wx-chart.combined { --wx-temp: #e3a04a; } .wx-chart.combined.cool { --wx-temp: #5f9cc9; }
+.wx-chart.combined .wx-plot { height: 150px; }
+.wx-chart.combined .wx-night { fill: var(--accent); opacity: .05; }
+.wx-chart.combined .wx-line { stroke: var(--wx-ink); stroke-width: 2; }
+.wx-chart.combined .wx-fill-top { stop-color: var(--wx-temp); stop-opacity: .32; }
+.wx-chart.combined .wx-fill-end { stop-color: var(--wx-temp); stop-opacity: 0; }
+.wx-chart.combined .wx-area { fill: revert-layer; opacity: 1; }
 .wx-chart.combined .wx-mark { stroke: var(--wx-ink); stroke-width: 7; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 /* Explicit mixes against the card, not opacity, so bars keep their contrast in every scheme. */
-.wx-chart.combined .wx-bar { opacity: 1; fill: color-mix(in srgb, var(--wx-ink) 36%, var(--card2)); }
-.wx-chart.combined .wx-bar.wet { fill: color-mix(in srgb, var(--wx-ink) 72%, var(--card2)); }
-.wx-chart.combined .wx-bar.past { fill: color-mix(in srgb, var(--wx-ink) 18%, var(--card2)); }
-html:not([data-edition="gn"])[data-day-scheme="warm"] .wx-chart.combined .wx-bar.wet { fill: color-mix(in srgb, var(--wx-ink) 82%, var(--card2)); }
+.wx-chart.combined .wx-bar { opacity: 1; fill: color-mix(in srgb, var(--wx-rain) 55%, var(--surface)); }
+.wx-chart.combined .wx-bar.wet { fill: var(--wx-wet); }
+.wx-chart.combined .wx-bar.past { fill: color-mix(in srgb, var(--wx-rain) 25%, var(--surface)); }
 .wx-chart.combined .wx-values { color: var(--wx-ink); font-size: 11.5px; margin: 0 0 2px; min-height: 15px; }
 @media (max-width: 700px) { .wx-chart.combined .wx-values.staggered { min-height: calc(2.4em + 4px); align-items: flex-end; line-height: 1.2; } .wx-values.staggered .step { align-self: flex-start; } }
 .wx-chart.combined .wx-rainrow { margin: 2px 0 0; font-size: 11px; font-weight: 600; min-height: 14px; color: var(--wx-ink); }
 .wx-chart.combined .wx-axis { margin-top: 4px; padding-top: 4px; border-top: 0; font-size: 10.5px; }
 .wx-chart.combined .wx-axis .data-icon { color: var(--wx-ink); }
+@media (max-width: 700px) { .wx-chart.combined .wx-axis .near { visibility: hidden; } }
 .section-body .wx-wear { margin: 12px 0 0; font: 14.5px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--ink); } .wx-wear b { margin-right: 6px; }
 .section-body .wx-meta { margin: 8px 0 0; font: 12px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--muted); } .wx-meta a { color: inherit; }
 .wx-meta .stale { color: var(--warn); font-weight: 600; }
 .tomorrow-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 4px 0 10px; }
 .tomorrow-head b { font: 400 34px/1.1 Georgia, serif; color: var(--accent); } .tomorrow-head span { font-size: 15px; font-weight: 600; }
 .tomorrow-head span + span::before { content: "· "; }
-.wx-missing { margin: 0; font-size: 13.5px; color: var(--muted); padding: 10px 14px; border-radius: 12px; border: 1px dashed var(--card2-line); }
+.wx-missing { margin: 0; font-size: 13.5px; color: var(--muted); padding: 10px 14px; border-radius: 12px; border: 1px solid var(--card2-line); background: var(--card2); }
 /* Schedule: start big, end small, a node on the line, overlaps and rain in the warning colour. */
 .section-body .timeline { --time: 3.6em; list-style: none; margin: 0; padding: 0; position: relative; }
 .timeline::before { content: ""; position: absolute; left: calc(var(--time) + 11px); top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 25%, transparent); }
@@ -953,17 +999,17 @@ html:not([data-edition="gn"])[data-day-scheme="warm"] .wx-chart.combined .wx-bar
 .timeline .node { width: 12px; height: 12px; margin: 4px 0 0 4px; border-radius: 50%; background: var(--surface); border: 2.5px solid var(--accent); justify-self: center; position: relative; z-index: 1; }
 .timeline .ev.untimed .node { border-style: dashed; } .timeline .ev.clash .node { border-color: var(--warn); }
 .timeline .ev.next .node { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); }
-.timeline .what { display: grid; gap: 2px; min-width: 0; margin-left: 8px; padding: 8px 12px; border-radius: 14px; background: var(--card2); border: 1px solid var(--card2-line); }
+.timeline .what { display: grid; gap: 2px; min-width: 0; margin-left: 8px; padding: 8px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--card2-line); }
 .ev-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .ev-badges { display: flex; flex-wrap: wrap; gap: 4px; } .ev-badges:not(:has(.badge:not([hidden]))) { display: none; }
 .place { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--muted); } .place .data-icon { flex: none; width: 14px; height: 14px; color: var(--accent); }
-.ev-notes { justify-self: start; margin-top: 3px; padding: 5px 10px; border-radius: 10px; background: var(--surface); font-size: 13px; }
+.ev-notes { justify-self: start; margin-top: 3px; padding: 5px 10px; border-radius: 10px; background: var(--card2); font-size: 13px; }
 .timeline .day-head { position: relative; z-index: 1; width: fit-content; margin: 14px 0 4px; padding: 4px 12px; border-radius: 999px; background: var(--card2); color: var(--label); font-weight: 700; font-size: 13px; }
 .timeline .day-head:first-child { margin-top: 0; }
 .timeline .rain-card { align-items: center; }
 .timeline .rain-card time b { color: var(--warn); font-size: 13px; }
 .timeline .rain-card > span { grid-column: 3; justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 6px 12px; border-radius: 12px;
-  border: 1.5px dashed color-mix(in srgb, var(--warn) 60%, transparent); color: color-mix(in srgb, var(--warn) 80%, var(--ink)); font-size: 13px; font-weight: 600; }
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); color: color-mix(in srgb, var(--warn) 80%, var(--ink)); font-size: 13px; font-weight: 600; }
 .rain-card .data-icon { width: 16px; height: 16px; }
 /* News: a preview of each category; every story behind Show all; summaries fold. */
 .news { display: grid; gap: 12px; }
@@ -982,8 +1028,17 @@ html:not([data-edition="gn"])[data-day-scheme="warm"] .wx-chart.combined .wx-bar
 .s-sum summary::after { content: " ▾"; } .s-sum[open] summary::after { content: " ▴"; }
 .s-sum p { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); }
 .srcs { margin: 2px 0 0; font-size: 12px; }
-.news-all > summary { display: flex; justify-content: center; width: 100%; min-height: 44px; align-items: center; border: 1px dashed color-mix(in srgb, var(--accent) 50%, var(--line)); border-radius: 14px; color: var(--label); font-weight: 600; font-size: 14px; }
+/* Show all and Hide are one quiet secondary button with a hollow chevron; open, the preview gives way to every story. */
+.news-all > summary, .news-hide { display: flex; justify-content: center; gap: 6px; width: 100%; min-height: 44px; align-items: center; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); color: var(--label); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+.news-all > summary:hover, .news-hide:hover { border-color: var(--accent); }
+.news-all .chevron { width: 16px; height: 16px; flex: none; transition: transform .2s ease; }
+.news-all[open] > summary .chevron, .news-hide .chevron { transform: rotate(180deg); }
+.news-all:not([open]) .when-open, .news-all[open] .when-closed { display: none; }
 .news-all[open] > summary { margin-bottom: 12px; }
+.news:has(> .news-all[open]) > .news-preview { display: none; }
+.news-hide { margin-top: 14px; } .news-hide[hidden] { display: none; }
+.news-hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .news-group + .news-group { margin-top: 16px; }
 .news-cat { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--ink); }
 .news-cat :is(img, svg) { width: 20px; height: 20px; } .news-cat i, .filters i { font-style: normal; font-size: 12px; color: var(--muted); font-weight: 400; }
@@ -994,22 +1049,20 @@ html:not([data-edition="gn"])[data-day-scheme="warm"] .wx-chart.combined .wx-bar
 .news.filtered .news-preview, .news.filtered .news-all > summary { display: none; }
 .news-group.is-hidden { display: none; }
 :is(.filters button, .news-all > summary, .s-sum summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combined, .story, .calm, .timeline .what, .day-head, .badge, .sec-icon, .section-count, .task-project, .task-list, .check) { border-radius: 0; }
+html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart.combined, .story, .calm, .timeline .what, .day-head, .badge, .sec-icon, .section-count, .task-project, .task-list, .check) { border-radius: 0; }
 @media (max-width: 700px) {
   .briefing-letter .hero { flex-wrap: wrap; gap: 12px; padding: 10px 0 14px; }
   .briefing-letter .hero-copy { gap: 12px; align-items: flex-start; }
-  .briefing-letter .hero-copy .briefing-avatar { width: 128px; height: 128px; }
+  .briefing-letter .hero-copy .briefing-avatar { width: 76px; height: 76px; }
   .briefing-letter h1 { font-size: 25px; } .briefing-letter h1:lang(zh) { font-size: 21px; }
   .hero-meta { width: 100%; justify-content: flex-start; }
   .briefing-letter .letter-copy > .subtitle { margin: 0 0 4px; font-size: 14px; }
-  .board, .board.lean-left, .board.lean-right, .board.stack { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; gap: 14px; margin-bottom: 14px; }
-  .board.stack > :nth-child(n) { grid-area: auto; }
   .briefing-letter .briefing-section { padding: 18px 15px 14px; margin-bottom: 14px; }
   .briefing-letter .briefing-section > header h2 { font-size: 21px; gap: 10px; }
   .sec-icon { width: 36px; height: 36px; background-size: 24px; }
   .wx-stats { gap: 8px; } .wx-stat { padding: 10px; border-radius: 14px; }
   .wx-big { font-size: 30px; } .wx-stat.long .wx-big { font-size: 17px; } .wx-status { font-size: 13px; } .wx-label { font-size: 10.5px; letter-spacing: .05em; }
-  .wx-chart.combined { padding: 10px 14px 8px; border-radius: 14px; } .wx-chart.combined .wx-plot { height: 60px; }
+  .wx-chart.combined { padding: 10px 14px 8px; border-radius: 14px; } .wx-chart.combined .wx-plot { height: 110px; }
   .section-body .timeline { --time: 3.1em; }
   .stories { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1045,3 +1098,56 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
 /* The offline copy has no Settings row above its header. On phones it keeps that row's 44 px, so its header sits
    where the live page's does and the Morning Sky flock passes above the edition links, not through them. */
 @media (max-width: 700px) { body.briefing-letter:has(.offline-notice) { padding-top: 44px; } }
+/* Not yet generated and generating (#422): the secretary, the prompt and what the briefing will include sit centred
+   in one card, with the app card beside it on wide screens. */
+.hero-stage:has(.generation-desk) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 18px; margin: 8px 0 22px; }
+.hero-stage:has(.generation-desk) > :is(.hero, .generation-desk, .plan-chips) { grid-column: 1; background: var(--surface); border: 1px solid var(--sec-line); border-block: 0; text-align: center; }
+.briefing-letter .hero-stage:has(.generation-desk) .hero { flex-direction: column; justify-content: center; padding: 26px 24px 8px; border-top: 1px solid var(--sec-line); border-radius: 22px 22px 0 0; box-shadow: var(--sec-shadow); }
+.briefing-letter .hero-stage:has(.generation-desk) .hero-copy { flex-direction: column; justify-content: center; }
+.hero-stage:has(.generation-desk) .hero-meta { align-self: center; justify-content: center; }
+.hero-stage:has(.generation-desk) .generation-desk { margin: 0; padding: 4px 24px 8px; }
+.hero-stage:has(.generation-desk) .generation-desk #generation { justify-content: center; text-align: left; }
+.plan-chips { padding: 6px 24px 24px; border-bottom: 1px solid var(--sec-line) !important; border-radius: 0 0 22px 22px; box-shadow: var(--sec-shadow); }
+.plan-chips p { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--label); }
+.plan-chips p:lang(zh) { letter-spacing: 0; }
+.plan-chips ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.plan-chips li { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--card2-line); background: var(--card2); color: var(--muted); font-size: 13px; }
+.plan-chips li[hidden] { display: none; }
+.plan-chips .sec-icon { width: 24px; height: 24px; border-radius: 999px; background-size: 16px; box-shadow: none; }
+.plan-chips li.is-working { border-color: var(--accent); color: var(--ink); font-weight: 600; }
+.plan-chips li.is-done { color: var(--ink); background: color-mix(in srgb, var(--tint-tasks) 14%, var(--surface)); }
+.plan-chips li .section-date { display: none; }
+@media (min-width: 901px) {
+  .hero-stage:has(.generation-desk):has(> .app-card:not([hidden])) { grid-template-columns: minmax(0, 1fr) 340px; }
+  .hero-stage > .app-card { grid-column: 2; grid-row: 1 / span 3; align-self: start; }
+}
+/* The Android app's widgets: below the briefing, and beside the prompt while it is prepared. */
+.app-card { display: flex; gap: 16px; align-items: flex-start; padding: 18px 20px; border-radius: 22px; background: var(--surface); border: 1px solid var(--sec-line); box-shadow: var(--sec-shadow); font-size: 14px; }
+.app-card[hidden] { display: none; }
+article ~ .app-card { max-width: 640px; margin: 0 auto 24px; }
+.app-card-art { width: 64px; height: 112px; flex: none; }
+.app-card-art .frame { fill: var(--ink); } .app-card-art .screen { fill: color-mix(in srgb, var(--wash) 60%, var(--surface)); }
+.app-card-art .w1 { fill: #f6e4c4; } .app-card-art .w2 { fill: #e3def3; } .app-card-art .w3 { fill: #d9ebdc; }
+.app-card-art .row { fill: var(--surface); } .app-card-art .line { stroke: color-mix(in srgb, var(--muted) 45%, transparent); stroke-width: 2; stroke-linecap: round; fill: none; }
+.app-card-art .dot { fill: var(--accent); } .app-card-art .pill { fill: var(--surface); }
+.app-card h2 { margin: 2px 0 6px; font: 400 20px/1.25 Georgia, serif; letter-spacing: 0; text-transform: none; color: var(--ink); }
+.app-card h2:lang(zh) { font-family: var(--cn-sans, sans-serif); font-weight: 600; font-size: 18px; }
+.app-card p { margin: 0 0 10px; color: var(--muted); }
+.app-card .app-card-eyebrow { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--label); }
+.app-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.app-card-download { display: inline-flex; align-items: center; min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-weight: 600; text-decoration: none; white-space: nowrap; }
+.app-card-dismiss { min-height: 40px; padding: 0 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; }
+.app-card .app-card-note { margin: 0; font-size: 12.5px; }
+:is(.app-card-download, .app-card-dismiss):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.glance-closing { margin: 28px 0 18px; text-align: center; font: italic 15px/1.5 Georgia, serif; color: var(--muted); }
+/* In the two-column grid the Weather card is half the page: the three tiles stay on one row at 1232 px and up. */
+@media (min-width: 901px) {
+  .glance-grid:not(.single) .wx-stats { gap: 8px; }
+  .glance-grid:not(.single) .wx-stat { padding: 12px 12px; }
+  .glance-grid:not(.single) .wx-label { gap: 5px; font-size: 11px; letter-spacing: .05em; }
+  .glance-grid:not(.single) .wx-label .data-icon { width: 16px; height: 16px; }
+  .glance-grid:not(.single) .wx-big { font-size: 36px; }
+  .glance-grid:not(.single) .wx-status { font-size: 13.5px; }
+}
+.app-card > div { min-width: 0; }
+@media (max-width: 480px) { .app-card-art { width: 44px; height: 77px; } .app-card { gap: 12px; padding: 16px; } .app-card-download { white-space: normal; text-align: center; } }

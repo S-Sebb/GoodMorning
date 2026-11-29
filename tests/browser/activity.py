@@ -218,7 +218,7 @@ def run(artifacts):
                     expect(page.locator(".activity-pencil")).to_have_css(
                         "animation-name", "none"
                     )
-                    for width in (1440, 390, 320):
+                    for width in (1232, 1280, 1366, 1432, 1440, 1920, 390, 320):
                         page.set_viewport_size({"width": width, "height": 900})
                         check_position(page)
                         assert not page.evaluate(
@@ -231,6 +231,18 @@ def run(artifacts):
                             )
                         )
                     page.set_viewport_size({"width": 1440, "height": 900})
+                # The app card shows to a signed-in user until Don't show again, which survives a reload (#422).
+                card = pages[1]
+                expect(card.locator(".app-card")).to_be_visible()
+                expect(card.locator(".app-card-download")).to_have_attribute(
+                    "href", "/app/download"
+                )
+                card.locator(".app-card-dismiss").click()
+                expect(card.locator(".app-card")).to_be_hidden()
+                card.reload()
+                expect(card.locator("#account-activity")).to_be_visible()
+                expect(card.locator(".app-card")).to_be_hidden()
+                card.evaluate("localStorage.removeItem('goodmorningAppCardDismissed')")
                 page = pages[0]
                 page.evaluate("""() => {
                     const button = document.createElement('button');
@@ -258,6 +270,8 @@ def run(artifacts):
                 # Phones have no floating Back to top (the Sections sheet offers it; mobile_sections checks that).
                 for night in pages[:2]:
                     night.bring_to_front()
+                    # The two-column grid leaves the evening fixture under a 900 px screen's scroll threshold.
+                    night.set_viewport_size({"width": 1440, "height": 700})
                     night.evaluate(
                         "scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})"
                     )
@@ -290,6 +304,7 @@ def run(artifacts):
                         )
                     )
                     night.evaluate("scrollTo({top: 0, behavior: 'instant'})")
+                    night.set_viewport_size({"width": 1440, "height": 900})
                 page.bring_to_front()
                 page = pages[-1]
                 page.get_by_role("button", name="Minimize activity", exact=True).click()
@@ -540,7 +555,7 @@ def run(artifacts):
                         "chatBottomLeft": True,
                         "otherPagesBottomRight": True,
                         "backToTopCollisionAvoided": True,
-                        "widths": [1440, 390, 320],
+                        "widths": [1232, 1280, 1366, 1432, 1440, 1920, 390, 320],
                         "languages": ["en", "zh-CN"],
                         "pageErrors": 0,
                     }

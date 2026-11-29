@@ -696,7 +696,6 @@
   "Close menu": "关闭菜单",
   "This device only": "只对这台设备生效",
   "On every device you sign in on": "在你登录的每台设备上都生效",
-  "For Android home screen widgets. In the GoodMorning app, open Link this phone, then enter the code it shows.": "用于 Android 主屏幕小组件。在 GoodMorning 应用里打开“关联这台手机”，然后输入它显示的配对码。",
   "Download the Android app": "下载 Android 应用",
   "The Android app can't be downloaded right now. Try again later.": "现在没法下载 Android 应用，晚一点再试一次吧。",
   "Linked phones": "已关联的手机",
@@ -1087,5 +1086,14 @@
   "“{names}” is no longer kept, so this message can’t be sent again as it was. The rest of it is back in the message box: attach that file again, then send.": "“{names}”已经不再保留，所以这条消息没办法照原样重新发送了。其余内容已经放回输入框：重新附上这个文件，再发送吧。",
   "In the morning": "上午",
   "In the afternoon": "下午",
-  "In the evening": "晚上"
+  "In the evening": "晚上",
+  "Widgets · Android": "小组件 · Android",
+  "Your briefing on your home screen": "你的简报就在主屏幕上",
+  "The Android app adds home screen widgets: weather, today’s schedule, news and your secretary, without opening a browser.": "Android 应用会在主屏幕上加小组件：天气、今天的安排、新闻和你的秘书，都不用打开浏览器。",
+  "Don’t show again": "不再显示",
+  "Already installed? In the app, open Link this phone, then enter its code under Phones.": "已经装好了？在应用里打开「关联这台手机」，然后到「手机」里输入它给的代码。",
+  "It will include": "会包含这些",
+  "Less noise. One thing at a time.": "少一点噪音。一次只做一件事。",
+  "Source: {name}": "来源：{name}",
+  "Hide {count} stories": "收起 {count} 条新闻"
 }

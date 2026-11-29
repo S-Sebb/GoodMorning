@@ -854,7 +854,9 @@ class GatewayTests(GatewayFixture):
         self.assertRegex(menus[b"notify"], rb'<form id="notification-form"[^>]*hidden')
         self.assertIn(b'id="notification-devices"', menus[b"notify"])
         self.assertIn(b'id="app-link-form"', menus[b"phones"])
-        self.assertIn(b'href="/app/download"', menus[b"phones"])
+        self.assertNotIn(
+            b"/app/download", menus[b"phones"]
+        )  # On the briefing pages' app card (#422).
         for part in (b'id="language-form"', b'id="avatar-settings"', b'id="sign-out"'):
             self.assertIn(part, menus[b"account"])
         self.assertEqual(page.count(b'id="language-form"'), 1)

@@ -88,22 +88,96 @@ def air_stat(frame):
         frame["hours"][i][2] for i in ahead(frame) if frame["hours"][i][2] is not None
     ]
     if not values:
-        return stat("aqi", "AQI", "–", ui.ui("Unavailable"))
+        return stat("aqi", "leaf", "AQI", "–", ui.ui("Unavailable"), frame, "air")
     span = (
         f"{min(values)}–{max(values)}" if min(values) != max(values) else str(values[0])
     )
-    word = native.AQI_LEVELS[native.aqi_level(frame)][1]
+    level = native.aqi_level(frame)
+    word = native.AQI_LEVELS[level][1]
     # A long level ("Unhealthy for sensitive groups") wraps in a smaller size rather than leaving its tile.
-    return stat("aqi long" if len(word) > 9 else "aqi", "AQI", ui.ui(word), span)
+    return stat(
+        f"aqi level-{min(level, 2)}{' long' if len(word) > 9 else ''}",
+        "leaf",
+        f'AQI<i class="aqi-dot aqi-{level}" aria-hidden="true"></i>',
+        ui.ui(word),
+        span,
+        frame,
+        "air",
+    )
 
 
-def stat(kind, label, big, small):
+def tone(high):
+    """Warm, or cool when the day stays below COOL_C: the temperature tile's and the chart's colour."""
+    return "cool" if high < native.COOL_C else "warm"
+
+
+def temp_stat(label, big, small, high, frame):
+    return stat(f"temp {tone(high)}", "thermometer", label, big, small, frame)
+
+
+def rain_tile(frame):
+    """A sun on a dry day, a cloud with rain (or snow) when it is likely."""
+    wet = any(frame["hours"][i][1] >= native.WET_HOUR_PROB for i in ahead(frame))
+    symbol = "snow" if wet and frame["snow"] else "rain" if wet else "sun"
+    label = ui.ui("Snow" if frame["snow"] else "Precipitation")
+    return stat("rain", symbol, label, *rain_stat(frame), frame, stale=False)
+
+
+def stat(kind, symbol, label, big, small, frame=None, key="forecast", stale=True):
+    """stale=False leaves the "couldn't refresh" note to the tile beside it that shares the source."""
+    link, note = source(frame, key) if frame else ("", "")
+    stale = note if stale else ""
     small = f'<span class="wx-status">{small}</span>' if small else ""
-    return f'<div class="wx-stat {kind}"><span class="wx-label">{label}</span><b class="wx-big">{big}</b>{small}</div>'
+    return (
+        f'<div class="wx-stat {kind}"><span class="wx-label">{icon(symbol)}{label}{link}</span>'
+        f'<b class="wx-big">{big}</b>{small}{stale}</div>'
+    )
 
 
-def combined_chart(frame):
-    """The temperature line over rain-chance bars, labelled only at the high, the low, now and the rain peak.
+SPAN = 6  # degrees: the least the temperature band covers
+RAIN_SHOWN = 10  # percent: hours below this are dry and draw no bar
+
+
+def smooth(points):
+    """A monotone cubic path through the points (Fritsch–Carlson), so the curve never overshoots an hour's value.
+
+    Returns one "C" segment per interval, so a part of the line can be drawn on its own."""
+    n = len(points)
+    slopes = [
+        (points[i + 1][1] - points[i][1]) / (points[i + 1][0] - points[i][0])
+        for i in range(n - 1)
+    ]
+    tangents = (
+        [slopes[0]]
+        + [0 if a * b <= 0 else (a + b) / 2 for a, b in zip(slopes, slopes[1:])]
+        + [slopes[-1]]
+    )
+    for i, slope in enumerate(slopes):
+        if slope == 0:
+            tangents[i] = tangents[i + 1] = 0
+            continue
+        a, b = tangents[i] / slope, tangents[i + 1] / slope
+        if a * a + b * b > 9:
+            k = 3 / (a * a + b * b) ** 0.5
+            tangents[i], tangents[i + 1] = k * a * slope, k * b * slope
+    segments = []
+    for i in range(n - 1):
+        (x0, y0), (x1, y1), d = (
+            points[i],
+            points[i + 1],
+            (points[i + 1][0] - points[i][0]) / 3,
+        )
+        segments.append(
+            f"C{x0 + d:g} {y0 + tangents[i] * d:.1f} {x1 - d:g} {y1 - tangents[i + 1] * d:.1f} {x1:g} {y1:.1f}"
+        )
+    return segments
+
+
+def combined_chart(frame, tone="warm"):
+    """The temperature curve over rain-chance bars, labelled only at the high, the low, now and the rain peak.
+
+    Dry hours draw nothing; with no likely rain at all the temperature takes the whole plot. Temperatures are
+    scaled over at least SPAN degrees, so a small swing reads as a gentle curve rather than a flat line.
 
     The page CSP forbids inline styles, so shapes are SVG geometry stretched to the card and labels sit in
     equal-width rows aligned with the hours, as in native.weather_chart."""
@@ -120,13 +194,23 @@ def combined_chart(frame):
     }
     if 0 < past < count and past not in marks:
         marks[past] = "now"
-    top, span = max(temps), max(max(temps) - min(temps), 4)
-    points = [((i + 0.5) * 10, 14 + (top - v) / span * 56) for i, v in enumerate(temps)]
-    line = lambda part: " ".join(f"{x:g},{y:.1f}" for x, y in part)
-    row = lambda cells, kind, steps=(): (
+    showers = any(p >= RAIN_SHOWN for p in rain)
+    # The temperature band leaves room for the dots at its edges and, with rain, the bars' band below.
+    band_top, band_bottom = 8, 62 if showers else 92
+    span = max(max(temps) - min(temps), SPAN)
+    top = (max(temps) + min(temps) + span) / 2
+    points = [
+        ((i + 0.5) * 10, band_top + (top - v) / span * (band_bottom - band_top))
+        for i, v in enumerate(temps)
+    ]
+    segments = smooth(points)
+    curve = lambda start, end: (
+        f"M{points[start][0]:g} {points[start][1]:.1f}" + "".join(segments[start:end])
+    )
+    row = lambda cells, kind, steps=(), mark="step": (
         f'<div class="wx-row {kind}" aria-hidden="true">'
         + "".join(
-            f'<span class="step">{c}</span>' if i in steps else f"<span>{c}</span>"
+            f'<span class="{mark}">{c}</span>' if i in steps else f"<span>{c}</span>"
             for i, c in enumerate(cells)
         )
         + "</div>"
@@ -145,8 +229,9 @@ def combined_chart(frame):
     )
     bars = "".join(
         f'<rect class="wx-bar{" wet" if p >= native.WET_HOUR_PROB else ""}{" past" if i < past else ""}" '
-        f'x="{i * 10 + 1.5:g}" y="{100 - max(p, 2) * 0.6:g}" width="7" height="{max(p, 2) * 0.6:g}"/>'
+        f'x="{i * 10 + 2:g}" y="{100 - p * 0.3:g}" width="6" height="{p * 0.3:g}" rx="1"/>'
         for i, p in enumerate(rain)
+        if p >= RAIN_SHOWN
     )
     dots = "".join(
         f'<path class="wx-mark {kind}" d="M{points[i][0]:g} {points[i][1]:.1f}h0"/>'
@@ -160,21 +245,31 @@ def combined_chart(frame):
         icon("sun" if sun[i][0] == "sunrise" else "moon") + sun[i][1]
         if i in sun
         else ""
-        if i % 3 or any(abs(i - s) <= 2 for s in sun)
+        if i % 3 or any(abs(i - s) <= 1 for s in sun)
         else f"{(int(frame['start'][11:13]) + i) % 24:02d}"
         for i in range(count)
     ]
-    past_line = (
-        f'<polyline class="wx-line past" points="{line(points[: past + 1])}"/>'
-        if past
-        else ""
+    # Every third hour is labelled; one two hours from sunrise or sunset would touch its time on a phone, so it
+    # shows only on wider charts.
+    near = {
+        i
+        for i in range(count)
+        if axis[i] and i not in sun and any(abs(i - s) <= 2 for s in sun)
+    }
+    now = min(past, count - 1)
+    past_line = f'<path class="wx-line past" d="{curve(0, now)}"/>' if past else ""
+    fill = "wx-fill-" + re.sub(r"\D", "", frame["start"])
+    area = (
+        f'<linearGradient id="{fill}" x1="0" y1="0" x2="0" y2="1"><stop class="wx-fill-top" offset="0"/>'
+        f'<stop class="wx-fill-end" offset="1"/></linearGradient>'
+        f'<path class="wx-area" fill="url(#{fill})" d="{curve(now, count - 1)}L{points[-1][0]:g} {band_bottom}L{points[now][0]:g} {band_bottom}Z"/>'
     )
     plot = (
-        f'<svg class="wx-plot" viewBox="0 0 {count * 10} 100" preserveAspectRatio="none" aria-hidden="true">{night}{bars}'
-        f'{past_line}<polyline class="wx-line" points="{line(points[min(past, count - 1) :])}"/>{dots}</svg>'
+        f'<svg class="wx-plot{" showers" if showers else ""}" viewBox="0 0 {count * 10} 100" preserveAspectRatio="none" aria-hidden="true">'
+        f'{night}{area}{bars}{past_line}<path class="wx-line" d="{curve(now, count - 1)}"/>{dots}</svg>'
     )
     return (
-        '<figure class="wx-chart combined">'
+        f'<figure class="wx-chart combined {tone}">'
         + row(
             [f"{temps[i]}°" if i in marks else "" for i in range(count)],
             "wx-values" + (" staggered" if steps else ""),
@@ -188,36 +283,37 @@ def combined_chart(frame):
             ],
             "wx-rainrow",
         )
-        + row(axis, "wx-axis")
+        + row(axis, "wx-axis", near, "near")
         + "</figure>"
     )
 
 
-def sources(frame):
-    """Each source with the time its figures were current; a stale copy says it couldn't refresh."""
-    stamps, parts = frame.get("as_of") or {}, []
-    for key in ("forecast", "air"):
-        stamp, url = stamps.get(key), frame["links"][key]
-        if key == "air" and not stamp and frame["hours"][0][2] is None:
-            continue
-        name = (
-            "Open-Meteo"
-            if key == "forecast"
-            else "CAMS"
-            if "open-meteo.com" in url
-            else "WAQI"
-        )
-        when = (
-            ""
-            if not stamp
-            else f' <span class="stale">{ui.ui("Couldn't refresh · as of {time}", time=stamp[0])}</span>'
-            if stamp[1]
-            else f" <span>{stamp[0]}</span>"
-        )
-        parts.append(
-            f'<span><a href="{native.escaped(url)}" target="_blank" rel="noopener noreferrer">{name}</a>{when}</span>'
-        )
-    return '<p class="wx-meta">' + " · ".join(parts) + "</p>"
+def source(frame, key):
+    """A small link to where a tile's figures come from, named with the time they were current; a stale copy also
+    says so beside the figures, since that must not hide behind an icon."""
+    stamp, url = (frame.get("as_of") or {}).get(key), frame["links"][key]
+    if key == "air" and not stamp and frame["hours"][0][2] is None:
+        return "", ""
+    name = (
+        "Open-Meteo"
+        if key == "forecast"
+        else "CAMS"
+        if "open-meteo.com" in url
+        else "WAQI"
+    )
+    words = native.escaped(
+        ui.text("Source: {name}", name=name) + (f" · {stamp[0]}" if stamp else "")
+    )
+    link = (
+        f'<a class="wx-source" href="{native.escaped(url)}" target="_blank" rel="noopener noreferrer" '
+        f'aria-label="{words}" title="{words}">{icon("external")}</a>'
+    )
+    stale = (
+        f'<span class="stale">{ui.ui("Couldn't refresh · as of {time}", time=stamp[0])}</span>'
+        if stamp and stamp[1]
+        else ""
+    )
+    return link, stale
 
 
 def alert(words):
@@ -242,18 +338,18 @@ def weather(value):
             value, {}
         )  # Older editions without an hourly frame keep their tiles.
     cards, frame = {row[0]: row for row in value[1]}, value[2]
-    stats = stat(
-        "temp", ui.ui("Temperature"), *native.weather_summary("temperature", frame)
+    high = max(round(t) for t, _, _ in native.hours_ahead(frame))
+    stats = temp_stat(
+        ui.ui("Temperature"), *native.weather_summary("temperature", frame), high, frame
     )
-    stats += stat("rain", ui.ui("Snow" if frame["snow"] else "Rain"), *rain_stat(frame))
+    stats += rain_tile(frame)
     stats += air_stat(frame)
     wear = last_sentence(cards.get("temperature", [None, None, ""])[2])
     return (
         alert(native.escaped(cards["warning"][2]) if "warning" in cards else "")
         + f'<div class="wx-stats">{stats}</div>'
-        + combined_chart(frame)
+        + combined_chart(frame, tone(high))
         + (f'<p class="wx-wear">{native.escaped(wear)}</p>' if wear else "")
-        + sources(frame)
     )
 
 
@@ -274,21 +370,21 @@ def outlook(value):
         missing = f'<p class="wx-missing">{ui.ui("Hourly forecast for tomorrow isn’t available, so this shows the day’s range only.")}</p>'
         return alert(words["alert"]) + head + missing + ready
     frame = value[8]
-    stats = stat(
-        "temp",
+    stats = temp_stat(
         ui.ui("Temperature"),
         f"{degrees(low)}–{degrees(high)}",
         words["compare"] or "",
+        high,
+        frame,
     )
-    stats += stat("rain", ui.ui("Snow" if frame["snow"] else "Rain"), *rain_stat(frame))
+    stats += rain_tile(frame)
     if any(hour[2] is not None for hour in frame["hours"]):
         stats += air_stat(frame)
     return (
         alert(words["alert"])
         + f'<div class="wx-stats">{stats}</div>'
-        + combined_chart(frame)
+        + combined_chart(frame, tone(high))
         + ready
-        + sources(frame)
     )
 
 
@@ -427,6 +523,13 @@ def story(headline, summary, refs, category, flag, images):
     )
 
 
+# A hollow chevron; it points up while the stories are open.
+CHEVRON = (
+    '<svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m4 6 4 4 4-4"/></svg>'
+)
+
+
 def news(blocks, images):
     """One story from each category first, round robin; every story, grouped, behind Show all. Works without JavaScript."""
     groups = [
@@ -464,6 +567,7 @@ def news(blocks, images):
         + "</div></div>"
         for n, (category, flag, stories) in enumerate(groups)
     )
+    hide = ui.ui("Hide {count} stories", count=total)
     filters = (
         ""
         if len(groups) < 2
@@ -480,5 +584,8 @@ def news(blocks, images):
     return (
         words
         + f'<div class="news" data-news>{filters}<div class="news-preview stories">{preview}</div>'
-        f'<details class="news-all"><summary>{ui.ui("Show all {count} stories", count=total)}</summary>{library}</details></div>'
+        f'<details class="news-all"><summary aria-expanded="false"><span class="when-closed">{ui.ui("Show all {count} stories", count=total)}</span>'
+        f'<span class="when-open">{hide}</span>{CHEVRON}</summary>{library}'
+        # The list can push the summary far up; a second control collapses it from where the reader is.
+        f'<button type="button" class="news-hide" hidden>{hide}{CHEVRON}</button></details></div>'
     )

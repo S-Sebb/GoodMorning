@@ -296,7 +296,8 @@ def main():
                     page.locator("#notification-devices")
                 ).to_be_hidden()  # No device gets notifications yet.
                 phones = menu(page, "phones")
-                expect(phones.locator(".app-download")).to_be_visible()
+                # The pop-up holds only linking; the download is on the briefing pages' app card (#422).
+                expect(phones.locator(".app-download")).to_have_count(0)
                 code = phones.locator("#app-link-code")
                 code.press_sequentially("abcd")
                 expect(code).to_have_value("ABCD-")  # The dash follows the first four.

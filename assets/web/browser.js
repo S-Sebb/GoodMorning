@@ -151,6 +151,12 @@ function stepMeter() {
 function sectionActivity(state) {
   const pending = [...document.querySelectorAll('.briefing-section[data-pending]:not([hidden])')];
   const running = ['running', 'starting'].includes(state.state);
+  document.querySelectorAll('.plan-chips li').forEach(chip => {
+    const section = document.querySelector('#' + chip.dataset.section);
+    chip.classList.toggle('is-done', Boolean(section && !section.hasAttribute('data-pending')));
+    chip.classList.toggle('is-working', running && section === pending[0]);
+    chip.hidden = Boolean(section?.hidden);
+  });
   pending.forEach((section, index) => {
     section.classList.toggle('is-working', index === 0 && running);
     section.classList.toggle('is-waiting', index === 0 && state.state === 'waiting');

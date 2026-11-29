@@ -17,12 +17,15 @@
     <nav class="edition-switch" aria-label="Edition">{{SWITCHES}}</nav>
   </header>
   <main id="content">
+    <div class="hero-stage">
     <div class="hero">
       <div class="hero-copy"><p class="subtitle" data-content lang="{{LANG}}">{{SUBTITLE}}</p><h1 data-content lang="{{LANG}}">{{TITLE}}</h1></div>
       <div class="hero-meta"></div>
     </div>
     <div class="briefing-tools"><a class="source-link" href="{{SOURCE}}"><span>{{SOURCELABEL}}</span> ↗</a><span>This saved content keeps its original language.</span></div>
+    {{STAGE}}</div>
     <article data-ui-aria-label="{{EDITION}} briefing" aria-label="{{ARTICLELABEL}}" lang="{{LANG}}" data-content>{{SECTIONS}}</article>
+    {{CLOSING}}
   </main>
   <a class="back-to-top" href="#page-top" aria-label="Back to top" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 11 6-6 6 6M12 5v14"/></svg><span>Back to top</span></a>
 </body>
