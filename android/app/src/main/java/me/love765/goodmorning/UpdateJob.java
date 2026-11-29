@@ -12,15 +12,16 @@ import android.content.Context;
  * so updates are noticed even while the app stays open in the background for days.
  */
 public class UpdateJob extends JobService {
-    /** Job 1 was the daily check of earlier versions. */
-    private static final int ID = 4;
     private static final long PERIOD = 60 * 60 * 1000L;
 
     static void schedule(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        scheduler.cancel(1);
-        if (scheduler.getPendingJob(ID) != null) return;
-        scheduler.schedule(new JobInfo.Builder(ID, new ComponentName(context, UpdateJob.class))
+        scheduler.cancel(Jobs.OLD_UPDATES);
+        // Earlier versions used the notes' ID; a check left there would run beside this one until a note replaced it.
+        JobInfo old = scheduler.getPendingJob(Jobs.NOTES);
+        if (old != null && old.getService().getClassName().equals(UpdateJob.class.getName())) scheduler.cancel(Jobs.NOTES);
+        if (scheduler.getPendingJob(Jobs.UPDATES) != null) return;
+        scheduler.schedule(new JobInfo.Builder(Jobs.UPDATES, new ComponentName(context, UpdateJob.class))
                 .setPeriodic(PERIOD)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)

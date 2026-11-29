@@ -26,10 +26,6 @@ import java.util.UUID;
  * answers it. Every widget reads the summary with these applied ({@link Sync#cached}), so they never disagree.
  */
 final class Ticks {
-    /** Retries the waiting taps with back-off, while the server can't take them. */
-    static final int JOB = 5;
-    /** Sends the taps right after a tap; see {@link #schedules}. */
-    static final int TAP = 7;
     /** How long a tick's Undo shows; the list keeps its order until then. */
     static final long UNDO = 5000;
     /** How long a refused tap's message stays in the widget, at most until the day turns. */
@@ -350,8 +346,8 @@ final class Ticks {
         synchronized (Sync.CACHE) {
             prefs(context).edit().clear().commit();
         }
-        context.getSystemService(JobScheduler.class).cancel(JOB);
-        context.getSystemService(JobScheduler.class).cancel(TAP);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.TICKS);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.TAP);
     }
 
     /**
@@ -370,7 +366,7 @@ final class Ticks {
             }
             save(context, state);
         }
-        arm(context, TAP);
+        arm(context, Jobs.TAP);
     }
 
     /** Called with the summary's lock held, right after a new summary is saved. */
@@ -468,7 +464,7 @@ final class Ticks {
      * ({@link SyncJob}), backing off from 30 seconds.
      */
     static boolean schedules(int job, boolean waiting, boolean scheduled) {
-        return waiting && (job == TAP || !scheduled);
+        return waiting && (job == Jobs.TAP || !scheduled);
     }
 
     /** Makes sure a job sends the waiting taps once there is a network, even after the app is closed or the phone restarts. */
@@ -478,7 +474,7 @@ final class Ticks {
         JobInfo.Builder builder = new JobInfo.Builder(job, new ComponentName(context, SyncJob.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true);
-        if (job == JOB) builder.setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+        if (job == Jobs.TICKS) builder.setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL);
         scheduler.schedule(builder.build());
     }
 }

@@ -13,13 +13,13 @@ public class SyncJob extends JobService {
         new Thread(() -> {
             Sync.run(this);
             boolean again = switch (params.getJobId()) {
-                case Notes.JOB -> Notes.waiting(this);
-                case Ticks.JOB -> Sync.linked(this) && Ticks.pending(Ticks.load(this));
+                case Jobs.NOTES -> Notes.waiting(this);
+                case Jobs.TICKS -> Sync.linked(this) && Ticks.pending(Ticks.load(this));
                 default -> false;
             };
             jobFinished(params, again);
             // Only now, as a check scheduled while this one still ran would be dropped.
-            if (params.getJobId() == Sync.SOON && Sync.busy(this)) Sync.soon(this, true);
+            if (params.getJobId() == Jobs.SOON && Sync.busy(this)) Sync.soon(this, true);
         }).start();
         return true;
     }

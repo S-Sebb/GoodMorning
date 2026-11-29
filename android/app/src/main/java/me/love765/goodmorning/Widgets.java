@@ -341,7 +341,7 @@ public abstract class Widgets extends AppWidgetProvider {
             Background.HANDLER.post(() -> {
                 try {
                     updateAll(app);
-                    if (DAY.equals(action)) Sync.check(app, Sync.DAY);
+                    if (DAY.equals(action)) Sync.check(app, Jobs.DAY);
                 } finally {
                     pending.finish();
                 }
