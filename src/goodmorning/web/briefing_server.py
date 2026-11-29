@@ -2150,7 +2150,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if content_type.startswith("text/html")
                 else "no-referrer",
             )
-            image_sources = "'self' blob:" if previews else "'self'"
+            # Desk icons are data: URIs inside the stylesheets, as behind the gateway.
+            image_sources = "'self' blob: data:" if previews else "'self' data:"
             self.send_header(
                 "Content-Security-Policy",
                 f"default-src 'none'; style-src 'self'; script-src 'self'; img-src {image_sources}; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",

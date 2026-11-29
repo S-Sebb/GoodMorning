@@ -3,8 +3,10 @@
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +24,11 @@ from goodmorning.records.task_store import TaskStore
 from goodmorning.web import language as ui
 from goodmorning.web.briefing_server import BrowserApp
 from goodmorning.web.schedule import (
+    cadence,
     compact,
+    day_checklist,
+    day_event,
+    day_schedule,
     saved_week,
     schedule_query,
     snapshot,
@@ -526,8 +532,8 @@ class ScheduleTests(unittest.TestCase):
             snapshot(self.app, 1, "day")["view"],
         )
         self.assertIn("Tuesday, October 13", tuesday)
-        self.assertIn("focus-event is-past", tuesday)
-        self.assertIn("focus-event is-now", wednesday)
+        self.assertIn("day-event is-past", tuesday)
+        self.assertIn("day-event is-now", wednesday)
 
     def test_week_window_and_strict_query_validation(self):
         self.assertEqual(self.data(-3)["start"], "2026-09-21")
@@ -595,11 +601,30 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("Draft the methods", markup)
         self.assertNotIn("Quiet working block", markup)
         self.assertNotIn("Dentist", markup)
-        self.assertEqual(markup.count('<li class="focus-event'), 3)
+        self.assertEqual(markup.count('<li class="day-event'), 3)
         self.assertLess(markup.index("Team check-in"), markup.index("Lunch with Mia"))
-        self.assertIn("focus-event is-past", markup)
-        self.assertIn("focus-event is-now", markup)
-        self.assertRegex(markup, r"Next</bdi> · 15:00 <span data-content>Design sync")
+        self.assertIn("day-event is-past", markup)
+        self.assertIn("day-event is-now", markup)
+        self.assertRegex(markup, r"Design sync</span><span class=\"day-tag is-next\">")
+        # The now line sits between the ended check-in and the lunch happening now.
+        self.assertLess(markup.index("Team check-in"), markup.index('class="day-now"'))
+        self.assertLess(markup.index('class="day-now"'), markup.index("Lunch with Mia"))
+        self.assertIn("Earlier today · 1", markup)
+        # The deadline marker is a chip in the Schedule, not a row to tick.
+        self.assertNotIn("Deadline only", markup)
+        # Events are never tickable and never count; rows are ticked whole.
+        self.assertIn("0 of 3 done", markup)
+        self.assertEqual(markup.count('class="tl-row task-tick"'), 3)
+        # Each Day row is a checkbox named by its title alone; its state carries done or not.
+        self.assertRegex(
+            markup,
+            r'<button class="tl-row task-tick" role="checkbox" aria-checked="false" '
+            r'aria-label="Pick up a parcel" id="tick-2026-10-13-task_\w+" type="button" disabled',
+        )
+        self.assertNotIn(
+            'aria-label="Mark “Pick up a parcel” done"',
+            markup.split('id="day-todos"')[1],
+        )
         self.assertIn('href="/schedule?week=0"', markup)
         # The view changes only when an event's state does, not every minute.
         self.app.now = lambda: datetime(2026, 10, 13, 12, 1, tzinfo=UTC)
@@ -611,6 +636,11 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("Dentist", later)
         self.assertIn("In 2 days", later)
         self.assertNotIn("is-past", later)
+        # Future days show their rows read-only, with no progress.
+        self.assertIn("You can tick these on the day.", later)
+        self.assertIn("tl-item is-optional is-ro", later)
+        self.assertNotIn("task-tick", later)
+        self.assertNotIn("tl-bar", later)
         self.assertIn('id="day-next"', snapshot(self.app, 20, "day")["view"])
         self.assertNotIn('id="day-next"', snapshot(self.app, 21, "day")["view"])
         self.assertIn('href="/schedule?week=3"', snapshot(self.app, 21, "day")["view"])
@@ -619,6 +649,130 @@ class ScheduleTests(unittest.TestCase):
         translated = snapshot(self.app, 0, "day")["view"]
         self.assertIn("10月13日星期二", translated)
         self.assertIn("进行中", translated)
+        self.assertIn("10月13日周二", translated)
+        self.assertIn("现在 · 13:00", translated)
+
+    def test_all_done_mentions_routines_only_with_one_and_counts_only_tickable_rows(
+        self,
+    ):
+        def row(text, done=True, **extra):
+            return {
+                "text": text,
+                "done": done,
+                "section": "flexible",
+                "tickable": True,
+                "task_id": "task_" + text,
+                "revision": 1,
+                **extra,
+            }
+
+        def checklist(*tasks):
+            return day_checklist(
+                {"today": "2026-10-13"},
+                {"date": "2026-10-13", "plan_error": False, "tasks": list(tasks)},
+            )
+
+        self.assertNotIn("Routines come back", checklist(row("parcel")))
+        self.assertIn(
+            "Routines come back on their next day.",
+            checklist(row("parcel"), row("stretch", category="routine")),
+        )
+        # A read-only row from a legacy plan can't be ticked today, so it is not part of the count.
+        markup = checklist(row("parcel"), row("legacy", done=False, tickable=False))
+        self.assertIn("All done for today", markup)
+        self.assertIn('aria-valuemax="1"', markup)
+
+    def test_cadence_names_weekly_and_every_few_days_in_both_languages(self):
+        for language, rule, label in (
+            ("en", {"interval_days": 1}, "Every day"),
+            ("en", {"interval_days": 3}, "Every 3 days"),
+            ("en", {"weekdays": [1]}, "Every Tuesday"),
+            ("en", {"weekdays": [0, 2, 4]}, "Every Mon, Wed, Fri"),
+            ("en", {"weekdays": [0, 1, 2, 3, 4]}, "Weekdays"),
+            ("zh-CN", {"interval_days": 3}, "每 3 天"),
+            ("zh-CN", {"weekdays": [1]}, "每周二"),
+            ("zh-CN", {"weekdays": [0, 2, 4]}, "每周一、周三、周五"),
+        ):
+            with self.subTest(language=language, rule=rule):
+                ui.CURRENT.set(language)
+                self.assertEqual(cadence(rule), label)
+        ui.CURRENT.set("en")
+
+    def test_ended_cards_sit_above_the_now_line_in_instant_order(self):
+        def rows(day, spans, now):
+            events = sorted(
+                (
+                    day_event(
+                        {
+                            "all_day": False,
+                            "subject": title,
+                            "source": "custom",
+                            "start": start,
+                            "end": end,
+                        },
+                        day,
+                        "Europe/London",
+                        now,
+                    )
+                    for title, start, end in spans
+                ),
+                key=lambda item: item["sort"],
+            )
+            markup = day_schedule(
+                {"timezone": "Europe/London"},
+                {"tasks": [], "holidays": []},
+                events,
+                now,
+            )
+            order = [
+                markup.index(mark)
+                for mark in (
+                    "data-content>Quick call",
+                    "day-now",
+                    "data-content>Long review",
+                )
+            ]
+            self.assertEqual(order, sorted(order))
+            return {item["title"]: item["state"] for item in events}, markup
+
+        # At 13:00 a 12:00-14:00 review is live; the 12:15 call that ended goes above the line.
+        states, markup = rows(
+            "2026-10-13",
+            [
+                (
+                    "Long review",
+                    "2026-10-13T12:00:00+01:00",
+                    "2026-10-13T14:00:00+01:00",
+                ),
+                (
+                    "Quick call",
+                    "2026-10-13T12:15:00+01:00",
+                    "2026-10-13T12:30:00+01:00",
+                ),
+            ],
+            NOW,
+        )
+        self.assertEqual(states, {"Long review": "now", "Quick call": "past"})
+        self.assertIn("Overlaps Quick call", markup)
+        # London repeats 01:00 on 25 October: the first 01:30 has ended by the second 01:20.
+        states, markup = rows(
+            "2026-10-25",
+            [
+                (
+                    "Quick call",
+                    "2026-10-25T01:30:00+01:00",
+                    "2026-10-25T01:45:00+01:00",
+                ),
+                (
+                    "Long review",
+                    "2026-10-25T01:10:00+00:00",
+                    "2026-10-25T01:50:00+00:00",
+                ),
+            ],
+            datetime(2026, 10, 25, 1, 20, tzinfo=UTC),
+        )
+        self.assertEqual(states, {"Long review": "now", "Quick call": "past"})
+        self.assertNotIn("Overlaps", markup)
 
     def test_day_view_keeps_source_failures_visible(self):
         (self.root / "calendar.sqlite").write_text("not SQLite")
@@ -820,6 +974,10 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn(b'aria-current="page"', body)
+        # The to-do icons are data: URIs in the stylesheet, allowed as behind the gateway.
+        self.assertRegex(
+            headers["Content-Security-Policy"], r"img-src 'self'( blob:)? data:;"
+        )
         status, _, body = get("/api/schedule?week=0")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["today"], "2026-10-13")
@@ -992,6 +1150,17 @@ class TapToTickTests(unittest.TestCase):
                     },
                 )
 
+    def test_a_tap_waits_for_another_write_instead_of_failing(self):
+        # Another writer holds the inbox briefly; the tap waits its turn and saves.
+        other = sqlite3.connect(
+            self.root / "inbox.sqlite", isolation_level=None, check_same_thread=False
+        )
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        threading.Timer(0.3, other.rollback).start()
+        self.tap("Pick up a parcel", "2026-10-13", True)
+        self.assertEqual(self.stored("Pick up a parcel")[0], "done")
+
     def test_habit_tick_stays_visible_today_and_undo_restores_its_detail(self):
         store = CustomStore(self.root, write=True)
         try:
@@ -1061,19 +1230,94 @@ class TapToTickTests(unittest.TestCase):
         markup = snapshot(self.app, 0)["view"]
         self.assertRegex(
             markup,
-            r'<button id="tick-2026-10-13-task_\w+" class="task-state task-tick" type="button" disabled '
+            r'<button class="task-state task-tick" id="tick-2026-10-13-task_\w+" type="button" disabled '
+            r'data-tick-id="task_\w+" data-tick-date="2026-10-13" data-tick-revision="\d+" data-tick-done="false" '
             r'aria-label="Mark “Pick up a parcel” done"',
         )
         self.assertIn('aria-label="Mark “Review the outline” not done"', markup)
         self.assertNotIn('data-tick-date="2026-10-15"', markup)
-        today = compact(self.app)["days"][0]["tasks"]
-        parcel = next(task for task in today if task["text"] == "Pick up a parcel")
-        self.assertEqual(set(parcel), {"text", "done", "tickable", "id", "revision"})
-        later = compact(self.app)["days"][2]["tasks"]
+        days = compact(self.app)["days"]
+        methods = next(t for t in days[0]["tasks"] if t["text"] == "Draft the methods")
         self.assertEqual(
-            later,
-            [{"text": "Try the new figure layout", "done": False, "tickable": False}],
+            {k: v for k, v in methods.items() if k not in ("id", "revision")},
+            {
+                "text": "Draft the methods",
+                "done": False,
+                "tickable": True,
+                "kind": "todo",
+                "cadence": "",
+                "status": "partial",
+                "project": "Atlas",
+                "optional": False,
+            },
         )
+        # Future rows carry their tick fields for the widget's cached next day; markers never do.
+        layout = days[2]["tasks"][0]
+        self.assertEqual(
+            (layout["text"], layout["tickable"], layout["optional"], "id" in layout),
+            ("Try the new figure layout", False, True, True),
+        )
+        marker = next(
+            t for t in days[3]["tasks"] if t["text"].startswith("Deadline only")
+        )
+        self.assertEqual((marker["kind"], "id" in marker), ("deadline", False))
+
+    def test_routine_comes_back_unticked_at_04_00_from_the_synced_next_day(self):
+        inbox = InboxStore(self.root, write=True)
+        try:
+            inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": "Take the pill",
+                    "task": {
+                        "title": "Take the pill",
+                        "timezone": "Europe/London",
+                        "repeat": {"interval_days": 1, "start": "2026-10-12"},
+                    },
+                },
+                "ses_synthetic",
+                "pill",
+                NOW.isoformat(),
+            )
+        finally:
+            inbox.close()
+        # 03:30 on Wednesday in London: Tuesday is still today.
+        night = BrowserApp(
+            self.root, now=lambda: datetime(2026, 10, 14, 2, 30, tzinfo=UTC)
+        )
+        self.tap("Take the pill", "2026-10-13", True, app=night)
+        synced = compact(night)
+        tuesday, wednesday = synced["days"][0], synced["days"][1]
+        pill = next(t for t in wednesday["tasks"] if t["text"] == "Take the pill")
+        self.assertEqual(synced["today"], "2026-10-13")
+        self.assertTrue(
+            next(t for t in tuesday["tasks"] if t["text"] == "Take the pill")["done"]
+        )
+        self.assertEqual(
+            (pill["done"], pill["tickable"], pill["kind"], pill["cadence"]),
+            (False, False, "routine", "Every day"),
+        )
+        self.assertIn(
+            "You can tick these on the day.", snapshot(night, 1, "day")["view"]
+        )
+        tap = {
+            "id": pill["id"],
+            "date": "2026-10-14",
+            "revision": pill["revision"],
+            "done": True,
+        }
+        with self.assertRaisesRegex(ValueError, "invalid_date"):
+            tick(night, {**tap, "key": "night-key-00000001"})
+        # 04:00: Wednesday is today, the pill is back unticked, and the cached row ticks as it is.
+        morning = BrowserApp(
+            self.root, now=lambda: datetime(2026, 10, 14, 3, tzinfo=UTC)
+        )
+        self.assertEqual(compact(morning)["today"], "2026-10-14")
+        self.assertTrue(self.rows(morning)["Take the pill", "2026-10-14"]["tickable"])
+        self.assertIn("0 of 1 done", snapshot(morning, 0, "day")["view"])
+        self.assertTrue(tick(morning, {**tap, "key": "dawn-key-000000001"})["saved"])
+        self.assertTrue(self.rows(morning)["Take the pill", "2026-10-13"]["done"])
 
     def test_http_tap_needs_csrf_and_reports_conflicts(self):
         server = start_server(self.app)
