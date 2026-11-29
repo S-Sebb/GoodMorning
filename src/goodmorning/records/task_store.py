@@ -1631,6 +1631,9 @@ class TaskStore:
                     for k, v in current.items()
                     if k in (DRAFT_FIELDS if draft else FIELDS)
                 }
+                if "time_of_day" in merged:
+                    # An invalid stored time is dropped, not rechecked, so it never blocks an unrelated edit.
+                    merged["time_of_day"] = time_of_day(merged["time_of_day"])
                 merged.update(data)
                 merged = validate(merged, draft=draft)
                 if not draft:

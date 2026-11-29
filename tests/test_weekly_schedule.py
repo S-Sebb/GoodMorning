@@ -1066,6 +1066,8 @@ class TimeOfDayTests(unittest.TestCase):
             800,
             [],
             {},
+            [8],
+            {"hour": 8},
         ):
             with (
                 self.subTest(value=value),
@@ -1142,7 +1144,16 @@ class TimeOfDayTests(unittest.TestCase):
         receipt = self.add("stretch", title="Stretch", planned_date="2026-10-13")
         rule = self.habit()
         # Empty [] and {} read as missing already; non-empty ones reach the validator.
-        for bad in ("bad", "24:00", "0\U0001d7e0:00", [], {}, ["08:00"], {"hour": 8}):
+        for bad in (
+            "bad",
+            "24:00",
+            "0\U0001d7e0:00",
+            [],
+            {},
+            ["08:00"],
+            [8],
+            {"hour": 8},
+        ):
             with self.subTest(value=bad):
                 inbox = InboxStore(self.root, write=True)
                 try:
@@ -1172,6 +1183,62 @@ class TimeOfDayTests(unittest.TestCase):
                     ),
                     ("", ""),
                 )
+
+    def test_an_invalid_stored_time_does_not_block_other_edits(self):
+        """A rename keeps working; the bad inherited time is dropped, and only a time the caller sends is checked."""
+        receipt = self.add("bank", title="Call the bank", planned_date="2026-10-13")
+        rule = self.habit()
+        inbox = InboxStore(self.root, write=True)
+        try:
+            inbox.db.execute(
+                "UPDATE tasks SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
+                (receipt["task_id"],),
+            )
+            inbox.db.commit()
+            store = TaskStore(inbox)
+            store.mutate(
+                receipt["task_id"],
+                1,
+                {"title": "Ring the bank"},
+                "ses_synthetic",
+                "rename",
+                NOW.isoformat(),
+            )
+            renamed = store.show(receipt["task_id"])
+            self.assertEqual(
+                (renamed["title"], renamed["time_of_day"]), ("Ring the bank", "")
+            )
+        finally:
+            inbox.close()
+        custom = CustomStore(self.root, write=True)
+        try:
+            custom.db.execute(
+                "UPDATE custom_rules SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
+                (rule["id"],),
+            )
+            custom.db.commit()
+            custom.update(
+                rule["id"],
+                1,
+                {"title": "Walk Mochi"},
+                "ses_synthetic",
+                "rename",
+                NOW.isoformat(),
+            )
+            renamed = custom.show(rule["id"])
+            self.assertEqual(renamed["title"], "Walk Mochi")
+            self.assertNotIn("time_of_day", renamed)
+            with self.assertRaisesRegex(ValueError, "time_of_day"):
+                custom.update(
+                    rule["id"],
+                    2,
+                    {"time_of_day": "bad"},
+                    "ses_synthetic",
+                    "bad",
+                    NOW.isoformat(),
+                )
+        finally:
+            custom.close()
 
     def test_moving_and_clearing_a_to_do_time(self):
         receipt = self.add("bank", title="Call the bank", planned_date="2026-10-13")

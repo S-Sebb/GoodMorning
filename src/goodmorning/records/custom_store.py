@@ -519,6 +519,11 @@ class CustomStore:
                 )
                 if k in current
             }
+            if "time_of_day" in merged:
+                from .task_store import time_of_day
+
+                # An invalid stored time is dropped, not rechecked, so it never blocks an unrelated edit.
+                merged["time_of_day"] = time_of_day(merged["time_of_day"])
             merged.update(payload)
             merged = validate_rule(merged)
             self.db.execute(
