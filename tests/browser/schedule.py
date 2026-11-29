@@ -426,7 +426,7 @@ def check_ticks(app, url, shots):
         progress = page.locator(".tl-progress")
         expect(progress).to_have_text("0 of 3 done")
         row = page.get_by_role(
-            "button", name="Mark “Pick up a parcel” done", exact=True
+            "checkbox", name="Pick up a parcel", checked=False, exact=True
         )
         top = row.bounding_box()["y"]
         row.click()
@@ -447,14 +447,14 @@ def check_ticks(app, url, shots):
         expect(page.locator(".tl-done .tl-item")).to_contain_text(["Pick up a parcel"])
         assert parcel_row.bounding_box()["y"] > top
         page.get_by_role(
-            "button", name="Mark “Pick up a parcel” not done", exact=True
+            "checkbox", name="Pick up a parcel", checked=True, exact=True
         ).click()
         expect(notice).to_contain_text("Marked “Pick up a parcel” not done.")
         notice.get_by_role("button", name="Undo", exact=True).click()
         expect(notice).to_be_empty()
         expect(progress).to_have_text("1 of 3 done")
         page.get_by_role(
-            "button", name="Mark “Pick up a parcel” not done", exact=True
+            "checkbox", name="Pick up a parcel", checked=True, exact=True
         ).click()
         expect(notice).to_contain_text("Marked “Pick up a parcel” not done.")
         page.clock.fast_forward(5500)
@@ -462,7 +462,7 @@ def check_ticks(app, url, shots):
         # A slow Undo answers after a second tick: it fixes its own row and leaves the newer notice
         # and the held rows alone. The ticked row keeps its note, so nothing below it moves.
         page.get_by_role(
-            "button", name="Mark “Pick up a parcel” done", exact=True
+            "checkbox", name="Pick up a parcel", checked=False, exact=True
         ).click()
         expect(notice).to_contain_text("Marked “Pick up a parcel” done.")
         held = []
@@ -477,13 +477,15 @@ def check_ticks(app, url, shots):
         place = "rows => rows.map(row => row.getBoundingClientRect().top)"
         tops = rows.evaluate_all(place)
         page.get_by_role(
-            "button", name="Mark “Draft the methods” done", exact=True
+            "checkbox", name="Draft the methods", checked=False, exact=True
         ).click()
         expect(notice).to_contain_text("Marked “Draft the methods” done.")
         assert rows.evaluate_all(place) == tops
         held[0].continue_()
         expect(
-            page.get_by_role("button", name="Mark “Pick up a parcel” done", exact=True)
+            page.get_by_role(
+                "checkbox", name="Pick up a parcel", checked=False, exact=True
+            )
         ).to_be_visible()
         expect(progress).to_have_text("1 of 3 done")
         expect(notice).to_contain_text("Marked “Draft the methods” done.")
@@ -504,7 +506,11 @@ def check_ticks(app, url, shots):
         expect(progress).to_have_text("All done for today")
         saving = page.locator("button.task-tick[data-pending]")
         expect(saving).to_have_count(0)
-        page.clock.fast_forward(5500)
+        # The keyboard is still on that row, so its Undo stays past 5 seconds, giving Tab time to reach it.
+        page.clock.fast_forward(6500)
+        expect(notice.get_by_role("button", name="Undo", exact=True)).to_be_visible()
+        page.clock.fast_forward(10000)
+        expect(notice).to_be_empty()
         expect(page.locator("button.tl-done-head")).to_be_focused()
         page.keyboard.press("Enter")
         for button in page.locator(".tl-done button.task-tick").all():
@@ -569,7 +575,7 @@ def check_ticks(app, url, shots):
         browser.close()
 
 
-def check_day(url):
+def check_day(url, canonical):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
@@ -644,7 +650,8 @@ def check_day(url):
         page.get_by_role("button", name="Earlier today · 1").click()
         expect(page.locator(".day-event.is-past")).to_be_visible()
         jump = page.locator(".day-jump")
-        expect(jump).to_have_text(re.compile(r"^To-dos · 0 of \d+ ↓$"))
+        # A legacy plan's rows can't be ticked, so then the chip names the list without a count.
+        expect(jump).to_have_text("To-dos · 0 of 3 ↓" if canonical else "To-dos ↓")
         jump.click()
         expect(page.locator("#day-todos")).to_be_in_viewport()
         assert page.locator(".schedule-mode").bounding_box()["width"] > 300
@@ -727,7 +734,7 @@ def main():
             server = start_server(app)
             try:
                 check_top_bar(f"http://127.0.0.1:{server.server_port}")
-                check_day(f"http://127.0.0.1:{server.server_port}")
+                check_day(f"http://127.0.0.1:{server.server_port}", args.canonical)
                 check(
                     app,
                     f"http://127.0.0.1:{server.server_port}",

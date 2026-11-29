@@ -145,7 +145,9 @@ a ticked row keeps its note and tags until then. It means exactly what the eveni
 check-in's **Done** means (`TaskStore.complete_day`): a one-off task, even one
 spread over several workdays, becomes finished as a whole; a recurring task or
 habit is done only on that day. Habits save through `CustomStore.report`.
-A notice with **Undo** stays 5 seconds. Undo, or tapping the mark again
+A notice with **Undo** stays 5 seconds, longer while the keyboard is on Undo, and up
+to 15 seconds while it stays on the row just ticked, so Tab can reach Undo. In Day each
+row is a checkbox named by its title. Undo, or tapping the mark again
 later, restores exactly the state before the tap (for example Partial with its
 note), as long as nothing else changed the task since. A done mark that came
 from somewhere else (the secretary, the check-in) is reopened instead: that day

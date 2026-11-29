@@ -24,7 +24,9 @@ from goodmorning.records.task_store import TaskStore
 from goodmorning.web import language as ui
 from goodmorning.web.briefing_server import BrowserApp
 from goodmorning.web.schedule import (
+    cadence,
     compact,
+    day_checklist,
     day_event,
     day_schedule,
     saved_week,
@@ -613,6 +615,16 @@ class ScheduleTests(unittest.TestCase):
         # Events are never tickable and never count; rows are ticked whole.
         self.assertIn("0 of 3 done", markup)
         self.assertEqual(markup.count('class="tl-row task-tick"'), 3)
+        # Each Day row is a checkbox named by its title alone; its state carries done or not.
+        self.assertRegex(
+            markup,
+            r'<button class="tl-row task-tick" role="checkbox" aria-checked="false" '
+            r'aria-label="Pick up a parcel" id="tick-2026-10-13-task_\w+" type="button" disabled',
+        )
+        self.assertNotIn(
+            'aria-label="Mark “Pick up a parcel” done"',
+            markup.split('id="day-todos"')[1],
+        )
         self.assertIn('href="/schedule?week=0"', markup)
         # The view changes only when an event's state does, not every minute.
         self.app.now = lambda: datetime(2026, 10, 13, 12, 1, tzinfo=UTC)
@@ -638,6 +650,53 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("10月13日星期二", translated)
         self.assertIn("进行中", translated)
         self.assertIn("10月13日周二", translated)
+        self.assertIn("现在 · 13:00", translated)
+
+    def test_all_done_mentions_routines_only_with_one_and_counts_only_tickable_rows(
+        self,
+    ):
+        def row(text, done=True, **extra):
+            return {
+                "text": text,
+                "done": done,
+                "section": "flexible",
+                "tickable": True,
+                "task_id": "task_" + text,
+                "revision": 1,
+                **extra,
+            }
+
+        def checklist(*tasks):
+            return day_checklist(
+                {"today": "2026-10-13"},
+                {"date": "2026-10-13", "plan_error": False, "tasks": list(tasks)},
+            )
+
+        self.assertNotIn("Routines come back", checklist(row("parcel")))
+        self.assertIn(
+            "Routines come back on their next day.",
+            checklist(row("parcel"), row("stretch", category="routine")),
+        )
+        # A read-only row from a legacy plan can't be ticked today, so it is not part of the count.
+        markup = checklist(row("parcel"), row("legacy", done=False, tickable=False))
+        self.assertIn("All done for today", markup)
+        self.assertIn('aria-valuemax="1"', markup)
+
+    def test_cadence_names_weekly_and_every_few_days_in_both_languages(self):
+        for language, rule, label in (
+            ("en", {"interval_days": 1}, "Every day"),
+            ("en", {"interval_days": 3}, "Every 3 days"),
+            ("en", {"weekdays": [1]}, "Every Tuesday"),
+            ("en", {"weekdays": [0, 2, 4]}, "Every Mon, Wed, Fri"),
+            ("en", {"weekdays": [0, 1, 2, 3, 4]}, "Weekdays"),
+            ("zh-CN", {"interval_days": 3}, "每 3 天"),
+            ("zh-CN", {"weekdays": [1]}, "每周二"),
+            ("zh-CN", {"weekdays": [0, 2, 4]}, "每周一、周三、周五"),
+        ):
+            with self.subTest(language=language, rule=rule):
+                ui.CURRENT.set(language)
+                self.assertEqual(cadence(rule), label)
+        ui.CURRENT.set("en")
 
     def test_ended_cards_sit_above_the_now_line_in_instant_order(self):
         def rows(day, spans, now):
@@ -1171,7 +1230,8 @@ class TapToTickTests(unittest.TestCase):
         markup = snapshot(self.app, 0)["view"]
         self.assertRegex(
             markup,
-            r'<button id="tick-2026-10-13-task_\w+" class="task-state task-tick" type="button" disabled '
+            r'<button class="task-state task-tick" id="tick-2026-10-13-task_\w+" type="button" disabled '
+            r'data-tick-id="task_\w+" data-tick-date="2026-10-13" data-tick-revision="\d+" data-tick-done="false" '
             r'aria-label="Mark “Pick up a parcel” done"',
         )
         self.assertIn('aria-label="Mark “Review the outline” not done"', markup)

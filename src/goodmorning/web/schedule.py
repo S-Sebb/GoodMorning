@@ -441,8 +441,58 @@ def event_card(event, day, zone):
     )
 
 
+def task_state(task):
+    return task.get("status", "done" if task["done"] else "open")
+
+
+def due_label(task, day):
+    """The due or soft-target date; a deadline marker is the date itself and gets none unless timed."""
+    if not task.get("due_date") or (
+        task.get("marker") == "due" and not task.get("due_at")
+    ):
+        return ""
+    return ui.ui(
+        "Soft target: {date}" if task.get("due_soft") else "Due: {date}",
+        date=ui.human_dates(task.get("due_at") or task["due_date"], day),
+    )
+
+
+def task_icon(task):
+    kind, hint = task_kind(task)
+    hint = html.escape(ui.text(hint), quote=True)
+    return (
+        '<span class="task-icon is-'
+        + kind
+        + '" role="img" title="'
+        + hint
+        + '" aria-label="'
+        + hint
+        + '"></span>'
+    )
+
+
+def tick_attributes(task, day):
+    """What schedule.js needs to tick the row; it enables the control, so without JavaScript it stays read-only."""
+    task_id = html.escape(task["task_id"], quote=True)
+    return (
+        ' id="tick-'
+        + day
+        + "-"
+        + task_id
+        + '" type="button" disabled data-tick-id="'
+        + task_id
+        + '" data-tick-date="'
+        + day
+        + '" data-tick-revision="'
+        + str(task["revision"])
+        + '" data-tick-done="'
+        + str(bool(task["done"])).lower()
+        + '"'
+    )
+
+
 def task_card(task, day=None):
-    state = task.get("status", "done" if task["done"] else "open")
+    state = task_state(task)
     metadata = []
     if task.get("marker") == "due":
         metadata.append(
@@ -474,16 +524,8 @@ def task_card(task, day=None):
         metadata.append(
             '<small class="task-progress">' + ui.ui(state.capitalize()) + "</small>"
         )
-    if task.get("due_date") and (task.get("marker") != "due" or task.get("due_at")):
-        deadline = task.get("due_at") or task["due_date"]
-        metadata.append(
-            '<small class="task-deadline">'
-            + ui.ui(
-                "Soft target: {date}" if task.get("due_soft") else "Due: {date}",
-                date=ui.human_dates(deadline, day),
-            )
-            + "</small>"
-        )
+    if due := due_label(task, day):
+        metadata.append('<small class="task-deadline">' + due + "</small>")
     if (task.get("when") or {}).get("morning_before"):
         metadata.append(
             '<small class="task-trigger">'
@@ -508,27 +550,14 @@ def task_card(task, day=None):
     )
     mark = "✓" if task["done"] else "○"
     if task.get("tickable"):
-        # Enabled by schedule.js; without JavaScript the mark stays read-only.
         action = (
             "Mark “{task}” not done" if task["done"] else "Mark “{task}” done"
         ).format(task=task["text"])
         mark = (
-            '<button id="tick-'
-            + day
-            + "-"
-            + html.escape(task["task_id"], quote=True)
-            + '" class="task-state task-tick" type="button" disabled aria-label="'
+            '<button class="task-state task-tick"'
+            + tick_attributes(task, day)
+            + ' aria-label="'
             + html.escape(action, quote=True)
-            + '"'
-            ' data-tick-id="'
-            + html.escape(task["task_id"], quote=True)
-            + '" data-tick-date="'
-            + day
-            + '"'
-            ' data-tick-revision="'
-            + str(task["revision"])
-            + '" data-tick-done="'
-            + str(bool(task["done"])).lower()
             + '">'
             + mark
             + "</button>"
@@ -541,16 +570,7 @@ def task_card(task, day=None):
             + mark
             + "</span>"
         )
-    kind, hint = task_kind(task)
-    icon = (
-        '<span class="task-icon is-'
-        + kind
-        + '" role="img" title="'
-        + html.escape(ui.text(hint), quote=True)
-        + '" aria-label="'
-        + html.escape(ui.text(hint), quote=True)
-        + '"></span>'
-    )
+    icon = task_icon(task)
     tip = ' title="' + html.escape(detail, quote=True) + '"' if detail else ""
     return (
         '<li class="schedule-task is-'
@@ -1099,10 +1119,8 @@ def now_line(zone, now):
     # schedule.js sets the time from each check; the line moves only when an event's state does.
     return (
         '<li class="day-now">'
-        + ui.ui("Now")
-        + ' · <span class="day-now-time">'
-        + now.astimezone(ZoneInfo(zone)).strftime("%H:%M")
-        + "</span></li>"
+        + ui.ui("Now · {time}", time=now.astimezone(ZoneInfo(zone)).strftime("%H:%M"))
+        + "</li>"
     )
 
 
@@ -1116,16 +1134,9 @@ def checklist_row(task, day, kind):
         meta.append(
             '<span class="tl-lead" data-content>' + html.escape(lead) + "</span>"
         )
-    if task.get("due_date") and task.get("marker") != "due":
-        meta.append(
-            "<span>"
-            + ui.ui(
-                "Soft target: {date}" if task.get("due_soft") else "Due: {date}",
-                date=ui.human_dates(task.get("due_at") or task["due_date"], day),
-            )
-            + "</span>"
-        )
-    state = task.get("status", "done" if task["done"] else "open")
+    if due := due_label(task, day):
+        meta.append("<span>" + due + "</span>")
+    state = task_state(task)
     if state in ("partial", "blocked") and not task["done"]:
         meta.append('<span class="tl-tag">' + ui.ui(state.capitalize()) + "</span>")
     if task["section"] == "nice-to-do":
@@ -1133,17 +1144,12 @@ def checklist_row(task, day, kind):
     note = " · ".join(
         value for value in (task.get("detail"), task.get("report_detail")) if value
     )
-    icon, hint = task_kind(task)
     text = (
         '<span class="tl-check">'
         + CHECK
-        + '</span><span class="tl-text"><span class="tl-title"><span class="task-icon is-'
-        + icon
-        + '" role="img" title="'
-        + html.escape(ui.text(hint), quote=True)
-        + '" aria-label="'
-        + html.escape(ui.text(hint), quote=True)
-        + '"></span><span class="task-title" data-content>'
+        + '</span><span class="tl-text"><span class="tl-title">'
+        + task_icon(task)
+        + '<span class="task-title" data-content>'
         + html.escape(task["text"])
         + "</span></span>"
         + ('<span class="tl-meta">' + "".join(meta) + "</span>" if meta else "")
@@ -1164,28 +1170,17 @@ def checklist_row(task, day, kind):
             + text
             + "</div></li>"
         )
-    action = (
-        "Mark “{task}” not done" if task["done"] else "Mark “{task}” done"
-    ).format(task=task["text"])
-    # Enabled by schedule.js; without JavaScript the row stays read-only.
+    # The whole row is a checkbox named by its title; its state says done, so the name holds no action.
     return (
         '<li class="'
         + classes
-        + '"><button id="tick-'
-        + day
-        + "-"
-        + html.escape(task["task_id"], quote=True)
-        + '" class="tl-row task-tick" type="button" disabled aria-label="'
-        + html.escape(action, quote=True)
-        + '" data-tick-id="'
-        + html.escape(task["task_id"], quote=True)
-        + '" data-tick-date="'
-        + day
-        + '" data-tick-revision="'
-        + str(task["revision"])
-        + '" data-tick-done="'
+        + '"><button class="tl-row task-tick" role="checkbox" aria-checked="'
         + str(bool(task["done"])).lower()
-        + '">'
+        + '" aria-label="'
+        + html.escape(task["text"], quote=True)
+        + '"'
+        + tick_attributes(task, day)
+        + ">"
         + text
         + "</button></li>"
     )
@@ -1239,7 +1234,12 @@ def day_checklist(data, day):
             if checklist_kind(task) != "deadline" and not task.get("closed")
         ]
         rows.sort(key=lambda row: row[1] != "routine")
-        counted = [task for task, _ in rows if task["section"] != "nice-to-do"]
+        # Read-only rows today (a legacy markdown plan) can't be ticked, so they don't count.
+        counted = [
+            task
+            for task, _ in rows
+            if task["section"] != "nice-to-do" and (task.get("tickable") or future)
+        ]
         done = sum(bool(task["done"]) for task in counted)
         everything = bool(counted) and done == len(counted)
         open_rows = "".join(
@@ -1299,9 +1299,11 @@ def day_checklist(data, day):
                 head
                 + (
                     '<div class="tl-all"><p>'
-                    + ui.ui("Routines come back tomorrow.")
+                    + ui.ui("Routines come back on their next day.")
                     + "</p></div>"
-                    if everything and today
+                    if everything
+                    and today
+                    and any(kind == "routine" for _, kind in rows)
                     else ""
                 )
                 + ('<ul class="tl-list">' + open_rows + "</ul>" if open_rows else "")

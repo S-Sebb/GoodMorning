@@ -115,15 +115,17 @@ function scheduleDay() {
   if (fold) { fold.setAttribute('aria-expanded', scheduleDoneOpen); scheduleView.querySelector('.tl-done').hidden = !scheduleDoneOpen; }
   scheduleClock();
   const list = scheduleView.querySelector('.tl');
-  const counted = [...(list?.querySelectorAll('.tl-item:not(.is-optional)') || [])];
+  const rows = [...(list?.querySelectorAll('.tl-item:not(.is-optional)') || [])];
   const jump = scheduleView.querySelector('.day-jump');
   const head = list?.querySelector('.tl-head');
-  if (!jump || !counted.length) return;
+  // Future days are read-only and show no progress.
+  if (!jump || !rows.length || list.querySelector('.tl-future')) return;
+  // As on the server, rows that can't be ticked today (a legacy plan) don't count.
+  const counted = rows.filter(row => !row.classList.contains('is-ro'));
   const done = counted.filter(row => row.classList.contains('is-done')).length;
   const total = counted.length;
-  // Future days are read-only and show no progress.
-  if (counted[0].classList.contains('is-ro') && !head) return;
   jump.hidden = false;
+  if (!total) { scheduleText(jump, 'To-dos ↓'); return; }
   scheduleText(jump, 'To-dos · {done} of {total} ↓', {done, total});
   if (!head) return;
   head.classList.toggle('is-all', done === total);
@@ -137,8 +139,8 @@ function scheduleDay() {
 }
 
 function scheduleClock() {
-  const time = scheduleView.querySelector('.day-now-time');
-  if (time && scheduleChecked) time.textContent = scheduleChecked;
+  const line = scheduleView.querySelector('.day-now bdi');
+  if (line && scheduleChecked) scheduleText(line, 'Now · {time}', {time: scheduleChecked});
 }
 
 // Rows never move under the finger: a tap flips its row in place, and the list settles into its new
@@ -161,11 +163,14 @@ function markTick(button, done, revision) {
   const title = row.querySelector('.task-title').textContent;
   button.dataset.tickDone = String(done);
   if (revision !== undefined) button.dataset.tickRevision = revision;
-  const label = done ? 'Mark “{task}” not done' : 'Mark “{task}” done';
-  button.dataset.uiAriaLabel = label.replace('{task}', title);
-  button.setAttribute('aria-label', goodmorningT(label, {task: title}));
-  if (row.classList.contains('tl-item')) row.classList.toggle('is-done', done);
-  else {
+  if (row.classList.contains('tl-item')) {
+    // A Day row is a checkbox named by its title; only its state changes.
+    button.setAttribute('aria-checked', String(done));
+    row.classList.toggle('is-done', done);
+  } else {
+    const label = done ? 'Mark “{task}” not done' : 'Mark “{task}” done';
+    button.dataset.uiAriaLabel = label.replace('{task}', title);
+    button.setAttribute('aria-label', goodmorningT(label, {task: title}));
     // A week row keeps its saved state (Partial, Blocked) to show again when unticked.
     row.dataset.saved ??= row.className;
     row.className = done ? 'schedule-task is-done' : row.dataset.saved.includes('is-done') ? 'schedule-task is-open' : row.dataset.saved;
@@ -212,10 +217,13 @@ function tickNotice(title, saved, button) {
   if (scheduleNotice) clearTimeout(scheduleNotice.timer);
   scheduleNotice = own;
   notice.replaceChildren(message, undo);
-  // Stay while the Undo button has keyboard focus.
+  // Stay while the keyboard is on Undo; and for up to 15 seconds while it stays on the row just ticked,
+  // from which Tab reaches Undo only after every open row. Only keyboard focus holds it (:focus-visible),
+  // as a click leaves focus on the row too. After that the list settles.
+  const until = Date.now() + 15000;
   const hide = () => {
     if (own !== scheduleNotice) return;
-    if (notice.contains(document.activeElement)) { own.timer = setTimeout(hide, 2000); return; }
+    if (notice.contains(document.activeElement) || (button.matches(':focus-visible') && Date.now() < until)) { own.timer = setTimeout(hide, 2000); return; }
     closeNotice(own);
   };
   own.timer = setTimeout(hide, 5000);
