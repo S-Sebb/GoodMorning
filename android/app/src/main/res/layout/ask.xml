@@ -81,15 +81,18 @@
             android:layout_marginTop="6dp"
             android:textSize="13sp" />
 
-        <!-- Full width and wrapping, so a long change such as a language name stays readable. -->
+        <!-- Full width and wrapping, so a long change such as a language name stays readable; at most three
+             lines, so Not now below it always stays on screen. -->
         <TextView
             android:id="@+id/confirm_apply"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:clickable="true"
+            android:ellipsize="end"
             android:focusable="true"
             android:gravity="center"
+            android:maxLines="3"
             android:minHeight="48dp"
             android:paddingHorizontal="16dp"
             android:paddingVertical="10dp"

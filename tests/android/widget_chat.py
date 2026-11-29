@@ -765,7 +765,7 @@ CONFIRM = {
         ("unlink_phone", "Pixel 8", "取消关联 Pixel 8", "改好了。"),
     ],
 }
-ROW = {"en": "{} · Tap to confirm", "zh-CN": "{} · 点一下确认"}
+ROW = {"en": "{} · Tap to confirm ›", "zh-CN": "{} · 点一下确认 ›"}
 TITLE = {"en": "{}?", "zh-CN": "{}？"}
 LATER = {"en": "Not now", "zh-CN": "先不用"}
 
@@ -804,16 +804,30 @@ def confirm(device, fake, check):
                 return row, title
 
             row, title = open_panel()
+            # Not now must show under the button, however long the change's label.
+            later = device.find(lambda text: text == LATER[language], timeout=5)
+            time.sleep(1)  # Ask's window animation ends before the screenshot.
+            # A clipped button is still in the tree: it must have its full 48dp height.
+            density = int(re.findall(r"\d+", device.shell("wm density"))[-1]) / 160
+            device.shell("uiautomator dump /sdcard/gm-ui.xml >/dev/null", check=False)
+            raw = device.run("exec-out", "cat", "/sdcard/gm-ui.xml", check=False)
+            shown = re.search(
+                r'id/confirm_later"[^>]*bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"', raw
+            )
+            later = (
+                later
+                if shown and int(shown[2]) - int(shown[1]) >= 47 * density
+                else None
+            )
             device.screenshot(f"confirm-panel-{tag}")
             check(
-                f"widget ({tag}) shows the row, and Ask opens with its confirmation",
-                row is not None and title is not None,
+                f"widget ({tag}) shows the row, and Ask opens with its confirmation and Not now",
+                row is not None and title is not None and later is not None,
                 f"saw {device.texts()[:10]}",
             )
             if not title:
                 device.shell("input keyevent KEYCODE_BACK")
                 continue
-            later = device.find(lambda text: text == LATER[language], timeout=5)
             if later:
                 device.tap(later)
             gone = (

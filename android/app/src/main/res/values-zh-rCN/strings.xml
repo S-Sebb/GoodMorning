@@ -63,7 +63,7 @@
     <string name="ask_remove">移除 %1$s</string>
     <string name="ask_unreadable">没能读取“%1$s”。移除它，或者重新添加一次吧。</string>
     <string name="ask_failed_closed">消息没能发出去，在聊天小组件里重新写一遍吧。</string>
-    <string name="chat_confirm_row">%1$s · 点一下确认</string>
+    <string name="chat_confirm_row">%1$s · 点一下确认 ›</string>
     <string name="confirm_language">把网站语言改成 %1$s</string>
     <string name="confirm_notifications_off">关掉 %1$s 上的通知</string>
     <string name="confirm_unlink">取消关联 %1$s</string>

@@ -106,6 +106,10 @@ public class AskActivity extends Activity {
         setContentView(R.layout.ask);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // The card's own width, fixed: a wrap-content dialog measured wrapping text wider than it laid it out,
+        // clipping what follows it (Not now under a two-line confirm button).
+        getWindow().setLayout(Math.min(findViewById(R.id.card).getMinimumWidth(),
+                getResources().getDisplayMetrics().widthPixels), ViewGroup.LayoutParams.WRAP_CONTENT);
         style();
         JSONObject latest = Sync.cached(this).optJSONObject("chat");
         String latestId = latest == null || latest.optString("id").isEmpty() ? null : latest.optString("id");
