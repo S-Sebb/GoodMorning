@@ -1486,6 +1486,76 @@ class ChatTests(unittest.TestCase):
                 {"id": "e" * 32, "text": "x", "reason": "refused", "created": 1.0},
             )
 
+    def test_a_first_message_reported_dropped_while_still_arriving_takes_its_conversation_over(
+        self,
+    ):
+        # Its dispatch timed out at the gateway, which reported it dropped; then it arrived after all.
+        self.chats.drop(
+            self.id,
+            {
+                "id": self.id,
+                "mode": "secretary",
+                "text": "Hello",
+                "reason": "refused",
+                "created": time.time() - 60,
+            },
+        )
+        self.assertEqual(self.start(), {"chat": self.id})
+        self.assertEqual(len(self.chats.items), 1)
+        messages = self.chats.status(self.id)["messages"]
+        self.assertEqual(
+            [(entry["role"], entry.get("kind"), entry["text"]) for entry in messages][
+                :1
+            ],
+            [("user", None, "Hello")],
+        )
+        self.assertNotIn("undelivered", [entry.get("kind") for entry in messages])
+        self.assertTrue(self.chamber.calls)
+
+    def test_a_message_the_queue_held_back_compares_by_when_it_reached_the_gateway(
+        self,
+    ):
+        # Queued at 100 behind another message queued at 200 that was then dropped: the earlier one
+        # reaches the backend later, but that doesn't hide the later one's notice.
+        self.start()
+        self.chats.items[self.id]["state"] = "idle"
+        self.chats.send(self.id, {"id": "b" * 32, "text": "Earlier"}, arrived=100.0)
+        self.chats.items[self.id]["state"] = "idle"
+        self.chats.items[self.id]["created"] = 50.0
+        self.chats.drop(
+            self.id,
+            {"id": "c" * 32, "text": "Later", "reason": "expired", "created": 200.0},
+        )
+        self.assertEqual(self.chats.items[self.id]["dropped"]["text"], "Later")
+        # A message that reached the gateway after the dropped one still hides it.
+        self.chats.items[self.id].pop("dropped")
+        self.chats.drop(
+            self.id,
+            {"id": "c" * 32, "text": "Later", "reason": "expired", "created": 90.0},
+        )
+        self.assertNotIn("dropped", self.chats.items[self.id])
+
+    def test_a_dropped_message_that_failed_to_save_is_saved_on_the_retry(self):
+        self.start()
+        notice = {"id": "c" * 32, "text": "Later", "reason": "refused"}
+        notice["created"] = time.time() + 60
+        for chat in (self.id, "e" * 32):
+            body = notice | ({} if chat == self.id else {"mode": "secretary"})
+            with (
+                patch.object(self.chats, "save", side_effect=OSError("disk full")),
+                self.assertRaises(OSError),
+            ):
+                self.chats.drop(chat, body)
+            self.assertEqual(self.chats.drop(chat, body), {"chat": chat})
+        saved = json.loads(self.chats.path.read_text())
+        self.assertEqual(
+            [
+                saved[chat].get("dropped", {}).get("text")
+                for chat in (self.id, "e" * 32)
+            ],
+            ["Later", "Later"],
+        )
+
     def test_engine_retry_is_still_working(self):
         self.start()
         request = self.chamber.request

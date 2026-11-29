@@ -210,9 +210,10 @@ class Gateway:
         self.opener = build_opener(NoRedirect())
         self.generation_lock = threading.RLock()
         self.generation_inflight = set()
-        self.dispatching = (
-            set()
-        )  # (user, message ID) of queued chat sends this process is dispatching.
+        # Message keys of the queued chat sends this process is dispatching. Lock order: SQLite's write
+        # lock, then dispatch_lock; nothing else is ever taken while dispatch_lock is held.
+        self.dispatching = set()
+        self.dispatch_lock = threading.Lock()
         self.dropped_ready = (
             threading.Event()
         )  # Wakes report_forever when a notice is recorded.
@@ -295,7 +296,10 @@ class Gateway:
         )
         if (
             method == "POST"
-            and parsed.path in ("/api/generate", "/api/regenerate")
+            and (
+                parsed.path in ("/api/generate", "/api/regenerate")
+                or re.fullmatch(r"/api/chats(?:/[a-f0-9]{32}/messages)?", parsed.path)
+            )
             and REQUESTED_AT.get() is not None
         ):
             forwarded["X-GoodMorning-Requested-At"] = str(REQUESTED_AT.get())
@@ -1464,9 +1468,7 @@ class Gateway:
         dropped = self._read_list(db, DROPPED_KEY)
         for entry in entries:
             if not any(
-                same["user"] == entry["user"]
-                and same["body"]["id"] == entry["body"]["id"]
-                for same in dropped
+                self._message_key(same) == self._message_key(entry) for same in dropped
             ):
                 dropped.append(
                     {
@@ -1489,6 +1491,13 @@ class Gateway:
         self.dropped_ready.set()
 
     @staticmethod
+    def _message_key(entry):
+        """A queued chat message, in a queue, dispatch or dropped record: the same message ID may
+        belong to another conversation."""
+        chat = entry["chat"] if "chat" in entry else entry["candidate"]["chat"]
+        return entry["user"], chat, entry["body"]["id"]
+
+    @staticmethod
     def _give_up(entry, why):
         # IDs and times only: never the message's words or file names.
         logging.getLogger(__name__).warning(
@@ -1503,14 +1512,14 @@ class Gateway:
     def _settle_dispatching(self, db, entry, dropped):
         """Ends a queued chat send's dispatch record, in the same transaction that records it as
         dropped when its backend refused it."""
-        key = (entry["user"], entry["body"]["id"])
+        key = self._message_key(entry)
         self._write_list(
             db,
             DISPATCHING_KEY,
             [
                 same
                 for same in self._read_list(db, DISPATCHING_KEY)
-                if (same["user"], same["body"]["id"]) != key
+                if self._message_key(same) != key
             ],
         )
         if dropped:
@@ -1521,11 +1530,11 @@ class Gateway:
         not have the message, so report it as dropped and let that backend's own record decide."""
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            with self.generation_lock:
+            with self.dispatch_lock:
                 left = [
                     entry
                     for entry in self._read_list(db, DISPATCHING_KEY)
-                    if (entry["user"], entry["body"]["id"]) not in self.dispatching
+                    if self._message_key(entry) not in self.dispatching
                 ]
             for entry in left:
                 self._settle_dispatching(db, entry, True)
@@ -1535,6 +1544,7 @@ class Gateway:
         never a request's: a stalled backend waits out its own short timeout and back-off alone.
         A notice is forgotten only once its backend confirms it stored it."""
         now = time.time() if now is None else now
+        started = time.monotonic()
         self._recover_dispatching()
         with self.accounts.db() as db:
             dropped = self._read_list(db, DROPPED_KEY)
@@ -1565,7 +1575,7 @@ class Gateway:
                     entry["host"],
                     "/api/chats/" + entry["chat"] + "/dropped",
                     "POST",
-                    json.dumps(report).encode(),
+                    json.dumps(report, ensure_ascii=False).encode(),
                     {},
                     internal=True,
                     timeout=DROPPED_CALL_SECONDS,
@@ -1577,26 +1587,27 @@ class Gateway:
                 self.dropped_backoff.pop(user, None)
                 self._forget_dropped(entry)
             else:
+                self._forget_dropped(entry, retry=True)
                 wait = self.dropped_backoff.get(user, (0, 0))[1]
                 wait = min(
                     max(wait * 2, DROPPED_BACKOFF_SECONDS[0]),
                     DROPPED_BACKOFF_SECONDS[1],
                 )
-                self.dropped_backoff[user] = (now + wait, wait)
+                # From the failure, which may come a whole call timeout into the pass.
+                failed = now + time.monotonic() - started
+                self.dropped_backoff[user] = (failed + wait, wait)
 
-    def _forget_dropped(self, entry):
-        key = (entry["user"], entry["body"]["id"])
+    def _forget_dropped(self, entry, retry=False):
+        """Removes a notice; one to `retry` goes to the back, so a notice its backend keeps refusing
+        never holds up that account's others."""
+        key = self._message_key(entry)
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            self._write_list(
-                db,
-                DROPPED_KEY,
-                [
-                    same
-                    for same in self._read_list(db, DROPPED_KEY)
-                    if (same["user"], same["body"]["id"]) != key
-                ],
-            )
+            dropped = self._read_list(db, DROPPED_KEY)
+            kept = [same for same in dropped if self._message_key(same) != key]
+            if retry:
+                kept += [same for same in dropped if self._message_key(same) == key]
+            self._write_list(db, DROPPED_KEY, kept)
 
     def dispatch_generation(self, candidate, path, raw, headers):
         encoded = json.dumps(candidate, separators=(",", ":"))
@@ -1778,9 +1789,9 @@ class Gateway:
                 head = queue.pop(0)
                 self._take_slot(db, head["candidate"])
                 self._write_queue(db, queue)
-                sending = (head["user"], head["body"].get("id"))
-                if head["kind"] == "chat":
-                    with self.generation_lock:
+                sending = self._message_key(head) if head["kind"] == "chat" else None
+                if sending:
+                    with self.dispatch_lock:
                         self.dispatching.add(sending)
                     self._write_list(
                         db,
@@ -1792,7 +1803,7 @@ class Gateway:
             except Exception:  # noqa: BLE001
                 return  # Uncertain dispatch keeps its reservation and blocks the line.
             finally:
-                with self.generation_lock:
+                with self.dispatch_lock:
                     self.dispatching.discard(sending)
             self.reconcile_ticket()
             with self.accounts.db() as db:

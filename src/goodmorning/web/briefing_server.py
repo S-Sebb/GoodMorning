@@ -59,6 +59,7 @@ from .avatar_images import (
 from .bridge_json import read_json
 from .briefing_chat import (
     AVATAR_FILES,
+    DROPPED_BODY_BYTES,
     Chats,
     avatar_id,
     avatar_widget,
@@ -80,10 +81,12 @@ from .chat_uploads import (
     expire_forever,
     upload_name,
 )
+from .generation_clock import timestamp
 from .quick_notes import Notes
 from .release import VERSION, acknowledge_version, release_info
 from .session_inventory import job_session_title
 
+DROPPED_ROUTE = re.compile(r"/api/chats/([a-f0-9]{32})/dropped")
 DESK_ART = '<svg viewBox="0 0 64 64" width="64" height="64" fill="none" aria-hidden="true"><rect x="15" y="8" width="36" height="48" rx="7" fill="var(--surface)" stroke="currentColor" stroke-width="1.5"/><path d="M24 19h18M24 25h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".4"/><circle cx="27" cy="36" r="1.5" fill="currentColor"/><circle cx="39" cy="36" r="1.5" fill="currentColor"/><path d="M28 43q5 5 10 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
 
 # Waiting-page labels for the step the job helper recorded: collecting a section's
@@ -1059,8 +1062,6 @@ class BrowserApp:
                 "model": site_models.current(),
                 "created": time.time(),
             }
-            from .generation_clock import timestamp
-
             started = (
                 requested_at
                 if requested_at is not None
@@ -2041,6 +2042,13 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 selected = site_colors.read(app.runtime)
             site_colors.CURRENT.set(selected)
 
+        def arrived(self):
+            """When a queued message reached the gateway, which only the gateway can say."""
+            value = (
+                self.headers.get("X-GoodMorning-Requested-At") if gateway_key else None
+            )
+            return timestamp(float(value)) if value else None
+
         def authorized(self, mutation=False):
             if gateway_key:
                 # The public gateway authenticates sessions and checks per-session CSRF.
@@ -2495,7 +2503,12 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         201,
                     )
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 20000 or (
+                limit = (
+                    DROPPED_BODY_BYTES
+                    if gateway_key and DROPPED_ROUTE.fullmatch(path)
+                    else 20000
+                )
+                if not 0 < length <= limit or (
                     not form and self.headers.get("Content-Type") != "application/json"
                 ):
                     raise ValueError("Invalid input")
@@ -2632,7 +2645,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             )
                         raise
                 if path == "/api/chats":
-                    return self.respond(app.chats.start(body), 202)
+                    return self.respond(app.chats.start(body, self.arrived()), 202)
                 if path == "/api/briefing-reminders/lines":
                     return self.respond(app.reminders.start(body), 202)
                 if path == "/api/notes":
@@ -2650,8 +2663,10 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond({"avatar": app.set_avatar(body["avatar"])})
                 chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})/messages", path)
                 if chat:
-                    return self.respond(app.chats.send(chat[1], body), 202)
-                dropped = re.fullmatch(r"/api/chats/([a-f0-9]{32})/dropped", path)
+                    return self.respond(
+                        app.chats.send(chat[1], body, self.arrived()), 202
+                    )
+                dropped = DROPPED_ROUTE.fullmatch(path)
                 if dropped:
                     # Only the gateway reports what its queue dropped; a local page never can.
                     if not gateway_key:

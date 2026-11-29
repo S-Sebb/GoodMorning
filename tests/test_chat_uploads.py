@@ -785,6 +785,43 @@ class UploadHTTPTests(unittest.TestCase):
         )
         self.assertEqual(status, 403)
 
+    def test_the_largest_valid_dropped_message_notice_reaches_its_backend(self):
+        from goodmorning.web.briefing_chat import DROPPED_BODY_BYTES
+
+        chat = "c" * 32
+        # JSON's longest form of a character, everywhere a notice has words.
+        notice = {
+            "id": chat,
+            "mode": "secretary",
+            "text": "\x01" * 8000,
+            "reason": "expired",
+            "created": time.time(),
+            "attachments": [
+                {"id": format(index, "032x"), "name": "\x01" * 240, "size": 1}
+                for index in range(100)
+            ],
+        }
+        raw = json.dumps(notice, ensure_ascii=False).encode()
+        self.assertGreater(len(raw), 20000)
+        path = "/api/chats/" + chat + "/dropped"
+        status, _, data = self.fixture.gateway.proxy(
+            self.fixture.id, "gm.example.test", path, "POST", raw, {}, internal=True
+        )
+        self.assertEqual((status, json.loads(data)), (200, {"chat": chat}), data)
+        self.assertEqual(
+            len(self.app.chats.status(chat)["messages"][-1]["attachments"]), 100
+        )
+        status, _, _ = self.fixture.gateway.proxy(
+            self.fixture.id,
+            "gm.example.test",
+            path,
+            "POST",
+            raw + b" " * DROPPED_BODY_BYTES,
+            {},
+            internal=True,
+        )
+        self.assertEqual(status, 400)
+
     def test_a_failed_attachment_check_keeps_its_status(self):
         self.fixture.permanent()
         status, entry = self.request_upload()
