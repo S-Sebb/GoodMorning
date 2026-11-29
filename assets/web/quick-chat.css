@@ -13,7 +13,11 @@ body:has(#quick-chat-launcher:not([hidden])) .back-to-top { right: calc(max(24px
    main and the tiles measure the corner (--quick-chat-corner, beyond the gutter) against the same page width. */
 @media (min-width: 701px) {
   #quick-chat #quick-chat-launcher { max-width: 200px; }
-  body:has(#quick-chat):has(main .briefing-section) { container-type: inline-size; }
+  /* Not on briefing pages, which reserve no corner: a container on the body can become the containing block of
+     the fixed activity card and quick chat, pushing them off screen (#422). flow-root keeps the containment's other
+     effect there: the last section's margin stays inside the body and its scene instead of a bare band below it. */
+  body:not(.briefing-letter):has(#quick-chat):has(main .briefing-section) { container-type: inline-size; }
+  body.briefing-letter:has(#quick-chat):has(main .briefing-section) { display: flow-root; }
   body:has(#quick-chat) main:has(.briefing-section) { --quick-chat-corner: max(0px, max(24px, env(safe-area-inset-right)) + 224px - max(0px, (100cqw - 1440px) / 2) - var(--content-gutter) - var(--safe-right)); padding-right: calc(var(--content-gutter) + var(--safe-right) + var(--quick-chat-corner)); }
   body:has(#quick-chat) main:has(.briefing-section) > .week-picker { margin-right: calc(-1 * var(--quick-chat-corner)); }
   body:has(#quick-chat-launcher:not([hidden])) .back-to-top { right: calc(max(24px, env(safe-area-inset-right)) + 4px); bottom: max(92px, calc(env(safe-area-inset-bottom) + 84px)); }

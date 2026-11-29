@@ -980,6 +980,8 @@ class BrowserApp:
         text = re.sub(
             r'<div class="briefing-tools">.*?</div>', "", text, count=1, flags=re.DOTALL
         )
+        # The app card needs the network to download or link anything.
+        text = re.sub(r'<aside class="app-card".*?</aside>', "", text, flags=re.DOTALL)
         text = text.replace('href="briefing.css"', 'href="/briefing.css"').replace(
             'src="briefing.js"', 'src="/briefing.js"'
         )

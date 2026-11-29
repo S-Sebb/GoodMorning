@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from benchmarks.briefing_format import compact, fixtures
 
 from goodmorning.briefings import briefing_document as native
+from goodmorning.briefings import briefing_layout as layout
 from goodmorning.briefings import briefing_web as web
 from goodmorning.records import state
 from goodmorning.web.briefing_server import BrowserApp
@@ -861,10 +863,30 @@ class DocumentTests(unittest.TestCase):
             "17:53",
             "wx-chart combined",
             'href="https://open-meteo.com/en/docs?latitude=1#api_response"',
-            ">CAMS</a>",
+            'aria-label="Source: CAMS"',
         ):
             self.assertIn(value, page)
         self.assertEqual(page.count("<figure"), 1)  # AQI is never a chart.
+        # Each tile opens with a decorative icon: a thermometer, rain on a wet day, a leaf and the AQI level's dot.
+        labels = re.findall(r'<span class="wx-label">(.*?)</span><b', page)
+        self.assertEqual(len(labels), 3, labels)
+        for label, symbol in zip(labels, ("thermometer", "rain", "leaf")):
+            self.assertIn(layout.ICONS[symbol], label)
+            self.assertIn('aria-hidden="true"', label)
+        self.assertIn('data-ui-text="Precipitation">Precipitation', labels[1])
+        self.assertIn('class="aqi-dot aqi-0" aria-hidden="true"', labels[2])
+        # A dry day shows a sun instead.
+        dry = self.weather_frame()
+        for hour in dry["hours"]:
+            hour[1] = 5
+        weather[2] = dry
+        dry_page = web.edition(
+            native.parse(native.encode(doc)), DATE, "gm", {"gm": True}
+        )
+        rain_label = re.findall(r'<span class="wx-label">(.*?)</span><b', dry_page)[1]
+        self.assertIn(layout.ICONS["sun"], rain_label)
+        self.assertIn(">Dry</bdi>", dry_page)
+        weather[2] = self.weather_frame()
         self.assertNotIn(
             "style=", page.split("wx-stats", 1)[1].split("</section>", 1)[0]
         )  # The page CSP blocks inline styles.
@@ -873,17 +895,18 @@ class DocumentTests(unittest.TestCase):
 
         token = ui.CURRENT.set("zh-CN")
         try:
-            self.assertIn(
-                "今日最高 · 最低 10°",
-                web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True}),
+            page = web.edition(
+                native.parse(native.encode(doc)), DATE, "gm", {"gm": True}
             )
+            self.assertIn("今日最高 · 最低 10°", page)
+            self.assertIn(">降水</bdi>", page)
         finally:
             ui.CURRENT.reset(token)
         weather[2] = self.weather_frame(start="2034-03-17T18:00", past=5, air=None)
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
         for value in ("From 09:00", "19:36", '<b class="wx-big">–</b>', "Unavailable"):
             self.assertIn(value, page)
-        self.assertNotIn(">CAMS</a>", page)
+        self.assertNotIn("Source: CAMS", page)
         # Only the last hour ahead: the numbers come from that hour alone.
         weather[2] = self.weather_frame(past=17)
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})

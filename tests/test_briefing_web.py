@@ -154,8 +154,9 @@ class BrowserBriefingTests(unittest.TestCase):
 
     def test_sections_carry_their_icon_and_name_without_a_jump_row(self):
         page = web.edition(json.loads(GM), "2026-10-10", "gm", {"gm": True})
+        # The grid places them by column (#422), so only the set is fixed here.
         self.assertEqual(
-            re.findall(r'id="(section-\d+)"', page),
+            sorted(re.findall(r'id="(section-\d+)"', page)),
             ["section-1", "section-2", "section-3", "section-4"],
         )
         self.assertEqual(

@@ -338,9 +338,9 @@ def main():
                 )
                 assert background(morning) == background(chat)
                 expect(morning.locator(".briefing-section").first).to_have_css(
-                    # Cards fade from the scheme wash into its surface.
-                    "background-image",
-                    re.compile(re.escape("rgb(255, 251, 245)") + " 96px"),
+                    # Cards are the scheme's surface, so they lift off the scene (#422).
+                    "background-color",
+                    "rgb(255, 251, 245)",
                 )
                 morning.screenshot(
                     path=str(artifacts / "warm-morning-full.png"), full_page=True
@@ -370,8 +370,8 @@ def main():
                     assert "/" + scheme in stars(morning) and "#" not in stars(morning)
                     expect(morning.locator(".briefing-section").first).to_have_css(
                         # Cards fade from the scheme wash into its surface.
-                        "background-image",
-                        re.compile(re.escape(surface) + " 96px"),
+                        "background-color",
+                        surface,
                     )
                     morning.reload()
                     expect(morning.locator("html")).to_have_attribute(
@@ -499,8 +499,8 @@ def main():
                 ) == {"no-repeat"}
                 expect(evening.locator(".briefing-section").first).to_have_css(
                     # Cards fade from the scheme wash into its surface.
-                    "background-image",
-                    re.compile(re.escape("rgb(17, 28, 50)") + " 96px"),
+                    "background-color",
+                    "rgb(17, 28, 50)",
                 )
                 evening.locator(
                     "details.menu:has(#color-scheme-form) > summary"
@@ -549,8 +549,8 @@ def main():
                     )
                     expect(evening.locator(".briefing-section").first).to_have_css(
                         # Cards fade from the scheme wash into its surface.
-                        "background-image",
-                        re.compile(re.escape(surface) + " 96px"),
+                        "background-color",
+                        surface,
                     )
                     for width in (1440, 390):
                         evening.set_viewport_size({"width": width, "height": 1000})

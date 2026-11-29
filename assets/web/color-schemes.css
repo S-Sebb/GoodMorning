@@ -180,19 +180,19 @@ html[data-style="pixel"] #notify-menu #notification-status.notification-warning,
   /* Without the turning arrow, an accent ring marks the open menu. */
   .toolbar-row:has(#account-menu) .menu[open] > summary { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 }
-html[data-style="pixel"] :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) :is(.menu-panel .language-toolbar, .settings-menu-header > .menu-icon, .app-download, #app-link-code, #app-link-form button, .account-tools a, .account-tools button) { border-radius: 0; }
+html[data-style="pixel"] :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) :is(.menu-panel .language-toolbar, .settings-menu-header > .menu-icon, #app-link-code, #app-link-form button, .account-tools a, .account-tools button) { border-radius: 0; }
 /* Pixel selects draw their frame and drop shadow outside the box; keep them inside the card. */
 html[data-style="pixel"] :is(#language-form, #widget-theme-form) > select { width: calc(100% - 3 * var(--px)); }
 /* Linked phones: the download link under the heading, the code field beside its button. */
 #app-link-form { grid-template-columns: minmax(0, 1fr) max-content; align-items: center; column-gap: 8px; }
 #app-link-form > :not(#app-link-code, button[type="submit"]) { grid-column: 1 / -1; }
-#app-link-form .app-download { justify-self: start; display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 600; text-decoration: none; white-space: nowrap; }
-#app-link-form .app-download::before { content: ""; flex: none; width: 16px; height: 16px; background: url("icons/desk-phone.svg") center / contain no-repeat; }
-#app-link-form .app-download:hover { border-color: var(--accent); }
 /* Filled buttons use --accent-fill where a theme's accent is too light behind surface-coloured text (Warm). */
 :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) #app-link-form button[type="submit"] { width: auto; min-height: 44px; padding: 0 14px; background: var(--accent-fill, var(--accent)); border-color: var(--accent-fill, var(--accent)); color: var(--surface); font-weight: 600; }
 #app-link-form label[for="app-link-code"] { margin-top: 4px; }
-:is(#app-links, #notification-device-list):not(:empty) { border-top: 1px solid var(--line); padding-top: 6px; }
+/* Each phone or device is a row with the same air above and below its divider as the form's other rows (#422). */
+:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) :is(#app-links, #notification-device-list):not(:empty) { gap: 0; margin-top: 4px; border-top: 1px solid var(--line); }
+:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) :is(#app-links, #notification-device-list) li { padding: 12px 0; }
+:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) :is(#app-links, #notification-device-list) li + li { border-top: 1px solid var(--line); }
 /* Avatars: the four pictures, then the three uploads as one row of small picture buttons. */
 #avatar-settings .avatar-upload { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 4px; white-space: nowrap; }
 #avatar-settings .avatar-upload::before { content: ""; flex: none; width: 15px; height: 15px; background: var(--upload-icon) center / contain no-repeat; }

@@ -48,13 +48,31 @@ def display_heading(title, translate=False):
     return html.escape(base) + badge
 
 
+# The Glance grid: Weather and the to-dos on the left, the day's plans and the news on the right, each column packed
+# on its own. Phones stack the cards in RANK order, so what is happening today comes before what to do about it.
+LEFT = ("weather", "today", "tasks", "must-do", "nice-to-do")
+RIGHT = ("schedule", "tomorrow", "attention", "reminders", "news")
+RANK = {
+    "weather": 1,
+    "schedule": 2,
+    "tomorrow": 2,
+    "attention": 3,
+    "reminders": 3,
+    "today": 4,
+    "tasks": 4,
+    "must-do": 4,
+    "nice-to-do": 4,
+    "news": 5,
+}
+
+
 def section_markup(
     number, heading, content, layout, pending=False, kind="gm", count=""
 ):
     busy = ' data-pending="true" aria-busy="true"' if pending else ""
     badge = f'<small class="section-count">{count}</small>' if count else ""
     return (
-        f'<section id="section-{number}" class="briefing-section {layout}"{busy}><header><h2>{glance.section_icon(layout, kind)}'
+        f'<section id="section-{number}" class="briefing-section {layout} rank-{RANK.get(layout, 6)}"{busy}><header><h2>{glance.section_icon(layout, kind)}'
         f'<span class="section-name">{heading}</span></h2>{badge}</header><div class="section-body">{content}</div></section>'
     )
 
@@ -113,46 +131,34 @@ def section_body(section, document, images, date, kind):
     return "".join(parts)
 
 
-def weight(section):
+def grid(cards):
+    """(layout, markup, size) cards in two columns; any other section joins the column with less text so far.
+
+    A single column is used when one side would be empty."""
+    columns = ([], [])
+    sizes = [0, 0]
+    for layout, markup, size in cards:
+        side = 0 if layout in LEFT else 1 if layout in RIGHT else None
+        if side is None:
+            side = 0 if sizes[0] <= sizes[1] else 1
+        columns[side].append((RANK.get(layout, 6), markup))
+        sizes[side] += size
+    columns = [
+        "".join(markup for _, markup in sorted(c, key=lambda card: card[0]))
+        for c in columns
+    ]
+    if not all(columns):
+        return (
+            '<div class="glance-grid single"><div class="glance-col">'
+            + columns[0]
+            + columns[1]
+            + "</div></div>"
+        )
     return (
-        sum(len(rows(section, tag)) for tag in ("events", "actions", "errands"))
-        + 2 * len(rows(section, "decisions"))
-        or 1
+        '<div class="glance-grid">'
+        + "".join(f'<div class="glance-col">{column}</div>' for column in columns)
+        + "</div>"
     )
-
-
-def boards(cards):
-    """Schedule beside Tasks (or Today) on wide screens when their lengths are close; a much longer task list takes
-    the Reminders under the schedule instead of leaving a gap. Phones stack every card."""
-    out, index = [], 0
-    while index < len(cards):
-        (section, markup), following = cards[index], cards[index + 1 : index + 3]
-        if (
-            section[0] == "schedule"
-            and following
-            and following[0][0][0] in ("tasks", "today")
-        ):
-            a, b = weight(section), weight(following[0][0])
-            if b > 1.5 * a and len(following) > 1 and following[1][0][0] == "attention":
-                out.append(
-                    f'<div class="board stack">{markup}{following[0][1]}{following[1][1]}</div>'
-                )
-                index += 3
-                continue
-            if max(a, b) <= 3 * min(a, b):
-                lean = (
-                    " lean-left"
-                    if a > 1.5 * b
-                    else " lean-right"
-                    if b > 1.5 * a
-                    else ""
-                )
-                out.append(f'<div class="board{lean}">{markup}{following[0][1]}</div>')
-                index += 2
-                continue
-        out.append(markup)
-        index += 1
-    return "".join(out)
 
 
 def keep_whole(text):
@@ -203,15 +209,51 @@ def loading_body(layout):
     return f'<div class="section-loading loading-{layout}"><div class="section-loader" aria-hidden="true">{loader}</div><p class="section-loading-label">{ui.ui("Waiting its turn")}</p><div class="skeleton-lines" aria-hidden="true"><i></i><i></i><i></i></div></div>'
 
 
+# A phone showing the widgets: weather, schedule and news tiles over a few rows of the day.
+PHONE_MOCK = (
+    '<svg class="app-card-art" viewBox="0 0 64 112" aria-hidden="true" focusable="false">'
+    '<rect class="frame" x="2" y="2" width="60" height="108" rx="11"/><rect class="screen" x="6" y="9" width="52" height="94" rx="7"/>'
+    '<rect class="w1" x="10" y="16" width="14" height="16" rx="3"/><rect class="w2" x="25" y="16" width="14" height="16" rx="3"/>'
+    '<rect class="w3" x="40" y="16" width="14" height="16" rx="3"/><rect class="row" x="10" y="37" width="44" height="22" rx="4"/>'
+    '<path class="line" d="M14 44h18M14 50h28M14 55h12"/><rect class="row" x="10" y="63" width="44" height="14" rx="4"/>'
+    '<path class="line" d="M14 70h22"/><circle class="dot" cx="16" cy="94" r="4"/><rect class="pill" x="23" y="90" width="31" height="8" rx="4"/></svg>'
+)
+
+
+def app_card():
+    """The Android app's widgets, offered once; briefing.js shows it only on hosted pages until it is dismissed."""
+    return (
+        f'<aside class="app-card" hidden aria-labelledby="app-card-title">{PHONE_MOCK}'
+        f'<div><p class="app-card-eyebrow">{ui.ui("Widgets · Android")}</p><h2 id="app-card-title">{ui.ui("Your briefing on your home screen")}</h2>'
+        f"<p>{ui.ui('The Android app adds home screen widgets: weather, today’s schedule, news and your secretary, without opening a browser.')}</p>"
+        f'<p class="app-card-actions"><a class="app-card-download" href="/app/download">{ui.ui("Download the Android app")}</a>'
+        f'<button type="button" class="app-card-dismiss">{ui.ui("Don’t show again")}</button></p>'
+        f'<p class="app-card-note">{ui.ui("Already installed? In the app, open Link this phone, then enter its code under Phones.")}</p></div></aside>'
+    )
+
+
+def plan_chips(plan, ui_titles, kind):
+    """What the briefing being prepared will include; browser.js marks each chip as its section arrives."""
+    chips = "".join(
+        f'<li data-section="section-{n}">{glance.section_icon(tag, kind)}{display_heading(title, translate=ui_titles)}</li>'
+        for n, (tag, title) in enumerate(plan, 1)
+    )
+    return f'<div class="plan-chips"><p>{ui.ui("It will include")}</p><ul>{chips}</ul></div>'
+
+
 def preview_shell(plan, ui_titles=False, kind="gm"):
-    return "".join(
-        section_markup(
-            n,
-            display_heading(title, translate=ui_titles),
-            loading_body(tag),
+    return grid(
+        (
             tag,
-            pending=True,
-            kind=kind,
+            section_markup(
+                n,
+                display_heading(title, translate=ui_titles),
+                loading_body(tag),
+                tag,
+                pending=True,
+                kind=kind,
+            ),
+            1,
         )
         for n, (tag, title) in enumerate(plan, 1)
     )
@@ -230,7 +272,7 @@ def edition(
         content = section_body(section, document, images or {}, date, kind)
         cards.append(
             (
-                section,
+                section[0],
                 section_markup(
                     number,
                     display_heading(title),
@@ -239,9 +281,10 @@ def edition(
                     kind=kind,
                     count=open_count(section, date),
                 ),
+                len(json.dumps(section, ensure_ascii=False)),
             )
         )
-    sections = [boards(cards)]
+    sections = [grid(cards)]
     if preview_plan is not None:
         sections = [preview_shell(preview_plan, ui_titles=ui_intro, kind=kind)]
     switches = []
@@ -264,6 +307,13 @@ def edition(
         "ARTICLELABEL": ui.text(KINDS[kind] + " briefing"),
         "SWITCHES": "".join(switches),
         "SECTIONS": "".join(sections),
+        "STAGE": ""
+        if preview_plan is None
+        else plan_chips(preview_plan, ui_intro, kind) + app_card(),
+        "CLOSING": ""
+        if preview_plan is not None
+        else f'<p class="glance-closing">{ui.ui("Less noise. One thing at a time.")}</p>'
+        + app_card(),
         "HASH": hashlib.sha256(
             json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
         ).hexdigest()[:12],

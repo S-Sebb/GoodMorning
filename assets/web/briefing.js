@@ -6,6 +6,17 @@ const sectionButton = document.querySelector('#mobile-sections');
 const sectionDialog = document.querySelector('#mobile-section-dialog');
 const sectionList = document.querySelector('#mobile-section-list');
 const mobile = matchMedia('(max-width: 700px)');
+// The app card shows only where the app can be downloaded and linked (the hosted site's Phones menu), until dismissed.
+const appCardKey = 'goodmorningAppCardDismissed';
+for (const card of document.querySelectorAll('.app-card')) {
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(appCardKey) === '1'; } catch { /* Shown until dismissed this visit. */ }
+  card.hidden = dismissed || !document.querySelector('#phones-menu');
+  card.querySelector('.app-card-dismiss').addEventListener('click', () => {
+    try { localStorage.setItem(appCardKey, '1'); } catch { /* Hidden for this visit. */ }
+    document.querySelectorAll('.app-card').forEach(other => { other.hidden = true; });
+  });
+}
 if (sectionButton) {
   sectionButton.addEventListener('click', () => {
     sectionDialog.showModal();
@@ -203,6 +214,18 @@ function markNext() {
 // News: a category button shows that category's stories; All returns to the first few. Without JavaScript the
 // buttons stay hidden and Show all opens every story.
 function newsFilters() {
+  for (const library of document.querySelectorAll('.news-all:not([data-ready])')) {
+    library.dataset.ready = 'true';
+    const summary = library.querySelector('summary'), bottom = library.querySelector('.news-hide');
+    bottom.hidden = false;
+    library.addEventListener('toggle', () => summary.setAttribute('aria-expanded', String(library.open)));
+    bottom.addEventListener('click', () => {
+      library.open = false;
+      summary.setAttribute('aria-expanded', 'false');
+      summary.focus({preventScroll: true});
+      summary.scrollIntoView({block: 'nearest'});
+    });
+  }
   for (const news of document.querySelectorAll('[data-news]')) {
     const filters = news.querySelector('.filters'), library = news.querySelector('.news-all');
     if (!filters || !library || filters.dataset.ready) continue;
