@@ -42,8 +42,10 @@ import java.util.List;
 /** A small dialog over the home screen for asking the secretary from the chat widget, with files as in the browser. */
 public class AskActivity extends Activity {
     private static final int PICK = 1;
-    /** Opened from the chat widget's not-sent message: start from that message, its files and its conversation. */
+    /** Opened from the chat widget's not-sent message, with its conversation's ID: start from that message and its files. */
     static final String RESEND = "resend";
+    /** The conversation this draft continues, and its title; kept when the dialog is recreated, whatever syncs meanwhile. */
+    private String chat, title;
     /** Whether the user ticked or cleared "Start a new conversation" themselves. */
     private boolean chosen;
     private final List<Attachment> attachments = new ArrayList<>();
@@ -104,7 +106,16 @@ public class AskActivity extends Activity {
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         style();
         JSONObject latest = Sync.cached(this).optJSONObject("chat");
-        String chat = latest == null || latest.optString("id").isEmpty() ? null : latest.optString("id");
+        String latestId = latest == null || latest.optString("id").isEmpty() ? null : latest.optString("id");
+        String resendTo = getIntent().getStringExtra(RESEND);
+        if (state != null) {
+            chat = state.getString("chat");
+            title = state.getString("title");
+        } else {
+            chat = resendTo != null ? resendTo : latestId;
+            title = chat != null && chat.equals(latestId) ? latest.optString("title") : "";
+        }
+        String chat = this.chat;
         TextView conversation = findViewById(R.id.conversation);
         JSONObject secretary = Sync.cached(this).optJSONObject("secretary");
         String name = secretary == null || secretary.isNull("name") || secretary.optString("name").isEmpty()
@@ -112,7 +123,7 @@ public class AskActivity extends Activity {
         ((TextView) findViewById(R.id.heading)).setText(getString(R.string.ask_heading, name));
         portrait(secretary);
         CheckBox fresh = findViewById(R.id.fresh);
-        JSONObject unsent = state == null && getIntent().getBooleanExtra(RESEND, false) && latest != null
+        JSONObject unsent = state == null && resendTo != null && resendTo.equals(latestId)
                 ? latest.optJSONObject("undelivered") : null;
         if (unsent != null) resend(unsent);
         if (chat == null) {
@@ -120,8 +131,8 @@ public class AskActivity extends Activity {
             fresh.setVisibility(View.GONE);
         } else {
             fresh.setOnCheckedChangeListener((box, checked) -> conversation.setText(checked
-                    ? getString(R.string.ask_starts_new) : getString(R.string.ask_continues, latest.optString("title"))));
-            conversation.setText(getString(R.string.ask_continues, latest.optString("title")));
+                    ? getString(R.string.ask_starts_new) : getString(R.string.ask_continues, title)));
+            conversation.setText(getString(R.string.ask_continues, title));
             // After 15 minutes away a settled conversation starts fresh, as in the browser, once the server confirms
             // it is still settled. It can still be continued, and the user's own choice stands.
             if (Sync.current(this, Sync.cached(this)) == null) {
@@ -249,6 +260,8 @@ public class AskActivity extends Activity {
         out.putBoolean("chosen", chosen);
         out.putString("draft", draft);
         out.putString("attempted", attempted);
+        out.putString("chat", chat);
+        out.putString("title", title);
         out.putParcelableArrayList("pending", pending);
         TextView status = findViewById(R.id.status);
         if (status != null) out.putCharSequence("status", status.getText());

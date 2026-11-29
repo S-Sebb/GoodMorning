@@ -141,8 +141,9 @@ public abstract class Widgets extends AppWidgetProvider {
                 views.setTextViewText(R.id.reply, context.getString(R.string.chat_unsent_reply, name, excerpt(unsent.optString("text"))));
                 views.setViewVisibility(R.id.composer, View.VISIBLE);
                 PendingIntent resend = PendingIntent.getActivity(context, "resend".hashCode(),
-                        new Intent(context, AskActivity.class).putExtra(AskActivity.RESEND, true)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
+                        new Intent(context, AskActivity.class).putExtra(AskActivity.RESEND, latest.optString("id"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
                 views.setOnClickPendingIntent(R.id.root, resend);
                 views.setOnClickPendingIntent(R.id.composer, screen(context, AskActivity.class));
                 return views;

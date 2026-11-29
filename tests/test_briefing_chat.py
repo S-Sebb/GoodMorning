@@ -8,8 +8,9 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
-from support import TEMP_ROOT, ImmediateThread, MockChamber
+from support import TEMP_ROOT, HTTPFixture, ImmediateThread, MockChamber
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.web.briefing_chat import MODES, NEW_MODES, Chats
@@ -1419,7 +1420,7 @@ class ChatTests(unittest.TestCase):
             "id": chat,
             "mode": "secretary",
             "text": "File my notes",
-            "attachments": ["f" * 32],
+            "attachments": [{"id": "f" * 32, "name": "notes.txt", "size": 5}],
             "reason": "expired",
             "created": 1000.0,
         }
@@ -1449,6 +1450,8 @@ class ChatTests(unittest.TestCase):
         self.chats.send(
             chat, {"id": "c" * 32, "text": "File my notes", "attachments": ["f" * 32]}
         )
+        # The gateway sends a notice again until it hears back: a replay never brings it back.
+        self.chats.drop(chat, dropped)
         status = self.chats.status(chat)
         self.assertEqual(
             [
@@ -1460,16 +1463,23 @@ class ChatTests(unittest.TestCase):
         )
         # In a conversation that is under way, the dropped message follows the history.
         self.start()
-        self.chats.drop(
-            self.id,
-            {"id": "d" * 32, "text": "Later", "reason": "refused", "created": 2.0},
-        )
+        late = {"id": "d" * 32, "text": "Later", "reason": "refused"}
+        self.chats.drop(self.id, late | {"created": time.time()})
         messages = self.chats.status(self.id)["messages"]
         self.assertEqual(
             [(entry["role"], entry.get("kind")) for entry in messages][-1:],
             [("user", "undelivered")],
         )
         self.assertNotIn("reason", messages[-1])
+        # Nor does an older notice replace it, or show once a newer message was written.
+        self.chats.drop(self.id, late | {"id": "e" * 32, "created": 3.0})
+        self.assertEqual(self.chats.status(self.id)["messages"][-1]["text"], "Later")
+        self.chats.items[self.id].pop("dropped")
+        self.chats.drop(self.id, late | {"created": 3.0})
+        self.assertNotIn(
+            "undelivered",
+            [entry.get("kind") for entry in self.chats.status(self.id)["messages"]],
+        )
         with self.assertRaises(ValueError):
             self.chats.drop(
                 "e" * 32,
@@ -1642,6 +1652,23 @@ class ChatTests(unittest.TestCase):
             self.start()
         self.assertNotIn(self.id, self.chats.items)
         self.assertEqual(self.chamber.calls, [])
+
+
+class DroppedRouteTests(HTTPFixture):
+    def test_a_local_page_cannot_report_a_dropped_message(self):
+        """Only the gateway's own authentication reaches the route; the local viewer's CSRF token doesn't."""
+        with self.assertRaises(HTTPError) as refused:
+            self.request(
+                "/api/chats/" + "a" * 32 + "/dropped",
+                {
+                    "id": "a" * 32,
+                    "mode": "secretary",
+                    "text": "Forged",
+                    "reason": "refused",
+                    "created": 1.0,
+                },
+            )
+        self.assertEqual(refused.exception.code, 403)
 
 
 if __name__ == "__main__":

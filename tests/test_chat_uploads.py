@@ -18,6 +18,7 @@ from urllib.request import Request
 from support import TEMP_ROOT, GatewayFixture, ImmediateThread, MockChamber, QuickServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from goodmorning.security.briefing_gateway import DROPPED_KEY
 from goodmorning.web.bridge_json import read_json
 from goodmorning.web.briefing_chat import NEW_MODES, Chats
 from goodmorning.web.briefing_server import BrowserApp, serve_live
@@ -723,31 +724,66 @@ class UploadHTTPTests(unittest.TestCase):
         ]
         with gateway.accounts.db() as db:
             self.assertEqual(gateway._prune_queue(db, queue, now), queue[1:])
-        reports = []
-        gateway.proxy = lambda user, host, path, method, raw, headers, internal: (
-            reports.append((user, path, json.loads(raw), internal)) or (200, {}, b"{}")
-        )
+        with gateway.accounts.db() as db:
+            self.assertEqual(
+                [entry["body"]["id"] for entry in gateway._read_list(db, DROPPED_KEY)],
+                ["a" * 32],
+            )
+
+    def test_an_expired_queued_send_shows_as_not_sent_with_files_deleted_since(self):
+        from goodmorning.security.briefing_gateway import QUEUED_SEND_SECONDS
+
+        self.fixture.permanent()
+        status, entry = self.request_upload()
+        self.assertEqual(status, 201)
+        gateway = self.fixture.gateway
+        with gateway.accounts.db() as db:  # Someone else's work holds the slot.
+            gateway._take_slot(
+                db,
+                {
+                    "user": self.fixture.other,
+                    "host": "gm.example.test",
+                    "job": "9" * 32,
+                },
+            )
+        chat = "c" * 32
+        with patch.object(gateway, "pump_queue", lambda: None):
+            status, _, raw = self.fixture.request(
+                "/api/chats",
+                {
+                    "id": chat,
+                    "mode": "secretary",
+                    "text": "File my notes",
+                    "attachments": [entry["id"]],
+                },
+            )
+        self.assertEqual((status, json.loads(raw)["queued"]), (202, True), raw)
+        later = time.time() + QUEUED_SEND_SECONDS + 60
+        with gateway.accounts.db() as db:
+            self.assertEqual(
+                gateway._prune_queue(db, gateway._read_queue(db), later), []
+            )
+        # The upload expires before its backend hears of the drop.
+        self.app.chats.uploads.expire(now=time.time() + 31 * 24 * 3600)
         gateway.report_dropped()
-        # Its own conversation shows it as not sent, with its files, to send again.
+        unsent = self.app.chats.status(chat)["messages"][-1]
         self.assertEqual(
-            reports,
-            [
-                (
-                    self.fixture.id,
-                    "/api/chats/" + "c" * 32 + "/dropped",
-                    {
-                        "id": "a" * 32,
-                        "text": "x",
-                        "attachments": ["f" * 32],
-                        "reason": "expired",
-                        "created": now - QUEUED_SEND_SECONDS - 60,
-                    },
-                    True,
-                )
-            ],
+            (unsent["kind"], unsent["reason"], unsent["text"], unsent["attachments"]),
+            (
+                "undelivered",
+                "expired",
+                "File my notes",
+                [{"id": entry["id"], "name": "notes.txt", "size": 16, "removed": True}],
+            ),
         )
-        gateway.report_dropped()
-        self.assertEqual(len(reports), 1)
+        with gateway.accounts.db() as db:
+            self.assertEqual(gateway._read_list(db, DROPPED_KEY), [])
+        # Browsers can't reach the gateway's own route.
+        status, _, _ = self.fixture.request(
+            "/api/chats/" + chat + "/dropped",
+            {"id": "d" * 32, "text": "Forged", "reason": "refused", "created": 1.0},
+        )
+        self.assertEqual(status, 403)
 
     def test_a_failed_attachment_check_keeps_its_status(self):
         self.fixture.permanent()

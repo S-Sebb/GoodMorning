@@ -2222,13 +2222,17 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if path == "/api/app-chat":
                     return self.respond({"chat": app.chats.latest("secretary")})
                 if path == "/api/chat-uploads-check":
-                    missing = []
+                    missing, files = [], []
                     for identifier in parse_qs(parsed.query)["ids"][0].split(","):
                         try:
-                            app.chats.uploads.get(identifier)
+                            found = app.chats.uploads.get(identifier)
                         except ValueError:
                             missing.append(identifier)
-                    return self.respond({"missing": missing})
+                        else:
+                            files.append(
+                                {key: found[key] for key in ("id", "name", "size")}
+                            )
+                    return self.respond({"missing": missing, "files": files})
                 if path == "/api/app-schedule":
                     return self.respond(schedule.compact(app), compress=True)
                 if path == "/api/app-briefings":
@@ -2649,6 +2653,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(app.chats.send(chat[1], body), 202)
                 dropped = re.fullmatch(r"/api/chats/([a-f0-9]{32})/dropped", path)
                 if dropped:
+                    # Only the gateway reports what its queue dropped; a local page never can.
+                    if not gateway_key:
+                        return self.respond({"error": "Forbidden"}, 403)
                     return self.respond(app.chats.drop(dropped[1], body))
                 setting = re.fullmatch(
                     r"/api/chats/([a-f0-9]{32})/settings/([0-9]{1,9})/claim", path

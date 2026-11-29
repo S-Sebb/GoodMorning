@@ -1075,12 +1075,27 @@ class Chats:
         ):
             raise ValueError("Invalid dropped message")
         request, text = identifier(body["id"]), message(body["text"])
+        files = body.get("attachments", [])
+        if not isinstance(files, list) or len(files) > 100:
+            raise ValueError("Invalid dropped message")
         attachments = []
-        for value in attachment_ids(body):
+        for file in files:
+            if (
+                not isinstance(file, dict)
+                or set(file) != {"id", "name", "size"}
+                or not isinstance(file["name"], str)
+                or len(file["name"]) > 240
+                or not isinstance(file["size"], int)
+                or not 0 <= file["size"] <= MAX_UPLOAD_BYTES
+            ):
+                raise ValueError("Invalid dropped message")
+            identifier(file["id"])
             try:
-                attachments.append(self.uploads.get(value))
+                attachments.append(self.uploads.get(file["id"]))
             except ValueError:
-                pass  # Checked when queued and kept 30 days, far past the queue's 24 hours.
+                # Expired since it was queued: the gateway's copy of its name and size shows it as
+                # deleted, so Send again can't quietly go without it.
+                attachments.append(dict(file))
         dropped = {
             "id": request,
             "text": text,
@@ -1108,11 +1123,19 @@ class Chats:
                     "turns": [],
                     "created": body["created"],
                 }
-            elif any(
-                request in (turn["id"], *turn.get("joined", ()))
-                for turn in item["turns"]
+            # The gateway sends again until it hears back, so this may be a replay: it changes
+            # nothing once the message arrived after all, or anything newer was written there.
+            elif (
+                any(
+                    request in (turn["id"], *turn.get("joined", ()))
+                    or (turn.get("created") or 0) > body["created"]
+                    for turn in item["turns"]
+                )
+                or (item.get("created") or 0) > body["created"]
+                or item.get("dropped", {}).get("created", 0) > body["created"]
+                or item.get("dropped", {}).get("id") == request
             ):
-                return {"chat": chat}  # It did arrive after all.
+                return {"chat": chat}
             self.capacity(dropped)
             item["dropped"] = dropped
             self.save()

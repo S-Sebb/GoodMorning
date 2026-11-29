@@ -620,7 +620,8 @@ def attachments(device, fake, check):
 def unsent(device, fake, check):
     """A message that never reached the secretary, in each website language: the widget says so even past the
     15-minute fresh start, and a tap opens Ask filled in with its words and files, for its own conversation.
-    Sending sends the same words and file IDs without uploading again; a deleted file is left out, and said so."""
+    Sending sends the same words and file IDs without uploading again, to that conversation even after the dialog
+    is recreated; a deleted file is left out, and said so."""
     for language, words in ASK_TEXT.items():
         tag = "zh" if language != "en" else "en"
         # One ends in its own full stop, one doesn't; the bubble's sentence adds its own either way.
@@ -688,6 +689,17 @@ def unsent(device, fake, check):
                 and not fresh[4],
                 f"saw {[node[0] for node in nodes if node[0]][:12]}",
             )
+            if gone:
+                # Another conversation becomes the latest while Ask is open, and the dialog is recreated
+                # (as on rotation; a dark-mode switch does the same): the draft still goes where it came from.
+                fake.chat = {**fake.chat, "id": "b" * 32, "title": "Other plan"}
+                fake.chat.pop("undelivered")
+                for night in (
+                    "yes",
+                    "no",
+                ):  # The first recreation's own sync caches the other conversation.
+                    device.shell(f"cmd uimode night {night}")
+                    time.sleep(8)
             send = device.find(lambda shown: shown == words["send"], timeout=5)
             if send:
                 device.tap(send)
@@ -696,7 +708,8 @@ def unsent(device, fake, check):
                 time.sleep(1)
             sent = fake.sent[0] if fake.sent else {}
             check(
-                f"Ask {case} sends the same words and files again",
+                f"Ask {case} sends the same words and files again"
+                + (", to the same conversation after recreation" if gone else ""),
                 sent.get("text") == text
                 and sent.get("chat") == CHAT
                 and sent.get("attachments", []) == ([] if gone else ["f" * 32])
