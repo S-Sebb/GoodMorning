@@ -470,6 +470,12 @@ class DocumentTests(unittest.TestCase):
             "",
             "Weather tomorrow",
         ]
+        partly = [
+            "weather",
+            [["outlook", 4, 12, "partly", ["dry"], None, None, [["jacket"]]]],
+            "",
+            "Weather tomorrow",
+        ]
         unknown = [
             "weather",
             [["outlook", 4, 12, "cloud", ["unknown"], None, None, [["jacket"]]]],
@@ -552,6 +558,19 @@ class DocumentTests(unittest.TestCase):
             (("早上凉，下午暖和", "早上好。"), [cool_then_warm]),
             (("No rain or snow today", "Good morning."), [drizzle]),
             (("今天无雨无雪", "早上好。"), [drizzle]),
+            # A negation before or attached to the word: only negated rain and snow are checked.
+            (("Rain-free today", "Good morning."), [drizzle]),
+            (("No thunderstorms tomorrow", "Good evening."), [dry]),
+            (("明天没有雷暴", "晚上好。"), [dry]),
+            (("Not sunny tomorrow", "Good evening."), [dry]),
+            # Partial sun matches the partly icon.
+            (("Partly sunny tomorrow", "Good evening."), [partly]),
+            (("明天部分时间有阳光", "晚上好。"), [partly]),
+            # A qualifier limits a dry claim before the rain starts.
+            (("Dry for now, rain from 15:00", "Good morning."), [weather]),
+            (("暂时干爽，15:00起有雨", "早上好。"), [weather]),
+            (("Dry until 3pm", "Good morning."), [weather]),
+            (("3点前干爽", "早上好。"), [weather]),
             (
                 ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
                 [weather, schedule],
@@ -604,6 +623,18 @@ class DocumentTests(unittest.TestCase):
             (("明天 25 到 12 度", "晚上好。"), [dry]),
             (("No rain today", "Good morning."), [weather]),
             (("今天不下雨", "早上好。"), [weather]),
+            # A number that isn't a time doesn't qualify a claim, nor does a time in another clause.
+            (("No rain today and a high of 15°", "Good morning."), [weather]),
+            (("今天无雨且最高15度", "早上好。"), [weather]),
+            (("Dry today, dentist at 09:30", "Good morning."), [weather]),
+            (("今天干爽，09:30看牙", "早上好。"), [weather]),
+            (("Rain-free today", "Good morning."), [weather]),
+            # Every weather word counts when no card was published.
+            (("Sunshine all day", "Good morning."), [failed]),
+            (("阳光明媚", "早上好。"), [failed]),
+            (("Partly sunny tomorrow", "Good evening."), [dry]),
+            (("明天部分时间有阳光", "晚上好。"), [dry]),
+            (("Sunny tomorrow", "Good evening."), [partly]),
             # "No rain or snow" and 无雨无雪 claim both.
             (("No rain or snow today", "Good afternoon."), [snowy_evening]),
             (("今天无雨无雪", "下午好。"), [snowy_evening]),
