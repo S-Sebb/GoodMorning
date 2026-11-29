@@ -1006,6 +1006,299 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn(b"Initialize my secretary", get("/schedule")[2])
 
 
+class TimeOfDayTests(unittest.TestCase):
+    """#395: an optional time of day on to-dos and habits orders and labels the Today list."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.app = make_runtime(self.root)
+        canonical_records(self.root)  # Records saved without any time, as before #395.
+        self.token = ui.CURRENT.set("en")
+        self.addCleanup(ui.CURRENT.reset, self.token)
+
+    def add(self, key, **fields):
+        inbox = InboxStore(self.root, write=True)
+        try:
+            return inbox.mutate(
+                "add",
+                {"kind": "todo", "raw": fields["title"], "task": fields},
+                "ses_synthetic",
+                key,
+                NOW.isoformat(),
+            )
+        finally:
+            inbox.close()
+
+    def habit(self, **fields):
+        store = CustomStore(self.root, write=True)
+        try:
+            return store.add(
+                {
+                    "title": "Walk the dog",
+                    "timezone": "Europe/London",
+                    "policy": {
+                        "base": "interval_days",
+                        "interval_days": 1,
+                        "start": "2026-10-01",
+                        "anchor": "fixed",
+                        "miss_policy": "fixed",
+                    },
+                    **fields,
+                },
+                "ses_synthetic",
+                "walk-" + str(fields),
+                NOW.isoformat(),
+            )
+        finally:
+            store.close()
+
+    def test_rejects_anything_but_a_clock_time_or_part_of_day(self):
+        for value in (
+            "8am",
+            "8:00",
+            "24:00",
+            "noon",
+            "night",
+            "bad",
+            "0\U0001d7e0:00",
+            800,
+            [],
+            {},
+            [8],
+            {"hour": 8},
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "time_of_day"),
+            ):
+                self.add("bad-" + str(value), title="Stretch", time_of_day=value)
+            with (
+                self.subTest(habit=value),
+                self.assertRaisesRegex(ValueError, "time_of_day"),
+            ):
+                self.habit(time_of_day=value)
+
+    def test_timed_rows_come_first_in_time_order_and_old_records_stay_untimed(self):
+        daily = {
+            "timezone": "Europe/London",
+            "repeat": {"interval_days": 1, "start": "2026-10-01"},
+        }
+        self.add("stretch", title="Stretch", time_of_day="08:00", **daily)
+        self.add("vitamins", title="Take vitamins", **daily)
+        self.add(
+            "bank",
+            title="Call the bank",
+            planned_date="2026-10-13",
+            time_of_day="afternoon",
+        )
+        self.add(
+            "lunch", title="Book lunch", planned_date="2026-10-13", time_of_day="12:00"
+        )
+        self.habit(time_of_day="evening")
+        day = saved_week(self.root, "Europe/London", NOW, 0)["days"][1]
+        markup = day_checklist({"today": "2026-10-13"}, day)
+        titles = re.findall(r'class="task-title" data-content>([^<]+)<', markup)
+        # 08:00, then noon: an exact 12:00 and "afternoon" (12:00) keep the schedule's order, routines first;
+        # "evening" at 18:00; then untimed routines, then untimed to-dos, each in the schedule's order.
+        self.assertEqual(
+            titles,
+            [
+                "Stretch",
+                "Call the bank",
+                "Book lunch",
+                "Walk the dog",
+                "Take vitamins",
+                "Draft the methods",
+                "Pick up a parcel",
+                "Request the dataset",
+            ],
+        )
+        self.assertIn('<span class="tl-time">08:00</span>', markup)
+        self.assertIn('data-ui-text="In the evening"', markup)
+        ui.CURRENT.set("zh-CN")
+        self.assertIn(">下午</bdi>", day_checklist({"today": "2026-10-13"}, day))
+        ui.CURRENT.set("en")
+        rows = {task["text"]: task for task in compact(self.app)["days"][0]["tasks"]}
+        self.assertEqual(
+            {
+                title: rows[title]["time_of_day"]
+                for title in (
+                    "Stretch",
+                    "Call the bank",
+                    "Walk the dog",
+                    "Pick up a parcel",
+                )
+            },
+            {
+                "Stretch": "08:00",
+                "Call the bank": "afternoon",
+                "Walk the dog": "evening",
+                "Pick up a parcel": "",
+            },
+        )
+
+    def test_an_invalid_stored_time_reads_as_untimed_on_the_page_and_in_sync(self):
+        """A value no write accepts (an older bug, a hand edit) never breaks the list or reaches the widget."""
+        receipt = self.add("stretch", title="Stretch", planned_date="2026-10-13")
+        rule = self.habit()
+        # Empty [] and {} read as missing already; non-empty ones reach the validator.
+        for bad in (
+            "bad",
+            "24:00",
+            "0\U0001d7e0:00",
+            [],
+            {},
+            ["08:00"],
+            [8],
+            {"hour": 8},
+        ):
+            with self.subTest(value=bad):
+                inbox = InboxStore(self.root, write=True)
+                try:
+                    inbox.db.execute(
+                        "UPDATE tasks SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
+                        (json.dumps(bad), receipt["task_id"]),
+                    )
+                    inbox.db.commit()
+                finally:
+                    inbox.close()
+                store = CustomStore(self.root, write=True)
+                try:
+                    store.db.execute(
+                        "UPDATE custom_rules SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
+                        (json.dumps(bad), rule["id"]),
+                    )
+                    store.db.commit()
+                finally:
+                    store.close()
+                day = saved_week(self.root, "Europe/London", NOW, 0)["days"][1]
+                self.assertNotIn("tl-time", day_checklist({"today": "2026-10-13"}, day))
+                rows = {t["text"]: t for t in compact(self.app)["days"][0]["tasks"]}
+                self.assertEqual(
+                    (
+                        rows["Stretch"]["time_of_day"],
+                        rows["Walk the dog"]["time_of_day"],
+                    ),
+                    ("", ""),
+                )
+
+    def test_an_invalid_stored_time_does_not_block_other_edits(self):
+        """A rename keeps working; the bad inherited time is dropped, and only a time the caller sends is checked."""
+        receipt = self.add("bank", title="Call the bank", planned_date="2026-10-13")
+        rule = self.habit()
+        inbox = InboxStore(self.root, write=True)
+        try:
+            inbox.db.execute(
+                "UPDATE tasks SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
+                (receipt["task_id"],),
+            )
+            inbox.db.commit()
+            store = TaskStore(inbox)
+            store.mutate(
+                receipt["task_id"],
+                1,
+                {"title": "Ring the bank"},
+                "ses_synthetic",
+                "rename",
+                NOW.isoformat(),
+            )
+            renamed = store.show(receipt["task_id"])
+            self.assertEqual(
+                (renamed["title"], renamed["time_of_day"]), ("Ring the bank", "")
+            )
+        finally:
+            inbox.close()
+        custom = CustomStore(self.root, write=True)
+        try:
+            custom.db.execute(
+                "UPDATE custom_rules SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
+                (rule["id"],),
+            )
+            custom.db.commit()
+            custom.update(
+                rule["id"],
+                1,
+                {"title": "Walk Mochi"},
+                "ses_synthetic",
+                "rename",
+                NOW.isoformat(),
+            )
+            renamed = custom.show(rule["id"])
+            self.assertEqual(renamed["title"], "Walk Mochi")
+            self.assertNotIn("time_of_day", renamed)
+            with self.assertRaisesRegex(ValueError, "time_of_day"):
+                custom.update(
+                    rule["id"],
+                    2,
+                    {"time_of_day": "bad"},
+                    "ses_synthetic",
+                    "bad",
+                    NOW.isoformat(),
+                )
+        finally:
+            custom.close()
+
+    def test_moving_and_clearing_a_to_do_time(self):
+        receipt = self.add("bank", title="Call the bank", planned_date="2026-10-13")
+        inbox = InboxStore(self.root, write=True)
+        try:
+            store = TaskStore(inbox)
+            store.mutate(
+                receipt["task_id"],
+                1,
+                {"time_of_day": "afternoon"},
+                "ses_synthetic",
+                "move",
+                NOW.isoformat(),
+            )
+            self.assertEqual(store.show(receipt["task_id"])["time_of_day"], "afternoon")
+            store.mutate(
+                receipt["task_id"],
+                2,
+                {"time_of_day": ""},
+                "ses_synthetic",
+                "clear",
+                NOW.isoformat(),
+            )
+            self.assertEqual(store.show(receipt["task_id"])["time_of_day"], "")
+        finally:
+            inbox.close()
+        rows = {t["text"]: t for t in compact(self.app)["days"][0]["tasks"]}
+        self.assertEqual(rows["Call the bank"]["time_of_day"], "")
+
+    def test_moving_and_clearing_a_habit_time_keeps_its_rule(self):
+        receipt = self.habit()
+        store = CustomStore(self.root, write=True)
+        try:
+            # A habit saved without a time has no field at all, as before #395.
+            self.assertNotIn("time_of_day", store.show(receipt["id"]))
+            store.update(
+                receipt["id"],
+                1,
+                {"time_of_day": "evening"},
+                "ses_synthetic",
+                "move",
+                NOW.isoformat(),
+            )
+            moved = store.show(receipt["id"])
+            self.assertEqual(
+                (moved["time_of_day"], moved["policy"]["interval_days"]), ("evening", 1)
+            )
+            store.update(
+                receipt["id"],
+                2,
+                {"time_of_day": ""},
+                "ses_synthetic",
+                "clear",
+                NOW.isoformat(),
+            )
+            self.assertNotIn("time_of_day", store.show(receipt["id"]))
+        finally:
+            store.close()
+
+
 class TapToTickTests(unittest.TestCase):
     """A Schedule tap is the check-in's Done, and the opposite tap restores exactly what it replaced."""
 
@@ -1249,6 +1542,7 @@ class TapToTickTests(unittest.TestCase):
                 "status": "partial",
                 "project": "Atlas",
                 "optional": False,
+                "time_of_day": "",
             },
         )
         # Future rows carry their tick fields for the widget's cached next day; markers never do.

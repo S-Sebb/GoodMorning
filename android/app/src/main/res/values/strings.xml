@@ -251,6 +251,9 @@
     <string name="checklist_partial">Partial</string>
     <string name="checklist_blocked">Blocked</string>
     <string name="checklist_optional">Optional</string>
+    <string name="time_morning">In the morning</string>
+    <string name="time_afternoon">In the afternoon</string>
+    <string name="time_evening">In the evening</string>
     <string name="preview_routine_one">Take vitamins</string>
     <string name="preview_routine_cadence">Every day</string>
 </resources>

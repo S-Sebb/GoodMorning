@@ -211,6 +211,35 @@ public class SyncTest {
     }
 
     @Test
+    public void timedRowsComeFirstInTimeOrderThenRoutinesThenToDos() throws Exception {
+        JSONArray tasks = new JSONArray();
+        String[][] rows = {
+            {"Pick up a parcel", "todo", ""}, {"Take vitamins", "routine", ""}, {"Walk the dog", "routine", "evening"},
+            {"Collect the prescription", "todo", "17:30"}, {"Call the bank", "todo", "afternoon"},
+            {"Stretch", "routine", "08:00"}, {"Old summary row", "todo", null},
+        };
+        for (int i = 0; i < rows.length; i++) {
+            JSONObject row = new JSONObject().put("text", rows[i][0]).put("kind", rows[i][1]).put("id", "task_" + i).put("revision", 1);
+            if (rows[i][2] != null) row.put("time_of_day", rows[i][2]);  // A summary from before #395 has no field.
+            tasks.put(row);
+        }
+        Ticks.Checklist list = Ticks.checklist(new JSONObject().put("date", TODAY).put("tasks", tasks), new JSONObject(), 0);
+        StringBuilder order = new StringBuilder();
+        for (JSONObject row : list.open) order.append(row.getString("text")).append("|");
+        assertEquals("Stretch|Call the bank|Collect the prescription|Walk the dog|Take vitamins|Pick up a parcel|Old summary row|",
+                order.toString());
+    }
+
+    @Test
+    public void anInvalidCachedTimeReadsAsUntimed() {
+        for (String bad : new String[] {"bad", "24:00", "0\uD835\uDFE0:00", "99:99", "8:00", "٠٨:٠٠", "evening "}) {
+            assertEquals(bad, "", Ticks.timeOfDay(bad));
+            assertEquals(bad, Integer.MAX_VALUE, Ticks.minutes(bad));
+        }
+        assertEquals(23 * 60 + 59, Ticks.minutes("23:59"));
+    }
+
+    @Test
     public void theDayTurnsAtFourOnTheAccountsWallClock() throws Exception {
         JSONObject data = summary();
         // 03:59 in London (BST) on the 14th is still the 13th, like the website's briefing day.

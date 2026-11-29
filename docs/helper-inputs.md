@@ -52,6 +52,7 @@ All optional except `title` in a new task. Unset dates and text use `""`; unset
 | `timezone` | IANA zone; required with `repeat`, `when` or `due_at` |
 | `repeat` | `{"start":DATE}` plus exactly one of `weekdays` (0=Monday..6=Sunday), `monthdays` (1–31; a day the month lacks falls on its last day; optional `every_months` 1–24 counts months from `start`'s month), `interval_days` (1–366), `dates`, or `event_subject` (with `offset_days` -14..0); optional `until`, `exclude`, `include`. No `planned_date` alongside |
 | `when` | `morning_before` (`"HH:MM"`), `unless_experiment_plan`, `unless_timed_plan`, `planned_task_id`, `custom_rule_id` |
+| `time_of_day` | `"HH:MM"` (24-hour), `"morning"`, `"afternoon"` or `"evening"`; `""` for none. Orders and labels the day's to-do list only |
 | `follow_up` | `""`, `until-done` (one-off) or `one-outstanding` (with `interval_days`) |
 | `after` | `task_…` ID this undated step waits for |
 | `work_kind` | `""` or `experiment` |
@@ -130,8 +131,9 @@ A habit whose rhythm a fixed repeat cannot express. `--add` needs `title`,
 (`interval_days` or `weekdays`, with that field), `start`, `anchor` (`fixed`, or
 `last_completion` to restart the gap from each finish), `miss_policy` (`chase`
 daily or `fixed`), `weekly_cap` (1–7 per Monday–Sunday week, or `null`) and
-`nightly` (`due_only` or `always`). `--update` sends changed `title`, `detail`,
-`timezone`, `policy` (whole) or `status`. `--report` records a confirmed finish
+`nightly` (`due_only` or `always`), plus optional `time_of_day` (as in TASK).
+`--update` sends changed `title`, `detail`, `timezone`, `policy` (whole),
+`status` or `time_of_day`. `--report` records a confirmed finish
 on its actual day: `{"status":"done","confirmed_completion":true}` with optional
 `detail`.
 
@@ -139,6 +141,10 @@ on its actual day: `{"status":"done","confirmed_completion":true}` with optional
 {"title":"Go to the gym","detail":"","timezone":"Europe/London",
  "policy":{"base":"interval_days","interval_days":2,"start":"2026-10-13",
   "anchor":"last_completion","miss_policy":"chase","weekly_cap":3,"nightly":"always"}}
+```
+
+```json custom --update
+{"time_of_day":"evening"}
 ```
 
 ```json custom --report

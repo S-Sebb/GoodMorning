@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
@@ -295,27 +296,50 @@ final class Ticks {
     }
 
     /**
-     * Routines first, then other to-dos, each in the schedule's order; events, deadlines and stopped habits
-     * stay out. While an Undo shows, rows ticked since it began stay where they were.
+     * Timed rows first, by their time of day (a part of day counts as its start), then untimed ones; at the
+     * same time and among untimed rows, routines before other to-dos, each in the schedule's order. Events,
+     * deadlines and stopped habits stay out. While an Undo shows, rows ticked since it began stay where they were.
      */
     static Checklist checklist(JSONObject day, JSONObject state, long now) {
         Checklist list = new Checklist(day.optString("date"));
         JSONObject undo = undo(state, now);
         JSONObject frozen = undo == null ? new JSONObject() : undo.optJSONObject("frozen");
         JSONArray tasks = day.optJSONArray("tasks");
-        for (boolean routines : new boolean[] {true, false}) {
-            for (int i = 0; tasks != null && i < tasks.length(); i++) {
-                JSONObject task = tasks.optJSONObject(i);
-                if (!tickable(task) || "routine".equals(task.optString("kind")) != routines) continue;
-                String key = key(task.optString("id"), list.date);
-                boolean placed = frozen.has(key) ? frozen.optBoolean(key) : task.optBoolean("done");
-                (placed ? list.done : list.open).add(task);
-                if (task.optBoolean("optional")) continue;
-                list.total++;
-                if (task.optBoolean("done")) list.finished++;
-            }
+        List<JSONObject> rows = new ArrayList<>();
+        for (int i = 0; tasks != null && i < tasks.length(); i++) {
+            if (tickable(tasks.optJSONObject(i))) rows.add(tasks.optJSONObject(i));
+        }
+        // A stable sort, so rows that tie keep the schedule's order.
+        rows.sort(Comparator.comparingInt((JSONObject task) -> minutes(task.optString("time_of_day")))
+                .thenComparing(task -> !"routine".equals(task.optString("kind"))));
+        for (JSONObject task : rows) {
+            String key = key(task.optString("id"), list.date);
+            boolean placed = frozen.has(key) ? frozen.optBoolean(key) : task.optBoolean("done");
+            (placed ? list.done : list.open).add(task);
+            if (task.optBoolean("optional")) continue;
+            list.total++;
+            if (task.optBoolean("done")) list.finished++;
         }
         return list;
+    }
+
+    /**
+     * A row's time of day if valid, else "" (untimed): "HH:MM" from 00:00 to 23:59 in ASCII digits, or a part of
+     * day, as the server checks it. A cached value from anywhere else never breaks the widget.
+     */
+    static String timeOfDay(String time) {
+        return time.matches("morning|afternoon|evening|([01][0-9]|2[0-3]):[0-5][0-9]") ? time : "";
+    }
+
+    /** Minutes from midnight for a time of day, a part of day at its start, as on the website; untimed rows last. */
+    static int minutes(String time) {
+        switch (timeOfDay(time)) {
+            case "morning": return 6 * 60;
+            case "afternoon": return 12 * 60;
+            case "evening": return 18 * 60;
+            case "": return Integer.MAX_VALUE;  // Untimed, invalid, or a summary from before times of day.
+            default: return Integer.parseInt(time.substring(0, 2)) * 60 + Integer.parseInt(time.substring(3));
+        }
     }
 
     // The saved state and the network. The state shares the summary's lock, so a tap, a new summary and

@@ -291,7 +291,15 @@ def task_row(task, day="", occurrence=None, group="other"):
         "kind": task.get("kind", ""),
         **{
             key: task[key]
-            for key in ("when", "due_soft", "follow_up", "notice", "extra", "display")
+            for key in (
+                "when",
+                "time_of_day",
+                "due_soft",
+                "follow_up",
+                "notice",
+                "extra",
+                "display",
+            )
             if task.get(key)
         },
         **(
@@ -740,6 +748,7 @@ def habit_row(rule, day, status):
         "created_at": "",
         "source_entry_id": "",
         "owner": "tasks",
+        **({"time_of_day": rule["time_of_day"]} if rule.get("time_of_day") else {}),
     }
 
 

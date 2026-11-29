@@ -193,6 +193,8 @@ html[data-edition="gn"] .day-event.is-past > *, html[data-style="pixel"] .day-ev
 .tl-title .task-icon { width: 16px; height: 16px; margin: 0 7px -2px 0; }
 .tl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 12.5px; color: var(--muted); }
 .tl-lead { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Warm's accent falls under 4.5:1 on its surface, so it takes the deeper --accent-fill there. */
+.tl-time { color: var(--accent-fill, var(--accent)); font-weight: 600; font-variant-numeric: tabular-nums; }
 .tl-tag { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--wash); color: var(--ink); font-size: 11.5px; line-height: 18px; }
 .tl-note { font-size: 12.5px; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
 /* Rows settled under Done drop their note and tags; a row just ticked or unticked keeps its height until the list settles. */

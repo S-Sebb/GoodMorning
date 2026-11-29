@@ -104,7 +104,7 @@ class HelperInputTests(unittest.TestCase):
             )
         if operation == ["custom", "--add"]:
             return self.run_helper(custom.main, ["--add"], payload)
-        if operation == ["custom", "--report"]:
+        if operation in (["custom", "--report"], ["custom", "--update"]):
             created = self.run_helper(
                 custom.main,
                 ["--add"],
@@ -120,9 +120,10 @@ class HelperInputTests(unittest.TestCase):
                     },
                 },
             )
+            day = ["--date", today] if operation[1] == "--report" else []
             return self.run_helper(
                 custom.main,
-                ["--report", created["id"], "--expect-revision", "1", "--date", today],
+                [operation[1], created["id"], "--expect-revision", "1", *day],
                 payload,
             )
         if operation[0] == "memory":

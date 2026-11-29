@@ -660,6 +660,110 @@ def check_day(url, canonical):
         browser.close()
 
 
+def timed_records(root):
+    """Timed and untimed routines, to-dos and a habit for today (#395), on top of the canonical records."""
+    from test_weekly_schedule import NOW
+
+    from goodmorning.records.custom_store import CustomStore
+
+    daily = {
+        "timezone": "Europe/London",
+        "repeat": {"interval_days": 1, "start": "2026-10-01"},
+    }
+    inbox = InboxStore(root, write=True)
+    try:
+        for key, fields in {
+            "stretch": {"title": "Stretch", "time_of_day": "08:00", **daily},
+            "vitamins": {"title": "Take vitamins", **daily},
+            "bank": {
+                "title": "Call the bank",
+                "planned_date": "2026-10-13",
+                "time_of_day": "afternoon",
+            },
+            "pharmacy": {
+                "title": "Collect the prescription",
+                "planned_date": "2026-10-13",
+                "time_of_day": "17:30",
+            },
+        }.items():
+            inbox.mutate(
+                "add",
+                {"kind": "todo", "raw": fields["title"], "task": fields},
+                "ses_synthetic",
+                key,
+                NOW.isoformat(),
+            )
+    finally:
+        inbox.close()
+    custom = CustomStore(root, write=True)
+    try:
+        custom.add(
+            {
+                "title": "Walk the dog",
+                "timezone": "Europe/London",
+                "time_of_day": "evening",
+                "policy": {
+                    "base": "interval_days",
+                    "interval_days": 1,
+                    "start": "2026-10-01",
+                    "anchor": "fixed",
+                    "miss_policy": "fixed",
+                },
+            },
+            "ses_synthetic",
+            "walk",
+            NOW.isoformat(),
+        )
+    finally:
+        custom.close()
+
+
+def check_times(url, shots):
+    """Times of day lead each timed row's second line, and timed rows come first, on desktop and phone in both languages."""
+    from playwright.sync_api import expect, sync_playwright
+
+    order = [
+        "Stretch",
+        "Call the bank",
+        "Collect the prescription",
+        "Walk the dog",
+        "Take vitamins",
+    ]
+    labels = {
+        "en": ["08:00", "In the afternoon", "17:30", "In the evening"],
+        "zh-CN": ["08:00", "下午", "17:30", "晚上"],
+    }
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 1050})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        for language in ("en", "zh-CN"):
+            if language == "zh-CN":
+                page.locator("#prefs-menu summary").click()
+                page.locator("#website-language").select_option("zh-CN")
+            for name, size in (("desktop", (1440, 1050)), ("phone", (390, 1400))):
+                page.set_viewport_size({"width": size[0], "height": size[1]})
+                page.goto(url + "/schedule?view=day")
+                rows = page.locator("#day-todos .tl-list:not(.tl-done) .tl-item")
+                titles = rows.locator(".task-title").all_inner_texts()
+                assert titles[: len(order)] == order, titles
+                expect(rows.locator(".tl-meta > .tl-time:first-child")).to_have_text(
+                    labels[language]
+                )
+                # Untimed rows keep their old look.
+                expect(rows.nth(4).locator(".tl-time")).to_have_count(0)
+                assert not page.evaluate(
+                    "document.documentElement.scrollWidth > innerWidth"
+                )
+                if shots:
+                    page.locator("#day-todos").screenshot(
+                        path=str(shots / f"times-{name}-{language}.png")
+                    )
+        assert not errors, errors
+        browser.close()
+
+
 def check_top_bar(url):
     """Every page puts the top bar exactly where Morning does, so nothing moves when switching pages."""
     from playwright.sync_api import sync_playwright
@@ -731,6 +835,19 @@ def main():
                         )
                     finally:
                         server.shutdown()
+            if args.canonical:
+                with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as times:
+                    times_app = make_runtime(Path(times))
+                    canonical_records(times_app.runtime)
+                    timed_records(times_app.runtime)
+                    returning_viewer(times_app.runtime)
+                    server = start_server(times_app)
+                    try:
+                        check_times(
+                            f"http://127.0.0.1:{server.server_port}", args.screenshots
+                        )
+                    finally:
+                        server.shutdown()
             server = start_server(app)
             try:
                 check_top_bar(f"http://127.0.0.1:{server.server_port}")
@@ -743,7 +860,7 @@ def main():
                 )
                 print(
                     "Schedule browser checks passed (top bar, day view, desktop, mobile, Chinese, refresh, bounds, no JavaScript"
-                    + (", ticking" if args.canonical else "")
+                    + (", ticking, times of day" if args.canonical else "")
                     + ")."
                 )
             finally:

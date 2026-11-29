@@ -43,6 +43,7 @@ FIELDS = {
     "defer_until",
     "calendar_event_id",
     "when",
+    "time_of_day",
     "follow_up",
     "work_kind",
     "due_soft",
@@ -78,12 +79,49 @@ TIMING = (
     "repeat",
     "defer_until",
     "when",
+    "time_of_day",
     "follow_up",
     "calendar_event_id",
     "after",
     "notice",
 )
 SERIES_LIMIT = 200
+# A part of day sorts at its start: the hours the weather chart's morning, afternoon and evening use.
+PARTS_OF_DAY = {"morning": 6 * 60, "afternoon": 12 * 60, "evening": 18 * 60}
+
+
+def time_of_day(value):
+    """A stored time of day if valid, else "" (untimed): "HH:MM" from 00:00 to 23:59 in ASCII digits,
+    or a part of day. Readers use it too, so a bad or missing value never breaks a page or the widget."""
+    import re
+
+    if isinstance(value, str) and (
+        value in PARTS_OF_DAY or re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)
+    ):
+        return value
+    return ""
+
+
+def check_time_of_day(value):
+    """When in the day the user does a to-do or habit: "HH:MM", a part of day, or "" for none.
+    It only orders and labels the Today list; nothing is sent at that time."""
+    if value != "" and not time_of_day(value):
+        raise ValueError(
+            'invalid_input: time_of_day is "HH:MM" (24-hour), "morning", "afternoon", "evening" or "" for none'
+        )
+    return value
+
+
+def time_order(value):
+    """Minutes from midnight for a time of day, a part of day at its start;
+    None when untimed, missing (as in records saved before times existed) or invalid."""
+    value = time_of_day(value)
+    if not value:
+        return None
+    if value in PARTS_OF_DAY:
+        return PARTS_OF_DAY[value]
+    hours, minutes = value.split(":")
+    return int(hours) * 60 + int(minutes)
 
 
 def category(task):
@@ -385,6 +423,8 @@ def validate(data, *, draft=False):
             )
     elif "repeat" in out and out["repeat"] is not None:
         raise ValueError("invalid_input: unset recurrence uses null")
+    if "time_of_day" in out:
+        check_time_of_day(out["time_of_day"])
     if out.get("when"):
         rule = out["when"]
         import re
@@ -1591,6 +1631,9 @@ class TaskStore:
                     for k, v in current.items()
                     if k in (DRAFT_FIELDS if draft else FIELDS)
                 }
+                if "time_of_day" in merged:
+                    # An invalid stored time is dropped, not rechecked, so it never blocks an unrelated edit.
+                    merged["time_of_day"] = time_of_day(merged["time_of_day"])
                 merged.update(data)
                 merged = validate(merged, draft=draft)
                 if not draft:

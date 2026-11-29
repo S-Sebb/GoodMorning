@@ -247,6 +247,9 @@
     <string name="checklist_partial">部分完成</string>
     <string name="checklist_blocked">受阻</string>
     <string name="checklist_optional">可选</string>
+    <string name="time_morning">上午</string>
+    <string name="time_afternoon">下午</string>
+    <string name="time_evening">晚上</string>
     <string name="preview_routine_one">吃维生素</string>
     <string name="preview_routine_cadence">每天</string>
 </resources>

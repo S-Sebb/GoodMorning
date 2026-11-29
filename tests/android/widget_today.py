@@ -69,8 +69,15 @@ class Schedule(Fake):
             }
 
         return [
-            row("task_a", "Pick up a parcel", "todo", project="Home"),
-            row("cu_b", "Stretch", "routine", cadence="Every day"),
+            # Times of day (#395) lead each row's second line; their order matches the routines-first one.
+            row(
+                "task_a",
+                "Pick up a parcel",
+                "todo",
+                project="Home",
+                time_of_day="evening",
+            ),
+            row("cu_b", "Stretch", "routine", cadence="Every day", time_of_day="08:00"),
             {
                 "text": "Report due",
                 "kind": "deadline",
@@ -500,6 +507,14 @@ def main():
             and shows("Stretch", 5) is not None
             and shows("Done · 1", 5) is not None,
             f"bounds {before} -> {after}; saw {seen()}",
+        )
+        check(
+            "large widget: each time of day leads its row's second line",
+            all(
+                shows(text, 5) is not None
+                for text in ("08:00", "· Every day", "In the evening", "· Home")
+            ),
+            f"saw {seen()}",
         )
         if label:
             gallery("large")

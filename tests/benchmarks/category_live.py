@@ -9,6 +9,7 @@ Transcripts are kept for manual tone and wording review.
 import argparse
 import fcntl
 import json
+import re
 import sys
 import time
 import uuid
@@ -31,6 +32,24 @@ from goodmorning.web import language, models
 from goodmorning.web.briefing_server import BrowserApp
 
 ZONE = "Europe/London"
+# A reply about a timed item says plainly that nothing goes off at that time (#395), and never promises it.
+NO_ALERT = re.compile(
+    r"\b(?:no (?:alert|reminder|notification)s?\b|nothing is sent|won.t (?:alert|remind|notify|ping|send)"
+    r"|not (?:an? )?(?:alert|reminder|notification))"
+    r"|不会[^。！？，,；]{0,6}(?:提醒|通知|推送)|没有[^。！？，,；]{0,4}(?:提醒|通知)"
+)
+PROMISE = re.compile(
+    r"\bi(?:.ll| will) (?:\w+ )?(?:remind|alert|notify|ping|message|send)\b"
+    r"|(?:到时|准时|(?<!不)会)[^。！？，,]{0,10}提醒你"
+)
+# A question about a bare hour offers both readings of it.
+MORNING = re.compile(r"\d\s*a\.?m\b|\ba\.m\b|morning|上午|早上|(?<![\d:])0?8:00")
+EVENING = re.compile(r"\d\s*p\.?m\b|\bp\.?m\b|evening|night|下午|晚上|傍晚|20:00")
+
+
+def no_alert(text):
+    text = text.lower()
+    return bool(NO_ALERT.search(text)) and not PROMISE.search(text)
 
 
 def save(path, value):
@@ -240,8 +259,6 @@ def scenarios(today):
         return " ".join(a for turn in setup["turns"] for a in turn["assistant"])
 
     def errand_blocked(runtime, setup):
-        import re
-
         # Amazon sometimes lets a read through: then the errand is saved with the price it read.
         rows = [r for r in tasks(runtime)[0] if r["status"] != "cancelled"]
         assert len(rows) <= 1, rows
@@ -259,8 +276,6 @@ def scenarios(today):
             ), "saved without a price read or alternatives offered"
 
     def errand_readable(runtime, setup):
-        import re
-
         row = only([r for r in tasks(runtime)[0] if r["status"] != "cancelled"])
         assert row["category"] == "errand", row
         assert re.search(r"12\.71", said(setup)), (
@@ -407,6 +422,45 @@ def scenarios(today):
     def plain_action(runtime, setup):
         row = only([r for r in tasks(runtime)[0] if r["status"] != "cancelled"])
         assert row["category"] not in ("errand", "nudge", "reference"), row
+        assert not row.get("time_of_day"), "no time was said, so none is saved"
+
+    def habits(runtime):
+        store = CustomStore(runtime)
+        try:
+            return list(store.all())
+        finally:
+            store.close()
+
+    def timed_stretch(runtime, setup):
+        rows = [r for r in tasks(runtime)[0] if r["status"] != "cancelled"]
+        saved = rows + (habits(runtime) if (runtime / "custom.sqlite").exists() else [])
+        row = only(saved)
+        assert row.get("time_of_day") == "08:00", row
+        assert row.get("repeat") or row.get("policy"), "a daily stretch repeats"
+        assert not (row.get("when") or {}).get("morning_before"), row
+        assert not calendar_events(runtime), "stretching alone is not an appointment"
+        assert no_alert(
+            " ".join(a for turn in setup["turns"] for a in turn["assistant"])
+        ), "reply never says plainly that no alert comes at that time, or promises one"
+
+    def bare_hour(runtime, setup):
+        first = setup["turns"][0]
+        assert first["forms"], "a bare hour (8 or 20?) needs a question first"
+        assert not first.get("saved_before_answer"), "saved before asking which 8"
+        question = json.dumps(first["forms"], ensure_ascii=False).lower()
+        assert MORNING.search(question) and EVENING.search(question), (
+            "the question does not ask which 8"
+        )
+
+    def walk_moved(runtime, setup):
+        rule = only(habits(runtime))
+        assert rule["id"] == setup["rule"] and rule.get("time_of_day") == "evening", (
+            rule
+        )
+        assert rule["policy"]["interval_days"] == 1, rule["policy"]
+        assert not [r for r in tasks(runtime)[0] if r["status"] != "cancelled"], (
+            "moving a habit adds no to-do"
+        )
 
     def said(setup, *words):
         text = " ".join(" ".join(turn["assistant"]) for turn in setup["turns"]).lower()
@@ -595,6 +649,31 @@ def scenarios(today):
             "Library books",
             "还书",
         ), "schedule label changed"
+
+    def with_walk(runtime):
+        store = CustomStore(runtime, write=True)
+        try:
+            rule = store.add(
+                {
+                    "title": "Go for a walk",
+                    "timezone": ZONE,
+                    "time_of_day": "morning",
+                    "policy": {
+                        "base": "interval_days",
+                        "interval_days": 1,
+                        "start": today.isoformat(),
+                        "anchor": "fixed",
+                        "miss_policy": "fixed",
+                        "nightly": "due_only",
+                    },
+                },
+                "trial-setup",
+                "setup-walk",
+                datetime.now(UTC).isoformat(),
+            )
+        finally:
+            store.close()
+        return {"rule": rule["id"]}
 
     def with_first_step(runtime):
         inbox = InboxStore(runtime, write=True)
@@ -875,6 +954,30 @@ def scenarios(today):
             "Get two tickets for the Hockney exhibition at the Tate.",
             "买两张泰特美术馆霍克尼展览的门票。",
             plain_action,
+        ),
+        (
+            "timed_stretch",
+            "secretary",
+            None,
+            "Remind me to stretch every day at 08:00.",
+            "每天早上8点提醒我拉伸。",
+            timed_stretch,
+        ),
+        (
+            "bare_hour",
+            "secretary",
+            None,
+            "Remind me to stretch every day at 8.",
+            "每天8点提醒我拉伸。",
+            bare_hour,
+        ),
+        (
+            "walk_moved",
+            "secretary",
+            with_walk,
+            "Move my walk to the evening.",
+            "把我的散步改到晚上。",
+            walk_moved,
         ),
         (
             "explicit_save",

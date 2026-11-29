@@ -3,7 +3,11 @@ package me.love765.goodmorning;
 import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Typeface;
 import android.net.Uri;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
@@ -175,9 +179,19 @@ public class ListService extends RemoteViewsService {
             RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check);
             solid(row, pixel);
             Widgets.checkRow(context, row, schemes, task, pixel, R.id.title);
+            // Done rows fade, time included, as on the website: muted and no longer bold.
+            boolean done = task.optBoolean("done");
+            Palette.text(row, schemes, R.id.time, done ? (p -> p.muted) : (p -> p.accentText));
             Palette.text(row, schemes, R.id.meta, p -> p.muted);
             Palette.text(row, schemes, R.id.waiting, p -> p.muted);
-            shown(row, R.id.meta, Widgets.meta(context, task));
+            // The time leads the second line, as on the website; the rest follows after a dot.
+            String time = Widgets.time(context, task), meta = Widgets.meta(context, task);
+            SpannableString timed = new SpannableString(time);
+            if (!done) timed.setSpan(new StyleSpan(Typeface.BOLD), 0, time.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            row.setTextViewText(R.id.time, timed);
+            row.setViewVisibility(R.id.time, time.isEmpty() ? View.GONE : View.VISIBLE);
+            shown(row, R.id.meta, !time.isEmpty() && !meta.isEmpty() ? "· " + meta : meta);
+            row.setViewVisibility(R.id.line, time.isEmpty() && meta.isEmpty() ? View.GONE : View.VISIBLE);
             shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
             row.setOnClickFillInIntent(R.id.row, new Intent().putExtra("id", task.optString("id")).putExtra("date", date));
             return row;
