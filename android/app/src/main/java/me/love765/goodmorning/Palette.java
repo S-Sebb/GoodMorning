@@ -23,6 +23,8 @@ final class Palette {
     final int surface, ink, muted, accent, line, wash, paper, bubble, bubbleLine, border, warm;
     /** The app's own error red (@color/error, day and night), for the scheme's light or dark surface. */
     final int error;
+    /** The accent for small text: the ink instead where the accent falls under 4.5:1 on the surface (Warm). */
+    final int accentText;
     /** A quick note's paper and the deeper shades of the notes stacked behind it, from the scheme's warm color. */
     final int note, noteBehind, noteBack, tape;
     /** The website's background scene as a drawable (0 for flat schemes), and which height of it widgets show, 0 top to 1 bottom. */
@@ -50,6 +52,8 @@ final class Palette {
         this.noteBehind = mix(base, this.warm, dark ? 0.33f : 0.46f);
         this.noteBack = mix(base, this.warm, dark ? 0.40f : 0.58f);
         this.tape = mix(this.surface, this.accent, dark ? 0.45f : 0.3f);
+        float a = Color.luminance(this.accent) + 0.05f, b = Color.luminance(this.surface) + 0.05f;
+        this.accentText = Math.max(a, b) / Math.min(a, b) >= 4.5f ? this.accent : this.ink;
     }
 
     private static int mix(int from, int to, float share) {

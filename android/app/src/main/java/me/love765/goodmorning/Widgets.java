@@ -787,6 +787,17 @@ public abstract class Widgets extends AppWidgetProvider {
         row.setViewVisibility(R.id.box_check, done ? View.VISIBLE : View.GONE);
     }
 
+    /** A row's time of day as it leads the second line: the clock time, or the part of day in words. */
+    static String time(Context context, JSONObject task) {
+        String time = task.optString("time_of_day");
+        switch (time) {
+            case "morning": return context.getString(R.string.time_morning);
+            case "afternoon": return context.getString(R.string.time_afternoon);
+            case "evening": return context.getString(R.string.time_evening);
+            default: return time;
+        }
+    }
+
     /** A row's second line: a routine's repeat or a to-do's project, then its Partial, Blocked or Optional tag. */
     static String meta(Context context, JSONObject task) {
         List<String> parts = new ArrayList<>();

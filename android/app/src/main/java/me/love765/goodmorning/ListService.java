@@ -175,9 +175,14 @@ public class ListService extends RemoteViewsService {
             RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check);
             solid(row, pixel);
             Widgets.checkRow(context, row, schemes, task, pixel, R.id.title);
+            Palette.text(row, schemes, R.id.time, p -> p.accentText);
             Palette.text(row, schemes, R.id.meta, p -> p.muted);
             Palette.text(row, schemes, R.id.waiting, p -> p.muted);
-            shown(row, R.id.meta, Widgets.meta(context, task));
+            // The time leads the second line, as on the website; the rest follows after a dot.
+            String time = Widgets.time(context, task), meta = Widgets.meta(context, task);
+            shown(row, R.id.time, time);
+            shown(row, R.id.meta, !time.isEmpty() && !meta.isEmpty() ? "· " + meta : meta);
+            row.setViewVisibility(R.id.line, time.isEmpty() && meta.isEmpty() ? View.GONE : View.VISIBLE);
             shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
             row.setOnClickFillInIntent(R.id.row, new Intent().putExtra("id", task.optString("id")).putExtra("date", date));
             return row;
