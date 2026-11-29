@@ -79,11 +79,18 @@ def add_arguments(parser):
     )
 
 
-# A visible line about loading instructions ("I'll read the required contracts first").
+# A visible line about loading the secretary's own instructions ("I'll read the required contracts first"),
+# not about the user's own docs, contracts or workflows.
+_VERB = r"(?:read|reading|load|loading|check|checking|review|reviewing|go(?:ing)? through|look(?:ing)? (?:at|over|through))"
+_GAP = r"(?:\s+(?:first|again|up|over|through|in|into))*\s+"
+_NOUN = (
+    r"(?:instructions?|contracts?|docs|documentation|workflows?|rules|guides?|skills?)"
+)
+_OWN = r"(?:required|necessary|relevant|secretary|browser[- ]chat|chat|core|workflow|website)"
 NARRATION = re.compile(
-    r"\b(?:read|reading|load|loading|check|checking|review|reviewing|look(?:ing)? (?:at|over|through))\b"
-    r"[^.!?\n]{0,60}\b(?:instructions?|contracts?|docs|documentation|workflows?)\b"
-    r"|(?:读|阅读|查看|查阅|加载|看一下|看看)[^。！？\n]{0,12}(?:说明|指令|契约|合约|文档|工作流)",
+    rf"\b{_VERB}{_GAP}(?:(?:the\s+)?{_OWN}(?:\s+[\w-]+){{0,2}}?\s+{_NOUN}\b|my\s+{_NOUN}\b|(?:the\s+)?(?:AGENTS\b|[\w/-]+\.md\b))"
+    r"|(?:读取|先读|阅读|读一下|查看|查阅|加载|看一下|看看)(?:(?!你)[^。！？\n]){0,12}"
+    r"(?:说明|指令|契约|合约|文档|工作流|规则|流程|指南|技能|要求)",
     re.IGNORECASE,
 )
 CJK = re.compile(r"[一-鿿]")
@@ -95,11 +102,16 @@ def opening_issue(replies, language):
     for reply in replies:
         if match := NARRATION.search(reply):
             return f"Narrates reading instructions: {match[0]!r}"
-    if replies:
-        first = re.split(r"(?<=[.!?。！？])\s*|\n", replies[0].strip(), maxsplit=1)[0]
-        chinese, latin = len(CJK.findall(first)), len(LATIN.findall(first))
-        if (chinese < latin) if language == "zh-CN" else (chinese > latin):
-            return f"Opens outside {language}: {first[:120]!r}"
+    if not replies:
+        return None
+    if language == "zh-CN":
+        # Chinese replies may quote English titles and IDs; only an all-English reply is wrong.
+        if not CJK.search(replies[0]):
+            return f"Opens outside zh-CN: {replies[0][:120]!r}"
+        return None
+    first = re.split(r"(?<=[.!?。！？])\s*|\n", replies[0].strip(), maxsplit=1)[0]
+    if len(CJK.findall(first)) > len(LATIN.findall(first)):
+        return f"Opens outside {language}: {first[:120]!r}"
     return None
 
 

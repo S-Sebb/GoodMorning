@@ -119,9 +119,9 @@ class TrialEngineTests(unittest.TestCase):
             patch.object(
                 bridge, "request", return_value={"data": {"agent": "secretary"}}
             ) as request,
+            self.assertRaisesRegex(ValueError, "not confirmed"),
         ):
-            with self.assertRaisesRegex(ValueError, "not confirmed"):
-                bridge.control("session.create", agent="secretary")
+            bridge.control("session.create", agent="secretary")
         control.assert_called_once_with("session.create", agent="secretary")
         self.assertEqual(
             request.call_args_list[0].args,
@@ -161,7 +161,7 @@ class TrialEngineTests(unittest.TestCase):
         self.assertNotIn(engine, trial_engine.LIVE)
 
     def test_opening_check_flags_instruction_narration_and_the_wrong_language(self):
-        for language, reply in (
+        narration = (
             (
                 "en",
                 "I'll start by reading the required contracts for browser chat secretary requests.",
@@ -175,20 +175,49 @@ class TrialEngineTests(unittest.TestCase):
                 "zh-CN",
                 "I'll read the secretary workflow docs first so I handle this the right way.",
             ),
+            ("en", "Let me first load the secretary guide."),
+            ("en", "Let me read the browser chat rules first."),
+            ("en", "Let me check the core rules before answering."),
+            ("en", "I'll read AGENTS.md and the secretary docs, then save this."),
             ("zh-CN", "我先阅读一下秘书工作流文档，再帮你安排。"),
+            ("zh-CN", "我先读取一下必要的规则"),
+            ("zh-CN", "我先查阅秘书流程"),
             ("zh-CN", "Sure, let me save that for you."),
-        ):
+        )
+        for language, reply in narration:
             with self.subTest(reply=reply):
                 self.assertIsNotNone(trial_engine.opening_issue([reply], language))
-        for language, replies in (
+        # The user's own docs, contracts and workflows, and zh replies quoting English, are fine.
+        correct = (
             (
                 "en",
                 ["Got it! I'll remind you to water the plants every Monday.", "Saved."],
             ),
             ("en", ["Let me check your calendar for Friday first."]),
+            ("en", ["Let me look at your docs and see what's due."]),
+            ("en", ["I'll check whether the contract renewal is on Friday's list."]),
+            (
+                "en",
+                [
+                    "I read your note: review the contracts with Lee by Friday. Saved it as a to-do."
+                ],
+            ),
+            ("en", ["Let me check the instructions you gave me for the plants."]),
+            (
+                "en",
+                [
+                    'I\'ll check that "docs" means your shared Docs folder, then save it.'
+                ],
+            ),
             ("zh-CN", ["好的！我来把每周一浇花记下来。", "Saved as TODO-12."]),
             ("zh-CN", ["GoodMorning 已经帮你记好了：周五下午三点交报告。"]),
-        ):
+            ("zh-CN", ["好的，我来查看一下你的合同文档提醒。"]),
+            ("zh-CN", ["我看看你说的工作流程优化那条想法。"]),
+            ("zh-CN", ["已记下 TODO-12: Review Q3 budget with finance team."]),
+            ("zh-CN", ["Got it，我来记下。"]),
+            ("zh-CN", ["OK！我来记下这件事。"]),
+        )
+        for language, replies in correct:
             with self.subTest(replies=replies):
                 self.assertIsNone(trial_engine.opening_issue(replies, language))
 
