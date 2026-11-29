@@ -1064,6 +1064,8 @@ class TimeOfDayTests(unittest.TestCase):
             "bad",
             "0\U0001d7e0:00",
             800,
+            [],
+            {},
         ):
             with (
                 self.subTest(value=value),
@@ -1139,13 +1141,14 @@ class TimeOfDayTests(unittest.TestCase):
         """A value no write accepts (an older bug, a hand edit) never breaks the list or reaches the widget."""
         receipt = self.add("stretch", title="Stretch", planned_date="2026-10-13")
         rule = self.habit()
-        for bad in ("bad", "24:00", "0\U0001d7e0:00"):
+        # Empty [] and {} read as missing already; non-empty ones reach the validator.
+        for bad in ("bad", "24:00", "0\U0001d7e0:00", [], {}, ["08:00"], {"hour": 8}):
             with self.subTest(value=bad):
                 inbox = InboxStore(self.root, write=True)
                 try:
                     inbox.db.execute(
-                        "UPDATE tasks SET data=json_set(data,'$.time_of_day',?) WHERE id=?",
-                        (bad, receipt["task_id"]),
+                        "UPDATE tasks SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
+                        (json.dumps(bad), receipt["task_id"]),
                     )
                     inbox.db.commit()
                 finally:
@@ -1153,8 +1156,8 @@ class TimeOfDayTests(unittest.TestCase):
                 store = CustomStore(self.root, write=True)
                 try:
                     store.db.execute(
-                        "UPDATE custom_rules SET data=json_set(data,'$.time_of_day',?) WHERE id=?",
-                        (bad, rule["id"]),
+                        "UPDATE custom_rules SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
+                        (json.dumps(bad), rule["id"]),
                     )
                     store.db.commit()
                 finally:

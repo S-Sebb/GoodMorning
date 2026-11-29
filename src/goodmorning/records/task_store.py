@@ -95,9 +95,8 @@ def time_of_day(value):
     or a part of day. Readers use it too, so a bad or missing value never breaks a page or the widget."""
     import re
 
-    if value in PARTS_OF_DAY or (
-        isinstance(value, str)
-        and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)
+    if isinstance(value, str) and (
+        value in PARTS_OF_DAY or re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)
     ):
         return value
     return ""

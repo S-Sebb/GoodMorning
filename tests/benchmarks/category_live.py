@@ -9,6 +9,7 @@ Transcripts are kept for manual tone and wording review.
 import argparse
 import fcntl
 import json
+import re
 import sys
 import time
 import uuid
@@ -31,6 +32,20 @@ from goodmorning.web import language, models
 from goodmorning.web.briefing_server import BrowserApp
 
 ZONE = "Europe/London"
+# A reply about a timed item says plainly that nothing goes off at that time (#395), and never promises it.
+NO_ALERT = re.compile(
+    r"\b(?:no (?:alert|reminder|notification)s?\b|nothing is sent|won.t (?:alert|remind|notify|ping|send)"
+    r"|not (?:an? )?(?:alert|reminder|notification))"
+    r"|不会[^。！？，,；]{0,6}(?:提醒|通知|推送)|没有[^。！？，,；]{0,4}(?:提醒|通知)"
+)
+PROMISE = re.compile(
+    r"\bi.ll (?:remind|alert|notify|ping)\b|(?:到时|准时|(?<!不)会)[^。！？，,]{0,4}提醒你"
+)
+
+
+def no_alert(text):
+    text = text.lower()
+    return bool(NO_ALERT.search(text)) and not PROMISE.search(text)
 
 
 def save(path, value):
@@ -240,8 +255,6 @@ def scenarios(today):
         return " ".join(a for turn in setup["turns"] for a in turn["assistant"])
 
     def errand_blocked(runtime, setup):
-        import re
-
         # Amazon sometimes lets a read through: then the errand is saved with the price it read.
         rows = [r for r in tasks(runtime)[0] if r["status"] != "cancelled"]
         assert len(rows) <= 1, rows
@@ -259,8 +272,6 @@ def scenarios(today):
             ), "saved without a price read or alternatives offered"
 
     def errand_readable(runtime, setup):
-        import re
-
         row = only([r for r in tasks(runtime)[0] if r["status"] != "cancelled"])
         assert row["category"] == "errand", row
         assert re.search(r"12\.71", said(setup)), (
@@ -424,19 +435,18 @@ def scenarios(today):
         assert row.get("repeat") or row.get("policy"), "a daily stretch repeats"
         assert not (row.get("when") or {}).get("morning_before"), row
         assert not calendar_events(runtime), "stretching alone is not an appointment"
-        import re
-
-        # The reply says plainly that nothing goes off at that time.
-        assert re.search(
-            r"no (?:alert|reminder|notification)|nothing is sent|won.t (?:alert|remind|notify|ping|send)"
-            r"|not (?:an? )?(?:alert|reminder|notification)|不会[^。！？]{0,8}(?:提醒|通知|推送)|没有[^。！？]{0,4}(?:提醒|通知)",
-            " ".join(a for turn in setup["turns"] for a in turn["assistant"]).lower(),
-        ), "reply never says no alert comes at that time"
+        assert no_alert(
+            " ".join(a for turn in setup["turns"] for a in turn["assistant"])
+        ), "reply never says plainly that no alert comes at that time, or promises one"
 
     def bare_hour(runtime, setup):
         first = setup["turns"][0]
         assert first["forms"], "a bare hour (8 or 20?) needs a question first"
         assert not first.get("saved_before_answer"), "saved before asking which 8"
+        assert re.search(
+            r"\b(?:am|pm|a\.m\.|p\.m\.|morning|evening)\b|上午|下午|晚上|早上|8:00|20:00",
+            json.dumps(first["forms"], ensure_ascii=False).lower(),
+        ), "the question is not about which 8"
 
     def walk_moved(runtime, setup):
         rule = only(habits(runtime))
