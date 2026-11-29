@@ -887,7 +887,11 @@ class DocumentTests(unittest.TestCase):
         # Only the last hour ahead: the numbers come from that hour alone.
         weather[2] = self.weather_frame(past=17)
         page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
-        for value in ('<b class="wx-big">14°</b>', "Today&#x27;s high · low 14°", "All day"):
+        for value in (
+            '<b class="wx-big">14°</b>',
+            "Today&#x27;s high · low 14°",
+            "All day",
+        ):
             self.assertIn(value, page)
         # A frame read after its last hour (past == 18, never saved but possible in a stale read) still uses that hour.
         from goodmorning.web import language as ui
@@ -895,7 +899,7 @@ class DocumentTests(unittest.TestCase):
         late = self.weather_frame(past=18, air=120)
         self.assertEqual(
             native.weather_summary("temperature", late, ui.text),
-            ("14°", "High · low 14°"),
+            ("14°", "Today's high · low 14°"),
         )
         self.assertEqual(
             native.weather_summary("precipitation", late, ui.text)[0], "Rain likely"
