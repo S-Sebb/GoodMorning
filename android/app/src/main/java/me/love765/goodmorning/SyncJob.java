@@ -3,13 +3,21 @@ package me.love765.goodmorning;
 import android.app.job.JobParameters;
 import android.app.job.JobService;
 
-/** The periodic summary check, the extra checks while the account's work runs, and sending waiting notes; see {@link Sync}. */
+/**
+ * The periodic summary check, the extra checks while the account's work runs and after the day turns, and
+ * sending waiting notes and ticks; see {@link Sync}. Notes and ticks the server couldn't take yet ask to run again.
+ */
 public class SyncJob extends JobService {
     @Override
     public boolean onStartJob(JobParameters params) {
         new Thread(() -> {
             Sync.run(this);
-            jobFinished(params, params.getJobId() == Notes.JOB && Notes.waiting(this));
+            boolean again = switch (params.getJobId()) {
+                case Notes.JOB -> Notes.waiting(this);
+                case Ticks.JOB -> Sync.linked(this) && Ticks.pending(Ticks.load(this));
+                default -> false;
+            };
+            jobFinished(params, again);
             // Only now, as a check scheduled while this one still ran would be dropped.
             if (params.getJobId() == Sync.SOON && Sync.busy(this)) Sync.soon(this, true);
         }).start();

@@ -10,38 +10,221 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.time.Instant;
+import java.time.ZoneId;
+
 public class SyncTest {
     private static JSONObject summary() throws Exception {
         JSONArray tasks = new JSONArray()
-                .put(new JSONObject().put("text", "Pick up a parcel").put("done", false).put("tickable", true).put("id", "task_a").put("revision", 2))
-                .put(new JSONObject().put("text", "Stretch").put("done", false).put("tickable", true).put("id", "cu_b").put("revision", 5))
-                .put(new JSONObject().put("text", "Report due").put("done", false).put("tickable", false));
+                .put(new JSONObject().put("text", "Pick up a parcel").put("done", false).put("kind", "todo").put("id", "task_a").put("revision", 2))
+                .put(new JSONObject().put("text", "Stretch").put("done", false).put("kind", "routine").put("id", "cu_b").put("revision", 5))
+                .put(new JSONObject().put("text", "Report due").put("done", false).put("kind", "deadline"));
+        JSONArray tomorrow = new JSONArray()
+                .put(new JSONObject().put("text", "Stretch").put("done", false).put("kind", "routine").put("id", "cu_b").put("revision", 5));
         JSONArray days = new JSONArray()
-                .put(new JSONObject().put("date", "2026-10-26").put("events", new JSONArray()).put("tasks", tasks))
-                .put(new JSONObject().put("date", "2026-10-27").put("events", new JSONArray()).put("tasks", new JSONArray()));
-        return new JSONObject().put("schedule", new JSONObject().put("days", days));
+                .put(new JSONObject().put("date", "2026-10-13").put("events", new JSONArray()).put("tasks", tasks))
+                .put(new JSONObject().put("date", "2026-10-14").put("events", new JSONArray()).put("tasks", tomorrow));
+        return new JSONObject().put("schedule", new JSONObject().put("timezone", "Europe/London").put("days", days));
     }
 
     private static JSONObject task(JSONObject data, int index) throws Exception {
         return data.getJSONObject("schedule").getJSONArray("days").getJSONObject(0).getJSONArray("tasks").getJSONObject(index);
     }
 
-    @Test
-    public void aTickShowsTheServersAnswerOnThatRowOnly() throws Exception {
-        JSONObject saved = new JSONObject().put("saved", true).put("id", "task_a").put("date", "2026-10-26").put("done", true).put("revision", 3);
-        JSONObject data = Sync.ticked(summary(), saved);
-        assertTrue(task(data, 0).getBoolean("done"));
-        assertEquals(3, task(data, 0).getInt("revision"));
-        assertFalse(task(data, 1).getBoolean("done"));
-        assertEquals(5, task(data, 1).getInt("revision"));
-        assertFalse(task(data, 2).has("revision"));
+    private static final String TODAY = "2026-10-13";
+    private static final String TOMORROW = "2026-10-14";
+
+    private static JSONObject day(JSONObject data, int index) throws Exception {
+        return data.getJSONObject("schedule").getJSONArray("days").getJSONObject(index);
+    }
+
+    private static JSONObject stretch(JSONObject data, int day) throws Exception {
+        return day(data, day).getJSONArray("tasks").getJSONObject(day == 0 ? 1 : 0);
     }
 
     @Test
-    public void anAnswerForAnotherDayChangesNothing() throws Exception {
-        // The summary already moved past midnight while the tick was on its way.
-        JSONObject saved = new JSONObject().put("saved", true).put("id", "task_a").put("date", "2026-10-25").put("done", true).put("revision", 3);
-        assertEquals(summary().toString(), Sync.ticked(summary(), saved).toString());
+    public void waitingTapsCancelOutAndGoOutInOrderWithTheLatestRevision() throws Exception {
+        JSONObject state = new JSONObject();
+        // An unsent tap and its opposite cancel out: nothing goes out.
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 0, false);
+        Ticks.tap(state, task(Ticks.apply(summary(), state), 0), TODAY, "key-two-0000000000", 0, false);
+        assertNull(Ticks.next(state));
+        assertFalse(task(Ticks.apply(summary(), state), 0).getBoolean("done"));
+
+        assertTrue(Ticks.tap(state, task(Ticks.apply(summary(), state), 0), TODAY, "key-three-00000000", 0, false));
+        JSONObject body = Ticks.next(state);
+        assertEquals("task_a", body.getString("id"));
+        assertEquals(TODAY, body.getString("date"));
+        assertTrue(body.getBoolean("done"));
+        assertEquals(2, body.getInt("revision"));
+        assertEquals("key-three-00000000", body.getString("key"));
+        // Once it may have reached the server, the opposite tap waits behind it instead of cancelling it.
+        assertFalse(Ticks.tap(state, task(Ticks.apply(summary(), state), 0), TODAY, "key-four-000000000", 0, false));
+        assertTrue(task(Ticks.apply(summary(), state), 0).getBoolean("waiting"));
+        Ticks.confirmed(state, new JSONObject().put("done", true).put("revision", 3));
+        JSONObject second = Ticks.next(state);
+        assertFalse(second.getBoolean("done"));
+        assertEquals(3, second.getInt("revision"));
+        assertEquals("key-four-000000000", second.getString("key"));
+        Ticks.confirmed(state, new JSONObject().put("done", false).put("revision", 4));
+        assertNull(Ticks.next(state));
+        JSONObject shown = task(Ticks.apply(summary(), state), 0);
+        assertEquals(4, shown.getInt("revision"));
+        assertFalse(shown.getBoolean("waiting"));
+    }
+
+    @Test
+    public void aTimedOutRequestIsRetriedExactlyEvenWhenANewerRevisionArrives() throws Exception {
+        // The server saved the tap but its answer timed out; a summary with the saved revision came in between.
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 0, true);
+        JSONObject sent = new JSONObject(Ticks.next(state).toString());
+        JSONObject saved = summary();
+        task(saved, 0).put("done", true).put("revision", 3);
+        Ticks.prune(state, saved);
+        assertEquals(sent.toString(), Ticks.next(state).toString());  // Same key and revision: the server recognises it.
+        Ticks.confirmed(state, new JSONObject().put("done", true).put("revision", 3));
+        assertTrue(task(Ticks.apply(saved, state), 0).getBoolean("done"));
+    }
+
+    @Test
+    public void aRoutinesTapsAcrossTheDayTurnShareOneRevisionInOrder() throws Exception {
+        // Yesterday's tap waited offline; after 04:00 the same routine is tapped on the new day.
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, stretch(summary(), 0), TODAY, "key-yesterday-0000", 0, true);
+        Ticks.tap(state, stretch(Ticks.apply(summary(), state), 1), TOMORROW, "key-today-00000000", 0, true);
+        JSONObject first = Ticks.next(state);
+        assertEquals(TODAY, first.getString("date"));
+        assertEquals(5, first.getInt("revision"));
+        Ticks.confirmed(state, new JSONObject().put("done", true).put("revision", 6));
+        JSONObject second = Ticks.next(state);
+        assertEquals(TOMORROW, second.getString("date"));
+        assertEquals(6, second.getInt("revision"));  // Not the 5 both days were cached with.
+        JSONObject shown = Ticks.apply(summary(), state);
+        assertTrue(stretch(shown, 0).getBoolean("done"));
+        assertTrue(stretch(shown, 1).getBoolean("waiting"));
+        assertEquals(6, stretch(shown, 1).getInt("revision"));
+    }
+
+    @Test
+    public void aRefusedTapPutsOnlyItsRowBackWithTheServersReasonForThatDay() throws Exception {
+        // The parcel changed elsewhere: its tap is refused; the routine's tap behind it still goes out.
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 0, false);
+        Ticks.next(state);
+        Ticks.tap(state, task(Ticks.apply(summary(), state), 0), TODAY, "key-two-0000000000", 0, false);
+        Ticks.tap(state, stretch(summary(), 0), TODAY, "key-three-00000000", 0, true);
+        Ticks.refused(state, "This task changed.", 0, TODAY);
+        assertEquals("cu_b", Ticks.next(state).getString("id"));
+        JSONObject shown = task(Ticks.apply(summary(), state), 0);
+        assertFalse(shown.getBoolean("done"));
+        assertFalse(shown.getBoolean("waiting"));
+        assertEquals("“Pick up a parcel”: This task changed.", Ticks.note(state, 1, TODAY, true));
+        assertEquals("This task changed.", Ticks.note(state, 1, TODAY, false));  // Beside the row itself.
+        assertEquals("", Ticks.note(state, 1, TOMORROW, true));  // Gone once the day turns,
+        assertEquals("", Ticks.note(state, Ticks.NOTE, TODAY, true));  // or after ten minutes.
+        assertNull(Ticks.undo(state, 1));
+    }
+
+    @Test
+    public void afterARefusalTheToDosOtherTapsWaitForTheNextSummarysRevision() throws Exception {
+        // Today's and tomorrow's Stretch were ticked; today's was refused, so revision 5 is out of date.
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, stretch(summary(), 0), TODAY, "key-one-0000000000", 0, true);
+        Ticks.tap(state, stretch(summary(), 1), TOMORROW, "key-two-0000000000", 0, true);
+        Ticks.next(state);
+        Ticks.refused(state, "Changed.", 0, TODAY);
+        assertNull(Ticks.next(state));
+        JSONObject fresh = summary();
+        stretch(fresh, 0).put("revision", 6);
+        stretch(fresh, 1).put("revision", 6);
+        Ticks.prune(state, fresh);
+        JSONObject body = Ticks.next(state);
+        assertEquals(TOMORROW, body.getString("date"));
+        assertEquals(6, body.getInt("revision"));
+    }
+
+    @Test
+    public void aLateAnswerNeverLowersTheKnownRevision() throws Exception {
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 0, true);
+        Ticks.next(state);
+        JSONObject newer = summary();
+        task(newer, 0).put("revision", 4);  // Edited elsewhere after this save, and fetched before its answer.
+        Ticks.prune(state, newer);
+        Ticks.confirmed(state, new JSONObject().put("done", true).put("revision", 3));
+        assertEquals(4, state.getJSONObject("revisions").getInt("task_a"));
+    }
+
+    @Test
+    public void everyTapSchedulesItsOwnJobWhileTheRetryJobIsScheduledOnce() {
+        // A tap job that just found the queue empty can still be pending; a new tap must not count on it.
+        assertTrue(Ticks.schedules(Ticks.TAP, true, true));
+        assertFalse(Ticks.schedules(Ticks.JOB, true, true));
+        assertTrue(Ticks.schedules(Ticks.JOB, true, false));
+        assertFalse(Ticks.schedules(Ticks.TAP, false, false));
+    }
+
+    @Test
+    public void aConfirmedRevisionHoldsUntilASummaryCarriesIt() throws Exception {
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 0, true);
+        Ticks.next(state);
+        Ticks.confirmed(state, new JSONObject().put("done", true).put("revision", 3));
+        Ticks.prune(state, summary());  // A summary fetched before the save still has revision 2.
+        assertEquals(3, task(Ticks.apply(summary(), state), 0).getInt("revision"));
+        assertTrue(task(Ticks.apply(summary(), state), 0).getBoolean("done"));
+        JSONObject fresh = summary();
+        task(fresh, 0).put("done", true).put("revision", 3);
+        Ticks.prune(state, fresh);
+        assertEquals(0, state.getJSONObject("items").length());
+        assertEquals(0, state.getJSONObject("revisions").length());
+    }
+
+    @Test
+    public void rowsStayPutUntilTheUndoEndsAndRoutinesComeFirst() throws Exception {
+        JSONObject state = new JSONObject();
+        Ticks.tap(state, task(summary(), 0), TODAY, "key-one-0000000000", 1000, false);
+        JSONObject day = day(Ticks.apply(summary(), state), 0);
+        Ticks.Checklist during = Ticks.checklist(day, state, 1000 + Ticks.UNDO - 1);
+        assertEquals("cu_b", during.open.get(0).getString("id"));
+        assertEquals("task_a", during.open.get(1).getString("id"));  // Done, but still where it was tapped.
+        assertEquals(1, during.finished);
+        assertEquals(2, during.total);  // The deadline is not part of the list.
+        Ticks.Checklist after = Ticks.checklist(day, state, 1000 + Ticks.UNDO);
+        assertEquals(1, after.open.size());
+        assertEquals("task_a", after.done.get(0).getString("id"));
+        assertTrue(after.done.get(0).getBoolean("waiting"));  // Still not confirmed once the Undo has gone.
+    }
+
+    @Test
+    public void theDayTurnsAtFourOnTheAccountsWallClock() throws Exception {
+        JSONObject data = summary();
+        // 03:59 in London (BST) on the 14th is still the 13th, like the website's briefing day.
+        assertEquals(TODAY, Sync.today(data, Instant.parse("2026-10-14T02:59:00Z")).getString("date"));
+        JSONObject next = Sync.today(data, Instant.parse("2026-10-14T03:00:00Z"));
+        assertEquals(TOMORROW, next.getString("date"));
+        JSONObject stretch = next.getJSONArray("tasks").getJSONObject(0);
+        assertTrue(Ticks.tickable(stretch));
+        assertNull(Sync.today(data, Instant.parse("2026-10-16T12:00:00Z")));  // Beyond the cache.
+        // On the days the clocks change, 04:00 is still 04:00 on the wall, not four hours after midnight.
+        ZoneId london = ZoneId.of("Europe/London");
+        assertEquals("2026-03-28", Sync.date(Instant.parse("2026-03-29T02:59:00Z"), london));  // 03:59 BST
+        assertEquals("2026-03-29", Sync.date(Instant.parse("2026-03-29T03:00:00Z"), london));  // 04:00 BST
+        assertEquals("2026-10-24", Sync.date(Instant.parse("2026-10-25T03:59:00Z"), london));  // 03:59 GMT
+        assertEquals("2026-10-25", Sync.date(Instant.parse("2026-10-25T04:00:00Z"), london));  // 04:00 GMT
+    }
+
+    @Test
+    public void aCachedNextDayWithoutTickIdsWaitsForTheNextSummary() throws Exception {
+        // A summary from a server that named only today's to-dos: the next day can't be ticked from it.
+        JSONObject data = summary();
+        data.getJSONObject("schedule").put("today", TODAY);
+        stretch(data, 1).remove("id");
+        assertEquals(TODAY, Sync.today(data, Instant.parse("2026-10-14T02:59:00Z")).getString("date"));
+        assertNull(Sync.today(data, Instant.parse("2026-10-14T03:00:00Z")));
+        stretch(data, 1).put("id", "cu_b");
+        assertEquals(TOMORROW, Sync.today(data, Instant.parse("2026-10-14T03:00:00Z")).getString("date"));
     }
 
     private static final long MINUTE = 60_000L;

@@ -10,6 +10,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.net.Uri;
 
 import org.json.JSONArray;
@@ -17,13 +23,18 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
-import java.util.UUID;
 
 /** Reads the app summary from the server and keeps the widgets, status notifications and event reminders up to date. */
 final class Sync {
@@ -35,6 +46,12 @@ final class Sync {
     static final long AWAY = 15 * 60 * 1000L;
     private static final long[] SOON_DELAYS = {30_000L, 60_000L, 120_000L, 240_000L};
     private static final Object LOCK = new Object();
+    /** Guards every read-modify-write of the saved summary and of the ticks ({@link Ticks}). */
+    static final Object CACHE = new Object();
+    /** A check soon after the account's day turns, for a summary without the new day's tick IDs. */
+    static final int DAY = 6;
+    /** The account's day turns at 04:00, as on the website. */
+    static final LocalTime ROLLOVER = LocalTime.of(4, 0);
 
     private Sync() {}
 
@@ -46,13 +63,60 @@ final class Sync {
         return new File(context.getFilesDir(), "sync.json");
     }
 
-    /** The last summary the server sent, or an empty object. */
+    /** The last summary the server sent with the ticks not yet confirmed applied, or an empty object. */
     static JSONObject cached(Context context) {
+        synchronized (CACHE) {
+            return Ticks.apply(stored(context), Ticks.load(context));
+        }
+    }
+
+    /** The last summary as the server sent it. */
+    private static JSONObject stored(Context context) {
         try (FileInputStream in = new FileInputStream(cache(context))) {
             return new JSONObject(Server.read(in, 4 << 20));
         } catch (IOException | JSONException missing) {
             return new JSONObject();
         }
+    }
+
+    /** Now by the server's clock as of the last summary, which the account's day follows rather than the phone's. */
+    static Instant clock(Context context) {
+        return Instant.ofEpochMilli(System.currentTimeMillis() + prefs(context).getLong("clock", 0));
+    }
+
+    /** The account's date at that moment: the day turns when its wall clock reaches 04:00. */
+    static String date(Instant now, ZoneId zone) {
+        LocalDateTime local = now.atZone(zone).toLocalDateTime();
+        return (local.toLocalTime().isBefore(ROLLOVER) ? local.toLocalDate().minusDays(1) : local.toLocalDate()).toString();
+    }
+
+    /**
+     * The account's today in the summary, so the widgets move on to the cached next day at 04:00 without
+     * waiting for a sync. Null when the summary has no such day, or has it only from a server that sent no
+     * tick IDs for days still to come (the next sync brings them).
+     */
+    static JSONObject today(JSONObject data, Instant now) {
+        JSONObject schedule = data.optJSONObject("schedule");
+        JSONArray days = schedule == null ? null : schedule.optJSONArray("days");
+        if (days == null || days.length() == 0) return null;
+        String date;
+        try {
+            date = date(now, ZoneId.of(schedule.optString("timezone")));
+        } catch (DateTimeException unknown) {
+            return days.optJSONObject(0);  // A summary from before it named the timezone.
+        }
+        for (int i = 0; i < days.length(); i++) {
+            JSONObject day = days.optJSONObject(i);
+            if (!date.equals(day.optString("date"))) continue;
+            if (date.compareTo(schedule.optString("today", date)) <= 0) return day;
+            JSONArray tasks = day.optJSONArray("tasks");
+            for (int j = 0; tasks != null && j < tasks.length(); j++) {
+                JSONObject task = tasks.optJSONObject(j);
+                if (task.optString("id").isEmpty() && !"deadline".equals(task.optString("kind"))) return null;
+            }
+            return day;
+        }
+        return null;
     }
 
     static boolean linked(Context context) {
@@ -81,6 +145,7 @@ final class Sync {
 
     /** Returns whether a new summary arrived with the server's current conversation in it. */
     static boolean run(Context context) {
+        Ticks.send(context);  // First, so the summary already holds them.
         synchronized (LOCK) {
             String token = Api.token(context);
             if (token == null) {
@@ -104,14 +169,20 @@ final class Sync {
             // Null when the server couldn't read the conversations; {} when there are none.
             boolean chatChecked = !data.isNull("chat");
             try {
-                JSONObject previous = cached(context);
                 if (chatChecked) observe(context, data.optJSONObject("chat"));
-                for (String part : new String[] {"schedule", "reminders", "chat", "briefings", "weather"}) {
-                    if (data.isNull(part) && previous.has(part)) data.put(part, previous.get(part));
-                }
                 JSONArray notifications = (JSONArray) data.remove("notifications");
-                data.put("synced", System.currentTimeMillis());
-                write(context, data);
+                long now = System.currentTimeMillis();
+                data.put("synced", now);
+                Object server = data.remove("server_time");
+                if (server instanceof Number) prefs.edit().putLong("clock", ((Number) server).longValue() - now).apply();
+                synchronized (CACHE) {
+                    JSONObject previous = stored(context);
+                    for (String part : new String[] {"schedule", "reminders", "chat", "briefings", "weather"}) {
+                        if (data.isNull(part) && previous.has(part)) data.put(part, previous.get(part));
+                    }
+                    write(context, data);
+                    Ticks.settle(context, data);
+                }
                 long newest = Math.max(cursor, 0);
                 for (int i = 0; i < notifications.length(); i++) newest = Math.max(newest, notifications.getJSONObject(i).getLong("seq"));
                 // The first summary after linking only sets the starting point; old news stays quiet.
@@ -129,7 +200,10 @@ final class Sync {
             } catch (IOException | JSONException offline) {
                 // Waiting notes stay on the phone; the next run sends them.
             }
+            // Taps held back by a refusal go out now with the summary's revision; any still waiting wait for the retry job.
+            if (Ticks.pending(Ticks.load(context))) Ticks.send(context);
             Widgets.updateAll(context);
+            Ticks.arm(context, Ticks.JOB);
             return chatChecked;
         }
     }
@@ -141,18 +215,18 @@ final class Sync {
         if (path.isEmpty() || path.equals(prefs.getString("portrait", ""))) return;
         try {
             byte[] data = Api.portrait(context, token, path);
-            android.graphics.Bitmap image = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
+            Bitmap image = BitmapFactory.decodeByteArray(data, 0, data.length);
             if (image == null) return;
             // A round crop, like the built-in portraits and the website's portrait badge.
             int side = Math.min(image.getWidth(), image.getHeight());
-            android.graphics.Bitmap square = android.graphics.Bitmap.createBitmap(image, (image.getWidth() - side) / 2, (image.getHeight() - side) / 2, side, side);
-            android.graphics.Bitmap small = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888);
-            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            paint.setShader(new android.graphics.BitmapShader(android.graphics.Bitmap.createScaledBitmap(square, 128, 128, true),
-                    android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP));
-            new android.graphics.Canvas(small).drawCircle(64, 64, 64, paint);
+            Bitmap square = Bitmap.createBitmap(image, (image.getWidth() - side) / 2, (image.getHeight() - side) / 2, side, side);
+            Bitmap small = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setShader(new BitmapShader(Bitmap.createScaledBitmap(square, 128, 128, true),
+                    Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            new Canvas(small).drawCircle(64, 64, 64, paint);
             try (FileOutputStream out = new FileOutputStream(new File(context.getFilesDir(), "portrait.png"))) {
-                small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out);
+                small.compress(Bitmap.CompressFormat.PNG, 100, out);
             }
             prefs.edit().putString("portrait", path).apply();
         } catch (IOException offline) {
@@ -161,12 +235,16 @@ final class Sync {
     }
 
     static void forget(Context context) {
-        cache(context).delete();
+        synchronized (CACHE) {
+            cache(context).delete();
+        }
+        Ticks.forget(context);
         new File(context.getFilesDir(), "portrait.png").delete();
         prefs(context).edit().clear().apply();
         context.getSystemService(JobScheduler.class).cancel(JOB);
         context.getSystemService(JobScheduler.class).cancel(SOON);
         context.getSystemService(JobScheduler.class).cancel(Notes.JOB);
+        context.getSystemService(JobScheduler.class).cancel(DAY);
         Notes.forgetSent(context);
         Reminders.cancelAll(context);
         Widgets.updateAll(context);
@@ -217,47 +295,16 @@ final class Sync {
         run(context);
     }
 
-    /**
-     * The Today widget's ○/✓: asks the server to tick the to-do done or back and shows its answer at once.
-     * Returns false when it could not save, so the old mark stays.
-     */
-    static boolean tick(Context context, String id, String date, int revision, boolean done) {
-        String token = Api.token(context);
-        if (token == null) return true;  // Unlinked meanwhile: the next sync shows the link prompt.
-        try {
-            JSONObject saved = Api.tick(context, token, new JSONObject().put("id", id).put("date", date)
-                    .put("revision", revision).put("done", done).put("key", UUID.randomUUID().toString()));
-            synchronized (LOCK) {
-                write(context, ticked(cached(context), saved));
-            }
-        } catch (IOException | JSONException failed) {
-            return false;
-        }
-        Widgets.updateAll(context);
-        return true;
-    }
-
-    /** The summary with the server's answer to a tick on today's row; a day that has since passed stays as it is. */
-    static JSONObject ticked(JSONObject data, JSONObject saved) throws JSONException {
-        JSONObject today = data.getJSONObject("schedule").getJSONArray("days").getJSONObject(0);
-        JSONArray tasks = today.getJSONArray("tasks");
-        for (int i = 0; today.optString("date").equals(saved.optString("date")) && i < tasks.length(); i++) {
-            JSONObject task = tasks.getJSONObject(i);
-            if (task.optString("id").equals(saved.optString("id"))) {
-                task.put("done", saved.getBoolean("done")).put("revision", saved.getInt("revision"));
-            }
-        }
-        return data;
-    }
-
     private static void briefingState(Context context, String kind, String state) {
-        try {
-            JSONObject data = cached(context);
-            JSONObject edition = data.getJSONObject("briefings").getJSONObject("editions").getJSONObject(kind);
-            edition.put("state", state);
-            write(context, data);
-        } catch (IOException | JSONException ignored) {
-            // No summary yet; the next one shows the state either way.
+        synchronized (CACHE) {
+            try {
+                JSONObject data = stored(context);
+                JSONObject edition = data.getJSONObject("briefings").getJSONObject("editions").getJSONObject(kind);
+                edition.put("state", state);
+                write(context, data);
+            } catch (IOException | JSONException ignored) {
+                // No summary yet; the next one shows the state either way.
+            }
         }
         Widgets.updateAll(context);
     }
@@ -346,7 +393,7 @@ final class Sync {
         entries.put(chat, value);
         while (entries.length() > 20) {
             String oldest = null;
-            for (java.util.Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
+            for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
                 String key = keys.next();
                 if (oldest == null || at(entries, key) < at(entries, oldest)) oldest = key;
             }
@@ -373,24 +420,39 @@ final class Sync {
         if (chat != null) departed(context, chat);
         prefs(context).edit().remove("soon").apply();
         soon(context, true);
-        try {
-            JSONObject data = cached(context);
-            JSONObject summary = data.optJSONObject("chat");
-            if (summary == null || !summary.optString("id").equals(chat)) summary = new JSONObject().put("id", chat == null ? "" : chat);
-            data.put("chat", summary.put("state", "running").put("reply", ""));
-            write(context, data);
-        } catch (IOException | JSONException ignored) {
-            // The next summary corrects the widget either way.
+        synchronized (CACHE) {
+            try {
+                JSONObject data = stored(context);
+                JSONObject summary = data.optJSONObject("chat");
+                if (summary == null || !summary.optString("id").equals(chat)) summary = new JSONObject().put("id", chat == null ? "" : chat);
+                data.put("chat", summary.put("state", "running").put("reply", ""));
+                write(context, data);
+            } catch (IOException | JSONException ignored) {
+                // The next summary corrects the widget either way.
+            }
         }
         Widgets.updateAll(context);
     }
 
+    /** Called with {@link #CACHE} held; each write has its own temporary file, renamed over the summary. */
     private static void write(Context context, JSONObject data) throws IOException {
-        File temporary = new File(context.getFilesDir(), "sync.json.tmp");
-        try (FileOutputStream out = new FileOutputStream(temporary)) {
-            out.write(data.toString().getBytes(StandardCharsets.UTF_8));
+        File temporary = File.createTempFile("sync", ".tmp", context.getFilesDir());
+        try {
+            try (FileOutputStream out = new FileOutputStream(temporary)) {
+                out.write(data.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (!temporary.renameTo(cache(context))) throw new IOException("Could not save the summary");
+        } finally {
+            temporary.delete();
         }
-        if (!temporary.renameTo(cache(context))) throw new IOException("Could not save the summary");
+    }
+
+    /** A check as soon as there is a network, once; used when the account's day turns. */
+    static void check(Context context, int job) {
+        if (!linked(context)) return;
+        context.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(job, new ComponentName(context, SyncJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build());
     }
 
     private static void post(Context context, JSONArray notifications, long cursor) throws JSONException {

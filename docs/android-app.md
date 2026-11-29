@@ -118,6 +118,7 @@ screens before linking follow the phone.
 | Widget | Default size | Shows | Taps |
 |---|---|---|---|
 | Today's schedule | 4×4 | Today's events (time, until, place) and to-dos | ○/✓ of a to-do: ticks it done or back (below); elsewhere: day schedule; refresh button |
+| Today | 2×2 | Today's checklist (routines first, then other to-dos) with a progress bar. At 2×2 the count and the next row; from about 3×3 the whole list, done rows under "Done · N" | A row: ticks it done or back, with Undo (below); elsewhere: day schedule |
 | Week schedule | 4×5 | Seven days from today: events and to-do progress | That day's schedule |
 | Secretary chat | 4×3 | Portrait and name, latest conversation title, its reply in a bubble, and a message box | Message box: Ask (dialog, may start paid model work; attaches files as in the browser, below); elsewhere: the conversation |
 | Secretary | 1×1, fixed | The portrait alone, with an accent dot while a reply runs or waits for an answer | The latest conversation |
@@ -162,18 +163,52 @@ picked files' names and sizes are read, which survives recreation too.
 
 ### Ticking to-dos
 
-In the Today's schedule widget, a tap on a to-do's ○ or ✓ ticks it done or back,
-as on the Schedule page (`docs/weekly-schedule.md`, Ticking to-dos): a one-off
-task is finished as a whole, a recurring task or habit only for today, and ✓
-restores exactly the state before. Only rows the server marks `tickable` (planned
-to-dos and habits) tick; the rest of the row, other rows and events open the day
-schedule. The tap goes to `RowActivity`, which has no window and is not exported,
-so the home screen stays as it is and no other app can tick through it. It sends
-`POST /api/app/schedule/tick` with the app token and nothing is saved on the phone
-first: the mark changes when the server answers, and a sync follows. When the save
-fails (offline, or the to-do changed), the mark stays and a toast says
-"Couldn’t save. Open GoodMorning to try again." Android 13 and newer hide that toast
-while the app's notifications are off; the mark still stays unchanged.
+The Today widget and the Today's schedule widget tick the same to-dos, as on the
+Schedule page (`docs/weekly-schedule.md`, Ticking to-dos): a one-off task is
+finished as a whole, a recurring task or habit only for that day, and a second tap
+restores exactly the state before. Rows with an `id` that are not deadlines tick, on
+the account's today or earlier; events, deadlines and stopped habits never do. In
+Today the whole row is the target and its square box fills with a ✓; in Today's
+schedule it is the ○/✓, and the rest of the row opens the day schedule.
+
+A tap shows at once. `Ticks` saves it on the phone before the tap's broadcast ends
+and keeps it until the server confirms it; `Sync.cached()` applies the waiting taps
+over the last summary, so both widgets always agree. The taps wait in one queue in
+the order they were made, across days. A tap not sent yet and its opposite on the
+same row cancel out; the rest go out one at a time (`POST /api/app/schedule/tick`
+with the app token). Revisions are kept per to-do, since a routine shares one across
+its days: a tap takes its to-do's latest revision (from the previous answer or a newer
+summary) when it first goes out, and from then on keeps that whole request, retry key
+included, so a retry after a lost answer never saves twice. Every tap schedules a
+persisted job (`Ticks.arm`, job 7), replacing any one already there, so a job that has
+just found the queue empty can't swallow it, and the tap still goes out after the app's
+process ends or the phone restarts. Unreachable (offline, or the server busy), the retry
+job (job 5) asks to run again, backing off from 30 seconds, and every sync tries too.
+A known revision only goes up: an answer that arrives after a newer summary keeps the
+summary's. While a tap waits for its answer its row
+says "Not sent yet" in both widgets, and offline the large Today widget says so in a
+line above the list. A refused tap (the to-do changed, 409) drops that row's waiting
+taps, puts it back as the server last confirmed it and says "Changed elsewhere, so
+it's back as it was." in the widget (with the row's title in the large one; Today's
+schedule: a toast) for ten minutes or until the day turns. The to-do's taps on other
+days wait for the next summary's revision rather than go out with the refused one.
+
+After a tap, Today shows Undo for five seconds (in the header, or the 2×2 footer
+with "Saved", or "Not sent yet" while any tap waits). Rows never move under the
+finger: the tapped row flips in place, and the list redraws in its settled order when
+Undo ends (`Widgets.redrawAt`: from the app's process, with an alarm in case it ends).
+
+The summary's file and the tick state share one lock (`Sync.CACHE`): a tap, a new
+summary with its pruning, a chat send and a briefing's state never overwrite each
+other, and each write has its own temporary file.
+
+The day turns at 04:00 on the account's wall clock (`schedule.timezone`), as on the
+website, also on the days the clocks change. The time comes from the server's clock
+(the `Date` of the last summary), so a phone set wrong still turns on time. An alarm
+redraws the widgets then, and they move on to the summary's cached next day without
+waiting for a sync, where its routines and to-dos tick. A summary from a server that
+sent no tick IDs for the next day shows "Loading" instead until a check, started at
+the day turn, brings it.
 
 ### Quick notes
 
@@ -350,8 +385,13 @@ config that allows plain HTTP to `10.0.2.2` only, and the exported `TestHooks`
 activity (place a widget, set when the user left a conversation, sync). Release
 builds contain neither; check with `./gradlew :app:processReleaseMainManifest`
 and the merged manifest under `app/build/intermediates/merged_manifest/release/`.
-New widget checks (the Today widget) add a script beside it and
-reuse its fake server and `Device` helpers.
+`widget_today.py` covers the Today widget (#371): a tick with Undo, the offline
+queue sent in order once the server is back, a refused tap, a queued tap that
+outlives the app's process, two taps racing a sync (the debug-only `TestHooks`
+`race` hook), a tap outside the rows, the 04:00 rollover to the cached next day, and the large size after a
+launcher resize, with screenshots in both schemes and languages. New widget
+checks add a script beside them and reuse their fake server, `Device` and setup
+helpers.
 
 ## On yanglab16
 
