@@ -72,10 +72,14 @@ GET_ROUTES = re.compile(
 POST_ROUTES = re.compile(
     r"(?:/api/notes(?:/sorted)?|/api/schedule/tick|/api/ideas/close|/api/about-me|/api/avatar(?:/upload/(?:day|night|profile))?|/api/(?:generate|regenerate)|/api/chat-uploads/[a-f0-9]{32}|/api/chats|/api/chats/[a-f0-9]{32}/(?:messages|seen|settings/[0-9]{1,9}/claim|(?:form|permission)/[A-Za-z0-9_]+/reply)|/api/jobs/[a-f0-9]{32}/(?:recover|(?:form|permission)/[A-Za-z0-9_]+/reply))"
 )
+MESSAGE_CHANGED = "An earlier version of this message was already sent. Check the conversation, then send the change as a new message."
+ATTACHMENT_GONE = "A file is no longer available. Remove it, then attach it again."
+# The chat widget's attachments, authorized by the app token and forwarded to /api/chat-uploads/<id>.
+APP_UPLOAD_ROUTE = re.compile(r"/api/app/chat-uploads/[a-f0-9]{32}")
 # Only the gateway's own background work reaches these; browsers never can.
 # Reached only by the gateway itself: reminders, and the chat summary of the app-token-authenticated phone sync.
 INTERNAL_ROUTES = re.compile(
-    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat"
+    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check"
 )
 QUEUE_KEY = "generation_queue"
 WAITING_KEY = "generation_waiting"
@@ -88,6 +92,11 @@ OVERDUE_WATCH = (
     86400  # Seconds an overdue request is still checked so its finish can be announced.
 )
 MAX_QUEUE = 20
+# A queued chat send naming uploads is dropped after a day, like one its backend refuses; other
+# accepted work never expires. It must stay well under
+# chat_uploads.TOMBSTONE_SECONDS, so a waiting send can never name an upload ID that was reclaimed
+# and reused. The line itself moves far faster: MAX_QUEUE turns of SLOT_LIMIT is 10 hours.
+QUEUED_SEND_SECONDS = 24 * 60 * 60
 QUEUE_FULL = "The secretary queue is full. Please wait for earlier requests to finish."
 PUMP_INTERVAL = 5
 REMINDER_REFRESH = 300  # Seconds between reads of each opted-in account's upcoming events or briefings.
@@ -148,6 +157,21 @@ def same_work(first, second):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def same_request(waiting, candidate):
+    """The same queued or active request, whatever its dispatch state or message content."""
+    ignored = ("dispatching", "content")
+    return isinstance(waiting, dict) and {
+        key: value for key, value in waiting.items() if key not in ignored
+    } == {key: value for key, value in candidate.items() if key not in ignored}
+
+
+def edited(earlier, candidate):
+    """Work saved before messages carried their content's digest is never called an edit."""
+    return None not in (earlier.get("content"), candidate.get("content")) and (
+        earlier["content"] != candidate["content"]
+    )
 
 
 class Gateway:
@@ -946,9 +970,10 @@ class Gateway:
         from goodmorning.web.briefing_chat import identifier as chat_id
 
         host = next(iter(self.hosts))
-        if set(body) not in ({"text"}, {"text", "chat"}):
+        if "text" not in body or not set(body) <= {"text", "chat", "attachments", "id"}:
             raise ValueError("Invalid conversation message")
-        request = secrets.token_hex(16)
+        # The phone keeps one ID per draft, so sending it again after an unclear failure is not a second message.
+        request = chat_id(body["id"]) if "id" in body else secrets.token_hex(16)
         if "chat" in body:
             path, payload = (
                 "/api/chats/" + chat_id(body["chat"]) + "/messages",
@@ -963,6 +988,9 @@ class Gateway:
                     "text": body["text"],
                 },
             )
+        if "attachments" in body:
+            # Files the phone sent first to /api/app/chat-uploads, in this account's own backend.
+            payload["attachments"] = body["attachments"]
         # The source is the gateway's own word, never a field a client can send.
         return self.chat_message(
             user, host, path, json.dumps(payload).encode(), {}, source="widget"
@@ -1350,8 +1378,19 @@ class Gateway:
             db.execute("DELETE FROM metadata WHERE key=?", (key,))
 
     def _prune_queue(self, queue, now):
-        # Accepted work must not vanish merely because another request is slow.
-        return [entry for entry in queue if self._valid_queue_entry(entry)]
+        # Accepted work must not vanish merely because another request is slow, but a chat send
+        # naming uploads and waiting past QUEUED_SEND_SECONDS (a long pause) is dropped like one
+        # its backend refuses, before its files' IDs could be reclaimed.
+        return [
+            entry
+            for entry in queue
+            if self._valid_queue_entry(entry)
+            and not (
+                entry["kind"] == "chat"
+                and entry["body"].get("attachments")
+                and now - entry["enqueued"] > QUEUED_SEND_SECONDS
+            )
+        ]
 
     def dispatch_generation(self, candidate, path, raw, headers):
         encoded = json.dumps(candidate, separators=(",", ":"))
@@ -1438,21 +1477,18 @@ class Gateway:
             queue = self._prune_queue(self._read_queue(db), entry["enqueued"])
             if row:
                 current = json.loads(row[0])
-                if {
-                    key: value for key, value in current.items() if key != "dispatching"
-                } == {
-                    key: value
-                    for key, value in candidate.items()
-                    if key != "dispatching"
-                }:
+                if same_request(current, candidate):
                     self._write_queue(db, queue)
+                    if edited(current, candidate):
+                        return ("conflict", None, len(queue))
                     return ("active_duplicate", None, len(queue))
                 for index, waiting in enumerate(queue):
-                    if (
-                        waiting.get("kind") == kind
-                        and waiting.get("candidate") == candidate
+                    if waiting.get("kind") == kind and same_request(
+                        waiting.get("candidate"), candidate
                     ):
                         self._write_queue(db, queue)
+                        if edited(waiting["candidate"], candidate):
+                            return ("conflict", None, len(queue))
                         if duplicate is not None:
                             duplicate.append(waiting)
                         return ("queued_duplicate", index + 1, len(queue))
@@ -1464,11 +1500,12 @@ class Gateway:
                 return ("queued", len(queue), len(queue))
             if queue:
                 for index, waiting in enumerate(queue):
-                    if (
-                        waiting.get("kind") == kind
-                        and waiting.get("candidate") == candidate
+                    if waiting.get("kind") == kind and same_request(
+                        waiting.get("candidate"), candidate
                     ):
                         self._write_queue(db, queue)
+                        if edited(waiting["candidate"], candidate):
+                            return ("conflict", None, len(queue))
                         if duplicate is not None:
                             duplicate.append(waiting)
                         return ("queued_duplicate", index + 1, len(queue))
@@ -1599,8 +1636,31 @@ class Gateway:
                 raise ValueError("Invalid conversation message")
             chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})/messages", path)[1]
         request = chat_id(body["id"])
-        message(body["text"])
-        attachment_ids(body)
+        text = message(body["text"])
+        attachments = attachment_ids(body)
+        if attachments:
+            # A queued message is acknowledged before the backend reads it, so its files must exist now.
+            status, upstream, found = self.proxy(
+                identifier,
+                host,
+                "/api/chat-uploads-check?ids=" + ",".join(attachments),
+                "GET",
+                None,
+                {},
+                internal=True,
+            )
+            if status != 200:
+                return (
+                    status,
+                    upstream,
+                    found,
+                )  # The check itself failed; nothing is known missing.
+            if json.loads(found)["missing"]:
+                return (
+                    400,
+                    {"Content-Type": "application/json"},
+                    json.dumps({"error": ui.text(ATTACHMENT_GONE)}).encode(),
+                )
         # Neither the queue nor the backend ever stores the page's own token, only its hash.
         body = hash_page(body)
         if source:
@@ -1611,6 +1671,11 @@ class Gateway:
             "host": host,
             "chat": chat,
             "request": request,
+            # The same message ID again with other words, mode or files is an edit, never a duplicate
+            # to drop. Like the backend's own check: trimmed text, and the files in their order.
+            "content": hashlib.sha256(
+                json.dumps([text, body.get("mode"), attachments]).encode()
+            ).hexdigest()[:32],
             "dispatching": True,
         }
         language = self.accounts.website_language(identifier) or ui.current()
@@ -1671,6 +1736,12 @@ class Gateway:
         )
         if action in ("queued", "queued_duplicate"):
             return self.queued_response("chat", candidate, position, depth)
+        if action == "conflict":
+            return (
+                409,
+                {"Content-Type": "application/json"},
+                json.dumps({"error": ui.text(MESSAGE_CHANGED)}).encode(),
+            )
         if action == "full":
             return (
                 429,
@@ -2393,6 +2464,48 @@ def handler_for(gateway):
                 data, status, headers.get("Content-Type", "application/json")
             )
 
+        def app_upload(self, host, path):
+            """A chat widget attachment, authorized by the app token instead of a session."""
+            if gateway.paused():
+                return self.maintenance_json()
+            user = self.app_user()
+            self.select_language({"user_id": user})
+            query = urlsplit(self.path).query
+            return self.upload(
+                user, host, path.replace("/api/app/", "/api/", 1) + "?" + query
+            )
+
+        def upload(self, user, host, path, *, avatar=False):
+            """Streams one authorized upload to the account's own backend, never buffering it here."""
+            if (
+                self.headers.get("Transfer-Encoding")
+                or len(self.headers.get_all("Content-Length", [])) != 1
+            ):
+                raise ValueError("Invalid request body")
+            size = int(self.headers["Content-Length"])
+            if size > (MAX_AVATAR_BYTES if avatar else MAX_UPLOAD_BYTES):
+                return self.respond(
+                    {
+                        "error": "Avatar images must be 5 MB or smaller."
+                        if avatar
+                        else "Files must be 50 MB or smaller."
+                    },
+                    413,
+                )
+            if (
+                size < 0
+                or self.headers.get("Content-Type") != "application/octet-stream"
+            ):
+                raise ValueError("Invalid upload")
+            if not avatar:
+                upload_name(urlsplit(path).query)
+            status, headers, data = gateway.proxy(
+                user, host, path, "POST", UploadReader(self.rfile, size), self.headers
+            )
+            return self.respond(
+                data, status, headers.get("Content-Type", "application/json")
+            )
+
         def app_build(self):
             """The app's version code from its launch address (/app?app=N), or None."""
             build = parse_qs(urlsplit(self.path).query).get("app", [""])[0]
@@ -2919,6 +3032,8 @@ def handler_for(gateway):
                     "/api/app/schedule/tick",
                 ):
                     return self.app_post(host, urlsplit(self.path).path)
+                if APP_UPLOAD_ROUTE.fullmatch(urlsplit(self.path).path):
+                    return self.app_upload(host, urlsplit(self.path).path)
                 if (
                     self.headers.get("Origin") != "https://" + host
                     or self.headers.get("Sec-Fetch-Site", "same-origin")
@@ -2946,34 +3061,11 @@ def handler_for(gateway):
                         self.headers.get("X-Briefing-CSRF", ""), session["csrf"]
                     ):
                         raise Denied("Forbidden")
-                    avatar_upload = bool(AVATAR_UPLOAD_ROUTE.fullmatch(path))
-                    if size > (MAX_AVATAR_BYTES if avatar_upload else MAX_UPLOAD_BYTES):
-                        return self.respond(
-                            {
-                                "error": "Avatar images must be 5 MB or smaller."
-                                if avatar_upload
-                                else "Files must be 50 MB or smaller."
-                            },
-                            413,
-                        )
-                    if (
-                        size < 0
-                        or self.headers.get("Content-Type")
-                        != "application/octet-stream"
-                    ):
-                        raise ValueError("Invalid upload")
-                    if not avatar_upload:
-                        upload_name(urlsplit(self.path).query)
-                    status, headers, data = gateway.proxy(
+                    return self.upload(
                         session["user_id"],
                         host,
                         self.path,
-                        "POST",
-                        UploadReader(self.rfile, size),
-                        self.headers,
-                    )
-                    return self.respond(
-                        data, status, headers.get("Content-Type", "application/json")
+                        avatar=bool(AVATAR_UPLOAD_ROUTE.fullmatch(path)),
                     )
                 form = (
                     path in ("/api/language", "/api/model", "/api/color-schemes")

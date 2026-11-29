@@ -458,6 +458,16 @@ class Chats:
                 raise ValueError("Unknown conversation")
             return dict(self.items[chat])
 
+    def attachment_ids(self):
+        """Every upload ID a conversation names, so expired uploads keep their tombstones."""
+        with self.lock:
+            return {
+                entry["id"]
+                for item in self.items.values()
+                for turn in item.get("turns", [])
+                for entry in turn.get("attachments", [])
+            }
+
     def listing(self):
         with self.lock:
             items = [dict(item) for item in reversed(list(self.items.values()))][:100]
