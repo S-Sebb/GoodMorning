@@ -521,8 +521,8 @@ WEATHER_CLAIMS = {
     "ice": r"\b(?:frost\w*|icy|freezing)\b|霜|结冰",
     "dry": r"\bdry\b|干爽",
     "sunny": r"\b(?:sunny|sunshine)\b|晴|阳光",
-    # 保暖 ("keep warm") is cold-weather advice, not a claim that it is warm.
-    "warm": r"\bwarm\b|(?<!保)暖",
+    # "Keep warm", "stay warm", "wrap up warm" and 保暖 are cold-weather advice, not a claim that it is warm.
+    "warm": r"(?<!\bkeep )(?<!\bstay )(?<!\bwrap up )\bwarm\b|(?<!保)暖",
     "cool": r"\bcool\b|凉",
 }
 # A "warm" claim needs an hour (or tomorrow's high) at or above WARM_C; a "cool" one an hour (or low) at or below COOL_C.

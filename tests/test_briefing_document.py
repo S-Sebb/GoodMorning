@@ -513,6 +513,7 @@ class DocumentTests(unittest.TestCase):
             # Keeping warm is advice for a cold day, not a warm claim.
             (("Down to −4°C tomorrow", "Good evening, 注意保暖."), [frozen]),
             (("明天最低 −4 度，注意保暖", "晚上好。"), [frozen]),
+            (("Down to −4°C, keep warm", "Good evening."), [frozen]),
         ):
             with self.subTest(words=words):
                 headline(words, sections)
