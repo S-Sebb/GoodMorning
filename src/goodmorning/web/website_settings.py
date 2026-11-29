@@ -7,7 +7,9 @@ engine accepted, in the engine's own session (OPENCODE_SESSION_ID). Once that tu
 page that sent the turn (its in-memory page token) claims the exact request, once, within a few
 minutes, and applies it through the same pop-up controls and checked routes as a tap. Linking a
 phone, unlinking one and signing out are never applied by the page: the request becomes a button
-the user taps, which is the confirmation, and a link code must be one the user typed.
+the user taps, which is the confirmation, and a link code must be one the user typed. A turn sent
+from the phone's chat widget has no page: the gateway holds its token instead and applies the
+account-wide changes it stores itself (WIDGET) once the reply ends.
 """
 
 import argparse
@@ -48,6 +50,8 @@ POP_UPS = (
 )
 # Applied only when the user taps the card's button.
 TAP = ("link_phone", "unlink_phone", "sign_out")
+# Stored by the gateway, which applies them itself for a turn sent from the chat widget.
+WIDGET = ("language", "device_notifications_off")
 
 
 def encode(value):
@@ -244,7 +248,7 @@ def change(runtime, session, key, request):
     chat, turn = dispatched_turn(runtime, session)
     if setting in PAGE:
         value = PAGE[setting](value)
-        if turn.get("source") == "widget":
+        if turn.get("source") == "widget" and setting not in WIDGET:
             raise ValueError(
                 "widget_source: the phone's chat widget has no page to change this on; "
                 "tell the user to ask from the website or the app's chat page, naming the pop-up"
@@ -290,6 +294,7 @@ def change(runtime, session, key, request):
             "chat": chat,
             "turn": turn["id"],
             "page": turn.get("page"),
+            "source": turn.get("source"),
             "setting": setting,
             "request": value,
             "value": stored,
@@ -310,6 +315,12 @@ def receipt(entry, repeated=False):
         result["repeated"] = True
     if setting.startswith("avatar"):
         return result | {"applies": "account"}
+    if entry.get("source") == "widget":
+        return result | {
+            "applies": "gateway",
+            "next": "GoodMorning applies this for the whole account after your reply ends; the widget "
+            "shows no outcome. Word it as in progress; do not claim it already changed.",
+        }
     if setting in TAP:
         return result | {
             "applies": "user_tap",
@@ -425,6 +436,7 @@ def changes(runtime, owners):
             "seq": entry["seq"],
             "at": entry["at"],
             "turn": entry.get("turn"),
+            "source": entry.get("source"),
             "setting": entry["setting"],
             "value": entry["value"],
             "state": state(entry, now),

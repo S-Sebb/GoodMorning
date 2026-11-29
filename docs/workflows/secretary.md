@@ -337,9 +337,13 @@ question tool, naming choices as the pop-up does (“Midnight Violet”, never
   `{"setting":"open","value":"password"}`, worded as an offer or in progress.
   The helper refuses `password`.
 - **Where the message came from:** `Sent from: Android chat widget` means there is
-  no page to change things on. Record no page change: say it needs the website or
-  the app's chat page and name the pop-up (for example “Appearance → Night color
-  scheme”); the avatar still saves. `Sent from: local viewer` has only a Settings
+  no page to change things on. The website language and turning notifications off
+  on another listed device still work: GoodMorning applies them for the whole
+  account once your reply ends (`"applies":"gateway"`). Word it as in progress
+  with the same banned words as above, “Done” and “好了” included: “I'm switching
+  the website to Chinese; it takes effect once this reply ends.” The avatar saves at once. For anything else record no change: say it
+  needs the website or the app's chat page and name the pop-up (for example
+  “Appearance → Night color scheme”). `Sent from: local viewer` has only a Settings
   pop-up with language, appearance and avatar; say the rest exists only on the
   hosted website.
 - Account name, registration and other users are not settings: say plainly that

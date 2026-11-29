@@ -223,12 +223,24 @@ class WebsiteSettingsTests(unittest.TestCase):
                 self.assertEqual(code, 1, receipt)
         self.assertFalse((self.root / website_settings.FILE).exists())
 
-    def test_widget_messages_record_no_page_change_but_save_the_avatar(self):
+    def test_widget_messages_record_only_gateway_settings_and_save_the_avatar(self):
         chats(self.root, [turn("w1", source="widget")])
-        code, receipt = self.helper({"setting": "night_scheme", "value": "starry"})
-        self.assertEqual((code, receipt["error"]), (1, "widget_source"))
+        for request in (
+            {"setting": "night_scheme", "value": "starry"},
+            # Unlinking needs a tap the widget cannot show yet.
+            {"setting": "unlink_phone", "value": "Pixel 8"},
+        ):
+            code, receipt = self.helper(request)
+            self.assertEqual((code, receipt["error"]), (1, "widget_source"))
         code, receipt = self.helper({"setting": "avatar", "value": "f2"})
-        self.assertEqual(code, 0, receipt)
+        self.assertEqual((code, receipt["applies"]), (0, "account"))
+        for request in (
+            {"setting": "language", "value": "zh-CN"},
+            {"setting": "device_notifications_off", "value": "Work laptop"},
+        ):
+            code, receipt = self.helper(request)
+            self.assertEqual((code, receipt["applies"]), (0, "gateway"), receipt)
+        self.assertEqual([entry["source"] for entry in self.requests()], ["widget"] * 3)
 
     def test_a_retry_records_once_and_a_reused_key_changes_nothing(self):
         self.helper({"setting": "avatar", "value": "m1"}, key="same")

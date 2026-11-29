@@ -1,7 +1,8 @@
-"""Emulator check for the chat widget's conversation restore (#352), Ask's attachments (#351) and a message
-that was never sent (#406), against a local fake server.
+"""Emulator check for the chat widget's conversation restore (#352), Ask's attachments (#351), a message
+that was never sent (#406) and a website language change asked for from the widget (#401), against a
+local fake server.
 
-    python tests/android/widget_chat.py --serial emulator-5554 [--only restore|attachments|unsent]
+    python tests/android/widget_chat.py --serial emulator-5554 [--only restore|attachments|unsent|language]
 
 Needs a booted emulator (yanglab16: `android-emu`) and JDK 17 (`JAVA_HOME`). It builds and installs the debug
 APK, whose debug-only overlay allows plain HTTP to the emulator host (10.0.2.2) and adds the TestHooks
@@ -734,6 +735,66 @@ def unsent(device, fake, check):
             )
 
 
+def language(device, fake, check):
+    """The website language asked for from Ask (#401): the message goes out as typed, and once the gateway
+    applies the change after the reply (simulated here), the widget follows it at the next sync."""
+    fake.language = "en"
+    fake.sent.clear()
+    fake.chat = {
+        "id": CHAT,
+        "title": "Trip plan",
+        "state": "idle",
+        "unread": False,
+        "active": time.time() - 60,
+        "reply": REPLY,
+        "reply_id": "m1",
+    }
+    device.hook("--ez sync true")
+    time.sleep(3)
+    device.home()
+    composer = device.find(lambda text: text == ASK_TEXT["en"]["composer"])
+    if composer:
+        device.tap(composer)
+    time.sleep(2)
+    box = next((node for node in device.nodes() if node[7].endswith(":id/text")), None)
+    if box:
+        device.tap(box)
+        device.shell("input text 'Switch%sthe%swebsite%sto%sChinese'")
+        device.shell("input keyevent KEYCODE_ESCAPE")
+        time.sleep(1)
+    send = device.find(lambda text: text == ASK_TEXT["en"]["send"], timeout=5)
+    if send:
+        device.tap(send)
+    deadline = time.time() + 20
+    while time.time() < deadline and not fake.sent:
+        time.sleep(1)
+    check(
+        "Ask sends the language request to the latest conversation",
+        bool(fake.sent)
+        and fake.sent[0].get("text") == "Switch the website to Chinese"
+        and fake.sent[0].get("chat") == CHAT,
+        f"sent {fake.sent}",
+    )
+    # What the gateway does once the reply ends: the account's language changes.
+    fake.language = "zh-CN"
+    fake.chat = {
+        **fake.chat,
+        "reply": "正在把网站换成简体中文。",
+        "reply_id": "m2",
+        "active": time.time(),
+    }
+    device.hook("--ez sync true")
+    time.sleep(3)
+    device.home()
+    shown = device.find(lambda text: text == ASK_TEXT["zh-CN"]["composer"])
+    device.screenshot("language-widget-zh")
+    check(
+        "widget follows the website language changed from the widget",
+        shown is not None,
+        "" if shown else f"saw {device.texts()[:10]}",
+    )
+
+
 def fresh_app(device, apk, origin):
     """A clean app, pointed at the fake server; force-stop drops the settings a running process holds."""
     device.run("install", "-r", str(apk), timeout=240)
@@ -817,7 +878,7 @@ def main():
     )
     parser.add_argument(
         "--only",
-        choices=("restore", "attachments", "unsent"),
+        choices=("restore", "attachments", "unsent", "language"),
         help="run one group of checks",
     )
     arguments = parser.parse_args()
@@ -893,7 +954,9 @@ def main():
             attachments(device, fake, check)
         if arguments.only in (None, "unsent"):
             unsent(device, fake, check)
-        if arguments.only in ("attachments", "unsent"):
+        if arguments.only in (None, "language"):
+            language(device, fake, check)
+        if arguments.only in ("attachments", "unsent", "language"):
             return report()
 
         def prepare(chat, ago):

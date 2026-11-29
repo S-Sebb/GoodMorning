@@ -249,8 +249,11 @@ const goodmorningSettings = (() => {
     button.hidden = true;
     if (action.state === 'saved') text = t('Done.');
     else if (local) text = local;
-    else if (action.state === 'used') text = t('Handled on the page it was asked from.');
-    else if (action.state === 'stale' || !owned(action)) text = t(NOT_CHANGED);
+    // The gateway applies a widget turn's account-wide changes; it claims only one it can apply.
+    else if (action.state === 'used') text = t(action.source === 'widget' ? 'Done.' : 'Handled on the page it was asked from.');
+    else if (action.state === 'stale') text = t(NOT_CHANGED);
+    else if (action.source === 'widget') text = t('Applying this change…');
+    else if (!owned(action)) text = t(NOT_CHANGED);
     // Only the asking page shows the button, and only once the reply has ended.
     else if (TAP.includes(action.setting) && finished(chat)) {
       button.hidden = false;

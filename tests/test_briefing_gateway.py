@@ -3502,6 +3502,125 @@ class GatewayTests(GatewayFixture):
         self.assertEqual(status, 200)
         self.assertTrue(self.store.check_password("alice", "abcde1"))
 
+    def test_widget_settings_apply_only_through_the_widget_turns_one_time_claim(self):
+        from goodmorning.security import web_push
+        from goodmorning.web import website_settings
+        from goodmorning.web.chat_actions import read_changes
+
+        chat, session = "c" * 32, "ses_widget"
+        runtime = self.root / "alice-runtime"
+        (runtime / "browser-chats").mkdir(parents=True)
+        state = {"chat": "idle"}
+
+        def turns(*items):
+            (runtime / "browser-chats" / "chats.json").write_text(
+                json.dumps(
+                    {chat: {"id": chat, "session": session, "turns": list(items)}}
+                )
+            )
+
+        def widget_turn(identifier, user=None):
+            # What app_chat sends: the gateway's own token for this account's turn, hashed.
+            token = self.gateway.widget_page(user or self.id, chat, identifier)
+            return {
+                "id": identifier,
+                "text": "Hi",
+                "accepted": 1.0,
+                "source": "widget",
+                "page": hashlib.sha256(token.encode()).hexdigest(),
+            }
+
+        def ask(request):
+            keys = len(website_settings.load(runtime)["requests"])
+            return website_settings.change(runtime, session, f"k{keys}", request)
+
+        def proxy(user, host, path, method, raw, headers, **_):
+            if method == "GET":
+                messages = read_changes(runtime, session)[0]
+                return (
+                    200,
+                    {},
+                    json.dumps({"state": state["chat"], "messages": messages}).encode(),
+                )
+            seq = int(path.split("/")[-2])
+            try:
+                result = website_settings.claim(
+                    runtime, chat, seq, json.loads(raw), state["chat"] == "idle"
+                )
+            except ValueError as error:
+                return 400, {}, json.dumps({"error": str(error)}).encode()
+            return 200, {}, json.dumps(result).encode()
+
+        self.gateway.proxy = proxy
+        self.store.website_language(self.id, "en")
+        self.store.website_language(self.other, "en")
+
+        # The widget's message, sent through app_chat, carries only the gateway's token, hashed.
+        sent = []
+        self.gateway.chat_message = lambda *args, **kwargs: (
+            sent.append(args) or (202, {}, b"{}")
+        )
+        self.gateway.app_chat(self.id, {"text": "中文", "chat": chat, "id": "e" * 32})
+        token = self.gateway.widget_page(self.id, chat, "e" * 32)
+        self.assertEqual(json.loads(sent[0][3])["page"], token)
+        self.assertNotEqual(token, self.gateway.widget_page(self.other, chat, "e" * 32))
+
+        # Not while the reply runs, then once, and a replay changes nothing.
+        turns(widget_turn("t1"))
+        ask({"setting": "language", "value": "zh-CN"})
+        state["chat"] = "running"
+        self.gateway.widget_settings(self.id, chat)
+        self.assertEqual(self.store.website_language(self.id), "en")
+        state["chat"] = "idle"
+        self.gateway.widget_settings(self.id, chat)
+        self.assertEqual(self.store.website_language(self.id), "zh-CN")
+        self.store.website_language(self.id, "en")
+        self.gateway.widget_settings(self.id, chat)
+        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual(self.store.website_language(self.other), "en")
+
+        # A turn the widget did not send, or one tied to another account, is never applied here.
+        for forged in (
+            widget_turn("t2") | {"source": None},
+            widget_turn("t2", user=self.other),
+            widget_turn("t2") | {"page": hashlib.sha256(b"x" * 32).hexdigest()},
+        ):
+            with self.subTest(forged=forged):
+                turns(forged)
+                ask({"setting": "language", "value": "zh-CN"})
+                self.gateway.widget_settings(self.id, chat)
+                self.assertEqual(self.store.website_language(self.id), "en")
+
+        # Another device's notifications: only this account's single match, else left unclaimed.
+        keys = {
+            "p256dh": web_push.public_key(self.store),
+            "auth": web_push.b64(b"0123456789abcdef"),
+        }
+        for user, endpoint, name in (
+            (self.id, "x", "Work laptop"),
+            (self.id, "y", "Home PC"),
+            (self.other, "z", "Work laptop"),
+        ):
+            web_push.subscribe(
+                self.store,
+                user,
+                {"endpoint": "https://fcm.googleapis.com/" + endpoint, "keys": keys},
+                name,
+            )
+        turns(widget_turn("t3"))
+        ask({"setting": "device_notifications_off", "value": "o"})  # Matches both.
+        ask({"setting": "device_notifications_off", "value": "work LAPTOP"})
+        self.gateway.widget_settings(self.id, chat)
+        self.assertEqual(
+            [item["label"] for item in web_push.devices(self.store, self.id)],
+            ["Home PC"],
+        )
+        self.assertEqual(len(web_push.devices(self.store, self.other)), 1)
+        states = [
+            entry["state"] for entry in website_settings.changes(runtime, {session})
+        ]
+        self.assertEqual(states[-2:], ["open", "used"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import hashlib
+import hmac
 import html
 import json
 import logging
@@ -12,6 +13,7 @@ import secrets
 import socketserver
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler
@@ -850,6 +852,9 @@ class Gateway:
                 urgency="high",
             )
         if chat:
+            threading.Thread(
+                target=self.widget_settings, args=(user, chat), daemon=True
+            ).start()
             return self.notify(
                 user,
                 "chat",
@@ -989,6 +994,8 @@ class Gateway:
         if not latest:
             return {}
         status = read("/api/chats/" + latest["id"])
+        # Normally applied when the reply ends (announce); this catches one the gateway missed.
+        self.widget_settings(user, latest["id"], status)
         replies = [
             item
             for item in status.get("messages", [])
@@ -1039,11 +1046,13 @@ class Gateway:
         # The phone keeps one ID per draft, so sending it again after an unclear failure is not a second message.
         request = chat_id(body["id"]) if "id" in body else secrets.token_hex(16)
         if "chat" in body:
+            chat = chat_id(body["chat"])
             path, payload = (
-                "/api/chats/" + chat_id(body["chat"]) + "/messages",
+                "/api/chats/" + chat + "/messages",
                 {"id": request, "text": body["text"]},
             )
         else:
+            chat = request
             path, payload = (
                 "/api/chats",
                 {
@@ -1052,12 +1061,129 @@ class Gateway:
                     "text": body["text"],
                 },
             )
+        # The widget has no page, so the gateway holds the turn's page token and applies its settings.
+        payload["page"] = self.widget_page(user, chat, request)
         if "attachments" in body:
             # Files the phone sent first to /api/app/chat-uploads, in this account's own backend.
             payload["attachments"] = body["attachments"]
         # The source is the gateway's own word, never a field a client can send.
         return self.chat_message(
             user, host, path, json.dumps(payload).encode(), {}, source="widget"
+        )
+
+    def widget_page(self, user, chat, turn):
+        """The page token of a chat widget turn. It derives from a key only the gateway holds, so no
+        page, phone or other account can claim that turn's website settings (website_settings.py)."""
+        with self.accounts.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key='widget-settings-key'"
+            ).fetchone()
+            key = json.loads(row[0]) if row else secrets.token_hex(32)
+            if not row:
+                db.execute(
+                    "INSERT INTO metadata VALUES (?,?)",
+                    ("widget-settings-key", json.dumps(key)),
+                )
+        message = json.dumps([user, chat, turn]).encode()
+        return hmac.new(bytes.fromhex(key), message, hashlib.sha256).hexdigest()[:32]
+
+    def widget_settings(self, user, chat, status=None):
+        """Applies the account-wide settings a chat widget turn asked for, once its reply has ended,
+        through the same one-time claim a page makes: the backend checks the turn's token, the
+        finished reply and that the request is still open."""
+        try:
+            self._widget_settings(user, chat, status)
+        except Exception as error:  # noqa: BLE001
+            # A request left open stays visible on the website, and goes stale there.
+            logging.getLogger(__name__).warning(
+                "Widget settings check failed (%s)", type(error).__name__
+            )
+
+    def _widget_settings(self, user, chat, status):
+        from goodmorning.web.website_settings import WIDGET
+
+        host = next(iter(self.hosts))
+        if status is None:
+            code, _, raw = self.proxy(user, host, "/api/chats/" + chat, "GET", None, {})
+            if code != 200:
+                return
+            status = json.loads(raw)
+        if status.get("state") != "idle":
+            return
+        for item in status.get("messages", []):
+            action = item.get("action") or {}
+            if (
+                action.get("target") != "setting"
+                or action.get("source") != "widget"
+                or action.get("state") != "open"
+                or action.get("setting") not in WIDGET
+            ):
+                continue
+            try:
+                # Resolved first: a change that can't apply (no single matching device) stays
+                # unclaimed, and the website's card says it was not changed once it goes stale.
+                change = self.account_setting(user, action["setting"], action["value"])
+            except ValueError as error:
+                logging.getLogger(__name__).warning(
+                    "Widget setting %s not applied: %s", action["setting"], error
+                )
+                continue
+            body = {
+                "setting": action["setting"],
+                "page": self.widget_page(user, chat, item["from_turn"]),
+                "tap": False,
+            }
+            code, _, raw = self.proxy(
+                user,
+                host,
+                f"/api/chats/{chat}/settings/{action['seq']}/claim",
+                "POST",
+                json.dumps(body).encode(),
+                {},
+            )
+            claimed = json.loads(raw) if code == 200 else {}
+            # Only the exact request resolved above, consumed once by the backend.
+            if claimed.get("claimed") and (
+                claimed["seq"],
+                claimed["setting"],
+                claimed["value"],
+            ) == (action["seq"], action["setting"], action["value"]):
+                change()
+
+    def account_setting(self, user, setting, value):
+        """What the pop-up's own control does for an account-wide setting, ready to run."""
+        if setting == "language":
+            selected = ui.language(value)
+            return lambda: self.accounts.website_language(user, selected)
+        # device_notifications_off: the pop-up's list of devices with notifications, matched like the page.
+        kinds = web_push.KINDS
+        listed = [
+            (item["label"], {"device": item["id"]}, item)
+            for item in web_push.devices(self.accounts, user)
+        ] + [
+            (item["label"], {"link": item["id"]}, item)
+            for item in app_link.links(self.accounts, user)
+            if item["notifies"] and any(item["settings"].get(kind) for kind in kinds)
+        ]
+
+        def name(text):
+            return "".join(unicodedata.normalize("NFKC", text).lower().split())
+
+        exact = [entry for entry in listed if name(entry[0]) == name(value)]
+        matches = exact or [entry for entry in listed if name(value) in name(entry[0])]
+        if len(matches) != 1:
+            raise ValueError(f"{len(matches)} devices match")
+        _, place, item = matches[0]
+        if "device" in place:
+            return lambda: web_push.unsubscribe(
+                self.accounts, user, identifier=place["device"]
+            )
+        return lambda: app_link.settings(
+            self.accounts,
+            user,
+            place["link"],
+            {**item["settings"], **dict.fromkeys(kinds, False)},
         )
 
     def app_note(self, user, body):

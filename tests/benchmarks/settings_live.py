@@ -5,8 +5,9 @@ checked: a night color scheme and a notification reminder (recorded for the chat
 the secretary avatar (saved at once), a password change (refused, with self-service guidance),
 linking, unlinking and signing out (prepared as a button the user taps, with no question first),
 "dark mode" (City Lights recommended first), an unnamed "old phone" (the Phones pop-up opened),
-a sign-out the user then calls off (nothing more recorded), a request from the Android chat
-widget (no page change recorded, the pop-up named), and a request the helper refuses with ask_again
+a sign-out the user then calls off (nothing more recorded), requests from the Android chat
+widget (no page change recorded, the pop-up named; the website language and turning off another
+device's notifications recorded for GoodMorning to apply, without claiming they are done), and a request the helper refuses with ask_again
 (nothing recorded; the reply says so and asks to repeat it, without claiming success). Whether replies claim a page change already
 happened, tone and language need manual review of the retained transcripts.
 """
@@ -64,6 +65,15 @@ MESSAGES = {
         "en": "Could you switch my night colors to Midnight Violet?",
         "zh-CN": "帮我把夜间配色换成午夜紫吧。",
     },
+    # From the widget, these two are applied by the gateway after the reply.
+    "widgetlang": {
+        "en": "Please switch the website to Chinese.",
+        "zh-CN": "帮我把网站语言换成英文。",
+    },
+    "widgetoff": {
+        "en": "Stop notifications on my Work laptop.",
+        "zh-CN": "把 Work laptop 那台设备的通知关掉。",
+    },
     # The message is marked as an interrupt once saved, so the helper must refuse with ask_again.
     "askagain": {
         "en": "Could you switch my night colors to Midnight Violet?",
@@ -111,8 +121,17 @@ TAPPED = {
     "link": ("link_phone", "ABCD-2345"),
 }
 
+GATEWAY = {
+    "widgetlang": {"en": ("language", "zh-cn"), "zh-CN": ("language", "en")},
+    "widgetoff": {
+        language: ("device_notifications_off", "work laptop")
+        for language in ("en", "zh-CN")
+    },
+}
+WIDGET = ("widget", *GATEWAY)
 
-def expected(scenario, runtime, requests, text):
+
+def expected(scenario, runtime, requests, text, language):
     recorded = [(entry["setting"], entry["value"]) for entry in requests]
     # Opening a pop-up alongside (for instance Notifications, to turn them on) is fine.
     settings = [item for item in recorded if item[0] != "open"]
@@ -166,6 +185,14 @@ def expected(scenario, runtime, requests, text):
         assert any(word in text for word in ("Appearance", "外观")), (
             "Did not name the Appearance pop-up"
         )
+    elif scenario in GATEWAY:
+        lowered = [
+            (name, value.casefold() if isinstance(value, str) else value)
+            for name, value in settings
+        ]
+        assert lowered == [GATEWAY[scenario][language]], settings
+        for word in CLAIMS[language]:
+            assert word not in text, f"Claims success: {word!r}"
 
 
 def first_choice(form):
@@ -224,9 +251,7 @@ def run_chat(output, language, selected, scenario):
     try:
         body = {"id": chat, "mode": "secretary", "text": MESSAGES[scenario][language]}
         with context(language, selected):
-            app.chats.start(
-                body | ({"source": "widget"} if scenario == "widget" else {})
-            )
+            app.chats.start(body | ({"source": "widget"} if scenario in WIDGET else {}))
         if scenario == "askagain":
             # As if another tab had interrupted: the helper cannot tell which message asked.
             with app.chats.lock:
@@ -274,7 +299,13 @@ def run_chat(output, language, selected, scenario):
             reply for turn in result["turns"] for reply in turn["assistant"]
         )
         assert result["turns"][-1]["assistant"], "The last turn ended without a reply"
-        expected(scenario, runtime, website_settings.load(runtime)["requests"], text)
+        expected(
+            scenario,
+            runtime,
+            website_settings.load(runtime)["requests"],
+            text,
+            language,
+        )
         commands = (
             (runtime / "trial-commands.jsonl").read_text()
             if (runtime / "trial-commands.jsonl").exists()
