@@ -63,7 +63,7 @@ heading. Use `scripts/goodmorning.py` with the selected absolute runtime.
       neither is an **Anytime task**.
    Shared attributes: `when` conditions; `follow_up:"until-done"` brings a one-off
    up every day from its start until confirmed done (not a repeat; one tick closes
-   it); `project`, `optional`, `priority`. A hard deadline needs a real outside
+   it); `project`, `optional`, `priority`; `time_of_day` (below). A hard deadline needs a real outside
    consequence the user stated; never invent one. When one request is two items
    (weekly check-in + final deadline), confirm the split, then save
    one capture with `task` plus `also:[{...}]` siblings. A watch with a conditional
@@ -71,6 +71,16 @@ heading. Use `scripts/goodmorning.py` with the selected absolute runtime.
    watch's detail. No item appears only once a condition comes true, and you cannot
    buy or act outside this account: never offer or save a separate action task or
    an automatic purchase for it. Custom/imported is provenance.
+   **Time of day.** A to-do, routine or habit the user does at a stated time keeps
+   it in `time_of_day` (habits too, through `custom --add`/`--update`): `"HH:MM"`
+   (24-hour) for a clock time ("at 8am" → `"08:00"`, "8点" → `"08:00"`), or
+   `"morning"`, `"afternoon"` or `"evening"` for a part of day ("after dinner" →
+   `"evening"`). It only orders and labels the item in the day's to-do list on the
+   Schedule page and the phone widget: nothing is sent at that time. So for "remind
+   me at 8" save the time and say it sits at 08:00 in the day's list, without
+   promising an alert then. A time the user does something alone is not an
+   appointment and not `when.morning_before`. Leave it out when no time is said;
+   never guess one. To move or clear it, update only `time_of_day` (`""` clears).
    **Where text goes.** `detail` is what the user sees: 1–2 sentences of why, current
    state or next step. `extra` (any task or draft, at most 2000 characters) is the
    secretary's own dated notes for next time: what it found or observed, progress

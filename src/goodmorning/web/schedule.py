@@ -318,6 +318,17 @@ def checklist_kind(task):
     return "todo"
 
 
+def checklist_order(row):
+    """Timed rows first, by time (a part of day counts as its start), then untimed rows;
+    within each time, and among untimed rows, routines before other to-dos. A stable sort
+    keeps the schedule's own order for the rest."""
+    from goodmorning.records.task_store import time_order
+
+    task, kind = row
+    minutes = time_order(task.get("time_of_day"))
+    return minutes is None, minutes or 0, kind != "routine"
+
+
 def worded(item, kind):
     """The Schedule label and morning line the secretary saved for this item; saved fields when missing or stale."""
     from goodmorning.records.display import wording
@@ -1127,8 +1138,24 @@ def now_line(zone, now):
 CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
 
+PART_LABELS = {
+    "morning": "In the morning",
+    "afternoon": "In the afternoon",
+    "evening": "In the evening",
+}
+
+
+def time_label(value):
+    """A saved time of day as the row shows it: the clock time, or the part of day in words."""
+    return ui.ui(PART_LABELS[value]) if value in PART_LABELS else html.escape(value)
+
+
 def checklist_row(task, day, kind):
     meta = []
+    if task.get("time_of_day"):
+        meta.append(
+            '<span class="tl-time">' + time_label(task["time_of_day"]) + "</span>"
+        )
     lead = cadence(task.get("rhythm")) if kind == "routine" else task.get("project")
     if lead:
         meta.append(
@@ -1233,7 +1260,7 @@ def day_checklist(data, day):
             for task in day["tasks"]
             if checklist_kind(task) != "deadline" and not task.get("closed")
         ]
-        rows.sort(key=lambda row: row[1] != "routine")
+        rows.sort(key=checklist_order)
         # Read-only rows today (a legacy markdown plan) can't be ticked, so they don't count.
         counted = [
             task
@@ -1451,6 +1478,8 @@ def compact(app):
                         "tickable": bool(task.get("tickable")),
                         "kind": checklist_kind(task),
                         "cadence": cadence(task.get("rhythm")),
+                        # "HH:MM", "morning", "afternoon" or "evening"; "" when untimed.
+                        "time_of_day": task.get("time_of_day") or "",
                         "status": task.get(
                             "status", "done" if task["done"] else "open"
                         ),

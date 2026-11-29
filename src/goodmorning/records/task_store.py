@@ -43,6 +43,7 @@ FIELDS = {
     "defer_until",
     "calendar_event_id",
     "when",
+    "time_of_day",
     "follow_up",
     "work_kind",
     "due_soft",
@@ -78,12 +79,40 @@ TIMING = (
     "repeat",
     "defer_until",
     "when",
+    "time_of_day",
     "follow_up",
     "calendar_event_id",
     "after",
     "notice",
 )
 SERIES_LIMIT = 200
+# A part of day sorts at its start: the hours the weather chart's morning, afternoon and evening use.
+PARTS_OF_DAY = {"morning": 6 * 60, "afternoon": 12 * 60, "evening": 18 * 60}
+
+
+def check_time_of_day(value):
+    """When in the day the user does a to-do or habit: "HH:MM", a part of day, or "" for none.
+    It only orders and labels the Today list; nothing is sent at that time."""
+    import re
+
+    if value not in ("", *PARTS_OF_DAY) and not (
+        isinstance(value, str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value)
+    ):
+        raise ValueError(
+            'invalid_input: time_of_day is "HH:MM" (24-hour), "morning", "afternoon", "evening" or "" for none'
+        )
+    return value
+
+
+def time_order(value):
+    """Minutes from midnight for a saved time of day, a part of day at its start;
+    None when untimed (or missing, as in records saved before times existed)."""
+    if not value:
+        return None
+    if value in PARTS_OF_DAY:
+        return PARTS_OF_DAY[value]
+    hours, minutes = value.split(":")
+    return int(hours) * 60 + int(minutes)
 
 
 def category(task):
@@ -385,6 +414,8 @@ def validate(data, *, draft=False):
             )
     elif "repeat" in out and out["repeat"] is not None:
         raise ValueError("invalid_input: unset recurrence uses null")
+    if "time_of_day" in out:
+        check_time_of_day(out["time_of_day"])
     if out.get("when"):
         rule = out["when"]
         import re

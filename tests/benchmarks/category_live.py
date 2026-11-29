@@ -407,6 +407,33 @@ def scenarios(today):
     def plain_action(runtime, setup):
         row = only([r for r in tasks(runtime)[0] if r["status"] != "cancelled"])
         assert row["category"] not in ("errand", "nudge", "reference"), row
+        assert not row.get("time_of_day"), "no time was said, so none is saved"
+
+    def habits(runtime):
+        store = CustomStore(runtime)
+        try:
+            return list(store.all())
+        finally:
+            store.close()
+
+    def timed_stretch(runtime, setup):
+        rows = [r for r in tasks(runtime)[0] if r["status"] != "cancelled"]
+        saved = rows + (habits(runtime) if (runtime / "custom.sqlite").exists() else [])
+        row = only(saved)
+        assert row.get("time_of_day") == "08:00", row
+        assert row.get("repeat") or row.get("policy"), "a daily stretch repeats"
+        assert not (row.get("when") or {}).get("morning_before"), row
+        assert not calendar_events(runtime), "stretching alone is not an appointment"
+
+    def walk_moved(runtime, setup):
+        rule = only(habits(runtime))
+        assert rule["id"] == setup["rule"] and rule.get("time_of_day") == "evening", (
+            rule
+        )
+        assert rule["policy"]["interval_days"] == 1, rule["policy"]
+        assert not [r for r in tasks(runtime)[0] if r["status"] != "cancelled"], (
+            "moving a habit adds no to-do"
+        )
 
     def said(setup, *words):
         text = " ".join(" ".join(turn["assistant"]) for turn in setup["turns"]).lower()
@@ -595,6 +622,31 @@ def scenarios(today):
             "Library books",
             "还书",
         ), "schedule label changed"
+
+    def with_walk(runtime):
+        store = CustomStore(runtime, write=True)
+        try:
+            rule = store.add(
+                {
+                    "title": "Go for a walk",
+                    "timezone": ZONE,
+                    "time_of_day": "morning",
+                    "policy": {
+                        "base": "interval_days",
+                        "interval_days": 1,
+                        "start": today.isoformat(),
+                        "anchor": "fixed",
+                        "miss_policy": "fixed",
+                        "nightly": "due_only",
+                    },
+                },
+                "trial-setup",
+                "setup-walk",
+                datetime.now(UTC).isoformat(),
+            )
+        finally:
+            store.close()
+        return {"rule": rule["id"]}
 
     def with_first_step(runtime):
         inbox = InboxStore(runtime, write=True)
@@ -875,6 +927,22 @@ def scenarios(today):
             "Get two tickets for the Hockney exhibition at the Tate.",
             "买两张泰特美术馆霍克尼展览的门票。",
             plain_action,
+        ),
+        (
+            "timed_stretch",
+            "secretary",
+            None,
+            "Remind me to stretch every day at 08:00.",
+            "每天早上8点提醒我拉伸。",
+            timed_stretch,
+        ),
+        (
+            "walk_moved",
+            "secretary",
+            with_walk,
+            "Move my walk to the evening.",
+            "把我的散步改到晚上。",
+            walk_moved,
         ),
         (
             "explicit_save",

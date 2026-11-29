@@ -121,7 +121,9 @@ preference changes in Secretary chats and setup outside the website.
    wording), each fact in its place, ambiguity resolved, and `display` wording in
    English and Chinese for the morning, evening and Schedule pages (rule 2); then
    confirm what was saved. A request to change how an item reads on one page edits
-   only that place's wording (rule 2).
+   only that place's wording (rule 2). Moving a to-do, routine or habit to another time of
+   day ("move my walk to the evening") updates only its `time_of_day` (rule 2,
+   *Time of day*), through `task --update` or, for a habit, `custom --update`.
    Briefings only present saved items and never fix them later. Task `detail` holds 1–2 grounded sentences, never how the item works
    ("shows every morning", "I can't buy it"). Promise only what the saved item
    does; if no category can do what was asked, say so plainly before saving.
