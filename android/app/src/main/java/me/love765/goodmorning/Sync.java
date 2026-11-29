@@ -420,6 +420,7 @@ final class Sync {
                 JSONObject data = stored(context);
                 JSONObject summary = data.optJSONObject("chat");
                 if (summary == null || !summary.optString("id").equals(chat)) summary = new JSONObject().put("id", chat == null ? "" : chat);
+                summary.remove("undelivered");  // Any new message there replaces the one that wasn't sent.
                 data.put("chat", summary.put("state", "running").put("reply", ""));
                 write(context, data);
             } catch (IOException | JSONException ignored) {

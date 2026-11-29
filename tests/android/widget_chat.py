@@ -1,7 +1,7 @@
-"""Emulator check for the chat widget's conversation restore (#352) and Ask's attachments (#351),
-against a local fake server.
+"""Emulator check for the chat widget's conversation restore (#352), Ask's attachments (#351) and a message
+that was never sent (#406), against a local fake server.
 
-    python tests/android/widget_chat.py --serial emulator-5554 [--only restore|attachments]
+    python tests/android/widget_chat.py --serial emulator-5554 [--only restore|attachments|unsent]
 
 Needs a booted emulator (yanglab16: `android-emu`) and JDK 17 (`JAVA_HOME`). It builds and installs the debug
 APK, whose debug-only overlay allows plain HTTP to the emulator host (10.0.2.2) and adds the TestHooks
@@ -119,6 +119,10 @@ class Fake:
                         self.send_header("Content-Length", "0")
                         return self.end_headers()
                     fake.sent.append(json.loads(body))
+                    if (
+                        fake.chat
+                    ):  # A new message replaces one that wasn't sent, as on the server.
+                        fake.chat.pop("undelivered", None)
                     return self.reply({"chat": CHAT})
                 if path == "/api/app/pair" and self.command == "POST":
                     return self.reply(
@@ -308,6 +312,9 @@ ASK_TEXT = {
         "failed": "Couldn't send. Check your connection and try again.",
         "remove": "Remove {}",
         "send": "Send",
+        "unsent": f"Your message didn’t reach {NAME}: “{{}}”. Tap here to send it again.",
+        "resend": "This message wasn’t sent. Check it, then send it again.",
+        "gone": "“{}” is no longer kept, so it was left out. Attach it again if you need it, then send.",
     },
     "zh-CN": {
         "composer": f"给 {NAME} 发消息…",
@@ -317,6 +324,9 @@ ASK_TEXT = {
         "failed": "没能发送。检查一下网络，再试一次吧。",
         "remove": "移除 {}",
         "send": "发送",
+        "unsent": f"你的消息没送到 {NAME}：“{{}}”。点这里重新发送。",
+        "resend": "这条消息没发出去。检查一下，再发送吧。",
+        "gone": "“{}”已经不保留了，所以没有带上。需要的话重新附上，再发送吧。",
     },
 }
 NOTES, EXTRA, BIG = "gm-notes.txt", "gm-extra.txt", "gm-big.bin"
@@ -611,6 +621,119 @@ def attachments(device, fake, check):
     time.sleep(3)
 
 
+def unsent(device, fake, check):
+    """A message that never reached the secretary, in each website language: the widget says so even past the
+    15-minute fresh start, and a tap opens Ask filled in with its words and files, for its own conversation.
+    Sending sends the same words and file IDs without uploading again, to that conversation even after the dialog
+    is recreated; a deleted file is left out, and said so."""
+    for language, words in ASK_TEXT.items():
+        tag = "zh" if language != "en" else "en"
+        # One ends in its own full stop, one doesn't; the bubble's sentence adds its own either way.
+        text = "Please file my notes." if tag == "en" else "请整理我的笔记"
+        for gone in (False, True):
+            fake.language = language
+            fake.sent.clear()
+            fake.uploads.clear()
+            file = {"id": "f" * 32, "name": NOTES, "size": 16}
+            fake.chat = {
+                "id": CHAT,
+                "title": "Trip plan",
+                "state": "idle",
+                "unread": False,
+                "active": time.time() - 3600,
+                "reply": REPLY,
+                "reply_id": "m1",
+                "undelivered": {
+                    "id": "d" * 32,
+                    "text": text,
+                    "attachments": [{**file, "removed": True} if gone else file],
+                },
+            }
+            device.hook("--ez sync true")
+            time.sleep(3)
+            device.hook(
+                f"--es departed {CHAT} --ei ago 16 --ei replied_ago 600 --ez sync true"
+            )
+            time.sleep(3)
+            device.home()
+            bubble = device.find(
+                lambda shown: shown == words["unsent"].format(text.rstrip("."))
+            )
+            case = f"({tag}{', file deleted' if gone else ''})"
+            if not gone:
+                device.screenshot(f"unsent-widget-{tag}")
+            check(
+                f"widget {case} shows the message as not sent 16 min away",
+                bubble is not None,
+                "" if bubble else f"saw {device.texts()[:8]}",
+            )
+            if not bubble:
+                continue
+            device.tap(bubble)
+            status = device.find(
+                lambda shown: (
+                    shown == (words["gone"].format(NOTES) if gone else words["resend"])
+                ),
+                timeout=10,
+            )
+            nodes = device.nodes()
+            box = next((node for node in nodes if node[7].endswith(":id/text")), None)
+            fresh = next(
+                (node for node in nodes if node[7].endswith(":id/fresh")), None
+            )
+            chip = any(node[0].startswith(NOTES + " · ") for node in nodes)
+            device.screenshot(f"unsent-ask-{tag}{'-gone' if gone else ''}")
+            check(
+                f"Ask {case} opens filled in for the same conversation",
+                status is not None
+                and box is not None
+                and box[0] == text
+                and chip != gone
+                and fresh is not None
+                and not fresh[4],
+                f"saw {[node[0] for node in nodes if node[0]][:12]}",
+            )
+            if gone:
+                # Another conversation becomes the latest while Ask is open, and the dialog is recreated
+                # (as on rotation; a dark-mode switch does the same): the draft still goes where it came from.
+                fake.chat = {**fake.chat, "id": "b" * 32, "title": "Other plan"}
+                fake.chat.pop("undelivered")
+                for night in (
+                    "yes",
+                    "no",
+                ):  # The first recreation's own sync caches the other conversation.
+                    device.shell(f"cmd uimode night {night}")
+                    time.sleep(8)
+            send = device.find(lambda shown: shown == words["send"], timeout=5)
+            if send:
+                device.tap(send)
+            deadline = time.time() + 20
+            while time.time() < deadline and not fake.sent:
+                time.sleep(1)
+            sent = fake.sent[0] if fake.sent else {}
+            check(
+                f"Ask {case} sends the same words and files again"
+                + (", to the same conversation after recreation" if gone else ""),
+                sent.get("text") == text
+                and sent.get("chat") == CHAT
+                and sent.get("attachments", []) == ([] if gone else ["f" * 32])
+                and sent.get("id") != "d" * 32
+                and not fake.uploads,
+                f"sent {fake.sent}; uploads {fake.uploads}",
+            )
+            if device.find(lambda shown: shown == words["send"], timeout=3):
+                device.shell("input keyevent KEYCODE_BACK")
+            device.home()
+            stale = device.find(
+                lambda shown: shown == words["unsent"].format(text.rstrip(".")),
+                timeout=5,
+            )
+            check(
+                f"widget {case} stops showing the message as not sent once it is sent again",
+                stale is None,
+            )
+
+
 def fresh_app(device, apk, origin):
     """A clean app, pointed at the fake server; force-stop drops the settings a running process holds."""
     device.run("install", "-r", str(apk), timeout=240)
@@ -693,7 +816,9 @@ def main():
         "--skip-build", action="store_true", help="install the debug APK already built"
     )
     parser.add_argument(
-        "--only", choices=("restore", "attachments"), help="run one group of checks"
+        "--only",
+        choices=("restore", "attachments", "unsent"),
+        help="run one group of checks",
     )
     arguments = parser.parse_args()
     adb, problem = preflight(arguments)
@@ -764,9 +889,11 @@ def main():
             bool(fake.since(moment, "/api/app/sync")),
         )
         device.home()
-        if arguments.only != "restore":
+        if arguments.only in (None, "attachments"):
             attachments(device, fake, check)
-        if arguments.only == "attachments":
+        if arguments.only in (None, "unsent"):
+            unsent(device, fake, check)
+        if arguments.only in ("attachments", "unsent"):
             return report()
 
         def prepare(chat, ago):

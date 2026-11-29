@@ -135,6 +135,7 @@ def active(item):
     return max(
         [item.get("created") or 0]
         + [turn.get("created") or 0 for turn in item.get("turns", [])]
+        + [item.get("dropped", {}).get("created") or 0]
     )
 
 
@@ -144,8 +145,25 @@ def identifier(value):
     return value
 
 
+MESSAGE_CHARS = 8000
+DROPPED_FILES = 100
+DROPPED_NAME_CHARS = 240
+# The largest valid dropped-message notice: JSON writes a character in at most 6 bytes, and each
+# file's ID, size and keys fit in 128.
+DROPPED_BODY_BYTES = (
+    6 * (MESSAGE_CHARS + DROPPED_FILES * DROPPED_NAME_CHARS)
+    + DROPPED_FILES * 128
+    + 1024
+)
+
+
+def arrival(entry):
+    """When a message reached the gateway, which a queue may have held it at long before its backend."""
+    return entry.get("arrived") or entry.get("created") or 0
+
+
 def message(value):
-    if not isinstance(value, str) or len(value) > 8000 or "\x00" in value:
+    if not isinstance(value, str) or len(value) > MESSAGE_CHARS or "\x00" in value:
         raise ValueError("Use a message of up to 8,000 characters")
     if re.match(r"^\s*/[a-zA-Z]", value):
         raise ValueError("Write in your own words; no commands are needed")
@@ -464,7 +482,7 @@ class Chats:
             return {
                 entry["id"]
                 for item in self.items.values()
-                for turn in item.get("turns", [])
+                for turn in item.get("turns", []) + [item.get("dropped", {})]
                 for entry in turn.get("attachments", [])
             }
 
@@ -841,7 +859,7 @@ class Chats:
                 self.note(item, hint, anchor)
             self.save()
 
-    def start(self, body):
+    def start(self, body, arrived=None):
         if (
             set(body) - {"source", "page", "page_hash"}
             not in ({"id", "mode", "text"}, {"id", "mode", "text", "attachments"})
@@ -852,8 +870,10 @@ class Chats:
         chat, text = identifier(body["id"]), message(body["text"])
         attachments = [self.uploads.get(value) for value in attachment_ids(body)]
         with self.lock:
-            if chat in self.items:
-                item = self.items[chat]
+            item = self.items.get(chat)
+            # A conversation holding only the notice that this first message never arrived is
+            # taken over: it did arrive after all, its dispatch having timed out on the way.
+            if item and (item["turns"] or item.get("dropped", {}).get("id") != chat):
                 first = item["turns"][0] if item["turns"] else None
                 if (
                     not first
@@ -870,9 +890,10 @@ class Chats:
                 return {"chat": chat}
             if not self.chamber:
                 raise ValueError("The secretary is not connected")
-            if len(self.items) >= 500:
+            if len(self.items) >= 500 and not item:
                 raise ValueError("Conversation storage needs administrator archival")
             self.capacity({"text": text, "attachments": attachments})
+            taken = item  # The notice-only conversation this takes over, if any.
             item = {
                 "id": chat,
                 "mode": body["mode"],
@@ -892,13 +913,21 @@ class Chats:
                     | page_mark(body)
                 ],
                 "created": time.time(),
-            }
+            } | ({"arrived": arrived} if arrived else {})
             self.items[chat] = item
-            if self.hold(item):
-                item["state"] = "idle"
-                self.save()
-                return {"chat": chat}
-            self.save()  # Save intent before any model request; never blindly replay.
+            try:
+                if self.hold(item):
+                    item["state"] = "idle"
+                    self.save()
+                    return {"chat": chat}
+                self.save()  # Save intent before any model request; never blindly replay.
+            except Exception:
+                # Unsaved, so a retry must start it, not find it already started.
+                if taken:
+                    self.items[chat] = taken
+                else:
+                    del self.items[chat]
+                raise
             threading.Thread(
                 target=self.dispatch, args=(chat, chat, text, True), daemon=True
             ).start()
@@ -970,7 +999,7 @@ class Chats:
                 self.save()
         return {"seen": True}
 
-    def send(self, chat, body):
+    def send(self, chat, body, arrived=None):
         if (
             set(body) - {"source", "page", "page_hash"}
             not in ({"id", "text"}, {"id", "text", "attachments"})
@@ -1029,7 +1058,7 @@ class Chats:
             first = item["state"] == "idle" and all(
                 turn.get("undelivered") or turn.get("local") for turn in item["turns"]
             )
-            item["turns"].append(
+            turn = (
                 {
                     "id": request,
                     "text": text,
@@ -1038,15 +1067,24 @@ class Chats:
                     "model": site_models.current(),
                     "created": time.time(),
                 }
+                | ({"arrived": arrived} if arrived else {})
                 | ({"source": "widget"} if body.get("source") else {})
                 | page_mark(body)
                 # Sent while a reply runs: website settings from then on cannot tell which message asked.
                 | ({"interrupt": True} if busy else {})
             )
+            item["turns"].append(turn)
             for entry in item.get("questions", []):
                 if entry.get("parked") and "answer" not in entry:
                     entry.setdefault("skipped", request)
             item.pop("unread", None)
+            # The same message arriving after all, or one that reached the gateway later, replaces the
+            # notice; an older queued message delivered late leaves a newer one in place.
+            dropped = item.get("dropped")
+            if dropped and (
+                dropped["id"] == request or arrival(turn) > dropped["created"]
+            ):
+                del item["dropped"]
             if self.hold(item):
                 self.save()
                 return {"chat": chat}
@@ -1057,6 +1095,96 @@ class Chats:
                 args=(item["id"], request, text, first),
                 daemon=True,
             ).start()
+        return {"chat": chat}
+
+    def drop(self, chat, body):
+        """The gateway's word that a queued message never reached this backend: refused when its turn
+        came, or `expired` after waiting too long. Kept beside the turns, which only the engine's own
+        dispatch changes, and shown as not sent until the next message. A first message that never
+        arrived leaves a conversation holding just it, so it can be sent again from there."""
+        if (
+            set(body) - {"mode", "attachments"} != {"id", "text", "reason", "created"}
+            or body["reason"] not in ("refused", "expired")
+            or not isinstance(body["created"], (int, float))
+        ):
+            raise ValueError("Invalid dropped message")
+        request, text = identifier(body["id"]), message(body["text"])
+        files = body.get("attachments", [])
+        if not isinstance(files, list) or len(files) > DROPPED_FILES:
+            raise ValueError("Invalid dropped message")
+        attachments = []
+        for file in files:
+            if (
+                not isinstance(file, dict)
+                or set(file) != {"id", "name", "size"}
+                or not isinstance(file["name"], str)
+                or len(file["name"]) > DROPPED_NAME_CHARS
+                or not isinstance(file["size"], int)
+                or not 0 <= file["size"] <= MAX_UPLOAD_BYTES
+            ):
+                raise ValueError("Invalid dropped message")
+            identifier(file["id"])
+            try:
+                attachments.append(self.uploads.get(file["id"]))
+            except ValueError:
+                # Expired since it was queued: the gateway's copy of its name and size shows it as
+                # deleted, so Send again can't quietly go without it.
+                attachments.append(dict(file))
+        dropped = {
+            "id": request,
+            "text": text,
+            "attachments": attachments,
+            "reason": body["reason"],
+            "created": body["created"],
+            "language": ui.current(),
+        }
+        with self.lock:
+            identifier(chat)
+            item = self.items.get(chat)
+            new, previous = item is None, (item or {}).get("dropped")
+            if item is None:
+                if body.get("mode") not in NEW_MODES:
+                    raise ValueError("Unknown conversation")
+                if len(self.items) >= 500:
+                    raise ValueError(
+                        "Conversation storage needs administrator archival"
+                    )
+                item = self.items[chat] = {
+                    "id": chat,
+                    "mode": body["mode"],
+                    "title": ui.text(MODES[body["mode"]]),
+                    "native_title": True,
+                    "state": "idle",
+                    "turns": [],
+                    "created": body["created"],
+                }
+            # The gateway sends again until it hears back, so this may be a replay: it changes
+            # nothing once the message arrived after all, or anything that reached the gateway
+            # later was written there. `created` is when this one reached the gateway.
+            elif (
+                any(
+                    request in (turn["id"], *turn.get("joined", ()))
+                    or arrival(turn) > body["created"]
+                    for turn in item["turns"]
+                )
+                or arrival(item) > body["created"]
+                or item.get("dropped", {}).get("created", 0) > body["created"]
+                or item.get("dropped", {}).get("id") == request
+            ):
+                return {"chat": chat}
+            self.capacity(dropped)
+            item["dropped"] = dropped
+            try:
+                self.save()
+            except Exception:
+                # Unsaved, so the gateway's retry must find it missing, not acknowledge it.
+                if new:
+                    del self.items[chat]
+                elif previous:
+                    item["dropped"] = previous
+                else:
+                    del item["dropped"]
+                raise
         return {"chat": chat}
 
     def dispatch(self, chat_id, turn_id, text, first):
@@ -1325,7 +1453,7 @@ class Chats:
             **({"unread": True} if item.get("unread") else {}),
         }
         opening = [opening_message(item["opening"])] if "opening" in item else []
-        undelivered = (
+        undelivered = item.get("dropped") or (
             item["turns"][-1]
             if item["turns"] and item["turns"][-1].get("undelivered")
             else None
@@ -1338,6 +1466,11 @@ class Chats:
                 "text": self.turn_text(item, undelivered),
                 "attachments": self.turn_attachments(undelivered),
                 "turn": undelivered["id"],
+                **(
+                    {"reason": "expired"}
+                    if undelivered.get("reason") == "expired"
+                    else {}
+                ),
             }
         if not item.get("session"):
             # Code-authored questions (storage consent, setup's first step) wait here before any session.

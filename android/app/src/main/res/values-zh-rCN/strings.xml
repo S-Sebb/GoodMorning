@@ -63,6 +63,10 @@
     <string name="ask_remove">移除 %1$s</string>
     <string name="ask_unreadable">没能读取“%1$s”。移除它，或者重新添加一次吧。</string>
     <string name="ask_failed_closed">消息没能发出去，在聊天小组件里重新写一遍吧。</string>
+    <string name="chat_unsent">未发送</string>
+    <string name="chat_unsent_reply">你的消息没送到 %1$s：“%2$s”。点这里重新发送。</string>
+    <string name="ask_resend">这条消息没发出去。检查一下，再发送吧。</string>
+    <string name="ask_resend_removed">“%1$s”已经不保留了，所以没有带上。需要的话重新附上，再发送吧。</string>
     <string name="channel_status">秘书更新</string>
     <string name="channel_reminders">日程提醒</string>
     <string name="reminder_body">开始于 %1$s</string>

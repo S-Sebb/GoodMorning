@@ -377,9 +377,10 @@ uv run --no-project python tests/android/widget_chat.py --serial "$serial"
 android-emu stop "$serial"
 ```
 
-`widget_chat.py` covers the chat widget's 15-minute restore (#352) and Ask's
-attachments (#351), in English and Chinese; `--only restore` or
-`--only attachments` runs one group. Only the
+`widget_chat.py` covers the chat widget's 15-minute restore (#352), Ask's
+attachments (#351) and a message that was never sent, offered again in Ask
+(#406), in English and Chinese; `--only restore`, `--only attachments` or
+`--only unsent` runs one group. Only the
 debug source set (`android/app/src/debug/`) makes this possible: a network
 config that allows plain HTTP to `10.0.2.2` only, and the exported `TestHooks`
 activity (place a widget, set when the user left a conversation, sync). Release

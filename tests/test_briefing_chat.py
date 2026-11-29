@@ -8,8 +8,9 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
-from support import TEMP_ROOT, ImmediateThread, MockChamber
+from support import TEMP_ROOT, HTTPFixture, ImmediateThread, MockChamber
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.web.briefing_chat import MODES, NEW_MODES, Chats
@@ -1410,6 +1411,182 @@ class ChatTests(unittest.TestCase):
                     ["Plan my week"],
                 )
 
+    def test_a_message_the_queue_dropped_shows_as_not_sent_until_sent_again(self):
+        import io
+
+        self.chats.uploads.receive("f" * 32, "notes.txt", io.BytesIO(b"hello"), 5)
+        chat = "b" * 32
+        dropped = {
+            "id": chat,
+            "mode": "secretary",
+            "text": "File my notes",
+            "attachments": [{"id": "f" * 32, "name": "notes.txt", "size": 5}],
+            "reason": "expired",
+            "created": 1000.0,
+        }
+        # A first message that never arrived leaves a conversation holding just it.
+        self.assertEqual(self.chats.drop(chat, dropped), {"chat": chat})
+        self.assertEqual(self.chats.drop(chat, dropped), {"chat": chat})
+        self.assertEqual(self.chats.latest("secretary")["id"], chat)
+        status = self.chats.status(chat)
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("wasn’t sent", status["label"])
+        self.assertEqual(
+            status["messages"],
+            [
+                {
+                    "id": "undelivered:" + chat,
+                    "role": "user",
+                    "kind": "undelivered",
+                    "text": "File my notes",
+                    "attachments": [{"id": "f" * 32, "name": "notes.txt", "size": 5}],
+                    "turn": chat,
+                    "reason": "expired",
+                }
+            ],
+        )
+        self.assertIn("f" * 32, self.chats.attachment_ids())
+        self.assertEqual(self.chamber.calls, [])
+        self.chats.send(
+            chat, {"id": "c" * 32, "text": "File my notes", "attachments": ["f" * 32]}
+        )
+        # The gateway sends a notice again until it hears back: a replay never brings it back.
+        self.chats.drop(chat, dropped)
+        status = self.chats.status(chat)
+        self.assertEqual(
+            [
+                entry.get("kind")
+                for entry in status["messages"]
+                if entry["role"] == "user"
+            ],
+            [None],
+        )
+        # In a conversation that is under way, the dropped message follows the history.
+        self.start()
+        late = {"id": "d" * 32, "text": "Later", "reason": "refused"}
+        self.chats.drop(self.id, late | {"created": time.time()})
+        messages = self.chats.status(self.id)["messages"]
+        self.assertEqual(
+            [(entry["role"], entry.get("kind")) for entry in messages][-1:],
+            [("user", "undelivered")],
+        )
+        self.assertNotIn("reason", messages[-1])
+        # Nor does an older notice replace it, or show once a newer message was written.
+        self.chats.drop(self.id, late | {"id": "e" * 32, "created": 3.0})
+        self.assertEqual(self.chats.status(self.id)["messages"][-1]["text"], "Later")
+        self.chats.items[self.id].pop("dropped")
+        self.chats.drop(self.id, late | {"created": 3.0})
+        self.assertNotIn(
+            "undelivered",
+            [entry.get("kind") for entry in self.chats.status(self.id)["messages"]],
+        )
+        with self.assertRaises(ValueError):
+            self.chats.drop(
+                "e" * 32,
+                {"id": "e" * 32, "text": "x", "reason": "refused", "created": 1.0},
+            )
+
+    def test_a_first_message_reported_dropped_while_still_arriving_takes_its_conversation_over(
+        self,
+    ):
+        # Its dispatch timed out at the gateway, which reported it dropped; then it arrived after all.
+        self.chats.drop(
+            self.id,
+            {
+                "id": self.id,
+                "mode": "secretary",
+                "text": "Hello",
+                "reason": "refused",
+                "created": time.time() - 60,
+            },
+        )
+        self.assertEqual(self.start(), {"chat": self.id})
+        self.assertEqual(len(self.chats.items), 1)
+        messages = self.chats.status(self.id)["messages"]
+        self.assertEqual(
+            [(entry["role"], entry.get("kind"), entry["text"]) for entry in messages][
+                :1
+            ],
+            [("user", None, "Hello")],
+        )
+        self.assertNotIn("undelivered", [entry.get("kind") for entry in messages])
+        self.assertTrue(self.chamber.calls)
+
+    def test_a_message_the_queue_held_back_compares_by_when_it_reached_the_gateway(
+        self,
+    ):
+        # Queued at 100 behind another message queued at 200 that was then dropped: the earlier one
+        # reaches the backend later, but that doesn't hide the later one's notice.
+        self.start()
+        self.chats.items[self.id]["state"] = "idle"
+        self.chats.send(self.id, {"id": "b" * 32, "text": "Earlier"}, arrived=100.0)
+        self.chats.items[self.id]["state"] = "idle"
+        self.chats.items[self.id]["created"] = 50.0
+        self.chats.drop(
+            self.id,
+            {"id": "c" * 32, "text": "Later", "reason": "expired", "created": 200.0},
+        )
+        self.assertEqual(self.chats.items[self.id]["dropped"]["text"], "Later")
+        # A message that reached the gateway after the dropped one still hides it.
+        self.chats.items[self.id].pop("dropped")
+        self.chats.drop(
+            self.id,
+            {"id": "c" * 32, "text": "Later", "reason": "expired", "created": 90.0},
+        )
+        self.assertNotIn("dropped", self.chats.items[self.id])
+
+    def test_an_older_queued_message_delivered_late_keeps_a_newer_notice(self):
+        self.start()
+        self.chats.items[self.id]["state"] = "idle"
+        notice = {"id": "c" * 32, "text": "Later", "reason": "expired"}
+        self.chats.drop(self.id, notice | {"created": time.time() + 60})
+        later = self.chats.items[self.id]["dropped"]["created"]
+        self.chats.send(
+            self.id, {"id": "b" * 32, "text": "Earlier"}, arrived=later - 30
+        )
+        self.assertEqual(self.chats.items[self.id]["dropped"]["text"], "Later")
+        # One that reached the gateway after the dropped message replaces it.
+        self.chats.items[self.id]["state"] = "idle"
+        self.chats.send(self.id, {"id": "d" * 32, "text": "Newer"}, arrived=later + 30)
+        self.assertNotIn("dropped", self.chats.items[self.id])
+
+    def test_a_late_first_message_whose_takeover_failed_to_save_starts_on_the_retry(
+        self,
+    ):
+        notice = {"id": self.id, "mode": "secretary", "text": "Hello"}
+        self.chats.drop(self.id, notice | {"reason": "refused", "created": 1.0})
+        with (
+            patch.object(self.chats, "save", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            self.start()
+        self.assertEqual(self.chats.items[self.id]["turns"], [])
+        self.assertEqual(self.chamber.calls, [])
+        self.assertEqual(self.start(), {"chat": self.id})
+        self.assertTrue(self.chamber.calls)
+        self.assertNotIn("dropped", self.chats.items[self.id])
+
+    def test_a_dropped_message_that_failed_to_save_is_saved_on_the_retry(self):
+        self.start()
+        notice = {"id": "c" * 32, "text": "Later", "reason": "refused"}
+        notice["created"] = time.time() + 60
+        for chat in (self.id, "e" * 32):
+            body = notice | ({} if chat == self.id else {"mode": "secretary"})
+            with (
+                patch.object(self.chats, "save", side_effect=OSError("disk full")),
+                self.assertRaises(OSError),
+            ):
+                self.chats.drop(chat, body)
+            self.assertEqual(self.chats.drop(chat, body), {"chat": chat})
+        saved = json.loads(self.chats.path.read_text())
+        self.assertEqual(
+            [
+                saved[chat].get("dropped", {}).get("text")
+                for chat in (self.id, "e" * 32)
+            ],
+            ["Later", "Later"],
+        )
+
     def test_engine_retry_is_still_working(self):
         self.start()
         request = self.chamber.request
@@ -1576,6 +1753,23 @@ class ChatTests(unittest.TestCase):
             self.start()
         self.assertNotIn(self.id, self.chats.items)
         self.assertEqual(self.chamber.calls, [])
+
+
+class DroppedRouteTests(HTTPFixture):
+    def test_a_local_page_cannot_report_a_dropped_message(self):
+        """Only the gateway's own authentication reaches the route; the local viewer's CSRF token doesn't."""
+        with self.assertRaises(HTTPError) as refused:
+            self.request(
+                "/api/chats/" + "a" * 32 + "/dropped",
+                {
+                    "id": "a" * 32,
+                    "mode": "secretary",
+                    "text": "Forged",
+                    "reason": "refused",
+                    "created": 1.0,
+                },
+            )
+        self.assertEqual(refused.exception.code, 403)
 
 
 if __name__ == "__main__":

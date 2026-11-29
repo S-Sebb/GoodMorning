@@ -79,9 +79,21 @@ APP_UPLOAD_ROUTE = re.compile(r"/api/app/chat-uploads/[a-f0-9]{32}")
 # Only the gateway's own background work reaches these; browsers never can.
 # Reached only by the gateway itself: reminders, and the chat summary of the app-token-authenticated phone sync.
 INTERNAL_ROUTES = re.compile(
-    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check"
+    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check|/api/chats/[a-f0-9]{32}/dropped"
 )
 QUEUE_KEY = "generation_queue"
+# Queued chat messages dropped before reaching their backend, until that backend has recorded them.
+DROPPED_KEY = "generation_dropped"
+# Queued chat messages taken off the line for dispatch, until their backend has answered. One left
+# here by a crash is reported as dropped; its backend ignores it if the message arrived after all.
+DISPATCHING_KEY = "generation_dispatching"
+DROPPED_PER_ACCOUNT = 20  # One account's backlog of notices never evicts another's.
+DROPPED_KEEP_SECONDS = 3 * 24 * 60 * 60  # Retried this long, then given up and logged.
+DROPPED_CALL_SECONDS = 5  # Each report waits at most this long for its backend.
+DROPPED_BACKOFF_SECONDS = (
+    5,
+    600,
+)  # First and longest wait before a failed backend is tried again.
 WAITING_KEY = "generation_waiting"
 SINCE_KEY = "generation_since"
 OVERDUE_KEY = "generation_overdue"
@@ -119,6 +131,17 @@ def clean_page(target):
 
 class BackendPending(ValueError):
     """An authenticated login has not been connected to its private runtime."""
+
+
+def report_forever(gateway, interval=PUMP_INTERVAL):
+    """Tells backends about dropped messages, off every request's path."""
+    while True:
+        gateway.dropped_ready.wait(interval)
+        gateway.dropped_ready.clear()
+        try:
+            gateway.report_dropped()
+        except Exception:  # noqa: BLE001, S110
+            pass  # Background delivery must never stop serving.
 
 
 def pump_forever(gateway, interval=PUMP_INTERVAL):
@@ -187,6 +210,14 @@ class Gateway:
         self.opener = build_opener(NoRedirect())
         self.generation_lock = threading.RLock()
         self.generation_inflight = set()
+        # Message keys of the queued chat sends this process is dispatching. Lock order: SQLite's write
+        # lock, then dispatch_lock; nothing else is ever taken while dispatch_lock is held.
+        self.dispatching = set()
+        self.dispatch_lock = threading.Lock()
+        self.dropped_ready = (
+            threading.Event()
+        )  # Wakes report_forever when a notice is recorded.
+        self.dropped_backoff = {}  # account -> (next attempt, last wait)
         # Public assets share the viewer's exact registry and CSS fingerprints.
         # They must not fall through the private account route allowlist.
         self.icons = Resources(ASSETS)
@@ -224,7 +255,18 @@ class Gateway:
             raise ValueError("Invalid private backend configuration")
         return entry
 
-    def proxy(self, identifier, host, path, method, body, headers, *, internal=False):
+    def proxy(
+        self,
+        identifier,
+        host,
+        path,
+        method,
+        body,
+        headers,
+        *,
+        internal=False,
+        timeout=20,
+    ):
         backend = self.backend(identifier)
         parsed = urlsplit(path)
         if not (
@@ -254,7 +296,10 @@ class Gateway:
         )
         if (
             method == "POST"
-            and parsed.path in ("/api/generate", "/api/regenerate")
+            and (
+                parsed.path in ("/api/generate", "/api/regenerate")
+                or re.fullmatch(r"/api/chats(?:/[a-f0-9]{32}/messages)?", parsed.path)
+            )
             and REQUESTED_AT.get() is not None
         ):
             forwarded["X-GoodMorning-Requested-At"] = str(REQUESTED_AT.get())
@@ -276,7 +321,7 @@ class Gateway:
             headers=forwarded,
         )
         try:
-            response = self.opener.open(request, timeout=20)
+            response = self.opener.open(request, timeout=timeout)
         except HTTPError as error:
             response = error
         with response:
@@ -963,7 +1008,26 @@ class Gateway:
             "reply": text[:600],
             # Tells two replies apart even when their text matches.
             "reply_id": str(replies[-1].get("id", "")) if replies else "",
-        }
+        } | (
+            # A message that never reached the secretary, for the widget to offer again.
+            {
+                "undelivered": {
+                    "id": unsent["turn"],
+                    "text": unsent["text"],
+                    "attachments": [
+                        {
+                            key: file[key]
+                            for key in ("id", "name", "size", "removed")
+                            if key in file
+                        }
+                        for file in unsent["attachments"]
+                    ],
+                }
+            }
+            if (unsent := (status.get("messages") or [{}])[-1]).get("kind")
+            == "undelivered"
+            else {}
+        )
 
     def app_chat(self, user, body):
         """A message from the chat widget: continues a conversation or starts one, through the usual queue."""
@@ -1377,20 +1441,173 @@ class Gateway:
         else:
             db.execute("DELETE FROM metadata WHERE key=?", (key,))
 
-    def _prune_queue(self, queue, now):
+    def _prune_queue(self, db, queue, now):
         # Accepted work must not vanish merely because another request is slow, but a chat send
         # naming uploads and waiting past QUEUED_SEND_SECONDS (a long pause) is dropped like one
         # its backend refuses, before its files' IDs could be reclaimed.
-        return [
-            entry
-            for entry in queue
-            if self._valid_queue_entry(entry)
-            and not (
+        kept, expired = [], []
+        for entry in queue:
+            if not self._valid_queue_entry(entry):
+                continue
+            if (
                 entry["kind"] == "chat"
                 and entry["body"].get("attachments")
                 and now - entry["enqueued"] > QUEUED_SEND_SECONDS
-            )
-        ]
+            ):
+                expired.append(entry)
+            else:
+                kept.append(entry)
+        self._record_dropped(db, expired, "expired")
+        return kept
+
+    def _record_dropped(self, db, entries, reason):
+        """Keeps each dropped chat message, in the same transaction that drops it, until
+        `report_dropped` has told its own backend, so its conversation shows it as not sent."""
+        if not entries:
+            return
+        dropped = self._read_list(db, DROPPED_KEY)
+        for entry in entries:
+            if not any(
+                self._message_key(same) == self._message_key(entry) for same in dropped
+            ):
+                dropped.append(
+                    {
+                        "user": entry["user"],
+                        "host": entry["host"],
+                        "chat": entry["candidate"]["chat"],
+                        "body": entry["body"],
+                        "files": entry.get("files"),
+                        "enqueued": entry["enqueued"],
+                        "dropped": time.time(),
+                        "reason": reason,
+                    }
+                )
+        for user in {entry["user"] for entry in entries}:
+            mine = [same for same in dropped if same["user"] == user]
+            for old in mine[:-DROPPED_PER_ACCOUNT]:
+                dropped.remove(old)
+                self._give_up(old, "too many notices for this account")
+        self._write_list(db, DROPPED_KEY, dropped)
+        self.dropped_ready.set()
+
+    @staticmethod
+    def _message_key(entry):
+        """A queued chat message, in a queue, dispatch or dropped record: the same message ID may
+        belong to another conversation."""
+        chat = entry["chat"] if "chat" in entry else entry["candidate"]["chat"]
+        return entry["user"], chat, entry["body"]["id"]
+
+    @staticmethod
+    def _give_up(entry, why):
+        # IDs and times only: never the message's words or file names.
+        logging.getLogger(__name__).warning(
+            "Gave up telling account %s that message %s was not sent (%s, %s, dropped %.0f s ago)",
+            entry["user"],
+            entry["body"]["id"],
+            entry["reason"],
+            why,
+            time.time() - entry["dropped"],
+        )
+
+    def _settle_dispatching(self, db, entry, dropped):
+        """Ends a queued chat send's dispatch record, in the same transaction that records it as
+        dropped when its backend refused it."""
+        key = self._message_key(entry)
+        self._write_list(
+            db,
+            DISPATCHING_KEY,
+            [
+                same
+                for same in self._read_list(db, DISPATCHING_KEY)
+                if self._message_key(same) != key
+            ],
+        )
+        if dropped:
+            self._record_dropped(db, [entry], "refused")
+
+    def _recover_dispatching(self):
+        """A dispatch record this process isn't working on was left by a crash: its backend may or may
+        not have the message, so report it as dropped and let that backend's own record decide."""
+        with self.accounts.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self.dispatch_lock:
+                left = [
+                    entry
+                    for entry in self._read_list(db, DISPATCHING_KEY)
+                    if self._message_key(entry) not in self.dispatching
+                ]
+            for entry in left:
+                self._settle_dispatching(db, entry, True)
+
+    def report_dropped(self, now=None):
+        """Tells each backend about its account's dropped messages. Runs on report_forever's thread,
+        never a request's: a stalled backend waits out its own short timeout and back-off alone.
+        A notice is forgotten only once its backend confirms it stored it."""
+        now = time.time() if now is None else now
+        started = time.monotonic()
+        self._recover_dispatching()
+        with self.accounts.db() as db:
+            dropped = self._read_list(db, DROPPED_KEY)
+        for entry in dropped:
+            user, body = entry["user"], entry["body"]
+            if now - entry["dropped"] > DROPPED_KEEP_SECONDS:
+                self._forget_dropped(entry)
+                self._give_up(entry, "its backend never confirmed it")
+                continue
+            if self.dropped_backoff.get(user, (0, 0))[0] > now:
+                continue
+            # Older entries name their files by ID only; the backend fills in what it still has.
+            files = entry.get("files") or [
+                {"id": value, "name": "", "size": 0}
+                for value in body.get("attachments", [])
+            ]
+            report = {
+                key: body[key] for key in ("id", "text", "mode") if key in body
+            } | {
+                "reason": entry["reason"],
+                "created": entry["enqueued"],
+            }
+            if files:
+                report["attachments"] = files
+            try:
+                status, _, data = self.proxy(
+                    user,
+                    entry["host"],
+                    "/api/chats/" + entry["chat"] + "/dropped",
+                    "POST",
+                    json.dumps(report, ensure_ascii=False).encode(),
+                    {},
+                    internal=True,
+                    timeout=DROPPED_CALL_SECONDS,
+                )
+                stored = status == 200 and json.loads(data).get("chat") == entry["chat"]
+            except Exception:  # noqa: BLE001
+                stored = False
+            if stored:
+                self.dropped_backoff.pop(user, None)
+                self._forget_dropped(entry)
+            else:
+                self._forget_dropped(entry, retry=True)
+                wait = self.dropped_backoff.get(user, (0, 0))[1]
+                wait = min(
+                    max(wait * 2, DROPPED_BACKOFF_SECONDS[0]),
+                    DROPPED_BACKOFF_SECONDS[1],
+                )
+                # From the failure, which may come a whole call timeout into the pass.
+                failed = now + time.monotonic() - started
+                self.dropped_backoff[user] = (failed + wait, wait)
+
+    def _forget_dropped(self, entry, retry=False):
+        """Removes a notice; one to `retry` goes to the back, so a notice its backend keeps refusing
+        never holds up that account's others."""
+        key = self._message_key(entry)
+        with self.accounts.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            dropped = self._read_list(db, DROPPED_KEY)
+            kept = [same for same in dropped if self._message_key(same) != key]
+            if retry:
+                kept += [same for same in dropped if self._message_key(same) == key]
+            self._write_list(db, DROPPED_KEY, kept)
 
     def dispatch_generation(self, candidate, path, raw, headers):
         encoded = json.dumps(candidate, separators=(",", ":"))
@@ -1454,7 +1671,15 @@ class Gateway:
         return status
 
     def _reserve_or_queue(
-        self, kind, candidate, path, body, language, enqueued=None, duplicate=None
+        self,
+        kind,
+        candidate,
+        path,
+        body,
+        language,
+        enqueued=None,
+        duplicate=None,
+        files=None,
     ):
         """Atomically take the active slot or join the bounded global waiting line.
         A `duplicate` list receives the waiting entry a duplicate matched, read in the same transaction."""
@@ -1468,13 +1693,13 @@ class Gateway:
             "body": body,
             "language": language,
             "enqueued": time.time() if enqueued is None else enqueued,
-        }
+        } | ({"files": files} if files else {})
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 "SELECT value FROM metadata WHERE key=?", ("generation",)
             ).fetchone()
-            queue = self._prune_queue(self._read_queue(db), entry["enqueued"])
+            queue = self._prune_queue(db, self._read_queue(db), entry["enqueued"])
             if row:
                 current = json.loads(row[0])
                 if same_request(current, candidate):
@@ -1531,6 +1756,10 @@ class Gateway:
             status, upstream, data = self.proxy(  # noqa: RUF059
                 entry["user"], entry["host"], entry["path"], "POST", raw, {}
             )
+            if entry["kind"] == "chat" and (status < 300 or 400 <= status < 500):
+                with self.accounts.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self._settle_dispatching(db, entry, status >= 400)
             if 400 <= status < 500:
                 self.clear_ticket(candidate)
             elif status < 300:
@@ -1541,7 +1770,6 @@ class Gateway:
             ui.CURRENT.reset(token)
 
     def pump_queue(self):
-        """Advance the global waiting line while the active slot is free."""
         self.reconcile_ticket()
         self.expire_ticket()
         self.check_overdue()
@@ -1554,17 +1782,29 @@ class Gateway:
                     "SELECT value FROM metadata WHERE key=?", ("generation",)
                 ).fetchone():
                     return
-                queue = self._prune_queue(self._read_queue(db), time.time())
+                queue = self._prune_queue(db, self._read_queue(db), time.time())
                 if not queue:
                     self._write_queue(db, queue)
                     return
                 head = queue.pop(0)
                 self._take_slot(db, head["candidate"])
                 self._write_queue(db, queue)
+                sending = self._message_key(head) if head["kind"] == "chat" else None
+                if sending:
+                    with self.dispatch_lock:
+                        self.dispatching.add(sending)
+                    self._write_list(
+                        db,
+                        DISPATCHING_KEY,
+                        self._read_list(db, DISPATCHING_KEY) + [head],
+                    )
             try:
                 self._dispatch_queued(head)
             except Exception:  # noqa: BLE001
                 return  # Uncertain dispatch keeps its reservation and blocks the line.
+            finally:
+                with self.dispatch_lock:
+                    self.dispatching.discard(sending)
             self.reconcile_ticket()
             with self.accounts.db() as db:
                 row = db.execute(
@@ -1579,7 +1819,7 @@ class Gateway:
         now = time.time()
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            queue = self._prune_queue(self._read_queue(db), now)
+            queue = self._prune_queue(db, self._read_queue(db), now)
             self._write_queue(db, queue)
             row = db.execute(
                 "SELECT value FROM metadata WHERE key=?", ("generation",)
@@ -1638,6 +1878,7 @@ class Gateway:
         request = chat_id(body["id"])
         text = message(body["text"])
         attachments = attachment_ids(body)
+        files = None
         if attachments:
             # A queued message is acknowledged before the backend reads it, so its files must exist now.
             status, upstream, found = self.proxy(
@@ -1655,7 +1896,10 @@ class Gateway:
                     upstream,
                     found,
                 )  # The check itself failed; nothing is known missing.
-            if json.loads(found)["missing"]:
+            found = json.loads(found)
+            # Kept with a queued send, so a later notice names its files even after they expire.
+            files = found.get("files")
+            if found["missing"]:
                 return (
                     400,
                     {"Content-Type": "application/json"},
@@ -1732,7 +1976,7 @@ class Gateway:
                 self.confirm_dispatch(candidate)
             return status, upstream, data
         action, position, depth = self._reserve_or_queue(
-            "chat", candidate, path, body, language
+            "chat", candidate, path, body, language, files=files
         )
         if action in ("queued", "queued_duplicate"):
             return self.queued_response("chat", candidate, position, depth)
@@ -2016,7 +2260,7 @@ class Gateway:
                 "SELECT value FROM metadata WHERE key='generation'"
             ).fetchone()
             previous = json.loads(row[0]) if row else None
-            queue = self._prune_queue(self._read_queue(db), time.time())
+            queue = self._prune_queue(db, self._read_queue(db), time.time())
             if row:
                 current = json.loads(row[0])
                 if any(current.get(k) != candidate[k] for k in ("user", "host", "job")):
@@ -3469,6 +3713,7 @@ def main():
     gateway = Gateway(Accounts(args.account_mount), hosts)
     maintenance = threading.Thread(target=pump_forever, args=(gateway,), daemon=True)
     maintenance.start()
+    threading.Thread(target=report_forever, args=(gateway,), daemon=True).start()
     # systemd owns RuntimeDirectory and removes the Unix socket on service stop.
     with Server(str(args.socket), handler_for(gateway)) as server:
         os.chmod(args.socket, 0o660)

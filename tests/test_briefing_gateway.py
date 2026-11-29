@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -154,6 +155,15 @@ class GatewayTests(GatewayFixture):
             REQUESTED_AT.reset(token)
         normalized = {k.lower(): v for k, v in self.received[-1][1].items()}
         self.assertEqual(normalized["x-goodmorning-requested-at"], "456")
+        # A queued chat message's backend learns when it reached the gateway, too.
+        token = REQUESTED_AT.set(789)
+        try:
+            for path in ("/api/chats", "/api/chats/" + "a" * 32 + "/messages"):
+                self.gateway.proxy(self.id, "gm.example.test", path, "POST", b"{}", {})
+                normalized = {k.lower(): v for k, v in self.received[-1][1].items()}
+                self.assertEqual(normalized["x-goodmorning-requested-at"], "789")
+        finally:
+            REQUESTED_AT.reset(token)
 
     def test_queued_generation_retains_arrival_time_not_later_dispatch_time(self):
         first = {
@@ -1407,7 +1417,19 @@ class GatewayTests(GatewayFixture):
             },
             "/api/chats/" + "a" * 32: {
                 "state": "idle",
-                "messages": [{"id": "m1", "role": "assistant", "text": "**All** set"}],
+                "messages": [
+                    {"id": "m1", "role": "assistant", "text": "**All** set"},
+                    {
+                        "id": "undelivered:" + "b" * 32,
+                        "role": "user",
+                        "kind": "undelivered",
+                        "text": "Also this",
+                        "attachments": [
+                            {"id": "f" * 32, "name": "a.txt", "size": 3, "mime": "x"}
+                        ],
+                        "turn": "b" * 32,
+                    },
+                ],
             },
             "/api/app-briefings": {
                 "date": "2026-10-21",
@@ -1447,6 +1469,11 @@ class GatewayTests(GatewayFixture):
                 "active": 200,
                 "reply": "All set",
                 "reply_id": "m1",
+                "undelivered": {
+                    "id": "b" * 32,
+                    "text": "Also this",
+                    "attachments": [{"id": "f" * 32, "name": "a.txt", "size": 3}],
+                },
             },
         )
         self.assertEqual([item["body"] for item in value["notifications"]], ["Done"])
@@ -2352,6 +2379,313 @@ class GatewayTests(GatewayFixture):
         self.assertEqual(status["queue"], [])
         self.assertEqual(dispatched, ["a" * 32, "b" * 32])
         self.assertEqual(self.gateway.ticket()["chat"], "b" * 32)
+
+    def queue_behind_alice(self, proxy):
+        """Alice holds the slot; Bob's first message waits behind her."""
+        self.permanent()
+        self.gateway.proxy = proxy
+        first = {"id": "a" * 32, "mode": "secretary", "text": "First"}
+        second = {"id": "b" * 32, "mode": "secretary", "text": "Bob's words"}
+        self.gateway.chat_message(
+            self.id, "gm.example.test", "/api/chats", json.dumps(first).encode(), {}
+        )
+        _, _, data = self.gateway.chat_message(
+            self.other, "gm.example.test", "/api/chats", json.dumps(second).encode(), {}
+        )
+        self.assertTrue(json.loads(data)["queued"], data)
+
+    def test_a_queued_message_its_backend_refuses_is_reported_to_that_account(self):
+        states = {"active": True, "answer": None}
+        reports = []
+
+        def proxy(user, host, path, method, raw, headers, **kwargs):
+            if method == "GET":
+                state = "running" if states["active"] else "idle"
+                return 200, {}, json.dumps({"state": state}).encode()
+            if path.endswith("/dropped"):
+                reports.append((user, path, json.loads(raw)))
+                if states["answer"] is None:
+                    raise OSError("backend restarting")
+                return states["answer"]
+            if user == self.other:
+                return 400, {}, b'{"error":"Answer the pending question first"}'
+            return 202, {}, b'{"chat":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+
+        self.queue_behind_alice(proxy)
+        states["active"] = False
+        self.gateway.pump_queue()
+        self.assertEqual(self.gateway.queue_status(self.other)["queue"], [])
+        self.assertEqual(reports, [])  # Requests never deliver notices themselves.
+        later = time.time()
+        # Unreachable, refused for capacity, or an answer that doesn't confirm it: kept, and
+        # each failure waits longer before that backend is tried again.
+        for answer in (
+            None,
+            (400, {}, b'{"error":"Conversation storage needs administrator archival"}'),
+            (200, {}, b"{}"),
+        ):
+            states["answer"] = answer
+            tries = len(reports)
+            self.gateway.report_dropped(now=later)
+            self.assertEqual(len(reports), tries + 1)
+            self.gateway.report_dropped(now=later + 1)
+            self.assertEqual(len(reports), tries + 1)  # Backing off.
+            later += 3600
+        states["answer"] = (200, {}, json.dumps({"chat": "b" * 32}).encode())
+        self.gateway.report_dropped(now=later)
+        self.gateway.report_dropped(now=later + 3600)
+        # Only Bob's own backend hears of Bob's message, until it confirms it.
+        self.assertEqual({user for user, _, _ in reports}, {self.other})
+        self.assertEqual(len(reports), 4)
+        self.assertEqual(
+            reports[-1][1:],
+            (
+                "/api/chats/" + "b" * 32 + "/dropped",
+                {
+                    "id": "b" * 32,
+                    "text": "Bob's words",
+                    "mode": "secretary",
+                    "reason": "refused",
+                    "created": reports[0][2]["created"],
+                },
+            ),
+        )
+
+    def test_a_crash_mid_dispatch_still_reports_the_message_once(self):
+        states = {"active": True}
+        reports = []
+
+        def proxy(user, host, path, method, raw, headers, **kwargs):
+            if method == "GET":
+                state = "running" if states["active"] else "idle"
+                return 200, {}, json.dumps({"state": state}).encode()
+            if path.endswith("/dropped"):
+                reports.append((user, json.loads(raw)["id"]))
+                return 200, {}, json.dumps({"chat": path.split("/")[3]}).encode()
+            if user == self.other:
+                return 400, {}, b'{"error":"Refused"}'
+            return 202, {}, b'{"chat":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+
+        self.queue_behind_alice(proxy)
+        states["active"] = False
+
+        def crash(entry):
+            proxy(entry["user"], entry["host"], entry["path"], "POST", b"{}", {})
+            raise SystemError("process killed after the backend answered")
+
+        with patch.object(self.gateway, "_dispatch_queued", crash):
+            self.gateway.pump_queue()
+        self.assertEqual(self.gateway.queue_status(self.other)["queue"], [])
+        # A new process over the same records.
+        restarted = Gateway(self.store, self.gateway.hosts, testing=True)
+        restarted.proxy = proxy
+        restarted.report_dropped()
+        restarted.report_dropped(now=time.time() + 3600)
+        self.assertEqual(reports, [(self.other, "b" * 32)])
+
+    def test_a_stalled_backend_never_delays_another_accounts_requests(self):
+        stalled = threading.Event()
+        self.addCleanup(stalled.set)
+
+        def proxy(user, host, path, method, raw, headers, **kwargs):
+            if path.endswith("/dropped"):
+                stalled.wait(30)
+                return 200, {}, b"{}"
+            if method == "GET":
+                return 200, {}, b'{"state":"idle"}'
+            return 202, {}, json.dumps({"chat": "c" * 32}).encode()
+
+        self.permanent()
+        self.gateway.proxy = proxy
+        with self.store.db() as db:
+            self.gateway._record_dropped(
+                db, [self.dropped_entry(self.id, "d" * 32)], "expired"
+            )
+        worker = threading.Thread(target=self.gateway.report_dropped, daemon=True)
+        worker.start()
+        started = time.monotonic()
+        status, _, _ = self.gateway.chat_message(
+            self.other,
+            "gm.example.test",
+            "/api/chats",
+            json.dumps({"id": "c" * 32, "mode": "secretary", "text": "Hi"}).encode(),
+            {},
+        )
+        self.gateway.queue_status(self.other)
+        self.assertEqual(status, 202)
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertTrue(worker.is_alive())  # Still waiting on Alice's backend, alone.
+
+    def dropped_entry(self, user, message, enqueued=None):
+        return {
+            "kind": "chat",
+            "candidate": {"user": user, "host": "gm.example.test", "chat": message},
+            "user": user,
+            "host": "gm.example.test",
+            "path": "/api/chats",
+            "body": {
+                "id": message,
+                "mode": "secretary",
+                "text": "Synthetic private words",
+            },
+            "language": "en",
+            "enqueued": enqueued or time.time(),
+        }
+
+    def test_a_notice_its_backend_keeps_refusing_never_holds_up_the_accounts_others(
+        self,
+    ):
+        from goodmorning.security.briefing_gateway import DROPPED_KEY
+
+        reports = []
+
+        def proxy(user, host, path, method, raw, headers, **kwargs):
+            message = json.loads(raw)["id"]
+            reports.append(message)
+            if message == "d" * 32:
+                return 400, {}, b'{"error":"Invalid dropped message"}'
+            time.sleep(0.2)
+            return 200, {}, json.dumps({"chat": path.split("/")[3]}).encode()
+
+        self.gateway.proxy = proxy
+        with self.store.db() as db:
+            for message in ("d" * 32, "e" * 32):
+                self.gateway._record_dropped(
+                    db, [self.dropped_entry(self.id, message)], "refused"
+                )
+        later = time.time()
+        for _ in range(3):
+            self.gateway.report_dropped(now=later)
+            later += 3600
+        self.assertIn("e" * 32, reports)
+        with self.store.db() as db:
+            self.assertEqual(
+                [
+                    entry["body"]["id"]
+                    for entry in self.gateway._read_list(db, DROPPED_KEY)
+                ],
+                ["d" * 32],
+            )
+
+    def test_a_failed_notice_waits_from_its_failure_not_the_start_of_the_pass(self):
+        from goodmorning.security.briefing_gateway import DROPPED_BACKOFF_SECONDS
+
+        def proxy(user, host, path, method, raw, headers, **kwargs):
+            time.sleep(0.3)  # Most of a call timeout, then no answer.
+            raise TimeoutError
+
+        self.gateway.proxy = proxy
+        with self.store.db() as db:
+            for user in (self.id, self.other):
+                self.gateway._record_dropped(
+                    db, [self.dropped_entry(user, "d" * 32)], "refused"
+                )
+        now = time.time()
+        self.gateway.report_dropped(now=now)
+        # The second account's call failed after the first's had taken its time too.
+        self.assertGreaterEqual(
+            self.gateway.dropped_backoff[self.other][0],
+            now + 0.6 + DROPPED_BACKOFF_SECONDS[0],
+        )
+
+    def test_the_same_message_id_in_two_conversations_keeps_both_notices(self):
+        from goodmorning.security.briefing_gateway import DISPATCHING_KEY, DROPPED_KEY
+
+        first = self.dropped_entry(self.id, "d" * 32)
+        second = first | {"candidate": first["candidate"] | {"chat": "e" * 32}}
+        with self.store.db() as db:
+            self.gateway._record_dropped(db, [first, second], "expired")
+            self.assertEqual(
+                [entry["chat"] for entry in self.gateway._read_list(db, DROPPED_KEY)],
+                ["d" * 32, "e" * 32],
+            )
+            # Ending one conversation's dispatch leaves the other's record alone.
+            self.gateway._write_list(db, DISPATCHING_KEY, [first, second])
+            self.gateway._settle_dispatching(db, first, False)
+            self.assertEqual(self.gateway._read_list(db, DISPATCHING_KEY), [second])
+        # This process dispatching one conversation's message doesn't hide the other's as crashed.
+        self.gateway.dispatching.add(self.gateway._message_key(first))
+        self.gateway.proxy = lambda *args, **kwargs: (503, {}, b"{}")
+        self.gateway._recover_dispatching()
+        with self.store.db() as db:
+            self.assertEqual(self.gateway._read_list(db, DISPATCHING_KEY), [])
+
+    def test_crash_recovery_and_reconciliation_run_together_without_stalling(self):
+        self.permanent()
+        self.gateway.proxy = lambda *args, **kwargs: (
+            200,
+            {},
+            b'{"state":"running"}',
+        )
+        with self.store.db() as db:
+            self.gateway._write_list(
+                db,
+                "generation_dispatching",
+                [self.dropped_entry(self.other, "d" * 32)],
+            )
+        done = []
+
+        def recover():
+            self.gateway._recover_dispatching()
+            done.append("recovered")
+
+        # Reconciliation holds generation_lock while it writes; recovery must not wait on it
+        # while holding SQLite's write lock.
+        with self.gateway.generation_lock:
+            worker = threading.Thread(target=recover, daemon=True)
+            worker.start()
+            worker.join(3)
+            self.assertEqual(done, ["recovered"])
+        workers = [
+            threading.Thread(target=task, daemon=True)
+            for _ in range(5)
+            for task in (
+                self.gateway._recover_dispatching,
+                self.gateway.reconcile_ticket,
+            )
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(10)
+        self.assertFalse(any(worker.is_alive() for worker in workers))
+
+    def test_notices_are_capped_per_account_and_given_up_after_days(self):
+        from goodmorning.security.briefing_gateway import (
+            DROPPED_KEEP_SECONDS,
+            DROPPED_KEY,
+            DROPPED_PER_ACCOUNT,
+        )
+
+        with self.store.db() as db:
+            self.gateway._record_dropped(
+                db, [self.dropped_entry(self.other, "e" * 32)], "refused"
+            )
+            with self.assertLogs(
+                "goodmorning.security.briefing_gateway", "WARNING"
+            ) as logs:
+                for index in range(DROPPED_PER_ACCOUNT + 3):
+                    self.gateway._record_dropped(
+                        db,
+                        [self.dropped_entry(self.id, format(index, "032x"))],
+                        "refused",
+                    )
+            kept = self.gateway._read_list(db, DROPPED_KEY)
+        self.assertEqual(
+            [entry["user"] for entry in kept].count(self.id), DROPPED_PER_ACCOUNT
+        )
+        self.assertIn(self.other, [entry["user"] for entry in kept])
+        self.assertEqual(len(logs.output), 3)
+        self.assertNotIn("Synthetic private words", " ".join(logs.output))
+        self.gateway.proxy = lambda *args, **kwargs: (503, {}, b"{}")
+        with self.assertLogs(
+            "goodmorning.security.briefing_gateway", "WARNING"
+        ) as logs:
+            self.gateway.report_dropped(now=time.time() + DROPPED_KEEP_SECONDS + 60)
+        with self.store.db() as db:
+            self.assertEqual(self.gateway._read_list(db, DROPPED_KEY), [])
+        self.assertEqual(len(logs.output), DROPPED_PER_ACCOUNT + 1)
+        self.assertIn("never confirmed", logs.output[0])
 
     def test_idle_ticket_is_released_without_new_traffic(self):
         self.permanent()
