@@ -1262,12 +1262,12 @@ class Gateway:
         return reported
 
     def widget_settled(self, user, operation, entry):
-        """The changed target's name once the backend accepted the outcome, None when nothing changed
-        or the website can't show it; raises while the report should go again."""
-        reported = entry.get("reported") or self.widget_report(user, operation, entry)
-        if not reported:
+        """The changed target's name, None when nothing changed, once the backend accepted the
+        outcome or its conversation is gone (no card left to say otherwise); raises while the report
+        should go again."""
+        if not (entry.get("reported") or self.widget_report(user, operation, entry)):
             raise RuntimeError("Widget setting report not taken")
-        return entry["name"] if reported == "accepted" else None
+        return entry["name"]
 
     def widget_operations(self, user):
         """The recorded widget operations, by ID."""

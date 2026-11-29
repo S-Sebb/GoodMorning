@@ -3715,14 +3715,16 @@ class GatewayTests(GatewayFixture):
                     (self.store.website_language(self.id), states()[-1]), ("en", "used")
                 )
 
-        # A report refused for good (its conversation is gone) is not "Done." and never goes again.
+        # A report refused for good (its conversation is gone) never goes again; the change was made,
+        # and no card is left to say otherwise, so it is "Done.".
         seq = ask("language", "zh-CN")
         state["report"] = 404
-        self.assertEqual(tap(seq), 409)
+        self.assertEqual(tap(seq), 200)
         del state["report"]
         reports = state["reports"]
         self.assertIsNone(offered())
-        self.assertEqual((tap(seq), state["reports"]), (409, reports))
+        self.assertEqual((tap(seq), state["reports"]), (200, reports))
+        self.assertEqual(self.store.website_language(self.id), "zh-CN")
         self.store.website_language(self.id, "en")
 
         # A claim that lapses while its target is resolved writes nothing: the deadline is read again
