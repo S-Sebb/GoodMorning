@@ -1318,6 +1318,8 @@ class Chats:
             prompt += (
                 f"Website language: {selected}\n"
                 f"Secretary tone at request start: {json.dumps(tone_context, ensure_ascii=False)}\n"
+                # The model otherwise opens with "I'll read the required contracts first" (#414).
+                "Read instructions with tool calls alone; your first visible words answer the message below, in the website language.\n"
             )
             if fields.get("user_name"):
                 prompt += f"Call the user: {json.dumps(fields['user_name'], ensure_ascii=False)}\n"
