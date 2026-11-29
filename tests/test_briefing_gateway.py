@@ -1668,6 +1668,9 @@ class GatewayTests(GatewayFixture):
             (self.id, "/api/chats", "secretary", "Plan my day", "widget"),
         )
         self.assertRegex(new["id"], "^[a-f0-9]{32}$")
+        # With the account's names as the pop-ups list them, and the gateway's own page token, hashed.
+        self.assertEqual(new["targets"], self.gateway.widget_targets(self.id))
+        self.assertRegex(new["page_hash"], "^[a-f0-9]{64}$")
         with self.store.db() as db:
             (waiting,) = self.gateway._read_queue(db)
         self.assertEqual(
@@ -1679,6 +1682,19 @@ class GatewayTests(GatewayFixture):
             self.request(
                 "/api/chats",
                 {"id": "e" * 32, "mode": "secretary", "text": "x", "source": "widget"},
+            )[0],
+            400,
+        )
+        # Nor send the account's names as if the gateway had listed them.
+        self.assertEqual(
+            self.request(
+                "/api/chats",
+                {
+                    "id": "e" * 32,
+                    "mode": "secretary",
+                    "text": "x",
+                    "targets": {"devices": [], "phones": []},
+                },
             )[0],
             400,
         )
@@ -3528,6 +3544,8 @@ class GatewayTests(GatewayFixture):
                 "accepted": 1.0,
                 "source": "widget",
                 "page": hashlib.sha256(token.encode()).hexdigest(),
+                # As app_chat lists them with the message.
+                "targets": self.gateway.widget_targets(user or self.id),
             }
 
         def ask(setting, value):
@@ -3673,17 +3691,30 @@ class GatewayTests(GatewayFixture):
             paired = app_link.pair(self.store, name)
             app_link.confirm(self.store, user, paired["code"])
             app_link.claim(self.store, paired["secret"])
-        ambiguous = ask(
-            "device_notifications_off", "o"
-        )  # Matches both of this account's.
+        turns(widget_turn("t4"))  # Lists the devices and phones added above.
+        self.assertEqual(
+            self.gateway.widget_targets(self.id),
+            {"devices": ["Work laptop", "Home PC"], "phones": ["Pixel 8", "Pixel 6"]},
+        )
+        # A name the list doesn't hold is refused before anything is recorded.
+        with self.assertRaisesRegex(ValueError, "^invalid_value"):
+            ask("device_notifications_off", "Kitchen tablet")
+        # Ambiguous by the time it would apply: given up as not changed, never left open.
+        ambiguous = ask("device_notifications_off", "Home PC")
+        web_push.subscribe(
+            self.store,
+            self.id,
+            {"endpoint": "https://fcm.googleapis.com/w", "keys": keys},
+            "Home PC",
+        )
         self.assertIsNone(offered())
-        self.assertEqual(tap(ambiguous), 409)
+        self.assertEqual((states()[-1], tap(ambiguous)), ("failed", 409))
         seq = ask("device_notifications_off", "work LAPTOP")
         self.assertEqual(offered()["name"], "Work laptop")
         self.assertEqual(tap(seq), 200)
         self.assertEqual(
             [item["label"] for item in web_push.devices(self.store, self.id)],
-            ["Home PC"],
+            ["Home PC", "Home PC"],
         )
         self.assertEqual(len(web_push.devices(self.store, self.other)), 1)
         seq = ask("unlink_phone", "pixel 8")

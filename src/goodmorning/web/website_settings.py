@@ -22,6 +22,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -215,6 +216,36 @@ def dispatched_turn(runtime, session):
     raise ValueError("no_active_turn: settings change only from a website chat")
 
 
+# For a widget turn, the list the gateway sent with it that names each setting's target.
+TARGETS = {
+    "device_notifications_off": (
+        "devices",
+        "Devices with notifications",
+        "Notifications",
+    ),
+    "unlink_phone": ("phones", "Linked phones", "Phones → Linked phones"),
+}
+
+
+def listed(turn, setting, value):
+    """From the widget, a device or phone counts only if it is named as the message's own list names
+    exactly one, ignoring case and spacing: the change waits for a tap that must name its target."""
+    key, heading, pop_up = TARGETS[setting]
+
+    def name(text):
+        return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+    names = (turn.get("targets") or {}).get(key, [])
+    matches = [entry for entry in names if name(entry) == name(value)]
+    if len(matches) != 1:
+        raise ValueError(
+            f"invalid_value: name exactly one entry of the message's “{heading}” line"
+            + (f" ({', '.join(names)})" if names else " (none listed)")
+            + f"; if none is the one meant, ask, or tell the user to choose it in {pop_up}"
+        )
+    return matches[0]
+
+
 def user_code(turn, value):
     """A link code counts only if the user typed it, whole, in one message or answer field: injected
     text could otherwise link someone else's phone."""
@@ -258,6 +289,8 @@ def change(runtime, session, key, request):
             )
         if setting == "link_phone":
             user_code(turn, value)
+        if turn.get("source") == "widget" and setting in TARGETS:
+            value = listed(turn, setting, value)
     with runtime_lock(runtime, ".website-settings.lock", wait=2):
         now = time.time()
         data = load(runtime)
@@ -481,12 +514,15 @@ def applied(runtime, chat, seq, body):
             entry is None
             or entry["setting"] != body["setting"]
             or entry.get("source") != "widget"
+            # A request it can't apply (its device is gone or now ambiguous) is given up unclaimed.
             or not entry.get("claimed")
+            and body["ok"]
             or not entry.get("page")
             or not hmac.compare_digest(entry["page"], page_hash(body["page"]))
         ):
             raise ValueError("Unknown settings request")
         if not entry.get("applied") and not entry.get("failed"):
+            entry.setdefault("claimed", time.time())
             entry["applied" if body["ok"] else "failed"] = time.time()
             store(runtime, data)
         return {"state": state(entry)}

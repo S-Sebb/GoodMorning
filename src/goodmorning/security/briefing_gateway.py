@@ -1065,6 +1065,7 @@ class Gateway:
             )
         # The widget has no page, so the gateway holds the turn's page token and applies its settings.
         payload["page"] = self.widget_page(user, chat, request)
+        payload["targets"] = self.widget_targets(user)
         if "attachments" in body:
             # Files the phone sent first to /api/app/chat-uploads, in this account's own backend.
             payload["attachments"] = body["attachments"]
@@ -1155,10 +1156,7 @@ class Gateway:
             logging.getLogger(__name__).warning(
                 "Widget setting %s not applied: %s", action["setting"], error
             )
-            if action["state"] == "applying":
-                post(
-                    "applied", {"setting": action["setting"], "page": page, "ok": False}
-                )
+            post("applied", {"setting": action["setting"], "page": page, "ok": False})
             return None
         claimed = post(
             "claim", {"setting": action["setting"], "page": page, "tap": True}
@@ -1185,22 +1183,16 @@ class Gateway:
                 "zh-CN": "简体中文",
             }[selected]
         kinds = web_push.KINDS
-        links = app_link.links(self.accounts, user)
         if setting == "unlink_phone":
-            link = self.named(((item["label"], item) for item in links), value)
+            link = self.named(
+                ((item["label"], item) for item in app_link.links(self.accounts, user)),
+                value,
+            )
             return lambda: app_link.unlink(self.accounts, user, link["id"]), link[
                 "label"
             ]
-        # device_notifications_off: the pop-up's list of devices with notifications.
         item = self.named(
-            [(item["label"], item) for item in web_push.devices(self.accounts, user)]
-            + [
-                (item["label"], {**item, "link": True})
-                for item in links
-                if item["notifies"]
-                and any(item["settings"].get(kind) for kind in kinds)
-            ],
-            value,
+            ((item["label"], item) for item in self.notifying(user)), value
         )
         if item.get("link") is True:
             return lambda: app_link.settings(
@@ -1213,19 +1205,34 @@ class Gateway:
             self.accounts, user, identifier=item["id"]
         ), item["label"]
 
+    def notifying(self, user):
+        """The Notifications pop-up's list of devices with notifications: browsers, and linked phones
+        that post their own and chose something."""
+        return [*web_push.devices(self.accounts, user)] + [
+            {**item, "link": True}
+            for item in app_link.links(self.accounts, user)
+            if item["notifies"]
+            and any(item["settings"].get(kind) for kind in web_push.KINDS)
+        ]
+
+    def widget_targets(self, user):
+        """The names a widget message may change, as the pop-ups list them."""
+        return {
+            "devices": [item["label"] for item in self.notifying(user)][:40],
+            "phones": [item["label"] for item in app_link.links(self.accounts, user)][
+                :40
+            ],
+        }
+
     @staticmethod
     def named(listed, value):
-        """The one listed item called value, matched like the page: ignoring case and spacing, and a
-        unique part of the name is enough."""
+        """The one listed item called value, ignoring only case and spacing: a widget change names
+        exactly one device or phone as listed (website_settings checks the same)."""
 
         def name(text):
             return "".join(unicodedata.normalize("NFKC", text).lower().split())
 
-        listed = list(listed)
-        exact = [item for label, item in listed if name(label) == name(value)]
-        matches = exact or [
-            item for label, item in listed if name(value) in name(label)
-        ]
+        matches = [item for label, item in listed if name(label) == name(value)]
         if len(matches) != 1:
             raise ValueError(f"{len(matches)} match")
         return matches[0]
@@ -1238,9 +1245,29 @@ class Gateway:
             try:
                 _, name = self.account_setting(user, action["setting"], action["value"])
             except ValueError:
-                continue  # No single device by that name: it lapses, and the website card says so.
+                # No single device by that name any more: given up, and the website card says so.
+                self.widget_give_up(user, chat, item)
+                continue
             return {"seq": action["seq"], "setting": action["setting"], "name": name}
         return None
+
+    def widget_give_up(self, user, chat, item):
+        action = item["action"]
+        self.proxy(
+            user,
+            next(iter(self.hosts)),
+            f"/api/chats/{chat}/settings/{action['seq']}/applied",
+            "POST",
+            json.dumps(
+                {
+                    "setting": action["setting"],
+                    "page": self.widget_page(user, chat, item["from_turn"]),
+                    "ok": False,
+                }
+            ).encode(),
+            {},
+            internal=True,
+        )
 
     def app_confirm(self, user, body):
         """The user's own tap on the phone's confirm button: the confirmation for that one request."""
@@ -2085,16 +2112,18 @@ class Gateway:
         from goodmorning.web.briefing_chat import identifier as chat_id
 
         body = json.loads(raw)
+        # Only the widget's own message, built by app_chat, lists the account's targets.
+        extra = {"page", "targets"} if source == "widget" else {"page"}
         if path == "/api/chats":
             if (
-                set(body) - {"page"}
+                set(body) - extra
                 not in ({"id", "mode", "text"}, {"id", "mode", "text", "attachments"})
                 or body["mode"] not in MODES
             ):
                 raise ValueError("Invalid secretary mode")
             chat = chat_id(body["id"])
         else:
-            if set(body) - {"page"} not in (
+            if set(body) - extra not in (
                 {"id", "text"},
                 {"id", "text", "attachments"},
             ):

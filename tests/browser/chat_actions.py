@@ -542,6 +542,30 @@ def main():
                 assert claims == [1, 2, 5, 4], claims
                 # A reloaded page is another page: it shows outcomes but owns nothing new.
                 expect(card(4).locator(".chat-setting-confirm")).to_be_hidden()
+                # Requests from the phone's chat widget wait for its tap, which no page makes: the card
+                # shows only how the gateway's application stands, and the page never claims one.
+                widget = {
+                    7: ("open", ""),
+                    8: ("applying", "Applying this change…"),
+                    9: ("used", "Done."),
+                    10: ("failed", "Not changed. Ask again here, or use the pop-up."),
+                    11: ("stale", "Not changed. Ask again here, or use the pop-up."),
+                }
+                for seq, (state, _) in widget.items():
+                    entry = setting(seq, "widget-turn", "language", "zh-CN")
+                    entry["action"] |= {"state": state, "source": "widget"}
+                    status["messages"].append(entry)
+                page.evaluate("pollChat()")
+                for seq, (_, text) in widget.items():
+                    result = card(seq).locator(".chat-setting-result")
+                    if text:
+                        expect(result).to_have_text(text)
+                    else:
+                        expect(card(seq)).to_be_visible()
+                        expect(result).to_be_hidden()
+                    expect(card(seq).locator(".chat-setting-confirm")).to_be_hidden()
+                page.wait_for_timeout(500)
+                assert claims == [1, 2, 5, 4], claims
                 assert not errors, errors
                 checks.append("settings applied once, only by the sending page")
                 browser.close()

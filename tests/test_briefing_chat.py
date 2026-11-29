@@ -151,15 +151,30 @@ class ChatTests(unittest.TestCase):
         )
         self.assertNotIn("Sent from", later)
         # The phone's chat widget has no page to apply website settings on, so the secretary is told.
+        # The gateway lists the account's names with it; only a widget message may carry them.
+        targets = {"devices": ["Work laptop"], "phones": []}
+        with self.assertRaises(ValueError):
+            self.chats.send(self.id, {"id": "f" * 32, "text": "Hi", "targets": targets})
         self.chats.send(
-            self.id, {"id": "e" * 32, "text": "Night colors please", "source": "widget"}
+            self.id,
+            {
+                "id": "e" * 32,
+                "text": "Night colors please",
+                "source": "widget",
+                "targets": targets,
+            },
         )
         widget = [
             body["prompt"]
             for action, body in self.chamber.calls
             if action == "session.send"
         ][-1]
-        self.assertIn("\nSent from: Android chat widget\n", widget)
+        self.assertIn(
+            "\nSent from: Android chat widget\nDevices with notifications: Work laptop\n"
+            "Linked phones: none\n",
+            widget,
+        )
+        self.assertEqual(self.chats.get(self.id)["turns"][-1]["targets"], targets)
         self.assertEqual(
             len([call for call in self.chamber.calls if call[0] == "session.create"]), 1
         )

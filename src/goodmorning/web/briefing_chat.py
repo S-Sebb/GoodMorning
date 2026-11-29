@@ -233,6 +233,31 @@ def page_mark(body):
     raise ValueError("Invalid page")
 
 
+def widget_targets(body):
+    """The account's device and phone names the gateway lists with a widget message, so the secretary
+    names exactly one of them; only the gateway sends them, with the widget's source."""
+    if "targets" not in body:
+        return {}
+    targets = body["targets"]
+    if (
+        body.get("source") != "widget"
+        or not isinstance(targets, dict)
+        or set(targets) != {"devices", "phones"}
+        or any(
+            not isinstance(names, list)
+            or len(names) > 40
+            or any(
+                not isinstance(name, str)
+                or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,80}", name)
+                for name in names
+            )
+            for names in targets.values()
+        )
+    ):
+        raise ValueError("Invalid targets")
+    return {"targets": targets}
+
+
 def hash_page(body):
     """The gateway's copy of a message or answer, with the page token replaced by its hash."""
     mark = page_mark(body)
@@ -861,7 +886,7 @@ class Chats:
 
     def start(self, body, arrived=None):
         if (
-            set(body) - {"source", "page", "page_hash"}
+            set(body) - {"source", "page", "page_hash", "targets"}
             not in ({"id", "mode", "text"}, {"id", "mode", "text", "attachments"})
             or body["mode"] not in NEW_MODES
             or body.get("source", "widget") != "widget"
@@ -910,6 +935,7 @@ class Chats:
                     }
                     # The phone's chat widget has no page to change settings on.
                     | ({"source": "widget"} if body.get("source") else {})
+                    | widget_targets(body)
                     | page_mark(body)
                 ],
                 "created": time.time(),
@@ -1008,7 +1034,7 @@ class Chats:
 
     def send(self, chat, body, arrived=None):
         if (
-            set(body) - {"source", "page", "page_hash"}
+            set(body) - {"source", "page", "page_hash", "targets"}
             not in ({"id", "text"}, {"id", "text", "attachments"})
             or body.get("source", "widget") != "widget"
         ):
@@ -1076,6 +1102,7 @@ class Chats:
                 }
                 | ({"arrived": arrived} if arrived else {})
                 | ({"source": "widget"} if body.get("source") else {})
+                | widget_targets(body)
                 | page_mark(body)
                 # Sent while a reply runs: website settings from then on cannot tell which message asked.
                 | ({"interrupt": True} if busy else {})
@@ -1219,6 +1246,7 @@ class Chats:
                     if turn.get("source") == "widget"
                     else self.source
                 )
+                targets = turn.get("targets") or {}
                 mode = item["mode"]
                 runtime = self.runtime
                 opening = item.get("opening") if first else None
@@ -1290,6 +1318,13 @@ class Chats:
                 prompt += f"Secretary opening: {json.dumps(opening['text'], ensure_ascii=False)}\n"
             if source:
                 prompt += f"Sent from: {source}\n"
+            # The account's names as listed, for settings from the widget, which has no page to show them.
+            for key, label in (
+                ("devices", "Devices with notifications"),
+                ("phones", "Linked phones"),
+            ):
+                if key in targets:
+                    prompt += f"{label}: {', '.join(targets[key]) or 'none'}\n"
             prompt += f"\n{text}"
             if mode == "initialize":
                 setup_flow.begin(runtime, chat_id)

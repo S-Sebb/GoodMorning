@@ -224,18 +224,33 @@ class WebsiteSettingsTests(unittest.TestCase):
         self.assertFalse((self.root / website_settings.FILE).exists())
 
     def test_widget_messages_record_only_tap_settings_and_save_the_avatar(self):
-        chats(self.root, [turn("w1", source="widget")])
+        targets = {
+            "devices": ["Work laptop", "Home PC"],
+            "phones": ["Pixel 8", "Pixel 8"],
+        }
+        chats(self.root, [turn("w1", source="widget", targets=targets)])
+        # Only a name the message's own list holds exactly once.
+        for request in (
+            {"setting": "device_notifications_off", "value": "Kitchen tablet"},
+            {"setting": "device_notifications_off", "value": "laptop"},
+            {"setting": "unlink_phone", "value": "Pixel 8"},
+        ):
+            code, receipt = self.helper(request)
+            self.assertEqual((code, receipt["error"]), (1, "invalid_value"), receipt)
+        targets["phones"] = ["Pixel 8", "Pixel 6"]
+        chats(self.root, [turn("w1", source="widget", targets=targets)])
         code, receipt = self.helper({"setting": "night_scheme", "value": "starry"})
         self.assertEqual((code, receipt["error"]), (1, "widget_source"))
         code, receipt = self.helper({"setting": "avatar", "value": "f2"})
         self.assertEqual((code, receipt["applies"]), (0, "account"))
         for request in (
             {"setting": "language", "value": "zh-CN"},
-            {"setting": "device_notifications_off", "value": "Work laptop"},
+            {"setting": "device_notifications_off", "value": "work  LAPTOP"},
             {"setting": "unlink_phone", "value": "Pixel 8"},
         ):
             code, receipt = self.helper(request)
             self.assertEqual((code, receipt["applies"]), (0, "user_tap"), receipt)
+        self.assertEqual(self.requests()[2]["value"], "Work laptop")  # As listed.
         # Only a tap claims them, and one is done only once the gateway reports its write.
         with self.assertRaisesRegex(ValueError, "only by a tap"):
             self.claim(2, "language")

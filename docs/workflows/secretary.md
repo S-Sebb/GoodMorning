@@ -356,8 +356,12 @@ question tool, naming choices as the pop-up does (“Midnight Violet”, never
   | 取消关联 | 取消关联 Pixel 8 · 点一下确认 | 取消关联 Pixel 8 |
 
   Tell the user to tap the row, then the button; nothing changes until they do,
-  and “Not now” (“先不用”) leaves it. Never say it is done (“Done”, “好了”
-  included). The avatar saves at once. For anything else record no change: say it
+  and “Not now” (“先不用”) leaves it. Word it as in progress, avoiding the words
+  banned above, “Done” and “好了” included. From the widget, name a device or
+  phone exactly as the message's “Devices with notifications” or “Linked phones”
+  line lists it; if none of them is the one meant, ask, or name the pop-up
+  (Notifications → Devices with notifications, 通知 → 已开启通知的设备; Phones →
+  Linked phones, 手机 → 已关联的手机). The avatar saves at once. For anything else record no change: say it
   needs the website or the app's chat page and name the pop-up (for example
   “Appearance → Night color scheme”). `Sent from: local viewer` has only a Settings
   pop-up with language, appearance and avatar; say the rest exists only on the

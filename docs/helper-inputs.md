@@ -215,7 +215,8 @@ records nothing new; a different change needs a new key.
   ask the user to ask again once this reply ends. From the phone's
   chat widget only the avatar, `language`, `device_notifications_off` and
   `unlink_phone` work, the last three each on the user's tap of a row and button
-  in the widget (`"applies":"user_tap"`; others: `widget_source`), an upload's
+  in the widget (`"applies":"user_tap"`; others: `widget_source`; a device or
+  phone must be named once in the message's own list, else `invalid_value`), an upload's
   PATH must be
   an image attached to that message, and a link code the user did not type is
   refused (`invalid_value`).
