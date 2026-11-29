@@ -1410,6 +1410,72 @@ class ChatTests(unittest.TestCase):
                     ["Plan my week"],
                 )
 
+    def test_a_message_the_queue_dropped_shows_as_not_sent_until_sent_again(self):
+        import io
+
+        self.chats.uploads.receive("f" * 32, "notes.txt", io.BytesIO(b"hello"), 5)
+        chat = "b" * 32
+        dropped = {
+            "id": chat,
+            "mode": "secretary",
+            "text": "File my notes",
+            "attachments": ["f" * 32],
+            "reason": "expired",
+            "created": 1000.0,
+        }
+        # A first message that never arrived leaves a conversation holding just it.
+        self.assertEqual(self.chats.drop(chat, dropped), {"chat": chat})
+        self.assertEqual(self.chats.drop(chat, dropped), {"chat": chat})
+        self.assertEqual(self.chats.latest("secretary")["id"], chat)
+        status = self.chats.status(chat)
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("wasn’t sent", status["label"])
+        self.assertEqual(
+            status["messages"],
+            [
+                {
+                    "id": "undelivered:" + chat,
+                    "role": "user",
+                    "kind": "undelivered",
+                    "text": "File my notes",
+                    "attachments": [{"id": "f" * 32, "name": "notes.txt", "size": 5}],
+                    "turn": chat,
+                    "reason": "expired",
+                }
+            ],
+        )
+        self.assertIn("f" * 32, self.chats.attachment_ids())
+        self.assertEqual(self.chamber.calls, [])
+        self.chats.send(
+            chat, {"id": "c" * 32, "text": "File my notes", "attachments": ["f" * 32]}
+        )
+        status = self.chats.status(chat)
+        self.assertEqual(
+            [
+                entry.get("kind")
+                for entry in status["messages"]
+                if entry["role"] == "user"
+            ],
+            [None],
+        )
+        # In a conversation that is under way, the dropped message follows the history.
+        self.start()
+        self.chats.drop(
+            self.id,
+            {"id": "d" * 32, "text": "Later", "reason": "refused", "created": 2.0},
+        )
+        messages = self.chats.status(self.id)["messages"]
+        self.assertEqual(
+            [(entry["role"], entry.get("kind")) for entry in messages][-1:],
+            [("user", "undelivered")],
+        )
+        self.assertNotIn("reason", messages[-1])
+        with self.assertRaises(ValueError):
+            self.chats.drop(
+                "e" * 32,
+                {"id": "e" * 32, "text": "x", "reason": "refused", "created": 1.0},
+            )
+
     def test_engine_retry_is_still_working(self):
         self.start()
         request = self.chamber.request

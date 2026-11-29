@@ -2647,6 +2647,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})/messages", path)
                 if chat:
                     return self.respond(app.chats.send(chat[1], body), 202)
+                dropped = re.fullmatch(r"/api/chats/([a-f0-9]{32})/dropped", path)
+                if dropped:
+                    return self.respond(app.chats.drop(dropped[1], body))
                 setting = re.fullmatch(
                     r"/api/chats/([a-f0-9]{32})/settings/([0-9]{1,9})/claim", path
                 )

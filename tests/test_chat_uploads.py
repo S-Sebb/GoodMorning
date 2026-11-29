@@ -721,7 +721,33 @@ class UploadHTTPTests(unittest.TestCase):
             ),  # Without files it never expires,
             waiting("generate", QUEUED_SEND_SECONDS * 3),  # nor does other work.
         ]
-        self.assertEqual(gateway._prune_queue(queue, now), queue[1:])
+        with gateway.accounts.db() as db:
+            self.assertEqual(gateway._prune_queue(db, queue, now), queue[1:])
+        reports = []
+        gateway.proxy = lambda user, host, path, method, raw, headers, internal: (
+            reports.append((user, path, json.loads(raw), internal)) or (200, {}, b"{}")
+        )
+        gateway.report_dropped()
+        # Its own conversation shows it as not sent, with its files, to send again.
+        self.assertEqual(
+            reports,
+            [
+                (
+                    self.fixture.id,
+                    "/api/chats/" + "c" * 32 + "/dropped",
+                    {
+                        "id": "a" * 32,
+                        "text": "x",
+                        "attachments": ["f" * 32],
+                        "reason": "expired",
+                        "created": now - QUEUED_SEND_SECONDS - 60,
+                    },
+                    True,
+                )
+            ],
+        )
+        gateway.report_dropped()
+        self.assertEqual(len(reports), 1)
 
     def test_a_failed_attachment_check_keeps_its_status(self):
         self.fixture.permanent()

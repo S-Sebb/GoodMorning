@@ -135,6 +135,7 @@ def active(item):
     return max(
         [item.get("created") or 0]
         + [turn.get("created") or 0 for turn in item.get("turns", [])]
+        + [item.get("dropped", {}).get("created") or 0]
     )
 
 
@@ -464,7 +465,7 @@ class Chats:
             return {
                 entry["id"]
                 for item in self.items.values()
-                for turn in item.get("turns", [])
+                for turn in item.get("turns", []) + [item.get("dropped", {})]
                 for entry in turn.get("attachments", [])
             }
 
@@ -1047,6 +1048,9 @@ class Chats:
                 if entry.get("parked") and "answer" not in entry:
                     entry.setdefault("skipped", request)
             item.pop("unread", None)
+            item.pop(
+                "dropped", None
+            )  # A new message, often the same one sent again, replaces it.
             if self.hold(item):
                 self.save()
                 return {"chat": chat}
@@ -1057,6 +1061,61 @@ class Chats:
                 args=(item["id"], request, text, first),
                 daemon=True,
             ).start()
+        return {"chat": chat}
+
+    def drop(self, chat, body):
+        """The gateway's word that a queued message never reached this backend: refused when its turn
+        came, or `expired` after waiting too long. Kept beside the turns, which only the engine's own
+        dispatch changes, and shown as not sent until the next message. A first message that never
+        arrived leaves a conversation holding just it, so it can be sent again from there."""
+        if (
+            set(body) - {"mode", "attachments"} != {"id", "text", "reason", "created"}
+            or body["reason"] not in ("refused", "expired")
+            or not isinstance(body["created"], (int, float))
+        ):
+            raise ValueError("Invalid dropped message")
+        request, text = identifier(body["id"]), message(body["text"])
+        attachments = []
+        for value in attachment_ids(body):
+            try:
+                attachments.append(self.uploads.get(value))
+            except ValueError:
+                pass  # Checked when queued and kept 30 days, far past the queue's 24 hours.
+        dropped = {
+            "id": request,
+            "text": text,
+            "attachments": attachments,
+            "reason": body["reason"],
+            "created": body["created"],
+            "language": ui.current(),
+        }
+        with self.lock:
+            identifier(chat)
+            item = self.items.get(chat)
+            if item is None:
+                if body.get("mode") not in NEW_MODES:
+                    raise ValueError("Unknown conversation")
+                if len(self.items) >= 500:
+                    raise ValueError(
+                        "Conversation storage needs administrator archival"
+                    )
+                item = self.items[chat] = {
+                    "id": chat,
+                    "mode": body["mode"],
+                    "title": ui.text(MODES[body["mode"]]),
+                    "native_title": True,
+                    "state": "idle",
+                    "turns": [],
+                    "created": body["created"],
+                }
+            elif any(
+                request in (turn["id"], *turn.get("joined", ()))
+                for turn in item["turns"]
+            ):
+                return {"chat": chat}  # It did arrive after all.
+            self.capacity(dropped)
+            item["dropped"] = dropped
+            self.save()
         return {"chat": chat}
 
     def dispatch(self, chat_id, turn_id, text, first):
@@ -1325,7 +1384,7 @@ class Chats:
             **({"unread": True} if item.get("unread") else {}),
         }
         opening = [opening_message(item["opening"])] if "opening" in item else []
-        undelivered = (
+        undelivered = item.get("dropped") or (
             item["turns"][-1]
             if item["turns"] and item["turns"][-1].get("undelivered")
             else None
@@ -1338,6 +1397,11 @@ class Chats:
                 "text": self.turn_text(item, undelivered),
                 "attachments": self.turn_attachments(undelivered),
                 "turn": undelivered["id"],
+                **(
+                    {"reason": "expired"}
+                    if undelivered.get("reason") == "expired"
+                    else {}
+                ),
             }
         if not item.get("session"):
             # Code-authored questions (storage consent, setup's first step) wait here before any session.

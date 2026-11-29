@@ -79,9 +79,11 @@ APP_UPLOAD_ROUTE = re.compile(r"/api/app/chat-uploads/[a-f0-9]{32}")
 # Only the gateway's own background work reaches these; browsers never can.
 # Reached only by the gateway itself: reminders, and the chat summary of the app-token-authenticated phone sync.
 INTERNAL_ROUTES = re.compile(
-    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check"
+    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check|/api/chats/[a-f0-9]{32}/dropped"
 )
 QUEUE_KEY = "generation_queue"
+# Queued chat messages dropped before reaching their backend, until that backend has recorded them.
+DROPPED_KEY = "generation_dropped"
 WAITING_KEY = "generation_waiting"
 SINCE_KEY = "generation_since"
 OVERDUE_KEY = "generation_overdue"
@@ -963,7 +965,26 @@ class Gateway:
             "reply": text[:600],
             # Tells two replies apart even when their text matches.
             "reply_id": str(replies[-1].get("id", "")) if replies else "",
-        }
+        } | (
+            # A message that never reached the secretary, for the widget to offer again.
+            {
+                "undelivered": {
+                    "id": unsent["turn"],
+                    "text": unsent["text"],
+                    "attachments": [
+                        {
+                            key: file[key]
+                            for key in ("id", "name", "size", "removed")
+                            if key in file
+                        }
+                        for file in unsent["attachments"]
+                    ],
+                }
+            }
+            if (unsent := (status.get("messages") or [{}])[-1]).get("kind")
+            == "undelivered"
+            else {}
+        )
 
     def app_chat(self, user, body):
         """A message from the chat widget: continues a conversation or starts one, through the usual queue."""
@@ -1377,20 +1398,85 @@ class Gateway:
         else:
             db.execute("DELETE FROM metadata WHERE key=?", (key,))
 
-    def _prune_queue(self, queue, now):
+    def _prune_queue(self, db, queue, now):
         # Accepted work must not vanish merely because another request is slow, but a chat send
         # naming uploads and waiting past QUEUED_SEND_SECONDS (a long pause) is dropped like one
         # its backend refuses, before its files' IDs could be reclaimed.
-        return [
-            entry
-            for entry in queue
-            if self._valid_queue_entry(entry)
-            and not (
+        kept, expired = [], []
+        for entry in queue:
+            if not self._valid_queue_entry(entry):
+                continue
+            if (
                 entry["kind"] == "chat"
                 and entry["body"].get("attachments")
                 and now - entry["enqueued"] > QUEUED_SEND_SECONDS
-            )
-        ]
+            ):
+                expired.append(entry)
+            else:
+                kept.append(entry)
+        self._record_dropped(db, expired, "expired")
+        return kept
+
+    def _record_dropped(self, db, entries, reason):
+        """Keeps each dropped chat message, in the same transaction that drops it, until
+        `report_dropped` has told its own backend, so its conversation shows it as not sent."""
+        if not entries:
+            return
+        dropped = self._read_list(db, DROPPED_KEY)
+        for entry in entries:
+            if not any(
+                same["user"] == entry["user"]
+                and same["body"]["id"] == entry["body"]["id"]
+                for same in dropped
+            ):
+                dropped.append(
+                    {
+                        "user": entry["user"],
+                        "host": entry["host"],
+                        "chat": entry["candidate"]["chat"],
+                        "body": entry["body"],
+                        "enqueued": entry["enqueued"],
+                        "reason": reason,
+                    }
+                )
+        self._write_list(db, DROPPED_KEY, dropped[-MAX_QUEUE * 4 :])
+
+    def report_dropped(self):
+        with self.accounts.db() as db:
+            dropped = self._read_list(db, DROPPED_KEY)
+        for entry in dropped:
+            body = entry["body"]
+            report = {
+                key: body[key]
+                for key in ("id", "text", "mode", "attachments")
+                if key in body
+            } | {"reason": entry["reason"], "created": entry["enqueued"]}
+            try:
+                status, _, _ = self.proxy(
+                    entry["user"],
+                    entry["host"],
+                    "/api/chats/" + entry["chat"] + "/dropped",
+                    "POST",
+                    json.dumps(report).encode(),
+                    {},
+                    internal=True,
+                )
+            except Exception:  # noqa: BLE001, S112
+                continue  # That backend is unreachable; try again on the next pump.
+            if status >= 500:
+                continue
+            with self.accounts.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                self._write_list(
+                    db,
+                    DROPPED_KEY,
+                    [
+                        same
+                        for same in self._read_list(db, DROPPED_KEY)
+                        if (same["user"], same["body"]["id"])
+                        != (entry["user"], body["id"])
+                    ],
+                )
 
     def dispatch_generation(self, candidate, path, raw, headers):
         encoded = json.dumps(candidate, separators=(",", ":"))
@@ -1474,7 +1560,7 @@ class Gateway:
             row = db.execute(
                 "SELECT value FROM metadata WHERE key=?", ("generation",)
             ).fetchone()
-            queue = self._prune_queue(self._read_queue(db), entry["enqueued"])
+            queue = self._prune_queue(db, self._read_queue(db), entry["enqueued"])
             if row:
                 current = json.loads(row[0])
                 if same_request(current, candidate):
@@ -1532,6 +1618,10 @@ class Gateway:
                 entry["user"], entry["host"], entry["path"], "POST", raw, {}
             )
             if 400 <= status < 500:
+                if entry["kind"] == "chat":
+                    with self.accounts.db() as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        self._record_dropped(db, [entry], "refused")
                 self.clear_ticket(candidate)
             elif status < 300:
                 self.confirm_dispatch(candidate)
@@ -1541,7 +1631,14 @@ class Gateway:
             ui.CURRENT.reset(token)
 
     def pump_queue(self):
-        """Advance the global waiting line while the active slot is free."""
+        """Advance the global waiting line while the active slot is free, then tell each backend
+        about its messages dropped on the way."""
+        try:
+            self._pump_queue()
+        finally:
+            self.report_dropped()
+
+    def _pump_queue(self):
         self.reconcile_ticket()
         self.expire_ticket()
         self.check_overdue()
@@ -1554,7 +1651,7 @@ class Gateway:
                     "SELECT value FROM metadata WHERE key=?", ("generation",)
                 ).fetchone():
                     return
-                queue = self._prune_queue(self._read_queue(db), time.time())
+                queue = self._prune_queue(db, self._read_queue(db), time.time())
                 if not queue:
                     self._write_queue(db, queue)
                     return
@@ -1579,7 +1676,7 @@ class Gateway:
         now = time.time()
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            queue = self._prune_queue(self._read_queue(db), now)
+            queue = self._prune_queue(db, self._read_queue(db), now)
             self._write_queue(db, queue)
             row = db.execute(
                 "SELECT value FROM metadata WHERE key=?", ("generation",)
@@ -2016,7 +2113,7 @@ class Gateway:
                 "SELECT value FROM metadata WHERE key='generation'"
             ).fetchone()
             previous = json.loads(row[0]) if row else None
-            queue = self._prune_queue(self._read_queue(db), time.time())
+            queue = self._prune_queue(db, self._read_queue(db), time.time())
             if row:
                 current = json.loads(row[0])
                 if any(current.get(k) != candidate[k] for k in ("user", "host", "job")):

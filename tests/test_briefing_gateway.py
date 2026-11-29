@@ -1407,7 +1407,19 @@ class GatewayTests(GatewayFixture):
             },
             "/api/chats/" + "a" * 32: {
                 "state": "idle",
-                "messages": [{"id": "m1", "role": "assistant", "text": "**All** set"}],
+                "messages": [
+                    {"id": "m1", "role": "assistant", "text": "**All** set"},
+                    {
+                        "id": "undelivered:" + "b" * 32,
+                        "role": "user",
+                        "kind": "undelivered",
+                        "text": "Also this",
+                        "attachments": [
+                            {"id": "f" * 32, "name": "a.txt", "size": 3, "mime": "x"}
+                        ],
+                        "turn": "b" * 32,
+                    },
+                ],
             },
             "/api/app-briefings": {
                 "date": "2026-10-21",
@@ -1447,6 +1459,11 @@ class GatewayTests(GatewayFixture):
                 "active": 200,
                 "reply": "All set",
                 "reply_id": "m1",
+                "undelivered": {
+                    "id": "b" * 32,
+                    "text": "Also this",
+                    "attachments": [{"id": "f" * 32, "name": "a.txt", "size": 3}],
+                },
             },
         )
         self.assertEqual([item["body"] for item in value["notifications"]], ["Done"])
@@ -2352,6 +2369,67 @@ class GatewayTests(GatewayFixture):
         self.assertEqual(status["queue"], [])
         self.assertEqual(dispatched, ["a" * 32, "b" * 32])
         self.assertEqual(self.gateway.ticket()["chat"], "b" * 32)
+
+    def test_a_queued_message_its_backend_refuses_is_reported_to_that_account(self):
+        self.permanent()
+        states = {"active": True, "down": True}
+        reports = []
+
+        def proxy(user, host, path, method, raw, headers, internal=False):
+            if method == "GET":
+                state = "running" if states["active"] else "idle"
+                return 200, {}, json.dumps({"state": state}).encode()
+            if path.endswith("/dropped"):
+                if states["down"]:
+                    raise OSError("backend restarting")
+                reports.append((user, path, json.loads(raw)))
+                return 200, {}, b"{}"
+            if user == self.other:
+                return 400, {}, b'{"error":"Answer the pending question first"}'
+            return 202, {}, b'{"chat":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+
+        self.gateway.proxy = proxy
+        first = {"id": "a" * 32, "mode": "secretary", "text": "First"}
+        second = {"id": "b" * 32, "mode": "secretary", "text": "Bob's words"}
+        self.gateway.chat_message(
+            self.id, "gm.example.test", "/api/chats", json.dumps(first).encode(), {}
+        )
+        self.assertEqual(
+            self.gateway.chat_message(
+                self.other,
+                "gm.example.test",
+                "/api/chats",
+                json.dumps(second).encode(),
+                {},
+            )[0],
+            202,
+        )
+        states["active"] = False
+        self.gateway.pump_queue()
+        self.assertEqual(self.gateway.queue_status(self.other)["queue"], [])
+        self.assertEqual(
+            reports, []
+        )  # Its backend was unreachable; kept for the next pump.
+        states["down"] = False
+        self.gateway.pump_queue()
+        self.gateway.pump_queue()
+        # Only Bob's own backend hears of Bob's message, once.
+        self.assertEqual(
+            reports,
+            [
+                (
+                    self.other,
+                    "/api/chats/" + "b" * 32 + "/dropped",
+                    {
+                        "id": "b" * 32,
+                        "text": "Bob's words",
+                        "mode": "secretary",
+                        "reason": "refused",
+                        "created": reports[0][2]["created"],
+                    },
+                )
+            ],
+        )
 
     def test_idle_ticket_is_released_without_new_traffic(self):
         self.permanent()
