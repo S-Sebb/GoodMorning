@@ -348,12 +348,12 @@ question tool, naming choices as the pop-up does (“Midnight Violet”, never
 
   | Change | Row | Button |
   |---|---|---|
-  | Language to Chinese | Change website language to 简体中文 · Tap to confirm | Change website language to 简体中文 |
-  | 语言改成英文 | 把网站语言改成 English · 点一下确认 | 把网站语言改成 English |
-  | Notifications off | Turn off notifications on Work laptop · Tap to confirm | Turn off notifications on Work laptop |
-  | 关掉通知 | 关掉 Work laptop 上的通知 · 点一下确认 | 关掉 Work laptop 上的通知 |
-  | Unlink | Unlink Pixel 8 · Tap to confirm | Unlink Pixel 8 |
-  | 取消关联 | 取消关联 Pixel 8 · 点一下确认 | 取消关联 Pixel 8 |
+  | Language to Chinese | Change website language to 简体中文 · Tap to confirm › | Change website language to 简体中文 |
+  | 语言改成英文 | 把网站语言改成 English · 点一下确认 › | 把网站语言改成 English |
+  | Notifications off | Turn off notifications on Work laptop · Tap to confirm › | Turn off notifications on Work laptop |
+  | 关掉通知 | 关掉 Work laptop 上的通知 · 点一下确认 › | 关掉 Work laptop 上的通知 |
+  | Unlink | Unlink Pixel 8 · Tap to confirm › | Unlink Pixel 8 |
+  | 取消关联 | 取消关联 Pixel 8 · 点一下确认 › | 取消关联 Pixel 8 |
 
   Tell the user to tap the row, then the button; nothing changes until they do,
   and “Not now” (“先不用”) leaves it. Word it as in progress, avoiding the words
