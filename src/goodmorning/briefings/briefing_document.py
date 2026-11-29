@@ -4,7 +4,7 @@ import html
 import json
 import re
 from datetime import date as Date
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -509,23 +509,22 @@ def hello(value, lang):
 
 
 WEATHER_WORDS = re.compile(
-    r"\b(?:rain\w*|showers?|drizzle|snow\w*|storms?|thunder\w*|sunny|frost\w*|icy|umbrella|aqi|air quality|"
-    r"heat|hot|cold|chilly|mild|warm|cool|dry|wet)\b|雨|雪|晴|雷|霜|结冰|伞|高温|降温|空气|干爽|温和|炎热|寒冷|气温|暖|凉",
+    r"\b(?:rain\w*|showers?|drizzle|snow\w*|storm\w*|thunder\w*|sunny|frost\w*|icy|umbrella|aqi|air quality|"
+    r"heat|hot|cold|chilly|mild|warm|cool|dry|wet|temperatures?)\b|雨|雪|晴|雷|霜|结冰|伞|高温|降温|空气|干爽|温和|炎热|寒冷|气温|暖|凉",
     re.IGNORECASE,
 )
-# Weather a headline can claim. Each is checked against what a published card's data states (card_claims), never its wording.
+# Weather claims a published card can contradict (headline_facts). Anything else a headline says is left alone.
 WEATHER_CLAIMS = {
     "rain": r"\b(?:rain\w*|showers?|drizzle|wet|umbrella)\b|雨|伞",
     "snow": r"\bsnow\w*|雪",
     "storm": r"\b(?:storm[sy]?|thunder\w*)\b|雷",
-    "ice": r"\b(?:frost\w*|icy|freezing)\b|霜|结冰",
     "dry": r"\bdry\b|干爽",
     "sunny": r"\b(?:sunny|sunshine)\b|晴|阳光",
     # "Keep warm", "stay warm", "wrap up warm" and 保暖 are cold-weather advice, not a claim that it is warm.
     "warm": r"(?<!\bkeep )(?<!\bstay )(?<!\bwrap up )\bwarm\b|(?<!保)暖",
     "cool": r"\bcool\b|凉",
 }
-# A "warm" claim needs an hour (or tomorrow's high) at or above WARM_C; a "cool" one an hour (or low) at or below COOL_C.
+# A "warm" claim needs a published high at or above WARM_C; a "cool" one a published low at or below COOL_C.
 WARM_C, COOL_C = 20, 15
 # Hyphens, dashes and the minus sign all read as "-" in a headline's temperatures.
 DASHES = re.compile("[\u2010-\u2015\u2212\ufe63\uff0d]")
@@ -540,48 +539,50 @@ TITLE_FIELD = {
     "errands": 2,
 }
 NO_PRECIPITATION = re.compile(
-    r"\b(?:no|not|without)\s+(?:\w+\s+)?(?:rain\w*|showers?|snow\w*|umbrella)|(?:不|无|没有?)[^，。,.\s]{0,3}[雨雪伞]",
+    r"\b(?:no|not|without)\s+(?:\w+\s+)?(?:rain\w*|showers?|snow\w*|umbrella)(?:\s+(?:or|and|nor)\s+(?:rain\w*|snow\w*))?"
+    r"|(?:不|无|没有?)[^，。,.\s]{0,3}[雨雪伞]",
     re.IGNORECASE,
 )
-ENGLISH_CLOCK = r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b\.?"
+# Words that limit a dry or "no rain" claim to part of the day ("until 15:00", "下午3点前", "this morning").
+QUALIFIER = re.compile(
+    r"\d|\b(?:until|till|before|after|from|later|morning|afternoon|evening|tonight|overnight)\b"
+    r"|[前后到至]|上午|中午|下午|傍晚|晚上|早上|夜里|今晚",
+    re.IGNORECASE,
+)
 
 
-def clock_minutes(value):
-    """Clock times written as 9:30, 3pm, 3:30 p.m. or 下午3点半, as minutes after midnight."""
-    found = {
-        (int(hour) % 12 + 12 * (half.lower() == "p")) * 60 + int(minute or 0)
-        for hour, minute, half in re.findall(ENGLISH_CLOCK, value, re.IGNORECASE)
-    }
-    value = re.sub(ENGLISH_CLOCK, " ", value, flags=re.IGNORECASE)
-    found.update(
-        (int(hour) + 12 * (bool(part) and int(hour) < 12)) * 60
-        + (30 if minute == "半" else int(minute.rstrip("分") or 0))
-        for part, hour, minute in re.findall(
-            r"(下午|晚上|傍晚)?(\d{1,2})[点時时](半|\d{1,2}分?)?", value
-        )
-    )
-    found.update(
-        int(hour) * 60 + int(minute)
-        for hour, minute in re.findall(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)", value)
-        if int(hour) <= 24 and int(minute) < 60
-    )
-    return found
+def phrase(text, start, end):
+    """The words around text[start:end], up to the nearest punctuation on each side."""
+    split = lambda value: re.split(r"[,，.。;；!！?？\n]", value)
+    return split(text[:start])[-1] + " " + split(text[end:])[0]
 
 
-def weather_conditions(value):
-    """The WEATHER_CLAIMS a text makes; "no rain" and "no snow" are their own claims, true only if no hour ahead is wet."""
-    negated = {
-        "no-snow"
-        if re.search(WEATHER_CLAIMS["snow"], match, re.IGNORECASE)
-        else "no-rain"
-        for match in NO_PRECIPITATION.findall(value)
-    }
-    value = NO_PRECIPITATION.sub(" ", value)
-    return negated | {
-        kind
-        for kind, pattern in WEATHER_CLAIMS.items()
-        if re.search(pattern, value, re.IGNORECASE)
-    }
+def weather_claims(value):
+    """The WEATHER_CLAIMS a text makes, plus "no-rain" and "no-snow"; and which dry, "no rain" and "no snow" claims
+    carry no time qualifier, so they speak for every hour ahead."""
+    value = re.sub(r"\bsnow\s+showers?\b", "snow", value, flags=re.IGNORECASE)
+    claims, whole_day = set(), set()
+
+    def negated(match):
+        kinds = {
+            f"no-{kind}"
+            for kind in ("rain", "snow")
+            if re.search(WEATHER_CLAIMS[kind], match[0], re.IGNORECASE)
+        }
+        claims.update(kinds)
+        if not QUALIFIER.search(phrase(value, match.start(), match.end())):
+            whole_day.update(kinds)
+        return " " * len(match[0])
+
+    rest = NO_PRECIPITATION.sub(negated, value)
+    for kind, pattern in WEATHER_CLAIMS.items():
+        for match in re.finditer(pattern, rest, re.IGNORECASE):
+            claims.add(kind)
+            if kind == "dry" and not QUALIFIER.search(
+                phrase(rest, match.start(), match.end())
+            ):
+                whole_day.add(kind)
+    return claims, whole_day
 
 
 def named_temperatures(value):
@@ -603,53 +604,43 @@ def named_temperatures(value):
     return found
 
 
-def wet_window(frame):
-    """When the first wet spell ahead starts and ends, in minutes after midnight; None when every hour ahead is dry."""
-    rows = frame["hours"][frame["past"] :]
-    wet = [chance >= WET_HOUR_PROB for _, chance, _ in rows] + [False]
-    if not any(wet):
-        return None
-    start = wet.index(True)
-    first = datetime.fromisoformat(frame["start"]).hour + frame["past"]
-    return (first + start) * 60 % 1440, (first + wet.index(False, start)) * 60 % 1440
-
-
 def card_frame(block):
     if block[0] == "weather" and len(block) > 2:
         return block[2]
     return block[8] if block[0] == "outlook" and len(block) > 8 else None
 
 
-def card_claims(block):
-    """The WEATHER_CLAIMS a weather card's data supports; its words don't count ("Dry · up to 10% chance of rain")."""
-    claims, frame = set(), card_frame(block)
+def card_facts(block):
+    """What a weather card's data shows, never its wording ("Dry · up to 10% chance of rain"):
+    wet: the precipitation its hours ahead (or its outlook sky) forecast, None when it doesn't say;
+    temps: its rounded (low, high), None when it shows none; sky: "sunny" or "storm" from the outlook."""
+    frame, wet, temps, sky = card_frame(block), None, None, set()
     if frame:
-        rows = frame["hours"][frame["past"] :]
-        wet = [chance >= WET_HOUR_PROB for _, chance, _ in rows]
-        if any(wet):
-            claims.add("snow" if frame["snow"] else "rain")
-        if not all(wet):
-            claims.add("dry")
-        claims |= {"no-rain", "no-snow"} - {f"no-{kind}" for kind in claims}
-        temps = [temp for temp, _, _ in rows]
-        if min(temps) <= 0:
-            claims.add("ice")
-        claims |= {"warm"} if max(temps) >= WARM_C else set()
-        claims |= {"cool"} if min(temps) <= COOL_C else set()
+        ahead = frame_ahead(frame)
+        wet = {"snow" if frame["snow"] else "rain"} if ahead["rain_from"] else set()
+        temps = (round(ahead["temp_min_c"]), round(ahead["temp_max_c"]))
     if block[0] == "outlook":
-        _, low, high, symbol, sky, _, alert = block[:7]
-        if not frame:
-            known = {"dry"} if sky[0] == "dry" else set(sky[1:2])
-            if known:
-                claims |= known | {"no-rain", "no-snow"} - {
-                    f"no-{kind}" for kind in known
-                }
-            claims |= {"warm"} if high >= WARM_C else set()
-            claims |= {"cool"} if low <= COOL_C else set()
-        claims |= {"sunny"} if symbol == "sun" else set()
-        claims |= {alert} & {"storm", "ice"}
-        claims |= {"ice"} if low <= 0 else set()
-    return claims
+        _, low, high, symbol, outlook, _, alert = block[:7]
+        temps = (round(low), round(high))
+        if outlook[0] not in ("dry", "unknown"):
+            wet = (wet or set()) | {outlook[1]}
+        elif not frame:
+            wet = None if outlook[0] == "unknown" else set()
+        sky = {"sunny"} if symbol == "sun" else set()
+        sky |= {alert} & {"storm"}
+    elif not frame:
+        # A card saved without hours: the numbers in its temperature value, such as 12°C (10–14°C).
+        found = [
+            round(float(value))
+            for row in block[1]
+            if row[0] == "temperature"
+            # A dash between numbers is a range; only a minus sign makes a number negative.
+            for value in re.findall(
+                r"(?<![\d.])-?\d+(?:\.\d+)?", re.sub("[\u2212\ufe63]", "-", str(row[1]))
+            )
+        ]
+        temps = (min(found), max(found)) if found else None
+    return {"wet": wet, "temps": temps, "sky": sky}
 
 
 def titles(document):
@@ -663,51 +654,13 @@ def titles(document):
 
 
 def headline_facts(document):
-    """The headline and hello name only times, temperatures and weather a published section shows.
+    """The headline and hello must not contradict the published weather.
 
-    They are written last, so a fallback (a failed weather read, an empty schedule) must not let them cite missing data."""
-    words = document["greeting"] + " " + document["opening"]
-    shown = json.dumps(document["sections"], ensure_ascii=False)
-    temperatures, conditions, weather, windows = set(), set(), False, []
-    degrees = r"(-?\d+(?:\.\d+)?)\s*(?:°|度|℃)"
-    for section in document["sections"]:
-        for block in section[1] if section[0] == "weather" else ():
-            if block[0] not in ("weather", "outlook"):
-                continue
-            weather = True
-            conditions |= card_claims(block)
-            if block[0] == "outlook":
-                temperatures.update((round(block[1]), round(block[2])))
-            else:
-                for row in block[1]:
-                    text = " ".join(strings(row[1:])).replace("−", "-")
-                    # A temperature value such as 12°C (10–14°C) states every number in it.
-                    found = re.findall(degrees, text) + (
-                        re.findall(
-                            r"(?<!\d)-?\d+(?:\.\d+)?", str(row[1]).replace("−", "-")
-                        )
-                        if row[0] == "temperature"
-                        else []
-                    )
-                    temperatures.update(round(float(value)) for value in found)
-            frame = card_frame(block)
-            if frame:
-                ahead = frame_ahead(frame)
-                temperatures.update(round(hour[0]) for hour in frame["hours"])
-                window = wet_window(frame)
-                windows += window or ()
-                shown += (
-                    " "
-                    + " ".join(filter(None, (ahead["rain_from"], ahead["rain_until"])))
-                    + "".join(f" {at // 60:02d}:00" for at in window or ())
-                )
-    missing = sorted(clock_minutes(words) - clock_minutes(shown))
-    if missing:
-        raise ValueError(
-            f"The headline or hello names {missing[0] // 60}:{missing[0] % 60:02d}, which no published section shows; "
-            "use only times from the sections"
-        )
-    named = named_temperatures(words)
+    They are written last, so a fallback (a failed weather read) must not let them cite weather no card shows. Only
+    clear contradictions are rejected; a claim the check can't read with confidence stands, since rejecting a correct
+    headline does more harm than missing a subtle mismatch."""
+    # A line break keeps "Good morning" in the hello from qualifying a claim in the headline.
+    words = document["greeting"] + "\n" + document["opening"]
     for title in sorted({t.strip() for t in titles(document)}, key=len, reverse=True):
         if len(title) < 2:
             continue
@@ -719,33 +672,64 @@ def headline_facts(document):
             words,
             flags=re.IGNORECASE,
         )
-    if (
-        (WEATHER_WORDS.search(words) and not weather)
-        or weather_conditions(words) - conditions
-        or named - temperatures
-    ):
+    facts = [
+        card_facts(block)
+        for section in document["sections"]
+        if section[0] == "weather"
+        for block in section[1]
+        if block[0] in ("weather", "outlook")
+    ]
+    claims, whole_day = weather_claims(words)
+    named = named_temperatures(words)
+    if not facts:
+        if WEATHER_WORDS.search(words) or named:
+            raise ValueError(
+                "The headline or hello names weather, but no weather card was published; leave weather out when its "
+                "read failed"
+            )
+        return
+    known = [fact["wet"] for fact in facts]
+    wet = set().union(*filter(None, known))
+    temps = [fact["temps"] for fact in facts if fact["temps"]]
+    sky = set().union(*(fact["sky"] for fact in facts))
+    wrong = [
+        *(
+            f"{kind} (no hour ahead has {kind})"
+            for kind in ("rain", "snow")
+            if kind in claims and None not in known and kind not in wet
+        ),
+        *(
+            f"{claim} all day (rain or snow is forecast)"
+            for claim in whole_day
+            if (wet if claim == "dry" else {claim[3:]} & wet)
+        ),
+        *(
+            f"{t}° (outside the published temperatures)"
+            for t in sorted(named)
+            if temps and not any(low - 1 <= t <= high + 1 for low, high in temps)
+        ),
+        *(
+            f"{kind} (not in the outlook)"
+            for kind in ("sunny", "storm")
+            if kind in claims and kind not in sky
+        ),
+        *(
+            ["warm (no published high reaches 20°)"]
+            if "warm" in claims and temps and max(h for _, h in temps) < WARM_C
+            else []
+        ),
+        *(
+            ["cool (no published low is 15° or below)"]
+            if "cool" in claims and temps and min(l for l, _ in temps) > COOL_C
+            else []
+        ),
+    ]
+    if wrong:
         raise ValueError(
-            "The headline or hello names weather that no published weather card states; use only the card's facts, "
-            "or leave weather out when its read failed"
+            "The headline or hello contradicts the published weather: "
+            + "; ".join(wrong)
+            + ". Use only the weather card's facts"
         )
-    # A time beside rain or snow ("rain from 15:00", "9点半开始下雨") is when the forecast's wet spell starts or ends.
-    precipitation = WEATHER_CLAIMS["rain"] + "|" + WEATHER_CLAIMS["snow"]
-    for clause in re.split(r"[,，。;；!！?？、]|\.(?=\s|$)", words):
-        if not re.search(precipitation, clause, re.IGNORECASE):
-            continue
-        for at in clock_minutes(clause):
-            if not any(
-                min((at - edge) % 1440, (edge - at) % 1440) < 60 for edge in windows
-            ):
-                raise ValueError(
-                    f"The headline or hello puts rain or snow at {at // 60}:{at % 60:02d}, but the forecast's wet hours "
-                    "start or end at "
-                    + (
-                        ", ".join(f"{edge // 60:02d}:00" for edge in windows)
-                        or "no time"
-                    )
-                    + "; use those times or leave the time out"
-                )
 
 
 def sequence(value, path, low, high):

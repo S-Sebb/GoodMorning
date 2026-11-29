@@ -19,9 +19,11 @@ weather extreme, or what the user finished today), at most 60 characters in
 English or 30 in Chinese, never a hello, memory or filler. `opening` is the
 one-line hello above it in the saved tone (at most 80 characters in English or
 40 in Chinese), the only place for the user's name; it repeats nothing from the
-headline. Code rejects a longer or multi-line headline or hello, and one naming a
-time, temperature or weather that no published section shows, when the edition is
-saved; editions saved earlier keep the old 350-character limits.
+headline. Code rejects a longer or multi-line headline or hello, and one naming
+weather when no weather card was published or clearly contradicting the cards'
+data (rain or snow no hour shows, an all-day "dry" or "no rain" before forecast
+rain, a temperature outside the shown range, sunny, stormy, warm or cool against
+the outlook), when the edition is saved; editions saved earlier keep the old 350-character limits.
 
 Each section is `[type,blocks,note?,title?]`. Omit trailing optional fields.
 Types: `schedule`, `tasks`, `attention`, `today`, `weather`, `news`, plus the

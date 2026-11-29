@@ -375,7 +375,7 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.headline("牙" * 31, "zh-CN")
 
-    def test_headline_names_only_times_and_weather_a_section_shows(self):
+    def test_headline_rejects_only_weather_the_cards_contradict(self):
         frame = {
             "start": "2026-10-13T06:00",
             "past": 2,
@@ -481,7 +481,58 @@ class DocumentTests(unittest.TestCase):
             "",
             "Weather",
         ]
+        snowy_evening = [
+            "weather",
+            [
+                [
+                    "weather",
+                    [["temperature", "-1°C", "Warm coat."]],
+                    {
+                        **frame,
+                        "start": "2026-10-13T16:00",
+                        "hours": [[-1, 80, 20]] * 18,
+                        "snow": True,
+                    },
+                ]
+            ],
+            "",
+            "Weather",
+        ]
+        mild = [
+            "weather",
+            [["outlook", 12, 20, "cloud", ["dry"], None, None, [["jacket"]]]],
+            "",
+            "Weather tomorrow",
+        ]
+        cool_then_warm = [
+            "weather",
+            [
+                [
+                    "weather",
+                    [["temperature", "12–22°C", "Layers."]],
+                    {**frame, "hours": [[12, 10, 20]] * 6 + [[22, 10, 20]] * 12},
+                ]
+            ],
+            "",
+            "Weather",
+        ]
         for words, sections in (
+            # Times are not checked against the wet spell: only clear contradictions are rejected.
+            (("Dentist at 09:30 and rain from 15:00", "Good morning."), [weather]),
+            (("09:30看牙，15:00下雨", "早上好。"), [weather]),
+            (("No rain until 15:00", "Good morning."), [weather]),
+            (("下午3点前不下雨", "早上好。"), [weather]),
+            (("Rain 15:00–18:00", "Good morning."), [weather]),
+            (("两点到五点有雨", "早上好。"), [weather]),
+            # Snow showers are snow, not rain.
+            (("Snow showers this evening", "Good afternoon."), [snowy_evening]),
+            (("今晚有阵雪", "下午好。"), [snowy_evening]),
+            (("Warm tomorrow", "Good evening."), [mild]),
+            (("明天暖和", "晚上好。"), [mild]),
+            (("Cool start, warm afternoon", "Good morning."), [cool_then_warm]),
+            (("早上凉，下午暖和", "早上好。"), [cool_then_warm]),
+            (("No rain or snow today", "Good morning."), [drizzle]),
+            (("今天无雨无雪", "早上好。"), [drizzle]),
             (
                 ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
                 [weather, schedule],
@@ -517,10 +568,9 @@ class DocumentTests(unittest.TestCase):
         ):
             with self.subTest(words=words):
                 headline(words, sections)
-        # Written last, the headline must not cite a read that failed or a time no card holds.
+        # Written last, the headline must not cite a read that failed or weather the cards contradict.
         for words, sections in (
             (("Rain from 15:00", "Good morning."), [failed, schedule]),
-            (("Check-in at 10:30", "Good morning."), [weather, schedule]),
             (("Check-in at 9:30", "Morning, it is 20° out."), [weather, schedule]),
             (("Snow tomorrow", "Good evening."), [dry]),
             (("明天下雪", "晚上好。"), [dry]),
@@ -530,16 +580,15 @@ class DocumentTests(unittest.TestCase):
             (("今天可能下雨", "早上好。"), [drizzle]),
             (("Sunny tomorrow", "Good evening."), [dry]),
             (("明天晴天适合出门", "晚上好。"), [dry]),
-            (("Rain likely tomorrow", "Good evening."), [unknown]),
-            (("明天有雨", "晚上好。"), [unknown]),
             # Both ends of a range are named temperatures.
             (("25–12° tomorrow", "Good evening."), [dry]),
             (("明天 25 到 12 度", "晚上好。"), [dry]),
             (("No rain today", "Good morning."), [weather]),
             (("今天不下雨", "早上好。"), [weather]),
-            # 09:30 is the appointment, not when the rain starts (15:00).
-            (("Rain from 09:30", "Good morning."), [weather, schedule]),
-            (("9点半开始下雨", "早上好。"), [weather, schedule]),
+            # "No rain or snow" and 无雨无雪 claim both.
+            (("No rain or snow today", "Good afternoon."), [snowy_evening]),
+            (("今天无雨无雪", "下午好。"), [snowy_evening]),
+            (("Rain this evening", "Good afternoon."), [snowy_evening]),
             (("Stormy tomorrow", "Good evening."), [dry]),
             (("Cool morning", "Good morning."), [failed]),
             (("午后暖和", "早上好。"), [failed]),
