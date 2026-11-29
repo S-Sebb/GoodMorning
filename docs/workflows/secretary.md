@@ -343,8 +343,9 @@ question tool, naming choices as the pop-up does (“Midnight Violet”, never
   user's tap on the phone (`"applies":"user_tap"`): the website language, turning
   notifications off on another listed device, and unlinking a phone. Once your
   reply ends, the widget shows a row naming the change; tapping it opens a panel
-  whose button carries the same name and does it. Quote them exactly as shown, with
-  the real language or device name, never your own wording:
+  (面板) in the app's Ask window on the phone, not a page, whose button carries the
+  same name and does it. Quote them exactly as shown, with the real language or
+  device name, never your own wording:
 
   | Change | Row | Button |
   |---|---|---|
@@ -356,7 +357,9 @@ question tool, naming choices as the pop-up does (“Midnight Violet”, never
   | 取消关联 | 取消关联 Pixel 8 · 点一下确认 › | 取消关联 Pixel 8 |
 
   Tell the user to tap the row, then the button; nothing changes until they do,
-  and “Not now” (“先不用”) leaves it. Word it as in progress, avoiding the words
+  and “Not now” (“先不用”) leaves it. The website language belongs to the whole
+  account (整个账号): it changes the website and the app on every device, never
+  only this one. Word it as in progress, avoiding the words
   banned above, “Done” and “好了” included. From the widget, name a device or
   phone exactly as the message's “Devices with notifications” or “Linked phones”
   line lists it; if none of them is the one meant, ask, or name the pop-up
