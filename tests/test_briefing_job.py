@@ -398,6 +398,23 @@ class JobTests(unittest.TestCase):
             )[1][0],
             ["weather", [["temperature", "1°C", "Cold."]]],
         )  # A card never becomes a morning frame.
+        # Without tomorrow's hours the read keeps the daily range; the card publishes without a chart.
+        card[4] = ["likely", "rain"]
+        frame = None
+        with patch("goodmorning.briefings.briefing_job.run_reads", side_effect=reads):
+            save_weather_frame(
+                self.root, self.identifier, "weather --day 2026-10-12", [{"exit": 0}]
+            )
+        filled = with_weather_frame(self.root, self.identifier, section, "en")
+        self.assertEqual(filled, ["weather", [card], "Sleep well.", "Weather tomorrow"])
+        published = {
+            "v": 2,
+            "greeting": "Rain likely tomorrow, up to 14°",
+            "opening": "Evening.",
+            "sections": [filled],
+        }
+        native.validate(published)
+        native.headline_facts(published)
         with patch("goodmorning.briefings.briefing_job.run_reads", side_effect=reads):
             save_weather_frame(
                 self.root, self.identifier, "weather --day 2026-10-12", [{"exit": 1}]

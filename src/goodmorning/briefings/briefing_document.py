@@ -510,6 +510,18 @@ WEATHER_WORDS = re.compile(
     r"heat|hot|cold|chilly|mild|dry|wet)\b|雨|雪|晴|雷|霜|结冰|伞|高温|降温|空气|干爽|温和|炎热|寒冷|气温",
     re.IGNORECASE,
 )
+# Conditions a headline can claim, each checked against what the weather cards show.
+WEATHER_CLAIMS = {
+    "rain": r"\b(?:rain\w*|showers?|drizzle|wet|umbrella)\b|雨|伞",
+    "snow": r"\bsnow\w*|雪",
+    "storm": r"\b(?:storms?|thunder\w*)\b|雷",
+    "ice": r"\b(?:frost\w*|icy|freezing)\b|霜|结冰",
+    "dry": r"\bdry\b|干爽",
+}
+NO_PRECIPITATION = re.compile(
+    r"\b(?:no|not|without)\s+(?:\w+\s+)?(?:rain\w*|showers?|snow\w*|umbrella)|(?:不|无|没有?)[^，。,.\s]{0,3}[雨雪伞]",
+    re.IGNORECASE,
+)
 ENGLISH_CLOCK = r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b\.?"
 
 
@@ -535,19 +547,44 @@ def clock_minutes(value):
     return found
 
 
+def weather_conditions(value):
+    """The WEATHER_CLAIMS a text makes; "no rain" counts as dry."""
+    value = NO_PRECIPITATION.sub(" dry ", value)
+    return {
+        kind
+        for kind, pattern in WEATHER_CLAIMS.items()
+        if re.search(pattern, value, re.IGNORECASE)
+    }
+
+
 def headline_facts(document):
     """The headline and hello name only times, temperatures and weather a published section shows.
 
     They are written last, so a fallback (a failed weather read, an empty schedule) must not let them cite missing data."""
     words = document["greeting"] + " " + document["opening"]
     shown = json.dumps(document["sections"], ensure_ascii=False)
-    temperatures, weather = set(), False
+    temperatures, conditions, weather = set(), set(), False
+    degrees = r"(-?\d+(?:\.\d+)?)\s*(?:°|度|℃)"
     for section in document["sections"]:
         for block in section[1] if section[0] == "weather" else ():
             tag = block[0]
             weather = weather or tag in ("weather", "outlook")
             if tag == "outlook":
                 temperatures.update((round(block[1]), round(block[2])))
+                conditions |= weather_conditions(" ".join(strings(outlook_text(block))))
+            elif tag == "weather":
+                for row in block[1]:
+                    text = " ".join(strings(row[1:])).replace("−", "-")
+                    # A temperature value such as 12°C (10–14°C) states every number in it.
+                    found = re.findall(degrees, text) + (
+                        re.findall(
+                            r"(?<!\d)-?\d+(?:\.\d+)?", str(row[1]).replace("−", "-")
+                        )
+                        if row[0] == "temperature"
+                        else []
+                    )
+                    temperatures.update(round(float(value)) for value in found)
+                    conditions |= weather_conditions(text)
             frame = (
                 block[2]
                 if tag == "weather" and len(block) > 2
@@ -561,17 +598,34 @@ def headline_facts(document):
                 shown += " " + " ".join(
                     filter(None, (ahead["rain_from"], ahead["rain_until"]))
                 )
+                if ahead["rain_from"]:
+                    conditions.add("snow" if frame["snow"] else "rain")
+                if ahead["rain_from"] != ahead["from"]:
+                    conditions.add("dry")
     missing = sorted(clock_minutes(words) - clock_minutes(shown))
     if missing:
         raise ValueError(
             f"The headline or hello names {missing[0] // 60}:{missing[0] % 60:02d}, which no published section shows; "
             "use only times from the sections"
         )
-    named = {
-        round(float(value))
-        for value in re.findall(r"(-?\d+(?:\.\d+)?)\s*(?:°|度|℃)", words)
+    named = {round(float(value)) for value in re.findall(degrees, words)}
+    # Task, event and source titles are names, not weather: "Submit Rain Garden proposal" claims no rain.
+    titles = {
+        text
+        for section in document["sections"]
+        if section[0] != "weather"
+        for block in section[1]
+        if block[0] != "p"
+        for text in strings(block[1:])
+        if len(text) > 3
     }
-    if (WEATHER_WORDS.search(words) and not weather) or named - temperatures:
+    for title in sorted(titles, key=len, reverse=True):
+        words = re.sub(re.escape(title), " ", words, flags=re.IGNORECASE)
+    if (
+        (WEATHER_WORDS.search(words) and not weather)
+        or weather_conditions(words) - conditions
+        or named - temperatures
+    ):
         raise ValueError(
             "The headline or hello names weather that no published section shows; use only the weather section's read, "
             "or leave weather out when its read failed"
@@ -978,6 +1032,7 @@ def block(value, path):
         sequence(sky, path + ".sky", 1, 4)
         shape = {
             "dry": 1,
+            "likely": 2,
             "all": 2,
             "until": 3,
             "from": 3,

@@ -646,15 +646,17 @@ class WeatherTests(unittest.TestCase):
             self.assertEqual(request.call_count, 1)
 
     def test_http_payload_is_bounded(self):
-        with patch.object(
-            w.urllib.request,
-            "urlopen",
-            return_value=contextlib.nullcontext(
-                io.BytesIO(b"x" * (w.MAX_RESPONSE_BYTES + 1))
+        with (
+            patch.object(
+                w.urllib.request,
+                "urlopen",
+                return_value=contextlib.nullcontext(
+                    io.BytesIO(b"x" * (w.MAX_RESPONSE_BYTES + 1))
+                ),
             ),
+            self.assertRaisesRegex(w.WeatherError, "too large"),
         ):
-            with self.assertRaisesRegex(w.WeatherError, "too large"):
-                w.http_get_json("https://example.org")
+            w.http_get_json("https://example.org")
 
     def frame_output(self, now=NOW):
         data = forecast()
@@ -733,9 +735,8 @@ class WeatherTests(unittest.TestCase):
         with patch.object(w, "http_get_json", return_value=data):
             out = w.fetch_openmeteo("Test", 51.5, -0.12)
         out.update(latitude=51.5, longitude=-0.12, cache_state="live", day="2026-10-10")
-        out["outlook"] = w.outlook(
-            out, w.forecast_frame(out, None, day="2026-10-10"), "2026-10-10"
-        )
+        out["frame"] = w.forecast_frame(out, None, day="2026-10-10")
+        out["outlook"] = w.outlook(out, out["frame"], "2026-10-10")
         return out
 
     def test_tomorrow_card_reads_its_whole_day_not_tonight(self):
@@ -853,10 +854,71 @@ class WeatherTests(unittest.TestCase):
             "--city", "Test", "--day", "2026-10-11", provider=provider
         )
         self.assertEqual(
-            (code, error.strip()), (1, "error: no hourly forecast for 2026-10-11")
+            (code, error.strip()), (1, "error: no forecast for 2026-10-11")
         )
         with self.assertRaises(SystemExit):
             self.run_cli("--day", "tomorrow")
+
+    def test_tomorrow_without_hourly_data_keeps_its_daily_range(self):
+        def provider(url, **kwargs):
+            if "geocoding" in url or "air-quality" in url:
+                return self.provider(url)
+            return forecast(
+                time=["2026-10-09", "2026-10-10"],
+                temperature_2m_min=[9, 4],
+                temperature_2m_max=[17, 12],
+                weather_code=[0, 61],
+                precipitation_probability_max=[10, 70],
+                snowfall_sum=[0, 0],
+            )
+
+        code, text, _ = self.run_cli(
+            "--city", "Test", "--day", "2026-10-10", "--json", provider=provider
+        )
+        read = json.loads(text)
+        self.assertEqual(code, 0)
+        self.assertNotIn("frame", read)
+        self.assertEqual(
+            read["outlook"],
+            [
+                "outlook",
+                4,
+                12,
+                "rain",
+                ["likely", "rain"],
+                "cooler",
+                None,
+                [["jacket"], ["layers"], ["umbrella"]],
+            ],
+        )
+        self.assertEqual(w.outlook_text(read["outlook"])["sky"], "Rain likely")
+        code, text, _ = self.run_cli(
+            "--city", "Test", "--day", "2026-10-10", "--no-cache", provider=provider
+        )
+        self.assertIn(
+            "(2026-10-10, Europe/London): 4..12C (daily range; no hourly forecast). Rain likely.",
+            text,
+        )
+
+    def test_frame_needs_every_local_hour_and_only_air_may_be_missing(self):
+        data = {**forecast(), "hourly": hourly()}
+        with patch.object(w, "http_get_json", return_value=data):
+            out = w.fetch_openmeteo("Test", 51.5, -0.12)
+        out.update(latitude=51.5, longitude=-0.12)
+        times = data["hourly"]["time"]
+        air = {"hourly": {"time": times, "us_aqi": [30] * 48}}
+        gap = {
+            "hourly": {"time": times[:12] + times[13:], "us_aqi": [30] * 47}
+        }  # No 12:00 air reading.
+        frame = w.forecast_frame(out, gap, now=NOW)
+        self.assertEqual(
+            (len(frame["hours"]), frame["hours"][7]), (18, [11.2, 5, None])
+        )
+        self.assertEqual(w.forecast_frame(out, air, now=NOW)["hours"][7][2], 30)
+        # Without 12:00 the next day's 00:00 would fill the 18th slot and every later hour would sit an hour early.
+        for key in ("time", "temp", "prob"):
+            del out["hourly"][key][12]
+        self.assertIsNone(w.forecast_frame(out, air, now=NOW))
 
     def test_morning_frame_says_when_its_forecast_and_air_were_current(self):
         def provider(url, fail_air=False, **kwargs):

@@ -94,8 +94,12 @@ shape (dry, all day, until, from, between, on and off) with whole-hour times;
 difference ("much" from 6°C); `alert` is at most one heads-up (storm with wet
 hours, snow, freezing, a 30°C high); `bring` is clothing by the rounded high,
 layers for an 8°C swing, then an umbrella (after a time when rain starts later)
-and waterproof shoes, or boots for snow. Without hourly data for that day it
-exits 1.
+and waterproof shoes, or boots for snow. The chart and the shapes need all 18
+provider-local hours from 06:00 to 23:00; with any missing, the card keeps that
+day's daily low and high, `sky` is only "rain/snow likely" (from the daily
+maximum chance, or the day's code when that is missing) or dry, the comparison
+uses today's daily high, and JSON has no `frame`. A missing AQI hour keeps the
+weather frame without air. Without that day's daily range either, it exits 1.
 
 Without hourly data, `rain yes` is a full-local-day umbrella heuristic: at least 50% precipitation
 probability without a snow forecast, or a rain/storm code or more than 0.2 mm

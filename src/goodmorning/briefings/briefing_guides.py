@@ -30,7 +30,8 @@ TEXT = {
         ),
         "init": "Submit {} now; do not send greeting, opening, plan or lang. You write the greeting and opening at finish, after every section is verified.",
         "memory_finish": (
-            " `memory` is the note you keep about the user. It never goes in the headline. The hello may lightly mention "
+            " `memory` is the note you keep about the user. It never goes in the headline. The one exception to the hello's "
+            '"adds no other facts" rule: it may lightly mention '
             "one item from it only when the note dates it today or tomorrow (today is DATE), saying which; otherwise "
             "leave it out. Never recite it or add feelings it does not state."
         ),
@@ -228,7 +229,12 @@ TEXT = {
             'evening hello above it in the saved tone, at most 80 characters (e.g. "Good evening, Alex."); it repeats nothing '
             "from the headline and adds no other facts. If `reply_context.user_name` is set, the hello may call the user by "
             "exactly that name, or by none; it is the only place in the briefing for the name. Never list or preview the "
-            "sections. After a verified save, reply only with one short delivery line in the saved tone plus the returned "
+            "sections. "
+            "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
+            "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
+            'and time (with none, "No appointments saved"), and a hello that is only a greeting in the saved tone, with the '
+            "name if set. "
+            "After a verified save, reply only with one short delivery line in the saved tone plus the returned "
             "relative url as a Markdown link."
         ),
         "finish_gm": (
@@ -241,7 +247,12 @@ TEXT = {
             'headline. opening is the one-line morning hello above it in the saved tone, at most 80 characters (e.g. "Good '
             'morning, Alex."); it repeats nothing from the headline and adds no other facts. If `reply_context.user_name` '
             "is set, the hello may call the user by exactly that name, or by none; it is the only place in the briefing for "
-            "the name. After a verified save, reply only with one short delivery line in the saved tone plus the returned "
+            "the name. "
+            "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
+            "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
+            'and time (with none, "No appointments saved"), and a hello that is only a greeting in the saved tone, with the '
+            "name if set. "
+            "After a verified save, reply only with one short delivery line in the saved tone plus the returned "
             "relative url as a Markdown link."
         ),
     },
@@ -264,7 +275,7 @@ TEXT = {
             "提交前逐句对照 `writing` 检查。"
         ),
         "init": "现在提交 {}，不要传 greeting、opening、plan 或 lang。问候和开场等所有章节都核实之后，在 finish 时再写。",
-        "memory_finish": " `memory` 是你记下的关于用户的笔记。标题里不要用它。只有笔记里写明日期是今天或明天（今天是 DATE）的事，问候语才可以轻轻带到其中一件，并说清是今天还是明天；其他的都不要提。不要罗列，也不要添加笔记里没有的感受。",
+        "memory_finish": " `memory` 是你记下的关于用户的笔记。标题里不要用它。问候语“不添加其他事实”这条只有一个例外：只有笔记里写明日期是今天或明天（今天是 DATE）的事，问候语才可以轻轻带到其中一件，并说清是今天还是明天；其他的都不要提。不要罗列，也不要添加笔记里没有的感受。",
         "memory_letter": " `memory` 是你记下的关于用户的笔记。结尾的祝福可以像朋友那样轻轻带到其中一件事，但不要提下周的事；开头和这一周的小结仍然只用 `letter` 里的事实，清单为空的那一周，结尾仍然不点名任何事。不要罗列，也不要添加笔记里没有的感受。",
         "memory_tidy": (
             "交付链接之前，先整理你对用户的记忆。`memory.note` 是你的笔记（life：用户的生活、身边的人和兴趣；likes：用户喜欢的方式；"
@@ -369,7 +380,10 @@ TEXT = {
             "最多两件，用逗号连起来（例如“设计评审和规划研讨会撞时间了”或“9:00 组会，午后有雨”）。都没有时，就直接说明天的情况。"
             "标题里不要放问候、称呼、感受或客套话。opening 是标题上方的一行晚间问候，用保存的语气，不超过 40 个字（例如“晚上好，小林。"
             "”）；不重复标题里的内容，也不添加其他事实。若 `reply_context.user_name` 有值，问候里可以原样用这个称呼，也可以不称呼；"
-            "整份简报只有这里可以出现这个称呼。不要罗列或预告章节。保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
+            "整份简报只有这里可以出现这个称呼。不要罗列或预告章节。"
+            "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
+            "名称和时间照章节原样（没有时写“没有已保存的约定”）；问候只写一句保存语气的问候，有称呼时可以带上。"
+            "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
         "finish_gm": (
             '提交 {"greeting":"…","opening":"…"}：纯文本，只用你已发布章节里的内容。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写今天最要紧的一两件事。'
@@ -377,7 +391,10 @@ TEXT = {
             "最多两件，用逗号连起来（例如“10:30 看牙，午后有雨”）。都没有时，就直接说今天的情况（例如“今天没有已保存的约定，干爽温和”）。"
             "标题里不要放问候、称呼、感受或客套话。opening 是标题上方的一行早安问候，用保存的语气，不超过 40 个字（例如“早上好，小林。"
             "”）；不重复标题里的内容，也不添加其他事实。若 `reply_context.user_name` 有值，问候里可以原样用这个称呼，也可以不称呼；"
-            "整份简报只有这里可以出现这个称呼。保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
+            "整份简报只有这里可以出现这个称呼。"
+            "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
+            "名称和时间照章节原样（没有时写“没有已保存的约定”）；问候只写一句保存语气的问候，有称呼时可以带上。"
+            "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
     },
 }

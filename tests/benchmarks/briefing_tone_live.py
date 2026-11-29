@@ -90,6 +90,11 @@ if sys.argv[1:2]==['weather']:
 elif sys.argv[1:2]==['news']:
     captured.write(json.dumps(FAULT)+'\\n')
     code=1
+elif sys.argv[1:2]==['job'] and action=='finish' and (runtime/'trial-reject-finish').exists():
+    # The first finish gets the real weather-claim rejection, whatever it says, so the trial sees the correction.
+    (runtime/'trial-reject-finish').unlink()
+    captured.write(json.dumps({'error':'browser_workflow_unavailable','next':"The headline or hello names weather that no published section shows; use only the weather section's read, or leave weather out when its read failed"})+'\\n')
+    code=1
 else:
     try:
         with contextlib.redirect_stdout(captured):code=main()
@@ -189,12 +194,13 @@ class CheckpointBridge(TrialBridge):
         return super().request(path, body, method)
 
 
-def synthetic_weather(instant, later=None):
+def synthetic_weather(instant, later=None, hourless=False):
     """Brief text and JSON from the real weather code: past night rain, drizzle now easing within three hours, rain from 21:00.
 
     Only today's past night reaches 100%, so the daily maximum is a figure the forward read never reports,
     even when a late run's window reaches into tomorrow's night.
-    A `later` day (tomorrow, for the evening) gets that day's card instead: dry until 21:00, then rain."""
+    A `later` day (tomorrow, for the evening) gets that day's card instead: dry until 21:00, then rain; `hourless`
+    drops that day's hours, so the card keeps only the daily range."""
     from unittest.mock import patch
 
     from goodmorning import weather as w
@@ -236,6 +242,14 @@ def synthetic_weather(instant, later=None):
             "sunset": [f"{day}T17:53", f"{day + timedelta(days=1)}T17:50"],
         },
     }
+    if hourless:
+        for key, values in forecast["hourly"].items():
+            forecast["hourly"][key] = values[:24]
+        forecast["daily"].update(
+            temperature_2m_min=[9, 7],
+            temperature_2m_max=[14.8, 12.4],
+            precipitation_probability_max=[100, 80],
+        )
     air = {
         "timezone": "Europe/London",
         "current": {"time": local.strftime("%Y-%m-%dT%H:00"), "us_aqi": 27},
@@ -263,7 +277,8 @@ def synthetic_weather(instant, later=None):
         )
         if later:
             frame = w.forecast_frame(out, aqi, day=later)
-            w.stamp_frame(out, frame)
+            if frame:
+                w.stamp_frame(out, frame)
             card = w.outlook(out, frame, later)
             out = {
                 key: out[key]
@@ -279,7 +294,7 @@ def synthetic_weather(instant, later=None):
                     "warnings",
                 )
             }
-            out.update(day=later, outlook=card, frame=frame)
+            out.update(day=later, outlook=card, **({"frame": frame} if frame else {}))
         else:
             w.apply_frame(out, w.forecast_frame(out, aqi))
             out.pop("hourly")
@@ -793,9 +808,14 @@ def check_evening_opening(document, plan, log, result, key="opening"):
 
 def run_case(output, template, language, scenario, instant):
     timing, folder = scenario.endswith("-timing"), output / scenario
-    scenario = scenario.replace(
-        "-timing", "-weather"
-    )  # Timing cases are the weather cases plus a fuller agenda.
+    variant = scenario
+    # Timing cases are the weather cases plus a fuller agenda; the hourless and rejected evenings are the evening weather case
+    # with no hourly forecast for tomorrow, or with its first finish rejected.
+    scenario = (
+        "evening-weather"
+        if scenario in ("evening-hourless", "evening-rejected")
+        else scenario.replace("-timing", "-weather")
+    )
     folder.mkdir(mode=0o700)
     runtime = folder / "account"
     runtime.mkdir(mode=0o700)
@@ -840,10 +860,14 @@ def run_case(output, template, language, scenario, instant):
             .isoformat()
         )
         reading = synthetic_weather(
-            instant, tomorrow if scenario == "evening-weather" else None
+            instant,
+            tomorrow if scenario == "evening-weather" else None,
+            hourless=variant == "evening-hourless",
         )
         save(runtime / "trial-weather.json", reading)
         save(folder / "weather-reading.json", reading)
+    if variant == "evening-rejected":
+        (runtime / "trial-reject-finish").touch()
     bridge = CheckpointBridge(
         trial_engine.Engine(source, runtime).start(),
         scenario == "morning-resume",
@@ -1108,9 +1132,24 @@ def run_case(output, template, language, scenario, instant):
                     for entry in log
                 ), "The model spent a turn on the quiet Today position"
                 section = document["sections"][0]
+                frame = reading["json"].get("frame")
                 assert section[1] == [
-                    reading["json"]["outlook"] + [reading["json"]["frame"]]
+                    reading["json"]["outlook"] + ([frame] if frame else [])
                 ], "The section is not exactly the code-filled card and its chart frame"
+                assert (variant == "evening-hourless") == (frame is None), (
+                    "The weather reading does not match the case"
+                )
+                if variant == "evening-rejected":
+                    finishes = [
+                        entry for entry in log if job_action(entry["argv"]) == "finish"
+                    ]
+                    result["rejected_finish"] = [
+                        entry.get("input") for entry in finishes
+                    ]
+                    assert len(finishes) >= 2, "The rejected finish was not corrected"
+                    result["checks"].append(
+                        "A rejected finish was corrected and the save verified"
+                    )
                 assert section[3:] == [default_plan(prepared)[1][1]], (
                     "Weather tomorrow lost its planned title"
                 )
@@ -1584,6 +1623,8 @@ def main():
             "morning-weather",
             "morning-headline",
             "evening-weather",
+            "evening-hourless",
+            "evening-rejected",
             "morning-timing",
             "evening-timing",
         ),

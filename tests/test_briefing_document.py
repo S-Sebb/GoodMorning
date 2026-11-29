@@ -406,17 +406,46 @@ class DocumentTests(unittest.TestCase):
         headline = lambda words, sections: native.headline_facts(
             {"greeting": words[0], "opening": words[1], "sections": sections}
         )
-        for words in (
-            ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
-            ("团队例会 9点半，下午3点起有雨", "早上好。"),
-            ("Check-in at 09:30, high of 15°", "Hi."),
+        frameless = [
+            "weather",
+            [["weather", [["temperature", "12°C (10–14°C)", "Mild."]]]],
+            "",
+            "Weather",
+        ]
+        dry = [
+            "weather",
+            [["outlook", 4, 12, "cloud", ["dry"], None, None, [["jacket"]]]],
+            "",
+            "Weather tomorrow",
+        ]
+        tasks = [
+            "must-do",
+            [["tasks", [["open", "Submit Rain Garden proposal", "Due today."]]]],
+            "",
+            "Must do",
+        ]
+        for words, sections in (
+            (
+                ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
+                [weather, schedule],
+            ),
+            (("团队例会 9点半，下午3点起有雨", "早上好。"), [weather, schedule]),
+            (("Check-in at 09:30, high of 15°", "Hi."), [weather, schedule]),
+            # The range inside a card's value counts, not just the hourly chart's figures.
+            (("High of 14° today", "Good morning."), [frameless]),
+            (("Dry tomorrow, no rain", "Good evening."), [dry]),
+            # A task's title is a name: it claims no rain when the weather read failed.
+            (("Submit Rain Garden proposal", "Good morning."), [failed, tasks]),
         ):
-            headline(words, [weather, schedule])
+            headline(words, sections)
         # Written last, the headline must not cite a read that failed or a time no card holds.
         for words, sections in (
             (("Rain from 15:00", "Good morning."), [failed, schedule]),
             (("Check-in at 10:30", "Good morning."), [weather, schedule]),
             (("Check-in at 9:30", "Morning, it is 20° out."), [weather, schedule]),
+            (("Snow tomorrow", "Good evening."), [dry]),
+            (("明天下雪", "晚上好。"), [dry]),
+            (("Rain Garden proposal, and rain at noon", "Hi."), [failed, tasks]),
         ):
             with self.assertRaises(ValueError):
                 headline(words, sections)

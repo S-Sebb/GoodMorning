@@ -44,6 +44,8 @@ WET_HOUR_PROB = 50
 # also the page's translation keys, so the agent's read and the card say the same thing.
 SKY_TEXT = {
     "dry": "Dry all day",
+    # Without the day's hours the card can't say when.
+    "likely": {"rain": "Rain likely", "snow": "Snow likely"},
     "all": {"rain": "Rain likely all day", "snow": "Snow likely all day"},
     "until": {
         "rain": "Rain likely until about {time}",
@@ -568,14 +570,24 @@ def fetch_openmeteo(city, lat, lon, timeout=TIMEOUT):
     ):
         raise WeatherError("invalid precipitation data")
     snow = day_code in SNOW_WMO or (snow_sum or 0) > 0
-    days = {
-        day: [number(code), number(code) in SNOW_WMO or (number(fall) or 0) > 0]
-        for day, code, fall in zip(
-            daily.get("time") or [],
-            daily.get("weather_code") or [],
-            daily.get("snowfall_sum") or [],
+    column = lambda key: daily.get(key) if isinstance(daily.get(key), list) else []
+    # Each forecast day's [code, snow, low, high, rain chance], so a later day keeps its range without hourly data.
+    days = {}
+    for index, when in enumerate(column("time")):
+        wmo, fall, low, high, chance = (
+            number(values[index]) if index < len(values) else None
+            for values in map(
+                column,
+                (
+                    "weather_code",
+                    "snowfall_sum",
+                    "temperature_2m_min",
+                    "temperature_2m_max",
+                    "precipitation_probability_max",
+                ),
+            )
         )
-    }
+        days[when] = [wmo, wmo in SNOW_WMO or (fall or 0) > 0, low, high, chance]
     # The daily code reflects the worst hour, even trace drizzle; a low probability overrides it.
     signal = day_code in RAIN_WMO or (rain_sum or 0) + (showers or 0) > 0.2
     rain = (
@@ -752,23 +764,24 @@ def forecast_frame(out, aqi, now=None, day=None):
         start = now.replace(
             hour=18 if now.hour >= 18 else 6, minute=0, second=0, microsecond=0
         )
-    try:
-        first = hourly["time"].index(start.strftime("%Y-%m-%dT%H:%M"))
-    except ValueError:
+    # Exactly the 18 provider-local hours: a gap would shift every later hour onto the wrong label.
+    stamps = [
+        (start + timedelta(hours=index)).strftime("%Y-%m-%dT%H:%M")
+        for index in range(FRAME_HOURS)
+    ]
+    rows = dict(zip(hourly["time"], zip(hourly["temp"], hourly["prob"])))
+    if not all(stamp in rows for stamp in stamps):
         return None
-    temps, probs = (
-        hourly["temp"][first : first + FRAME_HOURS],
-        hourly["prob"][first : first + FRAME_HOURS],
-    )
-    if len(temps) < FRAME_HOURS or None in temps or None in probs:
+    temps, probs = zip(*(rows[stamp] for stamp in stamps))
+    if None in temps or None in probs:
         return None
     air = [None] * FRAME_HOURS
     series = (aqi or {}).get("hourly") or ((aqi or {}).get("model") or {}).get("hourly")
-    if series and start.strftime("%Y-%m-%dT%H:%M") in series["time"]:
-        at = series["time"].index(start.strftime("%Y-%m-%dT%H:%M"))
-        values = series["us_aqi"][at : at + FRAME_HOURS]
-        if len(values) == FRAME_HOURS and None not in values:
-            air = values
+    if series:
+        values = dict(zip(series["time"], series["us_aqi"]))
+        # Air is all or nothing; a missing hour leaves the weather frame without it.
+        if all(values.get(stamp) is not None for stamp in stamps):
+            air = [values[stamp] for stamp in stamps]
     offset = lambda stamp: (
         (datetime.fromisoformat(stamp).replace(tzinfo=zone) - start).total_seconds()
         / 3600
@@ -889,21 +902,37 @@ def stamp_frame(out, frame):
 
 
 def outlook(out, frame, day):
-    """The evening card for a later day: [outlook, low, high, icon, sky, compare, alert, bring], decided by code."""
+    """The evening card for a later day: [outlook, low, high, icon, sky, compare, alert, bring], decided by code.
+
+    Without the day's hours (frame None) it keeps the daily range and says only whether rain or snow is likely.
+    """
     clock = lambda index: f"{6 + index:02d}:00"
-    temps = [t for t, _, _ in frame["hours"]]
-    low, high = round(min(temps)), round(max(temps))
-    code = (out.get("days") or {}).get(day, [None, False])[0]
-    snow = frame["snow"]
-    wet = [p >= WET_HOUR_PROB for _, p, _ in frame["hours"]] + [False]
-    spans = [
-        (i, wet.index(False, i))
-        for i in range(FRAME_HOURS)
-        if wet[i] and (i == 0 or not wet[i - 1])
-    ]
+    code, snow, low, high, chance = (out.get("days") or {}).get(day) or [None] * 5
     kind = "snow" if snow else "rain"
+    if frame:
+        temps = [t for t, _, _ in frame["hours"]]
+        low, high = round(min(temps)), round(max(temps))
+        wet = [p >= WET_HOUR_PROB for _, p, _ in frame["hours"]] + [False]
+        spans = [
+            (i, wet.index(False, i))
+            for i in range(FRAME_HOURS)
+            if wet[i] and (i == 0 or not wet[i - 1])
+        ]
+    elif None in (low, high) or chance is None and code is None:
+        raise WeatherError(f"no forecast for {day}")
+    else:
+        low, high = round(low), round(high)
+        # The day's highest hourly chance; with none, its worst-hour code.
+        wet = (
+            chance >= WET_HOUR_PROB
+            if chance is not None
+            else code in RAIN_WMO | SNOW_WMO
+        )
+        spans = [(0, 0)] if wet else []
     if not spans:
         sky = ["dry"]
+    elif not frame:
+        sky = ["likely", kind]
     elif len(spans) > 1:
         sky = ["on-off", kind, clock(spans[0][0])]
     elif spans[0] == (0, FRAME_HOURS):
@@ -917,16 +946,19 @@ def outlook(out, frame, day):
     compare = None
     hourly, before = (
         out.get("hourly"),
-        (date.fromisoformat(day) - timedelta(days=1)).isoformat() + "T06:00",
+        (date.fromisoformat(day) - timedelta(days=1)).isoformat(),
     )
-    if hourly and before in hourly["time"]:
-        today = hourly["temp"][hourly["time"].index(before) :][:FRAME_HOURS]
-        if len(today) == FRAME_HOURS and None not in today:
-            change = max(temps) - max(today)
-            if abs(change) >= 3:
-                compare = ("much-" if abs(change) >= 6 else "") + (
-                    "warmer" if change > 0 else "cooler"
-                )
+    if frame and hourly and before + "T06:00" in hourly["time"]:
+        today = hourly["temp"][hourly["time"].index(before + "T06:00") :][:FRAME_HOURS]
+        today = max(today) if len(today) == FRAME_HOURS and None not in today else None
+        change = today is not None and max(temps) - today
+    else:
+        today = ((out.get("days") or {}).get(before) or [None] * 5)[3]
+        change = today is not None and high - round(today)
+    if change and abs(change) >= 3:
+        compare = ("much-" if abs(change) >= 6 else "") + (
+            "warmer" if change > 0 else "cooler"
+        )
     # Like a rain code, a storm code with no likely-wet hour is not a storm worth a heads-up.
     alert = (
         "storm"
@@ -934,9 +966,9 @@ def outlook(out, frame, day):
         else "snow"
         if snow
         else "ice"
-        if min(temps) <= 0
+        if low <= 0
         else "heat"
-        if max(temps) >= 30
+        if high >= 30
         else None
     )
     symbol = (
@@ -997,7 +1029,11 @@ def brief(out):
             words[key] for key in ("compare", "alert") if words[key]
         ]
         return (
-            f"{out['city']} tomorrow ({out['day']}, 06:00–24:00 {out['timezone']}){stale}: {card[1]}..{card[2]}C. "
+            f"{out['city']} tomorrow ({out['day']}, "
+            + ("06:00–24:00 " if out.get("frame") else "")
+            + f"{out['timezone']}){stale}: {card[1]}..{card[2]}C"
+            + ("" if out.get("frame") else " (daily range; no hourly forecast)")
+            + ". "
             + ". ".join(fact.rstrip(".") for fact in facts)
             + ". Get ready tonight: "
             + ", ".join(words["bring"]).lower()
@@ -1167,7 +1203,7 @@ def read(a):
     key = f"{lat},{lon}"
     jobs = {
         "weather": lambda: cache.get(
-            "weather:v2:" + key,
+            "weather:v3:" + key,
             lambda: fetch_openmeteo(city, lat, lon, a.timeout),
             WEATHER_TTL,
             STALE_LIMIT,
@@ -1235,9 +1271,8 @@ def read(a):
     out.update(aqi=aqi, aqi_source=a.aqi_source, warnings=warnings)
     if a.day:
         frame = forecast_frame(out, aqi, day=a.day)
-        if not frame:
-            raise WeatherError(f"no hourly forecast for {a.day}")
-        stamp_frame(out, frame)
+        if frame:
+            stamp_frame(out, frame)
         # Today's condition, rain and advice would contradict tomorrow's card. The frame is for the page's chart only.
         keep = (
             "city",
@@ -1255,7 +1290,7 @@ def read(a):
             **{key: out[key] for key in keep if key in out},
             "day": a.day,
             "outlook": outlook(out, frame, a.day),
-            "frame": frame,
+            **({"frame": frame} if frame else {}),
         }
     frame = forecast_frame(out, aqi)
     if frame:
