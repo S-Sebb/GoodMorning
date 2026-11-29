@@ -39,8 +39,6 @@ import javax.crypto.spec.GCMParameterSpec;
  */
 final class Notes {
     static final int MAX_TEXT = 3000;
-    /** Sends waiting notes as soon as the phone is online. */
-    static final int JOB = 4;
     private static final String KEY = "goodmorning-notes";
     private static final Object LOCK = new Object();
 
@@ -263,7 +261,7 @@ final class Notes {
     /** Sends waiting notes when the phone is next online, even if the app is closed. */
     static void soon(Context context) {
         if (!Sync.linked(context)) return;
-        context.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
+        context.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(Jobs.NOTES, new ComponentName(context, SyncJob.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .build());

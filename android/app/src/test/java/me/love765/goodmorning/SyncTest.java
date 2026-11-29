@@ -10,8 +10,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.lang.reflect.Field;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.HashSet;
+import java.util.Set;
 
 public class SyncTest {
     private static JSONObject summary() throws Exception {
@@ -157,12 +160,22 @@ public class SyncTest {
     }
 
     @Test
+    public void everyJobHasItsOwnId() throws Exception {
+        // Android keeps one pending job per ID, so a shared ID silently replaces the other job.
+        Set<Integer> ids = new HashSet<>();
+        for (Field field : Jobs.class.getDeclaredFields()) {
+            if (field.getType() == int.class) assertTrue(field.getName(), ids.add(field.getInt(null)));
+        }
+        assertEquals(8, ids.size());
+    }
+
+    @Test
     public void everyTapSchedulesItsOwnJobWhileTheRetryJobIsScheduledOnce() {
         // A tap job that just found the queue empty can still be pending; a new tap must not count on it.
-        assertTrue(Ticks.schedules(Ticks.TAP, true, true));
-        assertFalse(Ticks.schedules(Ticks.JOB, true, true));
-        assertTrue(Ticks.schedules(Ticks.JOB, true, false));
-        assertFalse(Ticks.schedules(Ticks.TAP, false, false));
+        assertTrue(Ticks.schedules(Jobs.TAP, true, true));
+        assertFalse(Ticks.schedules(Jobs.TICKS, true, true));
+        assertTrue(Ticks.schedules(Jobs.TICKS, true, false));
+        assertFalse(Ticks.schedules(Jobs.TAP, false, false));
     }
 
     @Test

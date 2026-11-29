@@ -38,9 +38,6 @@ import java.util.Set;
 
 /** Reads the app summary from the server and keeps the widgets, status notifications and event reminders up to date. */
 final class Sync {
-    static final int JOB = 2;
-    /** Extra checks while the account's work runs, so its notification and widgets follow soon after it ends. */
-    static final int SOON = 3;
     private static final long PERIOD = 15 * 60 * 1000L;
     /** The browser chat's time away before a settled conversation opens fresh (quick-chat.js awayLimit). */
     static final long AWAY = 15 * 60 * 1000L;
@@ -48,8 +45,6 @@ final class Sync {
     private static final Object LOCK = new Object();
     /** Guards every read-modify-write of the saved summary and of the ticks ({@link Ticks}). */
     static final Object CACHE = new Object();
-    /** A check soon after the account's day turns, for a summary without the new day's tick IDs. */
-    static final int DAY = 6;
     /** The account's day turns at 04:00, as on the website. */
     static final LocalTime ROLLOVER = LocalTime.of(4, 0);
 
@@ -132,11 +127,11 @@ final class Sync {
     static void schedule(Context context) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (!linked(context)) {
-            scheduler.cancel(JOB);
+            scheduler.cancel(Jobs.SYNC);
             return;
         }
-        if (scheduler.getPendingJob(JOB) != null) return;
-        scheduler.schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
+        if (scheduler.getPendingJob(Jobs.SYNC) != null) return;
+        scheduler.schedule(new JobInfo.Builder(Jobs.SYNC, new ComponentName(context, SyncJob.class))
                 .setPeriodic(PERIOD)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
@@ -203,7 +198,7 @@ final class Sync {
             // Taps held back by a refusal go out now with the summary's revision; any still waiting wait for the retry job.
             if (Ticks.pending(Ticks.load(context))) Ticks.send(context);
             Widgets.updateAll(context);
-            Ticks.arm(context, Ticks.JOB);
+            Ticks.arm(context, Jobs.TICKS);
             return chatChecked;
         }
     }
@@ -241,10 +236,10 @@ final class Sync {
         Ticks.forget(context);
         new File(context.getFilesDir(), "portrait.png").delete();
         prefs(context).edit().clear().apply();
-        context.getSystemService(JobScheduler.class).cancel(JOB);
-        context.getSystemService(JobScheduler.class).cancel(SOON);
-        context.getSystemService(JobScheduler.class).cancel(Notes.JOB);
-        context.getSystemService(JobScheduler.class).cancel(DAY);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.SYNC);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.SOON);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.NOTES);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.DAY);
         Notes.forgetSent(context);
         Reminders.cancelAll(context);
         Widgets.updateAll(context);
@@ -270,11 +265,11 @@ final class Sync {
      */
     static void soon(Context context, boolean again) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (!again && scheduler.getPendingJob(SOON) != null) return;
+        if (!again && scheduler.getPendingJob(Jobs.SOON) != null) return;
         SharedPreferences prefs = prefs(context);
         int step = prefs.getInt("soon", 0);
         prefs.edit().putInt("soon", step + 1).apply();
-        scheduler.schedule(new JobInfo.Builder(SOON, new ComponentName(context, SyncJob.class))
+        scheduler.schedule(new JobInfo.Builder(Jobs.SOON, new ComponentName(context, SyncJob.class))
                 .setMinimumLatency(SOON_DELAYS[Math.min(step, SOON_DELAYS.length - 1)])
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build());
