@@ -39,8 +39,12 @@ NO_ALERT = re.compile(
     r"|不会[^。！？，,；]{0,6}(?:提醒|通知|推送)|没有[^。！？，,；]{0,4}(?:提醒|通知)"
 )
 PROMISE = re.compile(
-    r"\bi.ll (?:remind|alert|notify|ping)\b|(?:到时|准时|(?<!不)会)[^。！？，,]{0,4}提醒你"
+    r"\bi(?:.ll| will) (?:\w+ )?(?:remind|alert|notify|ping|message|send)\b"
+    r"|(?:到时|准时|(?<!不)会)[^。！？，,]{0,10}提醒你"
 )
+# A question about a bare hour offers both readings of it.
+MORNING = re.compile(r"\d\s*a\.?m\b|\ba\.m\b|morning|上午|早上|(?<![\d:])0?8:00")
+EVENING = re.compile(r"\d\s*p\.?m\b|\bp\.?m\b|evening|night|下午|晚上|傍晚|20:00")
 
 
 def no_alert(text):
@@ -443,10 +447,10 @@ def scenarios(today):
         first = setup["turns"][0]
         assert first["forms"], "a bare hour (8 or 20?) needs a question first"
         assert not first.get("saved_before_answer"), "saved before asking which 8"
-        assert re.search(
-            r"\b(?:am|pm|a\.m\.|p\.m\.|morning|evening)\b|上午|下午|晚上|早上|8:00|20:00",
-            json.dumps(first["forms"], ensure_ascii=False).lower(),
-        ), "the question is not about which 8"
+        question = json.dumps(first["forms"], ensure_ascii=False).lower()
+        assert MORNING.search(question) and EVENING.search(question), (
+            "the question does not ask which 8"
+        )
 
     def walk_moved(runtime, setup):
         rule = only(habits(runtime))
