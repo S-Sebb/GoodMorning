@@ -380,6 +380,8 @@ class DocumentTests(unittest.TestCase):
             ("Good morning, Sam.", "en"),
             ("Hi! Dentist at 10:30", "en"),
             ("Sam, dentist at 10:30", "en"),
+            ("Sam! Dentist at 10:30", "en"),
+            ("Sam — dentist at 10:30", "en"),
             ("早上好，Sam。", "zh-CN"),
             ("晚上好，明天发两份报告", "zh-CN"),
             ("小林，10:30 看牙", "zh-CN"),
@@ -389,7 +391,9 @@ class DocumentTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "swapped"),
             ):
                 native.headline(value, lang, "Sam" if lang == "en" else "小林")
-        # A greeting word inside the day's news, or a name inside another word, stays.
+        # A greeting word inside the day's news, or the name anywhere but addressing the user, stays.
+        native.headline("Sam's farewell at 18:00", "en", "Sam")
+        native.headline("18:00 给小林送行", "zh-CN", "小林")
         native.headline("Dentist at 10:30, then Samba class", "en", "Sam")
         native.headline("Morning run, then dentist at 10:30", "en", "Sam")
         native.headline("10:30 看牙，还要买食品", "zh-CN", "Sam")

@@ -499,14 +499,19 @@ SALUTATION = re.compile(
 def headline(value, lang, name=None):
     """A new greeting is the page's one-line headline. Saved editions keep the 350-character read limit.
 
-    The user's name and the salutation belong to the hello, so a headline holding either is the hello swapped in."""
+    The salutation and addressing the user belong to the hello, so a headline opening with either is the hello swapped in."""
     limit = HEADLINE_LIMIT.get(lang, HEADLINE_LIMIT["en"])
     text(value, "greeting", limit)
     if "\n" in value:
         fail("greeting", f"the headline is one line of at most {limit} characters")
-    edge = r"\b" if name and name.isascii() else ""
+    # Only a headline opening by addressing the user ("Sam, …", "小林，…"); "Sam's farewell at 18:00" names an event.
     if SALUTATION.match(value) or (
-        name and re.search(edge + re.escape(name) + edge, value, re.IGNORECASE)
+        name
+        and re.match(
+            r"\s*" + re.escape(name) + r"\s*[,，、!！\-\u2013\u2014]",
+            value,
+            re.IGNORECASE,
+        )
     ):
         fail(
             "greeting",
