@@ -210,6 +210,15 @@ final class Api {
         return request(context, "POST", "/api/app/chat", body, "X-GoodMorning-App", token);
     }
 
+    /**
+     * The user's tap on the confirm button for the change the widget showed (website language, a device's
+     * notifications off, or unlinking a phone); the server applies that one request at most once.
+     */
+    static JSONObject confirm(Context context, String token, String chat, int seq) throws IOException, JSONException {
+        return request(context, "POST", "/api/app/confirm", new JSONObject().put("chat", chat).put("seq", seq),
+                "X-GoodMorning-App", token);
+    }
+
     /** Ticks one of today's to-dos done or back, like the evening check-in's Done; no model runs. */
     static JSONObject tick(Context context, String token, JSONObject tick) throws IOException, JSONException {
         return request(context, "POST", "/api/app/schedule/tick", tick, "X-GoodMorning-App", token);

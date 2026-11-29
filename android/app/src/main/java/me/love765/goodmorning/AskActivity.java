@@ -44,6 +44,8 @@ public class AskActivity extends Activity {
     private static final int PICK = 1;
     /** Opened from the chat widget's not-sent message, with its conversation's ID: start from that message and its files. */
     static final String RESEND = "resend";
+    /** Opened from the chat widget's unlink row, with that request's number: the confirmation comes first. */
+    static final String CONFIRM = "confirm";
     /** The conversation this draft continues, and its title; kept when the dialog is recreated, whatever syncs meanwhile. */
     private String chat, title;
     /** Whether the user ticked or cleared "Start a new conversation" themselves. */
@@ -104,6 +106,10 @@ public class AskActivity extends Activity {
         setContentView(R.layout.ask);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // The card's own width, fixed: a wrap-content dialog measured wrapping text wider than it laid it out,
+        // clipping what follows it (Not now under a two-line confirm button).
+        getWindow().setLayout(Math.min(findViewById(R.id.card).getMinimumWidth(),
+                getResources().getDisplayMetrics().widthPixels), ViewGroup.LayoutParams.WRAP_CONTENT);
         style();
         JSONObject latest = Sync.cached(this).optJSONObject("chat");
         String latestId = latest == null || latest.optString("id").isEmpty() ? null : latest.optString("id");
@@ -126,6 +132,10 @@ public class AskActivity extends Activity {
         JSONObject unsent = state == null && resendTo != null && resendTo.equals(latestId)
                 ? latest.optJSONObject("undelivered") : null;
         if (unsent != null) resend(unsent);
+        JSONObject confirm = latest == null ? null : latest.optJSONObject("confirm");
+        if (confirm != null && getIntent().getIntExtra(CONFIRM, -1) == confirm.optInt("seq") && latestId != null) {
+            confirm(token, latestId, confirm);
+        }
         if (chat == null) {
             conversation.setText(R.string.ask_starts_new);
             fresh.setVisibility(View.GONE);
@@ -177,6 +187,60 @@ public class AskActivity extends Activity {
             Sending operation = inFlight = new Sending(draft, new ArrayList<>(attachments), this);
             busy(true);
             send(getApplicationContext(), token, operation, message, target);
+        });
+    }
+
+    /**
+     * The change the widget's row stands for. Only a tap on its button sends the confirmation, which the server
+     * accepts once, while the request is still open; Not now changes nothing.
+     */
+    private void confirm(String token, String chat, JSONObject request) {
+        View panel = findViewById(R.id.confirm_panel);
+        TextView status = findViewById(R.id.status);
+        TextView apply = findViewById(R.id.confirm_apply);
+        String change = Widgets.change(this, request);
+        String setting = request.optString("setting");
+        ((TextView) findViewById(R.id.confirm_title)).setText(getString(R.string.confirm_title, change));
+        ((TextView) findViewById(R.id.confirm_body)).setText("language".equals(setting) ? R.string.confirm_body_language
+                : "device_notifications_off".equals(setting) ? R.string.confirm_body_notifications : R.string.confirm_body_unlink);
+        apply.setText(change);
+        apply.setFilterTouchesWhenObscured(true);  // Never a tap passed through an overlay.
+        panel.setVisibility(View.VISIBLE);
+        findViewById(R.id.confirm_later).setOnClickListener(view -> panel.setVisibility(View.GONE));
+        Context app = getApplicationContext();  // Strings come from this screen, in the website language.
+        int seq = request.optInt("seq");
+        apply.setOnClickListener(view -> {
+            apply.setEnabled(false);
+            new Thread(() -> {
+                String result;
+                boolean settled = true, changed = false;
+                try {
+                    Api.confirm(app, token, chat, seq);
+                    result = getString(R.string.confirm_done);
+                    changed = true;
+                } catch (Api.Failure failure) {
+                    // Refused: no longer open. A server error may be retried with another tap.
+                    settled = failure.status < 500;
+                    result = getString(settled ? R.string.confirm_failed : R.string.confirm_retry);
+                } catch (JSONException refused) {
+                    result = getString(R.string.confirm_failed);
+                } catch (IOException offline) {
+                    result = getString(R.string.ask_failed);
+                    settled = false;  // It may not have arrived: the button stays for another tap.
+                }
+                if (settled) {
+                    Sync.run(app);  // The row goes once the request is used; an unlinked phone shows the link prompt.
+                    Widgets.updateAll(app);
+                }
+                String shown = result;
+                boolean done = settled, success = changed;
+                runOnUiThread(() -> {
+                    if (success) status.setTextColor(palette.ink);  // Red is for problems.
+                    panel.setVisibility(done ? View.GONE : View.VISIBLE);
+                    apply.setEnabled(!done);
+                    status.setText(shown);
+                });
+            }).start();
         });
     }
 
@@ -423,6 +487,13 @@ public class AskActivity extends Activity {
         ((ImageButton) findViewById(R.id.attach)).setImageTintList(ColorStateList.valueOf(p.ink));
         ((TextView) findViewById(R.id.upload_note)).setTextColor(p.muted);
         findViewById(R.id.portrait).setBackground(circle(p.wash));
+        findViewById(R.id.confirm_panel).setBackground(rounded(p.surface, p.border, 14 * density, density));
+        ((TextView) findViewById(R.id.confirm_title)).setTextColor(p.ink);
+        ((TextView) findViewById(R.id.confirm_body)).setTextColor(p.muted);
+        ((Button) findViewById(R.id.confirm_later)).setTextColor(p.accent);
+        TextView apply = findViewById(R.id.confirm_apply);
+        apply.setBackground(rounded(p.accent, p.accent, 22 * density, density));
+        apply.setTextColor(p.surface);
     }
 
     private static GradientDrawable rounded(int fill, int stroke, float radius, float density) {

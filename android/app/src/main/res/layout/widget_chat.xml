@@ -142,6 +142,45 @@
             </LinearLayout>
         </FrameLayout>
 
+        <!-- A change asked for from here: tapping opens Ask with its confirmation; the row changes nothing itself. -->
+        <FrameLayout
+            android:id="@+id/confirm"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/confirm_border"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY"
+                android:src="@drawable/round_bubble" />
+
+            <ImageView
+                android:id="@+id/confirm_fill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_margin="1dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY"
+                android:src="@drawable/round_bubble" />
+
+            <TextView
+                android:id="@+id/confirm_text"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:paddingStart="12dp"
+                android:paddingTop="9dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="9dp"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+
         <!-- Keeps the composer at the bottom whatever the widget's height. -->
         <LinearLayout
             android:id="@+id/spacer"

@@ -151,15 +151,30 @@ class ChatTests(unittest.TestCase):
         )
         self.assertNotIn("Sent from", later)
         # The phone's chat widget has no page to apply website settings on, so the secretary is told.
+        # The gateway lists the account's names with it; only a widget message may carry them.
+        targets = {"devices": [{"name": "Work laptop", "ref": "a" * 24}], "phones": []}
+        with self.assertRaises(ValueError):
+            self.chats.send(self.id, {"id": "f" * 32, "text": "Hi", "targets": targets})
         self.chats.send(
-            self.id, {"id": "e" * 32, "text": "Night colors please", "source": "widget"}
+            self.id,
+            {
+                "id": "e" * 32,
+                "text": "Night colors please",
+                "source": "widget",
+                "targets": targets,
+            },
         )
         widget = [
             body["prompt"]
             for action, body in self.chamber.calls
             if action == "session.send"
         ][-1]
-        self.assertIn("\nSent from: Android chat widget\n", widget)
+        self.assertIn(
+            "\nSent from: Android chat widget\nDevices with notifications: Work laptop\n"
+            "Linked phones: none\n",
+            widget,
+        )
+        self.assertEqual(self.chats.get(self.id)["turns"][-1]["targets"], targets)
         self.assertEqual(
             len([call for call in self.chamber.calls if call[0] == "session.create"]), 1
         )
@@ -232,6 +247,11 @@ class ChatTests(unittest.TestCase):
         from goodmorning.web import website_settings
 
         self.start()
+        session = self.chats.get(self.id)["session"]
+        # Asked for in answer to the first message, still unclaimed when another message interrupts.
+        website_settings.change(
+            self.root, session, "k0", {"setting": "language", "value": "zh-CN"}
+        )
         busy = {"state": "running", "permissions": []}
         with patch.object(self.chats, "status", return_value=busy):
             self.chats.send(
@@ -240,8 +260,15 @@ class ChatTests(unittest.TestCase):
             )
         newest = self.chats.get(self.id)["turns"][-1]
         self.assertEqual((newest["interrupt"], newest["page"]), (True, "e" * 64))
+        # No one can tell which message the earlier request answers any more: it is void.
+        self.assertEqual(
+            [
+                entry["state"]
+                for entry in website_settings.changes(self.root, {session})
+            ],
+            ["stale"],
+        )
         # The helper cannot tell which message asked, so it changes nothing.
-        session = self.chats.get(self.id)["session"]
         with self.assertRaisesRegex(ValueError, "^ask_again"):
             website_settings.change(
                 self.root, session, "k1", {"setting": "night_scheme", "value": "starry"}
@@ -1753,6 +1780,58 @@ class ChatTests(unittest.TestCase):
             self.start()
         self.assertNotIn(self.id, self.chats.items)
         self.assertEqual(self.chamber.calls, [])
+
+
+class WidgetReportTests(unittest.TestCase):
+    def test_a_report_the_lock_was_busy_for_goes_again_and_only_a_gone_one_stops(self):
+        """The gateway resends a widget outcome unless the backend answers 404 (its request or
+        conversation is gone), so a busy settings lock must not answer like a refusal."""
+        from urllib.request import Request, urlopen
+
+        from support import start_server
+
+        from goodmorning.runtime_files import runtime_lock
+
+        temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(temp.cleanup)
+        runtime, chat, key = Path(temp.name), "c" * 32, "k" * 43
+        (runtime / "browser-chats").mkdir()
+        (runtime / "browser-chats" / "chats.json").write_text(
+            json.dumps(
+                {chat: {"id": chat, "session": "ses_x", "state": "idle", "turns": []}}
+            )
+        )
+        with patch("builtins.print"):
+            server = start_server(
+                BrowserApp(runtime, MockChamber(runtime)),
+                gateway_key=key,
+                public_origins=("https://gm.example",),
+            )
+        self.addCleanup(server.shutdown)
+        report = {"setting": "language", "page": "p" * 32, "ok": True, "operation": "o"}
+
+        def applied(conversation):
+            request = Request(
+                f"http://127.0.0.1:{server.server_port}/api/chats/{conversation}/settings/1/applied",
+                data=json.dumps(report).encode(),
+                headers={
+                    "Authorization": "Bearer " + key,
+                    "X-GoodMorning-Origin": "https://gm.example",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urlopen(request) as response:
+                    return response.status
+            except HTTPError as error:
+                with error:
+                    return error.code
+
+        self.assertEqual((applied("d" * 32), applied(chat)), (404, 404))
+        # Held past the report's two-second wait.
+        with runtime_lock(runtime, ".website-settings.lock"):
+            self.assertEqual(applied(chat), 503)
 
 
 class DroppedRouteTests(HTTPFixture):

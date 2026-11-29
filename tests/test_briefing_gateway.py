@@ -1668,6 +1668,12 @@ class GatewayTests(GatewayFixture):
             (self.id, "/api/chats", "secretary", "Plan my day", "widget"),
         )
         self.assertRegex(new["id"], "^[a-f0-9]{32}$")
+        # With the account's names as the pop-ups list them for this phone, and the gateway's own page
+        # token, hashed.
+        self.assertEqual(
+            new["targets"], self.gateway.widget_targets(self.id, waiting_id)
+        )
+        self.assertRegex(new["page_hash"], "^[a-f0-9]{64}$")
         with self.store.db() as db:
             (waiting,) = self.gateway._read_queue(db)
         self.assertEqual(
@@ -1679,6 +1685,19 @@ class GatewayTests(GatewayFixture):
             self.request(
                 "/api/chats",
                 {"id": "e" * 32, "mode": "secretary", "text": "x", "source": "widget"},
+            )[0],
+            400,
+        )
+        # Nor send the account's names as if the gateway had listed them.
+        self.assertEqual(
+            self.request(
+                "/api/chats",
+                {
+                    "id": "e" * 32,
+                    "mode": "secretary",
+                    "text": "x",
+                    "targets": {"devices": [], "phones": []},
+                },
             )[0],
             400,
         )
@@ -3501,6 +3520,402 @@ class GatewayTests(GatewayFixture):
         )
         self.assertEqual(status, 200)
         self.assertTrue(self.store.check_password("alice", "abcde1"))
+
+    def test_widget_settings_change_only_on_the_users_tap_on_the_phone(self):
+        from goodmorning.security import app_link, web_push
+        from goodmorning.web import website_settings
+        from goodmorning.web.chat_actions import read_changes
+
+        chat, session = "c" * 32, "ses_widget"
+        runtime = self.root / "alice-runtime"
+        (runtime / "browser-chats").mkdir(parents=True)
+        state = {"chat": "idle"}
+
+        def turns(*items):
+            (runtime / "browser-chats" / "chats.json").write_text(
+                json.dumps(
+                    {chat: {"id": chat, "session": session, "turns": list(items)}}
+                )
+            )
+
+        def widget_turn(identifier, user=None, sender=None):
+            # What app_chat sends: the gateway's own token for this account's turn, hashed.
+            token = self.gateway.widget_page(user or self.id, chat, identifier)
+            return {
+                "id": identifier,
+                "text": "Hi",  # Whatever the model chose, nothing changes without the tap.
+                "accepted": 1.0,
+                "source": "widget",
+                "page": hashlib.sha256(token.encode()).hexdigest(),
+                # As app_chat lists them with the message.
+                "targets": self.gateway.widget_targets(user or self.id, sender),
+            }
+
+        def ask(setting, value):
+            keys = len(website_settings.load(runtime)["requests"])
+            receipt = website_settings.change(
+                runtime, session, f"k{keys}", {"setting": setting, "value": value}
+            )
+            self.assertEqual(receipt["applies"], "user_tap")
+            return receipt["id"]
+
+        def proxy(user, host, path, method, raw, headers, **_):
+            if method == "GET":
+                messages = read_changes(runtime, session)[0]
+                return (
+                    200,
+                    {},
+                    json.dumps({"state": state["chat"], "messages": messages}).encode(),
+                )
+            seq = int(path.split("/")[-2])
+            if path.endswith("/applied"):
+                state["reports"] = state.get("reports", 0) + 1
+            if path.endswith("/applied") and state.get("report"):
+                return state["report"], {}, b"{}"
+            try:
+                if path.endswith("/applied"):
+                    result = website_settings.applied(
+                        runtime, chat, seq, json.loads(raw)
+                    )
+                else:
+                    result = website_settings.claim(
+                        runtime, chat, seq, json.loads(raw), state["chat"] == "idle"
+                    )
+            except ValueError as error:
+                return 400, {}, json.dumps({"error": str(error)}).encode()
+            return 200, {}, json.dumps(result).encode()
+
+        def offered(latest=chat):
+            # What the phone's sync shows as the row to tap, for the account's newest conversation.
+            def read(path, internal=False):
+                if path == "/api/app-chat":
+                    return {
+                        "chat": {
+                            "id": latest,
+                            "title": "T",
+                            "active": 1.0,
+                            "unread": False,
+                        }
+                    }
+                if latest != chat:
+                    return {"state": "idle", "messages": []}
+                return json.loads(proxy(self.id, "", path, "GET", None, {})[2])
+
+            return self.gateway.app_chat_summary(self.id, read).get("confirm")
+
+        def tap(seq, user=None):
+            return self.gateway.app_confirm(
+                user or self.id, {"chat": chat, "seq": seq}
+            )[0]
+
+        def states():
+            return [
+                entry["state"] for entry in website_settings.changes(runtime, {session})
+            ]
+
+        self.gateway.proxy = proxy
+        for user in (self.id, self.other):
+            self.store.website_language(user, "en")
+
+        # The widget's message carries only the gateway's token for this account's turn.
+        sent = []
+        self.gateway.chat_message = lambda *args, **kwargs: (
+            sent.append(args) or (202, {}, b"{}")
+        )
+        self.gateway.app_chat(self.id, {"text": "Hi", "chat": chat, "id": "e" * 32})
+        token = self.gateway.widget_page(self.id, chat, "e" * 32)
+        self.assertEqual(json.loads(sent[0][3])["page"], token)
+        self.assertNotEqual(token, self.gateway.widget_page(self.other, chat, "e" * 32))
+
+        # Language on a "Hi" turn: offered as a row, never applied without the tap.
+        turns(widget_turn("t1"))
+        seq = ask("language", "zh-CN")
+        self.assertEqual(
+            offered(), {"seq": seq, "setting": "language", "name": "简体中文"}
+        )
+        self.assertEqual(self.store.website_language(self.id), "en")
+        # Not while a reply runs; not from another account; then once; a replay changes nothing.
+        state["chat"] = "running"
+        self.assertEqual((offered(), tap(seq)), (None, 409))
+        state["chat"] = "idle"
+        self.assertEqual(tap(seq, user=self.other), 409)
+        self.assertEqual(self.store.website_language(self.other), "en")
+        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(self.store.website_language(self.id), "zh-CN")
+        self.assertEqual((states()[-1], offered()), ("used", None))
+        self.store.website_language(self.id, "en")
+        # A replay writes nothing, but still shows the recorded success, as after a lost answer.
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(self.store.website_language(self.id), "en")
+
+        # A turn tied to another account, or a forged token, never applies here.
+        for forged in (
+            widget_turn("t2", user=self.other),
+            widget_turn("t2") | {"page": hashlib.sha256(b"x" * 32).hexdigest()},
+        ):
+            with self.subTest(forged=forged["page"][:8]):
+                turns(forged)
+                self.assertEqual(tap(ask("language", "zh-CN")), 409)
+                self.assertEqual(self.store.website_language(self.id), "en")
+
+        # Lapsed after ten minutes; voided by an interrupting message.
+        turns(widget_turn("t3"))
+        seq = ask("language", "zh-CN")
+        with patch(
+            "goodmorning.web.website_settings.time.time",
+            return_value=time.time() + 11 * 60,
+        ):
+            self.assertEqual((offered(), tap(seq)), (None, 409))
+        seq = ask("language", "zh-CN")
+        website_settings.invalidate(runtime, chat, ["t3"])
+        self.assertEqual((offered(), tap(seq)), (None, 409))
+        self.assertEqual(self.store.website_language(self.id), "en")
+
+        # A failed write records nothing: the row stays for another tap, and a sync never writes.
+        turns(widget_turn("t5"))
+        seq = ask("language", "zh-CN")
+        with patch.object(
+            self.store, "store_language", side_effect=OSError("disk full")
+        ):
+            self.assertEqual(tap(seq), 503)
+        self.assertEqual(states()[-1], "applying")
+        self.assertEqual(offered()["seq"], seq)
+        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(
+            (self.store.website_language(self.id), states()[-1]), ("zh-CN", "used")
+        )
+        self.store.website_language(self.id, "en")
+
+        # A report the backend doesn't take is not "Done."; the change was written once and recorded,
+        # so another tap only reports it, even after the user chose otherwise...
+        # A busy settings lock once answered 400, like a refusal.
+        for retry, code in (("tap", 400), ("tap", 503), ("sync", 500)):
+            with self.subTest(retry=retry, code=code):
+                seq = ask("language", "zh-CN")
+                state["report"] = code
+                self.assertEqual(tap(seq), 503)
+                self.assertEqual(
+                    (self.store.website_language(self.id), states()[-1]),
+                    ("zh-CN", "applying"),
+                )
+                self.store.website_language(
+                    self.id, "en"
+                )  # The user switches back meanwhile.
+                del state["report"]
+                if retry == "tap":
+                    self.assertEqual(tap(seq), 200)
+                else:
+                    # ...and so does a sync, even once a newer conversation is the one the phone shows.
+                    self.assertIsNone(offered(latest="d" * 32))
+                    # The tap confirm_retry asked for, after the sync settled it: still done.
+                    self.assertEqual(tap(seq), 200)
+                self.assertEqual(
+                    (self.store.website_language(self.id), states()[-1]), ("en", "used")
+                )
+
+        # A report refused for good (its conversation is gone) never goes again; the change was made,
+        # and no card is left to say otherwise, so it is "Done.".
+        seq = ask("language", "zh-CN")
+        state["report"] = 404
+        self.assertEqual(tap(seq), 200)
+        del state["report"]
+        reports = state["reports"]
+        self.assertIsNone(offered())
+        self.assertEqual((tap(seq), state["reports"]), (200, reports))
+        self.assertEqual(self.store.website_language(self.id), "zh-CN")
+        self.store.website_language(self.id, "en")
+
+        # A claim that lapses while its target is resolved writes nothing: the deadline is read again
+        # just before the write.
+        seq = ask("language", "zh-CN")
+        clock, resolve = [time.time()], self.gateway.widget_change
+
+        def slow(*args):
+            found = resolve(*args)
+            clock[0] += 11 * 60
+            return found
+
+        with (
+            patch.object(self.gateway, "widget_change", slow),
+            patch("goodmorning.security.briefing_gateway.time.time", lambda: clock[0]),
+        ):
+            self.assertEqual(tap(seq), 409)
+        self.assertEqual(
+            (self.store.website_language(self.id), states()[-1]), ("en", "failed")
+        )
+
+        # The same operation committed twice, as by a tap and a retry racing, writes once; and none
+        # is written past its deadline, checked inside the write.
+        seq = ask("language", "zh-CN")
+        claimed = website_settings.claim(
+            runtime,
+            chat,
+            seq,
+            {
+                "setting": "language",
+                "page": self.gateway.widget_page(self.id, chat, "t5"),
+                "tap": True,
+            },
+            True,
+        ) | {"turn": "t5"}
+        self.gateway.widget_commit(self.id, chat, claimed)
+        self.store.website_language(self.id, "en")
+        self.assertEqual(
+            self.gateway.widget_commit(self.id, chat, claimed)["name"], "简体中文"
+        )
+        self.assertEqual(self.store.website_language(self.id), "en")
+        late = self.gateway.widget_commit(
+            self.id, chat, claimed | {"operation": "late", "deadline": time.time() - 1}
+        )
+        self.assertEqual(
+            (late["name"], self.store.website_language(self.id)), (None, "en")
+        )
+        # A recorded failure is not changed on every tap.
+        seq = ask("language", "zh-CN")
+        claimed = website_settings.claim(
+            runtime,
+            chat,
+            seq,
+            {
+                "setting": "language",
+                "page": self.gateway.widget_page(self.id, chat, "t5"),
+                "tap": True,
+            },
+            True,
+        ) | {"turn": "t5"}
+        self.gateway.widget_commit(
+            self.id, chat, claimed | {"deadline": time.time() - 1}
+        )
+        # Even while its report waits on a busy backend: nothing changed, so another tap can't help.
+        state["report"] = 503
+        self.assertEqual([tap(seq), tap(seq)], [409, 409])
+        del state["report"]
+        offered()  # The sync reports it.
+        self.assertEqual(
+            (self.store.website_language(self.id), states()[-1]), ("en", "failed")
+        )
+
+        # Another device's notifications, and unlinking: only this account's single match.
+        keys = {
+            "p256dh": web_push.public_key(self.store),
+            "auth": web_push.b64(b"0123456789abcdef"),
+        }
+        for user, endpoint, name in (
+            (self.id, "x", "Work laptop"),
+            (self.id, "y", "Home PC"),
+            (self.other, "z", "Work laptop"),
+        ):
+            web_push.subscribe(
+                self.store,
+                user,
+                {"endpoint": "https://fcm.googleapis.com/" + endpoint, "keys": keys},
+                name,
+            )
+
+        def link(user, name):
+            paired = app_link.pair(self.store, name)
+            app_link.confirm(self.store, user, paired["code"])
+            return app_link.claim(self.store, paired["secret"])
+
+        for user, name in (
+            (self.id, "Pixel 8"),
+            (self.id, "Pixel 6"),
+            (self.other, "Pixel 8"),
+        ):
+            link(user, name)
+        turns(widget_turn("t4"))  # Lists the devices and phones added above.
+        self.assertEqual(
+            {
+                key: [entry["name"] for entry in entries]
+                for key, entries in self.gateway.widget_targets(self.id).items()
+            },
+            {"devices": ["Work laptop", "Home PC"], "phones": ["Pixel 8", "Pixel 6"]},
+        )
+        # A name the list doesn't hold is refused before anything is recorded.
+        with self.assertRaisesRegex(ValueError, "^invalid_value"):
+            ask("device_notifications_off", "Kitchen tablet")
+        # Ambiguous by the time it would apply: given up as not changed, never left open.
+        ambiguous = ask("device_notifications_off", "Home PC")
+        web_push.subscribe(
+            self.store,
+            self.id,
+            {"endpoint": "https://fcm.googleapis.com/w", "keys": keys},
+            "Home PC",
+        )
+        self.assertIsNone(offered())
+        self.assertEqual((states()[-1], tap(ambiguous)), ("failed", 409))
+        seq = ask("device_notifications_off", "work LAPTOP")
+        self.assertEqual(offered()["name"], "Work laptop")
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(
+            [item["label"] for item in web_push.devices(self.store, self.id)],
+            ["Home PC", "Home PC"],
+        )
+        self.assertEqual(len(web_push.devices(self.store, self.other)), 1)
+        # A phone unlinked and another linked by the same name before the tap: the new one is kept.
+        seq = ask("unlink_phone", "Pixel 8")
+        old = app_link.links(self.store, self.id)[0]["id"]
+        app_link.unlink(self.store, self.id, old)
+        link(self.id, "Pixel 8")
+        self.assertIsNone(offered())
+        self.assertEqual((states()[-1], tap(seq)), ("failed", 409))
+        self.assertEqual(
+            sorted(item["label"] for item in app_link.links(self.store, self.id)),
+            ["Pixel 6", "Pixel 8"],
+        )
+        turns(widget_turn("t6"))
+        seq = ask("unlink_phone", "pixel 8")
+        self.assertEqual(
+            offered(), {"seq": seq, "setting": "unlink_phone", "name": "Pixel 8"}
+        )
+        self.assertEqual(
+            len(app_link.links(self.store, self.id)), 2
+        )  # Not before the tap.
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(
+            [item["label"] for item in app_link.links(self.store, self.id)],
+            ["Pixel 6"],
+        )
+        self.assertEqual(len(app_link.links(self.store, self.other)), 1)
+        self.assertEqual(tap(seq), 200)  # A replay unlinks nothing more.
+        self.assertEqual(len(app_link.links(self.store, self.id)), 1)
+
+        # Unlinked, but the report not taken: the next sync reports the recorded result, though the
+        # phone is gone now, and never says not changed. Names fold case as the helper does ("ß").
+        link(self.id, "Straße")
+        turns(widget_turn("t7"))
+        seq = ask("unlink_phone", "STRASSE")
+        state["report"] = 500
+        self.assertEqual(tap(seq), 503)
+        del state["report"]
+        self.assertEqual(
+            [item["label"] for item in app_link.links(self.store, self.id)],
+            ["Pixel 6"],
+        )
+        self.assertIsNone(offered())
+        self.assertEqual(states()[-1], "used")
+
+        # The phone a request comes from is never "another device": it can't turn its own off.
+        own = link(self.id, "Pixel 9")
+        app_link.verify(self.store, own["token"], notifies=True)
+        app_link.settings(self.store, self.id, own["id"], web_push.DEFAULTS)
+        # Nor its Chrome subscription, when the app on it notifies through Chrome.
+        web_push.subscribe(
+            self.store,
+            self.id,
+            {"endpoint": "https://fcm.googleapis.com/v", "keys": keys},
+            "Chrome on Pixel 9",
+            link=own["id"],
+        )
+        turns(widget_turn("t8", sender=own["id"]))
+        for name in ("Pixel 9", "Chrome on Pixel 9"):
+            with self.assertRaisesRegex(ValueError, "^invalid_value"):
+                ask("device_notifications_off", name)
+        turns(widget_turn("t9"))  # From another phone, it is one to turn off.
+        seq = ask("device_notifications_off", "Pixel 9")
+        self.assertEqual(offered()["name"], "Pixel 9")
 
 
 if __name__ == "__main__":

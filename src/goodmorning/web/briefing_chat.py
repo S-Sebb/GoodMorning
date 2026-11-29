@@ -233,6 +233,36 @@ def page_mark(body):
     raise ValueError("Invalid page")
 
 
+def widget_targets(body):
+    """The account's devices and phones the gateway lists with a widget message, each a name and the
+    gateway's reference to that one device, so the secretary names exactly one of them and the request
+    keeps which; only the gateway sends them, with the widget's source."""
+    if "targets" not in body:
+        return {}
+    targets = body["targets"]
+    if (
+        body.get("source") != "widget"
+        or not isinstance(targets, dict)
+        or set(targets) != {"devices", "phones"}
+        or any(
+            not isinstance(entries, list)
+            or len(entries) > 40
+            or any(
+                not isinstance(entry, dict)
+                or set(entry) != {"name", "ref"}
+                or not isinstance(entry["name"], str)
+                or not re.fullmatch(r"[^\x00-\x1f\x7f]{1,80}", entry["name"])
+                or not isinstance(entry["ref"], str)
+                or not re.fullmatch(r"[0-9a-f]{24}", entry["ref"])
+                for entry in entries
+            )
+            for entries in targets.values()
+        )
+    ):
+        raise ValueError("Invalid targets")
+    return {"targets": targets}
+
+
 def hash_page(body):
     """The gateway's copy of a message or answer, with the page token replaced by its hash."""
     mark = page_mark(body)
@@ -861,7 +891,7 @@ class Chats:
 
     def start(self, body, arrived=None):
         if (
-            set(body) - {"source", "page", "page_hash"}
+            set(body) - {"source", "page", "page_hash", "targets"}
             not in ({"id", "mode", "text"}, {"id", "mode", "text", "attachments"})
             or body["mode"] not in NEW_MODES
             or body.get("source", "widget") != "widget"
@@ -910,6 +940,7 @@ class Chats:
                     }
                     # The phone's chat widget has no page to change settings on.
                     | ({"source": "widget"} if body.get("source") else {})
+                    | widget_targets(body)
                     | page_mark(body)
                 ],
                 "created": time.time(),
@@ -984,6 +1015,13 @@ class Chats:
         except Exception:
             return True
 
+    def setting_applied(self, chat, seq, body):
+        """The gateway's report on a widget request it claimed and wrote."""
+        from goodmorning.web import website_settings
+
+        self.get(chat)
+        return website_settings.applied(self.runtime, chat, seq, body)
+
     def claim_setting(self, chat, seq, body):
         """A page's one-time claim of a website settings request, refused until its reply has finished."""
         from goodmorning.web import website_settings
@@ -1001,7 +1039,7 @@ class Chats:
 
     def send(self, chat, body, arrived=None):
         if (
-            set(body) - {"source", "page", "page_hash"}
+            set(body) - {"source", "page", "page_hash", "targets"}
             not in ({"id", "text"}, {"id", "text", "attachments"})
             or body.get("source", "widget") != "widget"
         ):
@@ -1069,11 +1107,18 @@ class Chats:
                 }
                 | ({"arrived": arrived} if arrived else {})
                 | ({"source": "widget"} if body.get("source") else {})
+                | widget_targets(body)
                 | page_mark(body)
                 # Sent while a reply runs: website settings from then on cannot tell which message asked.
                 | ({"interrupt": True} if busy else {})
             )
             item["turns"].append(turn)
+            if busy:
+                from goodmorning.web import website_settings
+
+                website_settings.invalidate(
+                    self.runtime, chat, [old["id"] for old in item["turns"][:-1]]
+                )
             for entry in item.get("questions", []):
                 if entry.get("parked") and "answer" not in entry:
                     entry.setdefault("skipped", request)
@@ -1208,6 +1253,7 @@ class Chats:
                     if turn.get("source") == "widget"
                     else self.source
                 )
+                targets = turn.get("targets") or {}
                 mode = item["mode"]
                 runtime = self.runtime
                 opening = item.get("opening") if first else None
@@ -1279,6 +1325,14 @@ class Chats:
                 prompt += f"Secretary opening: {json.dumps(opening['text'], ensure_ascii=False)}\n"
             if source:
                 prompt += f"Sent from: {source}\n"
+            # The account's names as listed, for settings from the widget, which has no page to show them.
+            for key, label in (
+                ("devices", "Devices with notifications"),
+                ("phones", "Linked phones"),
+            ):
+                if key in targets:
+                    names = [entry["name"] for entry in targets[key]]
+                    prompt += f"{label}: {', '.join(names) or 'none'}\n"
             prompt += f"\n{text}"
             if mode == "initialize":
                 setup_flow.begin(runtime, chat_id)
@@ -1831,6 +1885,12 @@ class Chats:
                 | mark
                 | ({"interrupt": True} if session and self.engine_busy(item) else {})
             )
+            if item["turns"][-1].get("interrupt"):
+                from goodmorning.web import website_settings
+
+                website_settings.invalidate(
+                    self.runtime, chat, [old["id"] for old in item["turns"][:-1]]
+                )
             question["answer"] = answer
             question.pop("unsent", None)
             item["state"] = "starting"

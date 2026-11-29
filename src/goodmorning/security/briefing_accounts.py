@@ -321,18 +321,25 @@ class Accounts:
         from goodmorning.web.language import language
 
         with self.db() as db:
-            key = "website-language:" + identifier
             if replacement is not None:
-                replacement = language(replacement)
-                db.execute(
-                    "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (key, replacement),
-                )
-                return replacement
+                return self.store_language(db, identifier, replacement)
             row = db.execute(
-                "SELECT value FROM metadata WHERE key=?", (key,)
+                "SELECT value FROM metadata WHERE key=?",
+                ("website-language:" + identifier,),
             ).fetchone()
             return language(row[0]) if row else None
+
+    @staticmethod
+    def store_language(db, identifier, replacement):
+        """Saves the website language inside a transaction the caller holds."""
+        from goodmorning.web.language import language
+
+        replacement = language(replacement)
+        db.execute(
+            "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("website-language:" + identifier, replacement),
+        )
+        return replacement
 
     def website_model(self, identifier, replacement=None):
         from goodmorning.web.models import model

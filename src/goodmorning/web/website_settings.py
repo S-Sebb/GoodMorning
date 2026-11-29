@@ -7,7 +7,14 @@ engine accepted, in the engine's own session (OPENCODE_SESSION_ID). Once that tu
 page that sent the turn (its in-memory page token) claims the exact request, once, within a few
 minutes, and applies it through the same pop-up controls and checked routes as a tap. Linking a
 phone, unlinking one and signing out are never applied by the page: the request becomes a button
-the user taps, which is the confirmation, and a link code must be one the user typed.
+the user taps, which is the confirmation, and a link code must be one the user typed. A turn sent
+from the phone's chat widget has no page: the gateway holds its token instead and applies the
+account-wide changes it stores itself (WIDGET) only on the user's tap of the phone's own confirm
+button. Its claim gets the request's one operation ID and deadline; the gateway records the outcome
+with the change in one transaction, never writes an operation twice, and reports it (`applied`);
+until then the change is not done. A widget request names its device or phone by the gateway's
+reference, so a different device given the same name later is never changed. A message that
+interrupts a running reply voids the conversation's unclaimed requests and the turns they answer.
 """
 
 import argparse
@@ -16,8 +23,10 @@ import hmac
 import json
 import os
 import re
+import secrets
 import sys
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +57,9 @@ POP_UPS = (
 )
 # Applied only when the user taps the card's button.
 TAP = ("link_phone", "unlink_phone", "sign_out")
+# Stored by the gateway, which applies them for a turn sent from the chat widget, each only on the
+# user's tap of the phone's own confirm button.
+WIDGET = ("language", "device_notifications_off", "unlink_phone")
 
 
 def encode(value):
@@ -160,7 +172,14 @@ def load(runtime):
         "next": data.get("next")
         or max((entry["seq"] for entry in requests), default=0) + 1,
         "requests": requests,
+        # Per conversation, when it was last interrupted and the turns that voided: no request may be
+        # tied to them any more.
+        "void": data.get("void", {}),
     }
+
+
+def voided(data, chat):
+    return data["void"].get(chat, {}).get("turns", [])
 
 
 def store(runtime, data):
@@ -208,6 +227,40 @@ def dispatched_turn(runtime, session):
     raise ValueError("no_active_turn: settings change only from a website chat")
 
 
+# For a widget turn, the list the gateway sent with it that names each setting's target.
+TARGETS = {
+    "device_notifications_off": (
+        "devices",
+        "Devices with notifications",
+        "Notifications → Devices with notifications",
+    ),
+    "unlink_phone": ("phones", "Linked phones", "Phones → Linked phones"),
+}
+
+
+def same_name(text):
+    """How a device or phone name is compared, here and in the gateway: ignoring case and spacing."""
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def listed(turn, setting, value):
+    """From the widget, a device or phone counts only if it is named as the message's own list names
+    exactly one; the listed entry, with the gateway's reference to that one device, is kept."""
+    key, heading, pop_up = TARGETS[setting]
+    entries = (turn.get("targets") or {}).get(key, [])
+    names = [entry["name"] for entry in entries]
+    matches = [
+        entry for entry in entries if same_name(entry["name"]) == same_name(value)
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"invalid_value: name exactly one entry of the message's “{heading}” line"
+            + (f" ({', '.join(names)})" if names else " (none listed)")
+            + f"; if none is the one meant, ask, or tell the user to choose it in {pop_up}"
+        )
+    return matches[0]
+
+
 def user_code(turn, value):
     """A link code counts only if the user typed it, whole, in one message or answer field: injected
     text could otherwise link someone else's phone."""
@@ -242,23 +295,34 @@ def change(runtime, session, key, request):
             "unknown_setting: one of " + ", ".join(("avatar", "avatar_upload", *PAGE))
         )
     chat, turn = dispatched_turn(runtime, session)
+    target = None
     if setting in PAGE:
         value = PAGE[setting](value)
-        if turn.get("source") == "widget":
+        if turn.get("source") == "widget" and setting not in WIDGET:
             raise ValueError(
                 "widget_source: the phone's chat widget has no page to change this on; "
                 "tell the user to ask from the website or the app's chat page, naming the pop-up"
             )
         if setting == "link_phone":
             user_code(turn, value)
+        if turn.get("source") == "widget" and setting in TARGETS:
+            target = listed(turn, setting, value)
+            value = target["name"]
     with runtime_lock(runtime, ".website-settings.lock", wait=2):
         now = time.time()
         data = load(runtime)
+        # Checked under the lock invalidate takes: an interrupt may void this turn after it was read.
+        if turn["id"] in voided(data, chat):
+            raise ValueError(
+                "ask_again: a newer message arrived while you worked, so this change cannot be tied "
+                "to the right message; nothing changed. Tell the user to ask again once this reply ends"
+            )
         requests = [
             entry
             for entry in data["requests"]
             if now - entry.get("created", now) < KEEP_SECONDS
         ]
+        data["requests"] = requests
         # A retried command never applies twice; a reused key for another change changes nothing.
         old = next(
             (
@@ -290,11 +354,14 @@ def change(runtime, session, key, request):
             "chat": chat,
             "turn": turn["id"],
             "page": turn.get("page"),
+            "source": turn.get("source"),
             "setting": setting,
             "request": value,
             "value": stored,
-        }
-        store(runtime, {"next": data["next"] + 1, "requests": [*requests, entry]})
+        } | ({"target": target["ref"]} if target else {})
+        store(
+            runtime, data | {"next": data["next"] + 1, "requests": [*requests, entry]}
+        )
         return receipt(entry)
 
 
@@ -310,6 +377,12 @@ def receipt(entry, repeated=False):
         result["repeated"] = True
     if setting.startswith("avatar"):
         return result | {"applies": "account"}
+    if entry.get("source") == "widget":
+        return result | {
+            "applies": "user_tap",
+            "next": "Once your reply ends, the chat widget shows a row to tap and then a button that "
+            "does this. Ask them to tap it; nothing changes until they do. Do not say it is done.",
+        }
     if setting in TAP:
         return result | {
             "applies": "user_tap",
@@ -354,14 +427,46 @@ def avatar_upload(runtime, turn, value):
 
 
 def state(entry, now=None):
-    """How the chat page may treat a request: open, used (claimed once) or stale."""
+    """How the chat page may treat a request: open, used (claimed once) or stale. A widget request
+    is used only once the gateway's write succeeded; claimed without that it is still applying,
+    and failed once the gateway gave up or the claim window passed."""
+    late = (now or time.time()) - entry["created"] > CLAIM_SECONDS
     if entry["setting"].startswith("avatar"):
         return "saved"
+    if entry.get("source") == "widget" and entry.get("claimed"):
+        if entry.get("applied"):
+            return "used"
+        return "failed" if entry.get("failed") or late else "applying"
     if entry.get("claimed"):
         return "used"
-    return (
-        "stale" if (now or time.time()) - entry["created"] > CLAIM_SECONDS else "open"
-    )
+    return "stale" if late or entry.get("void") else "open"
+
+
+def invalidate(runtime, chat, turns):
+    """A message that interrupted a running reply: no one can tell which message an earlier request
+    answers any more, so the conversation's unclaimed requests are voided and must be asked again,
+    and its earlier turns (`turns`, their IDs) can no longer get one: a helper that read one of them
+    before this pass is refused when it records."""
+    with runtime_lock(runtime, ".website-settings.lock", wait=2):
+        data = load(runtime)
+        for entry in data["requests"]:
+            if (
+                entry.get("chat") == chat
+                and not entry.get("claimed")
+                and not entry.get("void")
+            ):
+                entry["void"] = time.time()
+        # Only the newest turns can still be answered; 200 is the most a conversation holds.
+        now = time.time()
+        turns = list(dict.fromkeys([*voided(data, chat), *turns]))[-200:]
+        data["void"][chat] = {"at": now, "turns": turns}
+        # A turn older than any kept request can never get one: its marker has no more to block.
+        data["void"] = {
+            key: value
+            for key, value in data["void"].items()
+            if now - value["at"] < KEEP_SECONDS
+        }
+        store(runtime, data)
 
 
 def claim(runtime, chat, seq, body, finished):
@@ -396,25 +501,82 @@ def claim(runtime, chat, seq, body, finished):
             entry["page"], page_hash(body["page"])
         ):
             raise ValueError("Only the page that sent this message can apply it")
-        if body["tap"] != (entry["setting"] in TAP):
+        # Every change asked for from the widget waits for the user's tap on the phone.
+        tapped = entry["setting"] in TAP or entry.get("source") == "widget"
+        if body["tap"] != tapped:
             raise ValueError(
                 "This change is applied only by a tap on its button"
-                if entry["setting"] in TAP
+                if tapped
                 else "Invalid settings claim"
             )
         if not finished:
             return {"claimed": False, "state": "running"}
-        current = state(entry)
-        if current != "open":
+        stale = not entry.get("claimed") and entry.get("turn") in voided(data, chat)
+        current = "stale" if stale else state(entry)
+        # A widget request stays claimable while the gateway has not reported it: the claim always
+        # returns its one operation, which the gateway records with its write, at most once.
+        widget = entry.get("source") == "widget"
+        if current not in (("open", "applying") if widget else ("open",)):
             return {"claimed": False, "state": current}
-        entry["claimed"] = time.time()
+        entry.setdefault("claimed", time.time())
+        if widget:
+            entry.setdefault("operation", secrets.token_hex(16))
         store(runtime, data)
         return {
             "claimed": True,
             "seq": seq,
             "setting": entry["setting"],
             "value": entry["value"],
-        }
+        } | (
+            {
+                "operation": entry["operation"],
+                "deadline": entry["created"] + CLAIM_SECONDS,
+                "target": entry.get("target"),
+            }
+            if widget
+            else {}
+        )
+
+
+def applied(runtime, chat, seq, body):
+    """The gateway's report on a widget request: the outcome it recorded for the claim's operation,
+    or, for one never claimed, that it gave up (`operation` null)."""
+    if (
+        set(body) != {"setting", "page", "ok", "operation"}
+        or not isinstance(body["setting"], str)
+        or not isinstance(body["page"], str)
+        or not isinstance(body["ok"], bool)
+        or not isinstance(body["operation"], (str, type(None)))
+    ):
+        raise ValueError("Invalid settings report")
+    with runtime_lock(runtime, ".website-settings.lock", wait=2):
+        data = load(runtime)
+        entry = next(
+            (
+                item
+                for item in data["requests"]
+                if item["seq"] == seq and item.get("chat") == chat
+            ),
+            None,
+        )
+        if (
+            entry is None
+            or entry["setting"] != body["setting"]
+            or entry.get("source") != "widget"
+            # A claimed request reports its own operation; one it can't apply (its device is gone or
+            # now ambiguous) is given up before any claim.
+            or entry.get("operation") != body["operation"]
+            or body["operation"] is None
+            and body["ok"]
+            or not entry.get("page")
+            or not hmac.compare_digest(entry["page"], page_hash(body["page"]))
+        ):
+            raise ValueError("Unknown settings request")
+        if not entry.get("applied") and not entry.get("failed"):
+            entry.setdefault("claimed", time.time())
+            entry["applied" if body["ok"] else "failed"] = time.time()
+            store(runtime, data)
+        return {"state": state(entry)}
 
 
 def changes(runtime, owners):
@@ -425,6 +587,8 @@ def changes(runtime, owners):
             "seq": entry["seq"],
             "at": entry["at"],
             "turn": entry.get("turn"),
+            "source": entry.get("source"),
+            "target": entry.get("target"),
             "setting": entry["setting"],
             "value": entry["value"],
             "state": state(entry, now),

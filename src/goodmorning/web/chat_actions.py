@@ -156,7 +156,13 @@ def read_changes(runtime, session, *, aliases=()):
                     "value": entry["value"],
                     "seq": entry["seq"],
                     "state": entry["state"],
-                },
+                }
+                # The gateway applies a widget turn's requests, to the device or phone it refers to.
+                | (
+                    {"source": "widget", "ref": entry["target"]}
+                    if entry.get("source") == "widget"
+                    else {}
+                ),
                 "at": entry["at"],
             }
             for entry in website_settings.changes(runtime, owners)

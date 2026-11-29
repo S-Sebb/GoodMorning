@@ -126,6 +126,7 @@ public abstract class Widgets extends AppWidgetProvider {
                 views.setTextViewText(R.id.state, "");
                 views.setTextViewText(R.id.reply, context.getString(R.string.widget_link));
                 views.setViewVisibility(R.id.composer, View.GONE);
+                views.setViewVisibility(R.id.confirm, View.GONE);
                 views.setOnClickPendingIntent(R.id.root, screen(context, LinkActivity.class));
                 return views;
             }
@@ -138,6 +139,7 @@ public abstract class Widgets extends AppWidgetProvider {
                 views.setTextViewText(R.id.state, context.getString(R.string.chat_unsent));
                 Palette.text(views, schemes, R.id.state, p -> p.error);  // Red like "Not sent" on the website.
                 views.setViewVisibility(R.id.state, View.VISIBLE);
+                views.setViewVisibility(R.id.confirm, View.GONE);
                 views.setTextViewText(R.id.reply, context.getString(R.string.chat_unsent_reply, name, excerpt(unsent.optString("text"))));
                 views.setViewVisibility(R.id.composer, View.VISIBLE);
                 PendingIntent resend = PendingIntent.getActivity(context, "resend".hashCode(),
@@ -147,6 +149,18 @@ public abstract class Widgets extends AppWidgetProvider {
                 views.setOnClickPendingIntent(R.id.root, resend);
                 views.setOnClickPendingIntent(R.id.composer, screen(context, AskActivity.class));
                 return views;
+            }
+            JSONObject confirm = latest == null ? null : latest.optJSONObject("confirm");
+            views.setViewVisibility(R.id.confirm, confirm == null ? View.GONE : View.VISIBLE);
+            if (confirm != null) {
+                Palette.tint(views, schemes, R.id.confirm_border, p -> p.border);
+                Palette.tint(views, schemes, R.id.confirm_fill, p -> p.wash);
+                Palette.text(views, schemes, R.id.confirm_text, p -> p.accent);
+                views.setTextViewText(R.id.confirm_text, context.getString(R.string.chat_confirm_row, change(context, confirm)));
+                views.setOnClickPendingIntent(R.id.confirm, PendingIntent.getActivity(context, "confirm".hashCode(),
+                        new Intent(context, AskActivity.class).putExtra(AskActivity.CONFIRM, confirm.optInt("seq"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             }
             JSONObject chat = Sync.current(context, data);
             String state = chat == null ? "" : chat.optString("state");
@@ -160,6 +174,16 @@ public abstract class Widgets extends AppWidgetProvider {
             views.setOnClickPendingIntent(R.id.root, screen(context, ConversationActivity.class));
             views.setOnClickPendingIntent(R.id.composer, screen(context, AskActivity.class));
             return views;
+        }
+    }
+
+    /** A change asked for from the widget, named with its one target: "Unlink Pixel 8". */
+    static String change(Context context, JSONObject confirm) {
+        String name = confirm.optString("name");
+        switch (confirm.optString("setting")) {
+            case "language": return context.getString(R.string.confirm_language, name);
+            case "device_notifications_off": return context.getString(R.string.confirm_notifications_off, name);
+            default: return context.getString(R.string.confirm_unlink, name);
         }
     }
 

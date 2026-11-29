@@ -62,8 +62,8 @@ def serve(server):
     return server
 
 
-def start_server(app):
-    """Run the real live viewer in-process on a loopback port."""
+def start_server(app, **options):
+    """Run the real live viewer in-process on a loopback port; options go to serve_live."""
     ready, servers = threading.Event(), []
 
     def create(*args):
@@ -75,7 +75,9 @@ def start_server(app):
     with patch(
         "goodmorning.web.briefing_server.ThreadingHTTPServer", side_effect=create
     ):
-        threading.Thread(target=serve_live, args=(app, 0), daemon=True).start()
+        threading.Thread(
+            target=serve_live, args=(app, 0), kwargs=options, daemon=True
+        ).start()
         if not ready.wait(3):
             raise RuntimeError("Synthetic live viewer did not start")
     return servers[0]

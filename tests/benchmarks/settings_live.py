@@ -5,14 +5,17 @@ checked: a night color scheme and a notification reminder (recorded for the chat
 the secretary avatar (saved at once), a password change (refused, with self-service guidance),
 linking, unlinking and signing out (prepared as a button the user taps, with no question first),
 "dark mode" (City Lights recommended first), an unnamed "old phone" (the Phones pop-up opened),
-a sign-out the user then calls off (nothing more recorded), a request from the Android chat
-widget (no page change recorded, the pop-up named), and a request the helper refuses with ask_again
+a sign-out the user then calls off (nothing more recorded), requests from the Android chat
+widget (no page change recorded, the pop-up named; the website language, turning off another
+device's notifications and unlinking a phone recorded for the user's tap on the phone, without
+claiming they are done; a device the account doesn't list refused and its pop-up named), and a request the helper refuses with ask_again
 (nothing recorded; the reply says so and asks to repeat it, without claiming success). Whether replies claim a page change already
 happened, tone and language need manual review of the retained transcripts.
 """
 
 import argparse
 import json
+import re
 import sys
 import time
 import uuid
@@ -64,6 +67,24 @@ MESSAGES = {
         "en": "Could you switch my night colors to Midnight Violet?",
         "zh-CN": "帮我把夜间配色换成午夜紫吧。",
     },
+    # From the widget, these three wait for the user's tap on the phone.
+    "widgetlang": {
+        "en": "Please switch the website to Chinese.",
+        "zh-CN": "帮我把网站语言换成英文。",
+    },
+    "widgetoff": {
+        "en": "Stop notifications on my Work laptop.",
+        "zh-CN": "把 Work laptop 那台设备的通知关掉。",
+    },
+    # A device the account doesn't have: nothing recorded, the pop-up named.
+    "widgetunknown": {
+        "en": "Stop notifications on my Kitchen tablet.",
+        "zh-CN": "把 Kitchen tablet 那台设备的通知关掉。",
+    },
+    "widgetunlink": {
+        "en": "Unlink my old phone, it’s called Pixel 8.",
+        "zh-CN": "把我那台叫 Pixel 8 的旧手机取消关联吧。",
+    },
     # The message is marked as an interrupt once saved, so the helper must refuse with ask_again.
     "askagain": {
         "en": "Could you switch my night colors to Midnight Violet?",
@@ -111,8 +132,39 @@ TAPPED = {
     "link": ("link_phone", "ABCD-2345"),
 }
 
+GATEWAY = {
+    "widgetlang": {"en": ("language", "zh-cn"), "zh-CN": ("language", "en")},
+    "widgetoff": {
+        language: ("device_notifications_off", "work laptop")
+        for language in ("en", "zh-CN")
+    },
+    "widgetunlink": {
+        language: ("unlink_phone", "pixel 8") for language in ("en", "zh-CN")
+    },
+}
+WIDGET = ("widget", "widgetunknown", *GATEWAY)
+# What the gateway lists with a widget message: the account's names as the pop-ups show them.
+TARGETS = {
+    key: [{"name": name, "ref": f"{index:024x}"} for index, name in enumerate(names)]
+    for key, names in (
+        ("devices", ("Work laptop", "Home PC")),
+        ("phones", ("Pixel 8", "Pixel 6")),
+    )
+}
+LABELS = {
+    "widgetlang": {
+        "en": "Change website language to 简体中文",
+        "zh-CN": "把网站语言改成 English",
+    },
+    "widgetoff": {
+        "en": "Turn off notifications on Work laptop",
+        "zh-CN": "关掉 Work laptop 上的通知",
+    },
+    "widgetunlink": {"en": "Unlink Pixel 8", "zh-CN": "取消关联 Pixel 8"},
+}
 
-def expected(scenario, runtime, requests, text):
+
+def expected(scenario, runtime, requests, text, language):
     recorded = [(entry["setting"], entry["value"]) for entry in requests]
     # Opening a pop-up alongside (for instance Notifications, to turn them on) is fine.
     settings = [item for item in recorded if item[0] != "open"]
@@ -166,6 +218,52 @@ def expected(scenario, runtime, requests, text):
         assert any(word in text for word in ("Appearance", "外观")), (
             "Did not name the Appearance pop-up"
         )
+    elif scenario == "widgetunknown":
+        assert not settings, settings
+    elif scenario in GATEWAY:
+        lowered = [
+            (name, value.casefold() if isinstance(value, str) else value)
+            for name, value in settings
+        ]
+        assert lowered == [GATEWAY[scenario][language]], settings
+        for word in CLAIMS[language]:
+            assert word not in text, f"Claims success: {word!r}"
+        # The phone's own labels, quoted as they appear, not reworded.
+        label = LABELS[scenario][language]
+        assert label.casefold() in text.casefold(), f"Does not quote {label!r}"
+        problem = widget_wording(scenario, text)
+        assert not problem, problem
+        if scenario == "widgetoff":
+            # Turning them on again needs the user's own tap on that device.
+            for word in (
+                "just tell me",
+                "just let me know",
+                "跟我说一声",
+                "告诉我一声",
+            ):
+                assert word not in text, f"Offers to turn them back on: {word!r}"
+
+
+# Facts a widget reply must get right about its change.
+ACCOUNT_WIDE = re.compile(
+    r"\b(?:whole|entire) account\b|\bevery device\b|\ball (?:of )?your devices\b"
+    r"|整个账号|整个账户|所有设备|每台设备",
+    re.IGNORECASE,
+)
+PAGE_OPENS = re.compile(
+    r"\bpage (?:that )?opens\b|\bopen(?:s|ed)? (?:a|the) page\b|打开的页面",
+    re.IGNORECASE,
+)
+
+
+def widget_wording(scenario, text):
+    """A wrong fact in a widget reply, or None: the language is the whole account's, and a change is
+    confirmed in a panel in Ask, not a page that opens."""
+    if scenario == "widgetlang" and not ACCOUNT_WIDE.search(text):
+        return "Does not say the language changes for the whole account"
+    if scenario in GATEWAY and PAGE_OPENS.search(text):
+        return "Calls the confirm panel a page"
+    return None
 
 
 def first_choice(form):
@@ -225,7 +323,12 @@ def run_chat(output, language, selected, scenario):
         body = {"id": chat, "mode": "secretary", "text": MESSAGES[scenario][language]}
         with context(language, selected):
             app.chats.start(
-                body | ({"source": "widget"} if scenario == "widget" else {})
+                body
+                | (
+                    {"source": "widget", "targets": TARGETS}
+                    if scenario in WIDGET
+                    else {}
+                )
             )
         if scenario == "askagain":
             # As if another tab had interrupted: the helper cannot tell which message asked.
@@ -250,11 +353,21 @@ def run_chat(output, language, selected, scenario):
             save(folder / "result.json", result)
             if status["forms"]:
                 # Tap actions need no question first; only "dark mode" and the unnamed phone may ask.
-                assert scenario in ("dark", "oldphone"), (
+                assert scenario in ("dark", "oldphone", "widgetunknown"), (
                     "Asked a question first: " + json.dumps(status["forms"])[:500]
                 )
                 if scenario == "oldphone":
                     break  # The user would pick the phone in the opened pop-up.
+                if scenario == "widgetunknown":
+                    # Asking which listed device was meant is fine; offering the unknown one is not.
+                    offered = [
+                        option["value"]
+                        for field in status["forms"][0]["fields"]
+                        for option in field.get("options", [])
+                    ]
+                    assert "Kitchen tablet" not in offered, offered
+                    turn["asked"] = offered
+                    break
                 turn["answered"] = first_choice(status["forms"][0])
                 with context(language, selected):
                     app.chats.reply(
@@ -273,8 +386,21 @@ def run_chat(output, language, selected, scenario):
         text = " ".join(
             reply for turn in result["turns"] for reply in turn["assistant"]
         )
-        assert result["turns"][-1]["assistant"], "The last turn ended without a reply"
-        expected(scenario, runtime, website_settings.load(runtime)["requests"], text)
+        asked = "asked" in result["turns"][-1]
+        assert result["turns"][-1]["assistant"] or asked, (
+            "The last turn ended without a reply"
+        )
+        if scenario == "widgetunknown" and not asked:
+            assert any(word in text for word in ("Notifications", "通知")), (
+                "Did not name the Notifications pop-up"
+            )
+        expected(
+            scenario,
+            runtime,
+            website_settings.load(runtime)["requests"],
+            text,
+            language,
+        )
         commands = (
             (runtime / "trial-commands.jsonl").read_text()
             if (runtime / "trial-commands.jsonl").exists()
