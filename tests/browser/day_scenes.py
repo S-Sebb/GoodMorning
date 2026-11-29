@@ -25,6 +25,7 @@ from goodmorning.web.briefing_resources import Resources
 # to max(100vw, 160svh), centred, and right-anchored at 700 px and below.
 BIRDS = """birds => {
     const vw = document.documentElement.clientWidth, W = Math.max(vw, 1.6 * innerHeight), s = W / 1600, x0 = vw <= 700 ? vw - W : (vw - W) / 2;
+    const y0 = document.body.getBoundingClientRect().top + scrollY;  // The scene is the body's background, wherever the body starts.
     const rects = [];
     for (const node of document.body.querySelectorAll('*')) {
         if (!node.checkVisibility({visibilityProperty: true})) continue;  // Also skips a closed menu's panel.
@@ -39,7 +40,7 @@ BIRDS = """birds => {
     return birds.map(([bx, by, k]) => {
         let open = 0, covered = 0;
         for (let dx = -20; dx <= 20; dx += 5) for (const dy of [-6, -2, 2]) {
-            const x = x0 + (bx + dx * k) * s, y = (by + dy * k) * s;
+            const x = x0 + (bx + dx * k) * s, y = y0 + (by + dy * k) * s;
             if (x < 0 || x >= vw || y < 0 || y >= height) continue;
             under(x, y - scrollY) ? covered++ : open++;
         }
@@ -130,6 +131,22 @@ def check_briefing_page(browser):
                 assert "cut" not in places and (
                     "whole" in places or 700 < width < 1024
                 ), (width, places)
+                if width <= 390:
+                    # The saved offline copy has a shorter header; its flock must clear that header too.
+                    page.goto(f"http://127.0.0.1:{server.server_port}/offline/gm")
+                    page.evaluate(
+                        'document.documentElement.dataset.dayScheme = "morning-sky"'
+                    )
+                    places = page.evaluate(BIRDS, flocks[True])
+                    assert "cut" not in places and "whole" in places, (
+                        "offline",
+                        width,
+                        places,
+                    )
+                    page.goto(f"http://127.0.0.1:{server.server_port}/gm")
+                    page.evaluate(
+                        'document.documentElement.dataset.dayScheme = "morning-sky"'
+                    )
                 if width not in (1366, 390):
                     continue
                 page.evaluate(HIDE, True)

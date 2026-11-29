@@ -1039,3 +1039,6 @@ html[data-style="pixel"] :is(.board .briefing-section, .wx-stat, .wx-chart.combi
   .briefing-letter #quick-chat { bottom: calc(env(safe-area-inset-bottom) + 8px); }
 }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) { body.briefing-letter:has(#mobile-sections:not([hidden]))::after { transition: none; } }
+/* The offline copy has no Settings row above its header. On phones it keeps that row's 44 px, so its header sits
+   where the live page's does and the Morning Sky flock passes above the edition links, not through them. */
+@media (max-width: 700px) { body.briefing-letter:has(.offline-notice) { padding-top: 44px; } }
