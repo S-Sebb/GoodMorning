@@ -63,6 +63,17 @@
     <string name="ask_remove">移除 %1$s</string>
     <string name="ask_unreadable">没能读取“%1$s”。移除它，或者重新添加一次吧。</string>
     <string name="ask_failed_closed">消息没能发出去，在聊天小组件里重新写一遍吧。</string>
+    <string name="chat_confirm_row">%1$s · 点一下确认</string>
+    <string name="confirm_language">把网站语言改成 %1$s</string>
+    <string name="confirm_notifications_off">关掉 %1$s 上的通知</string>
+    <string name="confirm_unlink">取消关联 %1$s</string>
+    <string name="confirm_title">%1$s？</string>
+    <string name="confirm_body_language">整个账号都会换成这个语言，网站和应用都跟着变。</string>
+    <string name="confirm_body_notifications">那台设备不会再收到 GoodMorning 的通知。想再收到的话，在那台设备上重新打开就行。</string>
+    <string name="confirm_body_unlink">它的小组件会停止更新；想再用的话，需要重新关联。</string>
+    <string name="confirm_later">先不用</string>
+    <string name="confirm_done">改好了。</string>
+    <string name="confirm_failed">没有改动。可以再问一次，也可以在网站的外观、通知、手机或账号里改。</string>
     <string name="chat_unsent">未发送</string>
     <string name="chat_unsent_reply">你的消息没送到 %1$s：“%2$s”。点这里重新发送。</string>
     <string name="ask_resend">这条消息没发出去。检查一下，再发送吧。</string>

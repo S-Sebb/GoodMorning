@@ -3502,8 +3502,8 @@ class GatewayTests(GatewayFixture):
         self.assertEqual(status, 200)
         self.assertTrue(self.store.check_password("alice", "abcde1"))
 
-    def test_widget_settings_apply_only_through_the_widget_turns_one_time_claim(self):
-        from goodmorning.security import web_push
+    def test_widget_settings_change_only_on_the_users_tap_on_the_phone(self):
+        from goodmorning.security import app_link, web_push
         from goodmorning.web import website_settings
         from goodmorning.web.chat_actions import read_changes
 
@@ -3524,15 +3524,19 @@ class GatewayTests(GatewayFixture):
             token = self.gateway.widget_page(user or self.id, chat, identifier)
             return {
                 "id": identifier,
-                "text": "Hi",
+                "text": "Hi",  # Whatever the model chose, nothing changes without the tap.
                 "accepted": 1.0,
                 "source": "widget",
                 "page": hashlib.sha256(token.encode()).hexdigest(),
             }
 
-        def ask(request):
+        def ask(setting, value):
             keys = len(website_settings.load(runtime)["requests"])
-            return website_settings.change(runtime, session, f"k{keys}", request)
+            receipt = website_settings.change(
+                runtime, session, f"k{keys}", {"setting": setting, "value": value}
+            )
+            self.assertEqual(receipt["applies"], "user_tap")
+            return receipt["id"]
 
         def proxy(user, host, path, method, raw, headers, **_):
             if method == "GET":
@@ -3544,54 +3548,108 @@ class GatewayTests(GatewayFixture):
                 )
             seq = int(path.split("/")[-2])
             try:
-                result = website_settings.claim(
-                    runtime, chat, seq, json.loads(raw), state["chat"] == "idle"
-                )
+                if path.endswith("/applied"):
+                    result = website_settings.applied(
+                        runtime, chat, seq, json.loads(raw)
+                    )
+                else:
+                    result = website_settings.claim(
+                        runtime, chat, seq, json.loads(raw), state["chat"] == "idle"
+                    )
             except ValueError as error:
                 return 400, {}, json.dumps({"error": str(error)}).encode()
             return 200, {}, json.dumps(result).encode()
 
-        self.gateway.proxy = proxy
-        self.store.website_language(self.id, "en")
-        self.store.website_language(self.other, "en")
+        def offered():
+            # What the phone's sync shows as the row to tap, after any retry of a confirmed change.
+            status = json.loads(
+                proxy(self.id, "", "/api/chats/" + chat, "GET", None, {})[2]
+            )
+            self.gateway.widget_retry(self.id, chat, status)
+            return self.gateway.widget_confirmation(self.id, chat, status)
 
-        # The widget's message, sent through app_chat, carries only the gateway's token, hashed.
+        def tap(seq, user=None):
+            return self.gateway.app_confirm(
+                user or self.id, {"chat": chat, "seq": seq}
+            )[0]
+
+        def states():
+            return [
+                entry["state"] for entry in website_settings.changes(runtime, {session})
+            ]
+
+        self.gateway.proxy = proxy
+        for user in (self.id, self.other):
+            self.store.website_language(user, "en")
+
+        # The widget's message carries only the gateway's token for this account's turn.
         sent = []
         self.gateway.chat_message = lambda *args, **kwargs: (
             sent.append(args) or (202, {}, b"{}")
         )
-        self.gateway.app_chat(self.id, {"text": "中文", "chat": chat, "id": "e" * 32})
+        self.gateway.app_chat(self.id, {"text": "Hi", "chat": chat, "id": "e" * 32})
         token = self.gateway.widget_page(self.id, chat, "e" * 32)
         self.assertEqual(json.loads(sent[0][3])["page"], token)
         self.assertNotEqual(token, self.gateway.widget_page(self.other, chat, "e" * 32))
 
-        # Not while the reply runs, then once, and a replay changes nothing.
+        # Language on a "Hi" turn: offered as a row, never applied without the tap.
         turns(widget_turn("t1"))
-        ask({"setting": "language", "value": "zh-CN"})
+        seq = ask("language", "zh-CN")
+        self.assertEqual(
+            offered(), {"seq": seq, "setting": "language", "name": "简体中文"}
+        )
+        self.assertEqual(self.store.website_language(self.id), "en")
+        # Not while a reply runs; not from another account; then once; a replay changes nothing.
         state["chat"] = "running"
-        self.gateway.widget_settings(self.id, chat)
-        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual((offered(), tap(seq)), (None, 409))
         state["chat"] = "idle"
-        self.gateway.widget_settings(self.id, chat)
-        self.assertEqual(self.store.website_language(self.id), "zh-CN")
-        self.store.website_language(self.id, "en")
-        self.gateway.widget_settings(self.id, chat)
-        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual(tap(seq, user=self.other), 409)
         self.assertEqual(self.store.website_language(self.other), "en")
+        self.assertEqual(self.store.website_language(self.id), "en")
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(self.store.website_language(self.id), "zh-CN")
+        self.assertEqual((states()[-1], offered()), ("used", None))
+        self.store.website_language(self.id, "en")
+        self.assertEqual(tap(seq), 409)
+        self.assertEqual(self.store.website_language(self.id), "en")
 
-        # A turn the widget did not send, or one tied to another account, is never applied here.
+        # A turn tied to another account, or a forged token, never applies here.
         for forged in (
-            widget_turn("t2") | {"source": None},
             widget_turn("t2", user=self.other),
             widget_turn("t2") | {"page": hashlib.sha256(b"x" * 32).hexdigest()},
         ):
-            with self.subTest(forged=forged):
+            with self.subTest(forged=forged["page"][:8]):
                 turns(forged)
-                ask({"setting": "language", "value": "zh-CN"})
-                self.gateway.widget_settings(self.id, chat)
+                self.assertEqual(tap(ask("language", "zh-CN")), 409)
                 self.assertEqual(self.store.website_language(self.id), "en")
 
-        # Another device's notifications: only this account's single match, else left unclaimed.
+        # Lapsed after ten minutes; voided by an interrupting message.
+        turns(widget_turn("t3"))
+        seq = ask("language", "zh-CN")
+        with patch(
+            "goodmorning.web.website_settings.time.time",
+            return_value=time.time() + 11 * 60,
+        ):
+            self.assertEqual((offered(), tap(seq)), (None, 409))
+        seq = ask("language", "zh-CN")
+        website_settings.invalidate(runtime, chat)
+        self.assertEqual((offered(), tap(seq)), (None, 409))
+        self.assertEqual(self.store.website_language(self.id), "en")
+
+        # A failed write is neither done nor lost: the next sync applies the same request again.
+        seq = ask("language", "zh-CN")
+        original = self.store.website_language
+        with patch.object(
+            self.store, "website_language", side_effect=OSError("disk full")
+        ):
+            self.assertEqual(tap(seq), 503)
+        self.assertEqual(states()[-1], "applying")
+        self.assertEqual(original(self.id), "en")
+        self.assertIsNone(offered())  # The retry runs here.
+        self.assertEqual((original(self.id), states()[-1]), ("zh-CN", "used"))
+        self.store.website_language(self.id, "en")
+
+        # Another device's notifications, and unlinking: only this account's single match.
         keys = {
             "p256dh": web_push.public_key(self.store),
             "auth": web_push.b64(b"0123456789abcdef"),
@@ -3607,19 +3665,41 @@ class GatewayTests(GatewayFixture):
                 {"endpoint": "https://fcm.googleapis.com/" + endpoint, "keys": keys},
                 name,
             )
-        turns(widget_turn("t3"))
-        ask({"setting": "device_notifications_off", "value": "o"})  # Matches both.
-        ask({"setting": "device_notifications_off", "value": "work LAPTOP"})
-        self.gateway.widget_settings(self.id, chat)
+        for user, name in (
+            (self.id, "Pixel 8"),
+            (self.id, "Pixel 6"),
+            (self.other, "Pixel 8"),
+        ):
+            paired = app_link.pair(self.store, name)
+            app_link.confirm(self.store, user, paired["code"])
+            app_link.claim(self.store, paired["secret"])
+        ambiguous = ask(
+            "device_notifications_off", "o"
+        )  # Matches both of this account's.
+        self.assertIsNone(offered())
+        self.assertEqual(tap(ambiguous), 409)
+        seq = ask("device_notifications_off", "work LAPTOP")
+        self.assertEqual(offered()["name"], "Work laptop")
+        self.assertEqual(tap(seq), 200)
         self.assertEqual(
             [item["label"] for item in web_push.devices(self.store, self.id)],
             ["Home PC"],
         )
         self.assertEqual(len(web_push.devices(self.store, self.other)), 1)
-        states = [
-            entry["state"] for entry in website_settings.changes(runtime, {session})
-        ]
-        self.assertEqual(states[-2:], ["open", "used"])
+        seq = ask("unlink_phone", "pixel 8")
+        self.assertEqual(
+            offered(), {"seq": seq, "setting": "unlink_phone", "name": "Pixel 8"}
+        )
+        self.assertEqual(
+            len(app_link.links(self.store, self.id)), 2
+        )  # Not before the tap.
+        self.assertEqual(tap(seq), 200)
+        self.assertEqual(
+            [item["label"] for item in app_link.links(self.store, self.id)],
+            ["Pixel 6"],
+        )
+        self.assertEqual(len(app_link.links(self.store, self.other)), 1)
+        self.assertEqual(tap(seq), 409)
 
 
 if __name__ == "__main__":

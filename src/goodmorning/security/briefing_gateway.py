@@ -81,7 +81,7 @@ APP_UPLOAD_ROUTE = re.compile(r"/api/app/chat-uploads/[a-f0-9]{32}")
 # Only the gateway's own background work reaches these; browsers never can.
 # Reached only by the gateway itself: reminders, and the chat summary of the app-token-authenticated phone sync.
 INTERNAL_ROUTES = re.compile(
-    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check|/api/chats/[a-f0-9]{32}/dropped"
+    r"/api/briefing-reminders(?:/lines(?:/[a-f0-9]{32})?)?|/api/app-chat|/api/chat-uploads-check|/api/chats/[a-f0-9]{32}/(?:dropped|settings/[0-9]{1,9}/applied)"
 )
 QUEUE_KEY = "generation_queue"
 # Queued chat messages dropped before reaching their backend, until that backend has recorded them.
@@ -852,9 +852,6 @@ class Gateway:
                 urgency="high",
             )
         if chat:
-            threading.Thread(
-                target=self.widget_settings, args=(user, chat), daemon=True
-            ).start()
             return self.notify(
                 user,
                 "chat",
@@ -994,8 +991,9 @@ class Gateway:
         if not latest:
             return {}
         status = read("/api/chats/" + latest["id"])
-        # Normally applied when the reply ends (announce); this catches one the gateway missed.
-        self.widget_settings(user, latest["id"], status)
+        # A confirmed change whose write wasn't confirmed is retried; then the one awaiting a tap, if any.
+        self.widget_retry(user, latest["id"], status)
+        confirm = self.widget_confirmation(user, latest["id"], status)
         replies = [
             item
             for item in status.get("messages", [])
@@ -1006,34 +1004,38 @@ class Gateway:
             if replies
             else ""
         )
-        return {
-            "id": latest["id"],
-            "title": latest["title"],
-            "state": status.get("state"),
-            "unread": bool(latest.get("unread")),
-            "active": latest["active"],
-            "reply": text[:600],
-            # Tells two replies apart even when their text matches.
-            "reply_id": str(replies[-1].get("id", "")) if replies else "",
-        } | (
-            # A message that never reached the secretary, for the widget to offer again.
+        return (
             {
-                "undelivered": {
-                    "id": unsent["turn"],
-                    "text": unsent["text"],
-                    "attachments": [
-                        {
-                            key: file[key]
-                            for key in ("id", "name", "size", "removed")
-                            if key in file
-                        }
-                        for file in unsent["attachments"]
-                    ],
-                }
+                "id": latest["id"],
+                "title": latest["title"],
+                "state": status.get("state"),
+                "unread": bool(latest.get("unread")),
+                "active": latest["active"],
+                "reply": text[:600],
+                # Tells two replies apart even when their text matches.
+                "reply_id": str(replies[-1].get("id", "")) if replies else "",
             }
-            if (unsent := (status.get("messages") or [{}])[-1]).get("kind")
-            == "undelivered"
-            else {}
+            | ({"confirm": confirm} if confirm else {})
+            | (
+                # A message that never reached the secretary, for the widget to offer again.
+                {
+                    "undelivered": {
+                        "id": unsent["turn"],
+                        "text": unsent["text"],
+                        "attachments": [
+                            {
+                                key: file[key]
+                                for key in ("id", "name", "size", "removed")
+                                if key in file
+                            }
+                            for file in unsent["attachments"]
+                        ],
+                    }
+                }
+                if (unsent := (status.get("messages") or [{}])[-1]).get("kind")
+                == "undelivered"
+                else {}
+            )
         )
 
     def app_chat(self, user, body):
@@ -1088,102 +1090,199 @@ class Gateway:
         message = json.dumps([user, chat, turn]).encode()
         return hmac.new(bytes.fromhex(key), message, hashlib.sha256).hexdigest()[:32]
 
-    def widget_settings(self, user, chat, status=None):
-        """Applies the account-wide settings a chat widget turn asked for, once its reply has ended,
-        through the same one-time claim a page makes: the backend checks the turn's token, the
-        finished reply and that the request is still open."""
+    def widget_retry(self, user, chat, status):
+        """Applies again a widget change the user confirmed but whose write or report didn't finish."""
         try:
-            self._widget_settings(user, chat, status)
+            for item in self.widget_requests(status, ("applying",)):
+                self.widget_apply(user, chat, item)
         except Exception as error:  # noqa: BLE001
-            # A request left open stays visible on the website, and goes stale there.
+            # It is retried at the next sync, and shows as not changed once its window passes.
             logging.getLogger(__name__).warning(
-                "Widget settings check failed (%s)", type(error).__name__
+                "Widget settings retry failed (%s)", type(error).__name__
             )
 
-    def _widget_settings(self, user, chat, status):
+    def chat_status(self, user, chat):
+        code, _, raw = self.proxy(
+            user, next(iter(self.hosts)), "/api/chats/" + chat, "GET", None, {}
+        )
+        if code != 200:
+            raise ValueError("Conversation unavailable")
+        return json.loads(raw)
+
+    @staticmethod
+    def widget_requests(status, states=("open",)):
+        """Requests from widget turns in a conversation whose reply has ended."""
         from goodmorning.web.website_settings import WIDGET
 
-        host = next(iter(self.hosts))
-        if status is None:
-            code, _, raw = self.proxy(user, host, "/api/chats/" + chat, "GET", None, {})
-            if code != 200:
-                return
-            status = json.loads(raw)
         if status.get("state") != "idle":
-            return
-        for item in status.get("messages", []):
-            action = item.get("action") or {}
-            if (
-                action.get("target") != "setting"
-                or action.get("source") != "widget"
-                or action.get("state") != "open"
-                or action.get("setting") not in WIDGET
-            ):
-                continue
-            try:
-                # Resolved first: a change that can't apply (no single matching device) stays
-                # unclaimed, and the website's card says it was not changed once it goes stale.
-                change = self.account_setting(user, action["setting"], action["value"])
-            except ValueError as error:
-                logging.getLogger(__name__).warning(
-                    "Widget setting %s not applied: %s", action["setting"], error
-                )
-                continue
-            body = {
-                "setting": action["setting"],
-                "page": self.widget_page(user, chat, item["from_turn"]),
-                "tap": False,
-            }
+            return []
+        return [
+            item
+            for item in status.get("messages", [])
+            if (action := item.get("action") or {}).get("target") == "setting"
+            and action.get("source") == "widget"
+            and action.get("state") in states
+            and action.get("setting") in WIDGET
+        ]
+
+    def widget_apply(self, user, chat, item):
+        """Claims one widget request through the backend with its turn's own token, only on the user's
+        tap, applies exactly what was claimed, and reports whether the write succeeded. Returns what
+        changed, or None when nothing did. A failed write or a lost report leaves it `applying`, so the
+        same request can be applied again; the write sets a fixed value, so a retry does no harm."""
+        action = item["action"]
+        host = next(iter(self.hosts))
+        page = self.widget_page(user, chat, item["from_turn"])
+
+        def post(route, body):
             code, _, raw = self.proxy(
                 user,
                 host,
-                f"/api/chats/{chat}/settings/{action['seq']}/claim",
+                f"/api/chats/{chat}/settings/{action['seq']}/{route}",
                 "POST",
                 json.dumps(body).encode(),
                 {},
+                internal=route == "applied",
             )
-            claimed = json.loads(raw) if code == 200 else {}
-            # Only the exact request resolved above, consumed once by the backend.
-            if claimed.get("claimed") and (
-                claimed["seq"],
-                claimed["setting"],
-                claimed["value"],
-            ) == (action["seq"], action["setting"], action["value"]):
-                change()
+            return json.loads(raw) if code == 200 else {}
+
+        try:
+            change, target = self.account_setting(
+                user, action["setting"], action["value"]
+            )
+        except ValueError as error:
+            # No single match any more: an open request lapses; a confirmed one is given up.
+            logging.getLogger(__name__).warning(
+                "Widget setting %s not applied: %s", action["setting"], error
+            )
+            if action["state"] == "applying":
+                post(
+                    "applied", {"setting": action["setting"], "page": page, "ok": False}
+                )
+            return None
+        claimed = post(
+            "claim", {"setting": action["setting"], "page": page, "tap": True}
+        )
+        # Only the exact request resolved above.
+        if not claimed.get("claimed") or (
+            claimed["seq"],
+            claimed["setting"],
+            claimed["value"],
+        ) != (action["seq"], action["setting"], action["value"]):
+            return None
+        # A failed write raises and leaves it `applying`: another tap or the next sync tries it again.
+        change()
+        post("applied", {"setting": action["setting"], "page": page, "ok": True})
+        return target
 
     def account_setting(self, user, setting, value):
-        """What the pop-up's own control does for an account-wide setting, ready to run."""
+        """What the pop-up's own control does for an account-wide setting, ready to run, and its target's name."""
         if setting == "language":
             selected = ui.language(value)
-            return lambda: self.accounts.website_language(user, selected)
-        # device_notifications_off: the pop-up's list of devices with notifications, matched like the page.
+            # Named in its own language, as the Account pop-up lists it.
+            return lambda: self.accounts.website_language(user, selected), {
+                "en": "English",
+                "zh-CN": "简体中文",
+            }[selected]
         kinds = web_push.KINDS
-        listed = [
-            (item["label"], {"device": item["id"]}, item)
-            for item in web_push.devices(self.accounts, user)
-        ] + [
-            (item["label"], {"link": item["id"]}, item)
-            for item in app_link.links(self.accounts, user)
-            if item["notifies"] and any(item["settings"].get(kind) for kind in kinds)
-        ]
+        links = app_link.links(self.accounts, user)
+        if setting == "unlink_phone":
+            link = self.named(((item["label"], item) for item in links), value)
+            return lambda: app_link.unlink(self.accounts, user, link["id"]), link[
+                "label"
+            ]
+        # device_notifications_off: the pop-up's list of devices with notifications.
+        item = self.named(
+            [(item["label"], item) for item in web_push.devices(self.accounts, user)]
+            + [
+                (item["label"], {**item, "link": True})
+                for item in links
+                if item["notifies"]
+                and any(item["settings"].get(kind) for kind in kinds)
+            ],
+            value,
+        )
+        if item.get("link") is True:
+            return lambda: app_link.settings(
+                self.accounts,
+                user,
+                item["id"],
+                {**item["settings"], **dict.fromkeys(kinds, False)},
+            ), item["label"]
+        return lambda: web_push.unsubscribe(
+            self.accounts, user, identifier=item["id"]
+        ), item["label"]
+
+    @staticmethod
+    def named(listed, value):
+        """The one listed item called value, matched like the page: ignoring case and spacing, and a
+        unique part of the name is enough."""
 
         def name(text):
             return "".join(unicodedata.normalize("NFKC", text).lower().split())
 
-        exact = [entry for entry in listed if name(entry[0]) == name(value)]
-        matches = exact or [entry for entry in listed if name(value) in name(entry[0])]
+        listed = list(listed)
+        exact = [item for label, item in listed if name(label) == name(value)]
+        matches = exact or [
+            item for label, item in listed if name(value) in name(label)
+        ]
         if len(matches) != 1:
-            raise ValueError(f"{len(matches)} devices match")
-        _, place, item = matches[0]
-        if "device" in place:
-            return lambda: web_push.unsubscribe(
-                self.accounts, user, identifier=place["device"]
+            raise ValueError(f"{len(matches)} match")
+        return matches[0]
+
+    def widget_confirmation(self, user, chat, status):
+        """The newest change asked for from the widget, for the phone to show as a row to tap once its
+        reply has ended, naming the one target it would change."""
+        for item in reversed(self.widget_requests(status)):
+            action = item["action"]
+            try:
+                _, name = self.account_setting(user, action["setting"], action["value"])
+            except ValueError:
+                continue  # No single device by that name: it lapses, and the website card says so.
+            return {"seq": action["seq"], "setting": action["setting"], "name": name}
+        return None
+
+    def app_confirm(self, user, body):
+        """The user's own tap on the phone's confirm button: the confirmation for that one request."""
+        from goodmorning.web.briefing_chat import identifier as chat_id
+
+        if (
+            set(body) != {"chat", "seq"}
+            or not isinstance(body["seq"], int)
+            or isinstance(body["seq"], bool)
+        ):
+            raise ValueError("Invalid confirmation")
+        chat = chat_id(body["chat"])
+        status = self.chat_status(user, chat)
+        item = next(
+            (
+                item
+                for item in self.widget_requests(status)
+                if item["action"]["seq"] == body["seq"]
+            ),
+            None,
+        )
+        try:
+            name = item and self.widget_apply(user, chat, item)
+        except Exception as error:  # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "Widget setting write failed (%s)", type(error).__name__
             )
-        return lambda: app_link.settings(
-            self.accounts,
-            user,
-            place["link"],
-            {**item["settings"], **dict.fromkeys(kinds, False)},
+            return (
+                503,
+                {"Content-Type": "application/json"},
+                json.dumps({"error": "try_again"}).encode(),
+            )
+        if not name:
+            return (
+                409,
+                {"Content-Type": "application/json"},
+                json.dumps({"error": "not_changed"}).encode(),
+            )
+        return (
+            200,
+            {"Content-Type": "application/json"},
+            json.dumps({"changed": name}).encode(),
         )
 
     def app_note(self, user, body):
@@ -2825,6 +2924,7 @@ def handler_for(gateway):
             handler = {
                 "/api/app/generate": gateway.app_generate,
                 "/api/app/chat": gateway.app_chat,
+                "/api/app/confirm": gateway.app_confirm,
                 "/api/app/note": gateway.app_note,
                 "/api/app/notes/sort": gateway.app_sort,
                 "/api/app/schedule/tick": gateway.app_tick,
@@ -3396,6 +3496,7 @@ def handler_for(gateway):
                     "/api/app/pair",
                     "/api/app/signin",
                     "/api/app/chat",
+                    "/api/app/confirm",
                     "/api/app/generate",
                     "/api/app/note",
                     "/api/app/notes/sort",

@@ -232,6 +232,11 @@ class ChatTests(unittest.TestCase):
         from goodmorning.web import website_settings
 
         self.start()
+        session = self.chats.get(self.id)["session"]
+        # Asked for in answer to the first message, still unclaimed when another message interrupts.
+        website_settings.change(
+            self.root, session, "k0", {"setting": "language", "value": "zh-CN"}
+        )
         busy = {"state": "running", "permissions": []}
         with patch.object(self.chats, "status", return_value=busy):
             self.chats.send(
@@ -240,8 +245,15 @@ class ChatTests(unittest.TestCase):
             )
         newest = self.chats.get(self.id)["turns"][-1]
         self.assertEqual((newest["interrupt"], newest["page"]), (True, "e" * 64))
+        # No one can tell which message the earlier request answers any more: it is void.
+        self.assertEqual(
+            [
+                entry["state"]
+                for entry in website_settings.changes(self.root, {session})
+            ],
+            ["stale"],
+        )
         # The helper cannot tell which message asked, so it changes nothing.
-        session = self.chats.get(self.id)["session"]
         with self.assertRaisesRegex(ValueError, "^ask_again"):
             website_settings.change(
                 self.root, session, "k1", {"setting": "night_scheme", "value": "starry"}

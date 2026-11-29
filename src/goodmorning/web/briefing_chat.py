@@ -984,6 +984,13 @@ class Chats:
         except Exception:
             return True
 
+    def setting_applied(self, chat, seq, body):
+        """The gateway's report on a widget request it claimed and wrote."""
+        from goodmorning.web import website_settings
+
+        self.get(chat)
+        return website_settings.applied(self.runtime, chat, seq, body)
+
     def claim_setting(self, chat, seq, body):
         """A page's one-time claim of a website settings request, refused until its reply has finished."""
         from goodmorning.web import website_settings
@@ -1074,6 +1081,10 @@ class Chats:
                 | ({"interrupt": True} if busy else {})
             )
             item["turns"].append(turn)
+            if busy:
+                from goodmorning.web import website_settings
+
+                website_settings.invalidate(self.runtime, chat)
             for entry in item.get("questions", []):
                 if entry.get("parked") and "answer" not in entry:
                     entry.setdefault("skipped", request)
@@ -1831,6 +1842,10 @@ class Chats:
                 | mark
                 | ({"interrupt": True} if session and self.engine_busy(item) else {})
             )
+            if item["turns"][-1].get("interrupt"):
+                from goodmorning.web import website_settings
+
+                website_settings.invalidate(self.runtime, chat)
             question["answer"] = answer
             question.pop("unsent", None)
             item["state"] = "starting"

@@ -1,8 +1,8 @@
 """Emulator check for the chat widget's conversation restore (#352), Ask's attachments (#351), a message
-that was never sent (#406) and a website language change asked for from the widget (#401), against a
-local fake server.
+that was never sent (#406) and settings changes asked for from the widget, each confirmed by a tap (#401),
+against a local fake server.
 
-    python tests/android/widget_chat.py --serial emulator-5554 [--only restore|attachments|unsent|language]
+    python tests/android/widget_chat.py --serial emulator-5554 [--only restore|attachments|unsent|confirm]
 
 Needs a booted emulator (yanglab16: `android-emu`) and JDK 17 (`JAVA_HOME`). It builds and installs the debug
 APK, whose debug-only overlay allows plain HTTP to the emulator host (10.0.2.2) and adds the TestHooks
@@ -53,6 +53,7 @@ class Fake:
         self.widgets = "day"
         self.uploads = []  # (id, name, body, status)
         self.sent = []  # /api/app/chat bodies
+        self.confirms = []  # /api/app/confirm bodies
         self.requests = []
         self.lock = threading.Lock()
 
@@ -125,6 +126,18 @@ class Fake:
                     ):  # A new message replaces one that wasn't sent, as on the server.
                         fake.chat.pop("undelivered", None)
                     return self.reply({"chat": CHAT})
+                if path == "/api/app/confirm":
+                    # As the gateway: the request the row showed, once; it then leaves the summary.
+                    confirm = json.loads(body)
+                    fake.confirms.append(confirm)
+                    shown = (fake.chat or {}).pop("confirm", None)
+                    if not shown or shown["seq"] != confirm["seq"]:
+                        self.send_response(409)
+                        self.send_header("Content-Length", "0")
+                        return self.end_headers()
+                    if shown["setting"] == "language":
+                        fake.language = "zh-CN" if shown["name"] == "简体中文" else "en"
+                    return self.reply({"changed": shown["name"]})
                 if path == "/api/app/pair" and self.command == "POST":
                     return self.reply(
                         {"code": "TEST-0001", "secret": "s" * 32, "expires": 600}
@@ -735,64 +748,133 @@ def unsent(device, fake, check):
             )
 
 
-def language(device, fake, check):
-    """The website language asked for from Ask (#401): the message goes out as typed, and once the gateway
-    applies the change after the reply (simulated here), the widget follows it at the next sync."""
-    fake.language = "en"
-    fake.sent.clear()
-    fake.chat = {
-        "id": CHAT,
-        "title": "Trip plan",
-        "state": "idle",
-        "unread": False,
-        "active": time.time() - 60,
-        "reply": REPLY,
-        "reply_id": "m1",
-    }
-    device.hook("--ez sync true")
-    time.sleep(3)
-    device.home()
-    composer = device.find(lambda text: text == ASK_TEXT["en"]["composer"])
-    if composer:
-        device.tap(composer)
-    time.sleep(2)
-    box = next((node for node in device.nodes() if node[7].endswith(":id/text")), None)
-    if box:
-        device.tap(box)
-        device.shell("input text 'Switch%sthe%swebsite%sto%sChinese'")
-        device.shell("input keyevent KEYCODE_ESCAPE")
-        time.sleep(1)
-    send = device.find(lambda text: text == ASK_TEXT["en"]["send"], timeout=5)
-    if send:
-        device.tap(send)
-    deadline = time.time() + 20
-    while time.time() < deadline and not fake.sent:
-        time.sleep(1)
-    check(
-        "Ask sends the language request to the latest conversation",
-        bool(fake.sent)
-        and fake.sent[0].get("text") == "Switch the website to Chinese"
-        and fake.sent[0].get("chat") == CHAT,
-        f"sent {fake.sent}",
-    )
-    # What the gateway does once the reply ends: the account's language changes.
+CONFIRM = {
+    # language, setting, target, row label, Done
+    "en": [
+        ("language", "简体中文", "Change website language to 简体中文", "Done."),
+        (
+            "device_notifications_off",
+            "Work laptop",
+            "Turn off notifications on Work laptop",
+            "Done.",
+        ),
+        ("unlink_phone", "Pixel 8", "Unlink Pixel 8", "Done."),
+    ],
+    "zh-CN": [
+        ("language", "English", "把网站语言改成 English", "改好了。"),
+        ("unlink_phone", "Pixel 8", "取消关联 Pixel 8", "改好了。"),
+    ],
+}
+ROW = {"en": "{} · Tap to confirm", "zh-CN": "{} · 点一下确认"}
+TITLE = {"en": "{}?", "zh-CN": "{}？"}
+LATER = {"en": "Not now", "zh-CN": "先不用"}
+
+
+def confirm(device, fake, check):
+    """A change asked for from the widget (#401), in each website language: a row under the reply names it, Ask
+    opens with its panel, Not now sends nothing, and only the button sends the one confirmation."""
+    seq = 0
+    for language, cases in CONFIRM.items():
+        for setting, name, label, done in cases:
+            seq += 1
+            tag = f"{'zh' if language != 'en' else 'en'}-{setting.split('_')[0]}"
+            fake.language = language
+            fake.confirms.clear()
+            fake.chat = {
+                "id": CHAT,
+                "title": "Trip plan",
+                "state": "idle",
+                "unread": False,
+                "active": time.time() - 60,
+                "reply": REPLY,
+                "reply_id": f"m{seq}",
+                "confirm": {"seq": seq, "setting": setting, "name": name},
+            }
+
+            def open_panel():
+                device.hook("--ez sync true")
+                time.sleep(3)
+                device.home()
+                row = device.find(lambda text: text == ROW[language].format(label))
+                if row:
+                    device.tap(row)
+                title = device.find(
+                    lambda text: text == TITLE[language].format(label), timeout=10
+                )
+                return row, title
+
+            row, title = open_panel()
+            device.screenshot(f"confirm-panel-{tag}")
+            check(
+                f"widget ({tag}) shows the row, and Ask opens with its confirmation",
+                row is not None and title is not None,
+                f"saw {device.texts()[:10]}",
+            )
+            if not title:
+                device.shell("input keyevent KEYCODE_BACK")
+                continue
+            later = device.find(lambda text: text == LATER[language], timeout=5)
+            if later:
+                device.tap(later)
+            gone = (
+                device.find(
+                    lambda text: text == TITLE[language].format(label), timeout=3
+                )
+                is None
+            )
+            time.sleep(1)
+            check(
+                f"Not now ({tag}) closes the panel and sends nothing",
+                later is not None and gone and not fake.confirms,
+            )
+            device.shell("input keyevent KEYCODE_BACK")
+            if setting == "language" and language == "en":
+                device.home()
+                device.screenshot(f"confirm-row-{tag}")
+            _, title = open_panel()
+            button = next(
+                (
+                    node
+                    for node in device.nodes()
+                    if node[7].endswith(":id/confirm_apply") and node[0] == label
+                ),
+                None,
+            )
+            if button:
+                device.tap(button)
+            result = device.find(lambda text: text == done, timeout=15)
+            check(
+                f"the button ({tag}) sends the one confirmation and says it is done",
+                button is not None
+                and result is not None
+                and fake.confirms == [{"chat": CHAT, "seq": seq}],
+                f"confirms {fake.confirms}; saw {device.texts()[:10]}",
+            )
+            device.shell("input keyevent KEYCODE_BACK")
+            device.home()
+            stale = device.find(
+                lambda text: text == ROW[language].format(label), timeout=5
+            )
+            check(f"the row ({tag}) is gone once confirmed", stale is None)
+            if setting == "language":
+                composer = ASK_TEXT["zh-CN" if language == "en" else "en"]["composer"]
+                shown = device.find(lambda text: text == composer, timeout=10)
+                check(
+                    f"widget ({tag}) follows the language confirmed from it",
+                    shown is not None,
+                    f"saw {device.texts()[:8]}",
+                )
+    # Leave the next language's row screenshot in place: one row in Chinese too.
     fake.language = "zh-CN"
     fake.chat = {
         **fake.chat,
-        "reply": "正在把网站换成简体中文。",
-        "reply_id": "m2",
-        "active": time.time(),
+        "confirm": {"seq": seq + 1, "setting": "unlink_phone", "name": "Pixel 8"},
     }
     device.hook("--ez sync true")
     time.sleep(3)
     device.home()
-    shown = device.find(lambda text: text == ASK_TEXT["zh-CN"]["composer"])
-    device.screenshot("language-widget-zh")
-    check(
-        "widget follows the website language changed from the widget",
-        shown is not None,
-        "" if shown else f"saw {device.texts()[:10]}",
-    )
+    device.screenshot("confirm-row-zh-unlink")
+    fake.chat.pop("confirm")
 
 
 def fresh_app(device, apk, origin):
@@ -878,7 +960,7 @@ def main():
     )
     parser.add_argument(
         "--only",
-        choices=("restore", "attachments", "unsent", "language"),
+        choices=("restore", "attachments", "unsent", "confirm"),
         help="run one group of checks",
     )
     arguments = parser.parse_args()
@@ -954,9 +1036,9 @@ def main():
             attachments(device, fake, check)
         if arguments.only in (None, "unsent"):
             unsent(device, fake, check)
-        if arguments.only in (None, "language"):
-            language(device, fake, check)
-        if arguments.only in ("attachments", "unsent", "language"):
+        if arguments.only in (None, "confirm"):
+            confirm(device, fake, check)
+        if arguments.only in ("attachments", "unsent", "confirm"):
             return report()
 
         def prepare(chat, ago):

@@ -2679,6 +2679,16 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(
                         app.chats.claim_setting(setting[1], int(setting[2]), body)
                     )
+                applied = re.fullmatch(
+                    r"/api/chats/([a-f0-9]{32})/settings/([0-9]{1,9})/applied", path
+                )
+                if applied:
+                    # Only the gateway applies widget requests; a page never reports one.
+                    if not gateway_key:
+                        return self.respond({"error": "Forbidden"}, 403)
+                    return self.respond(
+                        app.chats.setting_applied(applied[1], int(applied[2]), body)
+                    )
                 chat_seen = re.fullmatch(r"/api/chats/([a-f0-9]{32})/seen", path)
                 if chat_seen:
                     return self.respond(app.chats.seen(chat_seen[1]))

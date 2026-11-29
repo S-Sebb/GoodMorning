@@ -9,7 +9,9 @@ minutes, and applies it through the same pop-up controls and checked routes as a
 phone, unlinking one and signing out are never applied by the page: the request becomes a button
 the user taps, which is the confirmation, and a link code must be one the user typed. A turn sent
 from the phone's chat widget has no page: the gateway holds its token instead and applies the
-account-wide changes it stores itself (WIDGET) once the reply ends.
+account-wide changes it stores itself (WIDGET) only on the user's tap of the phone's own confirm
+button, then reports whether its write succeeded (`applied`); until then the change is not done.
+A message that interrupts a running reply voids the conversation's unclaimed requests.
 """
 
 import argparse
@@ -50,8 +52,9 @@ POP_UPS = (
 )
 # Applied only when the user taps the card's button.
 TAP = ("link_phone", "unlink_phone", "sign_out")
-# Stored by the gateway, which applies them itself for a turn sent from the chat widget.
-WIDGET = ("language", "device_notifications_off")
+# Stored by the gateway, which applies them for a turn sent from the chat widget, each only on the
+# user's tap of the phone's own confirm button.
+WIDGET = ("language", "device_notifications_off", "unlink_phone")
 
 
 def encode(value):
@@ -317,9 +320,9 @@ def receipt(entry, repeated=False):
         return result | {"applies": "account"}
     if entry.get("source") == "widget":
         return result | {
-            "applies": "gateway",
-            "next": "GoodMorning applies this for the whole account after your reply ends; the widget "
-            "shows no outcome. Word it as in progress; do not claim it already changed.",
+            "applies": "user_tap",
+            "next": "Once your reply ends, the chat widget shows a row to tap and then a button that "
+            "does this. Ask them to tap it; nothing changes until they do. Do not say it is done.",
         }
     if setting in TAP:
         return result | {
@@ -365,14 +368,37 @@ def avatar_upload(runtime, turn, value):
 
 
 def state(entry, now=None):
-    """How the chat page may treat a request: open, used (claimed once) or stale."""
+    """How the chat page may treat a request: open, used (claimed once) or stale. A widget request
+    is used only once the gateway's write succeeded; claimed without that it is still applying,
+    and failed once the gateway gave up or the claim window passed."""
+    late = (now or time.time()) - entry["created"] > CLAIM_SECONDS
     if entry["setting"].startswith("avatar"):
         return "saved"
+    if entry.get("source") == "widget" and entry.get("claimed"):
+        if entry.get("applied"):
+            return "used"
+        return "failed" if entry.get("failed") or late else "applying"
     if entry.get("claimed"):
         return "used"
-    return (
-        "stale" if (now or time.time()) - entry["created"] > CLAIM_SECONDS else "open"
-    )
+    return "stale" if late or entry.get("void") else "open"
+
+
+def invalidate(runtime, chat):
+    """A message that interrupted a running reply: no one can tell which message an earlier request
+    answers any more, so the conversation's unclaimed requests are voided and must be asked again."""
+    with runtime_lock(runtime, ".website-settings.lock", wait=2):
+        data = load(runtime)
+        changed = False
+        for entry in data["requests"]:
+            if (
+                entry.get("chat") == chat
+                and not entry.get("claimed")
+                and not entry.get("void")
+            ):
+                entry["void"] = time.time()
+                changed = True
+        if changed:
+            store(runtime, data)
 
 
 def claim(runtime, chat, seq, body, finished):
@@ -407,18 +433,22 @@ def claim(runtime, chat, seq, body, finished):
             entry["page"], page_hash(body["page"])
         ):
             raise ValueError("Only the page that sent this message can apply it")
-        if body["tap"] != (entry["setting"] in TAP):
+        # Every change asked for from the widget waits for the user's tap on the phone.
+        tapped = entry["setting"] in TAP or entry.get("source") == "widget"
+        if body["tap"] != tapped:
             raise ValueError(
                 "This change is applied only by a tap on its button"
-                if entry["setting"] in TAP
+                if tapped
                 else "Invalid settings claim"
             )
         if not finished:
             return {"claimed": False, "state": "running"}
         current = state(entry)
-        if current != "open":
+        # The gateway may retry a widget request it claimed but whose write it has not confirmed:
+        # its writes set a fixed value, so applying twice is the same as once.
+        if current != "open" and current != "applying":
             return {"claimed": False, "state": current}
-        entry["claimed"] = time.time()
+        entry.setdefault("claimed", time.time())
         store(runtime, data)
         return {
             "claimed": True,
@@ -426,6 +456,40 @@ def claim(runtime, chat, seq, body, finished):
             "setting": entry["setting"],
             "value": entry["value"],
         }
+
+
+def applied(runtime, chat, seq, body):
+    """The gateway's report on a widget request it claimed: its write succeeded (`ok`), or it gave up."""
+    if (
+        set(body) != {"setting", "page", "ok"}
+        or not isinstance(body["setting"], str)
+        or not isinstance(body["page"], str)
+        or not isinstance(body["ok"], bool)
+    ):
+        raise ValueError("Invalid settings report")
+    with runtime_lock(runtime, ".website-settings.lock", wait=2):
+        data = load(runtime)
+        entry = next(
+            (
+                item
+                for item in data["requests"]
+                if item["seq"] == seq and item.get("chat") == chat
+            ),
+            None,
+        )
+        if (
+            entry is None
+            or entry["setting"] != body["setting"]
+            or entry.get("source") != "widget"
+            or not entry.get("claimed")
+            or not entry.get("page")
+            or not hmac.compare_digest(entry["page"], page_hash(body["page"]))
+        ):
+            raise ValueError("Unknown settings request")
+        if not entry.get("applied") and not entry.get("failed"):
+            entry["applied" if body["ok"] else "failed"] = time.time()
+            store(runtime, data)
+        return {"state": state(entry)}
 
 
 def changes(runtime, owners):
