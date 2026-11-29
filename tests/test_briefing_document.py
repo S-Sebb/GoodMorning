@@ -457,6 +457,30 @@ class DocumentTests(unittest.TestCase):
             "",
             "Weather tomorrow",
         ]
+        likely_rain = [
+            "weather",
+            [["outlook", 4, 12, "rain", ["likely", "rain"], None, None, [["jacket"]]]],
+            "",
+            "Weather tomorrow",
+        ]
+        frozen = [
+            "weather",
+            [["outlook", -4, 3, "cloud", ["dry"], None, "ice", [["warm-coat"]]]],
+            "",
+            "Weather tomorrow",
+        ]
+        warm = [
+            "weather",
+            [
+                [
+                    "weather",
+                    [["temperature", "22°C", "Light clothes."]],
+                    {**frame, "hours": [[22, 10, 20]] * 18},
+                ]
+            ],
+            "",
+            "Weather",
+        ]
         for words, sections in (
             (
                 ("Team check-in at 9:30am, rain from 15:00", "Good morning."),
@@ -476,6 +500,16 @@ class DocumentTests(unittest.TestCase):
             (("明天晴天适合出门", "晚上好。"), [sunny]),
             (("Dry today", "Good morning."), [drizzle]),
             (("4–12° tomorrow", "Good evening."), [unknown]),
+            # A minus sign or dash still names the published temperature.
+            (("Down to −4°C tomorrow", "Good evening."), [frozen]),
+            (("明天最低 −4 度", "晚上好。"), [frozen]),
+            # "No rain" holds only when every hour ahead is dry; "no snow" holds on a rain-only day.
+            (("No rain today", "Good morning."), [drizzle]),
+            (("今天不下雨", "早上好。"), [drizzle]),
+            (("No snow tomorrow", "Good evening."), [likely_rain]),
+            (("明天不下雪", "晚上好。"), [likely_rain]),
+            (("Cool morning, rain from 15:00", "Good morning."), [weather]),
+            (("午后暖和", "早上好。"), [warm]),
         ):
             with self.subTest(words=words):
                 headline(words, sections)
@@ -494,6 +528,18 @@ class DocumentTests(unittest.TestCase):
             (("明天晴天适合出门", "晚上好。"), [dry]),
             (("Rain likely tomorrow", "Good evening."), [unknown]),
             (("明天有雨", "晚上好。"), [unknown]),
+            # Both ends of a range are named temperatures.
+            (("25–12° tomorrow", "Good evening."), [dry]),
+            (("明天 25 到 12 度", "晚上好。"), [dry]),
+            (("No rain today", "Good morning."), [weather]),
+            (("今天不下雨", "早上好。"), [weather]),
+            # 09:30 is the appointment, not when the rain starts (15:00).
+            (("Rain from 09:30", "Good morning."), [weather, schedule]),
+            (("9点半开始下雨", "早上好。"), [weather, schedule]),
+            (("Stormy tomorrow", "Good evening."), [dry]),
+            (("Cool morning", "Good morning."), [failed]),
+            (("午后暖和", "早上好。"), [failed]),
+            (("Warm afternoon", "Good morning."), [weather]),
         ):
             with self.subTest(words=words), self.assertRaises(ValueError):
                 headline(words, sections)
