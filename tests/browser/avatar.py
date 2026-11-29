@@ -380,7 +380,13 @@ def check_layout_alignment(browser, address, artifacts):
         ), (width, bounds)
         # The secretary conversation has its own compact gutters: 64px on
         # tablets and 12px on phones.
-        if width > 1000:
+        if width >= 1232:
+            # Wide screens centre the briefing column and its header rows, as in the Glance design (#372).
+            assert abs(bounds["/gm"][0] - (width - bounds["/gm"][1])) < 1, (
+                width,
+                bounds,
+            )
+        elif width > 1000:
             # Shared navigation and the left edge stay put between pages; the briefing column alone ends
             # earlier, leaving the corner to the quick chat launcher that /chat does not have (#259, #274).
             assert (

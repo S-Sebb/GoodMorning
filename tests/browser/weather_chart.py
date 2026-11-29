@@ -21,7 +21,16 @@ from support import TEMP_ROOT, scale_text, start_server
 from goodmorning.briefings.briefing_document import encode, parse, source_path
 
 # Width and text scale; 360 px at 130% is the smallest phone with enlarged text.
-SIZES = ((360, 1.3), (390, 1), (768, 1), (1024, 1), (1440, 1))
+SIZES = (
+    (360, 1.3),
+    (390, 1),
+    (768, 1),
+    (1024, 1),
+    (1280, 1),
+    (1366, 1),
+    (1440, 1),
+    (1920, 1),
+)
 SCHEMES = [
     ("gm", day)
     for day in (
@@ -47,6 +56,8 @@ ROWS = """() => [...document.querySelectorAll('.wx-chart .wx-row')].map(row => [
 RANGE = """() => [document.querySelector('.wx-stat.temp .wx-big').textContent, document.querySelector('.wx-stat.temp .wx-status').textContent,
     Object.fromEntries([...document.querySelectorAll('.wx-mark')].map(mark => [mark.classList[1],
         document.querySelector('.wx-values').children[Math.round(parseFloat(mark.getAttribute('d').slice(1)) / 10 - .5)].textContent]))]"""
+COLUMN = """() => { const card = document.querySelector('.briefing-section').getBoundingClientRect();
+    return [card.left, card.right, document.querySelector('#quick-chat-launcher').getBoundingClientRect().left]; }"""
 # Label colour against the background it is painted on, blending translucent layers up to the page.
 CONTRAST = """() => {
     const probe = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
@@ -103,6 +114,14 @@ def main():
                             ):
                                 failures.append(
                                     f"{where}: chart labels touch {[cell[2] for cell in row]}"
+                                )
+                        if width >= 1232:
+                            # The column is centred and the secretary button keeps to the right gutter.
+                            page.locator("#quick-chat-launcher").wait_for()
+                            left, right, launcher = page.evaluate(COLUMN)
+                            if abs(left - (width - right)) > 1 or launcher < right:
+                                failures.append(
+                                    f"{where}: column {left}-{right}, button from {launcher}"
                                 )
                         high, status, values = page.evaluate(RANGE)
                         if values.get("hi") != high or values.get("lo") not in status:

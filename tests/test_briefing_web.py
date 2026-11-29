@@ -164,6 +164,28 @@ class BrowserBriefingTests(unittest.TestCase):
         )
         self.assertNotIn("briefing-section-nav", page)
 
+    def test_today_section_drops_a_day_heading_that_repeats_its_title(self):
+        row = lambda day: [
+            "id",
+            "task",
+            "2026-10-10",
+            day,
+            "done",
+            "Synthetic task",
+            "Done.",
+        ]
+        body = lambda days: web.section_body(
+            ["today", [["actions", [row(day) for day in days]]]],
+            {},
+            {},
+            "2026-10-10",
+            "gn",
+        )
+        self.assertNotIn('class="agenda-day"', body(["2026-10-10"]))
+        self.assertEqual(
+            body(["2026-10-10", "2026-10-11"]).count('class="agenda-day"'), 2
+        )
+
     def test_cli_fetches_previews_only_with_explicit_flag_and_never_exports(self):
         argv = ["web", "--secretary-dir", str(self.runtime), "--date", "2026-10-10"]
         with (

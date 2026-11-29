@@ -54,7 +54,9 @@ SCENES = [
     ("gn", "nightScheme", name)
     for name in ("starry", "midnight-violet", "picnic", "grass-block")
 ]
-HIDE = """hide => { for (const node of document.body.children) node.style.visibility = hide ? 'hidden' : ''; }"""
+# Hides the content and, by hiding the Sections button, the phone's button strip, leaving only the scene.
+HIDE = """hide => { for (const node of document.body.children) node.style.visibility = hide ? 'hidden' : '';
+    document.querySelector('#mobile-sections')?.toggleAttribute('hidden', hide); }"""
 
 
 @lru_cache(maxsize=65536)

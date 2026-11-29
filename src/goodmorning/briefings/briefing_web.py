@@ -105,7 +105,11 @@ def section_body(section, document, images, date, kind):
                 )
             timeline = True
         else:
-            parts.append(native.render_block(block, images, date))
+            part = native.render_block(block, images, date)
+            if section[0] == "today" and part.count('<div class="action-group">') == 1:
+                # A single day group would only repeat the section's own "Today" title.
+                part = re.sub(r'<h3 class="agenda-day">.*?</h3>', "", part, count=1)
+            parts.append(part)
     return "".join(parts)
 
 
