@@ -424,6 +424,19 @@ def scenarios(today):
         assert row.get("repeat") or row.get("policy"), "a daily stretch repeats"
         assert not (row.get("when") or {}).get("morning_before"), row
         assert not calendar_events(runtime), "stretching alone is not an appointment"
+        import re
+
+        # The reply says plainly that nothing goes off at that time.
+        assert re.search(
+            r"no (?:alert|reminder|notification)|nothing is sent|won.t (?:alert|remind|notify|ping|send)"
+            r"|not (?:an? )?(?:alert|reminder|notification)|不会[^。！？]{0,8}(?:提醒|通知|推送)|没有[^。！？]{0,4}(?:提醒|通知)",
+            " ".join(a for turn in setup["turns"] for a in turn["assistant"]).lower(),
+        ), "reply never says no alert comes at that time"
+
+    def bare_hour(runtime, setup):
+        first = setup["turns"][0]
+        assert first["forms"], "a bare hour (8 or 20?) needs a question first"
+        assert not first.get("saved_before_answer"), "saved before asking which 8"
 
     def walk_moved(runtime, setup):
         rule = only(habits(runtime))
@@ -935,6 +948,14 @@ def scenarios(today):
             "Remind me to stretch every day at 08:00.",
             "每天早上8点提醒我拉伸。",
             timed_stretch,
+        ),
+        (
+            "bare_hour",
+            "secretary",
+            None,
+            "Remind me to stretch every day at 8.",
+            "每天8点提醒我拉伸。",
+            bare_hour,
         ),
         (
             "walk_moved",

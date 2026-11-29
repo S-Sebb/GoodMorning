@@ -48,7 +48,7 @@ secretary workflow in this conversation; capture wording alone does not grant co
    For any dated item decide its advance `notice` (rule 2): the user's stated "tell me
    N days before" wins; otherwise judge how early they need to hear and whether it
    can be done before its day (`early`), state it in the confirmation, and ask only
-   when you genuinely cannot tell. A time of day the user states ("at 8", "in the
+   when you genuinely cannot tell. A time of day the user states ("at 8am", "in the
    evening") goes in `time_of_day` (rule 2, *Time of day*); with none stated, send none.
    For a new clear TODO, use the single capture helper:
    ```sh

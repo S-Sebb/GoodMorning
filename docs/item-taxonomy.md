@@ -73,12 +73,13 @@ heading. Use `scripts/goodmorning.py` with the selected absolute runtime.
    an automatic purchase for it. Custom/imported is provenance.
    **Time of day.** A to-do, routine or habit the user does at a stated time keeps
    it in `time_of_day` (habits too, through `custom --add`/`--update`): `"HH:MM"`
-   (24-hour) for a clock time ("at 8am" → `"08:00"`, "8点" → `"08:00"`), or
+   (24-hour) for a clock time ("at 8am" → `"08:00"`, "早上8点" → `"08:00"`), or
    `"morning"`, `"afternoon"` or `"evening"` for a part of day ("after dinner" →
-   `"evening"`). It only orders and labels the item in the day's to-do list on the
-   Schedule page and the phone widget: nothing is sent at that time. So for "remind
-   me at 8" save the time and say it sits at 08:00 in the day's list, without
-   promising an alert then. A time the user does something alone is not an
+   `"evening"`). A bare hour with no am/pm or context ("at 8", "8点"): ask which.
+   It only orders and labels the item in the day's to-do list on the Schedule page
+   and the phone widget: nothing is sent at that time. So for "remind me at 8am",
+   say plainly that no alert comes at that time; it sits at 08:00 in the day's
+   list. A time the user does something alone is not an
    appointment and not `when.morning_before`. Leave it out when no time is said;
    never guess one. To move or clear it, update only `time_of_day` (`""` clears).
    **Where text goes.** `detail` is what the user sees: 1–2 sentences of why, current

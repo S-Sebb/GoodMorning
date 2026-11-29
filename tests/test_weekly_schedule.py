@@ -1170,6 +1170,34 @@ class TimeOfDayTests(unittest.TestCase):
                     ("", ""),
                 )
 
+    def test_moving_and_clearing_a_to_do_time(self):
+        receipt = self.add("bank", title="Call the bank", planned_date="2026-10-13")
+        inbox = InboxStore(self.root, write=True)
+        try:
+            store = TaskStore(inbox)
+            store.mutate(
+                receipt["task_id"],
+                1,
+                {"time_of_day": "afternoon"},
+                "ses_synthetic",
+                "move",
+                NOW.isoformat(),
+            )
+            self.assertEqual(store.show(receipt["task_id"])["time_of_day"], "afternoon")
+            store.mutate(
+                receipt["task_id"],
+                2,
+                {"time_of_day": ""},
+                "ses_synthetic",
+                "clear",
+                NOW.isoformat(),
+            )
+            self.assertEqual(store.show(receipt["task_id"])["time_of_day"], "")
+        finally:
+            inbox.close()
+        rows = {t["text"]: t for t in compact(self.app)["days"][0]["tasks"]}
+        self.assertEqual(rows["Call the bank"]["time_of_day"], "")
+
     def test_moving_and_clearing_a_habit_time_keeps_its_rule(self):
         receipt = self.habit()
         store = CustomStore(self.root, write=True)
