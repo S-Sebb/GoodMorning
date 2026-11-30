@@ -223,27 +223,22 @@ def dry_chart_tasks_and_news(runtime, page, url, failures):
         page.wait_for_selector(
             '.news-all > summary[aria-expanded="true"]', timeout=2000
         )
-        shown = page.locator(".news-all .story:visible").count()
+        shown = page.locator(".news-preview .story:visible").count()
         if (summary.get_attribute("aria-expanded"), summary.inner_text(), shown) != (
             "true",
-            "Hide 9 stories",
+            f"Hide {9 - preview} stories",
             9,
         ) or page.evaluate(chevron) == closed:
             failures.append(
                 f"{where}: open toggle {summary.get_attribute('aria-expanded')} {summary.inner_text()!r} with {shown} stories"
             )
-        page.locator(".news-hide").click()
-        if (
-            page.locator(".news-all .story:visible").count()
-            or page.locator(".news-preview .story:visible").count() != preview
-        ):
-            failures.append(f"{where}: Hide at the end left the stories open")
+        summary.click()
+        if page.locator(".news-preview .story:visible").count() != preview:
+            failures.append(f"{where}: Hide left the stories open")
         if summary.get_attribute("aria-expanded") != "false" or not summary.evaluate(
             "node => node === document.activeElement"
         ):
-            failures.append(
-                f"{where}: Hide at the end did not return focus to the toggle"
-            )
+            failures.append(f"{where}: Hide did not keep focus on the toggle")
     path.write_text(original)
 
 

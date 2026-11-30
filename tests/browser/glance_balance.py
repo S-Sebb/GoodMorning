@@ -2,8 +2,9 @@
 ending together on wide screens, toggles that count what they hide, the reader's own toggles kept, and the server's
 default without JavaScript. Synthetic accounts cover every section an edition can hold, empty to very long.
 
-The layout is placed once, before it shows (#428): toggles change only their own section and keep the clicked control
-in place, late images move nothing, and only a resize that changes the layout places it again. The app card is last
+The layout is placed once, before it shows (#428): toggles change only their own section, late images move nothing, and
+only a resize that changes the layout places it again. Show all reveals the rest of the stories in place, Hide scrolls
+back by exactly what it removed, and the category buttons change only the list below them (#430). The app card is last
 in the page, wide, in every state.
 
 python tests/browser/glance_balance.py /ABS/PRIVATE/DIR [--screens DIR] [--only NAME...]
@@ -753,23 +754,23 @@ def placement(layout):
     return {section["id"]: (section["where"], section["items"]) for section in layout}
 
 
-# Each toggle in the order a reader might use them; Hide at the end gives its place to Show all.
+# Each toggle in the order a reader might use them, and whether the page may scroll: only Hide takes away content above
+# its control. Show all's control moves down below the stories it reveals (news_toggle checks those).
 TOGGLES = [
-    ("Show all", ".news-all:not([open]) > summary"),
-    ("Hide at the end", ".news-all[open] .news-hide"),
-    ("Show all again", ".news-all:not([open]) > summary"),
-    ("Hide at the top", ".news-all[open] > summary"),
-    ("story Summary", ".news-preview .story:not([hidden]) .s-sum > summary"),
-    ("task group open", "details.task-project:not([open]) > summary"),
-    ("task group close", "details.task-project[open] > summary"),
+    ("Show all", ".news-all:not([open]) > summary", None),
+    ("Hide", ".news-all[open] > summary", "scrolls"),
+    ("story Summary", ".news-preview .story:not([hidden]) .s-sum > summary", "still"),
+    ("task group open", "details.task-project:not([open]) > summary", "still"),
+    ("task group close", "details.task-project[open] > summary", "still"),
 ]
 
 
 def no_moves_on_toggles(page, name, failures):
     """Each toggle changes only its own section: every other section keeps its part of the grid, its items and, unless
-    it sits below the toggled one, its place; the clicked control stays within 2 px on screen."""
+    it sits below the toggled one, its place. Hide keeps its control within 2 px on screen unless the page start stops
+    it; Summary and the task groups open below their control, so the page does not scroll at all."""
     clicked = 0
-    for label, selector in TOGGLES:
+    for label, selector, keeps in TOGGLES:
         target = page.evaluate(
             """selector => {
             const control = [...document.querySelectorAll(selector)].find(node => node.checkVisibility());
@@ -777,7 +778,7 @@ def no_moves_on_toggles(page, name, failures):
             window.toggled = control;
             scrollBy({top: control.getBoundingClientRect().top - innerHeight * .6, behavior: 'instant'});
             const box = control.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
-            return {x, y, top: box.top, section: control.closest('.briefing-section').id,
+            return {x, y, top: box.top, scroll: scrollY, section: control.closest('.briefing-section').id,
                 covered: !control.contains(document.elementFromPoint(x, y))};
         }""",
             selector,
@@ -792,12 +793,18 @@ def no_moves_on_toggles(page, name, failures):
             page.mouse.click(target["x"], target["y"])
         page.wait_for_timeout(150)
         after = {section["id"]: section for section in page.evaluate(LAYOUT)}
-        anchor = page.evaluate("""() => {
-            const control = window.toggled.checkVisibility() ? window.toggled : window.toggled.closest('.news-all').querySelector(':scope > summary');
-            return control.getBoundingClientRect().top;
-        }""")
+        anchor, scroll = page.evaluate(
+            "[window.toggled.getBoundingClientRect().top, scrollY]"
+        )
         where = f"{name} 1440px, {label}"
-        if abs(anchor - target["top"]) > 2:
+        if keeps == "still" and (
+            abs(anchor - target["top"]) > 1 or scroll != target["scroll"]
+        ):
+            failures.append(
+                f"{where}: the control moved {round(anchor - target['top'])} px on screen, the page scrolled "
+                f"{round(scroll - target['scroll'])} px"
+            )
+        if keeps == "scrolls" and abs(anchor - target["top"]) > 2 and scroll > 0:
             failures.append(
                 f"{where}: the control moved {round(anchor - target['top'])} px on screen"
             )
@@ -819,6 +826,169 @@ def no_moves_on_toggles(page, name, failures):
             if not below and shift > 0.5:
                 failures.append(f"{where}: {key} moved {round(shift)} px")
     return clicked
+
+
+# The News list as the reader sees it: every story drawn, its top and bottom on screen, and the toggle.
+NEWS = """() => {
+    const news = document.querySelector('[data-news]'), toggle = news.querySelector('.news-all > summary');
+    const box = node => node.getBoundingClientRect();
+    const stories = [...news.querySelectorAll('.story')].filter(story => story.checkVisibility());
+    return {stories: stories.map(story => [story.querySelector('.s-head').textContent, box(story).top, box(story).bottom]),
+        total: news.querySelectorAll('.news-preview > .story').length,
+        toggle: toggle.checkVisibility() ? box(toggle).top : null, label: toggle.innerText.trim(),
+        expanded: toggle.getAttribute('aria-expanded'), focused: document.activeElement === toggle,
+        chips: news.querySelector('.filters') && box(news.querySelector('.filters')).top,
+        body: document.body.children.length, scroll: scrollY, end: document.documentElement.scrollHeight - innerHeight};
+}"""
+
+
+# The last News control matching a selector, scrolled to `place`: a fraction of the window height, or the page end.
+PLACE = """([selector, place]) => {
+    const control = window.clicked = [...document.querySelectorAll(selector)].findLast(node => node.checkVisibility());
+    if (place === 'end') scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'});
+    else scrollBy({top: control.getBoundingClientRect().top - innerHeight * place, behavior: 'instant'});
+    return control.getBoundingClientRect().top;
+}"""
+OPEN, CLOSE = (
+    ".news-all:not([open]) > summary",
+    ".news-all[open] > summary, .news-all[open] .news-hide",
+)
+
+
+def click_news(page):
+    """Click the News control PLACE scrolled to: with the pointer when it is on screen, otherwise as a keyboard would."""
+    target = page.evaluate(
+        """() => {
+        const box = window.clicked.getBoundingClientRect();
+        return {x: box.left + box.width / 2, y: box.top + box.height / 2, inside: box.top >= 0 && box.bottom <= innerHeight};
+    }"""
+    )
+    if target["inside"]:
+        page.mouse.click(target["x"], target["y"])
+    else:
+        page.evaluate("window.clicked.click()")
+    page.wait_for_timeout(150)
+
+
+def news_toggle(page, url, where, failures):
+    """Show all and Hide (#430): Show all reveals the rest after the stories shown, which stay put, and its one toggle
+    moves to the end; Hide scrolls up by exactly what it took away, so its toggle stays under the pointer; a category
+    button changes the list below the buttons only. Toggles count what they show or hide, and nothing adds space."""
+    load(page, url)
+    first = page.evaluate(NEWS)
+    preview, total = len(first["stories"]), first["total"]
+    shown_all, hide = f"Show all {total} stories", f"Hide {total - preview} stories"
+    if (first["label"], first["expanded"]) != (shown_all, "false"):
+        failures.append(
+            f"{where}: closed toggle {first['expanded']} {first['label']!r}"
+        )
+    for place in (0.15, 0.5, "end"):
+        load(page, url)
+        page.evaluate(PLACE, [OPEN, place])
+        before = page.evaluate(NEWS)
+        click_news(page)
+        after = page.evaluate(NEWS)
+        at = f"{where}, Show all at {place}"
+        moved = [
+            f"{title[:24]!r} {'gone' if new is None else f'{round(new[0] - old[0])} px'}"
+            for title, *old in before["stories"]
+            for new in [next((s[1:] for s in after["stories"] if s[0] == title), None)]
+            if new is None or abs(new[0] - old[0]) > 1
+        ]
+        if moved:
+            failures.append(f"{at}: stories moved on screen: {', '.join(moved[:3])}")
+        if len(after["stories"]) != total or (
+            after["toggle"] is not None
+            and after["toggle"] < max(s[2] for s in after["stories"])
+        ):
+            failures.append(
+                f"{at}: {len(after['stories'])} of {total} stories, toggle at {after['toggle'] and round(after['toggle'])} "
+                f"above the last story's end"
+            )
+        if (after["label"], after["expanded"]) != (hide, "true"):
+            failures.append(f"{at}: open toggle {after['expanded']} {after['label']!r}")
+        if after["body"] != before["body"]:
+            failures.append(
+                f"{at}: the page gained {after['body'] - before['body']} elements"
+            )
+    for place in (0.5, "end"):
+        load(page, url)
+        page.evaluate(PLACE, [OPEN, 0.15])
+        click_news(page)
+        top = page.evaluate(PLACE, [CLOSE, place])
+        before = page.evaluate(NEWS)
+        click_news(page)
+        after = page.evaluate(NEWS)
+        at = f"{where}, Hide at {place}"
+        if after["toggle"] is None or (
+            abs(after["toggle"] - top) > 2 and after["scroll"] > 0
+        ):
+            failures.append(
+                f"{at}: the toggle moved {after['toggle'] and round(after['toggle'] - top)} px on screen"
+            )
+        if [s[0] for s in after["stories"]] != [s[0] for s in first["stories"]]:
+            failures.append(
+                f"{at}: {len(after['stories'])} stories left, not the first {preview}"
+            )
+        if (after["label"], after["expanded"], after["focused"]) != (
+            shown_all,
+            "false",
+            True,
+        ):
+            failures.append(
+                f"{at}: toggle {after['expanded']} {after['label']!r}, focused {after['focused']}"
+            )
+        if after["body"] != before["body"]:
+            failures.append(
+                f"{at}: the page gained {after['body'] - before['body']} elements"
+            )
+    if first["chips"] is None:
+        return
+    chips = page.evaluate(
+        "[...document.querySelectorAll('[data-news] .filters button')].map(button => Number(button.querySelector('i').textContent))"
+    )
+    # Halfway down the page the buttons stay put. At its very end a shorter list makes the page shorter: the browser
+    # then scrolls up by what it lost, and nothing is added to hold the page.
+    for start in ("middle", "end"):
+        load(page, url)
+        page.evaluate(
+            "middle => scrollTo({top: (document.documentElement.scrollHeight - innerHeight) * (middle ? .5 : 1), behavior: 'instant'})",
+            start == "middle",
+        )
+        for index in [*range(1, len(chips)), 0]:
+            before = page.evaluate(NEWS)
+            page.evaluate(
+                "index => window.clicked = document.querySelectorAll('[data-news] .filters button')[index]",
+                index,
+            )
+            click_news(page)
+            after = page.evaluate(NEWS)
+            count, at = chips[index], f"{where}, filter {index} at the {start}"
+            clamped = start == "end" and after["scroll"] >= after["end"] - 1
+            if abs(after["chips"] - before["chips"]) > 1 and not clamped:
+                failures.append(
+                    f"{at}: the buttons moved {round(after['chips'] - before['chips'])} px on screen"
+                )
+            if after["body"] != before["body"]:
+                failures.append(
+                    f"{at}: the page gained {after['body'] - before['body']} elements"
+                )
+            more = count > preview
+            if (
+                len(after["stories"]) != min(count, preview)
+                or (after["toggle"] is not None) != more
+            ):
+                failures.append(
+                    f"{at}: {len(after['stories'])} of {count} stories with the toggle "
+                    f"{'shown' if after['toggle'] is not None else 'hidden'}, {preview} at first"
+                )
+            elif more and (after["label"], after["expanded"]) != (
+                f"Show all {count} stories",
+                "false",
+            ):
+                failures.append(
+                    f"{at}: closed toggle {after['expanded']} {after['label']!r}"
+                )
 
 
 # Records every drawn frame's section boxes and visible items while the grid is visible.
@@ -979,6 +1149,19 @@ def without_script(browser, url, failures):
     )
     if shown != 4 or groups != [True, True, False]:
         failures.append(f"no JavaScript: {shown} stories and groups {groups}")
+    # Show all opens the rest in place, its toggle still after the last story.
+    page.locator(".news-all > summary").click()
+    opened = page.evaluate("""() => {
+        const stories = [...document.querySelectorAll('.news-preview > .story')].filter(story => story.checkVisibility());
+        const toggle = document.querySelector('.news-all > summary');
+        return [stories.length, document.querySelectorAll('.news-preview > .story').length, toggle.innerText.trim(),
+            toggle.getBoundingClientRect().top >= Math.max(...stories.map(story => story.getBoundingClientRect().bottom))];
+    }""")
+    if opened[:1] != opened[1:2] or opened[2:] != [
+        f"Hide {opened[1] - 4} stories",
+        True,
+    ]:
+        failures.append(f"no JavaScript, Show all: {opened}")
     page.close()
     # Scripting on but briefing.js missing: the held grid still shows within its one-second cap.
     page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -1006,6 +1189,7 @@ def main():
         for name in (
             "layout",
             "toggles",
+            "news toggle",
             "reveal",
             "resize",
             "app card",
@@ -1065,6 +1249,15 @@ def main():
                             page.screenshot(
                                 path=args.screens / f"{name}-{width}.png",
                                 full_page=True,
+                            )
+                    if name in ("owner", "long-news"):
+                        for width in (1440, 1280):
+                            page.set_viewport_size({"width": width, "height": 900})
+                            news_toggle(
+                                page,
+                                base + kind,
+                                f"{name} {width}px",
+                                checks["news toggle"],
                             )
                     page.set_viewport_size({"width": 1440, "height": 900})
                     load(page, base + kind)

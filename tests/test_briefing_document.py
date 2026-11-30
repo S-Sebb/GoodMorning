@@ -884,6 +884,9 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(preview.count('class="story"'), 10)
         self.assertEqual(preview.count(" data-fit"), 7)  # three always show
         self.assertEqual(preview.count(" hidden>"), 6)  # four show without JavaScript
+        # One list and one toggle at its end, which counts what Hide hides (#430).
+        self.assertNotIn("news-group", glance.news(stories(10), {}))
+        self.assertIn(">Hide 6 stories<", glance.news(stories(10), {}))
         four = glance.news(stories(4), {})
         self.assertNotIn("data-fit", four)  # no Show all to bring a hidden one back
         self.assertNotIn(" hidden>", four)

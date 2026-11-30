@@ -555,10 +555,12 @@ CHEVRON = (
 
 
 def news(blocks, images):
-    """One story from each category first, round robin; every story, grouped, behind Show all. Works without JavaScript.
+    """One story from each category first, round robin, in one list; Show all reveals the rest after the first few, in
+    place. Works without JavaScript.
 
-    The preview holds every story in that order, those after the first few hidden; on wide screens briefing.js shows
-    more or fewer of the ones marked data-fit so the two columns end together."""
+    The list holds every story in that order, those after the first few hidden; on wide screens briefing.js shows
+    more or fewer of the ones marked data-fit so the two columns end together. Show all and Hide are one toggle at the
+    end of the list; each story names its category for the filter buttons."""
     groups = [
         (
             block[1],
@@ -585,8 +587,9 @@ def news(blocks, images):
             groups[n][0],
             groups[n][1],
             images,
+            f' data-group="{n}"'
             # Only a story Show all can bring back may be hidden.
-            (" data-fit" if KEEP_STORIES <= index and shown < total else "")
+            + (" data-fit" if KEEP_STORIES <= index and shown < total else "")
             + (" hidden" if index >= shown else ""),
         )
         for index, (n, s) in enumerate(order)
@@ -596,14 +599,7 @@ def news(blocks, images):
             words
             + f'<div class="news"><div class="news-preview stories">{preview}</div></div>'
         )
-    library = "".join(
-        f'<div class="news-group" data-group="{n}"><h3 class="news-cat">{flag}{native.escaped(category)}<i>{len(stories)}</i></h3>'
-        '<div class="stories">'
-        + "".join(story(*s, category, flag, images) for s in stories)
-        + "</div></div>"
-        for n, (category, flag, stories) in enumerate(groups)
-    )
-    hide = ui.ui("Hide {count} stories", count=total)
+    hide = ui.ui("Hide {count} stories", count=total - shown)
     filters = (
         ""
         if len(groups) < 2
@@ -621,7 +617,5 @@ def news(blocks, images):
         words
         + f'<div class="news" data-news>{filters}<div class="news-preview stories">{preview}</div>'
         f'<details class="news-all"><summary aria-expanded="false"><span class="when-closed">{ui.ui("Show all {count} stories", count=total)}</span>'
-        f'<span class="when-open">{hide}</span>{CHEVRON}</summary>{library}'
-        # The list can push the summary far up; a second control collapses it from where the reader is.
-        f'<button type="button" class="news-hide" hidden>{hide}{CHEVRON}</button></details></div>'
+        f'<span class="when-open">{hide}</span>{CHEVRON}</summary></details></div>'
     )

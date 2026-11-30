@@ -206,8 +206,7 @@ function placeColumns(grids) {
     // Below the columns the stories have the full width: they show as many as without balancing.
     if (after) for (const unit of free(after)) fitSet(unit, unit.dataset.fitDefault === 'shown');
   }
-  // With every story already showing, Show all has nothing to add; the category buttons still open the groups.
-  for (const news of document.querySelectorAll('[data-news]')) news.classList.toggle('complete', !news.querySelector('.news-preview > .story[hidden]'));
+  document.querySelectorAll('[data-news]').forEach(showNews);
   placedWide = twoColumns.matches;
   placedWidth = innerWidth;
 }
@@ -242,38 +241,12 @@ window.addEventListener('resize', () => {
     }
   }, 250);
 });
-// The reader's own Show all, Hide, group or Summary toggle wins: their section is left as they set it. Any toggle keeps
-// the control they clicked where it was on screen: what it opens appears below it, and what it closes scrolls away
-// instead of pulling the page out from under the pointer. Hide at the end of the stories hands its place to Show all.
+// The reader's own Show all, Hide, filter, group or Summary toggle wins: their section is left as they set it. Every
+// toggle opens or closes what is below it, so nothing above it moves and the page needs no scrolling; only the News
+// Hide removes stories above its button and scrolls by exactly their height (newsFilters).
 document.addEventListener('click', event => {
-  const control = event.target.closest('.glance-grid :is(summary, button)');
-  if (!control) return;
-  if (control.matches('summary, .news-hide, .filters button')) control.closest('.briefing-section')?.setAttribute('data-fit-user', '');
-  const top = control.getBoundingClientRect().top;
-  requestAnimationFrame(() => {
-    const anchor = control.checkVisibility() ? control : control.closest('.news-all')?.querySelector(':scope > summary');
-    if (anchor?.checkVisibility()) keepOnScreen(anchor, top);
-  });
+  event.target.closest('.glance-grid :is(summary, .filters button)')?.closest('.briefing-section')?.setAttribute('data-fit-user', '');
 }, true);
-// Closing something near the end can leave the page too short to keep the control in place. A blank spacer below the
-// page makes up the difference, and shrinks away as it scrolls out of view, which moves nothing the reader sees.
-const spacer = document.createElement('div');
-spacer.setAttribute('aria-hidden', 'true');
-function keepOnScreen(anchor, top) {
-  const shift = anchor.getBoundingClientRect().top - top;
-  const short = scrollY + shift - (document.documentElement.scrollHeight - innerHeight);
-  if (short > 0) {
-    spacer.style.height = `${(spacer.isConnected ? spacer.offsetHeight : 0) + short}px`;
-    document.body.append(spacer);
-  }
-  scrollBy({top: shift, behavior: 'instant'});
-}
-window.addEventListener('scroll', () => {
-  if (!spacer.isConnected) return;
-  const shown = innerHeight - spacer.getBoundingClientRect().top;
-  if (shown <= 0) spacer.remove();
-  else if (shown < spacer.offsetHeight) spacer.style.height = `${shown}px`;
-}, {passive: true});
 function refreshBriefing() {
   const previousSections = sections;
   markNext();
@@ -365,34 +338,55 @@ function markNext() {
     if (badge) badge.hidden = event !== next;
   }
 }
-// News: a category button shows that category's stories; All returns to the first few. Without JavaScript the
-// buttons stay hidden and Show all opens every story.
+// News: the first few stories, the same ones balancing left visible (not [hidden]), then Show all. Opening it shows
+// the rest after them in the same order; its one button stays at the end and counts what Hide would hide. A category
+// button shows that many of its own stories, the rest behind the same toggle. Without JavaScript the buttons stay
+// hidden and Show all opens every story (briefing.css).
+function uiText(node, text) {
+  node.dataset.uiText = text;
+  node.textContent = typeof goodmorningT === 'function' ? goodmorningT(text) : text;
+}
+function showNews(news) {
+  const library = news.querySelector(':scope > .news-all');
+  if (!library) return;
+  const stories = [...news.querySelectorAll(':scope > .news-preview > .story')];
+  const group = news.querySelector('.filters [aria-pressed="true"]')?.dataset.group ?? '';
+  const mine = group === '' ? stories : stories.filter(story => story.dataset.group === group);
+  const first = Math.min(stories.filter(story => !story.hidden).length, mine.length);
+  const inView = new Set(mine.slice(0, library.open ? mine.length : first));
+  news.classList.toggle('filtered', group !== '');
+  for (const story of stories) story.classList.toggle('in-view', inView.has(story));
+  news.classList.toggle('complete', first === mine.length);
+  uiText(library.querySelector('.when-closed bdi'), `Show all ${mine.length} stories`);
+  uiText(library.querySelector('.when-open bdi'), `Hide ${mine.length - first} stories`);
+  library.querySelector('summary').setAttribute('aria-expanded', String(library.open));
+}
 function newsFilters() {
   for (const library of document.querySelectorAll('.news-all:not([data-ready])')) {
     library.dataset.ready = 'true';
-    const summary = library.querySelector('summary'), bottom = library.querySelector('.news-hide');
-    bottom.hidden = false;
-    library.addEventListener('toggle', () => summary.setAttribute('aria-expanded', String(library.open)));
-    bottom.addEventListener('click', () => {
-      library.open = false;
-      summary.setAttribute('aria-expanded', 'false');
+    const news = library.parentElement, summary = library.querySelector('summary');
+    summary.addEventListener('click', event => {
+      event.preventDefault();
+      const top = summary.getBoundingClientRect().top;
+      library.open = !library.open;
+      showNews(news);
+      // Hide takes away stories above the button: scroll up by their height, so the button stays under the pointer
+      // and the first few stories end at it. Near the top the browser stops at the page start.
+      if (!library.open) scrollBy({top: summary.getBoundingClientRect().top - top, behavior: 'instant'});
       summary.focus({preventScroll: true});
     });
+    showNews(news);
   }
   for (const news of document.querySelectorAll('[data-news]')) {
-    const filters = news.querySelector('.filters'), library = news.querySelector('.news-all');
-    if (!filters || !library || filters.dataset.ready) continue;
+    const filters = news.querySelector('.filters');
+    if (!filters || filters.dataset.ready) continue;
     filters.dataset.ready = 'true';
     filters.hidden = false;
     filters.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
-      const group = button.dataset.group;
       for (const other of filters.children) other.setAttribute('aria-pressed', String(other === button));
-      library.open = group !== '';
-      news.classList.toggle('filtered', group !== '');
-      for (const part of library.querySelectorAll('.news-group')) part.hidden = group !== '' && part.dataset.group !== group;
+      showNews(news);
     });
   }
 }
-
