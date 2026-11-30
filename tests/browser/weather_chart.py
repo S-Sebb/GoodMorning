@@ -66,9 +66,10 @@ RANGE = """() => [document.querySelector('.wx-stat.temp .wx-big').textContent, d
         document.querySelector('.wx-values').children[Math.round(parseFloat(mark.getAttribute('d').slice(1)) / 10 - .5)].textContent]))]"""
 COLUMN = """() => { const card = document.querySelector('.glance-grid').getBoundingClientRect();
     return [card.left, card.right, document.querySelector('#quick-chat-launcher').getBoundingClientRect().left]; }"""
-# Weather and Schedule side by side (same top, different left) from 901 px; stacked Weather first on phones.
+# Weather first everywhere: from 901 px a band across the page above the columns (#426), on phones the first card.
 COLUMNS = """() => { const box = name => document.querySelector('.briefing-section.' + name).getBoundingClientRect();
-    const [w, s] = [box('weather'), box('schedule')]; return [Math.round(w.top - s.top), Math.round(w.left - s.left), w.bottom <= s.top]; }"""
+    const [w, s, grid] = [box('weather'), box('schedule'), document.querySelector('.glance-grid').getBoundingClientRect()];
+    return [Math.round(grid.width - w.width), w.bottom <= s.top]; }"""
 # Each tile label: its leading icon is decorative SVG, and the label's own words.
 LABELS = """() => [...document.querySelectorAll('.wx-label')].map(label => [
     label.firstElementChild?.matches('svg.data-icon[aria-hidden="true"]'), label.querySelector('bdi')?.textContent || label.textContent.trim(),
@@ -211,7 +212,7 @@ def dry_chart_tasks_and_news(runtime, page, url, failures):
                 )
         summary = page.locator(".news-all > summary")
         chevron = "getComputedStyle(document.querySelector('.news-all > summary .chevron')).transform"
-        preview = page.locator(".news-preview .story").count()
+        preview = page.locator(".news-preview .story:visible").count()
         if (
             summary.get_attribute("aria-expanded") != "false"
             or summary.inner_text() != "Show all 9 stories"
@@ -297,12 +298,10 @@ def main():
                             label[0] and label[2] for label in labels
                         ):
                             failures.append(f"{where}: tile labels {labels}")
-                        top, left, stacked = page.evaluate(COLUMNS)
-                        if (width > 900 and (top or not left)) or (
-                            width <= 900 and not stacked
-                        ):
+                        narrower, above = page.evaluate(COLUMNS)
+                        if not above or (width > 900 and narrower > 1):
                             failures.append(
-                                f"{where}: weather vs schedule top {top} left {left} stacked {stacked}"
+                                f"{where}: weather {narrower}px narrower than the page, above schedule {above}"
                             )
                         high, status, values = page.evaluate(RANGE)
                         if values.get("hi") != high or values.get("lo") not in status:

@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from benchmarks.briefing_format import compact, fixtures
 
 from goodmorning.briefings import briefing_document as native
+from goodmorning.briefings import briefing_glance as glance
 from goodmorning.briefings import briefing_layout as layout
 from goodmorning.briefings import briefing_web as web
 from goodmorning.records import state
@@ -847,6 +848,45 @@ class DocumentTests(unittest.TestCase):
             native.validate(
                 {**doc, "sections": [["weather", [card, ["p", "Also rainy."]]]]}
             )
+
+    def test_glance_bands_strips_and_stories_the_page_can_balance(self):
+        """Weather with its chart spans the page, a one-line section is a strip, the night fades rather than ending in
+        an edge, and only stories Show all can bring back may be hidden to even the columns (#426)."""
+        doc = document()
+        doc["sections"][0][1][0].append(self.weather_frame())
+        doc["sections"].append(["schedule", [["p", "No saved appointments today."]]])
+        doc["sections"].append(["notes", [["p", "A long note. " * 20]]])
+        page = web.edition(native.parse(native.encode(doc)), DATE, "gm", {"gm": True})
+        band = page.split('<div class="glance-band">', 1)[1].split(
+            '<div class="glance-strips">', 1
+        )
+        self.assertIn('class="briefing-section weather', band[0])
+        strips = band[1].split('<div class="glance-col">', 1)[0]
+        self.assertIn("No saved appointments today.", strips)
+        self.assertNotIn("A long note.", strips)
+        night = re.findall(
+            r'<stop class="wx-night-stop" offset="([\d.]+)" stop-opacity="(\d)"', page
+        )
+        self.assertEqual(
+            [dark for _, dark in night], ["1", "1", "0", "0", "1", "1"]
+        )  # dark, fading at 07:36 and 17:53
+        stories = lambda count: [
+            [
+                "news",
+                "World",
+                [
+                    [f"Headline {n}", "", [["Source", f"https://example.com/{n}"]]]
+                    for n in range(count)
+                ],
+            ]
+        ]
+        preview = glance.news(stories(10), {}).split('<details class="news-all">', 1)[0]
+        self.assertEqual(preview.count('class="story"'), 10)
+        self.assertEqual(preview.count(" data-fit"), 7)  # three always show
+        self.assertEqual(preview.count(" hidden>"), 6)  # four show without JavaScript
+        four = glance.news(stories(4), {})
+        self.assertNotIn("data-fit", four)  # no Show all to bring a hidden one back
+        self.assertNotIn(" hidden>", four)
 
     def test_weather_frame_charts_the_hours_ahead_with_sources(self):
         doc = document()

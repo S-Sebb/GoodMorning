@@ -874,6 +874,16 @@ h1 .whole { white-space: nowrap; }
 .hero-meta:empty { display: none; }
 .hero-meta .prepared { white-space: nowrap; }
 .briefing-letter .hero-meta .briefing-regenerate { margin: 0; }
+/* The greeting and the regenerate controls share the top line, so the headline has the whole width below them and
+   does not break early beside the controls (#426). */
+@media (min-width: 701px) {
+  .briefing-letter .hero-stage:not(:has(.generation-desk)) > .hero { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "avatar subtitle meta" "avatar title title"; gap: 4px 20px; align-items: center; }
+  .briefing-letter .hero-stage:not(:has(.generation-desk)) :is(.hero-copy, .letter-copy) { display: contents; }
+  .briefing-letter .hero-stage:not(:has(.generation-desk)) .hero-copy .briefing-avatar { grid-area: avatar; }
+  .briefing-letter .hero-stage:not(:has(.generation-desk)) .letter-copy > .subtitle { grid-area: subtitle; align-self: end; margin: 0; }
+  .briefing-letter .hero-stage:not(:has(.generation-desk)) h1 { grid-area: title; align-self: start; }
+  .briefing-letter .hero-stage:not(:has(.generation-desk)) .hero-meta { grid-area: meta; align-self: end; }
+}
 .briefing-letter .briefing-section { border-radius: 22px; padding: 20px 22px 18px; margin-bottom: 18px; box-shadow: var(--sec-shadow);
   background: var(--surface); border: 1px solid var(--sec-line); }
 .briefing-letter .briefing-section > header { padding: 0; border: 0; margin: 0 0 14px; gap: 12px; }
@@ -896,13 +906,34 @@ h1 .whole { white-space: nowrap; }
 .glance-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 .glance-grid.single { grid-template-columns: minmax(0, 1fr); }
 .glance-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.briefing-letter .glance-col .briefing-section { margin-bottom: 0; }
+.briefing-letter .glance-grid .briefing-section { margin-bottom: 0; }
+/* Full-width bands above (or below) the columns: Weather with its chart beside the numbers, and short sections as
+   one-line strips (#426). */
+.glance-band, .glance-strips { grid-column: 1 / -1; display: grid; gap: 18px; min-width: 0; }
+.glance-strips { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+@media (min-width: 901px) {
+  /* The numbers and what to wear on the left, the chart beside them; the advice line sits level with the chart's foot. */
+  .glance-band .weather .section-body:has(> .wx-chart) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-rows: auto 1fr; gap: 12px 18px; }
+  .glance-band .weather .section-body > .wx-alert { grid-column: 1 / -1; margin: 0; }
+  .glance-band .weather .wx-stats { grid-column: 1; margin: 0; }
+  .glance-band .weather .wx-chart { grid-column: 2; grid-row: span 2; align-self: start; }
+  .glance-band .weather .section-body > .wx-wear { grid-column: 1; align-self: end; margin: 0; }
+  .glance-band .wx-chart.combined .wx-plot { height: 110px; }
+  .glance-strips .briefing-section { display: flex; align-items: center; gap: 8px 18px; padding: 12px 20px; }
+  .briefing-letter .glance-strips .briefing-section > header { margin: 0; flex: none; }
+  .briefing-letter .glance-strips .briefing-section > header h2 { font-size: 20px; }
+  .glance-strips .sec-icon { width: 36px; height: 36px; background-size: 24px; }
+  .glance-strips .section-body { flex: 1; min-width: 0; }
+  .glance-strips .calm { padding: 9px 14px; } .glance-strips .calm > .sec-icon { display: none; }
+  .glance-strips .decision-card { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 9px 16px; }
+  .glance-strips .decision-title { margin: 0; }
+}
 @media (max-width: 900px) {
   .glance-grid, .glance-grid.single { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
-  .glance-col { display: contents; }
-  .glance-col > :is(.rank-2, .section-entry:has(> .rank-2)) { order: 2; } .glance-col > :is(.rank-3, .section-entry:has(> .rank-3)) { order: 3; }
-  .glance-col > :is(.rank-4, .section-entry:has(> .rank-4)) { order: 4; } .glance-col > :is(.rank-5, .section-entry:has(> .rank-5)) { order: 5; }
-  .glance-col > :is(.rank-6, .section-entry:has(> .rank-6)) { order: 6; }
+  :is(.glance-col, .glance-band, .glance-strips) { display: contents; }
+  .glance-grid :is(.rank-2, .section-entry:has(> .rank-2)) { order: 2; } .glance-grid :is(.rank-3, .section-entry:has(> .rank-3)) { order: 3; }
+  .glance-grid :is(.rank-4, .section-entry:has(> .rank-4)) { order: 4; } .glance-grid :is(.rank-5, .section-entry:has(> .rank-5)) { order: 5; }
+  .glance-grid :is(.rank-6, .section-entry:has(> .rank-6)) { order: 6; }
 }
 /* Cards, not rules. */
 .briefing-letter .section-body li + li, .briefing-letter .section-body .task-card + .task-card { border-top: 0; }
@@ -966,7 +997,8 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .wx-chart.combined { margin: 0; padding: 12px 22px 10px; border-radius: 18px; background: var(--surface); border: 1px solid var(--card2-line); }
 .wx-chart.combined { --wx-temp: #e3a04a; } .wx-chart.combined.cool { --wx-temp: #5f9cc9; }
 .wx-chart.combined .wx-plot { height: 150px; }
-.wx-chart.combined .wx-night { fill: var(--accent); opacity: .05; }
+.wx-chart.combined .wx-night { fill: revert-layer; opacity: .08; }
+.wx-chart.combined .wx-night-stop { stop-color: var(--accent); }
 .wx-chart.combined .wx-line { stroke: var(--wx-ink); stroke-width: 2; }
 .wx-chart.combined .wx-fill-top { stop-color: var(--wx-temp); stop-opacity: .32; }
 .wx-chart.combined .wx-fill-end { stop-color: var(--wx-temp); stop-opacity: 0; }
@@ -1013,12 +1045,21 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .rain-card .data-icon { width: 16px; height: 16px; }
 /* News: a preview of each category; every story behind Show all; summaries fold. */
 .news { display: grid; gap: 12px; }
-.stories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* One story per row, its title across the card and a small square picture, unless the news is wide enough for two
+   such cards side by side (#426). */
+.news { container-type: inline-size; }
+.stories { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+@container (min-width: 760px) { .stories { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .story { display: grid; align-content: start; overflow: hidden; border-radius: 16px; background: var(--card2); border: 1px solid var(--card2-line); }
-.story.has-pic { grid-template-columns: minmax(0, 1fr) 112px; }
-.story.has-pic > :first-child:not(.copy) { grid-column: 2; grid-row: 1; height: 100%; min-height: 96px; margin: 0; position: relative; }
-.story.has-pic > :first-child:not(.copy) img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.story .copy { grid-column: 1; grid-row: 1; display: grid; gap: 4px; min-width: 0; padding: 12px 15px; }
+.story[hidden] { display: none; }
+.story.has-pic { grid-template-columns: minmax(0, 1fr) 84px; }
+.story .news-visual { grid-column: 2; grid-row: 1; width: 84px; height: 84px; margin: 12px 12px 12px 0; border-radius: 12px; position: relative; }
+.story .news-visual img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.story .news-visual figcaption { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Summary and the source share a line; an open summary takes the card's width and the source moves under it. */
+.story .copy { grid-column: 1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; padding: 12px 15px; }
+.story .copy > :is(.cat, .s-head), .story .s-sum[open] { flex: 0 0 100%; }
+.story .srcs { margin: 0; }
 .story .cat { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--label); }
 .story .cat :is(img, svg) { width: 18px; height: 18px; }
 .s-head { margin: 0; font-size: 15px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: var(--ink); overflow-wrap: anywhere; }
@@ -1142,12 +1183,17 @@ article ~ .app-card { max-width: 640px; margin: 0 auto 24px; }
 .glance-closing { margin: 28px 0 18px; text-align: center; font: italic 15px/1.5 Georgia, serif; color: var(--muted); }
 /* In the two-column grid the Weather card is half the page: the three tiles stay on one row at 1232 px and up. */
 @media (min-width: 901px) {
-  .glance-grid:not(.single) .wx-stats { gap: 8px; }
-  .glance-grid:not(.single) .wx-stat { padding: 12px 12px; }
-  .glance-grid:not(.single) .wx-label { gap: 5px; font-size: 11px; letter-spacing: .05em; }
-  .glance-grid:not(.single) .wx-label .data-icon { width: 16px; height: 16px; }
-  .glance-grid:not(.single) .wx-big { font-size: 36px; }
-  .glance-grid:not(.single) .wx-status { font-size: 13.5px; }
+  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-stats { gap: 8px; }
+  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-stat { padding: 12px 12px; }
+  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-label { gap: 5px; font-size: 11px; letter-spacing: .05em; }
+  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-label .data-icon { width: 16px; height: 16px; }
+  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-big { font-size: 36px; }
+  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-status { font-size: 13.5px; }
 }
 .app-card > div { min-width: 0; }
 @media (max-width: 480px) { .app-card-art { width: 44px; height: 77px; } .app-card { gap: 12px; padding: 16px; } .app-card-download { white-space: normal; text-align: center; } }
+.news.complete:not(.filtered) > .news-all:not([open]) { display: none; }
+.glance-band:empty { display: none; }
+/* Episodes two to a row only where each card keeps room for its title beside the cover (#426). */
+.anime .section-body { container-type: inline-size; }
+@container (max-width: 700px) { .section-body .episode-list { grid-template-columns: minmax(0, 1fr); } }
