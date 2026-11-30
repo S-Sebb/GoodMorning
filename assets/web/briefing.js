@@ -122,25 +122,24 @@ if ('IntersectionObserver' in window) {
     }
   }, { rootMargin: '0px 0px -8% 0px' });
 }
-// Balanced columns (#426): on wide screens the two columns end at about the same height. From the server's default,
-// the shorter column shows more of its stories or task groups (marked data-fit), or else the taller one fewer. If
-// that is not enough, the taller column's last sections (News, episodes, deals, stocks) move to a full-width band
-// below the columns, or the Weather band becomes the top of the shorter column, whichever brings the bottoms closer.
-// Every item stays in the page behind Show all or its group's own toggle, and a section the reader opened or closed
-// something in keeps their choice and its place. Narrow windows, phones and pages without JavaScript keep the
-// server's layout and defaults.
+// Balanced columns (#426), placed once (#428): on wide screens the two columns end at about the same height. From the
+// server's default, the shorter column shows more of its stories or task groups (marked data-fit), or else the taller
+// one fewer. If that is not enough, the taller column's last sections (News, episodes, deals, stocks) move to a
+// full-width band below the columns, or the Weather band becomes the top of the shorter column, whichever brings the
+// bottoms closer. Every item stays in the page behind Show all or its group's own toggle.
+// This happens once, while briefing.css holds the grid hidden, and then nothing moves: opening or closing something
+// changes only its own section. Only a resize that changes the layout (one column and two, or bottoms that no longer
+// fit) places the sections again, keeping what the reader opened or closed and what they are on. Narrow windows,
+// phones and pages without JavaScript keep the server's layout and defaults.
 const twoColumns = matchMedia('(min-width: 901px)');
-const fitObserver = 'ResizeObserver' in window ? new ResizeObserver(() => { if (fitKey() !== fittedKey) scheduleFit(); }) : null;
 const homes = new WeakMap();
+const placed = new WeakSet();
 const EVEN = 120;  // px: bottoms this close count as even, about one story or task group
-let fittedKey = '', fitQueued = false;
+const REFIT = 240;  // px: after a resize, bottoms further apart than this no longer fit the placement
+let settled = false, placedWide = twoColumns.matches, placedWidth = innerWidth;
 const fitShown = unit => unit.tagName === 'DETAILS' ? unit.open : !unit.hidden;
 function fitSet(unit, show) {
   if (unit.tagName === 'DETAILS') unit.open = show; else unit.hidden = !show;
-}
-const fitKey = () => twoColumns.matches + [...document.querySelectorAll('.glance-col, .glance-band')].map(part => part.offsetWidth + 'x' + part.offsetHeight).join();
-function scheduleFit() {
-  if (!fitQueued) { fitQueued = true; requestAnimationFrame(fitColumns); }
 }
 // The reader's choice, or what they are on, is never hidden or moved.
 const held = node => node.matches('[data-fit-user]') || !!node.querySelector('[data-fit-user]') || node.contains(document.activeElement);
@@ -176,10 +175,10 @@ function attempt(columns, gap, entry, parent) {
   homes.delete(entry);
   return null;
 }
-function fitColumns() {
-  fitQueued = false;
+function placeColumns(grids) {
   for (const unit of document.querySelectorAll('[data-fit]:not([data-fit-default])')) unit.dataset.fitDefault = fitShown(unit) ? 'shown' : '';
-  for (const grid of document.querySelectorAll('.glance-grid')) {
+  for (const grid of grids) {
+    placed.add(grid);
     const columns = [...grid.querySelectorAll(':scope > .glance-col')];
     const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
     let after = grid.querySelector(':scope > .glance-after');
@@ -209,18 +208,72 @@ function fitColumns() {
   }
   // With every story already showing, Show all has nothing to add; the category buttons still open the groups.
   for (const news of document.querySelectorAll('[data-news]')) news.classList.toggle('complete', !news.querySelector('.news-preview > .story[hidden]'));
-  fittedKey = fitKey();
+  placedWide = twoColumns.matches;
+  placedWidth = innerWidth;
 }
-function watchColumns() {
-  fitObserver?.disconnect();
-  document.querySelectorAll('.glance-col').forEach(column => fitObserver?.observe(column));
-  document.querySelectorAll('.glance-grid').forEach(grid => fitObserver?.observe(grid));
-  fitColumns();
+// Placed once fonts are ready (or after 300 ms), then shown. Past the stylesheet's own one-second hold the reader
+// already sees the server's layout, which then stays.
+function settle() {
+  if (settled) return;
+  settled = true;
+  const grids = [...document.querySelectorAll('.glance-grid')];
+  if (!twoColumns.matches || grids.some(grid => grid.getAnimations().some(hold => hold.animationName === 'glance-hold'))) {
+    const target = document.querySelector(':target'), top = target?.getBoundingClientRect().top;
+    placeColumns(grids);
+    if (target) scrollBy({top: target.getBoundingClientRect().top - top, behavior: 'instant'});
+  }
+  document.documentElement.classList.add('glance-settled');
+  measureSections();
 }
-// The reader's own Show all, Hide, group or Summary toggle wins: their section is left as they set it.
+const allGap = () => Math.max(0, ...[...document.querySelectorAll('.glance-grid')].map(grid => {
+  const [left, right] = [...grid.querySelectorAll(':scope > .glance-col')].map(column => column.getBoundingClientRect().bottom);
+  return right === undefined ? 0 : Math.abs(left - right);
+}));
+// A resize places the sections again only once it has stopped and only when the layout changed: the window crossed
+// between one and two columns, or the bottoms drifted too far apart. A phone's address bar changes only the height.
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (!settled || innerWidth === placedWidth) return;
+    if (twoColumns.matches !== placedWide || (twoColumns.matches && allGap() > REFIT)) {
+      placeColumns(document.querySelectorAll('.glance-grid'));
+      measureSections();
+    }
+  }, 250);
+});
+// The reader's own Show all, Hide, group or Summary toggle wins: their section is left as they set it. Any toggle keeps
+// the control they clicked where it was on screen: what it opens appears below it, and what it closes scrolls away
+// instead of pulling the page out from under the pointer. Hide at the end of the stories hands its place to Show all.
 document.addEventListener('click', event => {
-  event.target.closest('.glance-grid :is(summary, .news-hide, .filters button)')?.closest('.briefing-section')?.setAttribute('data-fit-user', '');
+  const control = event.target.closest('.glance-grid :is(summary, button)');
+  if (!control) return;
+  if (control.matches('summary, .news-hide, .filters button')) control.closest('.briefing-section')?.setAttribute('data-fit-user', '');
+  const top = control.getBoundingClientRect().top;
+  requestAnimationFrame(() => {
+    const anchor = control.checkVisibility() ? control : control.closest('.news-all')?.querySelector(':scope > summary');
+    if (anchor?.checkVisibility()) keepOnScreen(anchor, top);
+  });
 }, true);
+// Closing something near the end can leave the page too short to keep the control in place. A blank spacer below the
+// page makes up the difference, and shrinks away as it scrolls out of view, which moves nothing the reader sees.
+const spacer = document.createElement('div');
+spacer.setAttribute('aria-hidden', 'true');
+function keepOnScreen(anchor, top) {
+  const shift = anchor.getBoundingClientRect().top - top;
+  const short = scrollY + shift - (document.documentElement.scrollHeight - innerHeight);
+  if (short > 0) {
+    spacer.style.height = `${(spacer.isConnected ? spacer.offsetHeight : 0) + short}px`;
+    document.body.append(spacer);
+  }
+  scrollBy({top: shift, behavior: 'instant'});
+}
+window.addEventListener('scroll', () => {
+  if (!spacer.isConnected) return;
+  const shown = innerHeight - spacer.getBoundingClientRect().top;
+  if (shown <= 0) spacer.remove();
+  else if (shown < spacer.offsetHeight) spacer.style.height = `${shown}px`;
+}, {passive: true});
 function refreshBriefing() {
   const previousSections = sections;
   markNext();
@@ -266,21 +319,21 @@ function refreshBriefing() {
       observedFrames.add(frame);
     }
   });
-  watchColumns();
+  // A grid that arrives later (a briefing being prepared) is placed as it arrives, before it is drawn.
+  if (settled) placeColumns([...document.querySelectorAll('.glance-grid')].filter(grid => !placed.has(grid)));
   measureSections();
 }
 document.addEventListener('briefing:updated', refreshBriefing);
-twoColumns.addEventListener('change', fitColumns);
 document.addEventListener('website:language', refreshBriefing);
-if (document.fonts) document.fonts.ready.then(() => { fitColumns(); measureSections(); });
 refreshBriefing();
 // The app's News widget opens ?section=news: start at that kind of section, as its own anchor would.
 const asked = new URLSearchParams(location.search).get('section');
-if (asked) {
-  const start = sections.find(section => section.classList.contains(asked));
-  history.replaceState(history.state, '', location.pathname + (start ? '#' + start.id : ''));
+const start = asked && sections.find(section => section.classList.contains(asked));
+if (asked) history.replaceState(history.state, '', location.pathname + (start ? '#' + start.id : ''));
+Promise.race([document.fonts?.ready, new Promise(done => setTimeout(done, 300))]).then(() => {
+  settle();
   start?.scrollIntoView({behavior: 'instant'});
-}
+});
 const days = document.querySelector('.briefing-letter .week-picker');
 if (days && innerWidth <= 700) days.scrollLeft = days.scrollWidth;
 // An offline copy (sw.js) names its date unless its edition is the account's current day, which ends at
@@ -324,7 +377,6 @@ function newsFilters() {
       library.open = false;
       summary.setAttribute('aria-expanded', 'false');
       summary.focus({preventScroll: true});
-      summary.scrollIntoView({block: 'nearest'});
     });
   }
   for (const news of document.querySelectorAll('[data-news]')) {

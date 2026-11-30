@@ -342,11 +342,9 @@ def edition(
         "SECTIONS": "".join(sections),
         "STAGE": ""
         if preview_plan is None
-        else plan_chips(preview_plan, ui_intro, kind) + app_card(),
-        "CLOSING": ""
-        if preview_plan is not None
-        else f'<p class="glance-closing">{ui.ui("Less noise. One thing at a time.")}</p>'
-        + app_card(),
+        else plan_chips(preview_plan, ui_intro, kind),
+        # Last in the page in every state, below the sections and any band, never beside the prompt (#428).
+        "CLOSING": app_card(),
         "HASH": hashlib.sha256(
             json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode()
         ).hexdigest()[:12],
