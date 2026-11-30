@@ -247,6 +247,8 @@
     <string name="preview_note_older_three">Call the bank</string>
     <string name="preview_note_sort">Sort 3 notes with Aria</string>
     <string name="widget_checklist_name">Today</string>
+    <!-- The widget list's name: "Today" alone sits beside "Today's schedule" and is easy to miss. -->
+    <string name="widget_checklist_picker_name">Today\'s checklist</string>
     <string name="widget_checklist_description">Tick off today’s routines and to-dos: the next one at 2×2, the whole list when larger</string>
     <string name="checklist_progress">%1$d of %2$d done</string>
     <string name="checklist_progress_short">%1$d/%2$d</string>
