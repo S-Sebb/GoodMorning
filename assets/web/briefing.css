@@ -910,6 +910,9 @@ h1 .whole { white-space: nowrap; }
 /* briefing.js places the sections once, before they show (#428). With scripting on, a wide grid waits for it, at
    most a second, so the reader never sees a section move; without briefing.js it then shows the server's layout. */
 @media (scripting: enabled) and (min-width: 901px) { html:not(.glance-settled) .glance-grid { animation: glance-hold 1s; } }
+/* Opening or closing anything in the grid changes only what is below it, and the one scroll the News Hide makes
+   (briefing.js) is exact: the browser's scroll anchoring must not move the page as well (#430). */
+html:has(.glance-grid) { overflow-anchor: none; }
 @keyframes glance-hold { from, to { visibility: hidden; } }
 /* Full-width bands above (or below) the columns: Weather with its chart beside the numbers, and short sections as
    one-line strips (#426). */
@@ -1073,26 +1076,23 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .s-sum summary::after { content: " ▾"; } .s-sum[open] summary::after { content: " ▴"; }
 .s-sum p { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); }
 .srcs { margin: 2px 0 0; font-size: 12px; }
-/* Show all and Hide are one quiet secondary button with a hollow chevron; open, the preview gives way to every story. */
-.news-all > summary, .news-hide { display: flex; justify-content: center; gap: 6px; width: 100%; min-height: 44px; align-items: center; border: 1px solid var(--line); border-radius: 14px;
+/* Show all and Hide are one quiet secondary button with a hollow chevron, always after the last story shown. Open, the
+   rest of the stories appear in place after the first few, in the same order, so nothing above the button moves. */
+.news-all > summary { display: flex; justify-content: center; gap: 6px; width: 100%; min-height: 44px; align-items: center; border: 1px solid var(--line); border-radius: 14px;
   background: var(--surface); color: var(--label); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
-.news-all > summary:hover, .news-hide:hover { border-color: var(--accent); }
+.news-all > summary:hover { border-color: var(--accent); }
 .news-all .chevron { width: 16px; height: 16px; flex: none; transition: transform .2s ease; }
-.news-all[open] > summary .chevron, .news-hide .chevron { transform: rotate(180deg); }
+.news-all[open] > summary .chevron { transform: rotate(180deg); }
 .news-all:not([open]) .when-open, .news-all[open] .when-closed { display: none; }
-.news-all[open] > summary { margin-bottom: 12px; }
-.news:has(> .news-all[open]) > .news-preview { display: none; }
-.news-hide { margin-top: 14px; } .news-hide[hidden] { display: none; }
-.news-hide:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.news-group + .news-group { margin-top: 16px; }
-.news-cat { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; letter-spacing: 0; text-transform: none; color: var(--ink); }
-.news-cat :is(img, svg) { width: 20px; height: 20px; } .news-cat i, .filters i { font-style: normal; font-size: 12px; color: var(--muted); font-weight: 400; }
+.news:not(.filtered):has(> .news-all[open]) > .news-preview > .story[hidden] { display: grid; }
+/* A category button shows that category's first few stories, or all of them while open (briefing.js marks them). */
+.news.filtered > .news-preview > .story:not(.in-view) { display: none; }
+.news.filtered > .news-preview > .story.in-view { display: grid; }
+.filters i { font-style: normal; font-size: 12px; color: var(--muted); font-weight: 400; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .filters button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 12px; border: 1px solid var(--card2-line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
 .filters button :is(img, svg) { width: 18px; height: 18px; }
 .filters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; } .filters button[aria-pressed="true"] i { color: inherit; }
-.news.filtered .news-preview, .news.filtered .news-all > summary { display: none; }
-.news-group.is-hidden { display: none; }
 :is(.filters button, .news-all > summary, .s-sum summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart.combined, .story, .calm, .timeline .what, .day-head, .badge, .sec-icon, .section-count, .task-project, .task-list, .check) { border-radius: 0; }
 @media (max-width: 700px) {
@@ -1191,7 +1191,7 @@ article ~ .app-card { max-width: 640px; margin: 28px auto 24px; }
 }
 .app-card > div { min-width: 0; }
 @media (max-width: 480px) { .app-card-art { width: 44px; height: 77px; } .app-card { gap: 12px; padding: 16px; } .app-card-download { white-space: normal; text-align: center; } }
-.news.complete:not(.filtered) > .news-all:not([open]) { display: none; }
+.news.complete > .news-all { display: none; }
 .glance-band:empty { display: none; }
 /* Episodes two to a row only where each card keeps room for its title beside the cover (#426). */
 .anime .section-body { container-type: inline-size; }
