@@ -33,6 +33,7 @@
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxLines="1" android:text="@string/preview_routine_cadence" android:textColor="@color/preview_muted" android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
-        <Space android:layout_width="match_parent" android:layout_height="40dp" />
+        <!-- Not Space: widgets can't inflate it, and the picker would show "Can't load widget". -->
+        <FrameLayout android:layout_width="match_parent" android:layout_height="40dp" />
     </LinearLayout>
 </FrameLayout>

@@ -109,7 +109,10 @@ real layout filled with a sample Thursday, in the default Morning Sky and Starry
 schemes with their scenery (`preview_art`) and see-through cards (`preview_glass`), switched with dark mode. Their hourly charts are `WeatherChart` layers
 saved as `drawable-nodpi/preview_chart_*` (axis layers with period names also in
 `drawable-zh-rCN-nodpi`). A change to a widget's look needs the same change in
-its preview.
+its preview. Widget and preview layouts (`widget_*`, `row_*`) may use only views
+RemoteViews inflates on API 26 (`WidgetsTest` lists them): any other, even a
+`Space`, shows "Can't load widget" in the list, and other launchers may
+leave the widget out (#433).
 Once the phone is linked, widgets, the screens they open and the app's own
 notifications use the account's website language (`Language`), not the phone's;
 a change reaches them with the next sync. The launcher's widget list and the
@@ -118,7 +121,7 @@ screens before linking follow the phone.
 | Widget | Default size | Shows | Taps |
 |---|---|---|---|
 | Today's schedule | 4×4 | Today's events (time, until, place) and to-dos | ○/✓ of a to-do: ticks it done or back (below); elsewhere: day schedule; refresh button |
-| Today | 2×2 | Today's checklist (routines first, then other to-dos) with a progress bar. At 2×2 the count and the next row; from about 3×3 the whole list, done rows under "Done · N" | A row: ticks it done or back, with Undo (below); elsewhere: day schedule |
+| Today (listed as "Today's checklist") | 2×2 | Today's checklist (routines first, then other to-dos) with a progress bar. At 2×2 the count and the next row; from about 3×3 the whole list, done rows under "Done · N" | A row: ticks it done or back, with Undo (below); elsewhere: day schedule |
 | Week schedule | 4×5 | Seven days from today: events and to-do progress | That day's schedule |
 | Secretary chat | 4×3 | Portrait and name, latest conversation title, its reply in a bubble, and a message box | Message box: Ask (dialog, may start paid model work; attaches files as in the browser, below); elsewhere: the conversation |
 | Secretary | 1×1, fixed | The portrait alone, with an accent dot while a reply runs or waits for an answer | The latest conversation |
