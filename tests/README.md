@@ -68,6 +68,7 @@ restoration.
 | `scroll_rails` | Phone scroll rails on all five tabs, drag, keyboard control, drafts |
 | `taxonomy` (`--screenshots DIR`) | v2 renderer at desktop and phone widths, English and Chinese |
 | `update` | Patch-note discovery, history, dismissals, safe updates |
+| `glance_balance` (`--screens DIR`, `--only NAME...`) | The Glance page with real-length synthetic accounts (owner-like, typical, minimal, heavy, evening, no news, no weather, long tasks, long news, many reminders, Chinese): column bottoms within 120 px at 1440 and 1280 px, half-width news titles at least 240 px wide (200 px on phones), toggles that count what they hide, strips one row high, the reader's own toggles and focus kept across resizes, and the server's default without JavaScript |
 | `weather_chart` (no arguments) | Morning weather chart captions stay apart at 768, 1024, 1280 and 1440 px, English and Chinese; a long headline ("Unhealthy for sensitive groups") shrinks to at most two lines without growing its row, also after switching language in place, while short ones keep their size |
 | `readme_demo` (`OUTPUT_DIR`) | Regenerates README screenshots; review before copying into `assets/readme/` |
 | `briefing`, `polish` (`--url URL`) | Briefing rendering and motion against a running private preview |

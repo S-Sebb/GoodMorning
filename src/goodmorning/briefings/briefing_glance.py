@@ -173,6 +173,28 @@ def smooth(points):
     return segments
 
 
+DUSK = 0.75  # hours: night shading fades in and out over this much either side of sunset and sunrise
+
+
+def twilight(nights, count, name):
+    """Night as one shaded band that fades at sunset and sunrise instead of ending in a hard edge mid-chart."""
+    if not nights:
+        return ""
+    stops = []
+    for a, b in nights:
+        stops += [(a - DUSK, 0), (a + DUSK, 1)] if a > 0 else [(0, 1)]
+        stops += [(b - DUSK, 1), (b + DUSK, 0)] if b < count else [(count, 1)]
+    stops = [(0, 0)] * (stops[0][0] > 0) + stops + [(count, 0)] * (stops[-1][0] < count)
+    gradient = "".join(
+        f'<stop class="wx-night-stop" offset="{min(max(at / count, 0), 1):.3f}" stop-opacity="{dark}"/>'
+        for at, dark in stops
+    )
+    return (
+        f'<linearGradient id="{name}">{gradient}</linearGradient>'
+        f'<rect class="wx-night" fill="url(#{name})" x="0" y="0" width="{count * 10}" height="100"/>'
+    )
+
+
 def combined_chart(frame, tone="warm"):
     """The temperature curve over rain-chance bars, labelled only at the high, the low, now and the rain peak.
 
@@ -223,10 +245,8 @@ def combined_chart(frame, tone="warm"):
             steps.add(at)
         last[up] = at
     peak = max(future, key=lambda i: (rain[i], -i))
-    night = "".join(
-        f'<rect class="wx-night" x="{a * 10:g}" y="0" width="{(b - a) * 10:g}" height="100"/>'
-        for a, b in frame["night"]
-    )
+    fill = "wx-fill-" + re.sub(r"\D", "", frame["start"])
+    night = twilight(frame["night"], count, fill + "-night")
     bars = "".join(
         f'<rect class="wx-bar{" wet" if p >= native.WET_HOUR_PROB else ""}{" past" if i < past else ""}" '
         f'x="{i * 10 + 2:g}" y="{100 - p * 0.3:g}" width="6" height="{p * 0.3:g}" rx="1"/>'
@@ -258,7 +278,6 @@ def combined_chart(frame, tone="warm"):
     }
     now = min(past, count - 1)
     past_line = f'<path class="wx-line past" d="{curve(0, now)}"/>' if past else ""
-    fill = "wx-fill-" + re.sub(r"\D", "", frame["start"])
     area = (
         f'<linearGradient id="{fill}" x1="0" y1="0" x2="0" y2="1"><stop class="wx-fill-top" offset="0"/>'
         f'<stop class="wx-fill-end" offset="1"/></linearGradient>'
@@ -510,7 +529,7 @@ def rain_card(at):
 # News
 
 
-def story(headline, summary, refs, category, flag, images):
+def story(headline, summary, refs, category, flag, images, extra=""):
     picture = news_visual(refs[0][1], native.escaped(refs[0][0]), images)
     more = (
         f'<details class="s-sum"><summary>{ui.ui("Summary")}</summary><p>{native.escaped(summary)}</p></details>'
@@ -518,9 +537,14 @@ def story(headline, summary, refs, category, flag, images):
         else ""
     )
     return (
-        f'<div class="story{" has-pic" if picture else ""}">{picture}<div class="copy"><span class="cat">{flag}{native.escaped(category)}</span>'
+        f'<div class="story{" has-pic" if picture else ""}"{extra}>{picture}<div class="copy"><span class="cat">{flag}{native.escaped(category)}</span>'
         f'<h3 class="s-head">{native.escaped(headline)}</h3>{more}<p class="srcs">{native.citations(refs)}</p></div></div>'
     )
+
+
+KEEP_STORIES = (
+    3  # the fewest stories the preview shows when briefing.js balances the columns
+)
 
 
 # A hollow chevron; it points up while the stories are open.
@@ -531,7 +555,10 @@ CHEVRON = (
 
 
 def news(blocks, images):
-    """One story from each category first, round robin; every story, grouped, behind Show all. Works without JavaScript."""
+    """One story from each category first, round robin; every story, grouped, behind Show all. Works without JavaScript.
+
+    The preview holds every story in that order, those after the first few hidden; on wide screens briefing.js shows
+    more or fewer of the ones marked data-fit so the two columns end together."""
     groups = [
         (
             block[1],
@@ -553,7 +580,16 @@ def news(blocks, images):
     ]
     shown = max(len(groups), min(4, total))
     preview = "".join(
-        story(*s, groups[n][0], groups[n][1], images) for n, s in order[:shown]
+        story(
+            *s,
+            groups[n][0],
+            groups[n][1],
+            images,
+            # Only a story Show all can bring back may be hidden.
+            (" data-fit" if KEEP_STORIES <= index and shown < total else "")
+            + (" hidden" if index >= shown else ""),
+        )
+        for index, (n, s) in enumerate(order)
     )
     if total <= shown:
         return (

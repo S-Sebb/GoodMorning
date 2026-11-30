@@ -122,6 +122,105 @@ if ('IntersectionObserver' in window) {
     }
   }, { rootMargin: '0px 0px -8% 0px' });
 }
+// Balanced columns (#426): on wide screens the two columns end at about the same height. From the server's default,
+// the shorter column shows more of its stories or task groups (marked data-fit), or else the taller one fewer. If
+// that is not enough, the taller column's last sections (News, episodes, deals, stocks) move to a full-width band
+// below the columns, or the Weather band becomes the top of the shorter column, whichever brings the bottoms closer.
+// Every item stays in the page behind Show all or its group's own toggle, and a section the reader opened or closed
+// something in keeps their choice and its place. Narrow windows, phones and pages without JavaScript keep the
+// server's layout and defaults.
+const twoColumns = matchMedia('(min-width: 901px)');
+const fitObserver = 'ResizeObserver' in window ? new ResizeObserver(() => { if (fitKey() !== fittedKey) scheduleFit(); }) : null;
+const homes = new WeakMap();
+const EVEN = 120;  // px: bottoms this close count as even, about one story or task group
+let fittedKey = '', fitQueued = false;
+const fitShown = unit => unit.tagName === 'DETAILS' ? unit.open : !unit.hidden;
+function fitSet(unit, show) {
+  if (unit.tagName === 'DETAILS') unit.open = show; else unit.hidden = !show;
+}
+const fitKey = () => twoColumns.matches + [...document.querySelectorAll('.glance-col, .glance-band')].map(part => part.offsetWidth + 'x' + part.offsetHeight).join();
+function scheduleFit() {
+  if (!fitQueued) { fitQueued = true; requestAnimationFrame(fitColumns); }
+}
+// The reader's choice, or what they are on, is never hidden or moved.
+const held = node => node.matches('[data-fit-user]') || !!node.querySelector('[data-fit-user]') || node.contains(document.activeElement);
+const free = root => [...root.querySelectorAll('[data-fit]')].filter(unit => !unit.closest('[data-fit-user]') && !unit.contains(document.activeElement));
+const late = entry => entry.matches('.rank-5, .rank-6, :has(> .rank-5, > .rank-6)');
+function even(columns) {
+  const units = columns.map(free);
+  for (const unit of units.flat()) fitSet(unit, unit.dataset.fitDefault === 'shown');
+  const measure = () => {
+    const [left, right] = columns.map(column => column.getBoundingClientRect().bottom);
+    return [Math.abs(left - right), left > right ? 0 : 1];
+  };
+  let [gap, taller] = measure();
+  while (gap > EVEN) {
+    // Grow the shorter column first, else trim the taller; stop where one more step would overshoot and widen the gap.
+    const grow = units[1 - taller].find(unit => !fitShown(unit)), step = grow ?? units[taller].findLast(fitShown);
+    if (!step) break;
+    fitSet(step, !!grow);
+    const [after, side] = measure();
+    if (after >= gap) { fitSet(step, !grow); break; }
+    [gap, taller] = [after, side];
+  }
+  return [gap, taller];
+}
+// Move a section to the start of another part of the grid; keep it there only if the columns end closer together.
+function attempt(columns, gap, entry, parent) {
+  const [home, next] = [entry.parentElement, entry.nextElementSibling];
+  homes.set(entry, [home, next]);
+  parent.prepend(entry);
+  const result = even(columns);
+  if (result[0] < gap) return result;
+  home.insertBefore(entry, next);
+  homes.delete(entry);
+  return null;
+}
+function fitColumns() {
+  fitQueued = false;
+  for (const unit of document.querySelectorAll('[data-fit]:not([data-fit-default])')) unit.dataset.fitDefault = fitShown(unit) ? 'shown' : '';
+  for (const grid of document.querySelectorAll('.glance-grid')) {
+    const columns = [...grid.querySelectorAll(':scope > .glance-col')];
+    const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
+    let after = grid.querySelector(':scope > .glance-after');
+    // Back to the server's layout first; the moves below are worked out afresh each time.
+    for (const entry of [band && columns.map(column => column.firstElementChild).find(entry => homes.get(entry)?.[0] === band), ...(after?.children || [])]) {
+      if (entry && !held(entry)) { const [home, next] = homes.get(entry); home.insertBefore(entry, next?.parentElement === home ? next : null); homes.delete(entry); }
+    }
+    for (const unit of free(grid)) fitSet(unit, unit.dataset.fitDefault === 'shown');
+    if (!twoColumns.matches || columns.length !== 2) continue;
+    let [gap, taller] = even(columns);
+    while (gap > EVEN) {
+      const column = columns[taller], last = column.lastElementChild;
+      if (column.children.length < 2 || !late(last) || held(last)) break;
+      if (!after) {
+        after = document.createElement('div');
+        after.className = 'glance-band glance-after';
+        grid.append(after);
+      }
+      const result = attempt(columns, gap, last, after);
+      if (!result) break;
+      [gap, taller] = result;
+    }
+    const weather = band?.children.length === 1 && !after?.children.length && band.firstElementChild;
+    if (gap > EVEN && weather && !held(weather)) attempt(columns, gap, weather, columns[1 - taller]);
+    // Below the columns the stories have the full width: they show as many as without balancing.
+    if (after) for (const unit of free(after)) fitSet(unit, unit.dataset.fitDefault === 'shown');
+  }
+  // With every story already showing, Show all has nothing to add; the category buttons still open the groups.
+  for (const news of document.querySelectorAll('[data-news]')) news.classList.toggle('complete', !news.querySelector('.news-preview > .story[hidden]'));
+  fittedKey = fitKey();
+}
+function watchColumns() {
+  fitObserver?.disconnect();
+  document.querySelectorAll('.glance-col').forEach(column => fitObserver?.observe(column));
+  document.querySelectorAll('.glance-grid').forEach(grid => fitObserver?.observe(grid));
+  fitColumns();
+}
+// The reader's own Show all, Hide, group or Summary toggle wins: their section is left as they set it.
+document.addEventListener('click', event => {
+  event.target.closest('.glance-grid :is(summary, .news-hide, .filters button)')?.closest('.briefing-section')?.setAttribute('data-fit-user', '');
+}, true);
 function refreshBriefing() {
   const previousSections = sections;
   markNext();
@@ -167,11 +266,13 @@ function refreshBriefing() {
       observedFrames.add(frame);
     }
   });
+  watchColumns();
   measureSections();
 }
 document.addEventListener('briefing:updated', refreshBriefing);
+twoColumns.addEventListener('change', fitColumns);
 document.addEventListener('website:language', refreshBriefing);
-if (document.fonts) document.fonts.ready.then(measureSections);
+if (document.fonts) document.fonts.ready.then(() => { fitColumns(); measureSections(); });
 refreshBriefing();
 // The app's News widget opens ?section=news: start at that kind of section, as its own anchor would.
 const asked = new URLSearchParams(location.search).get('section');
@@ -242,3 +343,4 @@ function newsFilters() {
     });
   }
 }
+

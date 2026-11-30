@@ -131,13 +131,40 @@ def section_body(section, document, images, date, kind):
     return "".join(parts)
 
 
-def grid(cards):
-    """(layout, markup, size) cards in two columns; any other section joins the column with less text so far.
+def one_line(section):
+    """A line or two of content: a section of one short paragraph (an empty schedule) or a single short reminder."""
+    blocks = section[1]
+    if blocks and all(block[0] == "p" for block in blocks):
+        words = " ".join(block[1] for block in blocks)
+    elif len(blocks) == 1 and blocks[0][0] == "decisions" and len(blocks[0][1]) == 1:
+        words = " ".join(blocks[0][1][0][2:])
+    else:
+        return False
+    return len(words) <= 140
 
-    A single column is used when one side would be empty."""
+
+def grid(cards):
+    """(layout, markup, size, place) cards: Weather with its chart as a full-width band and one-line sections as strips
+    above two columns. In the columns any other section joins the one with less text so far, or both stack in one
+    column when a side would be empty.
+
+    On wide screens briefing.js evens the columns and may move their last sections to a band below them (#426)."""
+    top, rest = {"band": [], "strip": []}, []
+    for layout, markup, size, place in cards:
+        if place:
+            top[place].append(markup)
+        else:
+            rest.append((layout, markup, size))
+    bands = (
+        f'<div class="glance-band">{"".join(top["band"])}</div>' if top["band"] else ""
+    ) + (
+        f'<div class="glance-strips">{"".join(top["strip"])}</div>'
+        if top["strip"]
+        else ""
+    )
     columns = ([], [])
     sizes = [0, 0]
-    for layout, markup, size in cards:
+    for layout, markup, size in rest:
         side = 0 if layout in LEFT else 1 if layout in RIGHT else None
         if side is None:
             side = 0 if sizes[0] <= sizes[1] else 1
@@ -148,14 +175,14 @@ def grid(cards):
         for c in columns
     ]
     if not all(columns):
+        single = columns[0] + columns[1]
         return (
-            '<div class="glance-grid single"><div class="glance-col">'
-            + columns[0]
-            + columns[1]
-            + "</div></div>"
+            f'<div class="glance-grid single">{bands}'
+            + (f'<div class="glance-col">{single}</div>' if single else "")
+            + "</div>"
         )
     return (
-        '<div class="glance-grid">'
+        f'<div class="glance-grid">{bands}'
         + "".join(f'<div class="glance-col">{column}</div>' for column in columns)
         + "</div>"
     )
@@ -254,6 +281,7 @@ def preview_shell(plan, ui_titles=False, kind="gm"):
                 kind=kind,
             ),
             1,
+            "band" if tag == "weather" else "",
         )
         for n, (tag, title) in enumerate(plan, 1)
     )
@@ -282,6 +310,11 @@ def edition(
                     count=open_count(section, date),
                 ),
                 len(json.dumps(section, ensure_ascii=False)),
+                "band"
+                if "wx-chart" in content
+                else "strip"
+                if one_line(section)
+                else "",
             )
         )
     sections = [grid(cards)]
