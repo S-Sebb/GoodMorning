@@ -2,6 +2,10 @@
 ending together on wide screens, toggles that count what they hide, the reader's own toggles kept, and the server's
 default without JavaScript. Synthetic accounts cover every section an edition can hold, empty to very long.
 
+The layout is placed once, before it shows (#428): toggles change only their own section and keep the clicked control
+in place, late images move nothing, and only a resize that changes the layout places it again. The app card is last
+in the page, wide, in every state.
+
 python tests/browser/glance_balance.py /ABS/PRIVATE/DIR [--screens DIR] [--only NAME...]
 Uses the README demo's server and clock with synthetic documents; no network or model calls.
 """
@@ -726,26 +730,241 @@ def check(page, where, failures):
     return state
 
 
-def even_after_resize(page, url, failures):
-    """Resizing re-balances without a reload; the reader's own toggles and focus survive it."""
-    page.set_viewport_size({"width": 1440, "height": 900})
+# Every section's part of the grid, what it shows and where it is on the page.
+LAYOUT = """() => [...document.querySelectorAll('.glance-grid .briefing-section')].map(section => {
+    const part = section.closest('.glance-col, .glance-band, .glance-strips');
+    const where = part.matches('.glance-col') ? 'column ' + [...part.parentElement.querySelectorAll(':scope > .glance-col')].indexOf(part)
+        : part.matches('.glance-after') ? 'band below' : part.matches('.glance-band') ? 'band' : 'strips';
+    const box = section.getBoundingClientRect();
+    return {id: section.id, where, top: box.top + scrollY, left: box.left, name: section.querySelector('.section-name')?.textContent.trim(),
+        items: section.querySelectorAll('.news-preview > .story:not([hidden])').length + ' stories, groups '
+            + [...section.querySelectorAll('details.task-project')].map(group => group.open ? 1 : 0).join('')};
+})"""
+# Shown once placed; a page without the hold (before #428) counts as settled a second after it starts.
+SETTLED = "() => document.documentElement.classList.contains('glance-settled') || performance.now() > 1000"
+
+
+def load(page, url):
     page.goto(url)
+    page.wait_for_function(SETTLED, timeout=3000)
+
+
+def placement(layout):
+    return {section["id"]: (section["where"], section["items"]) for section in layout}
+
+
+# Each toggle in the order a reader might use them; Hide at the end gives its place to Show all.
+TOGGLES = [
+    ("Show all", ".news-all:not([open]) > summary"),
+    ("Hide at the end", ".news-all[open] .news-hide"),
+    ("Show all again", ".news-all:not([open]) > summary"),
+    ("Hide at the top", ".news-all[open] > summary"),
+    ("story Summary", ".news-preview .story:not([hidden]) .s-sum > summary"),
+    ("task group open", "details.task-project:not([open]) > summary"),
+    ("task group close", "details.task-project[open] > summary"),
+]
+
+
+def no_moves_on_toggles(page, name, failures):
+    """Each toggle changes only its own section: every other section keeps its part of the grid, its items and, unless
+    it sits below the toggled one, its place; the clicked control stays within 2 px on screen."""
+    clicked = 0
+    for label, selector in TOGGLES:
+        target = page.evaluate(
+            """selector => {
+            const control = [...document.querySelectorAll(selector)].find(node => node.checkVisibility());
+            if (!control) return null;
+            window.toggled = control;
+            scrollBy({top: control.getBoundingClientRect().top - innerHeight * .6, behavior: 'instant'});
+            const box = control.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+            return {x, y, top: box.top, section: control.closest('.briefing-section').id,
+                covered: !control.contains(document.elementFromPoint(x, y))};
+        }""",
+            selector,
+        )
+        if not target:
+            continue
+        clicked += 1
+        before = {section["id"]: section for section in page.evaluate(LAYOUT)}
+        if target["covered"]:
+            page.evaluate("window.toggled.click()")
+        else:
+            page.mouse.click(target["x"], target["y"])
+        page.wait_for_timeout(150)
+        after = {section["id"]: section for section in page.evaluate(LAYOUT)}
+        anchor = page.evaluate("""() => {
+            const control = window.toggled.checkVisibility() ? window.toggled : window.toggled.closest('.news-all').querySelector(':scope > summary');
+            return control.getBoundingClientRect().top;
+        }""")
+        where = f"{name} 1440px, {label}"
+        if abs(anchor - target["top"]) > 2:
+            failures.append(
+                f"{where}: the control moved {round(anchor - target['top'])} px on screen"
+            )
+        toggled = before[target["section"]]
+        for key, old in before.items():
+            new = after.get(key)
+            if key == toggled["id"]:
+                continue
+            if not new or (old["where"], old["items"]) != (new["where"], new["items"]):
+                failures.append(
+                    f"{where}: {key} went from {old['where']}, {old['items']} to "
+                    f"{new and (new['where'], new['items'])}"
+                )
+                continue
+            below = old["top"] > toggled["top"] and (
+                old["where"] in (toggled["where"], "band below")
+            )
+            shift = max(abs(new["top"] - old["top"]), abs(new["left"] - old["left"]))
+            if not below and shift > 0.5:
+                failures.append(f"{where}: {key} moved {round(shift)} px")
+    return clicked
+
+
+# Records every drawn frame's section boxes and visible items while the grid is visible.
+FRAMES = """window.frames_seen = new Set();
+const sample = () => {
+    const grid = document.querySelector('.glance-grid');
+    if (grid && getComputedStyle(grid).visibility === 'visible') window.frames_seen.add([...grid.querySelectorAll('.briefing-section')].map(section => {
+        const box = section.getBoundingClientRect();
+        return [section.id, Math.round(box.left), Math.round(box.top + scrollY), Math.round(box.height)].join(' ');
+    }).join() + ' stories ' + grid.querySelectorAll('.story:not([hidden])').length);
+    requestAnimationFrame(sample);
+};
+requestAnimationFrame(sample);"""
+
+
+def no_moves_after_reveal(browser, url, name, failures):
+    """With every image held back until after the reveal, no drawn frame shows the sections anywhere else."""
+    page = browser.new_page(
+        reduced_motion="reduce", viewport={"width": 1440, "height": 900}
+    )
+    held = []
+    page.route(
+        "**/*",
+        lambda route: (
+            held.append(route)
+            if route.request.resource_type == "image"
+            else route.continue_()
+        ),
+    )
+    page.add_init_script(FRAMES)
+    page.goto(url, wait_until="domcontentloaded")
+    page.wait_for_function(SETTLED, timeout=3000)
+    page.wait_for_timeout(300)
+    for route in held:
+        route.continue_()
+    page.wait_for_load_state("load")
+    page.wait_for_timeout(300)
+    frames = page.evaluate("[...window.frames_seen]")
+    if len(frames) != 1:
+        failures.append(
+            f"{name} 1440px: {len(frames)} different layouts drawn after the reveal ({len(held)} images held)"
+        )
+    page.close()
+
+
+def resize_moves(page, url, name, failures):
+    """A 20 px narrower window moves nothing; crossing to one column and back places the sections again, once the
+    resizing has stopped."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    load(page, url)
+    first = placement(page.evaluate(LAYOUT))
+    page.set_viewport_size({"width": 1420, "height": 900})
+    page.wait_for_timeout(400)
+    if placement(page.evaluate(LAYOUT)) != first:
+        failures.append(f"{name}: a 20 px narrower window moved sections")
+    for width in (1200, 1000, 800):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_timeout(50)
+    if placement(page.evaluate(LAYOUT)) != first:
+        failures.append(f"{name}: sections moved before the resizing stopped")
+    page.wait_for_timeout(400)
+    narrow = placement(page.evaluate(LAYOUT))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.wait_for_timeout(400)
+    if placement(page.evaluate(LAYOUT)) != first:
+        failures.append(
+            f"{name}: back at 1440 px the placement differs from a fresh load"
+        )
+    page.set_viewport_size({"width": 800, "height": 900})
+    load(page, url)
+    if narrow != placement(page.evaluate(LAYOUT)):
+        failures.append(f"{name}: at 800 px the wide placement stayed")
+    return first != narrow
+
+
+def even_after_resize(page, url, failures):
+    """Resizing across the breakpoint places the sections again; the reader's own toggles and focus survive it."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    load(page, url)
     for width in (1100, 1280):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(100)
+        page.wait_for_timeout(400)
         check(page, f"owner resized to {width}px", failures)
-    # The reader closes a group, then opens every story: balancing would open the group again to match.
+    # The reader closes a group, then opens every story: placing again would open the group to match.
     page.locator("details.task-project[open] > summary").first.click()
     page.locator(".news-all > summary").click()
-    for width in (1440, 1000, 1280):
+    for width in (1440, 800, 1280):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(100)
+        page.wait_for_timeout(400)
     kept = page.evaluate("""() => [document.querySelector('.news-all').open, document.querySelector('.news-all > summary').getAttribute('aria-expanded'),
         document.activeElement === document.querySelector('.news-all > summary'), document.querySelector('details.task-project').open]""")
     if kept != [True, "true", True, False]:
         failures.append(
             f"owner: after resizing, Show all open / aria-expanded / focus / closed group: {kept}"
         )
+
+
+# The app card, shown as on the hosted site: last in the page and as wide as the sections, or at least 600 px.
+CARD = """() => {
+    const card = document.querySelector('.app-card'), main = document.querySelector('main');
+    if (!card) return null;
+    card.hidden = false;
+    const box = card.getBoundingClientRect(), content = main.querySelector('article').getBoundingClientRect().width;
+    const lowest = Math.max(...[...main.querySelectorAll('*')].filter(node => !card.contains(node) && node.checkVisibility()
+        && getComputedStyle(node).position !== 'fixed').map(node => node.getBoundingClientRect().bottom));
+    return {width: box.width, content, above: lowest <= box.top + 1,
+        last: [...main.children].filter(node => node.checkVisibility()).at(-1) === card};
+}"""
+
+
+def card_last(page, where, failures):
+    card = page.evaluate(CARD)
+    if not card:
+        failures.append(f"{where}: no app card")
+    elif not (card["above"] and card["last"]):
+        failures.append(f"{where}: the app card is not last in the page ({card})")
+    elif card["width"] < min(600, card["content"] - 1) or (
+        card["content"] < 600 and card["width"] < card["content"] - 1
+    ):
+        failures.append(
+            f"{where}: the app card is {round(card['width'])} px wide of {round(card['content'])}"
+        )
+
+
+def card_while_prepared(browser, runtime, url, screens, failures):
+    """Before the briefing exists and while it is prepared, the app card is below what it will include, not beside it."""
+    for kind in ("gm", "gn"):
+        source_path(runtime, DAY, kind).unlink(missing_ok=True)
+        for state in ("not generated", "generating"):
+            for width in (1440, 390):
+                page = browser.new_page(
+                    reduced_motion="reduce", viewport={"width": width, "height": 900}
+                )
+                page.goto(url + kind)
+                if state == "generating" and width == 1440:
+                    page.locator("#generate").click()
+                page.locator(
+                    "#generation" if state == "generating" else "#generate"
+                ).wait_for(state="visible")
+                card_last(page, f"{kind} {state} {width}px", failures)
+                if screens:
+                    page.screenshot(
+                        path=screens / f"{state.replace(' ', '-')}-{kind}-{width}.png",
+                        full_page=True,
+                    )
+                page.close()
 
 
 def without_script(browser, url, failures):
@@ -761,6 +980,16 @@ def without_script(browser, url, failures):
     if shown != 4 or groups != [True, True, False]:
         failures.append(f"no JavaScript: {shown} stories and groups {groups}")
     page.close()
+    # Scripting on but briefing.js missing: the held grid still shows within its one-second cap.
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.route("**/briefing.js", lambda route: route.fulfill(status=404))
+    page.goto(url)
+    page.wait_for_timeout(1500)
+    if not page.locator(".glance-grid").evaluate(
+        "grid => getComputedStyle(grid).visibility === 'visible'"
+    ):
+        failures.append("briefing.js missing: the grid stays hidden")
+    page.close()
 
 
 def main():
@@ -770,7 +999,21 @@ def main():
     parser.add_argument("--only", nargs="*", default=list(SCENARIOS))
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
-    failures, table = [], []
+    if args.screens:
+        args.screens.mkdir(parents=True, exist_ok=True)
+    checks = {
+        name: []
+        for name in (
+            "layout",
+            "toggles",
+            "reveal",
+            "resize",
+            "app card",
+            "reader toggles",
+            "no JavaScript",
+        )
+    }
+    table, replaced = [], []
     with tempfile.TemporaryDirectory(
         dir=TEMP_ROOT, prefix="gm-glance-balance-"
     ) as folder:
@@ -786,20 +1029,28 @@ def main():
                     kind = install(runtime, name)
                     for width in (1440, 1280, 390):
                         page.set_viewport_size({"width": width, "height": 900})
-                        page.goto(base + kind)
-                        page.evaluate("document.fonts.ready")
-                        page.wait_for_timeout(150)
+                        load(page, base + kind)
                         where = f"{name} {width}px"
                         if width > 900:
-                            state = check(page, where, failures)
+                            state = check(page, where, checks["layout"])
                         else:
                             state = page.evaluate(STATE)
                             if narrow := [
                                 round(w) for w in state["phone_titles"] if w < 200
                             ]:
-                                failures.append(
+                                checks["layout"].append(
                                     f"{where}: news titles only {narrow} px wide"
                                 )
+                        card_last(page, where, checks["app card"])
+                        moved = [
+                            f"{section['name']} in {section['where']}"
+                            for section in page.evaluate(LAYOUT)
+                            if section["where"] == "band below"
+                            or (
+                                section["where"].startswith("column")
+                                and section["name"].startswith("Weather")
+                            )
+                        ]
                         table.append(
                             (
                                 name,
@@ -807,27 +1058,43 @@ def main():
                                 [round(b) for b in state["bottoms"]],
                                 state["hidden"],
                                 [g[2] for g in state["groups"]],
+                                moved,
                             )
                         )
                         if args.screens:
-                            args.screens.mkdir(parents=True, exist_ok=True)
                             page.screenshot(
                                 path=args.screens / f"{name}-{width}.png",
                                 full_page=True,
                             )
+                    page.set_viewport_size({"width": 1440, "height": 900})
+                    load(page, base + kind)
+                    no_moves_on_toggles(page, name, checks["toggles"])
+                    no_moves_after_reveal(browser, base + kind, name, checks["reveal"])
+                    if resize_moves(page, base + kind, name, checks["resize"]):
+                        replaced.append(name)
                 if "owner" in args.only:
                     kind = install(runtime, "owner")
-                    even_after_resize(page, base + kind, failures)
-                    without_script(browser, base + kind, failures)
+                    even_after_resize(page, base + kind, checks["reader toggles"])
+                    without_script(browser, base + kind, checks["no JavaScript"])
+                    card_while_prepared(
+                        browser, runtime, base, args.screens, checks["app card"]
+                    )
                 browser.close()
         finally:
             server.shutdown()
     for row in table:
         print(*row)
-    for failure in failures:
-        print("FAIL", failure)
-    print("PASS" if not failures else f"FAIL {len(failures)} rows")
-    sys.exit(1 if failures else 0)
+    print("crossing the breakpoint placed again:", replaced or "no scenario moves")
+    for name, failures in checks.items():
+        for failure in failures:
+            print("  FAIL", failure)
+        print(
+            f"{'PASS' if not failures else 'FAIL'} {name}"
+            + (f" ({len(failures)})" if failures else "")
+        )
+    failed = sum(map(len, checks.values()))
+    print("PASS" if not failed else f"FAIL {failed} rows")
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

@@ -316,7 +316,6 @@ def fixture(runtime):
                 "Your calendar added a workshop that overlaps the design review.",
             ],
         ],
-        "closing": "Less noise. One thing at a time.",
     }
     validate_sources(runtime, document, DAY, "gm")
     source_path(runtime, DAY, "gm").write_text(encode(document))
