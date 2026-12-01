@@ -1252,59 +1252,73 @@ class TaskStore:
             raise ValueError("write_conflict: planned task changed; refresh feedback")
         return task, occ, False
 
-    def complete_day(
-        self, selections, day, session, key, now, details, *, dry_run=False
-    ):
-        """One browser receipt: exact planned or explicitly selected actual-day completions."""
+    def plan_complete_day(self, selections, day, session, key, now, details):
+        """Validate selected completions without mutating; call inside a write transaction for atomicity."""
         checked(session, 200, False)
         checked(key, 240, False)
         checked(details)
         digest = hashlib.sha256(
             encode([selections, day, session, details]).encode()
         ).hexdigest()
+        previous = self.db.execute(
+            "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
+            (key,),
+        ).fetchone()
+        if previous:
+            if previous["fingerprint"] != digest:
+                raise ValueError("request_conflict: feedback input changed")
+            return {
+                "replayed": True,
+                "receipt": {**json.loads(previous["receipt"]), "replayed": True},
+            }
+        resolved = [
+            self._resolve_completion(selection, day, now) for selection in selections
+        ]
+        return {
+            "replayed": False,
+            "selections": selections,
+            "resolved": resolved,
+            "session": session,
+            "key": key,
+            "details": details,
+            "digest": digest,
+        }
+
+    def apply_complete_day(self, plan, day, now):
+        """Apply a plan produced by `plan_complete_day` inside the caller's write transaction."""
+        if plan["replayed"]:
+            return plan["receipt"]
+        for task, occ, already_done in plan["resolved"]:
+            if not already_done:
+                self.done(task, occ, day, now)
+        result = {"saved": True, "completed": [s["id"] for s in plan["selections"]]}
+        self.db.execute(
+            "INSERT INTO task_events(item_id,action,at,session,snapshot,request_key,fingerprint,receipt) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "feedback:" + day,
+                "feedback",
+                now,
+                plan["session"],
+                encode({"selected": plan["selections"], "details": plan["details"]}),
+                plan["key"],
+                plan["digest"],
+                encode(result),
+            ),
+        )
+        return result
+
+    def complete_day(
+        self, selections, day, session, key, now, details, *, dry_run=False
+    ):
+        """One browser receipt: exact planned or explicitly selected actual-day completions."""
         if dry_run:
-            previous = self.db.execute(
-                "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
-                (key,),
-            ).fetchone()
-            if previous:
-                if previous["fingerprint"] != digest:
-                    raise ValueError("request_conflict: feedback input changed")
-                return {**json.loads(previous["receipt"]), "replayed": True}
-            for selection in selections:
-                self._resolve_completion(selection, day, now)
+            plan = self.plan_complete_day(selections, day, session, key, now, details)
+            if plan["replayed"]:
+                return plan["receipt"]
             return {"saved": False, "completed": [s["id"] for s in selections]}
         with self.inbox.transaction():
-            previous = self.db.execute(
-                "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
-                (key,),
-            ).fetchone()
-            if previous:
-                if previous["fingerprint"] != digest:
-                    raise ValueError("request_conflict: feedback input changed")
-                return {**json.loads(previous["receipt"]), "replayed": True}
-            resolved = [
-                self._resolve_completion(selection, day, now)
-                for selection in selections
-            ]
-            for task, occ, already_done in resolved:
-                if not already_done:
-                    self.done(task, occ, day, now)
-            result = {"saved": True, "completed": [s["id"] for s in selections]}
-            self.db.execute(
-                "INSERT INTO task_events(item_id,action,at,session,snapshot,request_key,fingerprint,receipt) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    "feedback:" + day,
-                    "feedback",
-                    now,
-                    session,
-                    encode({"selected": selections, "details": details}),
-                    key,
-                    digest,
-                    encode(result),
-                ),
-            )
-            return result
+            plan = self.plan_complete_day(selections, day, session, key, now, details)
+            return self.apply_complete_day(plan, day, now)
 
     def offer_tidy(self, offered, day, session, now):
         """Record the items tonight's tidy-up shows: shown counts as asked, even if the check-in is never saved."""

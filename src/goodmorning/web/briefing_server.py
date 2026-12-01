@@ -2623,8 +2623,14 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         202,
                     )
                 if path == "/api/regenerate":
+                    from goodmorning.briefings.briefing_preflight import (
+                        PreflightConflictError,
+                    )
+
                     try:
                         return self.respond(app.regenerate(body), 202)
+                    except PreflightConflictError:
+                        raise
                     except ValueError as error:
                         return self.respond({"error": str(error)}, 409)
                 recovery = re.fullmatch(r"/api/jobs/([a-f0-9]{32})/recover", path)
@@ -2730,21 +2736,20 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     path,
                 )
                 if reply:
-                    from goodmorning.briefings.briefing_preflight import (
-                        PreflightConflictError,
-                    )
-
-                    try:
-                        return self.respond(app.reply(*reply.groups(), body))
-                    except PreflightConflictError:
-                        return self.respond(
-                            {
-                                "error": "Couldn’t save — your tasks changed since this check-in opened. Tap Refresh task list and try again."
-                            },
-                            409,
-                        )
+                    return self.respond(app.reply(*reply.groups(), body))
                 return self.respond({"error": "Not found"}, 404)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError) as error:
+                from goodmorning.briefings.briefing_preflight import (
+                    PreflightConflictError,
+                )
+
+                if isinstance(error, PreflightConflictError):
+                    return self.respond(
+                        {
+                            "error": "Couldn’t save — your tasks changed since this check-in opened. Tap Refresh task list and try again."
+                        },
+                        409,
+                    )
                 return self.respond(
                     {
                         "error": "This request is out of date or invalid. Refresh and try again."

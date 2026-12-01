@@ -592,36 +592,52 @@ class CustomStore:
                     "write_conflict: closed custom rule cannot gain completions"
                 )
             occurrence_id = f"cuoc_{rule_id[3:]}_" + day.replace("-", "")
-            self.db.execute(
-                "INSERT INTO custom_completions VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                "revision=excluded.revision,status=excluded.status,detail=excluded.detail",
-                (occurrence_id, rule_id, day, 1, "done", detail),
-            )
-            self.db.execute(
-                "UPDATE custom_rules SET revision=revision+1,updated_at=? WHERE id=?",
-                (now, rule_id),
-            )
-            result = {
-                "saved": True,
-                "id": rule_id,
-                "revision": expected + 1,
-                "occurrence_id": occurrence_id,
-            }
-            self.db.execute(
-                "INSERT INTO custom_events VALUES (NULL,?,?,?,?,?,?,?,?)",
-                (
-                    rule_id,
-                    "report",
-                    now,
-                    session,
-                    encode({"day": day, "input": payload}),
-                    key,
-                    digest,
-                    encode(result),
-                ),
+            result = self._record_completion(
+                rule_id,
+                expected,
+                occurrence_id,
+                day,
+                payload,
+                session,
+                key,
+                digest,
+                now,
             )
             self.db.commit()
             return result
+
+    def _record_completion(
+        self, rule_id, expected, occurrence_id, day, payload, session, key, digest, now
+    ):
+        self.db.execute(
+            "INSERT INTO custom_completions VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "revision=excluded.revision,status=excluded.status,detail=excluded.detail",
+            (occurrence_id, rule_id, day, 1, "done", payload.get("detail", "")),
+        )
+        self.db.execute(
+            "UPDATE custom_rules SET revision=revision+1,updated_at=? WHERE id=?",
+            (now, rule_id),
+        )
+        result = {
+            "saved": True,
+            "id": rule_id,
+            "revision": expected + 1,
+            "occurrence_id": occurrence_id,
+        }
+        self.db.execute(
+            "INSERT INTO custom_events VALUES (NULL,?,?,?,?,?,?,?,?)",
+            (
+                rule_id,
+                "report",
+                now,
+                session,
+                encode({"day": day, "input": payload}),
+                key,
+                digest,
+                encode(result),
+            ),
+        )
+        return result
 
     def _resolve_completion(self, selection, day, session, key_prefix, now):
         rule_id = selection["task_id"]
@@ -691,63 +707,52 @@ class CustomStore:
             "occurrence_id": occurrence_id,
         }
 
-    def complete_day(self, selections, day, session, key_prefix, now, *, dry_run=False):
-        """Validate and record selected custom-schedule completions for `day` atomically."""
+    def plan_complete_day(self, selections, day, session, key_prefix, now):
+        """Validate selected custom-schedule completions; call under `.custom.lock` for atomicity."""
         _checked_text(session, 200, "session", False)
         _date(day)
-        if dry_run:
-            return [
-                self._resolve_completion(selection, day, session, key_prefix, now)
-                for selection in selections
-            ]
-        with runtime_lock(self.directory, ".custom.lock"):
-            try:
-                plans = [
-                    self._resolve_completion(selection, day, session, key_prefix, now)
-                    for selection in selections
-                ]
-                receipts = []
-                for plan in plans:
-                    if plan["status"] != "write":
-                        receipts.append(plan["receipt"])
-                        continue
-                    rule_id = plan["rule_id"]
-                    expected = plan["expected"]
-                    occurrence_id = plan["occurrence_id"]
-                    self.db.execute(
-                        "INSERT INTO custom_completions VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                        "revision=excluded.revision,status=excluded.status,detail=excluded.detail",
-                        (occurrence_id, rule_id, day, 1, "done", ""),
+        return [
+            self._resolve_completion(selection, day, session, key_prefix, now)
+            for selection in selections
+        ]
+
+    def apply_complete_day(self, plans, day, session, now):
+        """Commit plans produced by `plan_complete_day` in one SQLite transaction."""
+        try:
+            receipts = []
+            wrote = False
+            for plan in plans:
+                if plan["status"] != "write":
+                    receipts.append(plan["receipt"])
+                    continue
+                wrote = True
+                receipts.append(
+                    self._record_completion(
+                        plan["rule_id"],
+                        plan["expected"],
+                        plan["occurrence_id"],
+                        day,
+                        plan["payload"],
+                        session,
+                        plan["key"],
+                        plan["digest"],
+                        now,
                     )
-                    self.db.execute(
-                        "UPDATE custom_rules SET revision=revision+1,updated_at=? WHERE id=?",
-                        (now, rule_id),
-                    )
-                    result = {
-                        "saved": True,
-                        "id": rule_id,
-                        "revision": expected + 1,
-                        "occurrence_id": occurrence_id,
-                    }
-                    self.db.execute(
-                        "INSERT INTO custom_events VALUES (NULL,?,?,?,?,?,?,?,?)",
-                        (
-                            rule_id,
-                            "report",
-                            now,
-                            session,
-                            encode({"day": day, "input": plan["payload"]}),
-                            plan["key"],
-                            plan["digest"],
-                            encode(result),
-                        ),
-                    )
-                    receipts.append(result)
+                )
+            if wrote:
                 self.db.commit()
-                return receipts
-            except Exception:
-                self.db.rollback()
-                raise
+            return receipts
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def complete_day(self, selections, day, session, key_prefix, now, *, dry_run=False):
+        """Validate and record selected custom-schedule completions for `day` atomically."""
+        if dry_run:
+            return self.plan_complete_day(selections, day, session, key_prefix, now)
+        with runtime_lock(self.directory, ".custom.lock"):
+            plans = self.plan_complete_day(selections, day, session, key_prefix, now)
+            return self.apply_complete_day(plans, day, session, now)
 
     def tick(self, rule_id, expected, day, done, session, key, now):
         """One Schedule tap. Done reports that day; not done withdraws its completion. Done right

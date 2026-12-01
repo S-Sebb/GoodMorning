@@ -3045,6 +3045,162 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         self.assertIn("刷新任务列表", zh_msg)
         self.assertNotEqual(zh_msg, en_msg)
 
+    def test_concurrent_schedule_untick_during_submission_cannot_interleave_stores(
+        self,
+    ):
+        from goodmorning.records.custom_store import CustomStore
+        from goodmorning.records.inbox_store import InboxStore
+        from goodmorning.records.task_store import TaskStore
+        from goodmorning.web import schedule
+
+        regular_id = self.add_task("Prepare notes", key="t-conc-reg")
+        custom_id = self.add_custom("Go gym", key="c-conc-gym")
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+
+        # Tick the custom rule done first so a concurrent untick is possible.
+        ticked = schedule.tick(
+            self.app,
+            {
+                "id": custom_id,
+                "date": self.DAY,
+                "revision": by_task[custom_id]["revision"],
+                "done": True,
+                "key": "tick_conc_on_123456",
+            },
+        )
+
+        # While answer() is between task_store and custom_store writes, a concurrent
+        # Schedule untick on custom.sqlite must be blocked by .custom.lock.
+        untick_errors = []
+        original_apply = TaskStore.apply_complete_day
+
+        def apply_then_attempt_untick(store_self, *args, **kwargs):
+            result = original_apply(store_self, *args, **kwargs)
+            try:
+                schedule.tick(
+                    self.app,
+                    {
+                        "id": custom_id,
+                        "date": self.DAY,
+                        "revision": ticked["revision"],
+                        "done": False,
+                        "key": "tick_conc_off_12345",
+                    },
+                )
+            except ValueError as error:
+                untick_errors.append(str(error))
+            return result
+
+        with (
+            patch.object(
+                TaskStore,
+                "apply_complete_day",
+                side_effect=apply_then_attempt_untick,
+                autospec=True,
+            ),
+            patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread),
+        ):
+            self.app.reply(
+                job_id,
+                "form",
+                context["form"]["id"],
+                {
+                    "answer": {
+                        "completed": [
+                            by_task[regular_id]["id"],
+                            by_task[custom_id]["id"],
+                        ],
+                        "details": "Done",
+                    }
+                },
+            )
+        self.assertEqual(len(untick_errors), 1)
+        self.assertTrue(untick_errors[0].startswith("runtime_busy"))
+        saved = json.loads(context_path(self.root, job_id).read_text())
+        self.assertFalse(saved["awaiting"])
+        self.assertTrue(saved["feedback"]["saved"])
+
+        # Also verify that an error during custom apply rolls back the inbox transaction.
+        self.app.jobs = {}
+        self.app.save_jobs()
+        (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
+        reg2 = self.add_task("Clean desk", key="t-conc-reg2")
+        custom2 = self.add_custom("Read book", key="c-conc-book")
+        job2, context2 = self.start_evening()
+        by_task2 = {t["task_id"]: t for t in context2["feedback_tasks"]}
+        with (
+            patch.object(
+                CustomStore,
+                "apply_complete_day",
+                side_effect=OSError("Synthetic custom commit failure"),
+            ),
+            self.assertRaises(OSError),
+        ):
+            answer(
+                self.root,
+                self.app.job(job2),
+                {
+                    "completed": [by_task2[reg2]["id"], by_task2[custom2]["id"]],
+                    "details": "No other updates",
+                },
+            )
+        inbox = InboxStore(self.root)
+        try:
+            self.assertEqual(TaskStore(inbox).show(reg2)["status"], "open")
+            self.assertIsNone(
+                inbox.db.execute(
+                    "SELECT 1 FROM task_events WHERE request_key=?",
+                    ("browser-feedback:" + job2,),
+                ).fetchone()
+            )
+        finally:
+            inbox.close()
+
+    def test_interrupted_details_only_checkin_survives_unrelated_daily_edit(self):
+        from goodmorning.records.daily import read_record, record_path
+
+        job_id, context = self.start_evening()
+        payload = {"details": "Quiet progress on notes"}
+
+        def crash_after_amend(*args, **kwargs):
+            result = daily_amend(*args, **kwargs)
+            if not kwargs.get("dry_run"):
+                raise OSError("Synthetic crash before final context write")
+            return result
+
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=crash_after_amend,
+            ),
+            self.assertRaises(OSError),
+        ):
+            answer(self.root, self.app.job(job_id), payload)
+
+        # An unrelated edit changes daily/<date>.md's sha256 after the feedback committed.
+        _, current_sha = read_record(record_path(self.root, self.DAY))
+        daily_amend(
+            self.root,
+            self.DAY,
+            current_sha,
+            {"append": {"progress": ["Added an unrelated note"]}},
+        )
+
+        # recover() must still finalize the saved feedback instead of reopening the form.
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            self.app.recover(job_id, {"id": "f" * 32})
+        reconciled = json.loads(context_path(self.root, job_id).read_text())
+        self.assertFalse(reconciled["awaiting"])
+        self.assertTrue(reconciled["feedback"]["saved"])
+        self.assertEqual(reconciled["feedback"]["details"], "Quiet progress on notes")
+        daily_text = (self.root / "daily" / (self.DAY + ".md")).read_text()
+        self.assertEqual(daily_text.count("Quiet progress on notes"), 1)
+        self.assertIn("Added an unrelated note", daily_text)
+        # Receipt marker must not leak into memory activity summaries.
+        activity_lines = memory.activity(self.root, self.DAY)
+        self.assertFalse(any("receipt:" in line for line in activity_lines))
+
 
 if __name__ == "__main__":
     unittest.main()

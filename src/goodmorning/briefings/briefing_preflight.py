@@ -2,10 +2,17 @@
 
 import datetime as dt
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from goodmorning.records.daily import amend, one_line, read_record, record_path
+from goodmorning.records.daily import (
+    amend,
+    has_receipt,
+    one_line,
+    read_record,
+    record_path,
+)
 from goodmorning.records.workflow import prepare
 from goodmorning.runtime_files import atomic_text, runtime_lock
 from goodmorning.web import language as ui
@@ -30,17 +37,18 @@ def _is_store_conflict(error):
     )
 
 
-def has_committed_feedback(runtime, job, context, *, daily_sha=None):
+def has_committed_feedback(runtime, job, context, *, daily_text=None, daily_sha=None):
     """True when a prior answer() attempt already amended daily/<date>.md or wrote a store receipt."""
     runtime = Path(runtime)
+    job_id = job["id"]
+    if daily_text is None or daily_sha is None:
+        daily_text, daily_sha = read_record(record_path(runtime, job["date"]))
+    if has_receipt(daily_text, "browser-feedback:" + job_id):
+        return True
     expected = (context.get("daily") or {}).get("sha256")
     result_sha = context.get("feedback_result_sha256")
-    if result_sha and expected and result_sha != expected:
-        if daily_sha is None:
-            daily_sha = read_record(record_path(runtime, job["date"]))[1]
-        if daily_sha == result_sha:
-            return True
-    job_id = job["id"]
+    if result_sha and expected and result_sha != expected and daily_sha == result_sha:
+        return True
     if (runtime / "inbox.sqlite").exists():
         from goodmorning.records.inbox_store import InboxStore
 
@@ -723,20 +731,26 @@ def answer(runtime, job, value):
             "append": {"feedback": feedback},
         }
         with runtime_lock(runtime, ".state.lock"):
-            current = read_record(record_path(runtime, job["date"]))[1]
+            daily_text, current = read_record(record_path(runtime, job["date"]))
             expected = context["daily"]["sha256"]
+            daily_receipt = "browser-feedback:" + job["id"]
             if previous is not None and previous != value:
-                if has_committed_feedback(runtime, job, context, daily_sha=current):
+                if has_committed_feedback(
+                    runtime, job, context, daily_text=daily_text, daily_sha=current
+                ):
                     raise ValueError(
                         "A pending feedback save must be reconciled before replacing its input"
                     )
             if current == expected:
                 receipt = amend(
-                    runtime, job["date"], expected, amendment, locked=True, dry_run=True
+                    runtime,
+                    job["date"],
+                    expected,
+                    amendment,
+                    locked=True,
+                    dry_run=True,
+                    receipt=daily_receipt,
                 )
-                task_choices = []
-                custom_choices = []
-                now = None
                 if "feedback_tasks" in context:
                     from goodmorning.records.inbox_store import InboxStore, stamp
                     from goodmorning.records.task_store import TaskStore
@@ -748,95 +762,68 @@ def answer(runtime, job, value):
                     custom_choices = [
                         known[x] for x in complete if known[x].get("custom")
                     ]
-                    # Pre-validate both stores read-only before persisting browser_answer or mutating anything.
-                    if task_choices:
-                        inbox = InboxStore(runtime)
+                    # Hold both store write locks from validation through both commits so concurrent ticks cannot interleave.
+                    with ExitStack() as stack:
                         try:
-                            try:
-                                TaskStore(inbox).complete_day(
+                            custom_store = None
+                            custom_plans = None
+                            if custom_choices:
+                                from goodmorning.records.custom_store import (
+                                    NAME as CUSTOM_NAME,
+                                )
+                                from goodmorning.records.custom_store import (
+                                    CustomStore,
+                                )
+
+                                if not (Path(runtime) / CUSTOM_NAME).exists():
+                                    raise ValueError(
+                                        "setup_required: no custom schedules saved yet"
+                                    )
+                                stack.enter_context(
+                                    runtime_lock(runtime, ".custom.lock", wait=2)
+                                )
+                                custom_store = CustomStore(runtime, write=True)
+                                stack.callback(custom_store.close)
+                            task_store = None
+                            task_plan = None
+                            if task_choices:
+                                inbox = InboxStore(runtime, write=True)
+                                stack.callback(inbox.close)
+                                stack.enter_context(inbox.transaction())
+                                task_store = TaskStore(inbox)
+                                task_plan = task_store.plan_complete_day(
                                     task_choices,
                                     job["date"],
                                     "browser:" + job["id"],
                                     "browser-feedback:" + job["id"],
                                     now,
                                     details,
-                                    dry_run=True,
                                 )
-                            except ValueError as error:
-                                if _is_store_conflict(error):
-                                    raise PreflightConflictError(str(error)) from None
-                                raise
-                        finally:
-                            inbox.close()
-                    if custom_choices:
-                        from goodmorning.records.custom_store import CustomStore
-
-                        try:
-                            custom_store = CustomStore(runtime, write=False)
+                            if custom_choices:
+                                custom_plans = custom_store.plan_complete_day(
+                                    custom_choices,
+                                    job["date"],
+                                    "browser:" + job["id"],
+                                    "browser-feedback:" + job["id"] + ":custom:",
+                                    now,
+                                )
                         except ValueError as error:
                             if _is_store_conflict(error):
                                 raise PreflightConflictError(str(error)) from None
                             raise
-                        try:
-                            try:
-                                custom_store.complete_day(
-                                    custom_choices,
-                                    job["date"],
-                                    "browser:" + job["id"],
-                                    "browser-feedback:" + job["id"] + ":custom:",
-                                    now,
-                                    dry_run=True,
-                                )
-                            except ValueError as error:
-                                if _is_store_conflict(error):
-                                    raise PreflightConflictError(str(error)) from None
-                                raise
-                        finally:
-                            custom_store.close()
-                # Store the exact explicit input right before applying validated writes, making interrupted retries recoverable.
-                context.update(
-                    browser_answer=value, feedback_result_sha256=receipt["sha256"]
-                )
-                write(target, context)
-                if "feedback_tasks" in context:
-                    if task_choices:
-                        inbox = InboxStore(runtime, write=True)
-                        try:
-                            try:
-                                # Preflight precedes agent-session creation. Audit the browser job itself.
-                                TaskStore(inbox).complete_day(
-                                    task_choices,
-                                    job["date"],
-                                    "browser:" + job["id"],
-                                    "browser-feedback:" + job["id"],
-                                    now,
-                                    details,
-                                )
-                            except ValueError as error:
-                                if _is_store_conflict(error):
-                                    raise PreflightConflictError(str(error)) from None
-                                raise
-                        finally:
-                            inbox.close()
-                    if custom_choices:
-                        from goodmorning.records.custom_store import CustomStore
-
-                        custom_store = CustomStore(runtime, write=True)
-                        try:
-                            try:
-                                custom_store.complete_day(
-                                    custom_choices,
-                                    job["date"],
-                                    "browser:" + job["id"],
-                                    "browser-feedback:" + job["id"] + ":custom:",
-                                    now,
-                                )
-                            except ValueError as error:
-                                if _is_store_conflict(error):
-                                    raise PreflightConflictError(str(error)) from None
-                                raise
-                        finally:
-                            custom_store.close()
+                        # Store the exact explicit input right before applying validated writes, making interrupted retries recoverable.
+                        context.update(
+                            browser_answer=value,
+                            feedback_result_sha256=receipt["sha256"],
+                        )
+                        write(target, context)
+                        if task_choices:
+                            # Preflight precedes agent-session creation. Audit the browser job itself.
+                            task_store.apply_complete_day(task_plan, job["date"], now)
+                        if custom_choices:
+                            custom_store.apply_complete_day(
+                                custom_plans, job["date"], "browser:" + job["id"], now
+                            )
                     if offered:
                         inbox = InboxStore(runtime, write=True)
                         try:
@@ -850,8 +837,24 @@ def answer(runtime, job, value):
                             )
                         finally:
                             inbox.close()
-                receipt = amend(runtime, job["date"], expected, amendment, locked=True)
-            elif previous == value and current == context.get("feedback_result_sha256"):
+                else:
+                    context.update(
+                        browser_answer=value,
+                        feedback_result_sha256=receipt["sha256"],
+                    )
+                    write(target, context)
+                receipt = amend(
+                    runtime,
+                    job["date"],
+                    expected,
+                    amendment,
+                    locked=True,
+                    receipt=daily_receipt,
+                )
+            elif previous == value and (
+                current == context.get("feedback_result_sha256")
+                or has_receipt(daily_text, daily_receipt)
+            ):
                 receipt = {
                     "sha256": current
                 }  # Previous atomic amendment committed before its receipt.

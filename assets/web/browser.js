@@ -489,7 +489,7 @@ async function poll() {
     document.querySelector('#generation').hidden = false;
     showMeter(state);
     const statusNote = state.reservation_required === false
-      ? (state.label && !/[.!?。！？]$/.test(state.label) ? ' · ' : ' ')
+      ? (state.label && !/[.!?。！？…:：]$/.test(state.label) ? ' · ' : ' ')
         + browserT('Take your time. Other requests can continue while you decide.')
       : '';
     document.querySelector('#generation-status').textContent = state.label + statusNote;
