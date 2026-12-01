@@ -208,6 +208,47 @@ class BrowserBriefingTests(unittest.TestCase):
         self.assertFalse(json.loads(output.getvalue())["exported"])
         self.assertFalse((self.runtime / "browser").exists())
 
+    def test_preview_shell_matches_finished_grid_placement(self):
+        """Placeholder shells keep grid()'s band and column placement so sections stay in place when finished (#439)."""
+        from html.parser import HTMLParser
+
+        from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
+
+        def parse_grid(markup):
+            band, cols, after = [], [], []
+            target = None
+
+            class Parser(HTMLParser):
+                def handle_starttag(self, tag, attrs):
+                    nonlocal target
+                    classes = dict(attrs).get("class", "").split()
+                    if tag == "div":
+                        if "glance-after" in classes:
+                            target = after
+                        elif "glance-band" in classes:
+                            target = band
+                        elif "glance-col" in classes:
+                            cols.append([])
+                            target = cols[-1]
+                    elif (
+                        tag == "section"
+                        and "briefing-section" in classes
+                        and target is not None
+                    ):
+                        target.append(classes[classes.index("briefing-section") + 1])
+
+            Parser().feed(markup)
+            return band, cols, after
+
+        self.assertEqual(
+            parse_grid(web.preview_shell(DEFAULT_PLANS["gm"], kind="gm")),
+            (["weather"], [["tasks"], ["schedule", "attention", "news"]], []),
+        )
+        self.assertEqual(
+            parse_grid(web.preview_shell(DEFAULT_PLANS["gn"], kind="gn")),
+            (["weather"], [["today", "tasks"], ["schedule", "attention"]], []),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

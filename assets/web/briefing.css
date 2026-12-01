@@ -907,6 +907,21 @@ h1 .whole { white-space: nowrap; }
 .glance-grid.single { grid-template-columns: minmax(0, 1fr); }
 .glance-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .briefing-letter .glance-grid .briefing-section { margin-bottom: 0; }
+/* While placeholders are waiting, stretch the shorter column's last visible card to fill the grid
+   instead of leaving an empty cell, keeping the exact column arrangement of the finished briefing (#439). */
+@media (min-width: 901px) {
+  .glance-grid.glance-placed:has([data-pending]) { align-items: stretch; }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section[data-pending] > .section-body { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; }
+  .glance-grid > .glance-col:not(:has(.briefing-section:not([hidden]))) { display: none; }
+  .glance-grid > .glance-band:not(:has(.briefing-section:not([hidden]))) { display: none; }
+  .glance-grid:has(> .glance-col:not(:has(.briefing-section:not([hidden])))) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (scripting: none) and (min-width: 901px) {
+  .glance-grid:has([data-pending]) { align-items: stretch; }
+  .glance-grid:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; }
+}
 /* briefing.js places the sections once, before they show (#428). With scripting on, a wide grid waits for it, at
    most a second, so the reader never sees a section move; without briefing.js it then shows the server's layout. */
 @media (scripting: enabled) and (min-width: 901px) { html:not(.glance-settled) .glance-grid { animation: glance-hold 1s; } }

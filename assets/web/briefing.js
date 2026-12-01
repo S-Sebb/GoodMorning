@@ -179,6 +179,7 @@ function placeColumns(grids) {
   for (const unit of document.querySelectorAll('[data-fit]:not([data-fit-default])')) unit.dataset.fitDefault = fitShown(unit) ? 'shown' : '';
   for (const grid of grids) {
     placed.add(grid);
+    grid.classList.remove('glance-placed');
     const columns = [...grid.querySelectorAll(':scope > .glance-col')];
     const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
     let after = grid.querySelector(':scope > .glance-after');
@@ -205,6 +206,7 @@ function placeColumns(grids) {
     if (gap > EVEN && weather && !held(weather)) attempt(columns, gap, weather, columns[1 - taller]);
     // Below the columns the stories have the full width: they show as many as without balancing.
     if (after) for (const unit of free(after)) fitSet(unit, unit.dataset.fitDefault === 'shown');
+    grid.classList.add('glance-placed');
   }
   document.querySelectorAll('[data-news]').forEach(showNews);
   placedWide = twoColumns.matches;
@@ -220,7 +222,7 @@ function settle() {
     const target = document.querySelector(':target'), top = target?.getBoundingClientRect().top;
     placeColumns(grids);
     if (target) scrollBy({top: target.getBoundingClientRect().top - top, behavior: 'instant'});
-  }
+  } else for (const grid of grids) grid.classList.add('glance-placed');
   document.documentElement.classList.add('glance-settled');
   measureSections();
 }

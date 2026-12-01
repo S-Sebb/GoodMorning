@@ -104,6 +104,7 @@ async function updatePreview(state) {
     const section = document.querySelector(`#section-${change.index + 1}`);
     if (change.state === 'skipped') {
       section.hidden = true;
+      section.removeAttribute('data-pending'); section.removeAttribute('aria-busy');
       if (section.parentElement.classList.contains('section-entry')) section.parentElement.hidden = true;
     } else {
       const ready = fragment(change.html).firstElementChild;
