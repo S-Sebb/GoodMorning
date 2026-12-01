@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Today widget at 2×2: the count, the next row as one big tap target, and a footer for Undo and a
-     refused or waiting tick. Rows and the footer sit on solid cards, readable over scenery. -->
+<!-- The Today widget below 3×3: compact header, progress bar, scrollable compact list (row_check_small),
+     and a collapsible footer for Undo and a refused or waiting tick. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
@@ -28,15 +28,16 @@
         android:layout_height="match_parent"
         android:orientation="vertical"
         android:paddingStart="12dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="10dp"
-        android:paddingBottom="10dp">
+        android:paddingTop="10dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="6dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingEnd="4dp">
 
             <ImageView
                 android:layout_width="24dp"
@@ -68,7 +69,7 @@
                     android:ellipsize="end"
                     android:fontFamily="serif"
                     android:maxLines="1"
-                    android:textSize="20sp" />
+                    android:textSize="19sp" />
             </LinearLayout>
         </LinearLayout>
 
@@ -76,55 +77,49 @@
             android:id="@+id/bar"
             android:layout_width="match_parent"
             android:layout_height="5dp"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:layout_marginEnd="6dp"
+            android:layout_marginBottom="2dp"
             android:importantForAccessibility="no"
             android:scaleType="fitXY"
             android:visibility="gone" />
 
-        <FrameLayout
-            android:id="@+id/row"
+        <ListView
+            android:id="@+id/list"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="8dp"
-            android:layout_weight="1">
-
-            <ImageView android:id="@+id/card_row" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/round_tile" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:padding="8dp">
-
-                <FrameLayout android:layout_width="24dp" android:layout_height="24dp">
-                <ImageView android:id="@+id/box_line" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/check_box" />
-                <ImageView android:id="@+id/box_fill" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/check_fill" android:visibility="gone" />
-                <ImageView android:id="@+id/box_check" android:layout_width="16dp" android:layout_height="16dp" android:layout_gravity="center" android:importantForAccessibility="no" android:src="@drawable/ic_check" android:visibility="gone" />
-            </FrameLayout>
-
-                <TextView
-                    android:id="@+id/row_title"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="10dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:textSize="15sp" />
-            </LinearLayout>
-        </FrameLayout>
+            android:layout_weight="1"
+            android:cacheColorHint="#00000000"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:fadeScrollbars="false"
+            android:fadingEdgeLength="20dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="4dp"
+            android:requiresFadingEdge="vertical"
+            android:scrollbarSize="3dp"
+            android:scrollbarStyle="outsideOverlay"
+            android:scrollbarThumbVertical="@drawable/list_scrollbar"
+            android:scrollbars="vertical" />
 
         <FrameLayout
             android:id="@+id/message"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:layout_weight="1"
+            android:paddingEnd="6dp"
             android:visibility="gone">
 
-            <ImageView android:id="@+id/message_fill" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/round_tile" />
+            <ImageView
+                android:id="@+id/message_fill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY"
+                android:src="@drawable/round_tile" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -157,17 +152,24 @@
             android:id="@+id/note"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginEnd="6dp"
             android:minHeight="34dp"
-            android:layout_marginTop="6dp"
-            android:visibility="invisible">
+            android:visibility="gone">
 
-            <ImageView android:id="@+id/note_fill" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/round_tile" />
+            <ImageView
+                android:id="@+id/note_fill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="fitXY"
+                android:src="@drawable/round_tile" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:minHeight="34dp"
                 android:gravity="center_vertical"
+                android:minHeight="34dp"
                 android:orientation="horizontal"
                 android:paddingStart="8dp"
                 android:paddingEnd="2dp">
@@ -184,24 +186,30 @@
                     android:textSize="11.5sp" />
 
                 <FrameLayout
-                android:id="@+id/undo"
-                android:layout_width="wrap_content"
-                android:layout_height="30dp"
-                android:layout_marginStart="6dp"
-                android:visibility="gone">
-
-                <ImageView android:id="@+id/undo_fill" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitXY" android:src="@drawable/round_pill" />
-
-                <TextView
-                    android:id="@+id/undo_text"
+                    android:id="@+id/undo"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
-                    android:gravity="center"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </FrameLayout>
+                    android:layout_height="30dp"
+                    android:layout_marginStart="6dp"
+                    android:visibility="gone">
+
+                    <ImageView
+                        android:id="@+id/undo_fill"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY"
+                        android:src="@drawable/round_pill" />
+
+                    <TextView
+                        android:id="@+id/undo_text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </FrameLayout>
             </LinearLayout>
         </FrameLayout>
     </LinearLayout>

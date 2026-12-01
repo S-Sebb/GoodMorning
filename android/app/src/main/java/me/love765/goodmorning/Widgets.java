@@ -17,8 +17,10 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -26,6 +28,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.format.DateFormat;
 import android.text.style.StrikethroughSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -41,7 +44,10 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Home screen widgets drawn from the last summary the app received; see {@link Sync}. */
 public abstract class Widgets extends AppWidgetProvider {
@@ -51,10 +57,21 @@ public abstract class Widgets extends AppWidgetProvider {
     private static final String TICK = "me.love765.goodmorning.TICK";
     // Named SCHEME when it only followed the day and night switch; alarms already set still carry it.
     private static final String REDRAW = "me.love765.goodmorning.SCHEME";
+    /** Tick Undo or refusal message ended: redraw only tick-showing widgets. */
+    private static final String REDRAW_TICKS = "me.love765.goodmorning.REDRAW_TICKS";
     /** The account's day turned: redraw, and check for the new day's summary. */
     private static final String DAY = "me.love765.goodmorning.DAY";
     /** Alarm request codes for redraws when a tick's Undo or a refused tap's message ends. */
     static final int UNDO_ENDS = 6, NOTE_ENDS = 7;
+    /** Stable item IDs for non-task checklist rows (task IDs start at 10). */
+    private static final long ITEM_ID_ALL_DONE = 1L, ITEM_ID_DONE_HEADER = 2L;
+    /** Cached rendered scenery bitmaps so rapid widget redraws (e.g. ticks) skip WebP decoding. */
+    private static final Map<String, Bitmap> SCENES = new LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+            return size() > 10;
+        }
+    };
     /** Before this hour the briefings widget opens on the morning edition, from it on the evening one. */
     private static final int EVENING = 17;
     /** Hours before this still belong to the previous day's evening, as on the website. */
@@ -66,13 +83,28 @@ public abstract class Widgets extends AppWidgetProvider {
         RemoteViews draw(Context context, int id) {
             return super.list(context, id, "today");
         }
+
+        @Override
+        boolean hasRemoteList() {
+            return true;
+        }
     }
 
-    /** Today's routines and to-dos to tick off: the next one when small, the whole list from about 3×3. */
+    /** Today's routines and to-dos to tick off: scrollable compact list below 3×3, full rows from about 3×3. */
     public static class Checklist extends Widgets {
         @Override
         RemoteViews draw(Context context, int id) {
-            return super.checklist(context, id);
+            return super.checklist(context, id, Sync.cached(context), Ticks.load(context));
+        }
+
+        RemoteViews draw(Context context, int id, JSONObject data, JSONObject state) {
+            return super.checklist(context, id, data, state);
+        }
+
+        @Override
+        boolean hasRemoteList() {
+            // API 31+ populates the ListView synchronously with RemoteCollectionItems.
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
         }
     }
 
@@ -81,6 +113,11 @@ public abstract class Widgets extends AppWidgetProvider {
         @Override
         RemoteViews draw(Context context, int id) {
             return super.list(context, id, "week");
+        }
+
+        @Override
+        boolean hasRemoteList() {
+            return true;
         }
     }
 
@@ -232,6 +269,11 @@ public abstract class Widgets extends AppWidgetProvider {
         RemoteViews draw(Context context, int id) {
             return briefing(context, id, edition(context, id), false);
         }
+
+        @Override
+        boolean hasRemoteList() {
+            return true;
+        }
     }
 
     /** The news sections of today's morning briefing. */
@@ -239,6 +281,11 @@ public abstract class Widgets extends AppWidgetProvider {
         @Override
         RemoteViews draw(Context context, int id) {
             return briefing(context, id, "gm", true);
+        }
+
+        @Override
+        boolean hasRemoteList() {
+            return true;
         }
     }
 
@@ -357,10 +404,16 @@ public abstract class Widgets extends AppWidgetProvider {
 
     abstract RemoteViews draw(Context context, int id);
 
+    /** Whether this widget's ListView is backed by {@link ListService} (needs notifyAppWidgetViewDataChanged). */
+    boolean hasRemoteList() {
+        return false;
+    }
+
     @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
-        for (int id : ids) manager.updateAppWidget(id, draw(Language.apply(context), id));
-        manager.notifyAppWidgetViewDataChanged(ids, R.id.list);
+        Context localized = Language.apply(context);
+        for (int id : ids) manager.updateAppWidget(id, draw(localized, id));
+        if (hasRemoteList()) manager.notifyAppWidgetViewDataChanged(ids, R.id.list);
         schemeSwitch(context);
         conversationTimeout(context);
         dayTurns(context);
@@ -369,6 +422,7 @@ public abstract class Widgets extends AppWidgetProvider {
     @Override
     public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int id, Bundle options) {
         manager.updateAppWidget(id, draw(Language.apply(context), id));  // Resized: fit the content again.
+        if (hasRemoteList()) manager.notifyAppWidgetViewDataChanged(id, R.id.list);
     }
 
     @Override
@@ -396,15 +450,30 @@ public abstract class Widgets extends AppWidgetProvider {
             });
             return;
         }
-        if (TICK.equals(action) && intent.hasExtra("id")) {
-            // Saved and redrawn before the broadcast ends; then sent at once, and by the job (Ticks.arm) if the
-            // process ends first, so the broadcast never waits for the network.
+        if (REDRAW_TICKS.equals(action)) {
             PendingResult pending = goAsync();
             Background.HANDLER.post(() -> {
                 try {
-                    boolean undo = intent.getBooleanExtra("undo", false);
-                    Ticks.tap(app, intent.getStringExtra("id"), intent.getStringExtra("date"), undo);
-                    updateAll(app);
+                    updateTicks(app, AppWidgetManager.INVALID_APPWIDGET_ID);
+                } finally {
+                    pending.finish();
+                }
+            });
+            return;
+        }
+        if (TICK.equals(action) && intent.hasExtra("id")) {
+            // Fast path: save tap, redraw the tapped checklist widget FIRST (plus other tick widgets),
+            // then arm the persisted job and Undo timer before the broadcast finishes.
+            PendingResult pending = goAsync();
+            int priorityId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
+            boolean undo = intent.getBooleanExtra("undo", false);
+            String taskId = intent.getStringExtra("id");
+            String date = intent.getStringExtra("date");
+            Background.HANDLER.post(() -> {
+                try {
+                    Ticks.tap(app, taskId, date, undo, false);
+                    updateTicks(app, priorityId);
+                    Ticks.arm(app, Jobs.TAP);
                     // RemoteViews can't time anything: redraw in the settled order once the Undo ends.
                     if (!undo) redrawAt(app, System.currentTimeMillis() + Ticks.UNDO + 200, UNDO_ENDS);
                 } finally {
@@ -424,6 +493,38 @@ public abstract class Widgets extends AppWidgetProvider {
                 pending.finish();
             }
         }).start();
+    }
+
+    /** Redraws only widgets that display tick state (Checklist first, with the tapped instance first, then Today). */
+    static void updateTicks(Context context, int priorityChecklistId) {
+        AppWidgetManager manager = AppWidgetManager.getInstance(context);
+        Context localized = Language.apply(context);
+        JSONObject data = Sync.cached(localized);
+        JSONObject state = Ticks.load(localized);
+        Checklist checklist = new Checklist();
+        int[] checklistIds = manager.getAppWidgetIds(new ComponentName(context, Checklist.class));
+        if (checklistIds.length > 0) {
+            if (priorityChecklistId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                for (int id : checklistIds) {
+                    if (id == priorityChecklistId) {
+                        manager.updateAppWidget(id, checklist.draw(localized, id, data, state));
+                        break;
+                    }
+                }
+            }
+            for (int id : checklistIds) {
+                if (id != priorityChecklistId) {
+                    manager.updateAppWidget(id, checklist.draw(localized, id, data, state));
+                }
+            }
+            if (checklist.hasRemoteList()) manager.notifyAppWidgetViewDataChanged(checklistIds, R.id.list);
+        }
+        int[] todayIds = manager.getAppWidgetIds(new ComponentName(context, Today.class));
+        if (todayIds.length > 0) {
+            Today today = new Today();
+            for (int id : todayIds) manager.updateAppWidget(id, today.draw(localized, id));
+            manager.notifyAppWidgetViewDataChanged(todayIds, R.id.list);
+        }
     }
 
     /** Redraws every widget of every kind, for example after a new summary. */
@@ -486,6 +587,7 @@ public abstract class Widgets extends AppWidgetProvider {
     /** Widget work off the main thread, in order: cache reads and redraws. Started on first use. */
     private static final class Background {
         static final Handler HANDLER = start();
+        static final Map<Integer, Runnable> SCHEDULED = new HashMap<>();
 
         private static Handler start() {
             HandlerThread thread = new HandlerThread("widgets");
@@ -495,13 +597,19 @@ public abstract class Widgets extends AppWidgetProvider {
     }
 
     /**
-     * Redraws every widget at that time: soon from this process, and by an alarm in case Android ends the
-     * process first (it may then come a little late). The request code keeps one alarm per reason.
+     * Redraws tick-showing widgets at that time: soon from this process, and by an alarm in case Android ends the
+     * process first (it may then come a little late). The request code keeps one timer and alarm per reason.
      */
     static void redrawAt(Context context, long at, int request) {
         Context app = context.getApplicationContext();
-        Background.HANDLER.postDelayed(() -> updateAll(app), Math.max(0, at - System.currentTimeMillis()));
-        PendingIntent intent = PendingIntent.getBroadcast(app, request, new Intent(app, Today.class).setAction(REDRAW),
+        synchronized (Background.SCHEDULED) {
+            Runnable previous = Background.SCHEDULED.remove(request);
+            if (previous != null) Background.HANDLER.removeCallbacks(previous);
+            Runnable task = () -> updateTicks(app, AppWidgetManager.INVALID_APPWIDGET_ID);
+            Background.SCHEDULED.put(request, task);
+            Background.HANDLER.postDelayed(task, Math.max(0, at - System.currentTimeMillis()));
+        }
+        PendingIntent intent = PendingIntent.getBroadcast(app, request, new Intent(app, Checklist.class).setAction(REDRAW_TICKS),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         app.getSystemService(AlarmManager.class).set(AlarmManager.RTC, at, intent);
     }
@@ -567,7 +675,14 @@ public abstract class Widgets extends AppWidgetProvider {
      */
     private static Bitmap scene(Context context, Palette palette, Palette.Pick fill, int[] size) {
         float density = context.getResources().getDisplayMetrics().density, scale = Math.min(density, 2f);
-        int width = Math.round((size[0] - 2) * scale), height = Math.round((size[1] - 2) * scale);  // Inside the 1dp border.
+        int width = Math.max(1, Math.round((size[0] - 2) * scale));
+        int height = Math.max(1, Math.round((size[1] - 2) * scale));  // Inside the 1dp border.
+        float radius = (context.getResources().getDimension(R.dimen.widget_radius) / density - 1) * scale;
+        String key = palette.scene + ":" + fill.from(palette) + ":" + width + "x" + height + ":" + Math.round(radius * 10);
+        synchronized (SCENES) {
+            Bitmap cached = SCENES.get(key);
+            if (cached != null) return cached;
+        }
         Bitmap content = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(content);
         if (palette.scene == 0) canvas.drawColor(fill.from(palette));
@@ -584,9 +699,11 @@ public abstract class Widgets extends AppWidgetProvider {
         Bitmap card = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setShader(new BitmapShader(content, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-        float radius = (context.getResources().getDimension(R.dimen.widget_radius) / density - 1) * scale;
         new Canvas(card).drawRoundRect(0, 0, width, height, radius, radius, paint);
         content.recycle();
+        synchronized (SCENES) {
+            SCENES.put(key, card);
+        }
         return card;
     }
 
@@ -613,6 +730,7 @@ public abstract class Widgets extends AppWidgetProvider {
 
     RemoteViews list(Context context, int id, String kind) {
         boolean today = "today".equals(kind);
+        boolean pixel = Palette.pixel(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), today ? R.layout.widget_today : R.layout.widget_week);
         Palette.Schemes schemes = Palette.of(context);
         card(context, views, schemes, id, p -> p.line, p -> p.surface);
@@ -645,9 +763,12 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setViewVisibility(R.id.link, linked ? View.GONE : View.VISIBLE);
         views.setTextViewText(R.id.link_text, context.getString(R.string.widget_link));
         if (!linked) {
+            views.setViewVisibility(R.id.count, View.GONE);
             views.setOnClickPendingIntent(R.id.root, screen(context, LinkActivity.class));
             return views;
         }
+        if (today) countPill(context, views, schemes, pixel, countTodayItems(shown), R.plurals.widget_count_items);
+        else countPill(context, views, schemes, pixel, days == null ? 0 : days.length(), R.plurals.widget_count_days);
         Intent service = new Intent(context, ListService.class).putExtra("kind", kind)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
         service.setData(Uri.parse(service.toUri(Intent.URI_INTENT_SCHEME)));  // One adapter per widget.
@@ -666,13 +787,73 @@ public abstract class Widgets extends AppWidgetProvider {
         return views;
     }
 
+    /** Subtle header count pill for list widgets; hidden when zero, square corners in Pixel style. */
+    private static void countPill(Context context, RemoteViews views, Palette.Schemes schemes, boolean pixel, int count, int pluralRes) {
+        views.setViewVisibility(R.id.count, count > 0 ? View.VISIBLE : View.GONE);
+        if (count <= 0) return;
+        views.setImageViewResource(R.id.count_fill, pixel ? R.drawable.note_square : R.drawable.round_glass_pill);
+        Palette.tint(views, schemes, R.id.count_fill, p -> p.scene == 0 || p.dark ? p.wash : p.surface);
+        Palette.text(views, schemes, R.id.count_text, p -> p.muted);
+        views.setTextViewText(R.id.count_text, context.getResources().getQuantityString(pluralRes, count, count));
+    }
+
+    static int countTodayItems(JSONObject day) {
+        if (day == null) return 0;
+        JSONArray events = day.optJSONArray("events");
+        JSONArray tasks = day.optJSONArray("tasks");
+        return (events == null ? 0 : events.length()) + (tasks == null ? 0 : tasks.length());
+    }
+
+    static int countBriefingSections(JSONObject edition) {
+        if (edition == null) return 0;
+        JSONArray sections = edition.optJSONArray("sections");
+        return sections == null ? 0 : sections.length();
+    }
+
+    static int countNewsStories(JSONObject edition) {
+        if (edition == null) return 0;
+        JSONArray sections = edition.optJSONArray("sections");
+        if (sections == null) return 0;
+        int stories = 0;
+        for (int i = 0; i < sections.length(); i++) {
+            JSONObject section = sections.optJSONObject(i);
+            if (section == null || !"news".equals(section.optString("type"))) continue;
+            JSONArray rows = section.optJSONArray("rows");
+            for (int j = 0; rows != null && j < rows.length(); j++) {
+                JSONObject item = rows.optJSONObject(j);
+                if (item != null && "story".equals(item.optString("style"))) stories++;
+            }
+        }
+        return stories;
+    }
+
+    static boolean isSmallChecklist(int[] size) {
+        return size[0] < 200 || size[1] < 230;
+    }
+
+    static boolean isSmallChecklist(Context context, int id) {
+        return isSmallChecklist(size(context, id));
+    }
+
+    /** Stable positive item ID (>= 10) for a task row in RemoteCollectionItems. */
+    static long taskItemId(String id) {
+        long hash = 0xcbf29ce484222325L;
+        for (int i = 0; i < id.length(); i++) {
+            hash ^= id.charAt(i);
+            hash *= 0x100000001b3L;
+        }
+        return (hash & 0x3FFFFFFFFFFFFFFFL) + 10L;
+    }
+
     /**
-     * The Today widget: a progress bar over today's checklist. Large, the whole list scrolls, with Undo in the
-     * header and a line for a refused or waiting tick; small, the next row alone with a footer for them.
+     * The Today widget: a progress bar and scrollable checklist at every size. Below 3×3 it uses a compact
+     * layout with a collapsible footer for Undo, waiting, and refusal messages; from about 3×3 it shows the
+     * full rows with times/metadata and Undo in the header.
      */
-    RemoteViews checklist(Context context, int id) {
+    @SuppressLint("NewApi")
+    RemoteViews checklist(Context context, int id, JSONObject data, JSONObject state) {
         int[] size = size(context, id);
-        boolean small = size[0] < 200 || size[1] < 230;
+        boolean small = isSmallChecklist(size);
         boolean pixel = Palette.pixel(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), small ? R.layout.widget_checklist_small : R.layout.widget_checklist);
         Palette.Schemes schemes = Palette.of(context);
@@ -685,9 +866,9 @@ public abstract class Widgets extends AppWidgetProvider {
         Palette.tint(views, schemes, R.id.note_fill, p -> p.surface);
         Palette.tint(views, schemes, R.id.undo_fill, p -> p.accent);
         Palette.text(views, schemes, R.id.undo_text, p -> p.surface);
-        if (pixel) {
-            for (int shape : new int[] {R.id.message_fill, R.id.note_fill, R.id.undo_fill}) views.setImageViewResource(shape, R.drawable.note_square);
-        }
+        views.setImageViewResource(R.id.message_fill, pixel ? R.drawable.note_square : R.drawable.round_tile);
+        views.setImageViewResource(R.id.note_fill, pixel ? R.drawable.note_square : R.drawable.round_tile);
+        views.setImageViewResource(R.id.undo_fill, pixel ? R.drawable.note_square : R.drawable.round_pill);
         views.setTextViewText(R.id.undo_text, context.getString(R.string.checklist_undo));
         views.setViewVisibility(R.id.undo, View.GONE);
         views.setViewVisibility(R.id.bar, View.GONE);
@@ -695,18 +876,17 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setTextViewText(R.id.label, label.toUpperCase(Language.of(context)));
         views.setTextViewText(R.id.title, context.getString(R.string.widget_checklist_name));
         if (!Sync.linked(context)) {
-            checklistMessage(views, small, "", context.getString(R.string.widget_link));
+            checklistMessage(views, "", context.getString(R.string.widget_link));
             views.setOnClickPendingIntent(R.id.root, screen(context, LinkActivity.class));
             return views;
         }
         views.setOnClickPendingIntent(R.id.root, Sync.open(context, "/schedule?view=day", 3000 + id));
-        JSONObject day = Sync.today(Sync.cached(context), Sync.clock(context));
+        JSONObject day = Sync.today(data, Sync.clock(context));
         if (day == null) {
-            checklistMessage(views, small, "", context.getString(R.string.widget_loading));
+            checklistMessage(views, "", context.getString(R.string.widget_loading));
             return views;
         }
         String date = day.optString("date");
-        JSONObject state = Ticks.load(context);
         long now = System.currentTimeMillis();
         Ticks.Checklist list = Ticks.checklist(day, state, now);
         boolean empty = list.open.isEmpty() && list.done.isEmpty();
@@ -715,83 +895,182 @@ public abstract class Widgets extends AppWidgetProvider {
                 : list.finished == list.total ? context.getString(small ? R.string.checklist_all_done_short : R.string.checklist_all_done)
                 : small ? context.getString(R.string.checklist_progress_short, list.finished, list.total)
                 : context.getString(R.string.checklist_progress, list.finished, list.total));
-        if (list.total > 0) bar(context, views, schemes, list.finished, list.total, size[0] - (small ? 28 : 32));
+        if (list.total > 0) bar(context, views, schemes, list.finished, list.total, size[0] - (small ? 26 : 32));
 
         JSONObject undo = Ticks.undo(state, now);
         String undoing = undo == null ? "" : undo.optString("key");
         if (undo != null) {
             int split = undoing.lastIndexOf('|');
             Intent again = new Intent(context, Checklist.class).setAction(TICK).setData(Uri.parse("widget:" + id + "/undo"))
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
                     .putExtra("id", undoing.substring(0, split)).putExtra("date", undoing.substring(split + 1)).putExtra("undo", true);
             views.setViewVisibility(R.id.undo, View.VISIBLE);
             views.setOnClickPendingIntent(R.id.undo, PendingIntent.getBroadcast(context, 8000 + id, again,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         }
-        // The 2×2 shows the row beside its message, so the message leaves out the title.
         String refusal = Ticks.note(state, now, date, !small);
         boolean offline = Ticks.offline(state);
         if (small) {
-            JSONObject next = list.open.isEmpty() ? null : list.open.get(0);
-            views.setViewVisibility(R.id.row, next == null ? View.GONE : View.VISIBLE);
-            if (next == null) {
-                checklistMessage(views, true, "", context.getString(empty ? R.string.widget_empty_today : R.string.checklist_all_done_short));
-            } else {
-                views.setViewVisibility(R.id.message, View.GONE);
-                if (pixel) views.setImageViewResource(R.id.card_row, R.drawable.note_square);
-                Palette.tint(views, schemes, R.id.card_row, p -> p.surface);
-                checkRow(context, views, schemes, next, pixel, R.id.row_title);
-                Intent tick = new Intent(context, Checklist.class).setAction(TICK).setData(Uri.parse("widget:" + id + "/tick"))
-                        .putExtra("id", next.optString("id")).putExtra("date", date);
-                views.setOnClickPendingIntent(R.id.row, PendingIntent.getBroadcast(context, 9000 + id, tick,
-                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-            }
-            // Any tap still waiting says so, also after its Undo ends; a confirmed one says Saved while its Undo shows.
+            // Collapse the footer completely when empty so small widgets like 4×2 show 2+ rows immediately.
             String status = !refusal.isEmpty() ? refusal : Ticks.pending(state) ? context.getString(R.string.checklist_waiting)
                     : undo != null ? context.getString(R.string.checklist_saved) : "";
-            views.setViewVisibility(R.id.note, status.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+            views.setViewVisibility(R.id.note, status.isEmpty() && undo == null ? View.GONE : View.VISIBLE);
             views.setTextViewText(R.id.note_text, status);
             if (refusal.isEmpty()) Palette.text(views, schemes, R.id.note_text, p -> p.muted);
             else Palette.pair(views, schemes, R.id.note_text, "setTextColor", 0xFFB3261E, 0xFFF2B8B5);
+        } else {
+            String note = !refusal.isEmpty() ? refusal : offline ? context.getString(R.string.checklist_offline) : "";
+            views.setViewVisibility(R.id.note, note.isEmpty() ? View.GONE : View.VISIBLE);
+            views.setViewVisibility(R.id.note_mark, refusal.isEmpty() ? View.GONE : View.VISIBLE);
+            Palette.pair(views, schemes, R.id.note_mark, "setColorFilter", 0xFFB3261E, 0xFFF2B8B5);
+            Palette.text(views, schemes, R.id.note_text, p -> p.ink);
+            views.setTextViewText(R.id.note_text, note);
+        }
+
+        if (empty) {
+            views.setViewVisibility(R.id.list, View.GONE);
+            views.setViewVisibility(R.id.message, View.VISIBLE);
+            views.setViewVisibility(R.id.message_title, View.GONE);
+            views.setTextViewText(R.id.message_text, context.getString(small ? R.string.widget_empty_today : R.string.checklist_empty));
             return views;
         }
-        String note = !refusal.isEmpty() ? refusal : offline ? context.getString(R.string.checklist_offline) : "";
-        views.setViewVisibility(R.id.note, note.isEmpty() ? View.GONE : View.VISIBLE);
-        views.setViewVisibility(R.id.note_mark, refusal.isEmpty() ? View.GONE : View.VISIBLE);
-        Palette.pair(views, schemes, R.id.note_mark, "setColorFilter", 0xFFB3261E, 0xFFF2B8B5);
-        Palette.text(views, schemes, R.id.note_text, p -> p.ink);
-        views.setTextViewText(R.id.note_text, note);
-        Intent service = new Intent(context, ListService.class).putExtra("kind", "checklist")
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
-        service.setData(Uri.parse(service.toUri(Intent.URI_INTENT_SCHEME)));  // One adapter per widget.
-        views.setRemoteAdapter(R.id.list, service);
+        views.setViewVisibility(R.id.list, View.VISIBLE);
+        views.setViewVisibility(R.id.message, View.GONE);
         views.setViewVisibility(R.id.message_title, View.GONE);
-        views.setTextViewText(R.id.message_text, context.getString(R.string.checklist_empty));
+        views.setTextViewText(R.id.message_text, context.getString(small ? R.string.widget_empty_today : R.string.checklist_empty));
         views.setEmptyView(R.id.list, R.id.message);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setRemoteAdapter(R.id.list, checklistItems(context, schemes, list, small, pixel));
+        } else {
+            Intent service = new Intent(context, ListService.class).putExtra("kind", "checklist")
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
+            service.setData(Uri.parse(service.toUri(Intent.URI_INTENT_SCHEME)));  // One adapter per widget.
+            views.setRemoteAdapter(R.id.list, service);
+        }
         // Rows fill in their own to-do; the template must stay mutable for that.
         views.setPendingIntentTemplate(R.id.list, PendingIntent.getBroadcast(context, 4000 + id,
-                new Intent(context, Checklist.class).setAction(TICK), PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+                new Intent(context, Checklist.class).setAction(TICK).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         return views;
     }
 
-    /** A message in place of the list or the next row; small widgets show only its text. */
-    private static void checklistMessage(RemoteViews views, boolean small, String title, String text) {
+    /** Builds the checklist rows synchronously for API 31+ RemoteCollectionItems (no ListService IPC round-trip). */
+    @SuppressLint("NewApi")
+    private static RemoteViews.RemoteCollectionItems checklistItems(
+            Context context, Palette.Schemes schemes, Ticks.Checklist list, boolean small, boolean pixel) {
+        RemoteViews.RemoteCollectionItems.Builder builder = new RemoteViews.RemoteCollectionItems.Builder()
+                .setHasStableIds(true)
+                .setViewTypeCount(4);
+        if (!small && list.allDone()) {
+            builder.addItem(ITEM_ID_ALL_DONE, checklistAllDoneRow(context, schemes, list, pixel));
+        }
+        for (JSONObject task : list.open) {
+            builder.addItem(taskItemId(task.optString("id")), checklistRow(context, schemes, task, list.date, small, pixel));
+        }
+        if (!list.done.isEmpty()) {
+            builder.addItem(ITEM_ID_DONE_HEADER, checklistDoneHeaderRow(context, schemes, list.done.size(), pixel));
+        }
+        for (JSONObject task : list.done) {
+            builder.addItem(taskItemId(task.optString("id")), checklistRow(context, schemes, task, list.date, small, pixel));
+        }
+        return builder.build();
+    }
+
+    /** Builds checklist rows as a List for the API 26–30 ListService fallback. */
+    static void buildChecklistRows(
+            Context context, Palette.Schemes schemes, Ticks.Checklist list, boolean small, boolean pixel, List<RemoteViews> out) {
+        if (!small && list.allDone()) out.add(checklistAllDoneRow(context, schemes, list, pixel));
+        for (JSONObject task : list.open) out.add(checklistRow(context, schemes, task, list.date, small, pixel));
+        if (!list.done.isEmpty()) out.add(checklistDoneHeaderRow(context, schemes, list.done.size(), pixel));
+        for (JSONObject task : list.done) out.add(checklistRow(context, schemes, task, list.date, small, pixel));
+    }
+
+    private static RemoteViews checklistAllDoneRow(Context context, Palette.Schemes schemes, Ticks.Checklist list, boolean pixel) {
+        RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check_note);
+        row.setImageViewResource(R.id.card_fill, pixel ? R.drawable.note_square : R.drawable.round_tile);
+        Palette.tint(row, schemes, R.id.card_fill, p -> p.surface);
+        Palette.text(row, schemes, R.id.title, p -> p.ink);
+        Palette.text(row, schemes, R.id.text, p -> p.muted);
+        row.setTextViewText(R.id.title, context.getString(R.string.checklist_all_done));
+        boolean routines = false;
+        for (JSONObject task : list.done) routines |= "routine".equals(task.optString("kind"));
+        shownText(row, R.id.text, routines ? context.getString(R.string.checklist_all_done_routines) : "");
+        return row;
+    }
+
+    private static RemoteViews checklistDoneHeaderRow(Context context, Palette.Schemes schemes, int doneCount, boolean pixel) {
+        RemoteViews chip = new RemoteViews(context.getPackageName(), R.layout.row_check_done);
+        chip.setImageViewResource(R.id.card_fill, pixel ? R.drawable.note_square : R.drawable.round_pill);
+        Palette.tint(chip, schemes, R.id.card_fill, p -> p.surface);
+        Palette.text(chip, schemes, R.id.text, p -> p.muted);
+        chip.setTextViewText(R.id.text, context.getString(R.string.checklist_done, doneCount));
+        return chip;
+    }
+
+    @SuppressLint("NewApi")
+    private static RemoteViews checklistRow(
+            Context context, Palette.Schemes schemes, JSONObject task, String date, boolean small, boolean pixel) {
+        boolean v31 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+        int layout;
+        if (v31) {
+            layout = small ? (pixel ? R.layout.row_check_small_pixel : R.layout.row_check_small)
+                    : (pixel ? R.layout.row_check_pixel : R.layout.row_check);
+        } else {
+            layout = small ? R.layout.row_check_small : R.layout.row_check;
+        }
+        RemoteViews row = new RemoteViews(context.getPackageName(), layout);
+        if (!v31) row.setImageViewResource(R.id.card_fill, pixel ? R.drawable.note_square : R.drawable.round_tile);
+        Palette.tint(row, schemes, R.id.card_fill, p -> p.surface);
+
+        boolean done = task.optBoolean("done");
+        String titleText = task.optString("text");
+        row.setTextViewText(R.id.title, struck(titleText, done));
+        // Done rows fade, as on the website; RemoteViews can't set a view's alpha everywhere, so their text mutes.
+        Palette.text(row, schemes, R.id.title, done ? (p -> p.muted) : (p -> p.ink));
+        Palette.text(row, schemes, R.id.waiting, p -> p.muted);
+        // Small widgets already show "Not sent yet" in their footer, leaving more room for titles at 2×2.
+        shownText(row, R.id.waiting, !small && task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
+
+        if (!small) {
+            Palette.text(row, schemes, R.id.time, done ? (p -> p.muted) : (p -> p.accentText));
+            Palette.text(row, schemes, R.id.meta, p -> p.muted);
+            String time = time(context, task), meta = meta(context, task);
+            SpannableString timed = new SpannableString(time);
+            if (!done) timed.setSpan(new StyleSpan(Typeface.BOLD), 0, time.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            row.setTextViewText(R.id.time, timed);
+            row.setViewVisibility(R.id.time, time.isEmpty() ? View.GONE : View.VISIBLE);
+            shownText(row, R.id.meta, !time.isEmpty() && !meta.isEmpty() ? "· " + meta : meta);
+            row.setViewVisibility(R.id.line, time.isEmpty() && meta.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        Intent fillIn = new Intent().putExtra("id", task.optString("id")).putExtra("date", date);
+        String actionLabel = context.getString(done ? R.string.widget_tick_open : R.string.widget_tick_done, titleText);
+        if (v31) {
+            row.setCompoundButtonChecked(R.id.check, done);
+            Palette.tintList(row, schemes, R.id.check, "setButtonTintList", p -> p.accent);
+            row.setContentDescription(R.id.check, actionLabel);
+            row.setOnCheckedChangeResponse(R.id.check, RemoteViews.RemoteResponse.fromFillInIntent(fillIn));
+        } else {
+            box(row, schemes, done, pixel);
+            row.setContentDescription(R.id.row, actionLabel);
+            row.setOnClickFillInIntent(R.id.row, fillIn);
+        }
+        return row;
+    }
+
+    private static void shownText(RemoteViews row, int id, String text) {
+        row.setTextViewText(id, text);
+        row.setViewVisibility(id, text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** A message in place of the checklist list (unlinked or loading). */
+    private static void checklistMessage(RemoteViews views, String title, String text) {
         views.setViewVisibility(R.id.message, View.VISIBLE);
-        views.setViewVisibility(small ? R.id.row : R.id.list, View.GONE);
-        views.setViewVisibility(R.id.note, small ? View.INVISIBLE : View.GONE);
+        views.setViewVisibility(R.id.list, View.GONE);
+        views.setViewVisibility(R.id.note, View.GONE);
         views.setViewVisibility(R.id.message_title, title.isEmpty() ? View.GONE : View.VISIBLE);
         views.setTextViewText(R.id.message_title, title);
         views.setTextViewText(R.id.message_text, text);
-    }
-
-    /** A square tick box, as on the website: an outline when open, filled with a ✓ when done; hard corners in Pixel style. */
-    /** A Today row's box, title and spoken action, in the 2×2 widget and in the large list alike. */
-    static void checkRow(Context context, RemoteViews row, Palette.Schemes schemes, JSONObject task, boolean pixel, int title) {
-        boolean done = task.optBoolean("done");
-        box(row, schemes, done, pixel);
-        row.setTextViewText(title, struck(task.optString("text"), done));
-        // Done rows fade, as on the website; RemoteViews can't set a view's alpha everywhere, so their text mutes.
-        Palette.text(row, schemes, title, done ? (p -> p.muted) : (p -> p.ink));
-        row.setContentDescription(R.id.row, context.getString(done ? R.string.widget_tick_open : R.string.widget_tick_done, task.optString("text")));
     }
 
     /** A to-do's title, struck through once done. */
@@ -873,6 +1152,7 @@ public abstract class Widgets extends AppWidgetProvider {
 
     RemoteViews briefing(Context context, int id, String kind, boolean news) {
         boolean morning = "gm".equals(kind);
+        boolean pixel = Palette.pixel(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_briefing);
         Palette.Schemes schemes = Palette.of(context);
         card(context, views, schemes, id, p -> p.line, p -> p.surface);
@@ -907,6 +1187,7 @@ public abstract class Widgets extends AppWidgetProvider {
         boolean linked = Sync.linked(context);
         views.setViewVisibility(R.id.refresh, linked ? View.VISIBLE : View.GONE);
         if (!linked) {
+            views.setViewVisibility(R.id.count, View.GONE);
             views.setViewVisibility(R.id.list, View.GONE);
             views.setViewVisibility(R.id.empty, View.VISIBLE);
             views.setViewVisibility(R.id.generate, View.GONE);
@@ -917,6 +1198,12 @@ public abstract class Widgets extends AppWidgetProvider {
         JSONObject editions = briefings == null ? null : briefings.optJSONObject("editions");
         JSONObject edition = editions == null ? null : editions.optJSONObject(kind);
         String state = edition == null ? "" : edition.optString("state");
+        if ("ready".equals(state)) {
+            if (news) countPill(context, views, schemes, pixel, countNewsStories(edition), R.plurals.widget_count_stories);
+            else countPill(context, views, schemes, pixel, countBriefingSections(edition), R.plurals.widget_count_sections);
+        } else {
+            views.setViewVisibility(R.id.count, View.GONE);
+        }
         int message = edition == null ? R.string.briefing_loading
                 : "ready".equals(state) ? R.string.news_none
                 : "missing".equals(state) ? (news ? R.string.news_missing : morning ? R.string.briefing_missing_gm : R.string.briefing_missing_gn)

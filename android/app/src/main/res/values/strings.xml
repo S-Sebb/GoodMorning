@@ -249,7 +249,27 @@
     <string name="widget_checklist_name">Today</string>
     <!-- The widget list's name: "Today" alone sits beside "Today's schedule" and is easy to miss. -->
     <string name="widget_checklist_picker_name">Today\'s checklist</string>
-    <string name="widget_checklist_description">Tick off today’s routines and to-dos: the next one at 2×2, the whole list when larger</string>
+    <string name="widget_checklist_description">Tick off today’s routines and to-dos right from your home screen</string>
+    <plurals name="widget_count_items">
+        <item quantity="one">1 item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="widget_count_days">
+        <item quantity="one">1 day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <plurals name="widget_count_sections">
+        <item quantity="one">1 section</item>
+        <item quantity="other">%1$d sections</item>
+    </plurals>
+    <plurals name="widget_count_stories">
+        <item quantity="one">1 story</item>
+        <item quantity="other">%1$d stories</item>
+    </plurals>
+    <string name="preview_count_today">6 items</string>
+    <string name="preview_count_week">7 days</string>
+    <string name="preview_count_briefing">5 sections</string>
+    <string name="preview_count_news">6 stories</string>
     <string name="checklist_progress">%1$d of %2$d done</string>
     <string name="checklist_progress_short">%1$d/%2$d</string>
     <string name="checklist_all_done">All done for today</string>

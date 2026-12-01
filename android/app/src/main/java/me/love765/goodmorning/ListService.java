@@ -3,11 +3,7 @@ package me.love765.goodmorning;
 import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Typeface;
 import android.net.Uri;
-import android.text.SpannableString;
-import android.text.Spanned;
-import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
@@ -147,60 +143,12 @@ public class ListService extends RemoteViewsService {
         }
 
         /**
-         * The Today widget's list: an all-done note, open rows, then "Done · N" and the done rows. A whole row
-         * ticks; it flips in place and moves only once its Undo ends (Ticks.checklist).
+         * The Today widget's list (API 26–30 fallback; API 31+ uses RemoteCollectionItems in Widgets):
+         * delegates to the shared row builder so small and large layouts stay identical across API levels.
          */
         private void checklist(Ticks.Checklist list) {
-            boolean pixel = Palette.pixel(context);
-            if (list.allDone()) {
-                RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check_note);
-                solid(row, pixel);
-                Palette.text(row, schemes, R.id.title, p -> p.ink);
-                Palette.text(row, schemes, R.id.text, p -> p.muted);
-                row.setTextViewText(R.id.title, context.getString(R.string.checklist_all_done));
-                boolean routines = false;
-                for (JSONObject task : list.done) routines |= "routine".equals(task.optString("kind"));
-                shown(row, R.id.text, routines ? context.getString(R.string.checklist_all_done_routines) : "");
-                rows.add(row);
-            }
-            for (JSONObject task : list.open) rows.add(check(task, list.date, pixel));
-            if (!list.done.isEmpty()) {
-                RemoteViews chip = new RemoteViews(context.getPackageName(), R.layout.row_check_done);
-                Palette.tint(chip, schemes, R.id.card_fill, p -> p.surface);
-                if (pixel) chip.setImageViewResource(R.id.card_fill, R.drawable.note_square);
-                Palette.text(chip, schemes, R.id.text, p -> p.muted);
-                chip.setTextViewText(R.id.text, context.getString(R.string.checklist_done, list.done.size()));
-                rows.add(chip);
-            }
-            for (JSONObject task : list.done) rows.add(check(task, list.date, pixel));
-        }
-
-        private RemoteViews check(JSONObject task, String date, boolean pixel) {
-            RemoteViews row = new RemoteViews(context.getPackageName(), R.layout.row_check);
-            solid(row, pixel);
-            Widgets.checkRow(context, row, schemes, task, pixel, R.id.title);
-            // Done rows fade, time included, as on the website: muted and no longer bold.
-            boolean done = task.optBoolean("done");
-            Palette.text(row, schemes, R.id.time, done ? (p -> p.muted) : (p -> p.accentText));
-            Palette.text(row, schemes, R.id.meta, p -> p.muted);
-            Palette.text(row, schemes, R.id.waiting, p -> p.muted);
-            // The time leads the second line, as on the website; the rest follows after a dot.
-            String time = Widgets.time(context, task), meta = Widgets.meta(context, task);
-            SpannableString timed = new SpannableString(time);
-            if (!done) timed.setSpan(new StyleSpan(Typeface.BOLD), 0, time.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            row.setTextViewText(R.id.time, timed);
-            row.setViewVisibility(R.id.time, time.isEmpty() ? View.GONE : View.VISIBLE);
-            shown(row, R.id.meta, !time.isEmpty() && !meta.isEmpty() ? "· " + meta : meta);
-            row.setViewVisibility(R.id.line, time.isEmpty() && meta.isEmpty() ? View.GONE : View.VISIBLE);
-            shown(row, R.id.waiting, task.optBoolean("waiting") ? context.getString(R.string.checklist_waiting) : "");
-            row.setOnClickFillInIntent(R.id.row, new Intent().putExtra("id", task.optString("id")).putExtra("date", date));
-            return row;
-        }
-
-        /** Rows and notes on solid cards, so text stays readable over busy scenery; square in Pixel style. */
-        private void solid(RemoteViews row, boolean pixel) {
-            if (pixel) row.setImageViewResource(R.id.card_fill, R.drawable.note_square);
-            Palette.tint(row, schemes, R.id.card_fill, p -> p.surface);
+            Widgets.buildChecklistRows(context, schemes, list,
+                    Widgets.isSmallChecklist(context, widget), Palette.pixel(context), rows);
         }
 
         /** The saved briefing in reading order; the news widget keeps only its news sections. */

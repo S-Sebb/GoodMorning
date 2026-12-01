@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animated CheckBox button drawable for rounded checklist rows on API 31+. -->
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/check_state_on"
+        android:drawable="@drawable/check_on"
+        android:state_checked="true" />
+    <item
+        android:id="@+id/check_state_off"
+        android:drawable="@drawable/check_off" />
+    <transition
+        android:drawable="@drawable/avd_check_on"
+        android:fromId="@id/check_state_off"
+        android:toId="@id/check_state_on" />
+    <transition
+        android:drawable="@drawable/avd_check_off"
+        android:fromId="@id/check_state_on"
+        android:toId="@id/check_state_off" />
+</animated-selector>

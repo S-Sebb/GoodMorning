@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Unchecked Pixel-style tick box for API 31+ CheckBox, offset 9dp from row start; tinted with accent. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="35dp"
+    android:height="26dp"
+    android:autoMirrored="true"
+    android:viewportWidth="35"
+    android:viewportHeight="26">
+    <group
+        android:translateX="9"
+        android:translateY="1">
+        <path
+            android:pathData="M1.25,1.25 L22.75,1.25 L22.75,22.75 L1.25,22.75 Z"
+            android:strokeWidth="2.5"
+            android:strokeColor="#FFFFFFFF" />
+    </group>
+</vector>

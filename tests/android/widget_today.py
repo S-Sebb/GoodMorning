@@ -40,10 +40,18 @@ class Schedule(Fake):
         super().__init__()
         self.mode = "ok"
         self.rolled = False
+        self.many_tasks = False
         self.language = "en"
         self.widgets = "day"
         self.ticks = []
-        self.revisions = {"cu_b": 5, "task_a": 2}
+        self.revisions = {
+            "cu_b": 5,
+            "task_a": 2,
+            "cu_c": 1,
+            "task_d": 1,
+            "task_e": 1,
+            "task_f": 1,
+        }
         self.done = {}
 
     def day(self, offset):
@@ -68,7 +76,7 @@ class Schedule(Fake):
                 **extra,
             }
 
-        return [
+        items = [
             # Times of day (#395) lead each row's second line; their order matches the routines-first one.
             row(
                 "task_a",
@@ -85,24 +93,192 @@ class Schedule(Fake):
                 "tickable": False,
             },
         ]
+        if self.many_tasks:
+            items.extend(
+                [
+                    row(
+                        "cu_c",
+                        "Take vitamins",
+                        "routine",
+                        cadence="Every day",
+                        time_of_day="08:30",
+                    ),
+                    row(
+                        "task_d",
+                        "Water the plants",
+                        "todo",
+                        project="Home",
+                        time_of_day="morning",
+                    ),
+                    row(
+                        "task_e",
+                        "Review design slides",
+                        "todo",
+                        project="Work",
+                        time_of_day="14:00",
+                    ),
+                    row(
+                        "task_f",
+                        "Call the bank",
+                        "todo",
+                        project="Admin",
+                        time_of_day="16:30",
+                    ),
+                ]
+            )
+        return items
+
+    def events(self, offset):
+        if not self.many_tasks:
+            return []
+        if offset == 0:
+            return [
+                {
+                    "time": "09:00",
+                    "end": "09:45",
+                    "subject": "Team standup",
+                    "location": "Room 4",
+                },
+                {
+                    "time": "11:00",
+                    "end": "12:00",
+                    "subject": "Architecture review",
+                    "location": "Studio B",
+                },
+                {
+                    "time": "12:30",
+                    "end": "13:30",
+                    "subject": "Lunch with Sam",
+                    "location": "Café Lumen",
+                },
+                {
+                    "time": "15:00",
+                    "end": "15:45",
+                    "subject": "Dentist checkup",
+                    "location": "High Street",
+                },
+                {
+                    "time": "18:30",
+                    "end": "20:00",
+                    "subject": "Dinner with Mia",
+                    "location": "Soho",
+                },
+            ]
+        if offset % 2 == 1:
+            return [
+                {"time": "10:00", "subject": f"Day {offset + 1} planning"},
+                {"time": "15:30", "subject": f"Day {offset + 1} sync"},
+            ]
+        return [{"time": "11:00", "subject": f"Day {offset + 1} catch-up"}]
+
+    def sample_briefings(self):
+        if not self.many_tasks:
+            return None
+        stories = [
+            {
+                "style": "story",
+                "title": f"Story {i}: City expands riverside parks and cycling routes",
+                "text": "New green corridors connect four neighborhoods along the river with shaded paths.",
+                "source": "City Gazette",
+            }
+            for i in range(1, 7)
+        ]
+        sections = [
+            {
+                "type": "weather",
+                "title": "Weather",
+                "note": "Clear skies and mild breeze",
+                "rows": [
+                    {
+                        "style": "text",
+                        "text": "High 21°, low 12° with dry air through the evening.",
+                    }
+                ],
+            },
+            {
+                "type": "schedule",
+                "title": "Schedule",
+                "note": "Five appointments today",
+                "rows": [
+                    {
+                        "style": "item",
+                        "side": "09:00",
+                        "title": "Team standup",
+                        "text": "Room 4",
+                    }
+                ],
+            },
+            {
+                "type": "todos",
+                "title": "Priorities",
+                "note": "Six checklist items",
+                "rows": [
+                    {
+                        "style": "text",
+                        "text": "Finish design slides before the afternoon review.",
+                    }
+                ],
+            },
+            {
+                "type": "news",
+                "title": "Top stories",
+                "note": "Morning roundup",
+                "rows": stories[:4],
+            },
+            {
+                "type": "news",
+                "title": "Science & tech",
+                "note": "Worth reading",
+                "rows": stories[4:],
+            },
+        ]
+        return {
+            "date": self.day(0),
+            "editions": {
+                "gm": {
+                    "state": "ready",
+                    "greeting": "Good morning!",
+                    "opening": "Clear skies and a full Thursday ahead.",
+                    "sections": sections,
+                    "closing": "Have a calm, focused day.",
+                },
+                "gn": {
+                    "state": "ready",
+                    "greeting": "Good evening!",
+                    "opening": "Here is how today wrapped up and what comes tomorrow.",
+                    "sections": sections,
+                    "closing": "Rest well tonight.",
+                },
+            },
+        }
 
     def summary(self):
         data = super().summary()
         data["language"] = self.language
         data["appearance"]["widgets"] = self.widgets
         # Rolled: fetched before 04:00, so its first day is now yesterday and today is the cached next day.
-        dates = (
-            [self.day(-1), self.day(0)] if self.rolled else [self.day(0), self.day(1)]
-        )
+        if self.many_tasks:
+            dates = [self.day(offset) for offset in range(7)]
+        else:
+            dates = (
+                [self.day(-1), self.day(0)]
+                if self.rolled
+                else [self.day(0), self.day(1)]
+            )
         data["schedule"] = {
             "today": dates[0],
             "timezone": "UTC",
             "days": [
-                {"date": date, "events": [], "tasks": self.tasks(date)}
-                for date in dates
+                {
+                    "date": date,
+                    "events": self.events(offset),
+                    "tasks": self.tasks(date),
+                }
+                for offset, date in enumerate(dates)
             ],
             "warnings": [],
         }
+        data["briefings"] = self.sample_briefings()
         return data
 
     def handler(fake):
@@ -148,8 +324,8 @@ class Schedule(Fake):
         return Handler
 
 
-def widget_bounds(device):
-    """The widget's left, top, right and bottom on screen: its largest view around the TODAY label."""
+def widget_bounds(device, label_prefix="TODAY"):
+    """The widget's left, top, right and bottom on screen: its largest view around a label."""
     device.shell("uiautomator dump /sdcard/gm-ui.xml >/dev/null", check=False)
     raw = device.run("exec-out", "cat", "/sdcard/gm-ui.xml", check=False)
     try:
@@ -159,7 +335,8 @@ def widget_bounds(device):
     found = None
     for node in tree.iter("node"):
         if node.get("package") != PACKAGE or not any(
-            inner.get("text", "").startswith("TODAY") for inner in node.iter("node")
+            inner.get("text", "").startswith(label_prefix)
+            for inner in node.iter("node")
         ):
             continue
         box = [
@@ -173,6 +350,18 @@ def widget_bounds(device):
     return found
 
 
+def swipe_widget(device, box, dy_ratio=-0.45, duration=450):
+    """Scrolls inside a widget's list area (negative dy_ratio scrolls down to later items)."""
+    left, top, right, bottom = box
+    x = (left + right) // 2
+    list_top = top + int((bottom - top) * 0.42)
+    list_bottom = bottom - 24
+    y1 = list_bottom if dy_ratio < 0 else list_top
+    y2 = max(list_top, min(list_bottom, int(y1 + (bottom - top) * dy_ratio)))
+    device.shell(f"input swipe {x} {y1} {x} {y2} {duration}")
+    time.sleep(1.0)
+
+
 def resize(device, wider, taller):
     """Resizes the widget with the launcher's handles: a long press, then the right and bottom handles."""
     box = widget_bounds(device)
@@ -182,10 +371,12 @@ def resize(device, wider, taller):
     middle, center = (left + right) // 2, (top + bottom) // 2
     device.shell(f"input swipe {middle} {center} {middle} {center} 1500")
     time.sleep(2)
-    device.shell(f"input swipe {right} {center} {right + wider} {center} 1200")
-    time.sleep(1)
-    device.shell(f"input swipe {middle} {bottom} {middle} {bottom + taller} 1200")
-    time.sleep(1)
+    if wider:
+        device.shell(f"input swipe {right} {center} {right + wider} {center} 1200")
+        time.sleep(1)
+    if taller:
+        device.shell(f"input swipe {middle} {bottom} {middle} {bottom + taller} 1200")
+        time.sleep(1)
     device.shell("input keyevent KEYCODE_HOME")
     time.sleep(3)
     return widget_bounds(device)
@@ -254,11 +445,13 @@ def main():
     def seen():
         return device.texts()[:12]
 
-    def soon_after(node):
-        """Taps the node and reads the widget once, quickly, while its 5-second Undo still shows."""
+    def soon_after(node, screenshot_name=None):
+        """Taps the node and reads the widget quickly while its 5-second Undo still shows."""
         if node:
             device.tap(node)
-        time.sleep(1.5)
+        time.sleep(0.6)
+        if screenshot_name:
+            device.screenshot(screenshot_name)
         return {
             text: (text, package, x, y, checked)
             for text, package, x, y, checked, *_ in device.nodes()
@@ -331,15 +524,16 @@ def main():
 
         # Offline: the tap waits on the phone; Undo queues the opposite; both go out in order once back.
         fake.mode = "down"
-        snapshot = soon_after(shows("Pick up a parcel"))
+        snapshot = soon_after(
+            shows("Pick up a parcel"), screenshot_name="today-small-offline"
+        )
+        if "Undo" in snapshot:
+            device.tap(snapshot["Undo"])
         check(
             "offline: the tick shows and waits",
             {"All done", "Pick up a parcel", "Not sent yet", "Undo"} <= set(snapshot),
             f"saw {list(snapshot)[:12]}",
         )
-        device.screenshot("today-small-offline")
-        if "Undo" in snapshot:
-            device.tap(snapshot["Undo"])
         time.sleep(3)
         attempts = [body for mode, body in fake.ticks if mode == "down"]
         fake.mode = "ok"
@@ -534,7 +728,189 @@ def main():
                 f"saw {seen()}",
             )
             device.screenshot("today-large-all-done")
-            resize(device, -560, -700)  # Back to 2×2, so a rerun starts small.
+            resize(device, -560, -700)  # Back to 2×2 for multi-item small-size checks.
+
+        # --- #437, #438, #440: Multi-item small scrolling (2×2 & 4×2), scroll preservation, and list overflow cues ---
+        fake.rolled = False
+        fake.many_tasks = True
+        fake.done.clear()
+        fake.language, fake.widgets = "en", "day"
+        sync()
+
+        # 2×2 Checklist with 6 items: scrollable, edge fade + persistent scrollbar, ticks & preserves scroll.
+        check(
+            "2×2 checklist with 6 items shows 0/6 and first item",
+            shows("0/6", 10) is not None and shows("Stretch", 5) is not None,
+            f"saw {seen()}",
+        )
+        device.screenshot("checklist-2x2-top")
+        box2x2 = widget_bounds(device, "TODAY")
+        if box2x2:
+            for _ in range(3):
+                if shows("Pick up a parcel", 1) or shows("Call the bank", 1):
+                    break
+                swipe_widget(device, box2x2, -0.55)
+        scrolled_target = shows("Call the bank", 3) or shows("Pick up a parcel", 3)
+        check(
+            "2×2 checklist scrolls to lower items (#437)",
+            scrolled_target is not None,
+            f"box {box2x2}; saw {seen()}",
+        )
+        device.screenshot("checklist-2x2-scrolled")
+        if scrolled_target:
+            target_text = scrolled_target[0]
+            snapshot = soon_after(scrolled_target)
+            check(
+                "2×2 scrolled tick shows 1/6, Undo footer, and preserves scroll position (#437/#440)",
+                {"1/6", "Undo", target_text} <= set(snapshot),
+                f"saw {list(snapshot)[:14]}",
+            )
+            device.screenshot("checklist-2x2-undo")
+            if "Undo" in snapshot:
+                device.tap(snapshot["Undo"])
+                time.sleep(1.5)
+                check(
+                    "2×2 Undo unticks immediately back to 0/6 (#440)",
+                    shows("0/6", 5) is not None,
+                    f"saw {seen()}",
+                )
+
+        # 4×2 Checklist (wide but still small < 230dp tall): collapsed empty footer fits 2+ rows immediately.
+        box4x2 = resize(device, 560, 0)
+        home()
+        sync()
+        if box4x2:
+            for _ in range(3):
+                if shows("Water the plants", 1) and shows("Stretch", 1):
+                    break
+                swipe_widget(device, box4x2, 0.55)
+        check(
+            "4×2 checklist shows 2+ rows with collapsed empty footer (#437)",
+            (shows("0/6", 10) is not None or shows("0 of 6 done", 2) is not None)
+            and shows("Water the plants", 5) is not None
+            and shows("Stretch", 5) is not None,
+            f"bounds {box4x2}; saw {seen()}",
+        )
+        device.screenshot("checklist-4x2-top")
+        if box4x2:
+            swipe_widget(device, box4x2, -0.5)
+        lower4x2 = (
+            shows("Call the bank", 3)
+            or shows("Pick up a parcel", 3)
+            or shows("Review design slides", 3)
+        )
+        if lower4x2:
+            snapshot = soon_after(lower4x2)
+            check(
+                "4×2 scrolled tick shows Undo cleanly (#437/#440)",
+                (
+                    {"1/6", "Undo", lower4x2[0]} <= set(snapshot)
+                    or {"1 of 6 done", "Undo", lower4x2[0]} <= set(snapshot)
+                ),
+                f"saw {list(snapshot)[:14]}",
+            )
+            device.screenshot("checklist-4x2-undo")
+            if "Undo" in snapshot:
+                device.tap(snapshot["Undo"])
+                time.sleep(1.5)
+
+        # 4×4 Checklist with 6 items (2 done, 4 open): day/night & EN/zh-CN gallery with overflow cues.
+        fake.done[("cu_b", fake.day(0))] = True
+        fake.done[("cu_c", fake.day(0))] = True
+        resize(device, 0, 700)
+        home()
+        for language, scheme, name in (
+            ("en", "day", "checklist-4x4-day-en"),
+            ("en", "night", "checklist-4x4-night-en"),
+            ("zh-CN", "day", "checklist-4x4-day-zh-CN"),
+            ("zh-CN", "night", "checklist-4x4-night-zh-CN"),
+        ):
+            fake.language, fake.widgets = language, scheme
+            sync()
+            device.screenshot(name)
+        fake.language, fake.widgets = "en", "day"
+        sync()
+
+        def show_page(predicate):
+            device.shell("input keyevent KEYCODE_HOME")
+            time.sleep(2)
+            for _ in range(8):
+                hit = device.find(predicate, timeout=2)
+                if hit:
+                    return hit
+                device.shell("input swipe 860 1200 200 1200 300")
+                time.sleep(1)
+            return None
+
+        # Today's schedule widget: header item count pill (12 items = 5 events + 7 tasks) + edge fade + scrollbar.
+        device.pin("Today")
+        device.hook("--ez sync true")
+        time.sleep(3)
+        today_pill = show_page(lambda text: text == "12 items")
+        check(
+            "Today's schedule shows header count pill (12 items) (#438)",
+            today_pill is not None,
+            f"saw {seen()}",
+        )
+        device.screenshot("today-schedule-top")
+        today_box = widget_bounds(device, "12 items")
+        if today_box:
+            swipe_widget(device, today_box, -0.35)
+            device.screenshot("today-schedule-midscroll")
+        fake.widgets = "night"
+        device.hook("--ez sync true")
+        time.sleep(3)
+        show_page(lambda text: text == "12 items")
+        device.screenshot("today-schedule-night")
+        fake.language, fake.widgets = "zh-CN", "day"
+        device.hook("--ez sync true")
+        time.sleep(3)
+        zh_pill = show_page(lambda text: text == "12 项")
+        check(
+            "Today's schedule shows zh-CN header count pill (12 项) (#438)",
+            zh_pill is not None,
+            f"saw {seen()}",
+        )
+        device.screenshot("today-schedule-zh-CN")
+        fake.language, fake.widgets = "en", "day"
+        device.hook("--ez sync true")
+        time.sleep(2)
+
+        # Week schedule widget: header count pill (7 days) + edge fade + scrollbar.
+        device.pin("Week")
+        device.hook("--ez sync true")
+        time.sleep(3)
+        week_pill = show_page(lambda text: text == "7 days")
+        check(
+            "Week schedule shows header count pill (7 days) (#438)",
+            week_pill is not None,
+            f"saw {seen()}",
+        )
+        device.screenshot("week-schedule-day")
+
+        # Briefings widget: header count pill (5 sections) + edge fade + scrollbar.
+        device.pin("Briefing")
+        device.hook("--ez sync true")
+        time.sleep(3)
+        briefing_pill = show_page(lambda text: text == "5 sections")
+        check(
+            "Briefings widget shows header count pill (5 sections) (#438)",
+            briefing_pill is not None,
+            f"saw {seen()}",
+        )
+        device.screenshot("briefing-day")
+
+        # News widget: header count pill (6 stories) + edge fade + scrollbar.
+        device.pin("News")
+        device.hook("--ez sync true")
+        time.sleep(3)
+        news_pill = show_page(lambda text: text == "6 stories")
+        check(
+            "News widget shows header count pill (6 stories) (#438)",
+            news_pill is not None,
+            f"saw {seen()}",
+        )
+        device.screenshot("news-day")
     except (RuntimeError, OSError) as error:
         check("device steps", False, str(error))
     finally:
