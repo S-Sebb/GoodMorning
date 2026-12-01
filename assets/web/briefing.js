@@ -184,7 +184,8 @@ function placeColumns(grids) {
     let after = grid.querySelector(':scope > .glance-after');
     // Back to the server's layout first; the moves below are worked out afresh each time.
     for (const entry of [band && columns.map(column => column.firstElementChild).find(entry => homes.get(entry)?.[0] === band), ...(after?.children || [])]) {
-      if (entry && !held(entry)) { const [home, next] = homes.get(entry); home.insertBefore(entry, next?.parentElement === home ? next : null); homes.delete(entry); }
+      const origin = entry && homes.get(entry);
+      if (origin && !held(entry)) { const [home, next] = origin; home.insertBefore(entry, next?.parentElement === home ? next : null); homes.delete(entry); }
     }
     for (const unit of free(grid)) fitSet(unit, unit.dataset.fitDefault === 'shown');
     if (!twoColumns.matches || columns.length !== 2) continue;

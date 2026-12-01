@@ -1113,23 +1113,80 @@ def card_last(page, where, failures):
         )
 
 
+def placeholder_grid(page, where, width, failures):
+    """While awaiting or generating, placeholder columns hold equal counts and even bottoms on desktop,
+    and stack in rank order without overlap on narrow screens (#439)."""
+    info = page.evaluate("""() => {
+        const grid = document.querySelector('.glance-grid');
+        if (!grid) return null;
+        const cols = [...grid.querySelectorAll(':scope > .glance-col')];
+        const band = [...grid.querySelectorAll(':scope > .glance-band:not(.glance-after) .briefing-section')];
+        const after = [...grid.querySelectorAll(':scope > .glance-after .briefing-section')];
+        const all = [...grid.querySelectorAll('.briefing-section')].map(s => {
+            const box = s.getBoundingClientRect();
+            const rank = Number((s.className.match(/\\brank-(\\d+)\\b/) || [, 6])[1]);
+            return {id: s.id, rank, top: box.top + scrollY, bottom: box.bottom + scrollY, width: box.width};
+        });
+        return {
+            counts: cols.map(c => c.querySelectorAll('.briefing-section').length),
+            bottoms: cols.map(c => c.getBoundingClientRect().bottom),
+            band: band.length,
+            after: after.length,
+            all,
+        };
+    }""")
+    if not info:
+        failures.append(f"{where}: no placeholder grid")
+        return
+    if width > 900:
+        if len(info["counts"]) == 2 and info["counts"][0] != info["counts"][1]:
+            failures.append(
+                f"{where}: placeholder columns have uneven card counts {info['counts']}"
+            )
+        if (
+            len(info["bottoms"]) == 2
+            and abs(info["bottoms"][0] - info["bottoms"][1]) > 20
+        ):
+            failures.append(
+                f"{where}: placeholder column bottoms {info['bottoms']} differ by more than 20 px"
+            )
+    else:
+        ordered = sorted(info["all"], key=lambda item: item["top"])
+        ranks = [item["rank"] for item in ordered]
+        if ranks != sorted(ranks):
+            failures.append(f"{where}: narrow placeholder ranks out of order {ranks}")
+        for prev, nxt in zip(ordered, ordered[1:]):
+            if prev["bottom"] > nxt["top"] + 1:
+                failures.append(
+                    f"{where}: narrow placeholders overlap ({prev['id']} and {nxt['id']})"
+                )
+
+
 def card_while_prepared(browser, runtime, url, screens, failures):
-    """Before the briefing exists and while it is prepared, the app card is below what it will include, not beside it."""
+    """Before the briefing exists and while it is prepared, the placeholder grid is balanced with no empty
+    cells and the app card is below what it will include, not beside it."""
     for kind in ("gm", "gn"):
         source_path(runtime, DAY, kind).unlink(missing_ok=True)
         for state in ("not generated", "generating"):
-            for width in (1440, 390):
+            for width in (1480, 1440, 390):
                 page = browser.new_page(
                     reduced_motion="reduce", viewport={"width": width, "height": 900}
                 )
+                errors = []
+                page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
                 page.goto(url + kind)
-                if state == "generating" and width == 1440:
+                page.wait_for_function(SETTLED, timeout=3000)
+                if state == "generating" and width == 1480:
                     page.locator("#generate").click()
                 page.locator(
                     "#generation" if state == "generating" else "#generate"
                 ).wait_for(state="visible")
-                card_last(page, f"{kind} {state} {width}px", failures)
-                if screens:
+                where = f"{kind} {state} {width}px"
+                placeholder_grid(page, where, width, failures)
+                card_last(page, where, failures)
+                if errors:
+                    failures.append(f"{where}: page errors {errors}")
+                if screens and width in (1480, 390):
                     page.screenshot(
                         path=screens / f"{state.replace(' ', '-')}-{kind}-{width}.png",
                         full_page=True,

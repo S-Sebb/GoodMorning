@@ -1051,7 +1051,7 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
   border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); color: color-mix(in srgb, var(--warn) 80%, var(--ink)); font-size: 13px; font-weight: 600; }
 .rain-card .data-icon { width: 16px; height: 16px; }
 /* News: a preview of each category; every story behind Show all; summaries fold. */
-.news { display: grid; gap: 12px; }
+.section-body > .news { display: grid; gap: 12px; }
 /* One story per row, its title across the card and a small square picture, unless the news is wide enough for two
    such cards side by side (#426). */
 .news { container-type: inline-size; }
