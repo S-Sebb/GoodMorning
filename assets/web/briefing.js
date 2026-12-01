@@ -222,7 +222,7 @@ function settle() {
     const target = document.querySelector(':target'), top = target?.getBoundingClientRect().top;
     placeColumns(grids);
     if (target) scrollBy({top: target.getBoundingClientRect().top - top, behavior: 'instant'});
-  }
+  } else for (const grid of grids) grid.classList.add('glance-placed');
   document.documentElement.classList.add('glance-settled');
   measureSections();
 }

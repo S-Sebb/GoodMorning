@@ -1242,6 +1242,14 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                         page.wait_for_timeout(350)
                         page.set_viewport_size({"width": 1480, "height": 900})
                         page.wait_for_timeout(350)
+                        resized = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
+                            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+                            return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
+                        })""")
+                        if abs(resized[0] - resized[1]) > 2:
+                            failures.append(
+                                f"{where} after resize round-trip: column bottoms {resized} differ"
+                            )
                     if errors:
                         failures.append(f"{where}: page errors {errors}")
                     page.close()
