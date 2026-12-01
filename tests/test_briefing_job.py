@@ -2411,5 +2411,640 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.chamber.calls, [])
 
 
+class PreflightConflictRecoveryTests(unittest.TestCase):
+    """Evening check-in idempotency, atomic validation, and recovery from stale revisions."""
+
+    DAY = "2026-10-13"
+    NOW = "2026-10-13T18:00:00+01:00"
+
+    def setUp(self):
+        from goodmorning.records.inbox_store import initialize as inbox_init
+
+        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        complete_profile(self.root)
+        (self.root / "daily").mkdir()
+        inbox_init(str(self.root))
+        self.chamber = FakeChamber()
+        self.app = BrowserApp(
+            self.root,
+            self.chamber,
+            now=lambda: datetime(2026, 10, 13, 18, tzinfo=UTC),
+            preflight=True,
+        )
+
+    def add_task(self, title, *, planned_date=DAY, repeat=None, key=None):
+        from goodmorning.records.inbox_store import InboxStore
+
+        inbox = InboxStore(self.root, write=True)
+        try:
+            task_fields = {"title": title}
+            if repeat:
+                task_fields.update(timezone="Europe/London", repeat=repeat)
+            elif planned_date:
+                task_fields["planned_date"] = planned_date
+            return inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": title,
+                    "summary": title,
+                    "task": task_fields,
+                },
+                "ses_test",
+                key or ("add-" + title),
+                self.NOW,
+            )["task_id"]
+        finally:
+            inbox.close()
+
+    def add_custom(self, title, *, key=None):
+        from goodmorning.records.custom_store import CustomStore
+
+        store = CustomStore(self.root, write=True)
+        try:
+            return store.add(
+                {
+                    "title": title,
+                    "detail": "",
+                    "timezone": "Europe/London",
+                    "policy": {
+                        "base": "interval_days",
+                        "interval_days": 2,
+                        "start": self.DAY,
+                        "anchor": "last_completion",
+                        "miss_policy": "chase",
+                        "weekly_cap": 3,
+                        "nightly": "always",
+                    },
+                },
+                "ses_test",
+                key or ("cu-" + title),
+                self.NOW,
+            )["id"]
+        finally:
+            store.close()
+
+    def start_evening(self):
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            job_id = self.app.start(self.DAY, "gn")["job"]
+        context = json.loads(context_path(self.root, job_id).read_text())
+        return job_id, context
+
+    def test_ticking_regular_and_custom_tasks_before_submit_succeeds_without_duplicate_writes(
+        self,
+    ):
+        from goodmorning.records.custom_store import CustomStore
+        from goodmorning.records.inbox_store import InboxStore
+        from goodmorning.records.task_store import TaskStore
+        from goodmorning.web import schedule
+
+        one_off = self.add_task("Draft slides", key="t-oneoff")
+        repeating = self.add_task(
+            "Stretch",
+            planned_date="",
+            repeat={"interval_days": 1, "start": self.DAY},
+            key="t-repeat",
+        )
+        unticked = self.add_task("Send email", key="t-unticked")
+        custom_id = self.add_custom("Go gym", key="c-gym")
+
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+
+        # Tick one-off, repeating, and custom tasks through the Schedule tick API.
+        schedule.tick(
+            self.app,
+            {
+                "id": one_off,
+                "date": self.DAY,
+                "revision": by_task[one_off]["revision"],
+                "done": True,
+                "key": "tick_oneoff_12345678",
+            },
+        )
+        schedule.tick(
+            self.app,
+            {
+                "id": repeating,
+                "date": self.DAY,
+                "revision": by_task[repeating]["revision"],
+                "done": True,
+                "key": "tick_repeat_12345678",
+            },
+        )
+        schedule.tick(
+            self.app,
+            {
+                "id": custom_id,
+                "date": self.DAY,
+                "revision": by_task[custom_id]["revision"],
+                "done": True,
+                "key": "tick_custom_12345678",
+            },
+        )
+
+        # Capture revisions right after the Schedule ticks.
+        inbox = InboxStore(self.root)
+        try:
+            one_off_rev = TaskStore(inbox).show(one_off)["revision"]
+            repeating_rev = TaskStore(inbox).show(repeating)["revision"]
+        finally:
+            inbox.close()
+        custom = CustomStore(self.root, write=False)
+        try:
+            custom_rev = custom.show(custom_id)["revision"]
+        finally:
+            custom.close()
+
+        # Submit the evening check-in with all four selected.
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            result = self.app.reply(
+                job_id,
+                "form",
+                context["form"]["id"],
+                {
+                    "answer": {
+                        "completed": [
+                            by_task[one_off]["id"],
+                            by_task[repeating]["id"],
+                            by_task[unticked]["id"],
+                            by_task[custom_id]["id"],
+                        ],
+                        "details": "Solid day",
+                    }
+                },
+            )
+        self.assertEqual(result, {"answered": True})
+        saved = json.loads(context_path(self.root, job_id).read_text())
+        self.assertFalse(saved["awaiting"])
+        self.assertTrue(saved["feedback"]["saved"])
+        self.assertEqual(
+            set(saved["feedback"]["completed"]),
+            {"Draft slides", "Stretch", "Send email", "Go gym"},
+        )
+
+        # Already-done items were not rewritten; unticked task was marked done.
+        inbox = InboxStore(self.root)
+        try:
+            tasks = TaskStore(inbox)
+            self.assertEqual(tasks.show(one_off)["revision"], one_off_rev)
+            self.assertEqual(tasks.show(repeating)["revision"], repeating_rev)
+            self.assertEqual(tasks.show(unticked)["status"], "done")
+        finally:
+            inbox.close()
+        custom = CustomStore(self.root, write=False)
+        try:
+            rule = custom.show(custom_id)
+            self.assertEqual(rule["revision"], custom_rev)
+            self.assertEqual(len(rule["completions"]), 1)
+        finally:
+            custom.close()
+
+    def test_genuine_conflict_is_atomic_does_not_poison_and_refresh_recovers(self):
+        from goodmorning.briefings.briefing_preflight import PreflightConflictError
+        from goodmorning.records.custom_store import CustomStore
+        from goodmorning.records.inbox_store import InboxStore
+        from goodmorning.records.task_store import TaskStore
+
+        regular_ok = self.add_task("Write report", key="t-ok")
+        custom_ok = self.add_custom("Go gym", key="c-ok")
+        custom_cancelled = self.add_custom("Evening walk", key="c-cancel")
+
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+
+        # Cancel one custom rule after preflight started.
+        custom = CustomStore(self.root, write=True)
+        try:
+            custom.update(
+                custom_cancelled,
+                by_task[custom_cancelled]["revision"],
+                {"status": "cancelled"},
+                "ses_test",
+                "cancel-walk",
+                self.NOW,
+            )
+        finally:
+            custom.close()
+
+        # Submitting fails cleanly with PreflightConflictError.
+        with self.assertRaises(PreflightConflictError):
+            self.app.reply(
+                job_id,
+                "form",
+                context["form"]["id"],
+                {
+                    "answer": {
+                        "completed": [
+                            by_task[regular_ok]["id"],
+                            by_task[custom_ok]["id"],
+                            by_task[custom_cancelled]["id"],
+                        ],
+                        "details": "No other updates",
+                    }
+                },
+            )
+
+        # Neither browser_answer nor either store was partially mutated.
+        after_fail = json.loads(context_path(self.root, job_id).read_text())
+        self.assertTrue(after_fail["awaiting"])
+        self.assertNotIn("browser_answer", after_fail)
+        inbox = InboxStore(self.root)
+        try:
+            self.assertEqual(TaskStore(inbox).show(regular_ok)["status"], "open")
+        finally:
+            inbox.close()
+        custom = CustomStore(self.root, write=False)
+        try:
+            self.assertEqual(custom.show(custom_ok)["completions"], [])
+        finally:
+            custom.close()
+
+        # Refresh task list (recover) refreshes cleanly and omits the cancelled rule.
+        self.app.recover(job_id, {"id": "a" * 32})
+        refreshed = self.app.status(job_id)
+        self.assertEqual(refreshed["state"], "waiting")
+        self.assertNotEqual(refreshed["forms"][0]["id"], context["form"]["id"])
+        labels = [o["label"] for o in refreshed["forms"][0]["fields"][0]["options"]]
+        self.assertIn("Write report", labels)
+        self.assertIn("Go gym", labels)
+        self.assertNotIn("Evening walk", labels)
+
+    def test_already_poisoned_context_recovers_via_reply_and_refresh(self):
+        from goodmorning.web import schedule
+
+        # Subcase A: already-poisoned context on disk + task ticked done -> reply() succeeds.
+        task_id = self.add_task("File taxes", key="t-poison-reply")
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+        payload = {"completed": [by_task[task_id]["id"]], "details": "Done earlier"}
+
+        # Simulate pre-fix bug: browser_answer persisted before failing write_conflict.
+        context["browser_answer"] = payload
+        context["feedback_result_sha256"] = "0" * 64
+        context_path(self.root, job_id).write_text(json.dumps(context) + "\n")
+
+        schedule.tick(
+            self.app,
+            {
+                "id": task_id,
+                "date": self.DAY,
+                "revision": by_task[task_id]["revision"],
+                "done": True,
+                "key": "tick_poison_12345678",
+            },
+        )
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            result = self.app.reply(
+                job_id, "form", context["form"]["id"], {"answer": payload}
+            )
+        self.assertEqual(result, {"answered": True})
+        self.assertFalse(
+            json.loads(context_path(self.root, job_id).read_text())["awaiting"]
+        )
+
+        # Subcase B: already-poisoned context on disk + editing answer -> reply() succeeds cleanly.
+        self.app.jobs = {}
+        self.app.save_jobs()
+        (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
+        task_edit = self.add_task("Review PR", key="t-poison-edit")
+        job_edit, context_edit = self.start_evening()
+        by_edit = {t["task_id"]: t for t in context_edit["feedback_tasks"]}
+        context_edit["browser_answer"] = {
+            "completed": [by_edit[task_edit]["id"]],
+            "details": "Old draft",
+        }
+        context_edit["feedback_result_sha256"] = "2" * 64
+        context_path(self.root, job_edit).write_text(json.dumps(context_edit) + "\n")
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            result_edit = self.app.reply(
+                job_edit,
+                "form",
+                context_edit["form"]["id"],
+                {"answer": {"completed": ["none"], "details": "Will finish tomorrow"}},
+            )
+        self.assertEqual(result_edit, {"answered": True})
+        saved_edit = json.loads(context_path(self.root, job_edit).read_text())
+        self.assertFalse(saved_edit["awaiting"])
+        self.assertEqual(saved_edit["feedback"]["details"], "Will finish tomorrow")
+
+        # Subcase C: already-poisoned context on disk + cancelled task -> recover() refreshes cleanly.
+        self.app.jobs = {}
+        self.app.save_jobs()
+        (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
+        task2 = self.add_task("Call bank", key="t-poison-recover")
+        job2, context2 = self.start_evening()
+        by_task2 = {t["task_id"]: t for t in context2["feedback_tasks"]}
+        context2["browser_answer"] = {
+            "completed": [by_task2[task2]["id"]],
+            "details": "Tried",
+        }
+        context2["feedback_result_sha256"] = "1" * 64
+        context_path(self.root, job2).write_text(json.dumps(context2) + "\n")
+
+        from goodmorning.records.inbox_store import InboxStore
+        from goodmorning.records.task_store import TaskStore
+
+        inbox = InboxStore(self.root, write=True)
+        try:
+            TaskStore(inbox).mutate(
+                task2,
+                by_task2[task2]["revision"],
+                {"status": "cancelled"},
+                "ses_test",
+                "cancel-bank",
+                self.NOW,
+            )
+        finally:
+            inbox.close()
+
+        self.app.recover(job2, {"id": "c" * 32})
+        refreshed = self.app.status(job2)
+        self.assertEqual(refreshed["state"], "waiting")
+        self.assertNotEqual(refreshed["forms"][0]["id"], context2["form"]["id"])
+        self.assertNotIn(
+            "browser_answer",
+            json.loads(context_path(self.root, job2).read_text()),
+        )
+
+    def test_strict_conflict_remains_for_wrong_day_tick_untick_and_rename(self):
+        from goodmorning.briefings.briefing_preflight import PreflightConflictError
+        from goodmorning.records.inbox_store import InboxStore
+        from goodmorning.records.task_store import TaskStore
+        from goodmorning.web import schedule
+
+        repeating = self.add_task(
+            "Meditate",
+            planned_date="",
+            repeat={"interval_days": 1, "start": "2026-10-12"},
+            key="t-strict-rep",
+        )
+        unticked = self.add_task("Walk dog", key="t-strict-untick")
+        renamed = self.add_task("Buy milk", key="t-strict-rename")
+
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+
+        # 1) Repeating task ticked for yesterday (not today) -> still conflicts.
+        schedule.tick(
+            self.app,
+            {
+                "id": repeating,
+                "date": "2026-10-12",
+                "revision": by_task[repeating]["revision"],
+                "done": True,
+                "key": "tick_yest_12345678",
+            },
+        )
+        with self.assertRaises(PreflightConflictError):
+            answer(
+                self.root,
+                self.app.job(job_id),
+                {
+                    "completed": [by_task[repeating]["id"]],
+                    "details": "No other updates",
+                },
+            )
+
+        # 2) Task ticked done then unticked -> still conflicts.
+        ticked = schedule.tick(
+            self.app,
+            {
+                "id": unticked,
+                "date": self.DAY,
+                "revision": by_task[unticked]["revision"],
+                "done": True,
+                "key": "tick_on_123456789",
+            },
+        )
+        schedule.tick(
+            self.app,
+            {
+                "id": unticked,
+                "date": self.DAY,
+                "revision": ticked["revision"],
+                "done": False,
+                "key": "tick_off_12345678",
+            },
+        )
+        with self.assertRaises(PreflightConflictError):
+            answer(
+                self.root,
+                self.app.job(job_id),
+                {"completed": [by_task[unticked]["id"]], "details": "No other updates"},
+            )
+
+        # 3) Task renamed and then ticked done -> still conflicts.
+        inbox = InboxStore(self.root, write=True)
+        try:
+            mutated = TaskStore(inbox).mutate(
+                renamed,
+                by_task[renamed]["revision"],
+                {"title": "Buy oat milk"},
+                "ses_test",
+                "rename-milk",
+                self.NOW,
+            )
+        finally:
+            inbox.close()
+        schedule.tick(
+            self.app,
+            {
+                "id": renamed,
+                "date": self.DAY,
+                "revision": mutated["revision"],
+                "done": True,
+                "key": "tick_ren_12345678",
+            },
+        )
+        with self.assertRaises(PreflightConflictError):
+            answer(
+                self.root,
+                self.app.job(job_id),
+                {"completed": [by_task[renamed]["id"]], "details": "No other updates"},
+            )
+        self.assertNotIn(
+            "browser_answer",
+            json.loads(context_path(self.root, job_id).read_text()),
+        )
+
+    def test_recover_reconciles_committed_store_receipt_and_amended_daily(self):
+        # Subcase A: inbox.sqlite receipt committed before amend failed -> recover() reconciles.
+        task_id = self.add_task("Pack bag", key="t-committed-inbox")
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+        payload = {"completed": [by_task[task_id]["id"]], "details": "Ready"}
+
+        def fail_real_amend(*args, **kwargs):
+            if kwargs.get("dry_run"):
+                return daily_amend(*args, **kwargs)
+            raise OSError("Synthetic crash after inbox commit")
+
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=fail_real_amend,
+            ),
+            self.assertRaises(OSError),
+        ):
+            answer(self.root, self.app.job(job_id), payload)
+
+        # browser_answer is saved, inbox receipt exists, daily is not yet amended.
+        self.assertTrue(
+            json.loads(context_path(self.root, job_id).read_text())["awaiting"]
+        )
+        # Replacing with a different answer is refused while committed receipt is pending.
+        with self.assertRaisesRegex(ValueError, "reconciled before replacing"):
+            answer(
+                self.root,
+                self.app.job(job_id),
+                {"completed": ["none"], "details": "Changed mind"},
+            )
+        # recover() reconciles the committed feedback instead of discarding it.
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            self.app.recover(job_id, {"id": "d" * 32})
+        reconciled = json.loads(context_path(self.root, job_id).read_text())
+        self.assertFalse(reconciled["awaiting"])
+        self.assertTrue(reconciled["feedback"]["saved"])
+        self.assertIn("Pack bag", reconciled["feedback"]["completed"])
+        daily_text = (self.root / "daily" / (self.DAY + ".md")).read_text()
+        self.assertEqual(daily_text.count("Completed: Pack bag"), 1)
+
+        # Subcase B: custom.sqlite receipt committed before amend failed -> recover() reconciles.
+        self.app.jobs = {}
+        self.app.save_jobs()
+        (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
+        custom_id = self.add_custom("Practice piano", key="c-committed")
+        job_c, context_c = self.start_evening()
+        by_c = {t["task_id"]: t for t in context_c["feedback_tasks"]}
+        payload_c = {"completed": [by_c[custom_id]["id"]], "details": "30 min"}
+
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=fail_real_amend,
+            ),
+            self.assertRaises(OSError),
+        ):
+            answer(self.root, self.app.job(job_c), payload_c)
+
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            self.app.recover(job_c, {"id": "f" * 32})
+        reconciled_c = json.loads(context_path(self.root, job_c).read_text())
+        self.assertFalse(reconciled_c["awaiting"])
+        self.assertTrue(reconciled_c["feedback"]["saved"])
+        self.assertIn("Practice piano", reconciled_c["feedback"]["completed"])
+
+        # Subcase C: daily/<date>.md amended before crash -> recover() reconciles without duplicating.
+        self.app.jobs = {}
+        self.app.save_jobs()
+        (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
+        task2 = self.add_task("Water plants", key="t-committed-daily")
+        job2, context2 = self.start_evening()
+        by_task2 = {t["task_id"]: t for t in context2["feedback_tasks"]}
+        payload2 = {"completed": [by_task2[task2]["id"]], "details": "Done"}
+
+        def crash_after_amend(*args, **kwargs):
+            result = daily_amend(*args, **kwargs)
+            if not kwargs.get("dry_run"):
+                raise OSError("Synthetic crash after daily amend")
+            return result
+
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=crash_after_amend,
+            ),
+            self.assertRaises(OSError),
+        ):
+            answer(self.root, self.app.job(job2), payload2)
+
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            self.app.recover(job2, {"id": "e" * 32})
+        reconciled2 = json.loads(context_path(self.root, job2).read_text())
+        self.assertFalse(reconciled2["awaiting"])
+        self.assertTrue(reconciled2["feedback"]["saved"])
+        daily_text2 = (self.root / "daily" / (self.DAY + ".md")).read_text()
+        self.assertEqual(daily_text2.count("Completed: Water plants"), 1)
+
+    def test_http_reply_conflict_returns_409_with_localized_refresh_guidance(self):
+        import html
+        import re
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        from support import start_server
+
+        from goodmorning.records.inbox_store import InboxStore
+        from goodmorning.records.task_store import TaskStore
+
+        task_id = self.add_task("Renew passport", key="t-http-conflict")
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+
+        inbox = InboxStore(self.root, write=True)
+        try:
+            TaskStore(inbox).mutate(
+                task_id,
+                by_task[task_id]["revision"],
+                {"status": "cancelled"},
+                "ses_test",
+                "cancel-passport",
+                self.NOW,
+            )
+        finally:
+            inbox.close()
+
+        server = start_server(self.app)
+        self.addCleanup(server.shutdown)
+        address = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(address + "/gn") as response:
+            page = response.read().decode()
+        csrf = json.loads(html.unescape(re.search(r'data-config="([^"]+)"', page)[1]))[
+            "csrf"
+        ]
+        headers = {
+            "Content-Type": "application/json",
+            "Origin": address,
+            "X-Briefing-CSRF": csrf,
+        }
+        reply_url = f"{address}/api/jobs/{job_id}/form/{context['form']['id']}/reply"
+        body = json.dumps(
+            {
+                "answer": {
+                    "completed": [by_task[task_id]["id"]],
+                    "details": "No other updates",
+                }
+            }
+        ).encode()
+
+        # English conflict response -> HTTP 409 naming "Refresh task list".
+        with self.assertRaises(HTTPError) as en_error:
+            urlopen(Request(reply_url, data=body, headers=headers))
+        self.assertEqual(en_error.exception.code, 409)
+        en_msg = json.loads(en_error.exception.read().decode())["error"]
+        en_error.exception.close()
+        self.assertIn("Refresh task list", en_msg)
+        self.assertNotIn("out of date or invalid", en_msg)
+
+        # Switch website language to zh-CN -> HTTP 409 naming "刷新任务列表".
+        urlopen(
+            Request(
+                address + "/api/language",
+                data=json.dumps({"language": "zh-CN"}).encode(),
+                headers=headers,
+            )
+        ).close()
+        with self.assertRaises(HTTPError) as zh_error:
+            urlopen(Request(reply_url, data=body, headers=headers))
+        self.assertEqual(zh_error.exception.code, 409)
+        zh_msg = json.loads(zh_error.exception.read().decode())["error"]
+        zh_error.exception.close()
+        self.assertIn("刷新任务列表", zh_msg)
+        self.assertNotEqual(zh_msg, en_msg)
+
+
 if __name__ == "__main__":
     unittest.main()

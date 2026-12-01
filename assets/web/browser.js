@@ -488,8 +488,11 @@ async function poll() {
     briefingRequestLanguage = state.language;
     document.querySelector('#generation').hidden = false;
     showMeter(state);
-    document.querySelector('#generation-status').textContent = state.label + (state.reservation_required === false
-      ? ' ' + browserT('Take your time. Other requests can continue while you decide.') : '');
+    const statusNote = state.reservation_required === false
+      ? (state.label && !/[.!?。！？]$/.test(state.label) ? ' · ' : ' ')
+        + browserT('Take your time. Other requests can continue while you decide.')
+      : '';
+    document.querySelector('#generation-status').textContent = state.label + statusNote;
     document.querySelector('#generation-status').classList.remove('is-queued');
     const languageNote = document.querySelector('#request-language-note');
     if (languageNote) languageNote.textContent = state.language && typeof goodmorningLanguage !== 'undefined' && state.language !== goodmorningLanguage
