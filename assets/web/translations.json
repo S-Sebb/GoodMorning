@@ -412,6 +412,7 @@
   "Edition or request unavailable": "简报或请求暂不可用",
   "Secretary connection unavailable; your saved records are unchanged": "无法连接秘书，已保存的记录没有改变",
   "This request is out of date or invalid. Refresh and try again.": "这个请求已经过期或无效了，刷新一下再试吧。",
+  "Couldn’t save — your tasks changed since this check-in opened. Tap Refresh task list and try again.": "没能保存，这次回顾打开之后你的任务有改动。点一下“刷新任务列表”，再试一次吧。",
   "Reply could not be confirmed. Refresh its status before trying again.": "无法确认回复是否成功，请刷新状态后再试。",
   "Other tasks": "其他任务",
   "Let’s look back on today": "一起回顾一下今天",

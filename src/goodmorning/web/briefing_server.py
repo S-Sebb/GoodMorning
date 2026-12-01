@@ -1211,7 +1211,11 @@ class BrowserApp:
         if self.chat_settings()["defaultMode"] == "initialize":
             raise ValueError("Initialize your secretary before preparing a briefing")
         from goodmorning.briefings.briefing_job import context_path
-        from goodmorning.briefings.briefing_preflight import answer, initialize
+        from goodmorning.briefings.briefing_preflight import (
+            answer,
+            has_committed_feedback,
+            initialize,
+        )
         from goodmorning.briefings.briefing_replacement import snapshot
         from goodmorning.briefings.briefing_stream import bounded_json
 
@@ -1264,6 +1268,7 @@ class BrowserApp:
                     context
                     and context.get("awaiting")
                     and context.get("browser_answer") is not None
+                    and has_committed_feedback(self.runtime, previous, context)
                 ):
                     context = answer(self.runtime, previous, context["browser_answer"])
             locks.enter_context(runtime_lock(self.runtime, ".state.lock"))
@@ -1337,17 +1342,29 @@ class BrowserApp:
                 )
             if not job.get("session") and job["state"] in ("preflight", "stopped"):
                 from goodmorning.briefings.briefing_job import context_path
-                from goodmorning.briefings.briefing_preflight import answer, initialize
+                from goodmorning.briefings.briefing_preflight import (
+                    answer,
+                    has_committed_feedback,
+                    initialize,
+                )
                 from goodmorning.briefings.briefing_stream import bounded_json
 
                 target = context_path(self.runtime, identifier)
                 context = bounded_json(target, 300_000) if target.exists() else None
                 if (
                     context
+                    and not context.get("awaiting")
+                    and (context.get("feedback") or {}).get("saved") is True
+                ):
+                    # Feedback and context were already finalized before jobs.json left preflight.
+                    pass
+                elif (
+                    context
                     and context.get("awaiting")
                     and context.get("browser_answer") is not None
+                    and has_committed_feedback(self.runtime, live, context)
                 ):
-                    # A saved input may already have amended the daily record. Verify it, never discard it.
+                    # A saved input already amended the daily record or committed store feedback. Reconcile it, never discard it.
                     context = answer(self.runtime, live, context["browser_answer"])
                 else:
                     revision = live.get("preflight_revision", 0) + 1
@@ -2613,8 +2630,14 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         202,
                     )
                 if path == "/api/regenerate":
+                    from goodmorning.briefings.briefing_preflight import (
+                        PreflightConflictError,
+                    )
+
                     try:
                         return self.respond(app.regenerate(body), 202)
+                    except PreflightConflictError:
+                        raise
                     except ValueError as error:
                         return self.respond({"error": str(error)}, 409)
                 recovery = re.fullmatch(r"/api/jobs/([a-f0-9]{32})/recover", path)
@@ -2722,7 +2745,18 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if reply:
                     return self.respond(app.reply(*reply.groups(), body))
                 return self.respond({"error": "Not found"}, 404)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError) as error:
+                from goodmorning.briefings.briefing_preflight import (
+                    PreflightConflictError,
+                )
+
+                if isinstance(error, PreflightConflictError):
+                    return self.respond(
+                        {
+                            "error": "Couldn’t save — your tasks changed since this check-in opened. Tap Refresh task list and try again."
+                        },
+                        409,
+                    )
                 return self.respond(
                     {
                         "error": "This request is out of date or invalid. Refresh and try again."
