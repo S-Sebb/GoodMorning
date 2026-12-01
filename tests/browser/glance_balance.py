@@ -1222,10 +1222,12 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                             full_page=True,
                         )
                     if kind == "gm" and state == "generating" and width == 1480:
-                        # Skipping Reminders (as browser.js does for skipped sections) keeps columns level.
+                        # Skipping Reminders (as browser.js does for skipped sections) clears data-pending and keeps columns level.
                         page.evaluate("""() => {
                             const sec = document.querySelector('#section-5');
                             sec.hidden = true;
+                            sec.removeAttribute('data-pending');
+                            sec.removeAttribute('aria-busy');
                             if (sec.parentElement.classList.contains('section-entry')) sec.parentElement.hidden = true;
                             document.dispatchEvent(new Event('briefing:updated'));
                         }""")
@@ -1249,6 +1251,33 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                         if abs(resized[0] - resized[1]) > 2:
                             failures.append(
                                 f"{where} after resize round-trip: column bottoms {resized} differ"
+                            )
+                        # Once remaining sections resolve, no data-pending remains and an empty skipped band/column stays collapsed.
+                        resolved_check = page.evaluate("""() => {
+                            const wx = document.querySelector('#section-1');
+                            wx.hidden = true;
+                            wx.removeAttribute('data-pending');
+                            wx.removeAttribute('aria-busy');
+                            if (wx.parentElement.classList.contains('section-entry')) wx.parentElement.hidden = true;
+                            for (const sec of document.querySelectorAll('.briefing-section[data-pending]')) {
+                                sec.removeAttribute('data-pending');
+                                sec.removeAttribute('aria-busy');
+                            }
+                            const grid = document.querySelector('.glance-grid');
+                            const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
+                            return {
+                                pending: grid.querySelectorAll('[data-pending]').length,
+                                align: getComputedStyle(grid).alignItems,
+                                bandDisplay: getComputedStyle(band).display,
+                            };
+                        }""")
+                        if resolved_check != {
+                            "pending": 0,
+                            "align": "start",
+                            "bandDisplay": "none",
+                        }:
+                            failures.append(
+                                f"{where} after resolve with skipped band: {resolved_check}"
                             )
                     if errors:
                         failures.append(f"{where}: page errors {errors}")

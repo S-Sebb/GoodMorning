@@ -912,10 +912,11 @@ h1 .whole { white-space: nowrap; }
 @media (min-width: 901px) {
   .glance-grid.glance-placed:has([data-pending]) { align-items: stretch; }
   .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; display: flex; flex-direction: column; }
-  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section { flex: 1 0 auto; }
-  .glance-grid:has([data-pending]) > .glance-col:not(:has(.briefing-section:not([hidden]))) { display: none; }
-  .glance-grid:has([data-pending]) > .glance-band:not(:has(.briefing-section:not([hidden]))) { display: none; }
-  .glance-grid:has([data-pending]):has(> .glance-col:not(:has(.briefing-section:not([hidden])))) { grid-template-columns: minmax(0, 1fr); }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section[data-pending] > .section-body { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; }
+  .glance-grid > .glance-col:not(:has(.briefing-section:not([hidden]))) { display: none; }
+  .glance-grid > .glance-band:not(:has(.briefing-section:not([hidden]))) { display: none; }
+  .glance-grid:has(> .glance-col:not(:has(.briefing-section:not([hidden])))) { grid-template-columns: minmax(0, 1fr); }
 }
 @media (scripting: none) and (min-width: 901px) {
   .glance-grid:has([data-pending]) { align-items: stretch; }
