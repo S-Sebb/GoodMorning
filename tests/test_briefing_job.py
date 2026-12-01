@@ -3201,6 +3201,80 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         activity_lines = memory.activity(self.root, self.DAY)
         self.assertFalse(any("receipt:" in line for line in activity_lines))
 
+    def test_recover_reconciles_store_commit_after_unrelated_daily_edit(self):
+        from goodmorning.records.daily import has_receipt, read_record, record_path
+
+        task_id = self.add_task("Submit invoice", key="t-store-then-daily-edit")
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+        payload = {"completed": [by_task[task_id]["id"]], "details": "Sent PDF"}
+
+        def fail_real_amend(*args, **kwargs):
+            if kwargs.get("dry_run"):
+                return daily_amend(*args, **kwargs)
+            raise OSError("Synthetic crash after store commit before daily amend")
+
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.amend",
+                side_effect=fail_real_amend,
+            ),
+            self.assertRaises(OSError),
+        ):
+            answer(self.root, self.app.job(job_id), payload)
+
+        # Unrelated daily edit lands before recover() runs (no daily receipt yet).
+        _, current_sha = read_record(record_path(self.root, self.DAY))
+        daily_amend(
+            self.root,
+            self.DAY,
+            current_sha,
+            {"append": {"progress": ["Unrelated note before recovery"]}},
+        )
+
+        # recover() must replay store receipts and append feedback + receipt on top of current daily.
+        with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
+            self.app.recover(job_id, {"id": "7" * 32})
+        reconciled = json.loads(context_path(self.root, job_id).read_text())
+        self.assertFalse(reconciled["awaiting"])
+        self.assertTrue(reconciled["feedback"]["saved"])
+        self.assertIn("Submit invoice", reconciled["feedback"]["completed"])
+        daily_text = (self.root / "daily" / (self.DAY + ".md")).read_text()
+        self.assertIn("Unrelated note before recovery", daily_text)
+        self.assertEqual(daily_text.count("Completed: Submit invoice"), 1)
+        self.assertTrue(has_receipt(daily_text, "browser-feedback:" + job_id))
+
+    def test_recover_dispatches_already_finalized_context_when_jobs_still_preflight(
+        self,
+    ):
+        task_id = self.add_task("Ship patch", key="t-finalized-context")
+        job_id, context = self.start_evening()
+        by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
+
+        # Finalize context.json via answer() without advancing jobs.json out of preflight.
+        finalized = answer(
+            self.root,
+            self.app.job(job_id),
+            {"completed": [by_task[task_id]["id"]], "details": "Ready to write"},
+        )
+        self.assertFalse(finalized["awaiting"])
+        self.assertTrue(finalized["feedback"]["saved"])
+        self.assertEqual(self.app.job(job_id)["state"], "preflight")
+
+        # recover() must dispatch directly without re-running initialize() or reopening the form.
+        with (
+            patch(
+                "goodmorning.briefings.briefing_preflight.initialize",
+                side_effect=AssertionError("initialize must not run"),
+            ),
+            patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread),
+        ):
+            self.app.recover(job_id, {"id": "8" * 32})
+        self.assertTrue(self.chamber.sent.wait(2))
+        still_final = json.loads(context_path(self.root, job_id).read_text())
+        self.assertFalse(still_final["awaiting"])
+        self.assertTrue(still_final["feedback"]["saved"])
+
 
 if __name__ == "__main__":
     unittest.main()

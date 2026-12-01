@@ -245,6 +245,29 @@ const checkinDialogs = new Map();
 const checkinPrefix = 'goodmorningCheckin:';
 const checkinScope = checkinPrefix + config.workspaceScope + ':';
 function savedCheckin(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
+function carriedCheckinText(id) {
+  const match = /^preflight_([a-f0-9]{32})(?:_\d+)?$/.exec(id);
+  if (!match) return '';
+  const base = checkinScope + 'preflight_' + match[1];
+  let best = null;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key !== base && !key.startsWith(base + '_')) continue;
+      const entry = savedCheckin(key);
+      if (entry && typeof entry.text === 'string' && (!best || (entry.at || 0) > (best.at || 0))) best = entry;
+    }
+  } catch { /* Storage is unavailable. */ }
+  return best ? best.text : '';
+}
+function clearCheckinDrafts(id) {
+  try {
+    const match = /^preflight_([a-f0-9]{32})(?:_\d+)?$/.exec(id);
+    const base = match ? checkinScope + 'preflight_' + match[1] : null;
+    for (const key of Object.keys(localStorage)) {
+      if (key === checkinScope + id || (base && (key === base || key.startsWith(base + '_')))) localStorage.removeItem(key);
+    }
+  } catch { /* Expiry removes it later. */ }
+}
 function storeCheckin(id, state) {
   try { localStorage.setItem(checkinScope + id, JSON.stringify({ ...state, early: [...state.early], at: Date.now() })); } catch { /* Answers still last until the page closes. */ }
 }
@@ -267,8 +290,10 @@ function nightCheckin(info) {
   // Custom schedules on a rest day join the optional list, which then covers more than early finishes.
   const extras = early?.options.some(option => option.rest);
   if (!checkinStates.has(info.id)) {
-    const saved = savedCheckin(checkinScope + info.id) || {};
-    checkinStates.set(info.id, { step: saved.step || 0, index: saved.index || 0, verdicts: saved.verdicts || {}, early: new Set(saved.early), tidy: saved.tidy || {}, text: saved.text || '' });
+    const saved = savedCheckin(checkinScope + info.id);
+    const base = saved || {};
+    const text = typeof base.text === 'string' ? base.text : (saved ? '' : carriedCheckinText(info.id));
+    checkinStates.set(info.id, { step: base.step || 0, index: base.index || 0, verdicts: base.verdicts || {}, early: new Set(base.early), tidy: base.tidy || {}, text });
   }
   const state = checkinStates.get(info.id);
   const remember = () => storeCheckin(info.id, state);
@@ -422,7 +447,7 @@ function nightCheckin(info) {
         save.disabled = true;
         try {
           const result = await replyToAgent('form', info.id, { answer });
-          try { localStorage.removeItem(checkinScope + info.id); } catch { /* Expiry removes it later. */ }
+          clearCheckinDrafts(info.id);
           launcher.remove();
           // A queued reply is not saved yet; the page's queue status says so instead.
           if (result.queued) { pruneCheckins([]); refreshAnswers(); return; }

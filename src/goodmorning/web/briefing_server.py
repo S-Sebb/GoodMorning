@@ -1353,6 +1353,13 @@ class BrowserApp:
                 context = bounded_json(target, 300_000) if target.exists() else None
                 if (
                     context
+                    and not context.get("awaiting")
+                    and (context.get("feedback") or {}).get("saved") is True
+                ):
+                    # Feedback and context were already finalized before jobs.json left preflight.
+                    pass
+                elif (
+                    context
                     and context.get("awaiting")
                     and context.get("browser_answer") is not None
                     and has_committed_feedback(self.runtime, live, context)

@@ -741,11 +741,29 @@ def answer(runtime, job, value):
                     raise ValueError(
                         "A pending feedback save must be reconciled before replacing its input"
                     )
-            if current == expected:
+            already_amended = previous == value and (
+                current == context.get("feedback_result_sha256")
+                or has_receipt(daily_text, daily_receipt)
+            )
+            reconcile_store_commit = (
+                not already_amended
+                and current != expected
+                and previous == value
+                and "feedback_tasks" in context
+                and has_committed_feedback(
+                    runtime, job, context, daily_text=daily_text, daily_sha=current
+                )
+            )
+            if already_amended:
+                receipt = {
+                    "sha256": current
+                }  # Previous atomic amendment committed before its receipt.
+            elif current == expected or reconcile_store_commit:
+                base_sha = current
                 receipt = amend(
                     runtime,
                     job["date"],
-                    expected,
+                    base_sha,
                     amendment,
                     locked=True,
                     dry_run=True,
@@ -846,18 +864,11 @@ def answer(runtime, job, value):
                 receipt = amend(
                     runtime,
                     job["date"],
-                    expected,
+                    base_sha,
                     amendment,
                     locked=True,
                     receipt=daily_receipt,
                 )
-            elif previous == value and (
-                current == context.get("feedback_result_sha256")
-                or has_receipt(daily_text, daily_receipt)
-            ):
-                receipt = {
-                    "sha256": current
-                }  # Previous atomic amendment committed before its receipt.
             else:
                 raise PreflightConflictError(
                     "The daily plan changed; reconcile feedback before continuing"
