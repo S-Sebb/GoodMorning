@@ -113,8 +113,18 @@ public class WidgetsTest {
     @Test
     public void checklistSmallThresholdMatchesTwoByTwoAndFourByTwo() {
         assertTrue(Widgets.isSmallChecklist(new int[] {150, 150}));  // 2×2
-        assertTrue(Widgets.isSmallChecklist(new int[] {300, 160}));  // 4×2
-        assertFalse(Widgets.isSmallChecklist(new int[] {250, 250})); // 4×4
+        assertTrue(Widgets.isSmallChecklist(new int[] {360, 235}));  // 4×2 on Pixel grid
+        assertFalse(Widgets.isSmallChecklist(new int[] {250, 250})); // 3×3 / 4×4
+    }
+
+    @Test
+    public void inlineChecklistFallsBackAboveBinderCap() {
+        Ticks.Checklist small = new Ticks.Checklist("2026-12-01");
+        for (int i = 0; i < Widgets.INLINE_CHECKLIST_LIMIT; i++) small.open.add(new JSONObject());
+        assertTrue(Widgets.fitsInlineChecklist(small));
+
+        small.open.add(new JSONObject());
+        assertFalse(Widgets.fitsInlineChecklist(small));
     }
 
     @Test

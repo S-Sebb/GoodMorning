@@ -775,7 +775,7 @@ def main():
                     f"saw {seen()}",
                 )
 
-        # 4×2 Checklist (wide but still small < 230dp tall): collapsed empty footer fits 2+ rows immediately.
+        # 4×2 Checklist (wide but still small < 250dp tall): collapsed empty footer fits 2+ rows immediately.
         box4x2 = resize(device, 560, 0)
         home()
         sync()
@@ -785,8 +785,8 @@ def main():
                     break
                 swipe_widget(device, box4x2, 0.55)
         check(
-            "4×2 checklist shows 2+ rows with collapsed empty footer (#437)",
-            (shows("0/6", 10) is not None or shows("0 of 6 done", 2) is not None)
+            "4×2 checklist uses compact layout and shows 2+ rows with collapsed empty footer (#437)",
+            shows("0/6", 10) is not None
             and shows("Water the plants", 5) is not None
             and shows("Stretch", 5) is not None,
             f"bounds {box4x2}; saw {seen()}",
@@ -800,19 +800,15 @@ def main():
             or shows("Review design slides", 3)
         )
         if lower4x2:
-            snapshot = soon_after(lower4x2)
-            check(
-                "4×2 scrolled tick shows Undo cleanly (#437/#440)",
-                (
-                    {"1/6", "Undo", lower4x2[0]} <= set(snapshot)
-                    or {"1 of 6 done", "Undo", lower4x2[0]} <= set(snapshot)
-                ),
-                f"saw {list(snapshot)[:14]}",
-            )
-            device.screenshot("checklist-4x2-undo")
+            snapshot = soon_after(lower4x2, screenshot_name="checklist-4x2-undo")
             if "Undo" in snapshot:
                 device.tap(snapshot["Undo"])
                 time.sleep(1.5)
+            check(
+                "4×2 scrolled tick shows compact Undo footer cleanly (#437/#440)",
+                {"1/6", "Saved", "Undo", lower4x2[0]} <= set(snapshot),
+                f"saw {list(snapshot)[:14]}",
+            )
 
         # 4×4 Checklist with 6 items (2 done, 4 open): day/night & EN/zh-CN gallery with overflow cues.
         fake.done[("cu_b", fake.day(0))] = True
@@ -876,7 +872,7 @@ def main():
         device.hook("--ez sync true")
         time.sleep(2)
 
-        # Week schedule widget: header count pill (7 days) + edge fade + scrollbar.
+        # Week schedule widget: header count pill (7 days) + edge fade + scrollbar, and updates on tick.
         device.pin("Week")
         device.hook("--ez sync true")
         time.sleep(3)
@@ -887,6 +883,21 @@ def main():
             f"saw {seen()}",
         )
         device.screenshot("week-schedule-day")
+        # Ticking a row on Checklist updates Week's today to-do count (2 -> 3 of 7) without a full sync.
+        show_page(lambda text: text == "2 of 6 done")
+        water = shows("Water the plants", 5)
+        if water:
+            device.tap(water)
+            time.sleep(2)
+        show_page(lambda text: text == "7 days")
+        week_updated = device.find(
+            lambda text: "3 of 7 to-dos done" in text, timeout=10
+        )
+        check(
+            "Week schedule updates today's to-do count immediately after a checklist tick (#440)",
+            week_updated is not None,
+            f"saw {seen()}",
+        )
 
         # Briefings widget: header count pill (5 sections) + edge fade + scrollbar.
         device.pin("Briefing")

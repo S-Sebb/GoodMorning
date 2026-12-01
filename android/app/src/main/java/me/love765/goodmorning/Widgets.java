@@ -65,11 +65,13 @@ public abstract class Widgets extends AppWidgetProvider {
     static final int UNDO_ENDS = 6, NOTE_ENDS = 7;
     /** Stable item IDs for non-task checklist rows (task IDs start at 10). */
     private static final long ITEM_ID_ALL_DONE = 1L, ITEM_ID_DONE_HEADER = 2L;
+    /** Above this row count, API 31+ falls back to ListService to stay safely under Binder's transaction limit. */
+    static final int INLINE_CHECKLIST_LIMIT = 30;
     /** Cached rendered scenery bitmaps so rapid widget redraws (e.g. ticks) skip WebP decoding. */
-    private static final Map<String, Bitmap> SCENES = new LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+    private static final Map<String, Bitmap> SCENES = new LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
-            return size() > 10;
+            return size() > 4;
         }
     };
     /** Before this hour the briefings widget opens on the morning edition, from it on the evening one. */
@@ -85,7 +87,7 @@ public abstract class Widgets extends AppWidgetProvider {
         }
 
         @Override
-        boolean hasRemoteList() {
+        boolean hasRemoteList(Context context) {
             return true;
         }
     }
@@ -102,9 +104,9 @@ public abstract class Widgets extends AppWidgetProvider {
         }
 
         @Override
-        boolean hasRemoteList() {
-            // API 31+ populates the ListView synchronously with RemoteCollectionItems.
-            return Build.VERSION.SDK_INT < Build.VERSION_CODES.S;
+        boolean hasRemoteList(Context context) {
+            // API 31+ populates the ListView synchronously with RemoteCollectionItems unless the list exceeds Binder's safe cap.
+            return !usesInlineChecklist(context, Sync.cached(context), Ticks.load(context));
         }
     }
 
@@ -116,7 +118,7 @@ public abstract class Widgets extends AppWidgetProvider {
         }
 
         @Override
-        boolean hasRemoteList() {
+        boolean hasRemoteList(Context context) {
             return true;
         }
     }
@@ -271,7 +273,7 @@ public abstract class Widgets extends AppWidgetProvider {
         }
 
         @Override
-        boolean hasRemoteList() {
+        boolean hasRemoteList(Context context) {
             return true;
         }
     }
@@ -284,7 +286,7 @@ public abstract class Widgets extends AppWidgetProvider {
         }
 
         @Override
-        boolean hasRemoteList() {
+        boolean hasRemoteList(Context context) {
             return true;
         }
     }
@@ -405,7 +407,7 @@ public abstract class Widgets extends AppWidgetProvider {
     abstract RemoteViews draw(Context context, int id);
 
     /** Whether this widget's ListView is backed by {@link ListService} (needs notifyAppWidgetViewDataChanged). */
-    boolean hasRemoteList() {
+    boolean hasRemoteList(Context context) {
         return false;
     }
 
@@ -413,7 +415,7 @@ public abstract class Widgets extends AppWidgetProvider {
     public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         Context localized = Language.apply(context);
         for (int id : ids) manager.updateAppWidget(id, draw(localized, id));
-        if (hasRemoteList()) manager.notifyAppWidgetViewDataChanged(ids, R.id.list);
+        if (hasRemoteList(localized)) manager.notifyAppWidgetViewDataChanged(ids, R.id.list);
         schemeSwitch(context);
         conversationTimeout(context);
         dayTurns(context);
@@ -421,8 +423,9 @@ public abstract class Widgets extends AppWidgetProvider {
 
     @Override
     public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int id, Bundle options) {
-        manager.updateAppWidget(id, draw(Language.apply(context), id));  // Resized: fit the content again.
-        if (hasRemoteList()) manager.notifyAppWidgetViewDataChanged(id, R.id.list);
+        Context localized = Language.apply(context);
+        manager.updateAppWidget(id, draw(localized, id));  // Resized: fit the content again.
+        if (hasRemoteList(localized)) manager.notifyAppWidgetViewDataChanged(id, R.id.list);
     }
 
     @Override
@@ -462,24 +465,30 @@ public abstract class Widgets extends AppWidgetProvider {
             return;
         }
         if (TICK.equals(action) && intent.hasExtra("id")) {
-            // Fast path: save tap, redraw the tapped checklist widget FIRST (plus other tick widgets),
-            // then arm the persisted job and Undo timer before the broadcast finishes.
+            // Fast path: save tap, redraw the tapped checklist widget FIRST (plus other tick-showing widgets),
+            // then always arm the persisted job and Undo timer before the broadcast finishes even if a redraw fails.
             PendingResult pending = goAsync();
             int priorityId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID);
             boolean undo = intent.getBooleanExtra("undo", false);
             String taskId = intent.getStringExtra("id");
             String date = intent.getStringExtra("date");
             Background.HANDLER.post(() -> {
+                boolean recorded = false;
                 try {
-                    Ticks.tap(app, taskId, date, undo, false);
-                    updateTicks(app, priorityId);
-                    Ticks.arm(app, Jobs.TAP);
-                    // RemoteViews can't time anything: redraw in the settled order once the Undo ends.
-                    if (!undo) redrawAt(app, System.currentTimeMillis() + Ticks.UNDO + 200, UNDO_ENDS);
+                    recorded = Ticks.tap(app, taskId, date, undo, false);
+                    try {
+                        updateTicks(app, priorityId);
+                    } finally {
+                        if (recorded) {
+                            Ticks.arm(app, Jobs.TAP);
+                            // RemoteViews can't time anything: redraw in the settled order once the Undo ends.
+                            if (!undo) redrawAt(app, System.currentTimeMillis() + Ticks.UNDO + 200, UNDO_ENDS);
+                        }
+                    }
                 } finally {
                     pending.finish();
                 }
-                new Thread(() -> Ticks.send(app)).start();
+                if (recorded) new Thread(() -> Ticks.send(app)).start();
             });
             return;
         }
@@ -495,7 +504,7 @@ public abstract class Widgets extends AppWidgetProvider {
         }).start();
     }
 
-    /** Redraws only widgets that display tick state (Checklist first, with the tapped instance first, then Today). */
+    /** Redraws only widgets that display tick state (Checklist first, with the tapped instance first, then Today and Week). */
     static void updateTicks(Context context, int priorityChecklistId) {
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         Context localized = Language.apply(context);
@@ -504,6 +513,7 @@ public abstract class Widgets extends AppWidgetProvider {
         Checklist checklist = new Checklist();
         int[] checklistIds = manager.getAppWidgetIds(new ComponentName(context, Checklist.class));
         if (checklistIds.length > 0) {
+            boolean needsServiceRefresh = !usesInlineChecklist(localized, data, state);
             if (priorityChecklistId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                 for (int id : checklistIds) {
                     if (id == priorityChecklistId) {
@@ -517,7 +527,7 @@ public abstract class Widgets extends AppWidgetProvider {
                     manager.updateAppWidget(id, checklist.draw(localized, id, data, state));
                 }
             }
-            if (checklist.hasRemoteList()) manager.notifyAppWidgetViewDataChanged(checklistIds, R.id.list);
+            if (needsServiceRefresh) manager.notifyAppWidgetViewDataChanged(checklistIds, R.id.list);
         }
         int[] todayIds = manager.getAppWidgetIds(new ComponentName(context, Today.class));
         if (todayIds.length > 0) {
@@ -525,6 +535,26 @@ public abstract class Widgets extends AppWidgetProvider {
             for (int id : todayIds) manager.updateAppWidget(id, today.draw(localized, id));
             manager.notifyAppWidgetViewDataChanged(todayIds, R.id.list);
         }
+        // Week's today row shows "N of M to-dos done"; refreshing its list adapter updates it without redrawing its card.
+        int[] weekIds = manager.getAppWidgetIds(new ComponentName(context, Week.class));
+        if (weekIds.length > 0) manager.notifyAppWidgetViewDataChanged(weekIds, R.id.list);
+    }
+
+    /** Whether a checklist with this row count fits safely within inline RemoteCollectionItems on API 31+. */
+    static boolean fitsInlineChecklist(Ticks.Checklist list) {
+        int rows = list.open.size() + list.done.size() + (list.done.isEmpty() ? 0 : 1) + (list.allDone() ? 1 : 0);
+        return rows <= INLINE_CHECKLIST_LIMIT;
+    }
+
+    private static boolean usesInlineChecklist(Ticks.Checklist list) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && fitsInlineChecklist(list);
+    }
+
+    private static boolean usesInlineChecklist(Context context, JSONObject data, JSONObject state) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false;
+        JSONObject day = Sync.today(data, Sync.clock(context));
+        if (day == null) return true;
+        return fitsInlineChecklist(Ticks.checklist(day, state, System.currentTimeMillis()));
     }
 
     /** Redraws every widget of every kind, for example after a new summary. */
@@ -605,9 +635,15 @@ public abstract class Widgets extends AppWidgetProvider {
         synchronized (Background.SCHEDULED) {
             Runnable previous = Background.SCHEDULED.remove(request);
             if (previous != null) Background.HANDLER.removeCallbacks(previous);
-            Runnable task = () -> updateTicks(app, AppWidgetManager.INVALID_APPWIDGET_ID);
-            Background.SCHEDULED.put(request, task);
-            Background.HANDLER.postDelayed(task, Math.max(0, at - System.currentTimeMillis()));
+            final Runnable[] holder = new Runnable[1];
+            holder[0] = () -> {
+                synchronized (Background.SCHEDULED) {
+                    if (Background.SCHEDULED.get(request) == holder[0]) Background.SCHEDULED.remove(request);
+                }
+                updateTicks(app, AppWidgetManager.INVALID_APPWIDGET_ID);
+            };
+            Background.SCHEDULED.put(request, holder[0]);
+            Background.HANDLER.postDelayed(holder[0], Math.max(0, at - System.currentTimeMillis()));
         }
         PendingIntent intent = PendingIntent.getBroadcast(app, request, new Intent(app, Checklist.class).setAction(REDRAW_TICKS),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -828,7 +864,7 @@ public abstract class Widgets extends AppWidgetProvider {
     }
 
     static boolean isSmallChecklist(int[] size) {
-        return size[0] < 200 || size[1] < 230;
+        return size[0] < 200 || size[1] < 250;
     }
 
     static boolean isSmallChecklist(Context context, int id) {
@@ -874,6 +910,8 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setViewVisibility(R.id.bar, View.GONE);
         String label = context.getString(R.string.widget_label_today);
         views.setTextViewText(R.id.label, label.toUpperCase(Language.of(context)));
+        // At the smallest heights (~120dp), drop the eyebrow label so the list still fits a full >=44dp row with the footer open.
+        views.setViewVisibility(R.id.label, small && size[1] < 140 ? View.GONE : View.VISIBLE);
         views.setTextViewText(R.id.title, context.getString(R.string.widget_checklist_name));
         if (!Sync.linked(context)) {
             checklistMessage(views, "", context.getString(R.string.widget_link));
@@ -939,7 +977,7 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setViewVisibility(R.id.message_title, View.GONE);
         views.setTextViewText(R.id.message_text, context.getString(small ? R.string.widget_empty_today : R.string.checklist_empty));
         views.setEmptyView(R.id.list, R.id.message);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (usesInlineChecklist(list)) {
             views.setRemoteAdapter(R.id.list, checklistItems(context, schemes, list, small, pixel));
         } else {
             Intent service = new Intent(context, ListService.class).putExtra("kind", "checklist")
