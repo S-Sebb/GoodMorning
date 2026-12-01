@@ -179,13 +179,13 @@ function placeColumns(grids) {
   for (const unit of document.querySelectorAll('[data-fit]:not([data-fit-default])')) unit.dataset.fitDefault = fitShown(unit) ? 'shown' : '';
   for (const grid of grids) {
     placed.add(grid);
+    grid.classList.remove('glance-placed');
     const columns = [...grid.querySelectorAll(':scope > .glance-col')];
     const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
     let after = grid.querySelector(':scope > .glance-after');
     // Back to the server's layout first; the moves below are worked out afresh each time.
     for (const entry of [band && columns.map(column => column.firstElementChild).find(entry => homes.get(entry)?.[0] === band), ...(after?.children || [])]) {
-      const origin = entry && homes.get(entry);
-      if (origin && !held(entry)) { const [home, next] = origin; home.insertBefore(entry, next?.parentElement === home ? next : null); homes.delete(entry); }
+      if (entry && !held(entry)) { const [home, next] = homes.get(entry); home.insertBefore(entry, next?.parentElement === home ? next : null); homes.delete(entry); }
     }
     for (const unit of free(grid)) fitSet(unit, unit.dataset.fitDefault === 'shown');
     if (!twoColumns.matches || columns.length !== 2) continue;
@@ -206,6 +206,7 @@ function placeColumns(grids) {
     if (gap > EVEN && weather && !held(weather)) attempt(columns, gap, weather, columns[1 - taller]);
     // Below the columns the stories have the full width: they show as many as without balancing.
     if (after) for (const unit of free(after)) fitSet(unit, unit.dataset.fitDefault === 'shown');
+    grid.classList.add('glance-placed');
   }
   document.querySelectorAll('[data-news]').forEach(showNews);
   placedWide = twoColumns.matches;

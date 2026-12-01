@@ -208,8 +208,8 @@ class BrowserBriefingTests(unittest.TestCase):
         self.assertFalse(json.loads(output.getvalue())["exported"])
         self.assertFalse((self.runtime / "browser").exists())
 
-    def test_preview_shell_balances_columns_without_empty_cells(self):
-        """Placeholder grids keep both columns equal in count across morning and evening plans (#439)."""
+    def test_preview_shell_matches_finished_grid_placement(self):
+        """Placeholder shells keep grid()'s band and column placement so sections stay in place when finished (#439)."""
         from html.parser import HTMLParser
 
         from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
@@ -240,128 +240,13 @@ class BrowserBriefingTests(unittest.TestCase):
             Parser().feed(markup)
             return band, cols, after
 
-        plan_of = lambda *tags: [[tag, native.TITLES[tag]] for tag in tags]
-        cases = [
-            ("gm", plan_of("weather")),
-            ("gm", plan_of("tasks")),
-            ("gm", plan_of("weather", "tasks")),
-            ("gm", plan_of("schedule", "tasks")),
-            ("gm", plan_of("weather", "tasks", "news")),
-            ("gm", plan_of("weather", "schedule", "news")),
-            ("gm", plan_of("schedule", "tasks", "news")),
-            ("gm", plan_of("schedule", "tasks", "attention")),
-            ("gm", plan_of("weather", "schedule", "tasks", "news")),
-            ("gm", plan_of("weather", "schedule", "tasks", "attention")),
-            ("gm", plan_of("schedule", "tasks", "attention", "news")),
-            ("gm", DEFAULT_PLANS["gm"]),
-            ("gn", DEFAULT_PLANS["gn"]),
-            ("gn", plan_of("today", "schedule", "tasks", "attention", "anime")),
-            (
-                "gm",
-                plan_of(
-                    "celebration", "weather", "news", "schedule", "tasks", "attention"
-                ),
-            ),
-            (
-                "gm",
-                plan_of("weather", "news", "schedule", "tasks", "attention", "letter"),
-            ),
-            (
-                "gn",
-                plan_of("today", "weather", "schedule", "tasks", "attention", "anime"),
-            ),
-            (
-                "gn",
-                plan_of(
-                    "today",
-                    "weather",
-                    "schedule",
-                    "tasks",
-                    "attention",
-                    "anime",
-                    "games",
-                ),
-            ),
-            (
-                "gn",
-                plan_of(
-                    "today",
-                    "weather",
-                    "schedule",
-                    "tasks",
-                    "attention",
-                    "anime",
-                    "games",
-                    "stocks",
-                ),
-            ),
-            (
-                "gn",
-                plan_of(
-                    "today",
-                    "weather",
-                    "schedule",
-                    "tasks",
-                    "attention",
-                    "anime",
-                    "games",
-                    "stocks",
-                    "letter",
-                ),
-            ),
-        ]
-        for kind, plan in cases:
-            with self.subTest(kind=kind, tags=[tag for tag, _ in plan]):
-                markup = web.preview_shell(plan, kind=kind)
-                ids = re.findall(r'id="(section-\d+)"', markup)
-                self.assertEqual(
-                    sorted(ids),
-                    sorted(f"section-{n}" for n in range(1, len(plan) + 1)),
-                )
-                band, cols, after = parse_grid(markup)
-                placed = band + [tag for col in cols for tag in col] + after
-                self.assertEqual(sorted(placed), sorted(tag for tag, _ in plan))
-                if len(cols) == 2:
-                    self.assertEqual(len(cols[0]), len(cols[1]), (band, cols, after))
-
-        # Default morning and evening shells: Weather band on top, balanced 2x2 grid below.
         self.assertEqual(
             parse_grid(web.preview_shell(DEFAULT_PLANS["gm"], kind="gm")),
-            (["weather"], [["tasks", "attention"], ["schedule", "news"]], []),
+            (["weather"], [["tasks"], ["schedule", "attention", "news"]], []),
         )
         self.assertEqual(
             parse_grid(web.preview_shell(DEFAULT_PLANS["gn"], kind="gn")),
             (["weather"], [["today", "tasks"], ["schedule", "attention"]], []),
-        )
-        # No-news 4-section plan pulls Weather into the left column to form a 2x2 grid.
-        self.assertEqual(
-            parse_grid(
-                web.preview_shell(
-                    plan_of("weather", "schedule", "tasks", "attention"), kind="gm"
-                )
-            ),
-            ([], [["weather", "tasks"], ["schedule", "attention"]], []),
-        )
-        # Celebration stays in the columns while News moves to the bottom band.
-        self.assertEqual(
-            parse_grid(
-                web.preview_shell(
-                    plan_of(
-                        "celebration",
-                        "weather",
-                        "news",
-                        "schedule",
-                        "tasks",
-                        "attention",
-                    ),
-                    kind="gm",
-                )
-            ),
-            (
-                ["weather"],
-                [["tasks", "celebration"], ["schedule", "attention"]],
-                ["news"],
-            ),
         )
 
 

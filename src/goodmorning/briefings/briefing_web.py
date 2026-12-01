@@ -269,16 +269,9 @@ def plan_chips(plan, ui_titles, kind):
 
 
 def preview_shell(plan, ui_titles=False, kind="gm"):
-    """Balanced placeholder grid while a briefing awaits or is being prepared (#439).
-
-    Every placeholder card is the same height, so keep the two columns equal in count:
-    Weather leads as a full-width band unless pulling it into the columns avoids a lone card,
-    and an odd remainder puts its last late section in a full-width band below the columns."""
-    band, rest = [], []
-    for n, (tag, title) in enumerate(plan, 1):
-        card = (
+    return grid(
+        (
             tag,
-            n,
             section_markup(
                 n,
                 display_heading(title, translate=ui_titles),
@@ -287,77 +280,11 @@ def preview_shell(plan, ui_titles=False, kind="gm"):
                 pending=True,
                 kind=kind,
             ),
+            1,
+            "band" if tag == "weather" else "",
         )
-        if tag == "weather" and not band:
-            band.append(card)
-        else:
-            rest.append(card)
-    if len(rest) <= 1:
-        top = (
-            f'<div class="glance-band">{"".join(m for _, _, m in band)}</div>'
-            if band
-            else ""
-        )
-        single = (
-            f'<div class="glance-col">{"".join(m for _, _, m in rest)}</div>'
-            if rest
-            else ""
-        )
-        return f'<div class="glance-grid single">{top}{single}</div>'
-    after = []
-    if len(rest) % 2 == 1:
-        late = [
-            card
-            for card in rest
-            if card[0] != "celebration" and RANK.get(card[0], 6) >= 5
-        ]
-        if late:
-            pick = max(late, key=lambda card: (RANK.get(card[0], 6), card[1]))
-            rest.remove(pick)
-            after.append(pick)
-        elif band:
-            rest.append(band.pop())
-        else:
-            pick = max(rest, key=lambda card: (RANK.get(card[0], 6), card[1]))
-            rest.remove(pick)
-            after.append(pick)
-    columns, neutral = ([], []), []
-    for card in rest:
-        if card[0] in LEFT:
-            columns[0].append(card)
-        elif card[0] in RIGHT:
-            columns[1].append(card)
-        else:
-            neutral.append(card)
-    for col in columns:
-        col.sort(key=lambda card: (RANK.get(card[0], 6), card[1]))
-    for card in sorted(neutral, key=lambda card: (RANK.get(card[0], 6), card[1])):
-        columns[0 if len(columns[0]) <= len(columns[1]) else 1].append(card)
-    while len(columns[0]) != len(columns[1]):
-        longer = 0 if len(columns[0]) > len(columns[1]) else 1
-        col = columns[longer]
-        # Keep the top card of a 3+ column anchored and keep News on its column when another card can move.
-        start = 1 if len(col) > 2 else 0
-        index = next(
-            (i for i in range(len(col) - 1, start - 1, -1) if col[i][0] != "news"),
-            len(col) - 1,
-        )
-        columns[1 - longer].append(col.pop(index))
-    top = (
-        f'<div class="glance-band">{"".join(m for _, _, m in band)}</div>'
-        if band
-        else ""
+        for n, (tag, title) in enumerate(plan, 1)
     )
-    bottom = (
-        f'<div class="glance-band glance-after">{"".join(m for _, _, m in after)}</div>'
-        if after
-        else ""
-    )
-    cols = "".join(
-        f'<div class="glance-col">{"".join(m for _, _, m in col)}</div>'
-        for col in columns
-    )
-    return f'<div class="glance-grid">{top}{cols}{bottom}</div>'
 
 
 def edition(

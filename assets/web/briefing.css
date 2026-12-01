@@ -907,6 +907,19 @@ h1 .whole { white-space: nowrap; }
 .glance-grid.single { grid-template-columns: minmax(0, 1fr); }
 .glance-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .briefing-letter .glance-grid .briefing-section { margin-bottom: 0; }
+/* While placeholders are waiting, stretch the shorter column's last visible card to fill the grid
+   instead of leaving an empty cell, keeping the exact column arrangement of the finished briefing (#439). */
+@media (min-width: 901px) {
+  .glance-grid.glance-placed:has([data-pending]) { align-items: stretch; }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section { flex: 1 0 auto; }
+  .glance-grid:has([data-pending]) > .glance-col:not(:has(.briefing-section:not([hidden]))) { display: none; }
+  .glance-grid:has([data-pending]):has(> .glance-col:not(:has(.briefing-section:not([hidden])))) { grid-template-columns: minmax(0, 1fr); }
+}
+@media (scripting: none) and (min-width: 901px) {
+  .glance-grid:has([data-pending]) { align-items: stretch; }
+  .glance-grid:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; }
+}
 /* briefing.js places the sections once, before they show (#428). With scripting on, a wide grid waits for it, at
    most a second, so the reader never sees a section move; without briefing.js it then shows the server's layout. */
 @media (scripting: enabled) and (min-width: 901px) { html:not(.glance-settled) .glance-grid { animation: glance-hold 1s; } }
@@ -1051,7 +1064,7 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
   border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); color: color-mix(in srgb, var(--warn) 80%, var(--ink)); font-size: 13px; font-weight: 600; }
 .rain-card .data-icon { width: 16px; height: 16px; }
 /* News: a preview of each category; every story behind Show all; summaries fold. */
-.section-body > .news { display: grid; gap: 12px; }
+.news { display: grid; gap: 12px; }
 /* One story per row, its title across the card and a small square picture, unless the news is wide enough for two
    such cards side by side (#426). */
 .news { container-type: inline-size; }

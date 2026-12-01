@@ -1113,42 +1113,52 @@ def card_last(page, where, failures):
         )
 
 
-def placeholder_grid(page, where, width, failures):
-    """While awaiting or generating, placeholder columns hold equal counts and even bottoms on desktop,
-    and stack in rank order without overlap on narrow screens (#439)."""
+def placeholder_grid(page, kind, where, width, failures):
+    """While awaiting or generating, placeholder columns end flush on desktop with no empty cells and match
+    the finished briefing's band/column arrangement; narrow screens stack in rank order without overlap (#439)."""
     info = page.evaluate("""() => {
         const grid = document.querySelector('.glance-grid');
         if (!grid) return null;
         const cols = [...grid.querySelectorAll(':scope > .glance-col')];
-        const band = [...grid.querySelectorAll(':scope > .glance-band:not(.glance-after) .briefing-section')];
-        const after = [...grid.querySelectorAll(':scope > .glance-after .briefing-section')];
-        const all = [...grid.querySelectorAll('.briefing-section')].map(s => {
+        const tagOf = s => [...s.classList].find(c => !['briefing-section', 'is-working', 'is-waiting', 'is-stopped', 'is-current', 'arriving'].includes(c) && !c.startsWith('rank-'));
+        const tags = nodes => [...nodes].filter(s => !s.hidden).map(tagOf);
+        const colBottoms = cols.map(col => {
+            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+            return visible.length ? Math.max(...visible.map(s => s.getBoundingClientRect().bottom)) : col.getBoundingClientRect().bottom;
+        });
+        const all = [...grid.querySelectorAll('.briefing-section')].filter(s => !s.hidden).map(s => {
             const box = s.getBoundingClientRect();
             const rank = Number((s.className.match(/\\brank-(\\d+)\\b/) || [, 6])[1]);
             return {id: s.id, rank, top: box.top + scrollY, bottom: box.bottom + scrollY, width: box.width};
         });
         return {
-            counts: cols.map(c => c.querySelectorAll('.briefing-section').length),
-            bottoms: cols.map(c => c.getBoundingClientRect().bottom),
-            band: band.length,
-            after: after.length,
+            band: tags(grid.querySelectorAll(':scope > .glance-band:not(.glance-after) .briefing-section')),
+            cols: cols.map(col => tags(col.querySelectorAll('.briefing-section'))),
+            after: tags(grid.querySelectorAll(':scope > .glance-after .briefing-section')),
+            bottoms: colBottoms,
             all,
         };
     }""")
     if not info:
         failures.append(f"{where}: no placeholder grid")
-        return
+        return None
     if width > 900:
-        if len(info["counts"]) == 2 and info["counts"][0] != info["counts"][1]:
-            failures.append(
-                f"{where}: placeholder columns have uneven card counts {info['counts']}"
-            )
         if (
             len(info["bottoms"]) == 2
-            and abs(info["bottoms"][0] - info["bottoms"][1]) > 20
+            and abs(info["bottoms"][0] - info["bottoms"][1]) > 2
         ):
             failures.append(
-                f"{where}: placeholder column bottoms {info['bottoms']} differ by more than 20 px"
+                f"{where}: placeholder column bottoms {info['bottoms']} differ by more than 2 px"
+            )
+        expected = (
+            (["weather"], [["tasks"], ["schedule", "attention"]], ["news"])
+            if kind == "gm"
+            else (["weather"], [["today", "tasks"], ["schedule", "attention"]], [])
+        )
+        actual = (info["band"], info["cols"], info["after"])
+        if actual != expected:
+            failures.append(
+                f"{where}: placeholder arrangement {actual} != expected {expected}"
             )
     else:
         ordered = sorted(info["all"], key=lambda item: item["top"])
@@ -1160,38 +1170,83 @@ def placeholder_grid(page, where, width, failures):
                 failures.append(
                     f"{where}: narrow placeholders overlap ({prev['id']} and {nxt['id']})"
                 )
+    return info
 
 
-def card_while_prepared(browser, runtime, url, screens, failures):
-    """Before the briefing exists and while it is prepared, the placeholder grid is balanced with no empty
-    cells and the app card is below what it will include, not beside it."""
-    for kind in ("gm", "gn"):
-        source_path(runtime, DAY, kind).unlink(missing_ok=True)
-        for state in ("not generated", "generating"):
-            for width in (1480, 1440, 390):
-                page = browser.new_page(
-                    reduced_motion="reduce", viewport={"width": width, "height": 900}
-                )
-                errors = []
-                page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
-                page.goto(url + kind)
-                page.wait_for_function(SETTLED, timeout=3000)
-                if state == "generating" and width == 1480:
-                    page.locator("#generate").click()
-                page.locator(
-                    "#generation" if state == "generating" else "#generate"
-                ).wait_for(state="visible")
-                where = f"{kind} {state} {width}px"
-                placeholder_grid(page, where, width, failures)
-                card_last(page, where, failures)
-                if errors:
-                    failures.append(f"{where}: page errors {errors}")
-                if screens and width in (1480, 390):
-                    page.screenshot(
-                        path=screens / f"{state.replace(' ', '-')}-{kind}-{width}.png",
-                        full_page=True,
+def card_while_prepared(browser, app, runtime, url, screens, failures):
+    """Before the briefing exists and while it is actively generating, the placeholder grid matches the
+    finished layout with no empty cells and the app card stays last."""
+    original_control = app.chamber.control
+
+    def busy_control(action, **body):
+        if action == "session.status":
+            return {"sessionStatus": {"type": "busy"}}
+        return original_control(action, **body)
+
+    app.chamber.control = busy_control
+    try:
+        for kind in ("gm", "gn"):
+            source_path(runtime, DAY, kind).unlink(missing_ok=True)
+            for state in ("not generated", "generating"):
+                for width in (1480, 1440, 390):
+                    page = browser.new_page(
+                        reduced_motion="reduce",
+                        viewport={"width": width, "height": 900},
                     )
-                page.close()
+                    errors = []
+                    page.on(
+                        "pageerror", lambda err, errors=errors: errors.append(str(err))
+                    )
+                    page.goto(url + kind)
+                    page.wait_for_function(SETTLED, timeout=3000)
+                    if state == "generating" and width == 1480:
+                        page.locator("#generate").click()
+                    page.locator(
+                        "#generation" if state == "generating" else "#generate"
+                    ).wait_for(state="visible")
+                    where = f"{kind} {state} {width}px"
+                    if state == "generating":
+                        page.locator(".briefing-section.is-working").wait_for(
+                            state="visible", timeout=5000
+                        )
+                        if page.locator(".briefing-section.is-stopped").count():
+                            failures.append(
+                                f"{where}: generating job stopped instead of running"
+                            )
+                    placeholder_grid(page, kind, where, width, failures)
+                    card_last(page, where, failures)
+                    if screens and width in (1480, 390):
+                        page.screenshot(
+                            path=screens
+                            / f"{state.replace(' ', '-')}-{kind}-{width}.png",
+                            full_page=True,
+                        )
+                    if kind == "gm" and state == "generating" and width == 1480:
+                        # Skipping Reminders (as browser.js does for skipped sections) keeps columns level.
+                        page.evaluate("""() => {
+                            const sec = document.querySelector('#section-5');
+                            sec.hidden = true;
+                            if (sec.parentElement.classList.contains('section-entry')) sec.parentElement.hidden = true;
+                            document.dispatchEvent(new Event('briefing:updated'));
+                        }""")
+                        bottoms = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
+                            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+                            return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
+                        })""")
+                        if abs(bottoms[0] - bottoms[1]) > 2:
+                            failures.append(
+                                f"{where} after skipping Reminders: column bottoms {bottoms} differ"
+                            )
+                        # Resizing across the breakpoint and back keeps balance and produces no errors.
+                        page.set_viewport_size({"width": 390, "height": 900})
+                        page.wait_for_timeout(350)
+                        page.set_viewport_size({"width": 1480, "height": 900})
+                        page.wait_for_timeout(350)
+                    if errors:
+                        failures.append(f"{where}: page errors {errors}")
+                    page.close()
+    finally:
+        app.chamber.control = original_control
 
 
 def without_script(browser, url, failures):
@@ -1259,7 +1314,8 @@ def main():
         dir=TEMP_ROOT, prefix="gm-glance-balance-"
     ) as folder:
         runtime = Path(folder)
-        server = start_server(fixture(runtime))
+        app = fixture(runtime)
+        server = start_server(app)
         write_images(runtime, 24)
         base = f"http://127.0.0.1:{server.server_port}/"
         try:
@@ -1327,7 +1383,7 @@ def main():
                     even_after_resize(page, base + kind, checks["reader toggles"])
                     without_script(browser, base + kind, checks["no JavaScript"])
                     card_while_prepared(
-                        browser, runtime, base, args.screens, checks["app card"]
+                        browser, app, runtime, base, args.screens, checks["app card"]
                     )
                 browser.close()
         finally:
