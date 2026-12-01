@@ -17,7 +17,6 @@ reference adds operation-specific details; it does not override core gates or
 | News selection, country namespaces and actual delivery | `docs/news-delivery.md` |
 | Calendar source/window, imports and mutations | `docs/calendar-pipeline.md` |
 | Detailed replies, tone and grounded personalization | `docs/reply-voice.md` |
-| Chinese interface copy, `translations.json` keys and placeholders | `docs/chinese-copy.md` |
 
 ## Preparation and titles
 

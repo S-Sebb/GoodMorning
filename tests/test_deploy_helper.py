@@ -1,9 +1,10 @@
 """The deploy tools load without side effects and publish only public files."""
+
 import importlib.util
-from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from pathlib import Path
 
 from support import TEMP_ROOT
 
@@ -11,13 +12,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT/'deploy'/(name+'.py'))
+    spec = importlib.util.spec_from_file_location(
+        name, ROOT / "deploy" / (name + ".py")
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-helper = load('deploy_native')
+helper = load("deploy_native")
 
 
 class DeployHelperTests(unittest.TestCase):
@@ -26,87 +29,151 @@ class DeployHelperTests(unittest.TestCase):
             item = tarfile.TarInfo(name)
             item.type = kind
             return item
-        helper.check_members([member('src/goodmorning/cli.py'), member('LICENSE')])
-        for bad in ([member('/etc/passwd')], [member('src/../../x')], [member('.github/workflows/validate.yml')],
-                    [member('src/.env')], [member('src/goodmorning/__pycache__/x.pyc')],
-                    [member('src/link', tarfile.SYMTYPE)], [member('LICENSE'), member('LICENSE')]):
-            with self.subTest(bad=[item.name for item in bad]), self.assertRaises(AssertionError):
+
+        helper.check_members([member("src/goodmorning/cli.py"), member("LICENSE")])
+        for bad in (
+            [member("/etc/passwd")],
+            [member("src/../../x")],
+            [member(".github/workflows/validate.yml")],
+            [member("src/.env")],
+            [member("src/goodmorning/__pycache__/x.pyc")],
+            [member("src/link", tarfile.SYMTYPE)],
+            [member("LICENSE"), member("LICENSE")],
+        ):
+            with (
+                self.subTest(bad=[item.name for item in bad]),
+                self.assertRaises(AssertionError),
+            ):
                 helper.check_members(bad)
 
     def test_release_names_cannot_escape_the_release_directory(self):
-        self.assertEqual(helper.release_path('20261015-ship-3a5b299'), helper.RELEASES/'20261015-ship-3a5b299')
-        for bad in ('../current', '20261015', 'ship-3a5b299', '20261015-ship/../x', '20261015-Ship'):
+        self.assertEqual(
+            helper.release_path("20261015-ship-3a5b299"),
+            helper.RELEASES / "20261015-ship-3a5b299",
+        )
+        for bad in (
+            "../current",
+            "20261015",
+            "ship-3a5b299",
+            "20261015-ship/../x",
+            "20261015-Ship",
+        ):
             with self.subTest(name=bad), self.assertRaises(ValueError):
                 helper.release_path(bad)
 
     def test_engine_names_cannot_escape_the_engine_directory(self):
-        self.assertEqual(helper.engine_path('opencode-2.1.4'), helper.ENGINES/'opencode-2.1.4')
-        for bad in ('current', '../opencode-2.1.4', '2.1.4', '2.5.2-2.1.4', 'opencode-latest', 'opencode-2.1.4/..',
-                    '.staging-opencode-2.1.4'):
+        self.assertEqual(
+            helper.engine_path("opencode-2.1.4"), helper.ENGINES / "opencode-2.1.4"
+        )
+        for bad in (
+            "current",
+            "../opencode-2.1.4",
+            "2.1.4",
+            "2.5.2-2.1.4",
+            "opencode-latest",
+            "opencode-2.1.4/..",
+            ".staging-opencode-2.1.4",
+        ):
             with self.subTest(name=bad), self.assertRaises(ValueError):
                 helper.engine_path(bad)
 
     def test_engines_start_on_demand_inside_the_capped_accounts_slice(self):
-        account = (ROOT/'deploy/goodmorning-account@.service').read_text()
-        self.assertNotIn('[Install]', account)
-        self.assertIn('Requires=goodmorning-engine.service goodmorning-vault@%i.service goodmorning-account@%i.socket', account)
-        self.assertIn('Requires=goodmorning-account@%i.socket', (ROOT/'deploy/goodmorning-viewer@.service').read_text())
-        for name in ('goodmorning-account@.service', 'goodmorning-viewer@.service'):
-            self.assertIn('Slice=goodmorning-accounts.slice', (ROOT/'deploy'/name).read_text())
-        self.assertIn('MemoryMax=', (ROOT/'deploy/goodmorning-accounts.slice').read_text())
-        socket = (ROOT/'deploy/goodmorning-account@.socket').read_text()
-        self.assertIn('WantedBy=sockets.target', socket)
+        account = (ROOT / "deploy/goodmorning-account@.service").read_text()
+        self.assertNotIn("[Install]", account)
+        self.assertIn(
+            "Requires=goodmorning-engine.service goodmorning-vault@%i.service goodmorning-account@%i.socket",
+            account,
+        )
+        self.assertIn(
+            "Requires=goodmorning-account@%i.socket",
+            (ROOT / "deploy/goodmorning-viewer@.service").read_text(),
+        )
+        for name in ("goodmorning-account@.service", "goodmorning-viewer@.service"):
+            self.assertIn(
+                "Slice=goodmorning-accounts.slice", (ROOT / "deploy" / name).read_text()
+            )
+        self.assertIn(
+            "MemoryMax=", (ROOT / "deploy/goodmorning-accounts.slice").read_text()
+        )
+        socket = (ROOT / "deploy/goodmorning-account@.socket").read_text()
+        self.assertIn("WantedBy=sockets.target", socket)
         # Ordered after its vault, so it must drop the default Before=sockets.target to start at boot.
-        self.assertIn('DefaultDependencies=no', socket)
+        self.assertIn("DefaultDependencies=no", socket)
         # The slice and socket must be installed before the units that use them.
-        self.assertLess(helper.UNITS.index('goodmorning-accounts.slice'), helper.UNITS.index('goodmorning-account@.service'))
-        self.assertLess(helper.UNITS.index('goodmorning-account@.socket'), helper.UNITS.index('goodmorning-account@.service'))
+        self.assertLess(
+            helper.UNITS.index("goodmorning-accounts.slice"),
+            helper.UNITS.index("goodmorning-account@.service"),
+        )
+        self.assertLess(
+            helper.UNITS.index("goodmorning-account@.socket"),
+            helper.UNITS.index("goodmorning-account@.service"),
+        )
 
     def test_engine_unit_mounts_only_root_owned_trees(self):
-        unit = (ROOT/'deploy/goodmorning-engine.service').read_text()
-        self.assertNotIn('/home/', unit)
-        self.assertIn('--bind /opt/goodmorning/engines/current/lib/node_modules /opt/goodmorning/engine/node_modules', unit)
-        self.assertIn('goodmorning-engine.service', helper.UNITS)
+        unit = (ROOT / "deploy/goodmorning-engine.service").read_text()
+        self.assertNotIn("/home/", unit)
+        self.assertIn(
+            "--bind /opt/goodmorning/engines/current/lib/node_modules /opt/goodmorning/engine/node_modules",
+            unit,
+        )
+        self.assertIn("goodmorning-engine.service", helper.UNITS)
 
     def test_only_the_deployments_own_ticket_counts_as_idle(self):
         import json
         import sqlite3
-        db = sqlite3.connect(':memory:')
-        db.execute('CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)')
-        own = {'deployment': '20261015-ship-3a5b299'}
+
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+        own = {"deployment": "20261015-ship-3a5b299"}
         helper.require_no_work(db, own)
         db.execute("INSERT INTO metadata VALUES ('generation', ?)", (json.dumps(own),))
         helper.require_no_work(db, own)
         with self.assertRaises(helper.Busy):
             helper.require_no_work(db)
-        db.execute("UPDATE metadata SET value=? WHERE key='generation'", (json.dumps({'account': 'x', 'job': 'y'}),))
+        db.execute(
+            "UPDATE metadata SET value=? WHERE key='generation'",
+            (json.dumps({"account": "x", "job": "y"}),),
+        )
         with self.assertRaises(helper.Busy):
             helper.require_no_work(db, own)
         db.execute("DELETE FROM metadata")
-        db.execute("INSERT INTO metadata VALUES ('generation_waiting', ?)", (json.dumps([{'request': 1}]),))
+        db.execute(
+            "INSERT INTO metadata VALUES ('generation_waiting', ?)",
+            (json.dumps([{"request": 1}]),),
+        )
         helper.require_no_work(db, own)
-        db.execute("INSERT INTO metadata VALUES ('generation_queue', ?)", (json.dumps([{'request': 1}]),))
+        db.execute(
+            "INSERT INTO metadata VALUES ('generation_queue', ?)",
+            (json.dumps([{"request": 1}]),),
+        )
         with self.assertRaises(helper.Busy):
             helper.require_no_work(db, own)
 
     def test_public_archive_contains_the_release_and_nothing_private(self):
-        if not (ROOT/'.git').exists():
-            self.skipTest('Deployment archives do not include Git metadata')
-        release = load('release')
+        if not (ROOT / ".git").exists():
+            self.skipTest("Deployment archives do not include Git metadata")
+        release = load("release")
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
-            target = Path(directory)/'public.tar.gz'
-            count = release.build_archive('HEAD', target)
+            target = Path(directory) / "public.tar.gz"
+            count = release.build_archive("HEAD", target)
             first = target.read_bytes()
-            release.build_archive('HEAD', target)
-            self.assertEqual(target.read_bytes(), first, 'A rerun must rebuild the identical archive')
+            release.build_archive("HEAD", target)
+            self.assertEqual(
+                target.read_bytes(), first, "A rerun must rebuild the identical archive"
+            )
             with tarfile.open(target) as archive:
                 names = {item.name for item in archive.getmembers()}
         self.assertEqual(len(names), count)
         self.assertTrue({Path(name).parts[0] for name in names} <= helper.ALLOWED)
-        for required in ('LICENSE', 'AGENTS.md', 'SERVER-DATA-GUIDE.md', 'scripts/goodmorning.py', 'deploy/deploy_native.py',
-                         '.opencode/agents/secretary.md'):
+        for required in (
+            "LICENSE",
+            "AGENTS.md",
+            "scripts/goodmorning.py",
+            "deploy/deploy_native.py",
+            ".opencode/agents/secretary.md",
+        ):
             self.assertIn(required, names)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

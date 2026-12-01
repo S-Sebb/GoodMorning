@@ -31,7 +31,7 @@ def run(modules):
 def changed_modules(base):
     """Changed test modules, plus modules that name a changed file's stem. None means all:
     shared test code changed, or a changed file maps to no module. Docs and android/ (its own
-    checks, docs/android-app.md) need none."""
+    checks) need none."""
     git = lambda *args: subprocess.run(
         ["git", *args], cwd=TESTS.parent, capture_output=True, text=True, check=True
     ).stdout.split()

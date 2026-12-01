@@ -1,8 +1,7 @@
 # Website secretary conversations
 
 Read `docs/core-rules.md` and the matching workflow from the current release.
-This contract governs agent behavior; `docs/browser-chat-runtime.md` documents
-interface/transport mechanics and is needed only for that implementation work.
+This contract governs agent behavior.
 
 ## Request context
 

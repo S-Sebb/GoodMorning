@@ -19,7 +19,7 @@ A website Initialize chat follows its `Setup step:` receipts instead of this
 section (`docs/initialization.md`, Website setup is code-led). This section covers
 preference changes in Secretary chats and setup outside the website.
 
-1. Follow `docs/initialization.md`, `config.example.md` and the profile template.
+1. Follow `docs/initialization.md` and the profile template.
    Reuse confirmed answers and records. Explicit Initialize reviews all existing
    preferences; missing-setup recovery asks only missing settings. Neither resets data.
    If the user explicitly keeps every saved value and skips blank optional fields,
@@ -266,7 +266,7 @@ preference changes in Secretary chats and setup outside the website.
    save it only as the user states it, never infer it, and use it for nothing else.
    Celebrations (birthday, festive public holidays,
    GoodMorning anniversaries, finished-task milestones) are always on; if asked to turn them off, say plainly that they cannot be turned off,
-   offer to clear the birthday, and save nothing else (`docs/celebrations.md`).
+   offer to clear the birthday, and save nothing else.
    Weekly letter: on unless `weekly_letter` is `"false"`. When the user asks to
    stop or resume it, set `weekly_letter: "false"` or `"true"`; saved letters stay
    either way. Confirm in everyday words: preparing Sunday's evening briefing also
@@ -498,7 +498,7 @@ private WebP; up to four selected sources may share a call. The hosted helper us
 and write drafts only in the private runtime. Publish the full-quality original
 with `settings` `avatar_upload` (*Website settings*), not the inspection preview. Use originals or
 focused crops for precise detail; never use previews for OCR, science figures or
-documents. See `docs/storage-efficiency.md`. Ordinary setup/planning/capture does
+documents. Ordinary setup/planning/capture does
 not authorize avatar reads.
 
 ## Failure

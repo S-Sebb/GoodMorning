@@ -105,7 +105,7 @@ sign-off may lightly mention it, and only an item the note dates today or
 tomorrow; the headline, sections and progress never use it. After an evening save (not a
 regeneration) with memory on, the finish receipt also carries the note and the
 user's chat messages since the last tidy and `activity`, the last 14 days of
-check-ins and record changes (`docs/secretary-memory.md`): the agent folds in what
+check-ins and record changes: the agent folds in what
 is missing and patterns across days,
 drops `lately` items that are over, updates project entries
 (`memory.projects`) without starting new ones, writes with `memory --write` and
@@ -124,8 +124,8 @@ Order: gm Weather, News (the 24 hours before the job's as-of time), Schedule, Ta
 when `anime_updates` is on, Game sales when `game_sales` is on and Stocks when
 `stock_report` is on. Either edition ends with the Weekly letter when one is due:
 Sunday's evening, or the first briefing after a week ended without its letter
-(never skipped; `docs/weekly-letters.md`). On a celebration day either edition
-starts with Something to celebrate (never skipped; `docs/celebrations.md`). Do not alter the
+(never skipped). On a celebration day either edition
+starts with Something to celebrate (never skipped). Do not alter the
 default plan. Use code-owned blocks/pages under `docs/item-taxonomy.md`. Project/
 personal and optional/required are task labels, not new sections. Read all selected
 news/citations before publishing. Presentation grants no task creation, scheduling,

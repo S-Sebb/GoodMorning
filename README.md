@@ -110,7 +110,7 @@ The whole site is available in English and Simplified Chinese.
   </tr>
 </table>
 
-The website works on phones. The [Android app](docs/android-app.md)
+The website works on phones. The Android app
 (beta, [releases](https://github.com/S-Sebb/GoodMorning/releases)) adds:
 
 - **Widgets:** today, the week, briefings, news, weather, the secretary chat,
@@ -128,9 +128,7 @@ GoodMorning is in **beta**. It is not a standalone chatbot: it needs
 - an **[OpenCode](https://opencode.ai)** agent with model access
   (English and Chinese requests use DeepSeek V4.1 Flash).
 
-1. Install the `goodmorning` skill with the [deployment guide](docs/deployment.md).
-   For the browser viewer, see the [browser guide](docs/browser-delivery.md);
-   hosting it publicly needs the [security setup](docs/website-security.md).
+1. Install the `goodmorning` skill or start the browser viewer.
 2. Open **Initialize** in the browser. Your secretary asks for your
    preferences, location and integrations; anything optional can wait.
 3. Prepare a briefing from Morning or Evening, or start a chat.
@@ -143,18 +141,12 @@ Weather, modelled air quality and news need outbound HTTPS but no API keys.
 - The hosted setup supports HTTPS sign-in, encrypted storage and separate
   accounts.
 - Self-hosting does not hide requests from your AI provider, and encryption does
-  not hide live data from the server's administrators. See the
-  [security boundaries](docs/website-security.md).
+  not hide live data from the server's administrators.
 
 ## More
 
 [Item types and timing](docs/item-taxonomy.md) ·
-[Schedule](docs/weekly-schedule.md) ·
-[Weekly letters](docs/weekly-letters.md) ·
-[Evening tidy-up](docs/evening-tidy-up.md) ·
-[Celebrations](docs/celebrations.md) ·
 [Browser chat](docs/browser-chat.md) ·
-[Source layout](docs/project-structure.md) ·
 [Issues](https://github.com/S-Sebb/GoodMorning/issues)
 
 Screenshots use fictional data, made by the [demo helper](tests/browser/readme_demo.py)
@@ -164,4 +156,4 @@ without any model calls.
 
 [MIT](LICENSE). Bundled fonts
 ([text](assets/web/fonts/OFL.txt), [pixel](assets/web/fonts/pixel-fonts-OFL.txt))
-keep their own licenses; theme imagery has [asset credits](docs/theme-asset-credits.md).
+keep their own licenses.

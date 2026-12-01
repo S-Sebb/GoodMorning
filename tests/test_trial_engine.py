@@ -38,7 +38,7 @@ class TrialEngineTests(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaises(SystemExit):
                     trial_engine.private_output(parser, path)
 
-    def test_release_copy_includes_the_setup_configuration_contract(self):
+    def test_release_copy_includes_release_files(self):
         source = self.root / "release"
         source.mkdir()
         for name in trial_engine.RELEASE_DIRECTORIES:
@@ -46,12 +46,12 @@ class TrialEngineTests(unittest.TestCase):
         for name in trial_engine.RELEASE_FILES:
             (source / name).write_text("Public release document\n")
         (source / "skill-source/goodmorning.md").write_text("Secretary skill\n")
-        (source / "config.example.md").write_text("Synthetic setup configuration\n")
+        (source / "AGENTS.md").write_text("Synthetic website request contract\n")
         target = self.root / "copy"
         trial_engine.copy_release(target, source)
         self.assertEqual(
-            (target / "config.example.md").read_text(),
-            "Synthetic setup configuration\n",
+            (target / "AGENTS.md").read_text(),
+            "Synthetic website request contract\n",
         )
 
     def test_detached_runner_does_not_inherit_the_launchers_temporary_environment(self):

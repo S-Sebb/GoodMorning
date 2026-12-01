@@ -48,13 +48,7 @@ RELEASE_DIRECTORIES = (
     ".opencode",
     "integrations",
 )
-RELEASE_FILES = (
-    "AGENTS.md",
-    "AGENT-PROMPT-GUIDE.md",
-    "SERVER-USER-GUIDE.md",
-    "SERVER-DATA-GUIDE.md",
-    "config.example.md",
-)
+RELEASE_FILES = ("AGENTS.md",)
 LIVE = set()
 
 

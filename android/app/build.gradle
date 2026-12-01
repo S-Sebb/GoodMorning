@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-// The release key and its password live outside the repository; see docs/android-app.md.
+// The release key and its password live outside the repository.
 def keyDir = new File(System.getProperty('user.home'), '.local/share/goodmorning-android')
 
 android {
