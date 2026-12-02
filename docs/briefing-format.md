@@ -116,12 +116,12 @@ conflict, reread affected records; never infer progress or alter immutable secti
   tomorrow's hourly weather frame, saved by code with the card so the page charts
   the hours the card sums up; without it the card shows only the range.
 - `["letter",week,counts]`: only, and alone, in the `letter` section; code
-  builds it when the weekly letter is published (`docs/weekly-letters.md`).
+  builds it when the weekly letter is published.
   `counts` is `[finished, habits, ideas]`, or null when the letter could not be
   written. Never write or copy it.
 - `["celebration",items,wish,secretary_name]`: only, and alone, in the
   `celebration` section; code builds it when the celebration position is
-  published (`docs/celebrations.md`). Items are `["birthday"]`,
+  published. Items are `["birthday"]`,
   `["holiday",KEY,[COUNTRY,...]]`, `["days",100,FIRST_DAY]`, `["years",N,FIRST_DAY]` or `["tasks",MILESTONE,TOTAL]`;
   the page words them. Never write or copy it.
 - `["news",category,[[headline,summary,sources],...],country?]`: retain every

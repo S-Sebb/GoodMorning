@@ -106,7 +106,7 @@ GoodMorning 把它们收在同一份记录里，再由一个 AI 智能体把这�
   </tr>
 </table>
 
-网站在手机上也能用。[Android 应用](docs/android-app.md)
+网站在手机上也能用。Android 应用
 （beta，[发布版本](https://github.com/S-Sebb/GoodMorning/releases)）另外提供：
 
 - **小组件：** 今天、这一周、简报、新闻、天气、秘书对话，还有一张
@@ -123,11 +123,12 @@ GoodMorning 还在 **beta**。它不是独立的聊天机器人，需要：
 - 一个能访问模型的 **[OpenCode](https://opencode.ai)** 智能体
   （英文和中文请求都用 DeepSeek V4.1 Flash）。
 
-1. 按[部署指南](docs/deployment.md)安装 `goodmorning` 技能。
-   浏览器查看器见[浏览器指南](docs/browser-delivery.md)；
-   公开托管还需要完成[安全设置](docs/website-security.md)。
-2. 在浏览器里打开**初始化**。秘书会问你的偏好、位置和集成，
-   可选项都可以先放着。
+1. 将 `skill-source/goodmorning.md` 作为 `SKILL.md` 复制到你的 OpenCode 技能目录，
+   并一并放入 `LICENSE`、`scripts/`、`src/`、`assets/`、`integrations/`、`vendor/`、
+   `requirements/`、`docs/` 和 `templates/`（或直接登录托管网站；本地查看器可运行
+   `python scripts/goodmorning.py serve --secretary-dir PATH`）。
+2. 在网站里打开**初始化**（或在 OpenCode 中运行 `/initialize`）。秘书会问你的偏好、
+   位置和集成，可选项都可以先放着。
 3. 在早报或晚报页面准备一份简报，或者直接开始对话。
 
 天气、模型估算的空气质量以及新闻都需要访问外部 HTTPS，但不需要
@@ -138,17 +139,12 @@ API 密钥。
 - 个人记录存放在你自己的运行目录里，不在这份源码树中。
 - 托管部署支持 HTTPS 登录、加密存储和彼此独立的账户。
 - 自托管也挡不住 AI 服务提供商看到请求，加密也不会对服务器的管理员
-  隐藏运行中的数据。详见[安全边界](docs/website-security.md)。
+  隐藏运行中的数据。
 
 ## 更多
 
 [事项类型与时间](docs/item-taxonomy.md) ·
-[日程](docs/weekly-schedule.md) ·
-[每周来信](docs/weekly-letters.md) ·
-[晚间整理](docs/evening-tidy-up.md) ·
-[值得庆祝](docs/celebrations.md) ·
 [网站对话](docs/browser-chat.md) ·
-[源码结构](docs/project-structure.md) ·
 [问题反馈](https://github.com/S-Sebb/GoodMorning/issues)
 
 截图使用虚构数据，由[演示工具](tests/browser/readme_demo.py)生成，
@@ -157,5 +153,4 @@ API 密钥。
 ## 许可证
 
 [MIT](LICENSE)。随项目提供的字体（[正文字体](assets/web/fonts/OFL.txt)、
-[像素字体](assets/web/fonts/pixel-fonts-OFL.txt)）保留各自的许可证；
-主题图片另有[素材来源说明](docs/theme-asset-credits.md)。
+[像素字体](assets/web/fonts/pixel-fonts-OFL.txt)）保留各自的许可证。

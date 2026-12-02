@@ -1,7 +1,7 @@
 # GoodMorning source
 
 Website requests (`/gm`, `/gn`, and prompts marked `Browser chat`) follow
-**Website requests**. All other requests follow **Coding agents**.
+**Website requests**.
 
 ## Website wording
 
@@ -56,32 +56,3 @@ preference. Website initialization never asks for a separate reply language.
 Use `--website-language CODE` with setup/workflow helpers in browser chats.
 An active request keeps its starting language; a later chat turn can choose
 another website language. Preserve existing records and earlier replies.
-
-## Coding agents
-
-Read the matching guide before acting:
-
-| Request | Guide |
-|---|---|
-| Any source change: tests, patch notes, releases | `docs/development.md` |
-| Writing or changing agent prompts or instructions | `AGENT-PROMPT-GUIDE.md` |
-| Chinese interface text in `assets/web/translations.json` | `docs/chinese-copy.md` |
-| Deploying | `docs/server-deployment.md` |
-| Server updates, reboots and maintenance logs | `docs/server-maintenance.md` |
-| Creating a hosted server user | `SERVER-USER-GUIDE.md` |
-| Inspecting, migrating, repairing, restoring or modifying hosted account data | `SERVER-DATA-GUIDE.md` |
-
-- Translate website text with a subagent on DeepSeek V4.1 Flash High, paid tier
-  (`opencode-go/deepseek-v4.1-flash`, variant `high`). Adapt rather than
-  translate literally: keep the meaning and important facts, and follow
-  **Website wording**.
-- Server users: generate a random temporary password privately; never ask the
-  owner to choose one. Report success only after isolated backend provisioning
-  and the readiness gate pass. Never expose credentials.
-- Account data: inspection is read-only. A live write requires explicit
-  account, file and operation scope, an encrypted rollback backup, the correct
-  service identity, and before/after validation. A deployment or version bump
-  never authorizes personal-data migration.
-- Keep personal records out of this source tree. Public source is shared; each account's private runtime and agent home
-  must remain separate. Tests use isolated synthetic records. Do not weaken
-  authentication, encryption or account isolation to make a test pass.
