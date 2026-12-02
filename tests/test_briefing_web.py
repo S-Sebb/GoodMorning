@@ -249,6 +249,33 @@ class BrowserBriefingTests(unittest.TestCase):
             (["weather"], [["today", "tasks"], ["schedule", "attention"]], []),
         )
 
+    def test_preview_edition_hides_sections_until_first_ready(self):
+        """Awaiting or starting briefings keep plan chips in the hero without rendering placeholder cards (#445)."""
+        from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
+
+        doc = {
+            "v": 1,
+            "greeting": "Your briefing awaits.",
+            "opening": "Would you like your secretary to put it together?",
+            "sections": [],
+        }
+        for kind in ("gm", "gn"):
+            page = web.edition(
+                doc,
+                "2026-10-10",
+                kind,
+                web.KINDS,
+                preview_plan=DEFAULT_PLANS[kind],
+                ui_intro=True,
+            )
+            self.assertIn('class="plan-chips"', page)
+            self.assertEqual(
+                page.count('data-section="section-'), len(DEFAULT_PLANS[kind])
+            )
+            self.assertNotIn("briefing-section", page)
+            self.assertNotIn('data-pending="true"', page)
+            self.assertRegex(page, r"<article\b[^>]*></article>")
+
 
 if __name__ == "__main__":
     unittest.main()

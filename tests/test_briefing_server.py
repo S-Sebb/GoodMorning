@@ -698,6 +698,33 @@ class LiveTests(unittest.TestCase):
             (self.root / "browser-jobs/jobs.json").stat().st_mode & 0o777, 0o600
         )
 
+    def test_unprepared_page_hides_sections_and_preview_returns_plan_chips(self):
+        """Before section 1 is ready, the initial page renders no placeholder sections; preview returns real plan chips (#445)."""
+        from goodmorning.briefings.briefing_stream import publish
+
+        page = self.app.page("2026-10-10", "gm", False).decode()
+        self.assertIn('class="plan-chips"', page)
+        self.assertNotIn('class="briefing-section', page)
+        self.assertNotIn('data-pending="true"', page)
+        job = self.start()
+        plan = [["weather", "Weather"], ["news", "Yesterday’s news"]]
+        publish(
+            self.root,
+            job,
+            {"v": 1, "greeting": "Morning.", "opening": "Opening.", "sections": []},
+            plan,
+        )
+        first = self.app.preview(job, after=-1)
+        self.assertIn("sections", first)
+        self.assertIn("chips", first)
+        self.assertIn('data-section="section-1"', first["chips"])
+        self.assertIn('data-section="section-2"', first["chips"])
+        self.assertEqual(first["resolved"], 0)
+        self.assertEqual(first["changes"], [])
+        later = self.app.preview(job, after=0)
+        self.assertNotIn("sections", later)
+        self.assertNotIn("chips", later)
+
     def test_question_and_permission_pause_progress_and_reply_to_owned_session(self):
         job = self.start()
         result = self.app.status(job)

@@ -12,6 +12,10 @@ let generation = 0;
 self.addEventListener('install', () => self.skipWaiting());
 // The page that registered this worker already loaded, so the first copies are fetched now.
 self.addEventListener('activate', event => event.waitUntil(Promise.all([self.clients.claim(), update()])));
+// Finishing a briefing in place does not navigate, so browser.js asks for an offline refresh here.
+self.addEventListener('message', event => {
+  if (event.data?.type === 'refresh-offline') event.waitUntil(updateWhenQuiet());
+});
 
 self.addEventListener('fetch', event => {
   const request = event.request;

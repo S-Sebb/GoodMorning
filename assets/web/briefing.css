@@ -929,6 +929,10 @@ h1 .whole { white-space: nowrap; }
    (briefing.js) is exact: the browser's scroll anchoring must not move the page as well (#430). */
 html:has(.glance-grid) { overflow-anchor: none; }
 @keyframes glance-hold { from, to { visibility: hidden; } }
+@media (prefers-reduced-motion: no-preference) {
+  .glance-grid.is-revealing, .hero.is-settling { animation: glance-reveal .35s cubic-bezier(.25, .1, .25, 1); }
+}
+@keyframes glance-reveal { from { opacity: 0; } to { opacity: 1; } }
 /* Full-width bands above (or below) the columns: Weather with its chart beside the numbers, and short sections as
    one-line strips (#426). */
 .glance-band, .glance-strips { grid-column: 1 / -1; display: grid; gap: 18px; min-width: 0; }
@@ -1168,6 +1172,8 @@ html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart
 .hero-stage:has(.generation-desk) .generation-desk { margin: 0; padding: 4px 24px 8px; }
 .hero-stage:has(.generation-desk) .generation-desk #generation { justify-content: center; text-align: left; }
 .plan-chips { padding: 6px 24px 24px; border-bottom: 1px solid var(--sec-line) !important; border-radius: 0 0 22px 22px; box-shadow: var(--sec-shadow); }
+.plan-chips[hidden] { display: none; }
+.hero-stage:has(.generation-desk):has(.plan-chips[hidden]) .generation-desk { padding-bottom: 24px; border-bottom: 1px solid var(--sec-line); border-radius: 0 0 22px 22px; box-shadow: var(--sec-shadow); }
 .plan-chips p { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--label); }
 .plan-chips p:lang(zh) { letter-spacing: 0; }
 .plan-chips ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
