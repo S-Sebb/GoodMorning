@@ -261,7 +261,17 @@ function refreshBriefing() {
     value.style.width = '';
   });
   sections = Array.from(document.querySelectorAll('.briefing-section:not([hidden])'));
+  let pickerFocus = null;
   if (sectionList) {
+    const focusedLink = sectionDialog.open && sectionList.contains(document.activeElement)
+      ? document.activeElement.closest('a')
+      : null;
+    if (focusedLink) {
+      pickerFocus = {
+        href: focusedLink.getAttribute('href') || '',
+        label: focusedLink.querySelector('.nav-label')?.textContent.trim() || '',
+      };
+    }
     // The phone picker lists the sections in view order, each with its icon and saved title.
     sectionList.replaceChildren(...sections.map(section => {
       const link = document.createElement('a');
@@ -298,6 +308,14 @@ function refreshBriefing() {
   // A grid that arrives later (a briefing being prepared) is placed as it arrives, before it is drawn.
   if (settled) placeColumns([...document.querySelectorAll('.glance-grid')].filter(grid => !placed.has(grid)));
   measureSections();
+  if (pickerFocus && sectionList && sectionDialog.open) {
+    const links = [...sectionList.children];
+    const restored = links.find(link => link.getAttribute('href') === pickerFocus.href)
+      || (pickerFocus.label && links.find(link => (link.querySelector('.nav-label')?.textContent.trim() || '') === pickerFocus.label))
+      || sectionList.querySelector('[aria-current]')
+      || sectionList.firstElementChild;
+    restored?.focus({ preventScroll: true });
+  }
 }
 document.addEventListener('briefing:updated', refreshBriefing);
 document.addEventListener('website:language', refreshBriefing);

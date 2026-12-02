@@ -930,7 +930,7 @@ h1 .whole { white-space: nowrap; }
 html:has(.glance-grid) { overflow-anchor: none; }
 @keyframes glance-hold { from, to { visibility: hidden; } }
 @media (prefers-reduced-motion: no-preference) {
-  .glance-grid.is-revealing { animation: glance-reveal .35s cubic-bezier(.25, .1, .25, 1); }
+  .glance-grid.is-revealing, .hero.is-settling { animation: glance-reveal .35s cubic-bezier(.25, .1, .25, 1); }
 }
 @keyframes glance-reveal { from { opacity: 0; } to { opacity: 1; } }
 /* Full-width bands above (or below) the columns: Weather with its chart beside the numbers, and short sections as

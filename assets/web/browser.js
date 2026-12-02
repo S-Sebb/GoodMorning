@@ -189,10 +189,23 @@ function captureReaderState(article) {
   }
   const news = article.querySelector('[data-news]');
   const newsSection = news?.closest('.briefing-section');
+  const openStories = new Set();
+  const openStoryIndices = new Set();
+  if (news) {
+    news.querySelectorAll('.story').forEach((story, index) => {
+      if (story.querySelector('.s-sum')?.open) {
+        const headline = story.querySelector('.s-head')?.textContent.trim();
+        if (headline) openStories.add(headline);
+        openStoryIndices.add(index);
+      }
+    });
+  }
   const newsState = news ? {
     fitUser: Boolean(newsSection?.hasAttribute('data-fit-user')),
     allOpen: Boolean(news.querySelector(':scope > .news-all')?.open),
     group: news.querySelector('.filters [aria-pressed="true"]')?.dataset.group ?? '',
+    openStories,
+    openStoryIndices,
   } : null;
   const taskGroups = new Map();
   let tasksFitUser = false;
@@ -255,6 +268,15 @@ function applyReaderState(root, state) {
             button.setAttribute('aria-pressed', String(button.dataset.group === state.newsState.group));
           }
         }
+      }
+      if (state.newsState.openStories.size || state.newsState.openStoryIndices.size) {
+        nextNews.querySelectorAll('.story').forEach((story, index) => {
+          const headline = story.querySelector('.s-head')?.textContent.trim();
+          const summary = story.querySelector('.s-sum');
+          if (summary && (headline ? state.newsState.openStories.has(headline) : state.newsState.openStoryIndices.has(index))) {
+            summary.open = true;
+          }
+        });
       }
     }
   }
@@ -360,7 +382,8 @@ async function finishInPlace() {
         .map(sec => ({ sec, rect: sec.getBoundingClientRect() }))
         .filter(({ rect }) => rect.bottom > 40 && rect.top < window.innerHeight)
         .sort((a, b) => a.rect.top - b.rect.top);
-      const current = visible[0];
+      const focusedSection = document.activeElement?.closest?.('.briefing-section');
+      const current = (focusedSection && visible.find(entry => entry.sec === focusedSection)) || visible[0];
       if (current) {
         anchor = { key: sectionKey(current.sec), id: current.sec.id, top: current.rect.top };
       }
@@ -427,10 +450,11 @@ async function finishInPlace() {
       for (const child of nextMeta.children) {
         if (child.classList.contains('briefing-actions') && existingActions) {
           const button = existingActions.querySelector('#regenerate');
-          if (button) {
-            button.hidden = false;
-            button.disabled = false;
-            button.title = '';
+          const nextButton = child.querySelector('#regenerate');
+          if (button && nextButton) {
+            button.hidden = nextButton.hidden;
+            button.disabled = nextButton.disabled;
+            button.title = nextButton.title;
           }
           items.push(existingActions);
         } else {
@@ -453,6 +477,12 @@ async function finishInPlace() {
     heroStage.querySelector('.generation-desk')?.remove();
     heroStage.querySelector('.plan-chips')?.remove();
     document.querySelector('#agent-questions')?.remove();
+    const liveHero = heroStage.querySelector(':scope > .hero');
+    if (liveHero) {
+      liveHero.classList.remove('is-settling');
+      liveHero.classList.add('is-settling');
+      liveHero.addEventListener('animationend', () => liveHero.classList.remove('is-settling'), { once: true });
+    }
 
     // Apply the finished edition sections and preserve loaded images and reader toggles.
     const imported = document.createDocumentFragment();

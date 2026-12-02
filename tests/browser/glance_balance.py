@@ -1403,6 +1403,18 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
             busy["flag"] = False
             for width in (1480, 390):
                 page, errors, _ = live_pages[width]
+                mobile_picker_checked = False
+                if kind == "gm" and width == 390:
+                    # Open mobile Sections dialog and focus a link before finishing in place; focus stays inside the dialog.
+                    page.locator("#mobile-sections").click()
+                    page.locator("#mobile-section-dialog[open]").wait_for(
+                        state="visible", timeout=3000
+                    )
+                    page.locator("#mobile-section-list a").nth(1).focus()
+                    mobile_picker_checked = page.evaluate("""() => {
+                        const link = document.activeElement?.closest('#mobile-section-list a');
+                        return link ? { href: link.getAttribute('href'), label: link.querySelector('.nav-label')?.textContent.trim() || '' } : null;
+                    }""")
                 if kind == "gm" and width == 1480:
                     # A transient 503 on the finished HTML fetch keeps the streamed preview readable without reloading.
                     page.route(
@@ -1427,6 +1439,33 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                     state="detached", timeout=5000
                 )
                 where = f"{kind} finished-in-place {width}px"
+                if mobile_picker_checked:
+                    picker_after = page.evaluate("""() => {
+                        const dialog = document.querySelector('#mobile-section-dialog');
+                        const list = document.querySelector('#mobile-section-list');
+                        const active = document.activeElement?.closest('#mobile-section-list a');
+                        return {
+                            open: Boolean(dialog?.open),
+                            inList: Boolean(active && list?.contains(active)),
+                            href: active?.getAttribute('href') || null,
+                            label: active?.querySelector('.nav-label')?.textContent.trim() || null,
+                        };
+                    }""")
+                    if not (
+                        picker_after["open"]
+                        and picker_after["inList"]
+                        and (
+                            picker_after["href"] == mobile_picker_checked["href"]
+                            or picker_after["label"] == mobile_picker_checked["label"]
+                        )
+                    ):
+                        failures.append(
+                            f"{where}: mobile section picker focus lost ({mobile_picker_checked} -> {picker_after})"
+                        )
+                    page.locator("#close-sections").click()
+                    page.locator("#mobile-section-dialog[open]").wait_for(
+                        state="detached", timeout=3000
+                    )
                 if page.evaluate("window.__noReload") != "alive":
                     failures.append(f"{where}: finishing generation reloaded page")
                 if page.locator(".plan-chips").count() != 0:
@@ -1504,6 +1543,21 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
         page.evaluate("void poll()")
         page.locator(".news-all > summary").wait_for(state="visible", timeout=5000)
         page.locator(".news-all > summary").click()
+        # Open the first story's summary and keep focus inside News while Weather is still visible above it.
+        first_summary = page.locator(".story .s-sum > summary").first
+        first_summary.click()
+        news_anchor_before = page.evaluate("""() => {
+            const wx = document.querySelector('.briefing-section.weather');
+            const news = document.querySelector('.briefing-section.news');
+            // Scroll partway into Weather so both Weather (topmost) and News (focused) are visible.
+            const y = Math.max(20, Math.round(wx.getBoundingClientRect().top + scrollY + 40));
+            window.scrollTo({ top: y, behavior: 'instant' });
+            return {
+                scrollY: window.scrollY,
+                wxVisible: wx.getBoundingClientRect().bottom > 40,
+                newsTop: news.getBoundingClientRect().top,
+            };
+        }""")
         page.evaluate("window.__noReload = 'alive'")
         (runtime / "browser-jobs" / (job_id + ".preview.json")).unlink(missing_ok=True)
         install(runtime, "owner")
@@ -1512,11 +1566,29 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
         page.locator(".generation-desk").wait_for(state="detached", timeout=5000)
         kept = page.evaluate("""() => ({
             sentinel: window.__noReload,
-            open: Boolean(document.querySelector('.news-all')?.open),
-            focused: document.activeElement === document.querySelector('.news-all > summary'),
+            allOpen: Boolean(document.querySelector('.news-all')?.open),
+            storyOpen: Boolean(document.querySelector('.story .s-sum')?.open),
+            focused: document.activeElement === document.querySelector('.story .s-sum > summary'),
+            newsTop: document.querySelector('.briefing-section.news')?.getBoundingClientRect().top ?? null,
+            scrollY: window.scrollY,
+            maxScroll: document.documentElement.scrollHeight - window.innerHeight,
         })""")
-        if kept != {"sentinel": "alive", "open": True, "focused": True}:
-            failures.append(f"gm finish News toggle/focus preservation: {kept}")
+        if (
+            kept["sentinel"] != "alive"
+            or not kept["allOpen"]
+            or not kept["storyOpen"]
+            or not kept["focused"]
+        ):
+            failures.append(f"gm finish News toggle/summary/focus preservation: {kept}")
+        if (
+            news_anchor_before["scrollY"] > 2
+            and news_anchor_before["wxVisible"]
+            and 0 < kept["scrollY"] < kept["maxScroll"] - 1
+            and abs(kept["newsTop"] - news_anchor_before["newsTop"]) > 2
+        ):
+            failures.append(
+                f"gm finish focused-section scroll anchor drifted: {news_anchor_before} -> {kept}"
+            )
         if errors:
             failures.append(f"gm finish News toggle/focus errors: {errors}")
         page.close()
