@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Unchecked rounded tick box for API 31+ CheckBox, offset 9dp from row start; tinted with accent. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="35dp"
+    android:height="26dp"
+    android:autoMirrored="true"
+    android:viewportWidth="35"
+    android:viewportHeight="26">
+    <group
+        android:translateX="9"
+        android:translateY="1">
+        <path
+            android:pathData="M6,1.25 L18,1.25 Q22.75,1.25 22.75,6 L22.75,18 Q22.75,22.75 18,22.75 L6,22.75 Q1.25,22.75 1.25,18 L1.25,6 Q1.25,1.25 6,1.25 Z"
+            android:strokeWidth="2.5"
+            android:strokeColor="#FFFFFFFF" />
+    </group>
+</vector>

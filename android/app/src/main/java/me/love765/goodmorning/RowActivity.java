@@ -1,6 +1,7 @@
 package me.love765.goodmorning;
 
 import android.app.Activity;
+import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -22,7 +23,7 @@ public class RowActivity extends Activity {
             new Thread(() -> {
                 // The mark flips at once; offline, the tap waits on the phone (Ticks).
                 Ticks.tap(app, tap.getStringExtra("id"), tap.getStringExtra("date"), true);
-                Widgets.updateAll(app);
+                Widgets.updateTicks(app, AppWidgetManager.INVALID_APPWIDGET_ID);
                 String refusal = Ticks.send(app);
                 if (refusal != null) {
                     // Android 13 and newer hide it when this app's notifications are off.

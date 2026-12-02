@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Thin persistent scrollbar thumb for list widgets, readable over flat and scenery schemes alike. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#7A8090A0" />
+    <corners android:radius="1.5dp" />
+    <size android:width="3dp" />
+</shape>

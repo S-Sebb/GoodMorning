@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tick animation (unchecked -> checked) for rounded checklist rows on API 31+. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="35dp"
+            android:height="26dp"
+            android:autoMirrored="true"
+            android:viewportWidth="35"
+            android:viewportHeight="26">
+            <group
+                android:translateX="9"
+                android:translateY="1">
+                <group
+                    android:name="box"
+                    android:pivotX="12"
+                    android:pivotY="12">
+                    <path
+                        android:name="outline"
+                        android:pathData="M6,1.25 L18,1.25 Q22.75,1.25 22.75,6 L22.75,18 Q22.75,22.75 18,22.75 L6,22.75 Q1.25,22.75 1.25,18 L1.25,6 Q1.25,1.25 6,1.25 Z"
+                        android:strokeWidth="2.5"
+                        android:strokeColor="#FFFFFFFF" />
+                    <path
+                        android:name="fill"
+                        android:fillAlpha="0"
+                        android:fillColor="#FFFFFFFF"
+                        android:fillType="evenOdd"
+                        android:pathData="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L7.3,11.4 L7.3,11.4 L5.7,13.0 L5.7,13.0 L5.7,13.0 Z" />
+                </group>
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="box">
+        <aapt:attr name="android:animation">
+            <set>
+                <set android:ordering="sequentially">
+                    <objectAnimator
+                        android:duration="60"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="scaleX"
+                        android:valueFrom="1.0"
+                        android:valueTo="0.88"
+                        android:valueType="floatType" />
+                    <objectAnimator
+                        android:duration="100"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="scaleX"
+                        android:valueFrom="0.88"
+                        android:valueTo="1.06"
+                        android:valueType="floatType" />
+                    <objectAnimator
+                        android:duration="80"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="scaleX"
+                        android:valueFrom="1.06"
+                        android:valueTo="1.0"
+                        android:valueType="floatType" />
+                </set>
+                <set android:ordering="sequentially">
+                    <objectAnimator
+                        android:duration="60"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="scaleY"
+                        android:valueFrom="1.0"
+                        android:valueTo="0.88"
+                        android:valueType="floatType" />
+                    <objectAnimator
+                        android:duration="100"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="scaleY"
+                        android:valueFrom="0.88"
+                        android:valueTo="1.06"
+                        android:valueType="floatType" />
+                    <objectAnimator
+                        android:duration="80"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="scaleY"
+                        android:valueFrom="1.06"
+                        android:valueTo="1.0"
+                        android:valueType="floatType" />
+                </set>
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="fill">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator
+                    android:duration="85"
+                    android:interpolator="@android:interpolator/fast_out_slow_in"
+                    android:propertyName="fillAlpha"
+                    android:valueFrom="0"
+                    android:valueTo="1"
+                    android:valueType="floatType" />
+                <set android:ordering="sequentially">
+                    <objectAnimator
+                        android:duration="65"
+                        android:propertyName="pathData"
+                        android:valueFrom="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L7.3,11.4 L7.3,11.4 L5.7,13.0 L5.7,13.0 L5.7,13.0 Z"
+                        android:valueTo="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L7.3,11.4 L7.3,11.4 L5.7,13.0 L5.7,13.0 L5.7,13.0 Z"
+                        android:valueType="pathType" />
+                    <objectAnimator
+                        android:duration="65"
+                        android:interpolator="@android:interpolator/fast_out_linear_in"
+                        android:propertyName="pathData"
+                        android:valueFrom="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L7.3,11.4 L7.3,11.4 L5.7,13.0 L5.7,13.0 L5.7,13.0 Z"
+                        android:valueTo="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L10.3,14.3 L10.3,14.3 L11.9,16.0 L10.3,17.7 L5.7,13.0 Z"
+                        android:valueType="pathType" />
+                    <objectAnimator
+                        android:duration="100"
+                        android:interpolator="@android:interpolator/fast_out_slow_in"
+                        android:propertyName="pathData"
+                        android:valueFrom="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L10.3,14.3 L10.3,14.3 L11.9,16.0 L10.3,17.7 L5.7,13.0 Z"
+                        android:valueTo="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L10.3,14.3 L16.7,7.4 L18.4,9.0 L10.3,17.7 L5.7,13.0 Z"
+                        android:valueType="pathType" />
+                </set>
+            </set>
+        </aapt:attr>
+    </target>
+</animated-vector>

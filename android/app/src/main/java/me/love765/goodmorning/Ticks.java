@@ -3,6 +3,7 @@ package me.love765.goodmorning;
 import android.annotation.SuppressLint;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -379,18 +380,27 @@ final class Ticks {
      * longer has the row. A job sends it, so it goes out even if the app is closed right after.
      */
     static void tap(Context context, String id, String date, boolean quiet) {
+        tap(context, id, date, quiet, true);
+    }
+
+    /**
+     * Records a tap on disk; callers that need the fastest widget redraw pass {@code arm = false} and call
+     * {@link #arm(Context, int)} right after updating the tapped widget, before their broadcast ends.
+     */
+    static boolean tap(Context context, String id, String date, boolean quiet, boolean arm) {
         synchronized (Sync.CACHE) {
             JSONObject task = row(Sync.cached(context), id, date);
-            if (task == null) return;
+            if (task == null) return false;
             JSONObject state = load(context);
             try {
                 tap(state, task, date, UUID.randomUUID().toString(), System.currentTimeMillis(), quiet);
             } catch (JSONException ignored) {
-                return;  // Strings, booleans and numbers always fit.
+                return false;  // Strings, booleans and numbers always fit.
             }
             save(context, state);
         }
-        arm(context, Jobs.TAP);
+        if (arm) arm(context, Jobs.TAP);
+        return true;
     }
 
     /** Called with the summary's lock held, right after a new summary is saved. */
@@ -462,7 +472,7 @@ final class Ticks {
                     unreachable(context);
                     break;
                 } finally {
-                    Widgets.updateAll(context);
+                    Widgets.updateTicks(context, AppWidgetManager.INVALID_APPWIDGET_ID);
                 }
             }
         }

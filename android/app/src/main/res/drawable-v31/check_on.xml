@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Checked rounded tick box for API 31+ CheckBox: accent fill with an evenOdd ✓ cutout revealing card surface. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="35dp"
+    android:height="26dp"
+    android:autoMirrored="true"
+    android:viewportWidth="35"
+    android:viewportHeight="26">
+    <group
+        android:translateX="9"
+        android:translateY="1">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M6,0 L18,0 Q24,0 24,6 L24,18 Q24,24 18,24 L6,24 Q0,24 0,18 L0,6 Q0,0 6,0 Z M7.3,11.4 L10.3,14.3 L16.7,7.4 L18.4,9.0 L10.3,17.7 L5.7,13.0 Z" />
+    </group>
+</vector>

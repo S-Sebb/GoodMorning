@@ -67,6 +67,38 @@
                     android:textSize="19sp" />
             </LinearLayout>
 
+            <RelativeLayout
+                android:id="@+id/count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/count_fill"
+                    android:layout_width="0dp"
+                    android:layout_height="0dp"
+                    android:layout_alignStart="@+id/count_text"
+                    android:layout_alignTop="@id/count_text"
+                    android:layout_alignEnd="@id/count_text"
+                    android:layout_alignBottom="@id/count_text"
+                    android:importantForAccessibility="no"
+                    android:scaleType="fitXY"
+                    android:src="@drawable/round_glass_pill" />
+
+                <TextView
+                    android:id="@+id/count_text"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxLines="1"
+                    android:paddingStart="8dp"
+                    android:paddingTop="2dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="2dp"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </RelativeLayout>
+
             <ImageView
                 android:id="@+id/refresh"
                 android:layout_width="36dp"
@@ -89,10 +121,20 @@
             android:id="@+id/list"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:cacheColorHint="#00000000"
+            android:clipToPadding="false"
             android:divider="@null"
             android:dividerHeight="0dp"
+            android:fadeScrollbars="false"
+            android:fadingEdgeLength="22dp"
             android:paddingTop="4dp"
-            android:scrollbars="none" />
+            android:paddingEnd="6dp"
+            android:paddingBottom="4dp"
+            android:requiresFadingEdge="vertical"
+            android:scrollbarSize="3dp"
+            android:scrollbarStyle="outsideOverlay"
+            android:scrollbarThumbVertical="@drawable/list_scrollbar"
+            android:scrollbars="vertical" />
 
         <!-- Messages instead of the list sit on a card, readable over scenery. -->
         <FrameLayout

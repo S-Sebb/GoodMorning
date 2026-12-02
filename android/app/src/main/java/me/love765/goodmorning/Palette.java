@@ -2,6 +2,7 @@ package me.love765.goodmorning;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
@@ -23,6 +24,8 @@ final class Palette {
     final int surface, ink, muted, accent, line, wash, paper, bubble, bubbleLine, border, warm;
     /** The app's own error red (@color/error, day and night), for the scheme's light or dark surface. */
     final int error;
+    /** Whether this palette has a dark surface (night schemes). */
+    final boolean dark;
     /** The accent for small text: the ink instead where the accent falls under 4.5:1 on the surface (Warm). */
     final int accentText;
     /** A quick note's paper and the deeper shades of the notes stacked behind it, from the scheme's warm color. */
@@ -45,13 +48,13 @@ final class Palette {
         this.border = Color.parseColor(border);
         this.warm = Color.parseColor(warm);
         // On dark schemes the warm color goes into near-black, not the bluish surface, which would turn it grey.
-        boolean dark = Color.luminance(this.surface) < 0.3;
-        this.error = Color.parseColor(dark ? "#F2B8B5" : "#B3261E");
-        int base = dark ? Color.rgb(24, 22, 20) : this.surface;
-        this.note = mix(base, this.warm, dark ? 0.26f : 0.34f);
-        this.noteBehind = mix(base, this.warm, dark ? 0.33f : 0.46f);
-        this.noteBack = mix(base, this.warm, dark ? 0.40f : 0.58f);
-        this.tape = mix(this.surface, this.accent, dark ? 0.45f : 0.3f);
+        this.dark = Color.luminance(this.surface) < 0.3;
+        this.error = Color.parseColor(this.dark ? "#F2B8B5" : "#B3261E");
+        int base = this.dark ? Color.rgb(24, 22, 20) : this.surface;
+        this.note = mix(base, this.warm, this.dark ? 0.26f : 0.34f);
+        this.noteBehind = mix(base, this.warm, this.dark ? 0.33f : 0.46f);
+        this.noteBack = mix(base, this.warm, this.dark ? 0.40f : 0.58f);
+        this.tape = mix(this.surface, this.accent, this.dark ? 0.45f : 0.3f);
         float a = Color.luminance(this.accent) + 0.05f, b = Color.luminance(this.surface) + 0.05f;
         this.accentText = Math.max(a, b) / Math.min(a, b) >= 4.5f ? this.accent : this.ink;
     }
@@ -163,5 +166,17 @@ final class Palette {
 
     static void tint(RemoteViews views, Schemes schemes, int id, Pick pick) {
         color(views, schemes, id, "setColorFilter", pick);
+    }
+
+    /** A day/night ColorStateList (e.g. CheckBox button tint on API 31+). */
+    @SuppressLint("NewApi")
+    static void tintList(RemoteViews views, Schemes schemes, int id, String method, Pick pick) {
+        if (schemes.dark == null) {
+            views.setColorStateList(id, method,
+                    ColorStateList.valueOf(pick.from(schemes.day)),
+                    ColorStateList.valueOf(pick.from(schemes.night)));
+        } else {
+            views.setColorStateList(id, method, ColorStateList.valueOf(pick.from(schemes.now())));
+        }
     }
 }
