@@ -612,7 +612,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 @media (max-width: 350px) { .week-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .desk-animation span { animation: none; } }
 @media (max-width: 700px) { :root { --content-gutter: 104px; } main { padding-right: calc(var(--content-gutter) + var(--safe-right)); } .briefing-tools { gap: 8px; } }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .hero-copy > *, .briefing-section.arriving, .glance-grid.is-revealing { animation: none; } a, .reading-progress, .edition-link, .briefing-section, .briefing-section::after, .section-body li, .section-body tr, .section-body .task-card, .section-body .agenda-event, .section-body .news-card, .weather-tile, .week-picker a, .back-to-top, .back-to-top > span { transition: none; } .edition-link:hover { transform: none; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .hero-copy > *, .briefing-section.arriving { animation: none; } a, .reading-progress, .edition-link, .briefing-section, .briefing-section::after, .section-body li, .section-body tr, .section-body .task-card, .section-body .agenda-event, .section-body .news-card, .weather-tile, .week-picker a, .back-to-top, .back-to-top > span { transition: none; } .edition-link:hover { transform: none; } }
 @media (max-width: 700px) {
   .edition-link { display: inline-flex; align-items: center; justify-content: center; position: relative; isolation: isolate; min-height: 44px; padding: 0 10px; line-height: 1; }
   .edition-link::after { content: ""; position: absolute; z-index: -1; inset: 4px 0; border-radius: 999px; background: transparent; }
@@ -929,7 +929,9 @@ h1 .whole { white-space: nowrap; }
    (briefing.js) is exact: the browser's scroll anchoring must not move the page as well (#430). */
 html:has(.glance-grid) { overflow-anchor: none; }
 @keyframes glance-hold { from, to { visibility: hidden; } }
-.glance-grid.is-revealing { animation: glance-reveal .35s cubic-bezier(.25, .1, .25, 1); }
+@media (prefers-reduced-motion: no-preference) {
+  .glance-grid.is-revealing { animation: glance-reveal .35s cubic-bezier(.25, .1, .25, 1); }
+}
 @keyframes glance-reveal { from { opacity: 0; } to { opacity: 1; } }
 /* Full-width bands above (or below) the columns: Weather with its chart beside the numbers, and short sections as
    one-line strips (#426). */

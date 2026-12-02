@@ -10,7 +10,8 @@
   bar.addEventListener('click', event => {
     const link = event.target.closest('a.edition-link'), from = bar.querySelector('a.edition-link.selected');
     if (!link || !from || link === from || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    sessionStorage.setItem(key, JSON.stringify({from: links.indexOf(from), to: links.indexOf(link), at: Date.now()}));
+    const current = [...bar.querySelectorAll('a.edition-link')];
+    sessionStorage.setItem(key, JSON.stringify({from: current.indexOf(from), to: current.indexOf(link), at: Date.now()}));
   });
 
   const saved = JSON.parse(sessionStorage.getItem(key) || 'null');

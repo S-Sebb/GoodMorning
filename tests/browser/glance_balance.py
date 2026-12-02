@@ -1316,6 +1316,15 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                     failures.append(
                         f"{where}: section-2 card not marked working after section 1"
                     )
+                if (
+                    page.locator(".glance-grid").evaluate(
+                        "grid => getComputedStyle(grid).animationName"
+                    )
+                    != "none"
+                ):
+                    failures.append(
+                        f"{where}: reveal animation ran under reduced motion"
+                    )
                 placeholder_grid(page, kind, where, width, failures)
                 card_last(page, where, failures)
                 if screens and width in (1480, 390):
@@ -1394,6 +1403,25 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
             busy["flag"] = False
             for width in (1480, 390):
                 page, errors, _ = live_pages[width]
+                if kind == "gm" and width == 1480:
+                    # A transient 503 on the finished HTML fetch keeps the streamed preview readable without reloading.
+                    page.route(
+                        url + kind,
+                        lambda route: route.fulfill(
+                            status=503, content_type="text/plain", body="busy"
+                        ),
+                        times=1,
+                    )
+                    page.evaluate("void poll()")
+                    page.wait_for_timeout(150)
+                    if page.evaluate("window.__noReload") != "alive":
+                        failures.append(
+                            f"{kind} 503 retry {width}px: transient 503 reloaded page"
+                        )
+                    if page.locator("#section-1:not([data-pending])").count() != 1:
+                        failures.append(
+                            f"{kind} 503 retry {width}px: streamed section lost on 503"
+                        )
                 page.evaluate("void poll()")
                 page.locator(".generation-desk").wait_for(
                     state="detached", timeout=5000
@@ -1413,6 +1441,25 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                 if width > 900:
                     check(page, where, failures)
                 card_last(page, where, failures)
+                if kind == "gm" and width == 1480:
+                    # Edition nav highlight slide still resolves live indices after finishing in place.
+                    slide = page.evaluate("""() => {
+                        sessionStorage.removeItem('goodmorning-page-bar-slide');
+                        const target = document.querySelector('.edition-switch a.edition-link:not(.selected)');
+                        const prevent = event => event.preventDefault();
+                        document.addEventListener('click', prevent, { once: true });
+                        target.click();
+                        return JSON.parse(sessionStorage.getItem('goodmorning-page-bar-slide') || 'null');
+                    }""")
+                    if (
+                        not slide
+                        or slide["from"] < 0
+                        or slide["to"] < 0
+                        or slide["from"] == slide["to"]
+                    ):
+                        failures.append(
+                            f"{where}: page-bar slide indices invalid after finish ({slide})"
+                        )
                 if screens:
                     page.screenshot(
                         path=screens / f"finished-in-place-{kind}-{width}.png",
@@ -1421,6 +1468,89 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                 if errors:
                     failures.append(f"{where}: page errors {errors}")
                 page.close()
+
+        # Verify reader News Show-all + focus preservation and session-scope reload guard on finishInPlace.
+        busy["flag"] = True
+        source_path(runtime, DAY, "gm").unlink(missing_ok=True)
+        app.jobs.pop(DAY + ".gm", None)
+        app.save_jobs()
+        page = browser.new_page(
+            reduced_motion="reduce", viewport={"width": 1480, "height": 900}
+        )
+        errors = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(url + "gm")
+        page.wait_for_function(SETTLED, timeout=3000)
+        page.locator("#generate").click()
+        page.locator("#generation").wait_for(state="visible")
+        job_id = app.jobs[DAY + ".gm"]["id"]
+        doc_news = {
+            "v": 2,
+            "lang": "en",
+            "greeting": "No appointments saved, cool and dry",
+            "opening": "Good morning, Alex.",
+            "sections": [],
+        }
+        publish(
+            runtime,
+            job_id,
+            doc_news,
+            [["weather", "Weather"], ["news", "News — as of 07:12"]],
+        )
+        doc_news = {**doc_news, "sections": [weather_section()]}
+        publish(runtime, job_id, doc_news)
+        doc_news = {**doc_news, "sections": [weather_section(), news_section(10)]}
+        publish(runtime, job_id, doc_news)
+        page.evaluate("void poll()")
+        page.locator(".news-all > summary").wait_for(state="visible", timeout=5000)
+        page.locator(".news-all > summary").click()
+        page.evaluate("window.__noReload = 'alive'")
+        (runtime / "browser-jobs" / (job_id + ".preview.json")).unlink(missing_ok=True)
+        install(runtime, "owner")
+        busy["flag"] = False
+        page.evaluate("void poll()")
+        page.locator(".generation-desk").wait_for(state="detached", timeout=5000)
+        kept = page.evaluate("""() => ({
+            sentinel: window.__noReload,
+            open: Boolean(document.querySelector('.news-all')?.open),
+            focused: document.activeElement === document.querySelector('.news-all > summary'),
+        })""")
+        if kept != {"sentinel": "alive", "open": True, "focused": True}:
+            failures.append(f"gm finish News toggle/focus preservation: {kept}")
+        if errors:
+            failures.append(f"gm finish News toggle/focus errors: {errors}")
+        page.close()
+
+        # Session scope change (different signed-in account) must reload rather than import foreign HTML.
+        busy["flag"] = True
+        source_path(runtime, DAY, "gm").unlink(missing_ok=True)
+        app.jobs.pop(DAY + ".gm", None)
+        app.save_jobs()
+        page = browser.new_page(
+            reduced_motion="reduce", viewport={"width": 1480, "height": 900}
+        )
+        page.goto(url + "gm")
+        page.wait_for_function(SETTLED, timeout=3000)
+        page.locator("#generate").click()
+        page.locator("#generation").wait_for(state="visible")
+        page.evaluate("window.__noReload = 'alive'")
+        install(runtime, "owner")
+        busy["flag"] = False
+
+        def foreign_scope(route):
+            resp = route.fetch()
+            body = resp.text().replace(
+                "workspaceScope&quot;: &quot;",
+                "workspaceScope&quot;: &quot;foreign-",
+            )
+            route.fulfill(response=resp, body=body)
+
+        page.route(url + "gm", foreign_scope, times=1)
+        with page.expect_navigation():
+            page.evaluate("void poll()")
+        if page.evaluate("window.__noReload") == "alive":
+            failures.append("gm foreign workspaceScope did not trigger full reload")
+        page.close()
     finally:
         app.chamber.control = original_control
 

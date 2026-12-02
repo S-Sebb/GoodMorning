@@ -188,8 +188,9 @@ function captureReaderState(article) {
     if (src && img.complete && img.naturalWidth > 0 && !loadedImages.has(src)) loadedImages.set(src, img);
   }
   const news = article.querySelector('[data-news]');
+  const newsSection = news?.closest('.briefing-section');
   const newsState = news ? {
-    fitUser: news.hasAttribute('data-fit-user'),
+    fitUser: Boolean(newsSection?.hasAttribute('data-fit-user')),
     allOpen: Boolean(news.querySelector(':scope > .news-all')?.open),
     group: news.querySelector('.filters [aria-pressed="true"]')?.dataset.group ?? '',
   } : null;
@@ -204,7 +205,20 @@ function captureReaderState(article) {
       if (name) taskGroups.set(name, group.open);
     }
   }
-  return { shownKeys, loadedImages, newsState, tasksFitUser, taskGroups };
+  let focus = null;
+  const active = document.activeElement;
+  if (active && article.contains(active)) {
+    if (active.matches('.news-all > summary')) focus = { kind: 'news-all' };
+    else if (active.matches('[data-news] .filters button')) focus = { kind: 'news-filter', group: active.dataset.group ?? '' };
+    else if (active.matches('details.task-project > summary')) {
+      focus = { kind: 'task-project', name: active.querySelector('.project-name')?.textContent.trim() || '' };
+    } else if (active.matches('.story .s-sum > summary')) {
+      focus = { kind: 'story-summary', headline: active.closest('.story')?.querySelector('.s-head')?.textContent.trim() || '' };
+    } else if (active.matches('.briefing-section')) {
+      focus = { kind: 'section', key: sectionKey(active) };
+    }
+  }
+  return { shownKeys, loadedImages, newsState, tasksFitUser, taskGroups, focus };
 }
 
 function applyReaderState(root, state) {
@@ -231,9 +245,9 @@ function applyReaderState(root, state) {
   if (state.newsState) {
     const nextNews = root.querySelector('[data-news]');
     if (nextNews) {
-      if (state.newsState.fitUser) nextNews.setAttribute('data-fit-user', '');
+      if (state.newsState.fitUser) nextNews.closest('.briefing-section')?.setAttribute('data-fit-user', '');
       const library = nextNews.querySelector(':scope > .news-all');
-      if (library && state.newsState.fitUser) library.open = state.newsState.allOpen;
+      if (library && (state.newsState.fitUser || state.newsState.allOpen)) library.open = state.newsState.allOpen;
       if (state.newsState.group) {
         const filters = nextNews.querySelector('.filters');
         if (filters) {
@@ -255,21 +269,73 @@ function applyReaderState(root, state) {
   }
 }
 
+function restoreReaderFocus(article, focus) {
+  if (!focus) return;
+  let target = null;
+  if (focus.kind === 'news-all') target = article.querySelector('.news-all > summary');
+  else if (focus.kind === 'news-filter') {
+    target = [...article.querySelectorAll('[data-news] .filters button')]
+      .find(button => (button.dataset.group ?? '') === focus.group);
+  } else if (focus.kind === 'task-project' && focus.name) {
+    target = [...article.querySelectorAll('details.task-project > summary')]
+      .find(summary => (summary.querySelector('.project-name')?.textContent.trim() || '') === focus.name);
+  } else if (focus.kind === 'story-summary' && focus.headline) {
+    target = [...article.querySelectorAll('.story')]
+      .find(story => (story.querySelector('.s-head')?.textContent.trim() || '') === focus.headline)
+      ?.querySelector('.s-sum > summary');
+  } else if (focus.kind === 'section') {
+    target = [...article.querySelectorAll('.briefing-section:not([hidden])')]
+      .find(section => sectionKey(section) === focus.key);
+    if (target) target.tabIndex = -1;
+  }
+  target?.focus({ preventScroll: true });
+}
+
+function syncEditionSwitch(liveSwitch, nextSwitch) {
+  if (!liveSwitch || !nextSwitch || liveSwitch.classList.contains('page-bar-sliding')) return;
+  const liveLinks = [...liveSwitch.querySelectorAll(':scope > a.edition-link')];
+  const nextLinks = [...nextSwitch.querySelectorAll(':scope > a.edition-link')];
+  if (liveLinks.length === nextLinks.length && liveSwitch.children.length === nextSwitch.children.length) {
+    liveLinks.forEach((link, index) => {
+      const next = nextLinks[index];
+      for (const attr of ['href', 'class', 'aria-current']) {
+        const value = next.getAttribute(attr);
+        if (value === null) link.removeAttribute(attr);
+        else if (link.getAttribute(attr) !== value) link.setAttribute(attr, value);
+      }
+    });
+    return;
+  }
+  liveSwitch.replaceChildren(...[...nextSwitch.childNodes].map(node => document.importNode(node, true)));
+}
+
 async function finishInPlace() {
   if (finishing) return;
   finishing = true;
   clearTimeout(pollTimer);
+  const retryLater = () => {
+    finishing = false;
+    pollTimer = setTimeout(() => { if (job) poll(); else finishInPlace(); }, 2500);
+  };
+  const targetUrl = config.pinned ? `/d/${config.date}/${config.kind}` : `/${config.kind}`;
+  let markup;
   try {
-    const targetUrl = config.pinned ? `/d/${config.date}/${config.kind}` : `/${config.kind}`;
     const response = await fetch(targetUrl, {
       cache: 'no-store',
       credentials: 'same-origin',
       headers: { Accept: 'text/html' },
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if ([408, 429, 500, 502, 503, 504].includes(response.status)) { retryLater(); return; }
+    if (!response.ok) { location.reload(); return; }
     const contentType = response.headers.get('Content-Type') || '';
-    if (!contentType.includes('text/html')) throw new Error('Unexpected edition response');
-    const markup = await response.text();
+    if (!contentType.includes('text/html')) { location.reload(); return; }
+    markup = await response.text();
+  } catch {
+    // Keep the streamed briefing readable on transient network failures and retry.
+    retryLater();
+    return;
+  }
+  try {
     const parsed = new DOMParser().parseFromString(markup, 'text/html');
     const nextConfigEl = parsed.querySelector('#browser-config');
     const nextConfig = nextConfigEl ? JSON.parse(nextConfigEl.dataset.config) : null;
@@ -279,10 +345,12 @@ async function finishInPlace() {
     const heroStage = document.querySelector('.hero-stage');
     if (
       !nextConfig || nextConfig.missing
+      || nextConfig.workspaceScope !== config.workspaceScope
       || nextConfig.date !== config.date || nextConfig.kind !== config.kind
       || !nextArticle || !nextHero || !article || !heroStage
     ) {
-      throw new Error('Finished edition is not ready');
+      location.reload();
+      return;
     }
 
     // Anchor the reader's current section before collapsing the top generation card (#446).
@@ -329,11 +397,7 @@ async function finishInPlace() {
     if (liveWeek && nextWeek) {
       liveWeek.replaceChildren(...[...nextWeek.childNodes].map(node => document.importNode(node, true)));
     }
-    const liveSwitch = document.querySelector('.edition-switch');
-    const nextSwitch = parsed.querySelector('.edition-switch');
-    if (liveSwitch && nextSwitch && !liveSwitch.classList.contains('page-bar-sliding')) {
-      liveSwitch.replaceChildren(...[...nextSwitch.childNodes].map(node => document.importNode(node, true)));
-    }
+    syncEditionSwitch(document.querySelector('.edition-switch'), parsed.querySelector('.edition-switch'));
 
     // Update hero heading, opening, and metadata in place while keeping the live avatar node.
     const liveH1 = heroStage.querySelector('.hero h1');
@@ -422,6 +486,7 @@ async function finishInPlace() {
         if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: 'instant' });
       }
     }
+    restoreReaderFocus(article, readerState.focus);
 
     try { navigator.serviceWorker?.controller?.postMessage({ type: 'refresh-offline' }); }
     catch { /* Offline cache refresh is best-effort. */ }

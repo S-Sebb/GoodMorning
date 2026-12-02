@@ -65,6 +65,7 @@ def run(artifacts):
     if artifacts:
         artifacts.mkdir(parents=True, exist_ok=True, mode=0o700)
     results = []
+    anchored_cases = 0
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for kind in ("gm", "gn"):
@@ -537,6 +538,7 @@ def run(artifacts):
                                 assert (
                                     abs(after_anchor["top"] - anchor_info["top"]) <= 2
                                 ), (anchor_info, after_anchor)
+                                anchored_cases += 1
                         assert not (
                             root / "browser-jobs" / (job + ".preview.json")
                         ).exists()
@@ -670,6 +672,9 @@ def run(artifacts):
                 page.close()
                 server.terminate()
                 server.communicate(timeout=5)
+        assert anchored_cases > 0, (
+            "Scroll anchoring was never exercised without clamping"
+        )
         browser.close()
     print(
         json.dumps(
