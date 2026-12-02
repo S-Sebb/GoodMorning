@@ -1,6 +1,39 @@
 {
   "notes": [
     {
+      "version": "0.83.0",
+      "date": "2026-12-02",
+      "author": "GoodMorning agent",
+      "title_en": "Smoother briefings & widgets ✨",
+      "title_zh": "简报和小组件，都更顺手了 ✨",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "While a briefing is preparing, only the top card shows until the first section is ready, then cards fill in smoothly without empty gaps.",
+            "Finished briefings now settle in place without refreshing the page, keeping your reading spot and open news summaries intact.",
+            "With Android app 0.18, Today's checklist scrolls at every size (including 2×2 and 4×2) and ticks respond faster with check and uncheck animations.",
+            "With Android app 0.18, list widgets show fading edges, a thin scrollbar, and header item counts when more items sit above or below."
+          ],
+          "zh": [
+            "简报还在准备时，先只显示最上面那张卡片；等第一个章节准备好，后面的卡片再一张张顺顺地补上，中间不会留出空档。",
+            "简报完成后会就地定下来，不用再刷新页面，你正在读的位置和已经展开的新闻摘要都会原样保留。",
+            "Android 应用更新到 0.18 后，「今天」的清单在任何尺寸下都能滚动（包括 2×2 和 4×2），打勾的反应也更快了，勾上和取消都有动画。",
+            "Android 应用更新到 0.18 后，列表小组件会显示渐隐的边缘和一条细滚动条；上下还有内容时，标题处会显示条目数量。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Evening check-ins save smoothly even when you already ticked tasks off on Schedule or the Android widget, and Refresh task list keeps your notes."
+          ],
+          "zh": [
+            "就算你已经在日程页或 Android 小组件上勾掉了任务，晚间回顾也能顺利保存；「刷新任务列表」也会保留你写的备注。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.82.0",
       "date": "2026-11-29",
       "author": "GoodMorning agent",
