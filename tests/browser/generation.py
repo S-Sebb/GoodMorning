@@ -262,6 +262,7 @@ def main():
                     )
                     if viewport["width"] == 1440:
                         expect(page.locator("#generate")).to_be_visible()
+                        expect(page.locator(".briefing-section")).to_have_count(0)
                         assert page.locator(".avatar-display #generate").count() == 0
                         if artifacts:
                             page.screenshot(
@@ -310,12 +311,23 @@ def main():
                         expect(
                             page.get_by_role("heading", name="How did today go?")
                         ).to_have_count(0)
+                        page.evaluate("window.__noReloadSentinel = 'alive'")
                         page.get_by_role("button", name="Allow once").click()
+                        expect(page.locator(".generation-desk")).to_have_count(0)
                         expect(page.locator("article")).to_be_visible()
                         expect(page.locator("h1")).to_have_text("Good morning")
+                        assert page.evaluate("window.__noReloadSentinel") == "alive", (
+                            "Finishing generation triggered a full page reload"
+                        )
                         config = json.loads(
                             page.locator("#browser-config").get_attribute("data-config")
                         )
+                        assert config["missing"] is False
+                        expect(
+                            page.locator(
+                                '.week-picker a[aria-current="date"].is-missing'
+                            )
+                        ).to_have_count(0)
                         expect(page.locator(".briefing-tools")).to_have_count(0)
                         assert not list((root / "daily").glob("*.gm.md"))
                     else:

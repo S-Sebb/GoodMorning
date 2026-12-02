@@ -688,6 +688,33 @@ class LiveTests(unittest.TestCase):
         )
         self.assertNotIn("model", self.chamber.calls[0][1])
         self.assertNotIn("variant", self.chamber.calls[0][1])
+
+    def test_unprepared_page_hides_sections_and_preview_returns_plan_chips(self):
+        """Before section 1 is ready, the initial page renders no placeholder sections; preview returns real plan chips (#445)."""
+        from goodmorning.briefings.briefing_stream import publish
+
+        page = self.app.page("2026-10-10", "gm", False).decode()
+        self.assertIn('class="plan-chips"', page)
+        self.assertNotIn('class="briefing-section', page)
+        self.assertNotIn('data-pending="true"', page)
+        job = self.start()
+        plan = [["weather", "Weather"], ["news", "Yesterday’s news"]]
+        publish(
+            self.root,
+            job,
+            {"v": 1, "greeting": "Morning.", "opening": "Opening.", "sections": []},
+            plan,
+        )
+        first = self.app.preview(job, after=-1)
+        self.assertIn("sections", first)
+        self.assertIn("chips", first)
+        self.assertIn('data-section="section-1"', first["chips"])
+        self.assertIn('data-section="section-2"', first["chips"])
+        self.assertEqual(first["resolved"], 0)
+        self.assertEqual(first["changes"], [])
+        later = self.app.preview(job, after=0)
+        self.assertNotIn("sections", later)
+        self.assertNotIn("chips", later)
         from goodmorning.web.models import DEFAULT, session_payload
 
         self.assertIn(

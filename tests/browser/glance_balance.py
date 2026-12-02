@@ -1174,114 +1174,253 @@ def placeholder_grid(page, kind, where, width, failures):
 
 
 def card_while_prepared(browser, app, runtime, url, screens, failures):
-    """Before the briefing exists and while it is actively generating, the placeholder grid matches the
-    finished layout with no empty cells and the app card stays last."""
-    original_control = app.chamber.control
+    """Before generation starts and before the first section arrives, zero section cards show and the app
+    card stays last (#445). Once section 1 arrives, the balanced placeholder grid reveals smoothly in place
+    with no empty cells (#439), and finishing transitions in place without reloading (#446)."""
+    from goodmorning.briefings.briefing_stream import DEFAULT_PLANS, publish
 
-    def busy_control(action, **body):
+    original_control = app.chamber.control
+    busy = {"flag": True}
+
+    def controlled(action, **body):
         if action == "session.status":
-            return {"sessionStatus": {"type": "busy"}}
+            return {"sessionStatus": {"type": "busy" if busy["flag"] else "idle"}}
         return original_control(action, **body)
 
-    app.chamber.control = busy_control
+    app.chamber.control = controlled
     try:
         for kind in ("gm", "gn"):
+            busy["flag"] = True
             source_path(runtime, DAY, kind).unlink(missing_ok=True)
-            for state in ("not generated", "generating"):
-                for width in (1480, 1440, 390):
-                    page = browser.new_page(
-                        reduced_motion="reduce",
-                        viewport={"width": width, "height": 900},
+            app.jobs.pop(DAY + "." + kind, None)
+            app.save_jobs()
+
+            # 1. Not generated: no section cards rendered, mobile Sections hidden, app card last.
+            for width in (1480, 1440, 390):
+                page = browser.new_page(
+                    reduced_motion="reduce",
+                    viewport={"width": width, "height": 900},
+                )
+                errors = []
+                page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
+                page.goto(url + kind)
+                page.wait_for_function(SETTLED, timeout=3000)
+                page.locator("#generate").wait_for(state="visible")
+                where = f"{kind} not generated {width}px"
+                if page.locator(".briefing-section").count() != 0:
+                    failures.append(f"{where}: section cards shown before generation")
+                if page.locator("#mobile-sections").is_visible():
+                    failures.append(f"{where}: mobile Sections button visible")
+                if not page.locator(".plan-chips").is_visible():
+                    failures.append(f"{where}: plan chips hidden")
+                card_last(page, where, failures)
+                if screens and width in (1480, 390):
+                    page.screenshot(
+                        path=screens / f"not-generated-{kind}-{width}.png",
+                        full_page=True,
                     )
-                    errors = []
-                    page.on(
-                        "pageerror", lambda err, errors=errors: errors.append(str(err))
+                if errors:
+                    failures.append(f"{where}: page errors {errors}")
+                page.close()
+
+            # 2. Generating (resolved == 0): still zero section cards, chip 1 highlighted.
+            live_pages = {}
+            for width in (1480, 1440, 390):
+                page = browser.new_page(
+                    reduced_motion="reduce",
+                    viewport={"width": width, "height": 900},
+                )
+                errors = []
+                page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
+                page.goto(url + kind)
+                page.wait_for_function(SETTLED, timeout=3000)
+                if width == 1480:
+                    page.locator("#generate").click()
+                page.locator("#generation").wait_for(state="visible")
+                page.locator(".plan-chips li.is-working").wait_for(
+                    state="visible", timeout=5000
+                )
+                where = f"{kind} generating {width}px"
+                if page.locator(".briefing-section").count() != 0:
+                    failures.append(
+                        f"{where}: section cards shown before first ready section"
                     )
-                    page.goto(url + kind)
-                    page.wait_for_function(SETTLED, timeout=3000)
-                    if state == "generating" and width == 1480:
-                        page.locator("#generate").click()
+                if page.locator("#mobile-sections").is_visible():
+                    failures.append(f"{where}: mobile Sections button visible")
+                card_last(page, where, failures)
+                if screens and width in (1480, 390):
+                    page.screenshot(
+                        path=screens / f"generating-{kind}-{width}.png",
+                        full_page=True,
+                    )
+                page.evaluate("window.__noReload = 'alive'")
+                hero_y = page.locator(".hero-stage").bounding_box()["y"]
+                live_pages[width] = (page, errors, hero_y)
+
+            # 3. First section arrives: balanced grid reveals smoothly in place without reload or top jump.
+            job_id = app.jobs[DAY + "." + kind]["id"]
+            first_doc = {
+                "v": 2,
+                "lang": "en",
+                "greeting": "No appointments saved, cool and dry"
+                if kind == "gm"
+                else "Design review and workshop overlap at 14:30",
+                "opening": "Good morning, Alex."
+                if kind == "gm"
+                else "Good evening, Alex.",
+                "sections": [],
+            }
+            publish(runtime, job_id, first_doc, DEFAULT_PLANS[kind])
+            first_doc = {
+                **first_doc,
+                "sections": [
+                    weather_section()
+                    if kind == "gm"
+                    else [
+                        "today",
+                        [
+                            [
+                                "p",
+                                "Two tasks wrapped up before dinner; one stays open for tomorrow.",
+                            ]
+                        ],
+                    ]
+                ],
+            }
+            publish(runtime, job_id, first_doc)
+
+            for width in (1480, 1440, 390):
+                page, errors, hero_y_before = live_pages[width]
+                page.evaluate("void poll()")
+                page.locator("#section-1:not([data-pending])").wait_for(
+                    state="visible", timeout=5000
+                )
+                where = f"{kind} first-section {width}px"
+                if page.evaluate("window.__noReload") != "alive":
+                    failures.append(f"{where}: revealing first section reloaded page")
+                hero_y_after = page.locator(".hero-stage").bounding_box()["y"]
+                if abs(hero_y_after - hero_y_before) > 1:
+                    failures.append(
+                        f"{where}: hero jumped from {hero_y_before} to {hero_y_after}"
+                    )
+                if (
                     page.locator(
-                        "#generation" if state == "generating" else "#generate"
-                    ).wait_for(state="visible")
-                    where = f"{kind} {state} {width}px"
-                    if state == "generating":
-                        page.locator(".briefing-section.is-working").wait_for(
-                            state="visible", timeout=5000
+                        '.plan-chips li[data-section="section-2"].is-working'
+                    ).count()
+                    != 1
+                ):
+                    failures.append(
+                        f"{where}: section-2 chip not marked working after section 1"
+                    )
+                if page.locator("#section-2.is-working").count() != 1:
+                    failures.append(
+                        f"{where}: section-2 card not marked working after section 1"
+                    )
+                placeholder_grid(page, kind, where, width, failures)
+                card_last(page, where, failures)
+                if screens and width in (1480, 390):
+                    page.screenshot(
+                        path=screens / f"first-section-{kind}-{width}.png",
+                        full_page=True,
+                    )
+                if kind == "gm" and width == 1440:
+                    # Skipping Reminders (as browser.js does for skipped sections) clears data-pending and keeps columns level.
+                    page.evaluate("""() => {
+                        const sec = document.querySelector('#section-5');
+                        sec.hidden = true;
+                        sec.removeAttribute('data-pending');
+                        sec.removeAttribute('aria-busy');
+                        if (sec.parentElement.classList.contains('section-entry')) sec.parentElement.hidden = true;
+                        document.dispatchEvent(new Event('briefing:updated'));
+                    }""")
+                    bottoms = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
+                        const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+                        return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
+                    })""")
+                    if abs(bottoms[0] - bottoms[1]) > 2:
+                        failures.append(
+                            f"{where} after skipping Reminders: column bottoms {bottoms} differ"
                         )
-                        if page.locator(".briefing-section.is-stopped").count():
-                            failures.append(
-                                f"{where}: generating job stopped instead of running"
-                            )
-                    placeholder_grid(page, kind, where, width, failures)
-                    card_last(page, where, failures)
-                    if screens and width in (1480, 390):
-                        page.screenshot(
-                            path=screens
-                            / f"{state.replace(' ', '-')}-{kind}-{width}.png",
-                            full_page=True,
+                    # Resizing across the breakpoint and back keeps balance and produces no errors.
+                    page.set_viewport_size({"width": 390, "height": 900})
+                    page.wait_for_timeout(350)
+                    page.set_viewport_size({"width": 1440, "height": 900})
+                    page.wait_for_timeout(350)
+                    resized = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
+                        const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+                        return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
+                    })""")
+                    if abs(resized[0] - resized[1]) > 2:
+                        failures.append(
+                            f"{where} after resize round-trip: column bottoms {resized} differ"
                         )
-                    if kind == "gm" and state == "generating" and width == 1480:
-                        # Skipping Reminders (as browser.js does for skipped sections) clears data-pending and keeps columns level.
-                        page.evaluate("""() => {
-                            const sec = document.querySelector('#section-5');
-                            sec.hidden = true;
+                    # Once remaining sections resolve, no data-pending remains and an empty skipped band/column stays collapsed.
+                    resolved_check = page.evaluate("""() => {
+                        const wx = document.querySelector('#section-1');
+                        wx.hidden = true;
+                        wx.removeAttribute('data-pending');
+                        wx.removeAttribute('aria-busy');
+                        if (wx.parentElement.classList.contains('section-entry')) wx.parentElement.hidden = true;
+                        for (const sec of document.querySelectorAll('.briefing-section[data-pending]')) {
                             sec.removeAttribute('data-pending');
                             sec.removeAttribute('aria-busy');
-                            if (sec.parentElement.classList.contains('section-entry')) sec.parentElement.hidden = true;
-                            document.dispatchEvent(new Event('briefing:updated'));
-                        }""")
-                        bottoms = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
-                            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
-                            return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
-                        })""")
-                        if abs(bottoms[0] - bottoms[1]) > 2:
-                            failures.append(
-                                f"{where} after skipping Reminders: column bottoms {bottoms} differ"
-                            )
-                        # Resizing across the breakpoint and back keeps balance and produces no errors.
-                        page.set_viewport_size({"width": 390, "height": 900})
-                        page.wait_for_timeout(350)
-                        page.set_viewport_size({"width": 1480, "height": 900})
-                        page.wait_for_timeout(350)
-                        resized = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
-                            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
-                            return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
-                        })""")
-                        if abs(resized[0] - resized[1]) > 2:
-                            failures.append(
-                                f"{where} after resize round-trip: column bottoms {resized} differ"
-                            )
-                        # Once remaining sections resolve, no data-pending remains and an empty skipped band/column stays collapsed.
-                        resolved_check = page.evaluate("""() => {
-                            const wx = document.querySelector('#section-1');
-                            wx.hidden = true;
-                            wx.removeAttribute('data-pending');
-                            wx.removeAttribute('aria-busy');
-                            if (wx.parentElement.classList.contains('section-entry')) wx.parentElement.hidden = true;
-                            for (const sec of document.querySelectorAll('.briefing-section[data-pending]')) {
-                                sec.removeAttribute('data-pending');
-                                sec.removeAttribute('aria-busy');
-                            }
-                            const grid = document.querySelector('.glance-grid');
-                            const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
-                            return {
-                                pending: grid.querySelectorAll('[data-pending]').length,
-                                align: getComputedStyle(grid).alignItems,
-                                bandDisplay: getComputedStyle(band).display,
-                            };
-                        }""")
-                        if resolved_check != {
-                            "pending": 0,
-                            "align": "start",
-                            "bandDisplay": "none",
-                        }:
-                            failures.append(
-                                f"{where} after resolve with skipped band: {resolved_check}"
-                            )
+                        }
+                        const grid = document.querySelector('.glance-grid');
+                        const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
+                        return {
+                            pending: grid.querySelectorAll('[data-pending]').length,
+                            align: getComputedStyle(grid).alignItems,
+                            bandDisplay: getComputedStyle(band).display,
+                        };
+                    }""")
+                    if resolved_check != {
+                        "pending": 0,
+                        "align": "start",
+                        "bandDisplay": "none",
+                    }:
+                        failures.append(
+                            f"{where} after resolve with skipped band: {resolved_check}"
+                        )
+                if width == 1440:
                     if errors:
                         failures.append(f"{where}: page errors {errors}")
                     page.close()
+
+            # 4. Finish in place without reload (#446): verify desktop 1480px and mobile 390px.
+            (runtime / "browser-jobs" / (job_id + ".preview.json")).unlink(
+                missing_ok=True
+            )
+            install(runtime, "owner" if kind == "gm" else "evening")
+            busy["flag"] = False
+            for width in (1480, 390):
+                page, errors, _ = live_pages[width]
+                page.evaluate("void poll()")
+                page.locator(".generation-desk").wait_for(
+                    state="detached", timeout=5000
+                )
+                where = f"{kind} finished-in-place {width}px"
+                if page.evaluate("window.__noReload") != "alive":
+                    failures.append(f"{where}: finishing generation reloaded page")
+                if page.locator(".plan-chips").count() != 0:
+                    failures.append(f"{where}: plan chips remained after finish")
+                if (
+                    page.locator(
+                        '.week-picker a[aria-current="date"].is-missing'
+                    ).count()
+                    != 0
+                ):
+                    failures.append(f"{where}: today pill still marked missing")
+                if width > 900:
+                    check(page, where, failures)
+                card_last(page, where, failures)
+                if screens:
+                    page.screenshot(
+                        path=screens / f"finished-in-place-{kind}-{width}.png",
+                        full_page=True,
+                    )
+                if errors:
+                    failures.append(f"{where}: page errors {errors}")
+                page.close()
     finally:
         app.chamber.control = original_control
 

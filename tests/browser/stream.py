@@ -136,6 +136,8 @@ def run(artifacts):
                     try:
                         page.goto(address + f"/{kind}")
                         expect(page.locator("#generate")).to_be_visible()
+                        expect(page.locator(".briefing-section")).to_have_count(0)
+                        expect(page.locator("#mobile-sections")).to_be_hidden()
                         page.locator("#generate").click()
                         expect(
                             page.get_by_role("heading", name="How did today go?")
@@ -193,27 +195,17 @@ def run(artifacts):
                             str(plan_file),
                         )
                         expect(page.locator("h1")).to_have_text(document["greeting"])
-                        expect(
-                            page.locator(".briefing-section[data-pending]")
-                        ).to_have_count(len(plan))
-                        expect(
-                            page.locator(".briefing-section.is-working")
-                        ).to_have_count(1)
-                        page.emulate_media(reduced_motion="reduce")
-                        assert (
-                            page.locator(
-                                ".is-working .loader-scene .a1"
-                            ).first.evaluate("el => getComputedStyle(el).animationName")
-                            == "none"
+                        # Sections stay hidden until the first ready section arrives (#445).
+                        expect(page.locator(".briefing-section")).to_have_count(0)
+                        expect(page.locator("#mobile-sections")).to_be_hidden()
+                        expect(page.locator(".plan-chips li")).to_have_count(len(plan))
+                        expect(page.locator(".plan-chips li.is-working")).to_have_count(
+                            1
                         )
-                        assert (
-                            page.locator(".is-working .skeleton-lines").evaluate(
-                                "el => getComputedStyle(el).animationName"
-                            )
-                            == "none"
-                        )
-                        page.emulate_media(reduced_motion="no-preference")
-                        screenshot("section-loaders")
+                        hero_top_before = page.locator(".hero-stage").bounding_box()[
+                            "y"
+                        ]
+                        screenshot("before-first-section")
                         first_block = (
                             [
                                 "weather",
@@ -332,13 +324,51 @@ def run(artifacts):
                                     )
                                 ).to_contain_text("Synthetic untimed work")
                             if index == 0:
-                                page.locator("#section-1").scroll_into_view_if_needed()
-                                page.evaluate(
-                                    'window.firstPublished = document.querySelector("#section-1")'
+                                hero_top_after = page.locator(
+                                    ".hero-stage"
+                                ).bounding_box()["y"]
+                                assert abs(hero_top_after - hero_top_before) < 1, (
+                                    hero_top_before,
+                                    hero_top_after,
                                 )
                                 expect(
                                     page.locator(".briefing-section[data-pending]")
                                 ).to_have_count(len(plan) - 1)
+                                expect(
+                                    page.locator(".briefing-section.is-working")
+                                ).to_have_count(1)
+                                expect(
+                                    page.locator(".plan-chips li.is-done")
+                                ).to_have_count(1)
+                                expect(
+                                    page.locator(".plan-chips li.is-working")
+                                ).to_have_count(1)
+                                if width < 700:
+                                    expect(
+                                        page.locator("#mobile-sections")
+                                    ).to_be_visible()
+                                page.emulate_media(reduced_motion="reduce")
+                                assert (
+                                    page.locator(
+                                        ".is-working .loader-scene .a1"
+                                    ).first.evaluate(
+                                        "el => getComputedStyle(el).animationName"
+                                    )
+                                    == "none"
+                                )
+                                assert (
+                                    page.locator(
+                                        ".is-working .skeleton-lines"
+                                    ).evaluate(
+                                        "el => getComputedStyle(el).animationName"
+                                    )
+                                    == "none"
+                                )
+                                page.emulate_media(reduced_motion="no-preference")
+                                page.locator("#section-1").scroll_into_view_if_needed()
+                                page.evaluate(
+                                    'window.firstPublished = document.querySelector("#section-1")'
+                                )
                                 screenshot("first-section-readable")
                                 (root / "ask").write_text("ask")
                                 expect(
@@ -429,6 +459,25 @@ def run(artifacts):
                                     change["index"] >= item["_after"]
                                     for change in item["changes"]
                                 )
+                        # Finish in place without reloading, keeping reading position anchored (#446).
+                        page.evaluate("window.__noReloadSentinel = 'alive'")
+                        anchor_info = page.evaluate("""() => {
+                            const secs = [...document.querySelectorAll('.briefing-section:not([hidden])')]
+                                .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+                            const target = secs[Math.min(1, secs.length - 1)];
+                            if (!target) return null;
+                            target.scrollIntoView({ behavior: 'instant', block: 'start' });
+                            const topmost = [...document.querySelectorAll('.briefing-section:not([hidden])')]
+                                .map(s => ({ s, rect: s.getBoundingClientRect() }))
+                                .filter(({ rect }) => rect.bottom > 40 && rect.top < window.innerHeight)
+                                .sort((a, b) => a.rect.top - b.rect.top)[0];
+                            if (!topmost) return null;
+                            return {
+                                scrollY: window.scrollY,
+                                name: topmost.s.querySelector('.section-name')?.textContent.trim() || '',
+                                top: topmost.rect.top,
+                            };
+                        }""")
                         command(
                             "state",
                             "--today",
@@ -443,6 +492,8 @@ def run(artifacts):
                             "--json",
                         )
                         (root / "stop").write_text("stop")
+                        expect(page.locator(".generation-desk")).to_have_count(0)
+                        expect(page.locator(".plan-chips")).to_have_count(0)
                         expect(page.locator(".briefing-tools")).to_have_count(0)
                         expect(page.locator(".preview-notice")).to_have_count(0)
                         expect(page.locator(".briefing-section")).to_have_count(
@@ -451,6 +502,41 @@ def run(artifacts):
                         expect(page.locator(".flexible-schedule")).to_contain_text(
                             "Synthetic untimed work"
                         )
+                        expect(page.locator(".hero-meta .prepared")).to_be_visible()
+                        expect(
+                            page.locator(
+                                '.week-picker a[aria-current="date"].is-missing'
+                            )
+                        ).to_have_count(0)
+                        assert page.evaluate("window.__noReloadSentinel") == "alive", (
+                            "Finishing generation triggered a full page reload"
+                        )
+                        finished_config = json.loads(
+                            page.locator("#browser-config").get_attribute("data-config")
+                        )
+                        assert finished_config["missing"] is False
+                        if anchor_info and anchor_info["scrollY"] > 2:
+                            after_anchor = page.evaluate(
+                                """name => {
+                                    const matched = [...document.querySelectorAll('.briefing-section:not([hidden])')]
+                                        .find(s => (s.querySelector('.section-name')?.textContent.trim() || '') === name);
+                                    return matched ? {
+                                        top: matched.getBoundingClientRect().top,
+                                        scrollY: window.scrollY,
+                                        maxScroll: document.documentElement.scrollHeight - window.innerHeight,
+                                    } : null;
+                                }""",
+                                anchor_info["name"],
+                            )
+                            assert after_anchor is not None
+                            if (
+                                0
+                                < after_anchor["scrollY"]
+                                < after_anchor["maxScroll"] - 1
+                            ):
+                                assert (
+                                    abs(after_anchor["top"] - anchor_info["top"]) <= 2
+                                ), (anchor_info, after_anchor)
                         assert not (
                             root / "browser-jobs" / (job + ".preview.json")
                         ).exists()
@@ -467,6 +553,9 @@ def run(artifacts):
                         page.emulate_media(reduced_motion="reduce")
                         assert page.evaluate(
                             '[...document.getAnimations()].every(a => a.playState !== "running")'
+                        )
+                        page.evaluate(
+                            "window.scrollTo({ top: 0, behavior: 'instant' })"
                         )
                         screenshot("completed-save")
                         results.append(
@@ -485,6 +574,102 @@ def run(artifacts):
                         page.close()
                         server.terminate()
                         server.communicate(timeout=5)
+        # Edge case (#445): when section 1 is skipped, keep sections hidden until the first ready section arrives.
+        with tempfile.TemporaryDirectory(
+            dir=TEMP_ROOT, prefix="gm-stream-skip-first-"
+        ) as directory:
+            root = Path(directory)
+            (root / "profile.md").write_text(
+                "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n"
+            )
+            (root / "daily").mkdir()
+            server = subprocess.Popen(
+                [sys.executable, __file__, "--serve", directory],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            address = (
+                server.stdout.readline().strip().removeprefix("Private live viewer: ")
+            )
+            page = browser.new_page(
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                page.goto(address + "/gm")
+                page.locator("#generate").click()
+                expect(
+                    page.get_by_role("heading", name="How did today go?")
+                ).to_be_visible()
+                page.get_by_text("No completion report", exact=True).click()
+                page.get_by_role("button", name="Send answer").click()
+                page.get_by_role("button", name="Allow once").click()
+                expect(page.locator("#agent-questions")).to_be_empty()
+                date = json.loads(
+                    page.locator("#browser-config").get_attribute("data-config")
+                )["date"]
+                job = json.loads((root / "browser-jobs/jobs.json").read_text())[
+                    date + ".gm"
+                ]["id"]
+                plan = [["nice-to-do", "Nice-to-do"], ["schedule", "Schedule"]]
+                draft, plan_file = root / "draft.json", root / "plan.json"
+                document = {
+                    "v": 1,
+                    "greeting": "Morning skip test.",
+                    "opening": "Testing skipped first section.",
+                    "sections": [],
+                }
+                draft.write_text(json.dumps(document))
+                plan_file.write_text(json.dumps(plan))
+
+                def run_stream(*args):
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(REPO / "scripts/goodmorning.py"),
+                            "stream",
+                            "--secretary-dir",
+                            directory,
+                            "--job",
+                            job,
+                            *args,
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    assert res.returncode == 0, res.stdout + res.stderr
+
+                run_stream("--answer-file", str(draft), "--plan-file", str(plan_file))
+                expect(page.locator("h1")).to_have_text("Morning skip test.")
+                expect(page.locator(".briefing-section")).to_have_count(0)
+                run_stream("--skip-next")
+                # Still no ready section: article stays empty and chip 2 becomes active.
+                expect(
+                    page.locator('.plan-chips li[data-section="section-1"]')
+                ).to_be_hidden()
+                expect(
+                    page.locator('.plan-chips li[data-section="section-2"].is-working')
+                ).to_have_count(1)
+                expect(page.locator(".briefing-section")).to_have_count(0)
+                # Now section 2 becomes ready: article reveals cleanly with section 1 hidden.
+                document["sections"].append(
+                    ["schedule", [["p", "No appointments today."]], "", "Schedule"]
+                )
+                draft.write_text(json.dumps(document))
+                run_stream("--answer-file", str(draft))
+                expect(page.locator("#section-2")).to_be_visible()
+                expect(page.locator("#section-2")).not_to_have_attribute(
+                    "data-pending", "true"
+                )
+                expect(page.locator("#section-1")).to_be_hidden()
+                assert not errors, errors
+            finally:
+                page.close()
+                server.terminate()
+                server.communicate(timeout=5)
         browser.close()
     print(
         json.dumps(

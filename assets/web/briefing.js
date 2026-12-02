@@ -290,7 +290,8 @@ function refreshBriefing() {
       section.before(frame); frame.append(section);
     }
     if (!observedFrames.has(frame)) {
-      entryObserver?.observe(frame);
+      if (section.hasAttribute('data-settled-section')) section.removeAttribute('data-settled-section');
+      else entryObserver?.observe(frame);
       observedFrames.add(frame);
     }
   });

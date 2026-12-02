@@ -37,6 +37,7 @@ from goodmorning.briefings.briefing_web import (
     build,
     edition,
     open_count,
+    plan_chips,
     preview_shell,
     section_body,
     section_markup,
@@ -1559,6 +1560,7 @@ class BrowserApp:
         }
         if after == -1:
             result["sections"] = preview_shell(plan, kind=job["kind"])
+            result["chips"] = plan_chips(plan, False, job["kind"])
         return result
 
     def image_revision(self, job):

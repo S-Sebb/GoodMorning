@@ -9,6 +9,11 @@ let polling = false;
 let previewRevision = null;
 let imageRevision = null;
 let resolvedSections = -1;
+let previewInitialized = false;
+let sectionsRevealed = false;
+let pendingShell = null;
+const skippedSections = new Set();
+let finishing = false;
 let briefingRequestLanguage = null;
 let pendingBriefingMutations = 0;
 let queuedBriefing = null;
@@ -82,41 +87,347 @@ function fragment(markup) {
   return template.content;
 }
 
+function sectionKey(section) {
+  const tag = [...section.classList].find(
+    name => !['briefing-section', 'is-working', 'is-waiting', 'is-stopped', 'is-current', 'arriving'].includes(name)
+      && !name.startsWith('rank-')
+  ) || '';
+  const name = section.querySelector('.section-name')?.textContent.trim() || '';
+  return `${tag}\0${name}`;
+}
+
+function applySectionChange(root, change, arriving) {
+  const section = root.querySelector(`#section-${change.index + 1}`);
+  if (!section) return;
+  if (change.state === 'skipped') {
+    section.hidden = true;
+    section.removeAttribute('data-pending');
+    section.removeAttribute('aria-busy');
+    if (section.parentElement?.classList.contains('section-entry')) section.parentElement.hidden = true;
+  } else {
+    const ready = fragment(change.html).firstElementChild;
+    section.replaceChildren(...ready.childNodes);
+    section.className = ready.className + (arriving ? ' arriving' : '');
+    section.removeAttribute('data-pending');
+    section.removeAttribute('aria-busy');
+  }
+}
+
 async function updatePreview(state) {
   if (!state.preview_revision || state.preview_revision === previewRevision) return;
   const refreshImages = state.image_revision !== imageRevision;
-  const preview = await api(`/api/jobs/${job}/preview?after=${resolvedSections === -1 ? -1 : refreshImages ? 0 : resolvedSections}`);
+  const after = !previewInitialized ? -1 : refreshImages ? 0 : resolvedSections;
+  const preview = await api(`/api/jobs/${job}/preview?after=${after}`);
   if (!preview.revision) return;
   const article = document.querySelector('article');
   if (!article) return;
-  if (resolvedSections === -1) {
-    article.replaceChildren(fragment(preview.sections));
-    document.querySelector('h1').textContent = preview.greeting;
-    document.querySelector('.subtitle').textContent = preview.opening;
-    document.querySelector('.subtitle').hidden = !preview.opening;
-    document.querySelector('h1').removeAttribute('data-ui-language');
-    document.querySelector('.subtitle').removeAttribute('data-ui-language');
+  if (!previewInitialized) {
+    const heading = document.querySelector('h1');
+    const subtitle = document.querySelector('.subtitle');
+    heading.textContent = preview.greeting;
+    subtitle.textContent = preview.opening;
+    subtitle.hidden = !preview.opening;
+    heading.removeAttribute('data-ui-language');
+    subtitle.removeAttribute('data-ui-language');
     article.lang = preview.lang;
-    document.querySelector('h1').lang = preview.lang;
-    document.querySelector('.subtitle').lang = preview.lang;
+    heading.lang = preview.lang;
+    subtitle.lang = preview.lang;
+    if (preview.chips) {
+      const nextChips = fragment(preview.chips).firstElementChild;
+      const existingChips = document.querySelector('.plan-chips');
+      if (existingChips && nextChips) existingChips.replaceWith(nextChips);
+    }
+    if (preview.sections) pendingShell = preview.sections;
+    previewInitialized = true;
+  } else {
+    const heading = document.querySelector('h1');
+    const subtitle = document.querySelector('.subtitle');
+    if (heading && preview.greeting && heading.textContent !== preview.greeting) heading.textContent = preview.greeting;
+    if (subtitle && preview.opening !== undefined && subtitle.textContent !== preview.opening) {
+      subtitle.textContent = preview.opening;
+      subtitle.hidden = !preview.opening;
+    }
   }
   for (const change of preview.changes) {
-    const section = document.querySelector(`#section-${change.index + 1}`);
-    if (change.state === 'skipped') {
-      section.hidden = true;
-      section.removeAttribute('data-pending'); section.removeAttribute('aria-busy');
-      if (section.parentElement.classList.contains('section-entry')) section.parentElement.hidden = true;
-    } else {
-      const ready = fragment(change.html).firstElementChild;
-      section.replaceChildren(...ready.childNodes);
-      section.className = ready.className + (change.index >= resolvedSections ? ' arriving' : '');
-      section.removeAttribute('data-pending'); section.removeAttribute('aria-busy');
+    if (change.state === 'skipped') skippedSections.add(change.index);
+  }
+  if (!sectionsRevealed) {
+    const hasReady = preview.changes.some(change => change.state === 'ready');
+    if (hasReady) {
+      const shellMarkup = pendingShell || preview.sections;
+      if (shellMarkup) {
+        const shell = fragment(shellMarkup);
+        pendingShell = null;
+        for (const index of skippedSections) applySectionChange(shell, { index, state: 'skipped' }, false);
+        for (const change of preview.changes) {
+          applySectionChange(shell, change, change.index >= resolvedSections);
+        }
+        shell.querySelector('.glance-grid')?.classList.add('is-revealing');
+        article.replaceChildren(shell);
+        sectionsRevealed = true;
+      }
+    }
+  } else {
+    for (const change of preview.changes) {
+      applySectionChange(article, change, change.index >= resolvedSections);
     }
   }
   resolvedSections = preview.resolved;
   previewRevision = preview.revision;
   imageRevision = preview.image_revision;
-  document.dispatchEvent(new Event('briefing:updated'));
+  if (sectionsRevealed) document.dispatchEvent(new Event('briefing:updated'));
+}
+
+function captureReaderState(article) {
+  const shownKeys = new Set(
+    [...article.querySelectorAll('.briefing-section:not([data-pending]):not([hidden])')].map(sectionKey)
+  );
+  const loadedImages = new Map();
+  for (const img of article.querySelectorAll('img[src]')) {
+    const src = img.getAttribute('src');
+    if (src && img.complete && img.naturalWidth > 0 && !loadedImages.has(src)) loadedImages.set(src, img);
+  }
+  const news = article.querySelector('[data-news]');
+  const newsState = news ? {
+    fitUser: news.hasAttribute('data-fit-user'),
+    allOpen: Boolean(news.querySelector(':scope > .news-all')?.open),
+    group: news.querySelector('.filters [aria-pressed="true"]')?.dataset.group ?? '',
+  } : null;
+  const taskGroups = new Map();
+  let tasksFitUser = false;
+  for (const section of article.querySelectorAll('.briefing-section[data-fit-user]')) {
+    const projects = section.querySelectorAll('details.task-project');
+    if (!projects.length) continue;
+    tasksFitUser = true;
+    for (const group of projects) {
+      const name = group.querySelector('.project-name')?.textContent.trim();
+      if (name) taskGroups.set(name, group.open);
+    }
+  }
+  return { shownKeys, loadedImages, newsState, tasksFitUser, taskGroups };
+}
+
+function applyReaderState(root, state) {
+  for (const section of root.querySelectorAll('.briefing-section')) {
+    if (state.shownKeys.has(sectionKey(section))) section.setAttribute('data-settled-section', '');
+  }
+  for (const nextImg of root.querySelectorAll('img[src]')) {
+    const src = nextImg.getAttribute('src');
+    const liveImg = src && state.loadedImages.get(src);
+    if (!liveImg) continue;
+    state.loadedImages.delete(src);
+    for (const attr of ['alt', 'class', 'sizes', 'width', 'height', 'loading', 'decoding']) {
+      const value = nextImg.getAttribute(attr);
+      if (value === null) liveImg.removeAttribute(attr);
+      else if (liveImg.getAttribute(attr) !== value) liveImg.setAttribute(attr, value);
+    }
+    const nextSrcset = nextImg.getAttribute('srcset');
+    if (nextSrcset !== liveImg.getAttribute('srcset')) {
+      if (nextSrcset === null) liveImg.removeAttribute('srcset');
+      else liveImg.setAttribute('srcset', nextSrcset);
+    }
+    nextImg.replaceWith(liveImg);
+  }
+  if (state.newsState) {
+    const nextNews = root.querySelector('[data-news]');
+    if (nextNews) {
+      if (state.newsState.fitUser) nextNews.setAttribute('data-fit-user', '');
+      const library = nextNews.querySelector(':scope > .news-all');
+      if (library && state.newsState.fitUser) library.open = state.newsState.allOpen;
+      if (state.newsState.group) {
+        const filters = nextNews.querySelector('.filters');
+        if (filters) {
+          for (const button of filters.children) {
+            button.setAttribute('aria-pressed', String(button.dataset.group === state.newsState.group));
+          }
+        }
+      }
+    }
+  }
+  if (state.tasksFitUser && state.taskGroups.size) {
+    for (const group of root.querySelectorAll('details.task-project')) {
+      const name = group.querySelector('.project-name')?.textContent.trim();
+      if (name && state.taskGroups.has(name)) {
+        group.open = state.taskGroups.get(name);
+        group.closest('.briefing-section')?.setAttribute('data-fit-user', '');
+      }
+    }
+  }
+}
+
+async function finishInPlace() {
+  if (finishing) return;
+  finishing = true;
+  clearTimeout(pollTimer);
+  try {
+    const targetUrl = config.pinned ? `/d/${config.date}/${config.kind}` : `/${config.kind}`;
+    const response = await fetch(targetUrl, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { Accept: 'text/html' },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const contentType = response.headers.get('Content-Type') || '';
+    if (!contentType.includes('text/html')) throw new Error('Unexpected edition response');
+    const markup = await response.text();
+    const parsed = new DOMParser().parseFromString(markup, 'text/html');
+    const nextConfigEl = parsed.querySelector('#browser-config');
+    const nextConfig = nextConfigEl ? JSON.parse(nextConfigEl.dataset.config) : null;
+    const nextArticle = parsed.querySelector('article');
+    const nextHero = parsed.querySelector('.hero-stage > .hero');
+    const article = document.querySelector('article');
+    const heroStage = document.querySelector('.hero-stage');
+    if (
+      !nextConfig || nextConfig.missing
+      || nextConfig.date !== config.date || nextConfig.kind !== config.kind
+      || !nextArticle || !nextHero || !article || !heroStage
+    ) {
+      throw new Error('Finished edition is not ready');
+    }
+
+    // Anchor the reader's current section before collapsing the top generation card (#446).
+    let anchor = null;
+    if (window.scrollY > 2) {
+      const visible = [...article.querySelectorAll('.briefing-section:not([data-pending]):not([hidden])')]
+        .map(sec => ({ sec, rect: sec.getBoundingClientRect() }))
+        .filter(({ rect }) => rect.bottom > 40 && rect.top < window.innerHeight)
+        .sort((a, b) => a.rect.top - b.rect.top);
+      const current = visible[0];
+      if (current) {
+        anchor = { key: sectionKey(current.sec), id: current.sec.id, top: current.rect.top };
+      }
+    }
+    const readerState = captureReaderState(article);
+
+    // Stop generation timers, polling, and pending prompts.
+    clearTimeout(pollTimer);
+    if (meter.tick) { clearInterval(meter.tick); meter.tick = null; }
+    meter.running = false;
+    queuedBriefing = null;
+    queuedRecovery = null;
+    pruneCheckins([]);
+    const finishedJob = nextConfig.job || job;
+    job = null;
+    regenerationRequest = null;
+    Object.assign(config, nextConfig, { missing: false, job: finishedJob });
+    const configEl = document.querySelector('#browser-config');
+    if (configEl) configEl.dataset.config = JSON.stringify(config);
+
+    // Sync title, navigation, and week-picker pills.
+    const nextTitle = parsed.querySelector('title');
+    if (nextTitle) {
+      document.title = parsed.title;
+      const liveTitle = document.querySelector('title');
+      if (liveTitle) {
+        const uiTitle = nextTitle.getAttribute('data-ui-title');
+        if (uiTitle === null) liveTitle.removeAttribute('data-ui-title');
+        else liveTitle.setAttribute('data-ui-title', uiTitle);
+      }
+    }
+    const liveWeek = document.querySelector('.week-picker');
+    const nextWeek = parsed.querySelector('.week-picker');
+    if (liveWeek && nextWeek) {
+      liveWeek.replaceChildren(...[...nextWeek.childNodes].map(node => document.importNode(node, true)));
+    }
+    const liveSwitch = document.querySelector('.edition-switch');
+    const nextSwitch = parsed.querySelector('.edition-switch');
+    if (liveSwitch && nextSwitch && !liveSwitch.classList.contains('page-bar-sliding')) {
+      liveSwitch.replaceChildren(...[...nextSwitch.childNodes].map(node => document.importNode(node, true)));
+    }
+
+    // Update hero heading, opening, and metadata in place while keeping the live avatar node.
+    const liveH1 = heroStage.querySelector('.hero h1');
+    const nextH1 = nextHero.querySelector('h1');
+    if (liveH1 && nextH1) {
+      liveH1.replaceChildren(...[...nextH1.childNodes].map(node => document.importNode(node, true)));
+      liveH1.removeAttribute('data-ui-language');
+      liveH1.setAttribute('data-content', '');
+      const lang = nextH1.getAttribute('lang');
+      if (lang) liveH1.lang = lang;
+    }
+    const liveSubtitle = heroStage.querySelector('.hero .subtitle');
+    const nextSubtitle = nextHero.querySelector('.subtitle');
+    if (liveSubtitle && nextSubtitle) {
+      liveSubtitle.replaceChildren(...[...nextSubtitle.childNodes].map(node => document.importNode(node, true)));
+      liveSubtitle.removeAttribute('data-ui-language');
+      liveSubtitle.setAttribute('data-content', '');
+      liveSubtitle.hidden = nextSubtitle.hidden || !nextSubtitle.textContent.trim();
+      const lang = nextSubtitle.getAttribute('lang');
+      if (lang) liveSubtitle.lang = lang;
+    }
+    const liveMeta = heroStage.querySelector('.hero .hero-meta');
+    const nextMeta = nextHero.querySelector('.hero-meta');
+    if (liveMeta && nextMeta) {
+      const existingActions = liveMeta.querySelector('.briefing-actions');
+      const items = [];
+      for (const child of nextMeta.children) {
+        if (child.classList.contains('briefing-actions') && existingActions) {
+          const button = existingActions.querySelector('#regenerate');
+          if (button) {
+            button.hidden = false;
+            button.disabled = false;
+            button.title = '';
+          }
+          items.push(existingActions);
+        } else {
+          items.push(document.importNode(child, true));
+        }
+      }
+      liveMeta.replaceChildren(...items);
+    }
+    if (parsed.querySelector('#regenerate-dialog') && !document.querySelector('#regenerate-dialog')) {
+      document.body.append(document.importNode(parsed.querySelector('#regenerate-dialog'), true));
+    }
+    for (const id of ['regeneration-status', 'regeneration-error']) {
+      if (parsed.querySelector('#' + id) && !document.querySelector('#' + id)) {
+        article.before(document.importNode(parsed.querySelector('#' + id), true));
+      }
+    }
+    wireRegenerate();
+
+    // Remove the generation desk, plan chips, and prompt container to reveal the finished header.
+    heroStage.querySelector('.generation-desk')?.remove();
+    heroStage.querySelector('.plan-chips')?.remove();
+    document.querySelector('#agent-questions')?.remove();
+
+    // Apply the finished edition sections and preserve loaded images and reader toggles.
+    const imported = document.createDocumentFragment();
+    for (const node of nextArticle.childNodes) imported.append(document.importNode(node, true));
+    applyReaderState(imported, readerState);
+    for (const attr of ['lang', 'aria-label', 'data-ui-aria-label']) {
+      const value = nextArticle.getAttribute(attr);
+      if (value === null) article.removeAttribute(attr);
+      else article.setAttribute(attr, value);
+    }
+    article.removeAttribute('data-ui-language');
+    article.setAttribute('data-content', '');
+    article.replaceChildren(imported);
+    sectionsRevealed = true;
+    pendingShell = null;
+
+    if (typeof goodmorningLanguage === 'string' && parsed.documentElement.lang !== goodmorningLanguage && typeof applyWebsiteLanguage === 'function') {
+      applyWebsiteLanguage(goodmorningLanguage);
+    }
+
+    // Place columns synchronously and re-initialize briefing.js / idea-cards.js before restoring scroll.
+    document.dispatchEvent(new Event('briefing:updated'));
+    document.dispatchEvent(new Event('activity:refresh'));
+
+    if (anchor) {
+      const matched = [...article.querySelectorAll('.briefing-section:not([hidden])')]
+        .find(sec => sectionKey(sec) === anchor.key)
+        || (anchor.id && article.querySelector('#' + CSS.escape(anchor.id)));
+      if (matched) {
+        const delta = matched.getBoundingClientRect().top - anchor.top;
+        if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: 'instant' });
+      }
+    }
+
+    try { navigator.serviceWorker?.controller?.postMessage({ type: 'refresh-offline' }); }
+    catch { /* Offline cache refresh is best-effort. */ }
+  } catch {
+    location.reload();
+  }
 }
 
 // The bar eases to the server's position, then creeps toward the current step's
@@ -136,13 +447,17 @@ function showMeter(state) {
 
 function stepMeter() {
   const bar = document.querySelector('#generation-progress');
+  if (!bar) {
+    if (meter.tick) { clearInterval(meter.tick); meter.tick = null; }
+    return;
+  }
   // Never moves backwards: a pause keeps the bar where it was.
   if (calm.matches || meter.shown < meter.target - 30) meter.shown = Math.max(meter.shown, meter.target);
   else if (meter.shown < meter.target) meter.shown = Math.min(meter.target, meter.shown + Math.max(.2, (meter.target - meter.shown) * .25));
   else if (meter.running && meter.shown < meter.cap) meter.shown += (meter.cap - meter.shown) / 120;
   bar.value = meter.shown;
   const clock = document.querySelector('#generation-elapsed');
-  if (meter.elapsed === null) { clock.textContent = ''; return; }
+  if (!clock || meter.elapsed === null) { if (clock) clock.textContent = ''; return; }
   const seconds = meter.elapsed + Math.floor((performance.now() - meter.at) / 1000);
   const time = seconds < 60 ? browserT('{seconds} s', {seconds})
     : browserT('{minutes} min {seconds} s', {minutes: Math.floor(seconds / 60), seconds: String(seconds % 60).padStart(2, '0')});
@@ -150,14 +465,30 @@ function stepMeter() {
 }
 
 function sectionActivity(state) {
-  const pending = [...document.querySelectorAll('.briefing-section[data-pending]:not([hidden])')];
+  const pending = [...document.querySelectorAll('.briefing-section[data-pending]:not([hidden])')]
+    .sort((a, b) => Number(a.id.slice(8)) - Number(b.id.slice(8)));
   const running = ['running', 'starting'].includes(state.state);
-  document.querySelectorAll('.plan-chips li').forEach(chip => {
-    const section = document.querySelector('#' + chip.dataset.section);
-    chip.classList.toggle('is-done', Boolean(section && !section.hasAttribute('data-pending')));
-    chip.classList.toggle('is-working', running && section === pending[0]);
-    chip.hidden = Boolean(section?.hidden);
-  });
+  const chips = [...document.querySelectorAll('.plan-chips li')];
+  if (sectionsRevealed) {
+    chips.forEach(chip => {
+      const section = document.querySelector('#' + chip.dataset.section);
+      chip.classList.toggle('is-done', Boolean(section && !section.hasAttribute('data-pending')));
+      chip.classList.toggle('is-working', running && section === pending[0]);
+      chip.hidden = Boolean(section?.hidden);
+    });
+  } else {
+    let workingAssigned = false;
+    chips.forEach((chip, index) => {
+      const skipped = skippedSections.has(index);
+      chip.hidden = skipped;
+      chip.classList.remove('is-done');
+      const active = running && !skipped && !workingAssigned;
+      chip.classList.toggle('is-working', active);
+      if (active) workingAssigned = true;
+    });
+  }
+  const planChips = document.querySelector('.plan-chips');
+  if (planChips) planChips.hidden = chips.length > 0 && !chips.some(chip => !chip.hidden);
   pending.forEach((section, index) => {
     section.classList.toggle('is-working', index === 0 && running);
     section.classList.toggle('is-waiting', index === 0 && state.state === 'waiting');
@@ -491,6 +822,7 @@ async function poll() {
   polling = true;
   try {
     const state = await api(`/api/jobs/${job}`);
+    if (state.state === 'ready') { await finishInPlace(); return; }
     if (regenerate) {
       regenerate.hidden = false;
       regenerate.disabled = !state.regeneratable || !!queuedRegeneration;
@@ -524,7 +856,6 @@ async function poll() {
     if (languageNote) languageNote.textContent = state.language && typeof goodmorningLanguage !== 'undefined' && state.language !== goodmorningLanguage
       ? browserT('This request is finishing in {language}. New requests use your current website language.',{language:browserT(state.language==='zh-CN'?'Simplified Chinese':'English')}) : '';
     document.querySelector('.desk-animation').classList.toggle('is-paused', state.state !== 'running' && state.state !== 'starting');
-    if (state.state === 'ready') { location.reload(); return; }
     await updatePreview(state);
     sectionActivity(state);
     const signature = JSON.stringify([state.forms, state.permissions]);
@@ -581,47 +912,61 @@ async function checkDay() {
 }
 
 const generate = document.querySelector('#generate');
-const regenerate = document.querySelector('#regenerate');
-const regenerationDialog = document.querySelector('#regenerate-dialog');
-regenerate?.addEventListener('click', () => {
-  regenerationDialog.returnValue = '';
-  regenerationDialog.showModal();
-});
-regenerationDialog?.addEventListener('close', async () => {
-  if (regenerationDialog.returnValue !== 'regenerate') return;
-  regenerate.disabled = true;
-  const errors = document.querySelector('#regeneration-error');
-  errors.textContent = '';
-  // Keep the same request key if the response is lost; never create another attempt automatically.
-  regenerationRequest ||= {date: config.date, kind: config.kind, previous: job || config.job, id: crypto.randomUUID().replaceAll('-', '')};
-  const body = regenerationRequest;
-  try {
-    const result = await api('/api/regenerate', body);
-    if (result.queued) {
-      queuedRegeneration = body;
-      pollRegenerationQueue();
-    } else location.reload();
-  } catch (error) { errors.textContent = error.message; regenerate.disabled = false; }
-});
+let regenerate = null;
+let regenerationDialog = null;
+function wireRegenerate() {
+  regenerate = document.querySelector('#regenerate');
+  regenerationDialog = document.querySelector('#regenerate-dialog');
+  if (regenerate && !regenerate.dataset.wired) {
+    regenerate.dataset.wired = 'true';
+    regenerate.addEventListener('click', () => {
+      regenerationDialog.returnValue = '';
+      regenerationDialog.showModal();
+    });
+  }
+  if (regenerationDialog && !regenerationDialog.dataset.wired) {
+    regenerationDialog.dataset.wired = 'true';
+    regenerationDialog.addEventListener('close', async () => {
+      if (regenerationDialog.returnValue !== 'regenerate') return;
+      regenerate.disabled = true;
+      const errors = document.querySelector('#regeneration-error');
+      errors.textContent = '';
+      // Keep the same request key if the response is lost; never create another attempt automatically.
+      regenerationRequest ||= {date: config.date, kind: config.kind, previous: job || config.job, id: crypto.randomUUID().replaceAll('-', '')};
+      const body = regenerationRequest;
+      try {
+        const result = await api('/api/regenerate', body);
+        if (result.queued) {
+          queuedRegeneration = body;
+          pollRegenerationQueue();
+        } else location.reload();
+      } catch (error) { errors.textContent = error.message; regenerate.disabled = false; }
+    });
+  }
+}
+wireRegenerate();
 generate?.addEventListener('click', async () => {
   generate.disabled = true; generate.hidden = true; errorBox.textContent = '';
   // Show progress before the request returns; the first status replaces it (#370).
   const generation = document.querySelector('#generation');
   generation.hidden = false;
   showMeter({state: 'starting', progress: 2});
+  sectionActivity({state: 'starting'});
   document.querySelector('#generation-status').textContent = browserT('Opening your secretary’s desk');
   try {
     const result = await api('/api/generate', { date: config.date, kind: config.kind });
-    if (result.ready) { location.reload(); return; }
+    if (result.ready) { await finishInPlace(); return; }
     if (result.queued) {
       queuedBriefing = {date: config.date, kind: config.kind};
       showBriefingQueued(result.position, result.depth);
+      sectionActivity({state: 'queued'});
       pollBriefingQueue();
       return;
     }
     job = result.job; poll();
   } catch (error) {
     meter.running = false; generation.hidden = true; generate.hidden = false; generate.disabled = false;
+    sectionActivity({state: 'idle'});
     errorBox.textContent = error.message;
   }
 });

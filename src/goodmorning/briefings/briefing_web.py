@@ -317,9 +317,7 @@ def edition(
                 else "",
             )
         )
-    sections = [grid(cards)]
-    if preview_plan is not None:
-        sections = [preview_shell(preview_plan, ui_titles=ui_intro, kind=kind)]
+    sections = [] if preview_plan is not None else [grid(cards)]
     switches = []
     for other, label in KINDS.items():
         if other in available:

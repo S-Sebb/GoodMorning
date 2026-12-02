@@ -274,10 +274,20 @@ def main():
                             ],
                         },
                     )
+                    page.evaluate("window.__noReloadSentinel = 'alive'")
                     command("finish", {})
-                    page.reload()
+                    page.evaluate("void poll()")
+                    expect(page.locator(".generation-desk")).to_have_count(0)
                     expect(page.locator("h1")).to_have_text("Your fresh briefing.")
                     expect(page.locator("#regenerate")).to_be_enabled()
+                    assert page.evaluate("window.__noReloadSentinel") == "alive", (
+                        "Finishing regeneration triggered a full page reload"
+                    )
+                    # Regenerate dialog stays wired after finishing in place without reload.
+                    page.locator("#regenerate").click()
+                    expect(page.get_by_role("dialog")).to_be_visible()
+                    page.get_by_role("button", name="Keep this briefing").click()
+                    expect(page.get_by_role("dialog")).not_to_be_visible()
                     assert source.read_bytes() != original
                     daily = (root / "daily" / (config["date"] + ".md")).read_text()
                     assert "- [x] Finished task" in daily and "- [ ] Open task" in daily
