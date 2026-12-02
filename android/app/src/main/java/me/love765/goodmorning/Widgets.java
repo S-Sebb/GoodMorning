@@ -803,8 +803,8 @@ public abstract class Widgets extends AppWidgetProvider {
             views.setOnClickPendingIntent(R.id.root, screen(context, LinkActivity.class));
             return views;
         }
-        if (today) countPill(context, views, schemes, pixel, countTodayItems(shown), R.plurals.widget_count_items);
-        else countPill(context, views, schemes, pixel, days == null ? 0 : days.length(), R.plurals.widget_count_days);
+        int total = today ? countTodayItems(shown) : countWeekItems(days);
+        countPill(context, views, schemes, pixel, showsCountPill(size(context, id)) ? total : 0, R.plurals.widget_count_items);
         Intent service = new Intent(context, ListService.class).putExtra("kind", kind)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
         service.setData(Uri.parse(service.toUri(Intent.URI_INTENT_SCHEME)));  // One adapter per widget.
@@ -833,11 +833,23 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setTextViewText(R.id.count_text, context.getResources().getQuantityString(pluralRes, count, count));
     }
 
+    /** Minimum widget width in dp to show the header count pill without crowding the date title. */
+    static boolean showsCountPill(int[] size) {
+        return size[0] >= 220;
+    }
+
     static int countTodayItems(JSONObject day) {
         if (day == null) return 0;
         JSONArray events = day.optJSONArray("events");
         JSONArray tasks = day.optJSONArray("tasks");
         return (events == null ? 0 : events.length()) + (tasks == null ? 0 : tasks.length());
+    }
+
+    static int countWeekItems(JSONArray days) {
+        if (days == null) return 0;
+        int total = 0;
+        for (int i = 0; i < days.length(); i++) total += countTodayItems(days.optJSONObject(i));
+        return total;
     }
 
     static int countBriefingSections(JSONObject edition) {
@@ -1236,7 +1248,7 @@ public abstract class Widgets extends AppWidgetProvider {
         JSONObject editions = briefings == null ? null : briefings.optJSONObject("editions");
         JSONObject edition = editions == null ? null : editions.optJSONObject(kind);
         String state = edition == null ? "" : edition.optString("state");
-        if ("ready".equals(state)) {
+        if ("ready".equals(state) && showsCountPill(size(context, id))) {
             if (news) countPill(context, views, schemes, pixel, countNewsStories(edition), R.plurals.widget_count_stories);
             else countPill(context, views, schemes, pixel, countBriefingSections(edition), R.plurals.widget_count_sections);
         } else {

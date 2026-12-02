@@ -244,22 +244,19 @@
     <string name="preview_note_sort">把3条速记交给小满整理</string>
     <string name="widget_checklist_name">今天</string>
     <string name="widget_checklist_picker_name">今日清单</string>
-    <string name="widget_checklist_description">在桌面上就能直接勾掉今天的每日待办和待办</string>
+    <string name="widget_checklist_description">在主屏幕上滑动浏览今天的清单，完成一项就勾一项。</string>
     <plurals name="widget_count_items">
         <item quantity="other">%1$d 项</item>
     </plurals>
-    <plurals name="widget_count_days">
-        <item quantity="other">%1$d 天</item>
-    </plurals>
     <plurals name="widget_count_sections">
-        <item quantity="other">%1$d 个章节</item>
+        <item quantity="other">%1$d 个部分</item>
     </plurals>
     <plurals name="widget_count_stories">
         <item quantity="other">%1$d 条新闻</item>
     </plurals>
     <string name="preview_count_today">6 项</string>
-    <string name="preview_count_week">7 天</string>
-    <string name="preview_count_briefing">5 个章节</string>
+    <string name="preview_count_week">14 项</string>
+    <string name="preview_count_briefing">5 个部分</string>
     <string name="preview_count_news">6 条新闻</string>
     <string name="checklist_progress">已完成 %1$d/%2$d 项</string>
     <string name="checklist_progress_short">%1$d/%2$d</string>

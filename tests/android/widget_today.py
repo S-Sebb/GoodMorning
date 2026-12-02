@@ -872,13 +872,13 @@ def main():
         device.hook("--ez sync true")
         time.sleep(2)
 
-        # Week schedule widget: header count pill (7 days) + edge fade + scrollbar, and updates on tick.
+        # Week schedule widget: header count pill (63 items across 7 days) + edge fade + scrollbar, and updates on tick.
         device.pin("Week")
         device.hook("--ez sync true")
         time.sleep(3)
-        week_pill = show_page(lambda text: text == "7 days")
+        week_pill = show_page(lambda text: text == "63 items")
         check(
-            "Week schedule shows header count pill (7 days) (#438)",
+            "Week schedule shows header count pill (63 items across 7 days) (#438)",
             week_pill is not None,
             f"saw {seen()}",
         )
@@ -889,7 +889,7 @@ def main():
         if water:
             device.tap(water)
             time.sleep(2)
-        show_page(lambda text: text == "7 days")
+        show_page(lambda text: text == "63 items")
         week_updated = device.find(
             lambda text: "3 of 7 to-dos done" in text, timeout=10
         )

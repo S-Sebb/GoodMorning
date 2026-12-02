@@ -86,6 +86,14 @@ public class WidgetsTest {
         assertEquals(5, Widgets.countTodayItems(today));
         assertEquals(0, Widgets.countTodayItems(null));
 
+        JSONArray week = new JSONArray()
+                .put(today)
+                .put(new JSONObject().put("events", new JSONArray().put(new JSONObject())).put("tasks", new JSONArray()));
+        assertEquals(6, Widgets.countWeekItems(week));
+        assertEquals(0, Widgets.countWeekItems(null));
+        assertFalse(Widgets.showsCountPill(new int[] {219, 300}));
+        assertTrue(Widgets.showsCountPill(new int[] {220, 300}));
+
         JSONObject edition = new JSONObject().put("sections", new JSONArray()
                 .put(new JSONObject().put("type", "weather").put("rows", new JSONArray().put(new JSONObject().put("style", "text"))))
                 .put(new JSONObject().put("type", "news").put("rows", new JSONArray()
