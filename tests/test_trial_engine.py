@@ -46,12 +46,11 @@ class TrialEngineTests(unittest.TestCase):
         for name in trial_engine.RELEASE_FILES:
             (source / name).write_text("Public release document\n")
         (source / "skill-source/goodmorning.md").write_text("Secretary skill\n")
-        (source / "AGENTS.md").write_text("Synthetic website request contract\n")
         target = self.root / "copy"
         trial_engine.copy_release(target, source)
         self.assertEqual(
             (target / "AGENTS.md").read_text(),
-            "Synthetic website request contract\n",
+            "Public release document\n",
         )
 
     def test_detached_runner_does_not_inherit_the_launchers_temporary_environment(self):

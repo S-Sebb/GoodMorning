@@ -128,9 +128,13 @@ GoodMorning is in **beta**. It is not a standalone chatbot: it needs
 - an **[OpenCode](https://opencode.ai)** agent with model access
   (English and Chinese requests use DeepSeek V4.1 Flash).
 
-1. Install the `goodmorning` skill or start the browser viewer.
-2. Open **Initialize** in the browser. Your secretary asks for your
-   preferences, location and integrations; anything optional can wait.
+1. Copy `skill-source/goodmorning.md` to your OpenCode skill folder as `SKILL.md`
+   alongside `LICENSE`, `scripts/`, `src/`, `assets/`, `integrations/`, `vendor/`,
+   `requirements/`, `docs/`, and `templates/` (or sign in to a hosted website;
+   for a local viewer, run `python scripts/goodmorning.py serve --secretary-dir PATH`).
+2. Open **Initialize** on the website (or run `/initialize` in OpenCode). Your
+   secretary asks for your preferences, location and integrations; anything
+   optional can wait.
 3. Prepare a briefing from Morning or Evening, or start a chat.
 
 Weather, modelled air quality and news need outbound HTTPS but no API keys.
