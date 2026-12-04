@@ -152,5 +152,5 @@ API 密钥。
 
 ## 许可证
 
-[MIT](LICENSE)。随项目提供的字体（[正文字体](assets/web/fonts/OFL.txt)、
+[Apache-2.0](LICENSE)。随项目提供的字体（[正文字体](assets/web/fonts/OFL.txt)、
 [像素字体](assets/web/fonts/pixel-fonts-OFL.txt)）保留各自的许可证。
