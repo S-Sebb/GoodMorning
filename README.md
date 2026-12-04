@@ -158,6 +158,6 @@ without any model calls.
 
 ## License
 
-[MIT](LICENSE). Bundled fonts
+[Apache-2.0](LICENSE). Bundled fonts
 ([text](assets/web/fonts/OFL.txt), [pixel](assets/web/fonts/pixel-fonts-OFL.txt))
 keep their own licenses.
