@@ -1,4 +1,5 @@
-#account-activity { position: fixed; right: max(24px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom)); z-index: 25; width: 306px; max-width: calc(100vw - 32px); color: var(--ink, #233c36); font: 13px/1.6 ui-sans-serif, system-ui, sans-serif; }
+:root { --activity-bottom: max(24px, calc(env(safe-area-inset-bottom) + 16px)); }
+#account-activity { position: fixed; right: max(24px, env(safe-area-inset-right)); bottom: var(--activity-bottom); z-index: 35; width: 306px; max-width: calc(100vw - 32px); color: var(--ink, #233c36); font: 13px/1.6 ui-sans-serif, system-ui, sans-serif; }
 .chat-page #account-activity { left: max(24px, env(safe-area-inset-left)); right: auto; }
 #account-activity[hidden], #account-activity [hidden] { display: none; }
 #account-activity { display: grid; transform-origin: bottom right; }
@@ -13,6 +14,7 @@ html[data-edition="gn"] #activity-window { box-shadow: 0 10px 34px #0006; }
 #activity-minimize::before { content: ''; position: absolute; inset: -8px; }
 #activity-minimize:hover { background: var(--wash, #e8eee3); }
 #activity-items { max-height: min(420px, calc(100vh - 140px)); max-height: min(420px, calc(100svh - 140px)); overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
+body:not(.chat-page):has(#quick-chat:not([hidden]), .back-to-top.is-visible, #mobile-sections:not([hidden])) #activity-items { max-height: min(420px, calc(100vh - 184px - env(safe-area-inset-bottom))); max-height: min(420px, calc(100svh - 184px - env(safe-area-inset-bottom))); }
 .activity-item + .activity-item { border-top: 1px solid var(--line, #d8dfd4); margin-top: 12px; padding-top: 12px; }
 .activity-window-body { display: flex; align-items: center; gap: 12px; padding: 4px 0 8px; }
 .activity-desk { position: relative; display: grid; place-items: center; flex-shrink: 0; width: 60px; height: 56px; border-radius: 13px; background: var(--wash, #e8eee3); color: var(--accent, #35765b); }
@@ -49,6 +51,19 @@ html[data-edition="gn"] #activity-window { box-shadow: 0 10px 34px #0006; }
 @keyframes activity-steam-drift { 0%, 100% { transform: translateY(1px); opacity: .25; } 50% { transform: translateY(-2px); opacity: .7; } }
 @keyframes activity-typing { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
 @keyframes activity-chip-pulse { 0%, 100% { box-shadow: 0 0 0 0 #35765b00; } 50% { box-shadow: 0 0 0 4px #35765b18; } }
-@media (max-width: 700px) { #account-activity { right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); } .chat-page #account-activity { left: max(16px, env(safe-area-inset-left)); right: auto; } }
-body:not(.chat-page):has(.back-to-top.is-visible) #account-activity { bottom: max(88px, calc(env(safe-area-inset-bottom) + 80px)); }
+/* Keep #account-activity anchored at the bottom; smaller floating controls stack cleanly above it. */
+body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) #quick-chat { right: max(24px, env(safe-area-inset-right)); bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 12px); }
+body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) .back-to-top { right: max(24px, env(safe-area-inset-right)); bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 12px); }
+body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])):has(#quick-chat:not([hidden]) #quick-chat-launcher:not([hidden])) .back-to-top { right: calc(max(24px, env(safe-area-inset-right)) + var(--quick-chat-width, 56px) + 10px); bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 16px); }
+@media (max-width: 700px) {
+  :root { --activity-bottom: max(16px, calc(env(safe-area-inset-bottom) + 12px)); }
+  #account-activity { right: max(16px, env(safe-area-inset-right)); }
+  .chat-page #account-activity { left: max(16px, env(safe-area-inset-left)); right: auto; }
+  body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) #quick-chat { right: max(16px, env(safe-area-inset-right)); bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 12px); }
+  body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) .back-to-top { right: max(16px, env(safe-area-inset-right)); bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 12px); }
+  body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])):has(#quick-chat:not([hidden]) #quick-chat-launcher:not([hidden])) .back-to-top { right: calc(max(16px, env(safe-area-inset-right)) + var(--quick-chat-width, 56px) + 10px); bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 16px); }
+  body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) #mobile-sections { bottom: calc(var(--activity-bottom) + var(--activity-height, 0px) + 16px); }
+  body.briefing-letter:not(.quick-chat-open):has(#account-activity:not([hidden]))::after { display: none; }
+  .floaters-tucked body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) :is(#quick-chat-launcher, #mobile-sections, .back-to-top) { translate: 0 16px; }
+}
 @media (prefers-reduced-motion: reduce) { #account-activity, #account-activity *, #account-activity *::before { animation: none !important; } .activity-paper-lines path { stroke-dashoffset: 0; } }

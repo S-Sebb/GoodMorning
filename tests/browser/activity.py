@@ -148,6 +148,9 @@ def run(artifacts):
                     expect(page.locator("#account-activity")).to_have_css(
                         side, f"{gutter}px"
                     )
+                    expect(page.locator("#account-activity")).to_have_css(
+                        "bottom", f"{gutter}px"
+                    )
                     visible = (
                         page.locator("#activity-window")
                         if page.locator("#activity-window").is_visible()
@@ -162,6 +165,10 @@ def run(artifacts):
                         - box["width"]
                     )
                     assert abs(distance - gutter) < 1, (side, width, box)
+                    bottom_distance = (
+                        page.evaluate("innerHeight") - box["y"] - box["height"]
+                    )
+                    assert abs(bottom_distance - gutter) < 1, (width, box)
                     expect(visible).to_be_in_viewport()
 
                 owner = context()
@@ -251,22 +258,28 @@ def run(artifacts):
                     button.textContent = 'Top';
                     document.body.append(button);
                 }""")
-                # Activity stacks above the back-to-top control and the quick chat launcher.
-                above = """selector => {
+                # Activity stays anchored at the bottom; smaller floating controls stack cleanly above it (#451).
+                controls_above = """selector => {
                     const panel = document.querySelector('#account-activity').getBoundingClientRect();
                     return [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length)
-                        .every(node => panel.bottom < node.getBoundingClientRect().top);
+                        .every(node => node.getBoundingClientRect().bottom + 8 <= panel.top);
                 }"""
                 expect(page.locator("#quick-chat-launcher")).to_be_visible()
+                expect(page.locator("#account-activity")).to_have_css("bottom", "24px")
                 page.wait_for_function(
-                    above, arg="#fixture-corner-control, #quick-chat-launcher"
+                    controls_above, arg="#fixture-corner-control, #quick-chat-launcher"
                 )
+                # Without quick chat, Back to top still stacks above the bottom-anchored activity card.
+                page.locator("#quick-chat").evaluate("node => node.hidden = true")
+                expect(page.locator("#account-activity")).to_have_css("bottom", "24px")
+                page.wait_for_function(controls_above, arg="#fixture-corner-control")
+                page.locator("#quick-chat").evaluate("node => node.hidden = false")
                 page.locator("#fixture-corner-control").evaluate(
                     "node => node.remove()"
                 )
-                expect(page.locator("#account-activity")).to_have_css("bottom", "92px")
-                assert page.evaluate(above, "#quick-chat-launcher")
-                # Back to top joins the launcher's row and starts at the card's left edge.
+                expect(page.locator("#account-activity")).to_have_css("bottom", "24px")
+                assert page.evaluate(controls_above, "#quick-chat-launcher")
+                # Back to top shares the launcher's row above the bottom-anchored activity card (expanded and minimized).
                 # Phones have no floating Back to top (the Sections sheet offers it; mobile_sections checks that).
                 for night in pages[:2]:
                     night.bring_to_front()
@@ -277,34 +290,198 @@ def run(artifacts):
                     )
                     expect(night.locator(".back-to-top")).to_have_css("opacity", "1")
                     night.wait_for_timeout(400)
-                    top, pill, card = (
-                        night.locator(selector).bounding_box()
-                        for selector in (
-                            ".back-to-top",
-                            "#quick-chat-launcher",
-                            "#activity-window",
+                    for state_name, visible_selector in (
+                        ("expanded", "#activity-window"),
+                        ("minimized", "#activity-restore"),
+                    ):
+                        if state_name == "minimized":
+                            night.get_by_role(
+                                "button", name="Minimize activity", exact=True
+                            ).click()
+                            expect(night.locator("#activity-restore")).to_be_visible()
+                        check_position(night)
+                        top, pill, card = (
+                            night.locator(selector).bounding_box()
+                            for selector in (
+                                ".back-to-top",
+                                "#quick-chat-launcher",
+                                visible_selector,
+                            )
                         )
-                    )
-                    assert (
-                        abs(
-                            top["y"]
-                            + top["height"] / 2
-                            - pill["y"]
-                            - pill["height"] / 2
+                        assert (
+                            abs(
+                                top["y"]
+                                + top["height"] / 2
+                                - pill["y"]
+                                - pill["height"] / 2
+                            )
+                            < 1
+                        ), (state_name, top, pill)
+                        assert top["x"] + top["width"] + 8 <= pill["x"], (
+                            state_name,
+                            top,
+                            pill,
                         )
-                        < 1
-                    ), (top, pill)
-                    assert top["x"] + top["width"] + 8 <= pill["x"], (top, pill)
-                    assert card["y"] + card["height"] < top["y"], (top, card)
-                    assert abs(top["x"] - card["x"]) < 1, (top, card)
-                    night.screenshot(
-                        path=str(
-                            artifacts
-                            / f"stack-{urlsplit(night.url).path.strip('/')}.png"
+                        assert pill["y"] + pill["height"] + 8 <= card["y"], (
+                            state_name,
+                            pill,
+                            card,
                         )
-                    )
+                        assert top["y"] + top["height"] + 8 <= card["y"], (
+                            state_name,
+                            top,
+                            card,
+                        )
+                        assert (
+                            abs(
+                                (pill["x"] + pill["width"])
+                                - (card["x"] + card["width"])
+                            )
+                            < 1
+                        ), (state_name, pill, card)
+                        night.screenshot(
+                            path=str(
+                                artifacts
+                                / f"stack-{urlsplit(night.url).path.strip('/')}-{state_name}.png"
+                            )
+                        )
+                    night.locator("#activity-restore").click()
+                    expect(night.locator("#activity-window")).to_be_visible()
                     night.evaluate("scrollTo({top: 0, behavior: 'instant'})")
                     night.set_viewport_size({"width": 1440, "height": 900})
+                # Schedule page: pill launcher stacks cleanly above bottom-anchored activity on desktop and mobile.
+                schedule = owner.new_page()
+                schedule.on("pageerror", lambda error: errors.append(str(error)))
+                schedule.goto("https://gm.language.test/schedule")
+                expect(schedule.locator("#account-activity")).to_be_visible()
+                expect(schedule.locator("#quick-chat-launcher")).to_be_visible()
+                for vp_width, vp_height in ((1440, 900), (390, 844)):
+                    schedule.set_viewport_size({"width": vp_width, "height": vp_height})
+                    for state_name, visible_selector in (
+                        ("expanded", "#activity-window"),
+                        ("minimized", "#activity-restore"),
+                    ):
+                        if state_name == "minimized":
+                            if schedule.locator("#activity-window").is_visible():
+                                schedule.get_by_role(
+                                    "button", name="Minimize activity", exact=True
+                                ).click()
+                            expect(
+                                schedule.locator("#activity-restore")
+                            ).to_be_visible()
+                        else:
+                            if schedule.locator("#activity-restore").is_visible():
+                                schedule.locator("#activity-restore").click()
+                            expect(schedule.locator("#activity-window")).to_be_visible()
+                        check_position(schedule)
+                        pill = schedule.locator("#quick-chat-launcher").bounding_box()
+                        box = schedule.locator(visible_selector).bounding_box()
+                        assert pill["y"] + pill["height"] + 8 <= box["y"], (
+                            vp_width,
+                            state_name,
+                            pill,
+                            box,
+                        )
+                        assert (
+                            abs((pill["x"] + pill["width"]) - (box["x"] + box["width"]))
+                            < 1
+                        ), (vp_width, state_name, pill, box)
+                        schedule.screenshot(
+                            path=str(
+                                artifacts / f"schedule-{vp_width}-{state_name}.png"
+                            )
+                        )
+                schedule.evaluate(
+                    "localStorage.removeItem('goodmorning-schedule-view-desktop')"
+                )
+                schedule.close()
+                # Mobile briefing: activity stays anchored at bottom; quick-chat and Sections stack cleanly above it.
+                for vp_width, vp_height in ((390, 844), (320, 640)):
+                    mobile_page = owner.new_page()
+                    mobile_page.on("pageerror", lambda error: errors.append(str(error)))
+                    mobile_page.set_viewport_size(
+                        {"width": vp_width, "height": vp_height}
+                    )
+                    mobile_page.goto("https://gm.language.test/gm")
+                    expect(mobile_page.locator("#activity-restore")).to_be_visible()
+                    expect(mobile_page.locator("#quick-chat-launcher")).to_be_visible()
+                    expect(mobile_page.locator("#mobile-sections")).to_be_visible()
+                    for state_name, visible_selector in (
+                        ("minimized", "#activity-restore"),
+                        ("expanded", "#activity-window"),
+                    ):
+                        if state_name == "expanded":
+                            mobile_page.locator("#activity-restore").click()
+                            expect(
+                                mobile_page.locator("#activity-window")
+                            ).to_be_visible()
+                        check_position(mobile_page)
+                        box = mobile_page.locator(visible_selector).bounding_box()
+                        pill = mobile_page.locator(
+                            "#quick-chat-launcher"
+                        ).bounding_box()
+                        sections_btn = mobile_page.locator(
+                            "#mobile-sections"
+                        ).bounding_box()
+                        assert pill["y"] >= 0 and sections_btn["y"] >= 0, (
+                            vp_width,
+                            state_name,
+                            pill,
+                            sections_btn,
+                        )
+                        assert pill["y"] + pill["height"] + 8 <= box["y"], (
+                            vp_width,
+                            state_name,
+                            pill,
+                            box,
+                        )
+                        assert (
+                            sections_btn["y"] + sections_btn["height"] + 8 <= box["y"]
+                        ), (vp_width, state_name, sections_btn, box)
+                        assert (
+                            sections_btn["x"] + sections_btn["width"] + 8 <= pill["x"]
+                        ), (vp_width, state_name, sections_btn, pill)
+                        assert (
+                            abs(
+                                (sections_btn["y"] + sections_btn["height"] / 2)
+                                - (pill["y"] + pill["height"] / 2)
+                            )
+                            < 1
+                        ), (vp_width, state_name, sections_btn, pill)
+                        mobile_page.screenshot(
+                            path=str(
+                                artifacts / f"mobile-gm-{vp_width}-{state_name}.png"
+                            )
+                        )
+                    # Opening quick chat hides activity and anchors quick chat at bottom; closing restores both cleanly.
+                    mobile_page.locator("#quick-chat-launcher").click()
+                    expect(mobile_page.locator("#quick-chat-window")).to_be_visible()
+                    expect(mobile_page.locator("#account-activity")).to_be_hidden()
+                    qbox = mobile_page.locator("#quick-chat-window").bounding_box()
+                    assert abs(vp_height - (qbox["y"] + qbox["height"]) - 8) < 2, (
+                        vp_width,
+                        qbox,
+                    )
+                    mobile_page.locator("#quick-chat-minimize").click()
+                    expect(mobile_page.locator("#activity-window")).to_be_visible()
+                    expect(mobile_page.locator("#quick-chat-launcher")).to_be_visible()
+                    check_position(mobile_page)
+                    box = mobile_page.locator("#activity-window").bounding_box()
+                    pill = mobile_page.locator("#quick-chat-launcher").bounding_box()
+                    assert pill["y"] + pill["height"] + 8 <= box["y"], (
+                        vp_width,
+                        pill,
+                        box,
+                    )
+                    # Scroll tucking hides the floaters while activity stays visible and bottom-anchored.
+                    mobile_page.mouse.wheel(0, 300)
+                    expect(mobile_page.locator("html.floaters-tucked")).to_have_count(1)
+                    expect(mobile_page.locator("#quick-chat-launcher")).to_have_css(
+                        "opacity", "0"
+                    )
+                    expect(mobile_page.locator("#account-activity")).to_be_visible()
+                    check_position(mobile_page)
+                    mobile_page.close()
                 page.bring_to_front()
                 page = pages[-1]
                 page.get_by_role("button", name="Minimize activity", exact=True).click()
