@@ -59,12 +59,14 @@ public class WebActivity extends Activity {
         setContentView(frame);
         if (Build.VERSION.SDK_INT >= 30) {
             frame.setOnApplyWindowInsetsListener((view, insets) -> {
-                Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars()
-                                | WindowInsets.Type.ime()
-                                | WindowInsets.Type.displayCutout());
+                int handled = WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.ime()
+                        | WindowInsets.Type.displayCutout();
+                Insets bars = insets.getInsets(handled);
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return WindowInsets.CONSUMED;
+                return new WindowInsets.Builder(insets)
+                        .setInsets(handled, Insets.NONE)
+                        .build();
             });
         }
         WebSettings settings = web.getSettings();
