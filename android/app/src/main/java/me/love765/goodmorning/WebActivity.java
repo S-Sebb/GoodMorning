@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -58,9 +59,14 @@ public class WebActivity extends Activity {
         setContentView(frame);
         if (Build.VERSION.SDK_INT >= 30) {
             frame.setOnApplyWindowInsetsListener((view, insets) -> {
-                Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.ime());
+                int handled = WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.ime()
+                        | WindowInsets.Type.displayCutout();
+                Insets bars = insets.getInsets(handled);
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return insets;
+                return new WindowInsets.Builder(insets)
+                        .setInsets(handled, Insets.NONE)
+                        .build();
             });
         }
         WebSettings settings = web.getSettings();
