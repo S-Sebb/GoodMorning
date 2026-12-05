@@ -349,13 +349,13 @@ def run(artifacts):
                     expect(night.locator("#activity-window")).to_be_visible()
                     night.evaluate("scrollTo({top: 0, behavior: 'instant'})")
                     night.set_viewport_size({"width": 1440, "height": 900})
-                # Schedule page: pill launcher stacks cleanly above bottom-anchored activity on desktop and mobile.
+                # Schedule page: pill launcher and floating Undo/error notices clear bottom-anchored activity.
                 schedule = owner.new_page()
                 schedule.on("pageerror", lambda error: errors.append(str(error)))
                 schedule.goto("https://gm.language.test/schedule")
                 expect(schedule.locator("#account-activity")).to_be_visible()
                 expect(schedule.locator("#quick-chat-launcher")).to_be_visible()
-                for vp_width, vp_height in ((1440, 900), (390, 844)):
+                for vp_width, vp_height in ((1440, 900), (704, 900), (390, 844)):
                     schedule.set_viewport_size({"width": vp_width, "height": vp_height})
                     for state_name, visible_selector in (
                         ("expanded", "#activity-window"),
@@ -386,11 +386,49 @@ def run(artifacts):
                             abs((pill["x"] + pill["width"]) - (box["x"] + box["width"]))
                             < 1
                         ), (vp_width, state_name, pill, box)
-                        schedule.screenshot(
-                            path=str(
-                                artifacts / f"schedule-{vp_width}-{state_name}.png"
+                        if vp_width in (704, 390):
+                            # Floating Undo notice and error toast must clear both activity and quick-chat (#451).
+                            schedule.evaluate("""() => {
+                                const notice = document.querySelector('#schedule-notice');
+                                notice.innerHTML = '<span>Marked done.</span><button type="button">Undo</button>';
+                            }""")
+                            notice_box = schedule.locator(
+                                "#schedule-notice"
+                            ).bounding_box()
+                            assert (
+                                notice_box["y"] + notice_box["height"] + 8 <= pill["y"]
+                            ), (
+                                vp_width,
+                                state_name,
+                                notice_box,
+                                pill,
                             )
-                        )
+                            schedule.evaluate(
+                                "document.querySelector('#schedule-notice').replaceChildren()"
+                            )
+                            schedule.evaluate("""() => {
+                                const err = document.querySelector('#schedule-error');
+                                err.classList.add('is-floating');
+                                err.textContent = 'Could not save.';
+                            }""")
+                            err_box = schedule.locator("#schedule-error").bounding_box()
+                            assert err_box["y"] + err_box["height"] + 8 <= pill["y"], (
+                                vp_width,
+                                state_name,
+                                err_box,
+                                pill,
+                            )
+                            schedule.evaluate("""() => {
+                                const err = document.querySelector('#schedule-error');
+                                err.classList.remove('is-floating');
+                                err.textContent = '';
+                            }""")
+                        if vp_width in (1440, 390):
+                            schedule.screenshot(
+                                path=str(
+                                    artifacts / f"schedule-{vp_width}-{state_name}.png"
+                                )
+                            )
                 schedule.evaluate(
                     "localStorage.removeItem('goodmorning-schedule-view-desktop')"
                 )
@@ -482,26 +520,60 @@ def run(artifacts):
                     expect(mobile_page.locator("#account-activity")).to_be_visible()
                     check_position(mobile_page)
                     if vp_width == 320:
-                        # High-zoom / ultra-short viewport: #activity-items stays scrollable and its link reachable.
-                        mobile_page.set_viewport_size({"width": 320, "height": 180})
-                        items_box = mobile_page.locator(
-                            "#activity-items"
-                        ).bounding_box()
-                        assert items_box["height"] >= 40, items_box
-                        mobile_page.locator(
-                            "#account-activity a"
-                        ).scroll_into_view_if_needed()
+                        # High-zoom / ultra-short viewports: list stays scrollable and stacked controls stay unclipped.
+                        mobile_page.evaluate("scrollTo({top: 0, behavior: 'instant'})")
                         expect(
-                            mobile_page.locator("#account-activity a")
-                        ).to_be_visible()
-                        link_box = mobile_page.locator(
-                            "#account-activity a"
-                        ).bounding_box()
-                        assert (
-                            link_box["y"] >= items_box["y"] - 1
-                            and link_box["y"] + link_box["height"]
-                            <= items_box["y"] + items_box["height"] + 1
-                        ), (items_box, link_box)
+                            mobile_page.locator("html.floaters-tucked")
+                        ).to_have_count(0)
+                        for short_w in (320, 720):
+                            mobile_page.set_viewport_size(
+                                {"width": short_w, "height": 180}
+                            )
+                            items_box = mobile_page.locator(
+                                "#activity-items"
+                            ).bounding_box()
+                            assert items_box["height"] >= 40, (short_w, items_box)
+                            card_box = mobile_page.locator(
+                                "#activity-window"
+                            ).bounding_box()
+                            pill_box = mobile_page.locator(
+                                "#quick-chat-launcher"
+                            ).bounding_box()
+                            assert pill_box["y"] >= 0, (short_w, pill_box)
+                            assert (
+                                pill_box["y"] + pill_box["height"] + 6 <= card_box["y"]
+                            ), (
+                                short_w,
+                                pill_box,
+                                card_box,
+                            )
+                            if short_w <= 700:
+                                sec_box = mobile_page.locator(
+                                    "#mobile-sections"
+                                ).bounding_box()
+                                assert sec_box["y"] >= 0, (short_w, sec_box)
+                                assert (
+                                    sec_box["y"] + sec_box["height"] + 6
+                                    <= card_box["y"]
+                                ), (
+                                    short_w,
+                                    sec_box,
+                                    card_box,
+                                )
+                            mobile_page.locator(
+                                "#account-activity a"
+                            ).scroll_into_view_if_needed()
+                            expect(
+                                mobile_page.locator("#account-activity a")
+                            ).to_be_visible()
+                            link_box = mobile_page.locator(
+                                "#account-activity a"
+                            ).bounding_box()
+                            assert (
+                                link_box["y"] >= items_box["y"] - 1
+                                and link_box["y"] + link_box["height"]
+                                <= items_box["y"] + items_box["height"] + 1
+                            ), (short_w, items_box, link_box)
                     mobile_page.close()
                 page.bring_to_front()
                 page = pages[-1]
