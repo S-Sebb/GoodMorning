@@ -14,6 +14,43 @@ sys.path.insert(0, str(REPO / "tests"))
 from support import TEMP_ROOT
 
 
+def assert_hero_avatar(page, *, stacked):
+    metrics = page.evaluate("""() => {
+        const hero = document.querySelector('.hero-stage .hero');
+        const avatar = document.querySelector('.briefing-avatar');
+        const heading = document.querySelector('.letter-copy h1');
+        const hr = hero.getBoundingClientRect();
+        const ar = avatar.getBoundingClientRect();
+        const tr = heading.getBoundingClientRect();
+        return {
+            hero_cx: hr.x + hr.width / 2,
+            avatar_x: ar.x,
+            avatar_w: ar.width,
+            avatar_h: ar.height,
+            avatar_cx: ar.x + ar.width / 2,
+            heading_x: tr.x,
+            heading_cx: tr.x + tr.width / 2,
+            overflow: document.documentElement.scrollWidth > innerWidth,
+        };
+    }""")
+    assert not metrics["overflow"], metrics
+    if stacked:
+        assert (
+            abs(metrics["avatar_w"] - 112) < 1 and abs(metrics["avatar_h"] - 112) < 1
+        ), metrics
+        assert abs(metrics["avatar_cx"] - metrics["hero_cx"]) < 1.5, metrics
+        assert abs(metrics["avatar_cx"] - metrics["heading_cx"]) < 1.5, metrics
+    else:
+        expected = 76 if page.viewport_size["width"] <= 700 else 112
+        assert (
+            abs(metrics["avatar_w"] - expected) < 1
+            and abs(metrics["avatar_h"] - expected) < 1
+        ), metrics
+        assert metrics["avatar_x"] + metrics["avatar_w"] <= metrics["heading_x"] + 1, (
+            metrics
+        )
+
+
 def recovery_fixture(root):
     sys.path.insert(0, str(REPO / "src"))
     sys.path.insert(0, str(REPO / "tests"))
@@ -64,6 +101,7 @@ def check_recovery(browser, artifacts):
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
             page.goto(address + "/gn")
+            assert_hero_avatar(page, stacked=True)
             date = json.loads(
                 page.locator("#browser-config").get_attribute("data-config")
             )["date"]
@@ -133,6 +171,10 @@ def check_recovery(browser, artifacts):
             page.reload()
             expect(page.locator("#generation-status")).to_contain_text("In queue")
             expect(page.get_by_role("dialog")).to_have_count(0)
+            assert_hero_avatar(page, stacked=True)
+            page.set_viewport_size({"width": 340, "height": 740})
+            assert_hero_avatar(page, stacked=True)
+            page.set_viewport_size({"width": 390, "height": 844})
             assert not (root / "sends").exists()
             csrf = json.loads(
                 page.locator("#browser-config").get_attribute("data-config")
@@ -204,6 +246,7 @@ def check_recovery(browser, artifacts):
             command("finish", {})
             page.reload()
             expect(page.locator(".briefing-tools")).to_have_count(0)
+            assert_hero_avatar(page, stacked=False)
             assert "- [x]" not in daily.read_text()
             assert not page.evaluate("document.documentElement.scrollWidth>innerWidth")
             assert not errors, errors
@@ -264,6 +307,16 @@ def main():
                         expect(page.locator("#generate")).to_be_visible()
                         expect(page.locator(".briefing-section")).to_have_count(0)
                         assert page.locator(".avatar-display #generate").count() == 0
+                        assert_hero_avatar(page, stacked=True)
+                        for mobile_width in (390, 340):
+                            mobile = browser.new_page(
+                                viewport={"width": mobile_width, "height": 844},
+                                reduced_motion="reduce",
+                            )
+                            mobile.goto(address + "/gm")
+                            expect(mobile.locator("#generate")).to_be_visible()
+                            assert_hero_avatar(mobile, stacked=True)
+                            mobile.close()
                         if artifacts:
                             page.screenshot(
                                 path=str(artifacts / "not-generated-desktop.png")
@@ -276,6 +329,16 @@ def main():
                             page.get_by_role("heading", name="Permission needed")
                         ).to_be_visible()
                         expect(page.locator("#agent-questions")).to_be_visible()
+                        assert_hero_avatar(page, stacked=True)
+                        for mobile_width in (390, 340):
+                            mobile = browser.new_page(
+                                viewport={"width": mobile_width, "height": 844},
+                                reduced_motion="reduce",
+                            )
+                            mobile.goto(address + "/gm")
+                            expect(mobile.locator("#generation")).to_be_visible()
+                            assert_hero_avatar(mobile, stacked=True)
+                            mobile.close()
                         assert (
                             page.locator(".avatar-display #agent-questions").count()
                             == 0
@@ -329,9 +392,11 @@ def main():
                             )
                         ).to_have_count(0)
                         expect(page.locator(".briefing-tools")).to_have_count(0)
+                        assert_hero_avatar(page, stacked=False)
                         assert not list((root / "daily").glob("*.gm.md"))
                     else:
                         expect(page.locator("article")).to_be_visible()
+                        assert_hero_avatar(page, stacked=False)
                     # Past editions never offer historical generation.
                     page.locator(".week-picker a").first.click()
                     expect(page.locator("#generate")).to_have_count(0)
@@ -362,6 +427,7 @@ def main():
                         lambda response: response.url == address + "/api/day"
                     ):
                         page.goto(address + "/gn")
+                    assert_hero_avatar(page, stacked=True)
                     page.route(
                         "**/api/day",
                         lambda route: route.fulfill(json={"date": "2099-01-01"}),

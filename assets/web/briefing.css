@@ -1167,7 +1167,8 @@ html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart
 .hero-stage:has(.generation-desk) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 18px; margin: 8px 0 22px; }
 .hero-stage:has(.generation-desk) > :is(.hero, .generation-desk, .plan-chips) { grid-column: 1; background: var(--surface); border: 1px solid var(--sec-line); border-block: 0; text-align: center; }
 .briefing-letter .hero-stage:has(.generation-desk) .hero { flex-direction: column; justify-content: center; padding: 26px 24px 8px; border-top: 1px solid var(--sec-line); border-radius: 22px 22px 0 0; box-shadow: var(--sec-shadow); }
-.briefing-letter .hero-stage:has(.generation-desk) .hero-copy { flex-direction: column; justify-content: center; }
+.briefing-letter .hero-stage:has(.generation-desk) .hero-copy { flex-direction: column; justify-content: center; align-items: center; }
+.briefing-letter .hero-stage:has(.generation-desk) .hero-copy .briefing-avatar { width: 112px; height: 112px; }
 .hero-stage:has(.generation-desk) .hero-meta { align-self: center; justify-content: center; }
 .hero-stage:has(.generation-desk) .generation-desk { margin: 0; padding: 4px 24px 8px; }
 .hero-stage:has(.generation-desk) .generation-desk #generation { justify-content: center; text-align: left; }
