@@ -1148,17 +1148,6 @@ html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart
   .briefing-letter main, body.briefing-letter:has(#quick-chat) main:has(.briefing-section) {
     max-width: calc(var(--column) + 48px); padding-left: max(24px, env(safe-area-inset-left)); padding-right: max(24px, var(--safe-right)); }
 }
-/* Phones: a reserved strip under the Sections and secretary buttons, so text never sits behind them. It steps aside
-   with the buttons while reading down. */
-@media (max-width: 700px) {
-  body.briefing-letter:has(#mobile-sections:not([hidden]))::after { content: ""; position: fixed; z-index: 34; left: 0; right: 0; bottom: 0;
-    height: calc(72px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--surface) 88%, transparent); border-top: 1px solid var(--card2-line);
-    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); transition: translate .28s var(--ease, ease); }
-  .floaters-tucked body.briefing-letter::after { translate: 0 100%; }
-  .briefing-letter #mobile-sections { bottom: calc(env(safe-area-inset-bottom) + 12px); }
-  .briefing-letter #quick-chat { bottom: calc(env(safe-area-inset-bottom) + 8px); }
-}
-@media (max-width: 700px) and (prefers-reduced-motion: reduce) { body.briefing-letter:has(#mobile-sections:not([hidden]))::after { transition: none; } }
 /* The offline copy has no Settings row above its header. On phones it keeps that row's 44 px, so its header sits
    where the live page's does and the Morning Sky flock passes above the edition links, not through them. */
 @media (max-width: 700px) { body.briefing-letter:has(.offline-notice) { padding-top: 44px; } }

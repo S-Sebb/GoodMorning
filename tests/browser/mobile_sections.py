@@ -131,12 +131,24 @@ def main():
                                     ).to_have_count(0)
                                     continue
                                 expect(button).to_be_visible()
-                                # A reserved strip holds the floating buttons, so text never sits behind them.
-                                strip = page.evaluate(
-                                    "() => { const s = getComputedStyle(document.body, '::after'); return [s.position, parseFloat(s.height)]; }"
+                                # Sections floats over the page with no opaque bottom strip behind it (#453).
+                                assert (
+                                    page.evaluate(
+                                        "() => getComputedStyle(document.body, '::after').content"
+                                    )
+                                    == "none"
                                 )
-                                assert strip == ["fixed", 72], strip
-                                assert button.bounding_box()["y"] >= height - 72
+                                box = button.bounding_box()
+                                gap = height - (box["y"] + box["height"])
+                                assert abs(gap - 24) < 2, (height, box)
+                                main_bottom = page.evaluate(
+                                    "() => parseFloat(getComputedStyle(document.querySelector('main')).paddingBottom)"
+                                )
+                                assert main_bottom >= height - box["y"], (
+                                    main_bottom,
+                                    height,
+                                    box,
+                                )
                                 page.locator("#section-6").scroll_into_view_if_needed()
                                 expect(button).to_be_in_viewport()
                                 expect(
