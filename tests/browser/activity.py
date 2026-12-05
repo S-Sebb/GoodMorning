@@ -481,6 +481,27 @@ def run(artifacts):
                     )
                     expect(mobile_page.locator("#account-activity")).to_be_visible()
                     check_position(mobile_page)
+                    if vp_width == 320:
+                        # High-zoom / ultra-short viewport: #activity-items stays scrollable and its link reachable.
+                        mobile_page.set_viewport_size({"width": 320, "height": 180})
+                        items_box = mobile_page.locator(
+                            "#activity-items"
+                        ).bounding_box()
+                        assert items_box["height"] >= 40, items_box
+                        mobile_page.locator(
+                            "#account-activity a"
+                        ).scroll_into_view_if_needed()
+                        expect(
+                            mobile_page.locator("#account-activity a")
+                        ).to_be_visible()
+                        link_box = mobile_page.locator(
+                            "#account-activity a"
+                        ).bounding_box()
+                        assert (
+                            link_box["y"] >= items_box["y"] - 1
+                            and link_box["y"] + link_box["height"]
+                            <= items_box["y"] + items_box["height"] + 1
+                        ), (items_box, link_box)
                     mobile_page.close()
                 page.bring_to_front()
                 page = pages[-1]
