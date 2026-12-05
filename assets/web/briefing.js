@@ -55,11 +55,28 @@ let viewportHeight = innerHeight;
 let previousCurrent = -1;
 let topVisible = false;
 
+function syncSectionPickerOrder() {
+  if (!sectionList || !sections.length) return;
+  const topById = new Map(sections.map((section, index) => [section.id, positions[index]?.top ?? section.offsetTop]));
+  const links = [...sectionList.children];
+  const ordered = [...links].sort((a, b) => {
+    const idA = (a.getAttribute('href') || '').slice(1);
+    const idB = (b.getAttribute('href') || '').slice(1);
+    return (topById.get(idA) ?? 0) - (topById.get(idB) ?? 0);
+  });
+  if (ordered.some((link, index) => link !== links[index])) {
+    const focused = sectionList.contains(document.activeElement) ? document.activeElement : null;
+    for (const link of ordered) sectionList.append(link);
+    focused?.focus({ preventScroll: true });
+  }
+}
+
 function measureSections() {
   if (!sections.length) return;
   maxScroll = document.documentElement.scrollHeight - innerHeight;
   viewportHeight = innerHeight;
   positions = sections.map(section => ({ top: section.offsetTop, height: section.offsetHeight }));
+  syncSectionPickerOrder();
   // Center in the actual content gutter, including wide screens and safe areas.
   const contentRight = sections[0].getBoundingClientRect().right;
   const safeRight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-right')) || 0;
@@ -96,11 +113,15 @@ function updateReading() {
       if (active) node.setAttribute('aria-current', 'location');
       else node.removeAttribute('aria-current');
     };
+    const activeHref = '#' + (sections[current]?.id || '');
     sections.forEach((section, index) => {
-      const active = index === current;
-      section.classList.toggle('is-current', active);
-      mark(sectionList?.children[index], active);
+      section.classList.toggle('is-current', index === current);
     });
+    if (sectionList) {
+      for (const link of sectionList.children) {
+        mark(link, link.getAttribute('href') === activeHref);
+      }
+    }
   }
   previousCurrent = current;
   const showBackTop = y > Math.min(viewportHeight * .45, 320);
@@ -133,10 +154,29 @@ if ('IntersectionObserver' in window) {
 }
 // Equal-Height Bento Bands (#455): band placement and row stretching are handled deterministically in HTML/CSS.
 // Track explicit reader toggles (Show all, filters, task project accordions) so finishInPlace restores them.
-document.documentElement.classList.add('glance-settled');
 document.addEventListener('click', event => {
   event.target.closest('.glance-grid :is(summary, .filters button)')?.closest('.briefing-section')?.setAttribute('data-fit-user', '');
 }, true);
+// When a Tasks card stretches to match a taller sibling column in a paired row, open collapsed project groups that fit
+// inside the existing slack without increasing the row height.
+function fillStretchedTasks() {
+  if (!matchMedia('(min-width: 901px)').matches) return;
+  for (const section of document.querySelectorAll('.glance-row .briefing-section.tasks:not([data-fit-user]):not([data-pending])')) {
+    const row = section.closest('.glance-row');
+    const body = section.querySelector(':scope > .section-body');
+    if (!row || !body || !body.lastElementChild) continue;
+    const rowHeight = row.getBoundingClientRect().height;
+    for (const group of section.querySelectorAll('details.task-project:not([open])')) {
+      const slack = section.getBoundingClientRect().bottom - body.lastElementChild.getBoundingClientRect().bottom;
+      if (slack < 140) break;
+      group.open = true;
+      if (row.getBoundingClientRect().height > rowHeight + 2) {
+        group.open = false;
+        break;
+      }
+    }
+  }
+}
 function refreshBriefing() {
   const previousSections = sections;
   markNext();
@@ -160,8 +200,9 @@ function refreshBriefing() {
         label: focusedLink.querySelector('.nav-label')?.textContent.trim() || '',
       };
     }
-    // The phone picker lists the sections in view order, each with its icon and saved title.
-    sectionList.replaceChildren(...sections.map(section => {
+    // The phone picker lists the sections in visual order, each with its icon and saved title.
+    const visualSections = [...sections].sort((a, b) => a.offsetTop - b.offsetTop || a.offsetLeft - b.offsetLeft);
+    sectionList.replaceChildren(...visualSections.map(section => {
       const link = document.createElement('a');
       link.href = '#' + section.id;
       const symbol = section.querySelector('.sec-icon');
@@ -193,6 +234,7 @@ function refreshBriefing() {
       observedFrames.add(frame);
     }
   });
+  fillStretchedTasks();
   measureSections();
   if (pickerFocus && sectionList && sectionDialog.open) {
     const links = [...sectionList.children];
@@ -211,6 +253,7 @@ const asked = new URLSearchParams(location.search).get('section');
 const start = asked && sections.find(section => section.classList.contains(asked));
 if (asked) history.replaceState(history.state, '', location.pathname + (start ? '#' + start.id : ''));
 Promise.race([document.fonts?.ready, new Promise(done => setTimeout(done, 300))]).then(() => {
+  fillStretchedTasks();
   measureSections();
   start?.scrollIntoView({behavior: 'instant'});
 });
@@ -245,10 +288,9 @@ function markNext() {
     if (badge) badge.hidden = event !== next;
   }
 }
-// News: the first few stories, the same ones balancing left visible (not [hidden]), then Show all. Opening it shows
-// the rest after them in the same order; its one button stays at the end and counts what Hide would hide. A category
-// button shows that many of its own stories, the rest behind the same toggle. Without JavaScript the buttons stay
-// hidden and Show all opens every story (briefing.css).
+// News: the server's initial preview (not [hidden]), then Show all. Opening it shows the rest after them in the same
+// order; its one button stays at the end and counts what Hide would hide. A category button shows that many of its own
+// stories, the rest behind the same toggle. Without JavaScript the buttons stay hidden and Show all opens every story.
 function uiText(node, text) {
   node.dataset.uiText = text;
   node.textContent = typeof goodmorningT === 'function' ? goodmorningT(text) : text;

@@ -110,6 +110,21 @@ function applySectionChange(root, change, arriving) {
     section.className = ready.className + (arriving ? ' arriving' : '');
     section.removeAttribute('data-pending');
     section.removeAttribute('aria-busy');
+    if (change.strip) {
+      const grid = section.closest('.glance-grid');
+      if (grid && !section.closest('.glance-strips')) {
+        let strips = grid.querySelector(':scope > .glance-strips');
+        if (!strips) {
+          strips = document.createElement('div');
+          strips.className = 'glance-strips';
+          const firstRow = grid.querySelector(':scope > .glance-row');
+          if (firstRow) firstRow.before(strips);
+          else grid.append(strips);
+        }
+        const entry = section.parentElement?.classList.contains('section-entry') ? section.parentElement : section;
+        strips.append(entry);
+      }
+    }
   }
 }
 

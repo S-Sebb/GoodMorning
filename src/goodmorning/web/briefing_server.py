@@ -34,8 +34,10 @@ from goodmorning.briefings.briefing_stream import load as load_preview
 from goodmorning.briefings.briefing_web import (
     ASSETS,
     KINDS,
+    TOP_BANDS,
     build,
     edition,
+    one_line,
     open_count,
     plan_chips,
     preview_shell,
@@ -1541,6 +1543,13 @@ class BrowserApp:
                     kind=job["kind"],
                     count=open_count(section, job["date"]),
                 )
+                if (
+                    section[0] not in TOP_BANDS
+                    and section[0] not in ("attention", "reminders", "notes")
+                    and "wx-chart" not in content
+                    and one_line(section)
+                ):
+                    change["strip"] = True
             changes.append(change)
         result = {
             "revision": self.preview_revision(checkpoint, job),

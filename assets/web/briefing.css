@@ -972,7 +972,15 @@ html:has(.glance-grid) { overflow-anchor: none; }
   .holdings:not(:has(> .holding-market:nth-child(2))) .holding-list:has(> .holding-row:nth-child(2)) > .holding-row:nth-child(even) { border-left: 1px solid var(--card2-line); }
   .holdings:not(:has(> .holding-market:nth-child(2))) .holding-list:has(> .holding-row:nth-child(2)) > .holding-row:nth-child(n + 3) { border-top: 1px solid var(--card2-line); }
 }
-@container (max-width: 700px) { .section-body .deal-list { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 700px) {
+  .section-body .deal-list { grid-template-columns: minmax(0, 1fr); }
+  .section-body .deal-card { grid-template-columns: 148px minmax(0, 1fr); grid-template-rows: auto; align-items: center; }
+  .deal-cover { height: 100%; min-height: 82px; aspect-ratio: 460 / 215; }
+  .deal-copy { padding: 10px 12px; }
+  .deal-copy h4.deal-name { font-size: 15.5px; }
+  .section-body .deal-line { margin-top: 6px; gap: 4px 8px; }
+  .deal-price { font-size: 16px; }
+}
 /* De-boxed inner rows: hairline dividers and quiet kickers instead of nested boxes inside cards. */
 .briefing-letter .section-body li + li { border-top: 0; }
 .briefing-letter .section-body hr { display: none; }
@@ -1035,8 +1043,8 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .wx-label bdi { min-width: 0; overflow-wrap: anywhere; }
 .wx-label .data-icon { width: 16px; height: 16px; flex: none; color: var(--tile-ink); }
 .wx-label .aqi-dot { margin-left: 0; }
-/* Where a tile's figures come from: a small link at the label's end. */
-.wx-source { display: inline-grid; flex: none; margin-left: auto; min-width: 22px; min-height: 22px; place-items: center; border-radius: 8px; color: var(--tile-ink); opacity: .75; }
+/* Where a tile's figures come from: a small link at the label's end, at least 24 px to tap (WCAG 2.5.8). */
+.wx-source { display: inline-grid; flex: none; margin: -3px 0 -3px auto; min-width: 24px; min-height: 24px; place-items: center; border-radius: 8px; color: var(--tile-ink); opacity: .75; }
 .wx-source:hover { opacity: 1; background: color-mix(in srgb, var(--tile-ink) 10%, transparent); }
 .wx-source:focus-visible { outline: 2px solid var(--tile-ink); outline-offset: 1px; opacity: 1; }
 .wx-label .wx-source .data-icon { width: 13px; height: 13px; }
@@ -1156,10 +1164,10 @@ html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart
   .briefing-letter .briefing-section > header h2 { font-size: 20px; gap: 10px; }
   .sec-icon { width: 36px; height: 36px; background-size: 24px; }
   .wx-stats { gap: 6px; margin: 0 0 10px; } .wx-stat { padding: 8px 7px; border-radius: 12px; }
-  .wx-label { font-size: clamp(8.5px, 9cqi, 10px); letter-spacing: 0; text-transform: none; gap: 2px; flex-wrap: wrap; }
+  .wx-label { font-size: 10px; line-height: 1.25; letter-spacing: 0; text-transform: none; gap: 3px; flex-wrap: wrap; }
   .wx-label .data-icon { width: 12px; height: 12px; }
-  .wx-source { min-width: 15px; min-height: 15px; }
-  .wx-label .wx-source .data-icon { width: 11px; height: 11px; }
+  .wx-source { margin: -5px 0 -5px auto; min-width: 24px; min-height: 24px; }
+  .wx-label .wx-source .data-icon { width: 12px; height: 12px; }
   .wx-big { font-size: clamp(15px, 21cqi, 23px); white-space: normal; overflow-wrap: break-word; }
   .wx-stat.long .wx-big { font-size: clamp(11.5px, 13cqi, 16px); line-height: 1.2; }
   .wx-status { font-size: 11px; line-height: 1.3; }
@@ -1258,7 +1266,7 @@ article ~ .app-card { max-width: 640px; margin: 28px auto 24px; }
   .glance-band .wx-stat { padding: 11px 10px; }
   .glance-band .wx-label { gap: 4px; font-size: clamp(9.5px, 7.6cqi, 11px); letter-spacing: .03em; }
   .glance-band .wx-label .data-icon { width: 14px; height: 14px; }
-  .glance-band .wx-source { min-width: 20px; min-height: 20px; }
+  .glance-band .wx-source { margin: -3px 0 -3px auto; min-width: 24px; min-height: 24px; }
   .glance-band .wx-label .wx-source .data-icon { width: 13px; height: 13px; }
   .glance-band .wx-big { font-size: clamp(22px, 22cqi, 34px); }
   .glance-band .wx-stat.long .wx-big { font-size: clamp(13px, 12.5cqi, 19px); }

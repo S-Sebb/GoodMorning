@@ -331,6 +331,38 @@ class BrowserBriefingTests(unittest.TestCase):
                 ("band", ["letter"]),
             ],
         )
+        # Wildly mismatched optional secondary sections each get their own full-width band instead of stretching empty space.
+        mismatched = web.grid(
+            [
+                (
+                    "weather",
+                    '<section class="briefing-section weather"></section>',
+                    100,
+                    "band",
+                ),
+                (
+                    "anime",
+                    '<section class="briefing-section anime"></section>',
+                    100,
+                    "",
+                ),
+                (
+                    "games",
+                    '<section class="briefing-section games"></section>',
+                    500,
+                    "",
+                ),
+            ],
+            kind="gm",
+        )
+        self.assertEqual(
+            parse_grid(mismatched),
+            [
+                ("band", ["weather"]),
+                ("band", ["anime"]),
+                ("band", ["games"]),
+            ],
+        )
 
     def test_preview_edition_hides_sections_until_first_ready(self):
         """Awaiting or starting briefings keep plan chips in the hero without rendering placeholder cards (#445)."""

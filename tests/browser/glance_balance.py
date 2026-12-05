@@ -710,20 +710,39 @@ STATE = """() => {
     const summary = news?.querySelector('.news-all > summary .when-closed')?.textContent || '';
     const groups = [...document.querySelectorAll('details.task-project')].map(group => [
         Number(group.querySelector('.project-count').textContent), group.querySelectorAll('.task-card').length, group.open]);
-    return {rows, bottoms, wxSingleRow, wxTileCount: wxTiles.length, wxFullWidth, newsFullWidth, overflow,
+    const slack = [...grid.querySelectorAll(':scope > .glance-row > .glance-col')].filter(col => col.checkVisibility()).map(col => {
+        const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+        const last = visible.at(-1);
+        const body = last?.querySelector(':scope > .section-body');
+        if (!last || !body || !body.lastElementChild) return 0;
+        return Math.max(0, Math.round(last.getBoundingClientRect().bottom - body.lastElementChild.getBoundingClientRect().bottom));
+    });
+    const smallTargets = [...document.querySelectorAll('.wx-source')].filter(a => {
+        const box = a.getBoundingClientRect();
+        return box.width < 23.5 || box.height < 23.5;
+    }).map(a => { const box = a.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)]; });
+    return {rows, bottoms, slack, smallTargets, wxSingleRow, wxTileCount: wxTiles.length, wxFullWidth, newsFullWidth, overflow,
         titles, phone_titles: titles, total: preview.length, hidden: preview.filter(s => s.hidden).length, summary,
         complete: news?.classList.contains('complete') ?? null, groups,
         heights: [...document.querySelectorAll('.glance-strips .briefing-section')].map(s => s.getBoundingClientRect().height)};
 }"""
 
 
-def check(page, where, failures):
+def check(page, where, failures, *, check_slack=True):
     state = page.evaluate(STATE)
     for idx, row_bottoms in enumerate(state["rows"]):
         if abs(row_bottoms[0] - row_bottoms[1]) > 2:
             failures.append(
                 f"{where}: paired row {idx} bottoms {row_bottoms} differ by more than 2 px"
             )
+    if check_slack and (huge_slack := [s for s in state["slack"] if s > 450]):
+        failures.append(
+            f"{where}: stretched card has excessive empty interior slack {huge_slack} px"
+        )
+    if state["smallTargets"]:
+        failures.append(
+            f"{where}: weather source links smaller than 24x24px: {state['smallTargets']}"
+        )
     if not state["wxSingleRow"]:
         failures.append(
             f"{where}: weather KPIs ({state['wxTileCount']}) wrapped onto multiple rows"
@@ -769,13 +788,11 @@ LAYOUT = """() => {
                 + [...section.querySelectorAll('details.task-project')].map(group => group.open ? 1 : 0).join('')};
     });
 }"""
-# Shown once placed; a page without the hold (before #428) counts as settled a second after it starts.
-SETTLED = "() => document.documentElement.classList.contains('glance-settled') || performance.now() > 1000"
 
 
 def load(page, url):
     page.goto(url)
-    page.wait_for_function(SETTLED, timeout=3000)
+    page.evaluate("document.fonts.ready")
 
 
 def placement(layout):
@@ -852,7 +869,7 @@ def no_moves_on_toggles(page, name, failures):
             if not below and shift > 0.5:
                 failures.append(f"{where}: {key} moved {round(shift)} px")
         # Every paired desktop row stays flush at 0px bottom diff after toggling News or Tasks (#455).
-        check(page, where, failures)
+        check(page, where, failures, check_slack=False)
     return clicked
 
 
@@ -1048,7 +1065,7 @@ def no_moves_after_reveal(browser, url, name, failures):
     )
     page.add_init_script(FRAMES)
     page.goto(url, wait_until="domcontentloaded")
-    page.wait_for_function(SETTLED, timeout=3000)
+    page.wait_for_load_state("domcontentloaded")
     page.wait_for_timeout(300)
     for route in held:
         route.continue_()
@@ -1225,7 +1242,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                 errors = []
                 page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
                 page.goto(url + kind)
-                page.wait_for_function(SETTLED, timeout=3000)
                 page.locator("#generate").wait_for(state="visible")
                 where = f"{kind} not generated {width}px"
                 if page.locator(".briefing-section").count() != 0:
@@ -1254,7 +1270,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                 errors = []
                 page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
                 page.goto(url + kind)
-                page.wait_for_function(SETTLED, timeout=3000)
                 if width == 1480:
                     page.locator("#generate").click()
                 page.locator("#generation").wait_for(state="visible")
@@ -1302,8 +1317,12 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                         [
                             [
                                 "p",
-                                "Two tasks wrapped up before dinner; one stays open for tomorrow.",
-                            ]
+                                "Two tasks wrapped up before dinner: the library books are collected and the first baseline for the methods section is written.",
+                            ],
+                            [
+                                "p",
+                                "The second comparison and the axis-label check on the comparison figure stay open for tomorrow morning.",
+                            ],
                         ],
                     ]
                 ],
@@ -1530,7 +1549,8 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                     failures.append(f"{where}: page errors {errors}")
                 page.close()
 
-        # Verify reader News Show-all + focus preservation and session-scope reload guard on finishInPlace.
+        # Verify strip promotion during preview matches finished placement (empty Schedule moves to .glance-strips
+        # on arrival and stays there with zero jump on finishInPlace), plus reader News toggle/focus preservation.
         busy["flag"] = True
         source_path(runtime, DAY, "gm").unlink(missing_ok=True)
         app.jobs.pop(DAY + ".gm", None)
@@ -1541,7 +1561,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(url + "gm")
-        page.wait_for_function(SETTLED, timeout=3000)
         page.locator("#generate").click()
         page.locator("#generation").wait_for(state="visible")
         job_id = app.jobs[DAY + ".gm"]["id"]
@@ -1556,14 +1575,33 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
             runtime,
             job_id,
             doc_news,
-            [["weather", "Weather"], ["news", "News — as of 07:12"]],
+            [
+                ["weather", "Weather"],
+                ["schedule", "Schedule"],
+                ["news", "News — as of 07:12"],
+            ],
         )
         doc_news = {**doc_news, "sections": [weather_section()]}
         publish(runtime, job_id, doc_news)
-        doc_news = {**doc_news, "sections": [weather_section(), news_section(10)]}
+        doc_news = {
+            **doc_news,
+            "sections": [weather_section(), schedule_section(0)],
+        }
+        publish(runtime, job_id, doc_news)
+        doc_news = {
+            **doc_news,
+            "sections": [weather_section(), schedule_section(0), news_section(10)],
+        }
         publish(runtime, job_id, doc_news)
         page.evaluate("void poll()")
         page.locator(".news-all > summary").wait_for(state="visible", timeout=5000)
+        sched_before_finish = page.evaluate(
+            "() => Boolean(document.querySelector('.glance-strips .briefing-section.schedule'))"
+        )
+        if not sched_before_finish:
+            failures.append(
+                "gm preview: 1-line empty Schedule was not promoted into .glance-strips before finish"
+            )
         page.locator(".news-all > summary").click()
         # Open the first story's summary and keep focus inside News while Weather is still visible above it.
         first_summary = page.locator(".story .s-sum > summary").first
@@ -1624,7 +1662,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
             reduced_motion="reduce", viewport={"width": 1480, "height": 900}
         )
         page.goto(url + "gm")
-        page.wait_for_function(SETTLED, timeout=3000)
         page.locator("#generate").click()
         page.locator("#generation").wait_for(state="visible")
         page.evaluate("window.__noReload = 'alive'")
@@ -1740,11 +1777,23 @@ def main():
                                 checks["layout"].append(
                                     f"{where}: mobile horizontal overflow"
                                 )
+                            if state["smallTargets"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather source links smaller than 24x24px: {state['smallTargets']}"
+                                )
                             if narrow := [
                                 round(w) for w in state["phone_titles"] if w < 200
                             ]:
                                 checks["layout"].append(
                                     f"{where}: news titles only {narrow} px wide"
+                                )
+                            picker_tops = page.evaluate("""() => [...document.querySelectorAll('#mobile-section-list a')].map(a => {
+                                const sec = document.querySelector(a.getAttribute('href'));
+                                return sec ? sec.offsetTop : -1;
+                            })""")
+                            if picker_tops != sorted(picker_tops):
+                                checks["layout"].append(
+                                    f"{where}: mobile section picker out of visual order {picker_tops}"
                                 )
                         card_last(page, where, checks["app card"])
                         moved = [

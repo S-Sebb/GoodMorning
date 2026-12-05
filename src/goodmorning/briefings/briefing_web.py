@@ -167,15 +167,18 @@ def grid(cards, kind="gm"):
     Tomorrow | Tasks), or a single full-width band when only one day card is present (e.g., sparse Morning Tasks).
     Band 3/4: Stocks and News each occupy their own full-width band.
     Extra sections (Anime, Game sales, custom) pair in stretched two-column rows or span full-width if singleton."""
-    top_bands, strips = [], []
+    top_bands, strips, strip_decisions = [], [], []
     day_left, day_right = [], []
     stocks_bands, news_bands, extras = [], [], []
-    for index, (layout, markup, _size, place) in enumerate(cards):
+    for index, (layout, markup, size, place) in enumerate(cards):
         if layout in TOP_BANDS or place == "band":
             order = TOP_BANDS.index(layout) if layout in TOP_BANDS else len(TOP_BANDS)
             top_bands.append((order, index, markup))
         elif place == "strip":
-            strips.append(markup)
+            if layout in ("attention", "reminders", "notes"):
+                strip_decisions.append((layout, index, markup))
+            else:
+                strips.append(markup)
         elif layout == "stocks":
             stocks_bands.append(markup)
         elif layout == "news":
@@ -189,7 +192,17 @@ def grid(cards, kind="gm"):
         elif kind != "gn" and layout in DAY_PLANS:
             day_right.append((RANK.get(layout, 6), index, markup))
         else:
-            extras.append(markup)
+            extras.append((max(1, size), markup))
+
+    # A single short reminder stays stacked under Schedule/Tomorrow when that sibling column already exists
+    # (better height balance and matches preview_shell); otherwise it renders as a compact strip.
+    for layout, index, markup in strip_decisions:
+        if kind != "gn" and day_right:
+            day_right.append((RANK.get(layout, 6), index, markup))
+        elif kind == "gn" and day_right:
+            day_right.append((NIGHT_RIGHT.index(layout), index, markup))
+        else:
+            strips.append(markup)
 
     parts = []
     for _, _, markup in sorted(top_bands):
@@ -226,17 +239,24 @@ def grid(cards, kind="gm"):
     for markup in full_bands:
         parts.append(f'<div class="glance-band">{markup}</div>')
 
-    for i in range(0, len(extras), 2):
-        pair = extras[i : i + 2]
-        if len(pair) == 2:
-            parts.append(
-                '<div class="glance-row is-even">'
-                f'<div class="glance-col">{pair[0]}</div>'
-                f'<div class="glance-col">{pair[1]}</div>'
-                "</div>"
-            )
-        else:
-            parts.append(f'<div class="glance-band">{pair[0]}</div>')
+    # Pair adjacent optional secondary sections only when their content sizes are comparable;
+    # wildly mismatched pairs each get their own full-width band so neither stretches into an empty void.
+    i = 0
+    while i < len(extras):
+        size_a, markup_a = extras[i]
+        if i + 1 < len(extras):
+            size_b, markup_b = extras[i + 1]
+            if max(size_a, size_b) <= 2.2 * min(size_a, size_b):
+                parts.append(
+                    '<div class="glance-row is-even">'
+                    f'<div class="glance-col">{markup_a}</div>'
+                    f'<div class="glance-col">{markup_b}</div>'
+                    "</div>"
+                )
+                i += 2
+                continue
+        parts.append(f'<div class="glance-band">{markup_a}</div>')
+        i += 1
 
     return f'<div class="glance-grid">{"".join(parts)}</div>'
 
