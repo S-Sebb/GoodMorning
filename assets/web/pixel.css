@@ -32,10 +32,10 @@ html[data-style="pixel"] .wordmark { font-size: 30px; font-weight: 600; }
 html[data-style="pixel"] img { image-rendering: pixelated; }
 
 /* Notched frames with a hard offset shadow. */
-html[data-style="pixel"] :is(.briefing-section, .weather-tile, .task-card, .week-picker a, .letter-copy > .subtitle, .toolbar-row .menu > summary,
+html[data-style="pixel"] :is(.briefing-section, .weather-tile, body:not(.briefing-letter) .task-card, .week-picker a, .letter-copy > .subtitle, .toolbar-row .menu > summary,
   .toolbar-row .menu-panel, .conversation-panel, #conversation-history, #chat-history a, .chat-message, .chat-page [data-special],
   .chat-input-row, #quick-chat-launcher, #quick-chat-window, .quick-chat-message, #chat-help, #chat-latest, #site-update-toggle,
-  #chat-scroll, .schedule-grid, .focus-panel, .schedule-event, .agenda-day, #mobile-sections, #mobile-section-dialog, #mobile-section-list a, .back-to-top, .nav-preview, #regenerate,
+  #chat-scroll, .schedule-grid, .focus-panel, .schedule-event, body:not(.briefing-letter) .agenda-day, #mobile-sections, #mobile-section-dialog, #mobile-section-list a, .back-to-top, .nav-preview, #regenerate,
   #regenerate-dialog, #activity-window, #site-patch-note, .briefing-tools .source-link, .menu-panel select, .weather-tile-source) {
   border: 0; border-radius: 0;
   box-shadow: 0 calc(-1 * var(--px)) 0 0 var(--px-line), 0 var(--px) 0 0 var(--px-line), calc(-1 * var(--px)) 0 0 0 var(--px-line),

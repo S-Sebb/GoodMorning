@@ -861,7 +861,7 @@ class DocumentTests(unittest.TestCase):
             '<div class="glance-strips">', 1
         )
         self.assertIn('class="briefing-section weather', band[0])
-        strips = band[1].split('<div class="glance-col">', 1)[0]
+        strips = band[1].split('<div class="glance-row">', 1)[0]
         self.assertIn("No saved appointments today.", strips)
         self.assertNotIn("A long note.", strips)
         night = re.findall(
@@ -882,13 +882,11 @@ class DocumentTests(unittest.TestCase):
         ]
         preview = glance.news(stories(10), {}).split('<details class="news-all">', 1)[0]
         self.assertEqual(preview.count('class="story"'), 10)
-        self.assertEqual(preview.count(" data-fit"), 7)  # three always show
-        self.assertEqual(preview.count(" hidden>"), 6)  # four show without JavaScript
+        self.assertEqual(preview.count(" hidden>"), 6)  # four show by default
         # One list and one toggle at its end, which counts what Hide hides (#430).
         self.assertNotIn("news-group", glance.news(stories(10), {}))
         self.assertIn(">Hide 6 stories<", glance.news(stories(10), {}))
         four = glance.news(stories(4), {})
-        self.assertNotIn("data-fit", four)  # no Show all to bring a hidden one back
         self.assertNotIn(" hidden>", four)
 
     def test_weather_frame_charts_the_hours_ahead_with_sources(self):

@@ -209,27 +209,36 @@ class BrowserBriefingTests(unittest.TestCase):
         self.assertFalse((self.runtime / "browser").exists())
 
     def test_preview_shell_matches_finished_grid_placement(self):
-        """Placeholder shells keep grid()'s band and column placement so sections stay in place when finished (#439)."""
+        """Placeholder shells keep grid()'s deterministic Bento Band placement so sections stay in place when finished (#439, #455)."""
         from html.parser import HTMLParser
 
         from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
 
         def parse_grid(markup):
-            band, cols, after = [], [], []
+            bands = []
+            current_row = None
             target = None
 
             class Parser(HTMLParser):
                 def handle_starttag(self, tag, attrs):
-                    nonlocal target
+                    nonlocal current_row, target
                     classes = dict(attrs).get("class", "").split()
                     if tag == "div":
-                        if "glance-after" in classes:
-                            target = after
-                        elif "glance-band" in classes:
-                            target = band
-                        elif "glance-col" in classes:
-                            cols.append([])
-                            target = cols[-1]
+                        if "glance-band" in classes:
+                            current_row = None
+                            target = []
+                            bands.append(("band", target))
+                        elif "glance-strips" in classes:
+                            current_row = None
+                            target = []
+                            bands.append(("strips", target))
+                        elif "glance-row" in classes:
+                            current_row = []
+                            bands.append(("row", current_row))
+                            target = None
+                        elif "glance-col" in classes and current_row is not None:
+                            target = []
+                            current_row.append(target)
                     elif (
                         tag == "section"
                         and "briefing-section" in classes
@@ -238,15 +247,89 @@ class BrowserBriefingTests(unittest.TestCase):
                         target.append(classes[classes.index("briefing-section") + 1])
 
             Parser().feed(markup)
-            return band, cols, after
+            return bands
 
         self.assertEqual(
             parse_grid(web.preview_shell(DEFAULT_PLANS["gm"], kind="gm")),
-            (["weather"], [["tasks"], ["schedule", "attention", "news"]], []),
+            [
+                ("band", ["weather"]),
+                ("row", [["tasks"], ["schedule", "attention"]]),
+                ("band", ["news"]),
+            ],
         )
         self.assertEqual(
             parse_grid(web.preview_shell(DEFAULT_PLANS["gn"], kind="gn")),
-            (["weather"], [["today", "tasks"], ["schedule", "attention"]], []),
+            [
+                ("band", ["weather"]),
+                ("row", [["today", "schedule"], ["tasks", "attention"]]),
+            ],
+        )
+        # Sparse morning (only tasks in Day Row) spans Tasks full-width; News and Stocks get their own full-width bands.
+        sparse = web.grid(
+            [
+                (
+                    "weather",
+                    '<section class="briefing-section weather"></section>',
+                    1,
+                    "band",
+                ),
+                (
+                    "schedule",
+                    '<section class="briefing-section schedule"></section>',
+                    1,
+                    "strip",
+                ),
+                ("tasks", '<section class="briefing-section tasks"></section>', 1, ""),
+                ("news", '<section class="briefing-section news"></section>', 1, ""),
+            ],
+            kind="gm",
+        )
+        self.assertEqual(
+            parse_grid(sparse),
+            [
+                ("band", ["weather"]),
+                ("strips", ["schedule"]),
+                ("band", ["tasks"]),
+                ("band", ["news"]),
+            ],
+        )
+        # Extra secondary sections pair in stretched rows, with a trailing singleton spanning full width.
+        extras = web.grid(
+            [
+                (
+                    "weather",
+                    '<section class="briefing-section weather"></section>',
+                    1,
+                    "band",
+                ),
+                ("tasks", '<section class="briefing-section tasks"></section>', 1, ""),
+                (
+                    "schedule",
+                    '<section class="briefing-section schedule"></section>',
+                    1,
+                    "",
+                ),
+                ("news", '<section class="briefing-section news"></section>', 1, ""),
+                ("anime", '<section class="briefing-section anime"></section>', 1, ""),
+                ("games", '<section class="briefing-section games"></section>', 1, ""),
+                (
+                    "letter",
+                    '<section class="briefing-section letter"></section>',
+                    1,
+                    "",
+                ),
+            ],
+            kind="gm",
+        )
+        self.assertEqual(
+            parse_grid(extras),
+            [
+                ("band", ["weather"]),
+                ("row", [["tasks"], ["schedule"]]),
+                ("band", ["news"]),
+                ("row", [["anime"], ["games"]]),
+                ("band", ["letter"]),
+            ],
         )
 
     def test_preview_edition_hides_sections_until_first_ready(self):

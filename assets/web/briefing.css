@@ -901,85 +901,111 @@ h1 .whole { white-space: nowrap; }
 .sec-icon.icon-notifications { background-image: url("icons/desk-notifications.svg"); } .sec-icon.icon-stocks { background-image: url("icons/desk-stocks.svg"); }
 .sec-icon.icon-tv { background-image: url("icons/desk-tv.svg"); } .sec-icon.icon-tag { background-image: url("icons/desk-tag.svg"); }
 .sec-icon.icon-gift { background-image: url("icons/desk-gift.svg"); } .sec-icon.icon-idea { background-image: url("icons/desk-idea.svg"); }
-/* Two columns that pack on their own (masonry), so a long card never leaves a gap beside a short one. Phones and
-   narrow windows stack every card in rank order: Weather, Schedule, Reminders, Tasks, News, then the rest. */
-.glance-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-.glance-grid.single { grid-template-columns: minmax(0, 1fr); }
+/* Equal-Height Bento Bands (#455): deterministic horizontal bands with stretched two-column rows so every paired row
+   ends flush at 0px bottom difference. Phones and narrow windows stack every card in rank order. */
+.glance-grid { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .glance-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .briefing-letter .glance-grid .briefing-section { margin-bottom: 0; }
-/* While placeholders are waiting, stretch the shorter column's last visible card to fill the grid
-   instead of leaving an empty cell, keeping the exact column arrangement of the finished briefing (#439). */
 @media (min-width: 901px) {
-  .glance-grid.glance-placed:has([data-pending]) { align-items: stretch; }
-  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; display: flex; flex-direction: column; }
-  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section { flex: 1 0 auto; display: flex; flex-direction: column; }
-  .glance-grid.glance-placed:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section[data-pending] > .section-body { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; }
-  .glance-grid > .glance-col:not(:has(.briefing-section:not([hidden]))) { display: none; }
-  .glance-grid > .glance-band:not(:has(.briefing-section:not([hidden]))) { display: none; }
-  .glance-grid:has(> .glance-col:not(:has(.briefing-section:not([hidden])))) { grid-template-columns: minmax(0, 1fr); }
+  .glance-row { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 18px; align-items: stretch; min-width: 0; }
+  .glance-row.is-even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  /* Stretch the last visible section in each paired column so both sides always share the exact same bottom edge. */
+  .glance-row > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .glance-row > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section { flex: 1 1 auto; display: flex; flex-direction: column; }
+  .glance-row > .glance-col > .briefing-section:nth-last-child(1 of :not([hidden])) { display: flex; flex-direction: column; }
+  .glance-row > .glance-col > :nth-last-child(1 of :not([hidden])) > .briefing-section[data-pending] > .section-body,
+  .glance-row > .glance-col > .briefing-section[data-pending]:nth-last-child(1 of :not([hidden])) > .section-body { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; }
+  /* Collapse skipped or empty columns/bands during progressive reveal so no orphan gap ever appears. */
+  .glance-row > .glance-col:not(:has(.briefing-section:not([hidden]))) { display: none; }
+  .glance-row:has(> .glance-col:not(:has(.briefing-section:not([hidden])))) { grid-template-columns: minmax(0, 1fr); }
+  .glance-grid > :is(.glance-band, .glance-strips, .glance-row):not(:has(.briefing-section:not([hidden]))) { display: none; }
 }
-@media (scripting: none) and (min-width: 901px) {
-  .glance-grid:has([data-pending]) { align-items: stretch; }
-  .glance-grid:has([data-pending]) > .glance-col > :nth-last-child(1 of :not([hidden])) { flex: 1 0 auto; }
-}
-/* briefing.js places the sections once, before they show (#428). With scripting on, a wide grid waits for it, at
-   most a second, so the reader never sees a section move; without briefing.js it then shows the server's layout. */
-@media (scripting: enabled) and (min-width: 901px) { html:not(.glance-settled) .glance-grid { animation: glance-hold 1s; } }
 /* Opening or closing anything in the grid changes only what is below it, and the one scroll the News Hide makes
    (briefing.js) is exact: the browser's scroll anchoring must not move the page as well (#430). */
 html:has(.glance-grid) { overflow-anchor: none; }
-@keyframes glance-hold { from, to { visibility: hidden; } }
 @media (prefers-reduced-motion: no-preference) {
   .glance-grid.is-revealing, .hero.is-settling { animation: glance-reveal .35s cubic-bezier(.25, .1, .25, 1); }
 }
 @keyframes glance-reveal { from { opacity: 0; } to { opacity: 1; } }
-/* Full-width bands above (or below) the columns: Weather with its chart beside the numbers, and short sections as
-   one-line strips (#426). */
-.glance-band, .glance-strips { grid-column: 1 / -1; display: grid; gap: 18px; min-width: 0; }
+/* Full-width bands: Weather with its chart beside 3-up KPIs, short calm strips, News, Stocks, and wide Tasks. */
+.glance-band, .glance-strips { display: grid; gap: 18px; min-width: 0; }
 .glance-strips { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
 @media (min-width: 901px) {
-  /* The numbers and what to wear on the left, the chart beside them; the advice line sits level with the chart's foot. */
-  .glance-band .weather .section-body:has(> .wx-chart) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); grid-template-rows: auto 1fr; gap: 12px 18px; }
+  /* Fixed 3-up KPIs and integrated prep footer on the left, hourly chart stretched beside them on the right. */
+  .glance-band .weather .section-body:has(> .wx-chart) { display: grid; grid-template-columns: minmax(0, 1.04fr) minmax(0, 1.12fr); gap: 10px 18px; align-items: stretch; }
   .glance-band .weather .section-body > .wx-alert { grid-column: 1 / -1; margin: 0; }
-  .glance-band .weather .wx-stats { grid-column: 1; margin: 0; }
-  .glance-band .weather .wx-chart { grid-column: 2; grid-row: span 2; align-self: start; }
+  .glance-band .weather .wx-stats { grid-column: 1; margin: 0; align-self: start; }
+  .glance-band .weather .wx-chart { grid-column: 2; grid-row: span 2; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
   .glance-band .weather .section-body > .wx-wear { grid-column: 1; align-self: end; margin: 0; }
-  .glance-band .wx-chart.combined .wx-plot { height: 110px; }
+  .glance-band .wx-chart.combined .wx-plot { height: 112px; }
   .glance-strips .briefing-section { display: flex; align-items: center; gap: 8px 18px; padding: 12px 20px; }
   .briefing-letter .glance-strips .briefing-section > header { margin: 0; flex: none; }
   .briefing-letter .glance-strips .briefing-section > header h2 { font-size: 20px; }
   .glance-strips .sec-icon { width: 36px; height: 36px; background-size: 24px; }
   .glance-strips .section-body { flex: 1; min-width: 0; }
   .glance-strips .calm { padding: 9px 14px; } .glance-strips .calm > .sec-icon { display: none; }
-  .glance-strips .decision-card { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 9px 16px; }
-  .glance-strips .decision-title { margin: 0; }
+  .briefing-letter .glance-strips .section-body .decision-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 14px; padding: 8px 14px; }
+  .briefing-letter .glance-strips .decision-title { margin: 0; grid-column: 1; }
+  .briefing-letter .glance-strips .decision-meta, .briefing-letter .glance-strips .decision-detail { grid-column: 1; line-height: 1.45; }
+  .briefing-letter .glance-strips .decision-ask { grid-column: 2; grid-row: 1 / span 3; margin-top: 0; white-space: nowrap; }
 }
 @media (max-width: 900px) {
-  .glance-grid, .glance-grid.single { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
-  :is(.glance-col, .glance-band, .glance-strips) { display: contents; }
+  .glance-grid { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+  :is(.glance-row, .glance-col, .glance-band, .glance-strips) { display: contents; }
+  .glance-grid :is(.rank-0, .section-entry:has(> .rank-0)) { order: 0; }
+  .glance-grid :is(.rank-1, .section-entry:has(> .rank-1)) { order: 1; }
   .glance-grid :is(.rank-2, .section-entry:has(> .rank-2)) { order: 2; } .glance-grid :is(.rank-3, .section-entry:has(> .rank-3)) { order: 3; }
   .glance-grid :is(.rank-4, .section-entry:has(> .rank-4)) { order: 4; } .glance-grid :is(.rank-5, .section-entry:has(> .rank-5)) { order: 5; }
   .glance-grid :is(.rank-6, .section-entry:has(> .rank-6)) { order: 6; }
 }
-/* Cards, not rules. */
-.briefing-letter .section-body li + li, .briefing-letter .section-body .task-card + .task-card { border-top: 0; }
+/* Full-width Tasks expands into a 2-column board (Today | To be scheduled); full-width Stocks pairs markets side by side. */
+.briefing-section.tasks, .stocks .section-body, .games .section-body { container-type: inline-size; }
+@container (min-width: 720px) {
+  .briefing-section.tasks > .section-body:has(> .action-group:nth-child(2)) { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); gap: 16px 24px; align-items: start; }
+  .briefing-section.tasks > .section-body:has(> .action-group:nth-child(2)) > .action-group + .action-group { margin-top: 0; }
+}
+@container (min-width: 700px) {
+  .holdings:has(> .holding-market:nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 16px; }
+  .holdings:has(> .holding-market:nth-child(2)) > .holding-market { display: flex; flex-direction: column; min-width: 0; }
+  .holdings:has(> .holding-market:nth-child(2)) > .holding-market > .holding-list { flex: 1 1 auto; }
+  .holdings:not(:has(> .holding-market:nth-child(2))) .holding-list:has(> .holding-row:nth-child(2)) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .holdings:not(:has(> .holding-market:nth-child(2))) .holding-list:has(> .holding-row:nth-child(2)) > .holding-row:nth-child(even) { border-left: 1px solid var(--card2-line); }
+  .holdings:not(:has(> .holding-market:nth-child(2))) .holding-list:has(> .holding-row:nth-child(2)) > .holding-row:nth-child(n + 3) { border-top: 1px solid var(--card2-line); }
+}
+@container (max-width: 700px) { .section-body .deal-list { grid-template-columns: minmax(0, 1fr); } }
+/* De-boxed inner rows: hairline dividers and quiet kickers instead of nested boxes inside cards. */
+.briefing-letter .section-body li + li { border-top: 0; }
 .briefing-letter .section-body hr { display: none; }
-.briefing-letter .section-body .task-list, .briefing-letter .task-project { border: 1px solid var(--card2-line); background: var(--card2); border-radius: 16px; }
-.briefing-letter .task-project .task-list { border: 0; background: none; }
-.briefing-letter .task-project-heading { border-bottom: 0; padding-bottom: 4px; }
-.briefing-letter .section-body .task-card { --title-lh: 1.5; padding-top: 10px; padding-bottom: 10px; }
+.briefing-letter .action-group + .action-group { margin-top: 16px; }
+.briefing-letter .agenda-day { background: transparent; border-radius: 0; padding: 0 0 6px; margin: 0 0 4px; font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--sec-line); }
+.briefing-letter .agenda-day:lang(zh) { letter-spacing: .04em; font-size: 12.5px; }
+.briefing-letter .section-body .task-list { border: 0; border-radius: 0; background: transparent; padding: 0; }
+.briefing-letter .task-project { border: 1px solid var(--card2-line); background: var(--card2); border-radius: 14px; }
+.briefing-letter .task-project + .task-project { margin-top: 8px; }
+.briefing-letter .task-project .task-list { border: 0; background: none; padding: 2px 0; }
+.briefing-letter .task-project-heading, .briefing-letter details.task-project > .task-project-heading { border-bottom: 0; padding: 10px 13px; gap: 6px 8px; }
+.briefing-letter details.task-project[open] > summary { border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.briefing-letter .task-project-heading .project-count { margin-left: auto; flex: none; padding: 1px 8px; }
+.briefing-letter details.task-project > summary::after { margin-left: 2px; flex: none; }
+.briefing-letter .section-body .task-card { --title-lh: 1.5; padding: 9px 6px 9px 0; border-radius: 8px; }
+.briefing-letter .section-body .task-card + .task-card { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); border-top-left-radius: 0; border-top-right-radius: 0; }
+.briefing-letter .section-body .task-card.task { padding-left: 28px; }
 .briefing-letter .section-body .task-card:lang(zh) { --title-lh: 1.65; }
-/* The circle centres on the title's first line, however many lines the title wraps to; lists keep equal air
-   above the first task and below the last (#422). */
-.briefing-letter .section-body .task-card .check { top: calc(10px + (var(--title-lh) * 14px - 18px) / 2); }
-.briefing-letter .section-body .task-list { padding: 6px 0; }
-.briefing-letter .section-body .decision-card, .briefing-letter .section-body .agenda-event, .briefing-letter .section-body .holding-list { background: var(--card2); border-color: var(--card2-line); }
+/* The circle centres on the title's first line, however many lines the title wraps to (#422). */
+.briefing-letter .section-body .task-card .check { left: 2px; top: calc(9px + (var(--title-lh) * 14px - 18px) / 2); }
+.briefing-letter .section-body .task-project .task-card { padding: 8px 13px 8px 13px; border-radius: 0; }
+.briefing-letter .section-body .task-project .task-card.task { padding-left: 40px; }
+.briefing-letter .section-body .task-project .task-card .check { left: 13px; top: calc(8px + (var(--title-lh) * 14px - 18px) / 2); }
+.briefing-letter .section-body .decision-list { gap: 10px; }
+.briefing-letter .section-body .decision-card { padding: 13px 15px; border-radius: 13px; background: var(--card2); border-color: var(--card2-line); }
+.briefing-letter .section-body .agenda-event, .briefing-letter .section-body .holding-list { background: var(--card2); border-color: var(--card2-line); }
 /* A new reminder is a soft coral highlight; project names and due dates are small pills. */
 .briefing-letter :is(.attention, .reminders) .decision-card { background: color-mix(in srgb, var(--coral) 11%, var(--surface)); border-color: color-mix(in srgb, var(--coral) 30%, transparent); border-left: 3px solid var(--coral); }
 .briefing-letter .task-project-heading :is(.project-name, .project-due) { padding: 1px 8px; border-radius: 999px; font-size: 12px; }
-.briefing-letter .task-project-heading .project-name { background: color-mix(in srgb, var(--tint-other) 16%, var(--surface)); color: color-mix(in srgb, var(--tint-other) 45%, var(--ink)); }
+.briefing-letter .task-project-heading .project-name { background: color-mix(in srgb, var(--tint-other) 16%, var(--surface)); color: color-mix(in srgb, var(--tint-other) 45%, var(--ink)); min-width: 0; overflow-wrap: anywhere; }
 .briefing-letter .task-project-heading .project-due { background: color-mix(in srgb, var(--tint-weather) 18%, var(--surface)); color: color-mix(in srgb, var(--warn) 55%, var(--ink)); }
-.briefing-letter .section-body .holding-row + .holding-row, .briefing-letter .section-body .holding-indices { border-top: 0; }
+.briefing-letter .section-body .holding-row + .holding-row { border-top: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
+.briefing-letter .section-body .holding-indices { border-top: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
 .holdings .holding-change.is-up .holding-amount::before, .holdings .holding-total.is-up .holding-amount::before { content: "▲ "; font-size: .8em; }
 .holdings .holding-change.is-down .holding-amount::before, .holdings .holding-total.is-down .holding-amount::before { content: "▼ "; font-size: .8em; }
 .calm { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 16px; background: var(--card2); border: 1px solid var(--card2-line); }
@@ -994,10 +1020,9 @@ html:has(.glance-grid) { overflow-anchor: none; }
 /* Weather: three numbers lead, one compact chart in its own card, one line on what to wear, the sources. */
 .wx-alert { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; font-weight: 600; font-size: 14.5px; background: color-mix(in srgb, var(--warn) 14%, var(--surface)); }
 .wx-alert .data-icon { color: var(--warn); flex: none; margin-top: 3px; }
-/* Cards share a row equally; one whose number can't fit wraps to a row of its own and takes its full width
-   (a long AQI word on a phone, or tomorrow's −12°–−5° with larger text). Two cards fill the row between them. */
-.wx-stats { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 14px; }
-.wx-stat { --tile-bg: var(--card2); --tile-ink: var(--label); flex: 1 1 0; display: grid; gap: 2px; align-content: start; min-width: min-content; padding: 14px 16px; border-radius: 18px;
+/* Fixed single-row KPI grid (3-up with AQI, 2-up without): never wraps AQI onto a second row on desktop or mobile. */
+.wx-stats { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; margin: 0 0 12px; }
+.wx-stat { --tile-bg: var(--card2); --tile-ink: var(--label); container-type: inline-size; display: grid; gap: 2px; align-content: start; min-width: 0; padding: 12px 13px; border-radius: 15px;
   background: var(--tile-bg); border: 1px solid color-mix(in srgb, var(--tile-ink) 14%, transparent); }
 /* Each tile keeps its own pastel: temperature warm or cool, precipitation lavender, AQI green turning amber and coral. */
 .wx-stat.warm { --tile-bg: #faf1e3; --tile-ink: #835519; } .wx-stat.cool { --tile-bg: #edf4f8; --tile-ink: #2c6289; }
@@ -1006,23 +1031,24 @@ html:has(.glance-grid) { overflow-anchor: none; }
 html[data-edition="gn"] .wx-stat.warm { --tile-bg: #383126; --tile-ink: #ecc891; } html[data-edition="gn"] .wx-stat.cool { --tile-bg: #203345; --tile-ink: #a2cde9; }
 html[data-edition="gn"] .wx-stat.rain { --tile-bg: #2b2b43; --tile-ink: #c8b9ea; } html[data-edition="gn"] .wx-stat.aqi.level-0 { --tile-bg: #23392f; --tile-ink: #aed4b7; }
 html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #e6cf80; } html[data-edition="gn"] .wx-stat.aqi.level-2 { --tile-bg: #3d2925; --tile-ink: #f2b4a2; }
-.wx-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--tile-ink); overflow-wrap: normal; }
-.wx-label .data-icon { width: 18px; height: 18px; color: var(--tile-ink); }
+.wx-label { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--tile-ink); min-width: 0; }
+.wx-label bdi { min-width: 0; overflow-wrap: anywhere; }
+.wx-label .data-icon { width: 16px; height: 16px; flex: none; color: var(--tile-ink); }
 .wx-label .aqi-dot { margin-left: 0; }
-/* Where a tile's figures come from: a small link at the label's end, at least 24 px to tap. */
-.wx-source { display: inline-grid; margin-left: auto; min-width: 24px; min-height: 24px; place-items: center; border-radius: 8px; color: var(--tile-ink); opacity: .75; }
+/* Where a tile's figures come from: a small link at the label's end. */
+.wx-source { display: inline-grid; flex: none; margin-left: auto; min-width: 22px; min-height: 22px; place-items: center; border-radius: 8px; color: var(--tile-ink); opacity: .75; }
 .wx-source:hover { opacity: 1; background: color-mix(in srgb, var(--tile-ink) 10%, transparent); }
 .wx-source:focus-visible { outline: 2px solid var(--tile-ink); outline-offset: 1px; opacity: 1; }
-.wx-label .wx-source .data-icon { width: 14px; height: 14px; }
-.wx-stat .stale { font-size: 12px; font-weight: 600; color: var(--warn); }
+.wx-label .wx-source .data-icon { width: 13px; height: 13px; }
+.wx-stat .stale { font-size: 11.5px; font-weight: 600; color: var(--warn); overflow-wrap: anywhere; }
 .wx-label:lang(zh) { letter-spacing: 0; }
-.wx-big { font: 400 46px/1.1 Georgia, serif; color: var(--ink); letter-spacing: -.5px; white-space: nowrap; }
+.wx-big { font: 400 clamp(22px, 21cqi, 36px)/1.12 Georgia, serif; color: var(--ink); letter-spacing: -.5px; white-space: nowrap; min-width: 0; }
 .wx-big:lang(zh) { font-family: Georgia, var(--cn-sans, sans-serif); }
-.wx-stat.long .wx-big { font-size: 24px; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
-.wx-status { font-size: 14.5px; font-weight: 400; }
-.wx-chart.combined { margin: 0; padding: 12px 22px 10px; border-radius: 18px; background: var(--surface); border: 1px solid var(--card2-line); }
+.wx-stat.long .wx-big { font-size: clamp(14px, 13.5cqi, 21px); line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
+.wx-status { font-size: 13px; line-height: 1.35; font-weight: 400; min-width: 0; overflow-wrap: anywhere; }
+.wx-chart.combined { margin: 0; padding: 12px 20px 10px; border-radius: 16px; background: var(--surface); border: 1px solid var(--card2-line); }
 .wx-chart.combined { --wx-temp: #e3a04a; } .wx-chart.combined.cool { --wx-temp: #5f9cc9; }
-.wx-chart.combined .wx-plot { height: 150px; }
+.wx-chart.combined .wx-plot { height: 140px; }
 .wx-chart.combined .wx-night { fill: revert-layer; opacity: .08; }
 .wx-chart.combined .wx-night-stop { stop-color: var(--accent); }
 .wx-chart.combined .wx-line { stroke: var(--wx-ink); stroke-width: 2; }
@@ -1040,7 +1066,7 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .wx-chart.combined .wx-axis { margin-top: 4px; padding-top: 4px; border-top: 0; font-size: 10.5px; }
 .wx-chart.combined .wx-axis .data-icon { color: var(--wx-ink); }
 @media (max-width: 700px) { .wx-chart.combined .wx-axis .near { visibility: hidden; } }
-.section-body .wx-wear { margin: 12px 0 0; font: 14.5px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--ink); } .wx-wear b { margin-right: 6px; }
+.section-body .wx-wear { margin: 10px 0 0; padding: 8px 12px; border-radius: 12px; background: var(--card2); border: 1px solid var(--card2-line); font: 13.5px/1.45 ui-sans-serif, system-ui, sans-serif; color: var(--ink); } .wx-wear b { margin-right: 6px; }
 .section-body .wx-meta { margin: 8px 0 0; font: 12px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--muted); } .wx-meta a { color: inherit; }
 .wx-meta .stale { color: var(--warn); font-weight: 600; }
 .tomorrow-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 4px 0 10px; }
@@ -1057,7 +1083,10 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .timeline .node { width: 12px; height: 12px; margin: 4px 0 0 4px; border-radius: 50%; background: var(--surface); border: 2.5px solid var(--accent); justify-self: center; position: relative; z-index: 1; }
 .timeline .ev.untimed .node { border-style: dashed; } .timeline .ev.clash .node { border-color: var(--warn); }
 .timeline .ev.next .node { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); }
-.timeline .what { display: grid; gap: 2px; min-width: 0; margin-left: 8px; padding: 8px 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--card2-line); }
+.timeline .what { display: grid; gap: 2px; min-width: 0; margin-left: 8px; padding: 2px 2px 9px 4px; border-radius: 0; background: transparent; border: 0; }
+.timeline .ev + .ev .what { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); padding-top: 9px; }
+.timeline .ev + .ev time { margin-top: 9px; }
+.timeline .ev + .ev .node { margin-top: 13px; }
 .ev-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .ev-badges { display: flex; flex-wrap: wrap; gap: 4px; } .ev-badges:not(:has(.badge:not([hidden]))) { display: none; }
 .place { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--muted); } .place .data-icon { flex: none; width: 14px; height: 14px; color: var(--accent); }
@@ -1075,15 +1104,15 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
    such cards side by side (#426). */
 .news { container-type: inline-size; }
 .stories { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-@container (min-width: 760px) { .stories { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.story { display: grid; align-content: start; overflow: hidden; border-radius: 16px; background: var(--card2); border: 1px solid var(--card2-line); }
+@container (min-width: 720px) { .stories { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.story { display: grid; align-content: start; overflow: hidden; border-radius: 14px; background: var(--card2); border: 1px solid var(--card2-line); }
 .story[hidden] { display: none; }
-.story.has-pic { grid-template-columns: minmax(0, 1fr) 84px; }
-.story .news-visual { grid-column: 2; grid-row: 1; width: 84px; height: 84px; margin: 12px 12px 12px 0; border-radius: 12px; position: relative; }
+.story.has-pic { grid-template-columns: minmax(0, 1fr) 76px; }
+.story .news-visual { grid-column: 2; grid-row: 1; width: 76px; height: 76px; margin: 11px 11px 11px 0; border-radius: 10px; position: relative; }
 .story .news-visual img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .story .news-visual figcaption { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Summary and the source share a line; an open summary takes the card's width and the source moves under it. */
-.story .copy { grid-column: 1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; padding: 12px 15px; }
+.story .copy { grid-column: 1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; min-width: 0; padding: 11px 13px; }
 .story .copy > :is(.cat, .s-head), .story .s-sum[open] { flex: 0 0 100%; }
 .story .srcs { margin: 0; }
 .story .cat { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--label); }
@@ -1113,7 +1142,7 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .filters button :is(img, svg) { width: 18px; height: 18px; }
 .filters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; } .filters button[aria-pressed="true"] i { color: inherit; }
 :is(.filters button, .news-all > summary, .s-sum summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart.combined, .story, .calm, .timeline .what, .day-head, .badge, .sec-icon, .section-count, .task-project, .task-list, .check) { border-radius: 0; }
+html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart.combined, .wx-wear, .story, .calm, .timeline .what, .day-head, .badge, .sec-icon, .section-count, .task-project, .task-list, .check, .decision-card, .holding-summary, .holding-list) { border-radius: 0; }
 @media (max-width: 700px) {
   .briefing-letter .hero { flex-wrap: wrap; gap: 12px; padding: 10px 0 14px; }
   .briefing-letter .hero-copy { gap: 12px; align-items: flex-start; }
@@ -1121,14 +1150,46 @@ html[data-style="pixel"] :is(.glance-grid .briefing-section, .wx-stat, .wx-chart
   .briefing-letter h1 { font-size: 25px; } .briefing-letter h1:lang(zh) { font-size: 21px; }
   .hero-meta { width: 100%; justify-content: flex-start; }
   .briefing-letter .letter-copy > .subtitle { margin: 0 0 4px; font-size: 14px; }
-  .briefing-letter .briefing-section { padding: 18px 15px 14px; margin-bottom: 14px; }
-  .briefing-letter .briefing-section > header h2 { font-size: 21px; gap: 10px; }
+  .glance-grid { gap: 12px; }
+  .briefing-letter .briefing-section { padding: 14px 14px 12px; border-radius: 16px; margin-bottom: 0; }
+  .briefing-letter .briefing-section > header { margin: 0 0 10px; gap: 10px; }
+  .briefing-letter .briefing-section > header h2 { font-size: 20px; gap: 10px; }
   .sec-icon { width: 36px; height: 36px; background-size: 24px; }
-  .wx-stats { gap: 8px; } .wx-stat { padding: 10px; border-radius: 14px; }
-  .wx-big { font-size: 30px; } .wx-stat.long .wx-big { font-size: 17px; } .wx-status { font-size: 13px; } .wx-label { font-size: 10.5px; letter-spacing: .05em; }
-  .wx-chart.combined { padding: 10px 14px 8px; border-radius: 14px; } .wx-chart.combined .wx-plot { height: 110px; }
+  .wx-stats { gap: 6px; margin: 0 0 10px; } .wx-stat { padding: 8px 7px; border-radius: 12px; }
+  .wx-label { font-size: clamp(8.5px, 9cqi, 10px); letter-spacing: 0; text-transform: none; gap: 2px; flex-wrap: wrap; }
+  .wx-label .data-icon { width: 12px; height: 12px; }
+  .wx-source { min-width: 15px; min-height: 15px; }
+  .wx-label .wx-source .data-icon { width: 11px; height: 11px; }
+  .wx-big { font-size: clamp(15px, 21cqi, 23px); white-space: normal; overflow-wrap: break-word; }
+  .wx-stat.long .wx-big { font-size: clamp(11.5px, 13cqi, 16px); line-height: 1.2; }
+  .wx-status { font-size: 11px; line-height: 1.3; }
+  .wx-chart.combined { padding: 9px 12px 7px; border-radius: 13px; } .wx-chart.combined .wx-plot { height: 96px; }
+  .section-body .wx-wear { margin: 8px 0 0; padding: 7px 11px; border-radius: 11px; font-size: 12.5px; }
   .section-body .timeline { --time: 3.1em; }
-  .stories { grid-template-columns: minmax(0, 1fr); }
+  .stories { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .story.has-pic { grid-template-columns: minmax(0, 1fr) 64px; }
+  .story .news-visual { width: 64px; height: 64px; margin: 10px 10px 10px 0; border-radius: 9px; }
+  .story .copy { padding: 10px 12px; gap: 4px 10px; }
+  .s-head { font-size: 14px; }
+  .briefing-letter details.task-project > .task-project-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 6px; padding: 9px 11px; }
+  .briefing-letter details.task-project > .task-project-heading .project-name { grid-column: 1; grid-row: 1; justify-self: start; font-size: 12px; }
+  .briefing-letter details.task-project > .task-project-heading .project-due { grid-column: 1 / -1; grid-row: 2; justify-self: start; font-size: 11px; padding: 1px 7px; }
+  .briefing-letter details.task-project > .task-project-heading .project-count { grid-column: 2; grid-row: 1; margin-left: 0; font-size: 11px; padding: 1px 7px; }
+  .briefing-letter details.task-project > summary::after { grid-column: 3; grid-row: 1; margin-left: 0; }
+  .briefing-letter .section-body .task-card { padding: 8px 4px 8px 0; }
+  .briefing-letter .section-body .task-card.task { padding-left: 26px; }
+  .briefing-letter .section-body .task-card .check { left: 1px; top: calc(8px + (var(--title-lh) * 14px - 18px) / 2); }
+  .briefing-letter .section-body .task-project .task-card { padding: 7px 11px 7px 11px; }
+  .briefing-letter .section-body .task-project .task-card.task { padding-left: 36px; }
+  .briefing-letter .section-body .task-project .task-card .check { left: 11px; top: calc(7px + (var(--title-lh) * 14px - 18px) / 2); }
+  .briefing-letter .section-body .decision-card { padding: 11px 13px; }
+  .briefing-letter .holding-summary { padding: 11px 13px; }
+  .briefing-letter .section-body .holding-row { padding: 9px 12px; gap: 10px; }
+}
+@media (max-width: 350px) {
+  .wx-stats { gap: 4px; }
+  .wx-stat { padding: 7px 6px; border-radius: 11px; }
+  .wx-status { font-size: 10.5px; }
 }
 /* Desktop: the secretary button shrinks to its portrait and sits in the right gutter, Back to top stacked above it.
    From 1232px the briefing content sits in one centred column, as in the prototype, with the button centred in
@@ -1191,14 +1252,17 @@ article ~ .app-card { max-width: 640px; margin: 28px auto 24px; }
 .app-card-dismiss { min-height: 40px; padding: 0 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; }
 .app-card .app-card-note { margin: 0; font-size: 12.5px; }
 :is(.app-card-download, .app-card-dismiss):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* In the two-column grid the Weather card is half the page: the three tiles stay on one row at 1232 px and up. */
+/* Desktop full-width Weather band: keep 3-up KPIs crisp and single-row down to 901px (1024px & 1120px included). */
 @media (min-width: 901px) {
-  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-stats { gap: 8px; }
-  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-stat { padding: 12px 12px; }
-  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-label { gap: 5px; font-size: 11px; letter-spacing: .05em; }
-  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-label .data-icon { width: 16px; height: 16px; }
-  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-big { font-size: 36px; }
-  :is(.glance-grid:not(.single) .glance-col, .glance-band) .wx-status { font-size: 13.5px; }
+  .glance-band .wx-stats { gap: 8px; }
+  .glance-band .wx-stat { padding: 11px 10px; }
+  .glance-band .wx-label { gap: 4px; font-size: clamp(9.5px, 7.6cqi, 11px); letter-spacing: .03em; }
+  .glance-band .wx-label .data-icon { width: 14px; height: 14px; }
+  .glance-band .wx-source { min-width: 20px; min-height: 20px; }
+  .glance-band .wx-label .wx-source .data-icon { width: 13px; height: 13px; }
+  .glance-band .wx-big { font-size: clamp(22px, 22cqi, 34px); }
+  .glance-band .wx-stat.long .wx-big { font-size: clamp(13px, 12.5cqi, 19px); }
+  .glance-band .wx-status { font-size: 12.5px; }
 }
 .app-card > div { min-width: 0; }
 @media (max-width: 480px) { .app-card-art { width: 44px; height: 77px; } .app-card { gap: 12px; padding: 16px; } .app-card-download { white-space: normal; text-align: center; } }
