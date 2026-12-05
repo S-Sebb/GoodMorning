@@ -78,6 +78,10 @@
 #schedule-error.is-floating { position: fixed; z-index: 40; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: min(520px, calc(100vw - 32px)); margin: 0; padding: 12px 18px; border: 1px solid var(--line); border-left: 3px solid var(--warm); border-radius: 14px; background: var(--surface); box-shadow: 0 12px 36px #0002; font-size: 13px; }
 /* Phones: clear the floating secretary button in the corner. */
 @media (max-width: 600px) { .schedule-notice, #schedule-error.is-floating { bottom: calc(max(24px, env(safe-area-inset-bottom)) + 72px); } }
+.schedule-notice, #schedule-error.is-floating { transition: bottom .28s var(--ease, ease); }
+/* Clear the bottom-anchored activity card (and quick-chat launcher stacked above it) when activity is visible. */
+body:not(.quick-chat-open):has(#account-activity:not([hidden])) :is(.schedule-notice, #schedule-error.is-floating) { bottom: calc(var(--activity-bottom, max(24px, env(safe-area-inset-bottom))) + var(--activity-height, 0px) + var(--activity-gap, 12px)); }
+body:not(.quick-chat-open):has(#account-activity:not([hidden])):has(#quick-chat:not([hidden])) :is(.schedule-notice, #schedule-error.is-floating) { bottom: calc(var(--activity-bottom, max(24px, env(safe-area-inset-bottom))) + var(--activity-height, 0px) + var(--activity-gap, 12px) + 68px); }
 .schedule-notice span { min-width: 0; overflow-wrap: anywhere; }
 .schedule-notice button { flex-shrink: 0; min-height: 36px; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
 .schedule-notice button:hover { background: var(--wash); }
@@ -209,7 +213,7 @@ button.tl-done-head[aria-expanded="true"]::after { content: "▴"; }
 .tl-empty::before { background-image: url("icons/desk-habit.svg"); }
 .tl-all p, .tl-empty p { flex: 1 1 200px; margin: 0; font-size: 14.5px; }
 .tl-add { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--accent); border-radius: 999px; background: var(--surface); color: var(--accent); font-weight: 600; text-decoration: none; }
-@media (prefers-reduced-motion: reduce) { .tl .tl-row, .tl-check, .tl-bar i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .tl .tl-row, .tl-check, .tl-bar i, .schedule-notice, #schedule-error.is-floating { transition: none; } }
 
 @media (max-width: 900px) {
   .day-wrap { grid-template-columns: minmax(0, 1fr); }

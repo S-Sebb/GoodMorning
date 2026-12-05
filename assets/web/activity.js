@@ -26,6 +26,13 @@
   const visibility = new WeakMap();
   let activity = [], fetching = false, refreshPending = false, signature = '', timer;
   let collapsed = matchMedia('(max-width: 700px)').matches;
+  // Lets smaller floating controls stack cleanly above the bottom-anchored activity panel (activity.css).
+  const rootStyle = document.documentElement.style;
+  function syncHeight() {
+    if (document.body.classList.contains('quick-chat-open')) return;
+    rootStyle.setProperty('--activity-height', (panel.hidden ? 0 : panel.offsetHeight) + 'px');
+  }
+  if ('ResizeObserver' in window) new ResizeObserver(syncHeight).observe(panel);
   function animate(node, frames, duration, finished = () => {}) {
     animations.get(node)?.cancel();
     if (reducedMotion.matches) { animations.delete(node); finished(); return; }
@@ -45,9 +52,10 @@
     const from = node.hidden ? {opacity: 0, transform: 'translateY(8px) scale(.98)'}
       : {opacity: style.opacity, transform: style.transform};
     node.hidden = false;
+    syncHeight();
     animate(node, [from, {opacity: visible ? 1 : 0,
       transform: visible ? 'none' : 'translateY(6px) scale(.98)'}], visible ? 280 : 200,
-      () => { node.hidden = !visible; });
+      () => { node.hidden = !visible; syncHeight(); });
   }
   function collapse(value, focus = false) {
     collapsed = value;
@@ -55,6 +63,7 @@
     else {
       windowBox.hidden = collapsed; restore.hidden = !collapsed;
       visibility.set(windowBox, !collapsed); visibility.set(restore, collapsed);
+      syncHeight();
     }
     restore.setAttribute('aria-expanded', String(!collapsed));
     if (focus) (collapsed ? restore : minimize).focus({preventScroll: true});
@@ -128,6 +137,7 @@
     if (!wasHidden && collapsed) animate(summary, [{opacity: .35}, {opacity: 1}], 240);
     restore.setAttribute('aria-label', goodmorningT('Expand ongoing activity') + ': ' + goodmorningT(states[activity[0].state]));
     show(panel, true);
+    syncHeight();
   }
   async function sync() {
     clearTimeout(timer);
