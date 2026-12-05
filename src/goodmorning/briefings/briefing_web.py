@@ -48,11 +48,25 @@ def display_heading(title, translate=False):
     return html.escape(base) + badge
 
 
-# The Glance grid: Weather and the to-dos on the left, the day's plans and the news on the right, each column packed
-# on its own. Phones stack the cards in RANK order, so what is happening today comes before what to do about it.
-LEFT = ("weather", "today", "tasks", "must-do", "nice-to-do")
-RIGHT = ("schedule", "tomorrow", "attention", "reminders", "news")
+# Deterministic Equal-Height Bento Bands (#455): Weather leads full-width, one-line notes sit as calm strips,
+# the day's tasks pair flush beside schedule/reminders (or Today + Tomorrow beside Tasks in the evening),
+# Stocks and News each take their own full-width band, and extra sections pair in stretched two-column rows.
+# Phones stack every card in RANK order, so what is happening today comes before what to do about it.
+TOP_BANDS = ("celebration", "weather")
+DAY_TASKS = ("tasks", "must-do", "nice-to-do", "still-open")
+DAY_PLANS = ("schedule", "tomorrow", "attention", "reminders", "notes")
+NIGHT_LEFT = ("today", "schedule", "tomorrow")
+NIGHT_RIGHT = (
+    "tasks",
+    "must-do",
+    "nice-to-do",
+    "still-open",
+    "attention",
+    "reminders",
+    "notes",
+)
 RANK = {
+    "celebration": 0,
     "weather": 1,
     "schedule": 2,
     "tomorrow": 2,
@@ -62,7 +76,9 @@ RANK = {
     "tasks": 4,
     "must-do": 4,
     "nice-to-do": 4,
+    "still-open": 4,
     "news": 5,
+    "stocks": 6,
 }
 
 
@@ -143,49 +159,171 @@ def one_line(section):
     return len(words) <= 140
 
 
-def grid(cards):
-    """(layout, markup, size, place) cards: Weather with its chart as a full-width band and one-line sections as strips
-    above two columns. In the columns any other section joins the one with less text so far, or both stack in one
-    column when a side would be empty.
+def estimated_height(content):
+    """Approximate desktop column height in pixels for pairing balance in grid()."""
+    if not content:
+        return 120
+    # Collapsed task project groups contribute only their summary row; open ones contribute their tasks too.
+    collapsed = re.findall(
+        r'<details class="task-project">(.*?)</details>', content, re.DOTALL
+    )
+    visible = re.sub(
+        r'<details class="task-project">.*?</details>', "", content, flags=re.DOTALL
+    )
+    height = 110
+    height += (
+        len(re.findall(r'<li class="ev(?:"| )', visible))
+        + visible.count('class="rain-card"')
+    ) * 95
+    height += visible.count('class="day-head"') * 34
+    height += (
+        visible.count('class="decision-card"') * 90
+        + visible.count('class="decision-ask"') * 36
+    )
+    height += visible.count('class="task-card') * 68
+    height += (
+        visible.count('class="task-project" open')
+        + visible.count('<div class="task-project">')
+        + len(collapsed)
+    ) * 48
+    height += visible.count('class="episode-card"') * 124
+    height += visible.count('class="deal-card"') * 112
+    height += visible.count('class="holding-row"') * 72
+    height += len(re.findall(r'class="story(?:"| )', visible)) * 120
+    if height == 110:
+        height += max(1, visible.count("<p") + visible.count("<li")) * 42
+    return height
 
-    On wide screens briefing.js evens the columns and may move their last sections to a band below them (#426)."""
-    top, rest = {"band": [], "strip": []}, []
-    for layout, markup, size, place in cards:
-        if place:
-            top[place].append(markup)
-        else:
-            rest.append((layout, markup, size))
-    bands = (
-        f'<div class="glance-band">{"".join(top["band"])}</div>' if top["band"] else ""
-    ) + (
-        f'<div class="glance-strips">{"".join(top["strip"])}</div>'
-        if top["strip"]
-        else ""
-    )
-    columns = ([], [])
-    sizes = [0, 0]
-    for layout, markup, size in rest:
-        side = 0 if layout in LEFT else 1 if layout in RIGHT else None
-        if side is None:
-            side = 0 if sizes[0] <= sizes[1] else 1
-        columns[side].append((RANK.get(layout, 6), markup))
-        sizes[side] += size
-    columns = [
-        "".join(markup for _, markup in sorted(c, key=lambda card: card[0]))
-        for c in columns
-    ]
-    if not all(columns):
-        single = columns[0] + columns[1]
-        return (
-            f'<div class="glance-grid single">{bands}'
-            + (f'<div class="glance-col">{single}</div>' if single else "")
-            + "</div>"
+
+def _emit_column_group(parts, group):
+    """Emit one day-section group as a full-width band (1 card) or a balanced two-column row (2+ cards)."""
+    if len(group) == 1:
+        parts.append(f'<div class="glance-band">{group[0]}</div>')
+    elif len(group) > 1:
+        mid = (len(group) + 1) // 2
+        parts.append(
+            '<div class="glance-row is-even">'
+            f'<div class="glance-col">{"".join(group[:mid])}</div>'
+            f'<div class="glance-col">{"".join(group[mid:])}</div>'
+            "</div>"
         )
-    return (
-        f'<div class="glance-grid">{bands}'
-        + "".join(f'<div class="glance-col">{column}</div>' for column in columns)
-        + "</div>"
+
+
+def grid(cards, kind="gm"):
+    """Arrange (layout, markup, size, place) cards into deterministic equal-height Bento Bands (#455).
+
+    Band 1: Weather (and celebrations) full-width, followed by any one-line calm strips.
+    Band 2: Paired two-column Day Row stretched flush (Morning: Tasks | Schedule + Reminders; Evening: Today +
+    Tomorrow | Tasks), splitting into stacked bands when one side is vastly taller and the shorter side has no
+    collapsed project groups to expand into the slack.
+    Band 3/4: Stocks and News each occupy their own full-width band.
+    Extra sections (Anime, Game sales, custom) pair in stretched two-column rows only when sizes are comparable."""
+    top_bands, strips, strip_decisions = [], [], []
+    day_left, day_right = [], []
+    stocks_bands, news_bands, extras = [], [], []
+    for index, (layout, markup, size, place) in enumerate(cards):
+        weight = max(1, size)
+        if layout in TOP_BANDS or place == "band":
+            order = TOP_BANDS.index(layout) if layout in TOP_BANDS else len(TOP_BANDS)
+            top_bands.append((order, index, markup))
+        elif place == "strip":
+            if layout in ("attention", "reminders", "notes"):
+                strip_decisions.append((layout, index, weight, markup))
+            else:
+                strips.append(markup)
+        elif layout == "stocks":
+            stocks_bands.append(markup)
+        elif layout == "news":
+            news_bands.append(markup)
+        elif kind == "gn" and layout in NIGHT_LEFT:
+            day_left.append((NIGHT_LEFT.index(layout), index, weight, markup))
+        elif kind == "gn" and layout in NIGHT_RIGHT:
+            day_right.append((NIGHT_RIGHT.index(layout), index, weight, markup))
+        elif kind != "gn" and (layout in DAY_TASKS or layout == "today"):
+            day_left.append((RANK.get(layout, 6), index, weight, markup))
+        elif kind != "gn" and layout in DAY_PLANS:
+            day_right.append((RANK.get(layout, 6), index, weight, markup))
+        else:
+            extras.append((weight, markup))
+
+    # A single short reminder stays stacked under Schedule/Tomorrow when that sibling column already exists
+    # (better height balance and matches preview_shell); otherwise it renders as a compact strip.
+    for layout, index, weight, markup in strip_decisions:
+        if kind != "gn" and day_right:
+            day_right.append((RANK.get(layout, 6), index, weight, markup))
+        elif kind == "gn" and day_right:
+            day_right.append((NIGHT_RIGHT.index(layout), index, weight, markup))
+        else:
+            strips.append(markup)
+
+    parts = []
+    for _, _, markup in sorted(top_bands):
+        parts.append(f'<div class="glance-band">{markup}</div>')
+    if strips:
+        parts.append(f'<div class="glance-strips">{"".join(strips)}</div>')
+
+    left_sorted = sorted(day_left)
+    right_sorted = sorted(day_right)
+    left_cards = [markup for _, _, _, markup in left_sorted]
+    right_cards = [markup for _, _, _, markup in right_sorted]
+    if left_cards and right_cards:
+        left_h = sum(w for _, _, w, _ in left_sorted) + 18 * max(
+            0, len(left_sorted) - 1
+        )
+        right_h = sum(w for _, _, w, _ in right_sorted) + 18 * max(
+            0, len(right_sorted) - 1
+        )
+        left_can_grow = '<details class="task-project">' in "".join(left_cards)
+        right_can_grow = '<details class="task-project">' in "".join(right_cards)
+        split_day = (
+            left_h > right_h * 1.5 and left_h - right_h >= 260 and not right_can_grow
+        ) or (right_h > left_h * 1.6 and right_h - left_h >= 300 and not left_can_grow)
+        if split_day:
+            # Time-anchored sections (Schedule/Reminders in gm, Today/Schedule in gn) sit compactly above Tasks.
+            first, second = (
+                (left_cards, right_cards) if kind == "gn" else (right_cards, left_cards)
+            )
+            _emit_column_group(parts, first)
+            _emit_column_group(parts, second)
+        else:
+            row_class = "glance-row is-even" if kind == "gn" else "glance-row"
+            parts.append(
+                f'<div class="{row_class}">'
+                f'<div class="glance-col">{"".join(left_cards)}</div>'
+                f'<div class="glance-col">{"".join(right_cards)}</div>'
+                "</div>"
+            )
+    elif left_cards or right_cards:
+        _emit_column_group(parts, left_cards or right_cards)
+
+    full_bands = (
+        stocks_bands + news_bands if kind == "gn" else news_bands + stocks_bands
     )
+    for markup in full_bands:
+        parts.append(f'<div class="glance-band">{markup}</div>')
+
+    # Pair adjacent optional secondary sections only when their content sizes are comparable;
+    # mismatched pairs each get their own full-width band so neither stretches into an empty void.
+    i = 0
+    while i < len(extras):
+        size_a, markup_a = extras[i]
+        if i + 1 < len(extras):
+            size_b, markup_b = extras[i + 1]
+            if max(size_a, size_b) <= 1.5 * min(size_a, size_b) and (
+                min(size_a, size_b) < 100 or abs(size_a - size_b) <= 220
+            ):
+                parts.append(
+                    '<div class="glance-row is-even">'
+                    f'<div class="glance-col">{markup_a}</div>'
+                    f'<div class="glance-col">{markup_b}</div>'
+                    "</div>"
+                )
+                i += 2
+                continue
+        parts.append(f'<div class="glance-band">{markup_a}</div>')
+        i += 1
+
+    return f'<div class="glance-grid">{"".join(parts)}</div>'
 
 
 def keep_whole(text):
@@ -270,20 +408,23 @@ def plan_chips(plan, ui_titles, kind):
 
 def preview_shell(plan, ui_titles=False, kind="gm"):
     return grid(
-        (
-            tag,
-            section_markup(
-                n,
-                display_heading(title, translate=ui_titles),
-                loading_body(tag),
+        [
+            (
                 tag,
-                pending=True,
-                kind=kind,
-            ),
-            1,
-            "band" if tag == "weather" else "",
-        )
-        for n, (tag, title) in enumerate(plan, 1)
+                section_markup(
+                    n,
+                    display_heading(title, translate=ui_titles),
+                    loading_body(tag),
+                    tag,
+                    pending=True,
+                    kind=kind,
+                ),
+                1,
+                "band" if tag in TOP_BANDS else "",
+            )
+            for n, (tag, title) in enumerate(plan, 1)
+        ],
+        kind=kind,
     )
 
 
@@ -309,15 +450,15 @@ def edition(
                     kind=kind,
                     count=open_count(section, date),
                 ),
-                len(json.dumps(section, ensure_ascii=False)),
+                estimated_height(content),
                 "band"
-                if "wx-chart" in content
+                if section[0] in TOP_BANDS or "wx-chart" in content
                 else "strip"
                 if one_line(section)
                 else "",
             )
         )
-    sections = [] if preview_plan is not None else [grid(cards)]
+    sections = [] if preview_plan is not None else [grid(cards, kind=kind)]
     switches = []
     for other, label in KINDS.items():
         if other in available:

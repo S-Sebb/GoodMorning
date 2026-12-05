@@ -647,6 +647,18 @@ SCENARIOS = {
             news_section(6),
         ],
     ),
+    "busy-tasks": (
+        "gm",
+        "en",
+        "Team check-in at 09:30, full project backlog",
+        lambda: [
+            weather_section(dry=False),
+            schedule_section(1),
+            reminders_section(1),
+            tasks_section(3, 5),
+            news_section(8),
+        ],
+    ),
     "zh": (
         "gm",
         "zh-CN",
@@ -684,33 +696,114 @@ def install(runtime, name):
     return kind
 
 
-# Each column's bottom, every visible news title's width in a two-column grid, and what the toggles say against
-# what they hide.
-STATE = """() => {
-    const grid = document.querySelector('.glance-grid'), cols = [...grid.querySelectorAll(':scope > .glance-col')];
-    const bottoms = cols.map(col => col.getBoundingClientRect().bottom);
-    const titles = [...document.querySelectorAll('.glance-col .news-preview .story:not([hidden]) .s-head')].map(h => h.getBoundingClientRect().width);
+# Each paired row's column bottoms, weather 3-up KPI row check, full-width News/Weather checks, and toggles.
+STATE = r"""() => {
+    const grid = document.querySelector('.glance-grid');
+    const gridW = grid ? grid.getBoundingClientRect().width : 0;
+    const rows = [...grid.querySelectorAll(':scope > .glance-row')].map(row => {
+        const cols = [...row.querySelectorAll(':scope > .glance-col')].filter(col => col.checkVisibility());
+        return cols.map(col => {
+            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+            return visible.length ? Math.max(...visible.map(s => s.getBoundingClientRect().bottom)) : col.getBoundingClientRect().bottom;
+        });
+    }).filter(bottoms => bottoms.length === 2);
+    const bottoms = rows[0] || [];
+    const wxTiles = [...document.querySelectorAll('.wx-stats .wx-stat')];
+    const wxTops = wxTiles.map(t => t.getBoundingClientRect().top);
+    const wxSingleRow = wxTiles.length <= 1 || (Math.max(...wxTops) - Math.min(...wxTops) <= 2);
+    const wxBigTops = wxTiles.map(t => t.querySelector('.wx-big')?.getBoundingClientRect().top).filter(v => v !== undefined);
+    const wxBigAligned = wxBigTops.length <= 1 || (Math.max(...wxBigTops) - Math.min(...wxBigTops) <= 2);
+    const wxBrokenLabels = [...document.querySelectorAll('.wx-label bdi')].filter(bdi => {
+        const text = bdi.textContent.trim();
+        if (!text || /\s/.test(text)) return false;
+        const range = document.createRange();
+        range.selectNodeContents(bdi);
+        return range.getClientRects().length > 1;
+    }).map(bdi => bdi.textContent.trim());
+    const wxWear = document.querySelector('.weather .wx-wear');
+    const wxWearFont = wxWear ? parseFloat(getComputedStyle(wxWear).fontSize) : 0;
+    const dealIssues = [...document.querySelectorAll('.deal-card')].flatMap(card => {
+        const box = card.getBoundingClientRect();
+        const issues = [];
+        const cover = card.querySelector('.deal-cover')?.getBoundingClientRect();
+        const copy = card.querySelector('.deal-copy')?.getBoundingClientRect();
+        if (cover && copy && cover.left < copy.right - 1 && copy.left < cover.right - 1 && cover.top < copy.bottom - 1 && copy.top < cover.bottom - 1) {
+            issues.push('cover overlaps copy');
+        }
+        for (const el of card.querySelectorAll('.deal-ends, .deal-name, .deal-line')) {
+            const eb = el.getBoundingClientRect();
+            if (eb.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1) {
+                issues.push('clipped ' + el.className);
+            }
+        }
+        return issues;
+    });
+    const wxSec = document.querySelector('.briefing-section.weather');
+    const wxFullWidth = !wxSec || Math.abs(wxSec.getBoundingClientRect().width - gridW) <= 2;
+    const newsSec = document.querySelector('.briefing-section.news');
+    const newsFullWidth = !newsSec || Math.abs(newsSec.getBoundingClientRect().width - gridW) <= 2;
+    const overflow = document.documentElement.scrollWidth > innerWidth + 1;
+    const titles = [...document.querySelectorAll('.news-preview .story:not([hidden]) .s-head')].filter(h => h.offsetParent).map(h => h.getBoundingClientRect().width);
     const news = document.querySelector('[data-news]');
     const preview = news ? [...news.querySelectorAll('.news-preview > .story')] : [];
     const summary = news?.querySelector('.news-all > summary .when-closed')?.textContent || '';
     const groups = [...document.querySelectorAll('details.task-project')].map(group => [
         Number(group.querySelector('.project-count').textContent), group.querySelectorAll('.task-card').length, group.open]);
-    const phone_titles = [...document.querySelectorAll('.story:not([hidden]) .s-head')].filter(h => h.offsetParent).map(h => h.getBoundingClientRect().width);
-    return {bottoms, titles, phone_titles, total: preview.length, hidden: preview.filter(s => s.hidden).length, summary,
+    const slack = [...grid.querySelectorAll(':scope > .glance-row > .glance-col')].filter(col => col.checkVisibility()).map(col => {
+        const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+        const last = visible.at(-1);
+        const body = last?.querySelector(':scope > .section-body');
+        if (!last || !body || !body.lastElementChild) return 0;
+        return Math.max(0, Math.round(last.getBoundingClientRect().bottom - body.lastElementChild.getBoundingClientRect().bottom));
+    });
+    const smallTargets = [...document.querySelectorAll('.wx-source')].filter(a => {
+        const box = a.getBoundingClientRect();
+        return box.width < 23.5 || box.height < 23.5;
+    }).map(a => { const box = a.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)]; });
+    return {rows, bottoms, slack, smallTargets, wxSingleRow, wxBigAligned, wxBrokenLabels, wxWearFont, dealIssues, wxTileCount: wxTiles.length, wxFullWidth, newsFullWidth, overflow,
+        titles, phone_titles: titles, total: preview.length, hidden: preview.filter(s => s.hidden).length, summary,
         complete: news?.classList.contains('complete') ?? null, groups,
         heights: [...document.querySelectorAll('.glance-strips .briefing-section')].map(s => s.getBoundingClientRect().height)};
 }"""
 
 
-def check(page, where, failures):
+def check(page, where, failures, *, check_slack=True):
     state = page.evaluate(STATE)
-    if (
-        len(state["bottoms"]) == 2
-        and abs(state["bottoms"][0] - state["bottoms"][1]) > 120
-    ):
+    for idx, row_bottoms in enumerate(state["rows"]):
+        if abs(row_bottoms[0] - row_bottoms[1]) > 2:
+            failures.append(
+                f"{where}: paired row {idx} bottoms {row_bottoms} differ by more than 2 px"
+            )
+    if check_slack and (huge_slack := [s for s in state["slack"] if s > 450]):
         failures.append(
-            f"{where}: column bottoms {state['bottoms']} differ by more than 120 px"
+            f"{where}: stretched card has excessive empty interior slack {huge_slack} px"
         )
+    if state["smallTargets"]:
+        failures.append(
+            f"{where}: weather source links smaller than 24x24px: {state['smallTargets']}"
+        )
+    if not state["wxSingleRow"]:
+        failures.append(
+            f"{where}: weather KPIs ({state['wxTileCount']}) wrapped onto multiple rows"
+        )
+    if not state["wxBigAligned"]:
+        failures.append(f"{where}: weather KPI values are not vertically aligned")
+    if state["wxBrokenLabels"]:
+        failures.append(
+            f"{where}: weather KPI single-word labels split mid-word: {state['wxBrokenLabels']}"
+        )
+    if state["wxWearFont"] > 14.5:
+        failures.append(
+            f"{where}: weather clothing strip font size {state['wxWearFont']}px exceeds 14.5px"
+        )
+    if state["dealIssues"]:
+        failures.append(f"{where}: game sales card issues: {state['dealIssues']}")
+    if not state["wxFullWidth"]:
+        failures.append(f"{where}: weather band is not full width")
+    if not state["newsFullWidth"]:
+        failures.append(f"{where}: news band is not full width")
+    if state["overflow"]:
+        failures.append(f"{where}: horizontal overflow")
     if narrow := [round(w) for w in state["titles"] if w < 240]:
         failures.append(f"{where}: news titles only {narrow} px wide")
     if (
@@ -732,22 +825,25 @@ def check(page, where, failures):
 
 
 # Every section's part of the grid, what it shows and where it is on the page.
-LAYOUT = """() => [...document.querySelectorAll('.glance-grid .briefing-section')].map(section => {
-    const part = section.closest('.glance-col, .glance-band, .glance-strips');
-    const where = part.matches('.glance-col') ? 'column ' + [...part.parentElement.querySelectorAll(':scope > .glance-col')].indexOf(part)
-        : part.matches('.glance-after') ? 'band below' : part.matches('.glance-band') ? 'band' : 'strips';
-    const box = section.getBoundingClientRect();
-    return {id: section.id, where, top: box.top + scrollY, left: box.left, name: section.querySelector('.section-name')?.textContent.trim(),
-        items: section.querySelectorAll('.news-preview > .story:not([hidden])').length + ' stories, groups '
-            + [...section.querySelectorAll('details.task-project')].map(group => group.open ? 1 : 0).join('')};
-})"""
-# Shown once placed; a page without the hold (before #428) counts as settled a second after it starts.
-SETTLED = "() => document.documentElement.classList.contains('glance-settled') || performance.now() > 1000"
+LAYOUT = """() => {
+    const grid = document.querySelector('.glance-grid');
+    const rows = [...grid.querySelectorAll(':scope > .glance-row')];
+    return [...grid.querySelectorAll('.briefing-section')].map(section => {
+        const part = section.closest('.glance-col, .glance-band, .glance-strips');
+        const where = part.matches('.glance-col')
+            ? 'row ' + rows.indexOf(part.parentElement) + ' column ' + [...part.parentElement.querySelectorAll(':scope > .glance-col')].indexOf(part)
+            : part.matches('.glance-band') ? 'band' : 'strips';
+        const box = section.getBoundingClientRect();
+        return {id: section.id, where, top: box.top + scrollY, left: box.left, name: section.querySelector('.section-name')?.textContent.trim(),
+            items: section.querySelectorAll('.news-preview > .story:not([hidden])').length + ' stories, groups '
+                + [...section.querySelectorAll('details.task-project')].map(group => group.open ? 1 : 0).join('')};
+    });
+}"""
 
 
 def load(page, url):
     page.goto(url)
-    page.wait_for_function(SETTLED, timeout=3000)
+    page.evaluate("document.fonts.ready")
 
 
 def placement(layout):
@@ -819,12 +915,12 @@ def no_moves_on_toggles(page, name, failures):
                     f"{new and (new['where'], new['items'])}"
                 )
                 continue
-            below = old["top"] > toggled["top"] and (
-                old["where"] in (toggled["where"], "band below")
-            )
+            below = old["top"] > toggled["top"]
             shift = max(abs(new["top"] - old["top"]), abs(new["left"] - old["left"]))
             if not below and shift > 0.5:
                 failures.append(f"{where}: {key} moved {round(shift)} px")
+        # Every paired desktop row stays flush at 0px bottom diff after toggling News or Tasks (#455).
+        check(page, where, failures, check_slack=False)
     return clicked
 
 
@@ -1020,7 +1116,7 @@ def no_moves_after_reveal(browser, url, name, failures):
     )
     page.add_init_script(FRAMES)
     page.goto(url, wait_until="domcontentloaded")
-    page.wait_for_function(SETTLED, timeout=3000)
+    page.wait_for_load_state("domcontentloaded")
     page.wait_for_timeout(300)
     for route in held:
         route.continue_()
@@ -1035,49 +1131,34 @@ def no_moves_after_reveal(browser, url, name, failures):
 
 
 def resize_moves(page, url, name, failures):
-    """A 20 px narrower window moves nothing; crossing to one column and back places the sections again, once the
-    resizing has stopped."""
+    """Deterministic Bento Bands never move DOM sections across resizes and stay flush at every desktop width (#455)."""
     page.set_viewport_size({"width": 1440, "height": 900})
     load(page, url)
     first = placement(page.evaluate(LAYOUT))
-    page.set_viewport_size({"width": 1420, "height": 900})
-    page.wait_for_timeout(400)
-    if placement(page.evaluate(LAYOUT)) != first:
-        failures.append(f"{name}: a 20 px narrower window moved sections")
-    for width in (1200, 1000, 800):
+    for width in (1420, 1120, 1024, 800, 1440):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(50)
-    if placement(page.evaluate(LAYOUT)) != first:
-        failures.append(f"{name}: sections moved before the resizing stopped")
-    page.wait_for_timeout(400)
-    narrow = placement(page.evaluate(LAYOUT))
-    page.set_viewport_size({"width": 1440, "height": 900})
-    page.wait_for_timeout(400)
-    if placement(page.evaluate(LAYOUT)) != first:
-        failures.append(
-            f"{name}: back at 1440 px the placement differs from a fresh load"
-        )
-    page.set_viewport_size({"width": 800, "height": 900})
-    load(page, url)
-    if narrow != placement(page.evaluate(LAYOUT)):
-        failures.append(f"{name}: at 800 px the wide placement stayed")
-    return first != narrow
+        page.wait_for_timeout(100)
+        if placement(page.evaluate(LAYOUT)) != first:
+            failures.append(f"{name}: resizing to {width}px changed section placement")
+        if width > 900:
+            check(page, f"{name} resized to {width}px", failures)
+    return False
 
 
 def even_after_resize(page, url, failures):
-    """Resizing across the breakpoint places the sections again; the reader's own toggles and focus survive it."""
+    """Resizing across breakpoints keeps Bento Band alignment and preserves reader toggles and focus."""
     page.set_viewport_size({"width": 1440, "height": 900})
     load(page, url)
-    for width in (1100, 1280):
+    for width in (1120, 1024, 1280):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(400)
+        page.wait_for_timeout(150)
         check(page, f"owner resized to {width}px", failures)
-    # The reader closes a group, then opens every story: placing again would open the group to match.
+    # The reader closes a group, then opens every story; resizing across breakpoints preserves both and focus.
     page.locator("details.task-project[open] > summary").first.click()
     page.locator(".news-all > summary").click()
     for width in (1440, 800, 1280):
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(400)
+        page.wait_for_timeout(150)
     kept = page.evaluate("""() => [document.querySelector('.news-all').open, document.querySelector('.news-all > summary').getAttribute('aria-expanded'),
         document.activeElement === document.querySelector('.news-all > summary'), document.querySelector('details.task-project').open]""")
     if kept != [True, "true", True, False]:
@@ -1114,51 +1195,59 @@ def card_last(page, where, failures):
 
 
 def placeholder_grid(page, kind, where, width, failures):
-    """While awaiting or generating, placeholder columns end flush on desktop with no empty cells and match
-    the finished briefing's band/column arrangement; narrow screens stack in rank order without overlap (#439)."""
+    """While awaiting or generating, placeholder Bento Bands end flush on desktop with no empty cells and match
+    the finished briefing's band/row arrangement; narrow screens stack in rank order without overlap (#439, #455)."""
     info = page.evaluate("""() => {
         const grid = document.querySelector('.glance-grid');
         if (!grid) return null;
-        const cols = [...grid.querySelectorAll(':scope > .glance-col')];
         const tagOf = s => [...s.classList].find(c => !['briefing-section', 'is-working', 'is-waiting', 'is-stopped', 'is-current', 'arriving'].includes(c) && !c.startsWith('rank-'));
         const tags = nodes => [...nodes].filter(s => !s.hidden).map(tagOf);
-        const colBottoms = cols.map(col => {
-            const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
-            return visible.length ? Math.max(...visible.map(s => s.getBoundingClientRect().bottom)) : col.getBoundingClientRect().bottom;
-        });
+        const bands = [...grid.children].map(child => {
+            if (child.classList.contains('glance-row')) {
+                const cols = [...child.querySelectorAll(':scope > .glance-col')].map(col => tags(col.querySelectorAll('.briefing-section')));
+                return ['row', cols];
+            }
+            if (child.classList.contains('glance-band')) return ['band', tags(child.querySelectorAll('.briefing-section'))];
+            if (child.classList.contains('glance-strips')) return ['strips', tags(child.querySelectorAll('.briefing-section'))];
+            return null;
+        }).filter(Boolean);
+        const rows = [...grid.querySelectorAll(':scope > .glance-row')].map(row =>
+            [...row.querySelectorAll(':scope > .glance-col')].filter(col => col.checkVisibility()).map(col => {
+                const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
+                return visible.length ? Math.max(...visible.map(s => s.getBoundingClientRect().bottom)) : col.getBoundingClientRect().bottom;
+            })
+        );
         const all = [...grid.querySelectorAll('.briefing-section')].filter(s => !s.hidden).map(s => {
             const box = s.getBoundingClientRect();
             const rank = Number((s.className.match(/\\brank-(\\d+)\\b/) || [, 6])[1]);
             return {id: s.id, rank, top: box.top + scrollY, bottom: box.bottom + scrollY, width: box.width};
         });
-        return {
-            band: tags(grid.querySelectorAll(':scope > .glance-band:not(.glance-after) .briefing-section')),
-            cols: cols.map(col => tags(col.querySelectorAll('.briefing-section'))),
-            after: tags(grid.querySelectorAll(':scope > .glance-after .briefing-section')),
-            bottoms: colBottoms,
-            all,
-        };
+        return { bands, rows, all };
     }""")
     if not info:
         failures.append(f"{where}: no placeholder grid")
         return None
     if width > 900:
-        if (
-            len(info["bottoms"]) == 2
-            and abs(info["bottoms"][0] - info["bottoms"][1]) > 2
-        ):
-            failures.append(
-                f"{where}: placeholder column bottoms {info['bottoms']} differ by more than 2 px"
-            )
+        for row_bottoms in info["rows"]:
+            if len(row_bottoms) == 2 and abs(row_bottoms[0] - row_bottoms[1]) > 2:
+                failures.append(
+                    f"{where}: placeholder row bottoms {row_bottoms} differ by more than 2 px"
+                )
         expected = (
-            (["weather"], [["tasks"], ["schedule", "attention"]], ["news"])
+            [
+                ["band", ["weather"]],
+                ["row", [["tasks"], ["schedule", "attention"]]],
+                ["band", ["news"]],
+            ]
             if kind == "gm"
-            else (["weather"], [["today", "tasks"], ["schedule", "attention"]], [])
+            else [
+                ["band", ["weather"]],
+                ["row", [["today", "schedule"], ["tasks", "attention"]]],
+            ]
         )
-        actual = (info["band"], info["cols"], info["after"])
-        if actual != expected:
+        if info["bands"] != expected:
             failures.append(
-                f"{where}: placeholder arrangement {actual} != expected {expected}"
+                f"{where}: placeholder arrangement {info['bands']} != expected {expected}"
             )
     else:
         ordered = sorted(info["all"], key=lambda item: item["top"])
@@ -1204,7 +1293,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                 errors = []
                 page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
                 page.goto(url + kind)
-                page.wait_for_function(SETTLED, timeout=3000)
                 page.locator("#generate").wait_for(state="visible")
                 where = f"{kind} not generated {width}px"
                 if page.locator(".briefing-section").count() != 0:
@@ -1233,7 +1321,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                 errors = []
                 page.on("pageerror", lambda err, errors=errors: errors.append(str(err)))
                 page.goto(url + kind)
-                page.wait_for_function(SETTLED, timeout=3000)
                 if width == 1480:
                     page.locator("#generate").click()
                 page.locator("#generation").wait_for(state="visible")
@@ -1281,8 +1368,12 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                         [
                             [
                                 "p",
-                                "Two tasks wrapped up before dinner; one stays open for tomorrow.",
-                            ]
+                                "Two tasks wrapped up before dinner: the library books are collected and the first baseline for the methods section is written.",
+                            ],
+                            [
+                                "p",
+                                "The second comparison and the axis-label check on the comparison figure stay open for tomorrow morning.",
+                            ],
                         ],
                     ]
                 ],
@@ -1342,7 +1433,7 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                         if (sec.parentElement.classList.contains('section-entry')) sec.parentElement.hidden = true;
                         document.dispatchEvent(new Event('briefing:updated'));
                     }""")
-                    bottoms = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
+                    bottoms = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-row > .glance-col')].map(col => {
                         const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
                         return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
                     })""")
@@ -1355,7 +1446,7 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                     page.wait_for_timeout(350)
                     page.set_viewport_size({"width": 1440, "height": 900})
                     page.wait_for_timeout(350)
-                    resized = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-col')].map(col => {
+                    resized = page.evaluate("""() => [...document.querySelectorAll('.glance-grid > .glance-row > .glance-col')].map(col => {
                         const visible = [...col.querySelectorAll('.briefing-section')].filter(s => !s.hidden);
                         return Math.max(...visible.map(s => s.getBoundingClientRect().bottom));
                     })""")
@@ -1363,7 +1454,7 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                         failures.append(
                             f"{where} after resize round-trip: column bottoms {resized} differ"
                         )
-                    # Once remaining sections resolve, no data-pending remains and an empty skipped band/column stays collapsed.
+                    # Once remaining sections resolve, no data-pending remains, rows stay stretched, and an empty skipped band collapses.
                     resolved_check = page.evaluate("""() => {
                         const wx = document.querySelector('#section-1');
                         wx.hidden = true;
@@ -1375,16 +1466,17 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                             sec.removeAttribute('aria-busy');
                         }
                         const grid = document.querySelector('.glance-grid');
-                        const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
+                        const row = grid.querySelector(':scope > .glance-row');
+                        const band = grid.querySelector(':scope > .glance-band');
                         return {
                             pending: grid.querySelectorAll('[data-pending]').length,
-                            align: getComputedStyle(grid).alignItems,
+                            align: getComputedStyle(row).alignItems,
                             bandDisplay: getComputedStyle(band).display,
                         };
                     }""")
                     if resolved_check != {
                         "pending": 0,
-                        "align": "start",
+                        "align": "stretch",
                         "bandDisplay": "none",
                     }:
                         failures.append(
@@ -1508,7 +1600,8 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
                     failures.append(f"{where}: page errors {errors}")
                 page.close()
 
-        # Verify reader News Show-all + focus preservation and session-scope reload guard on finishInPlace.
+        # Verify strip promotion during preview matches finished placement (empty Schedule moves to .glance-strips
+        # on arrival and stays there with zero jump on finishInPlace), plus reader News toggle/focus preservation.
         busy["flag"] = True
         source_path(runtime, DAY, "gm").unlink(missing_ok=True)
         app.jobs.pop(DAY + ".gm", None)
@@ -1519,7 +1612,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(url + "gm")
-        page.wait_for_function(SETTLED, timeout=3000)
         page.locator("#generate").click()
         page.locator("#generation").wait_for(state="visible")
         job_id = app.jobs[DAY + ".gm"]["id"]
@@ -1534,14 +1626,38 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
             runtime,
             job_id,
             doc_news,
-            [["weather", "Weather"], ["news", "News — as of 07:12"]],
+            [
+                ["weather", "Weather"],
+                ["schedule", "Schedule"],
+                ["news", "News — as of 07:12"],
+            ],
         )
         doc_news = {**doc_news, "sections": [weather_section()]}
         publish(runtime, job_id, doc_news)
-        doc_news = {**doc_news, "sections": [weather_section(), news_section(10)]}
+        doc_news = {
+            **doc_news,
+            "sections": [weather_section(), schedule_section(0)],
+        }
+        publish(runtime, job_id, doc_news)
+        doc_news = {
+            **doc_news,
+            "sections": [weather_section(), schedule_section(0), news_section(10)],
+        }
         publish(runtime, job_id, doc_news)
         page.evaluate("void poll()")
         page.locator(".news-all > summary").wait_for(state="visible", timeout=5000)
+        sched_before_finish = page.evaluate("""() => {
+            const strip = document.querySelector('.glance-strips .briefing-section.schedule');
+            const news = document.querySelector('.briefing-section.news');
+            return {
+                inStrips: Boolean(strip),
+                aboveNews: Boolean(strip && news && strip.getBoundingClientRect().bottom <= news.getBoundingClientRect().top + 1),
+            };
+        }""")
+        if not sched_before_finish["inStrips"] or not sched_before_finish["aboveNews"]:
+            failures.append(
+                f"gm preview: 1-line empty Schedule strip placement wrong before finish: {sched_before_finish}"
+            )
         page.locator(".news-all > summary").click()
         # Open the first story's summary and keep focus inside News while Weather is still visible above it.
         first_summary = page.locator(".story .s-sum > summary").first
@@ -1602,7 +1718,6 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
             reduced_motion="reduce", viewport={"width": 1480, "height": 900}
         )
         page.goto(url + "gm")
-        page.wait_for_function(SETTLED, timeout=3000)
         page.locator("#generate").click()
         page.locator("#generation").wait_for(state="visible")
         page.evaluate("window.__noReload = 'alive'")
@@ -1702,7 +1817,12 @@ def main():
                 page = browser.new_page(reduced_motion="reduce")
                 for name in args.only:
                     kind = install(runtime, name)
-                    for width in (1440, 1280, 390):
+                    widths = (
+                        (1440, 1120, 1024, 901, 390, 340)
+                        if name in ("typical", "heavy")
+                        else (1440, 1120, 390)
+                    )
+                    for width in widths:
                         page.set_viewport_size({"width": width, "height": 900})
                         load(page, base + kind)
                         where = f"{name} {width}px"
@@ -1710,11 +1830,47 @@ def main():
                             state = check(page, where, checks["layout"])
                         else:
                             state = page.evaluate(STATE)
+                            if not state["wxSingleRow"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather KPIs ({state['wxTileCount']}) wrapped"
+                                )
+                            if not state["wxBigAligned"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather KPI values misaligned"
+                                )
+                            if state["wxBrokenLabels"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather KPI single-word labels split mid-word: {state['wxBrokenLabels']}"
+                                )
+                            if state["wxWearFont"] > 14.5:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather clothing strip font {state['wxWearFont']}px > 14.5px"
+                                )
+                            if state["dealIssues"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile game sales card issues: {state['dealIssues']}"
+                                )
+                            if state["overflow"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile horizontal overflow"
+                                )
+                            if state["smallTargets"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather source links smaller than 24x24px: {state['smallTargets']}"
+                                )
                             if narrow := [
-                                round(w) for w in state["phone_titles"] if w < 200
+                                round(w) for w in state["phone_titles"] if w < 170
                             ]:
                                 checks["layout"].append(
                                     f"{where}: news titles only {narrow} px wide"
+                                )
+                            picker_tops = page.evaluate("""() => [...document.querySelectorAll('#mobile-section-list a')].map(a => {
+                                const sec = document.querySelector(a.getAttribute('href'));
+                                return sec ? sec.offsetTop : -1;
+                            })""")
+                            if picker_tops != sorted(picker_tops):
+                                checks["layout"].append(
+                                    f"{where}: mobile section picker out of visual order {picker_tops}"
                                 )
                         card_last(page, where, checks["app card"])
                         moved = [

@@ -55,11 +55,28 @@ let viewportHeight = innerHeight;
 let previousCurrent = -1;
 let topVisible = false;
 
+function syncSectionPickerOrder() {
+  if (!sectionList || !sections.length) return;
+  const topById = new Map(sections.map((section, index) => [section.id, positions[index]?.top ?? section.offsetTop]));
+  const links = [...sectionList.children];
+  const ordered = [...links].sort((a, b) => {
+    const idA = (a.getAttribute('href') || '').slice(1);
+    const idB = (b.getAttribute('href') || '').slice(1);
+    return (topById.get(idA) ?? 0) - (topById.get(idB) ?? 0);
+  });
+  if (ordered.some((link, index) => link !== links[index])) {
+    const focused = sectionList.contains(document.activeElement) ? document.activeElement : null;
+    for (const link of ordered) sectionList.append(link);
+    focused?.focus({ preventScroll: true });
+  }
+}
+
 function measureSections() {
   if (!sections.length) return;
   maxScroll = document.documentElement.scrollHeight - innerHeight;
   viewportHeight = innerHeight;
   positions = sections.map(section => ({ top: section.offsetTop, height: section.offsetHeight }));
+  syncSectionPickerOrder();
   // Center in the actual content gutter, including wide screens and safe areas.
   const contentRight = sections[0].getBoundingClientRect().right;
   const safeRight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-right')) || 0;
@@ -75,11 +92,20 @@ function updateReading() {
   progress.style.transform = `scaleX(${max > 0 ? Math.max(0, Math.min(1, y / max)) : 0})`;
   const readingLine = y + Math.min(viewportHeight * .3, 180);
   let current = 0;
+  let bestTop = -Infinity;
   positions.forEach((position, index) => {
-    if (position.top <= readingLine) current = index;
+    if (position.top <= readingLine && position.top >= bestTop) {
+      bestTop = position.top;
+      current = index;
+    }
   });
   const atEnd = max <= 0 || window.scrollY >= max - 2;
-  if (atEnd) current = positions.length - 1;
+  if (atEnd) {
+    let maxTop = -Infinity;
+    positions.forEach((position, index) => {
+      if (position.top >= maxTop) { maxTop = position.top; current = index; }
+    });
+  }
   if (current !== previousCurrent) {
     const mark = (node, active) => {
       if (!node) return;
@@ -87,11 +113,15 @@ function updateReading() {
       if (active) node.setAttribute('aria-current', 'location');
       else node.removeAttribute('aria-current');
     };
+    const activeHref = '#' + (sections[current]?.id || '');
     sections.forEach((section, index) => {
-      const active = index === current;
-      section.classList.toggle('is-current', active);
-      mark(sectionList?.children[index], active);
+      section.classList.toggle('is-current', index === current);
     });
+    if (sectionList) {
+      for (const link of sectionList.children) {
+        mark(link, link.getAttribute('href') === activeHref);
+      }
+    }
   }
   previousCurrent = current;
   const showBackTop = y > Math.min(viewportHeight * .45, 320);
@@ -122,133 +152,31 @@ if ('IntersectionObserver' in window) {
     }
   }, { rootMargin: '0px 0px -8% 0px' });
 }
-// Balanced columns (#426), placed once (#428): on wide screens the two columns end at about the same height. From the
-// server's default, the shorter column shows more of its stories or task groups (marked data-fit), or else the taller
-// one fewer. If that is not enough, the taller column's last sections (News, episodes, deals, stocks) move to a
-// full-width band below the columns, or the Weather band becomes the top of the shorter column, whichever brings the
-// bottoms closer. Every item stays in the page behind Show all or its group's own toggle.
-// This happens once, while briefing.css holds the grid hidden, and then nothing moves: opening or closing something
-// changes only its own section. Only a resize that changes the layout (one column and two, or bottoms that no longer
-// fit) places the sections again, keeping what the reader opened or closed and what they are on. Narrow windows,
-// phones and pages without JavaScript keep the server's layout and defaults.
-const twoColumns = matchMedia('(min-width: 901px)');
-const homes = new WeakMap();
-const placed = new WeakSet();
-const EVEN = 120;  // px: bottoms this close count as even, about one story or task group
-const REFIT = 240;  // px: after a resize, bottoms further apart than this no longer fit the placement
-let settled = false, placedWide = twoColumns.matches, placedWidth = innerWidth;
-const fitShown = unit => unit.tagName === 'DETAILS' ? unit.open : !unit.hidden;
-function fitSet(unit, show) {
-  if (unit.tagName === 'DETAILS') unit.open = show; else unit.hidden = !show;
-}
-// The reader's choice, or what they are on, is never hidden or moved.
-const held = node => node.matches('[data-fit-user]') || !!node.querySelector('[data-fit-user]') || node.contains(document.activeElement);
-const free = root => [...root.querySelectorAll('[data-fit]')].filter(unit => !unit.closest('[data-fit-user]') && !unit.contains(document.activeElement));
-const late = entry => entry.matches('.rank-5, .rank-6, :has(> .rank-5, > .rank-6)');
-function even(columns) {
-  const units = columns.map(free);
-  for (const unit of units.flat()) fitSet(unit, unit.dataset.fitDefault === 'shown');
-  const measure = () => {
-    const [left, right] = columns.map(column => column.getBoundingClientRect().bottom);
-    return [Math.abs(left - right), left > right ? 0 : 1];
-  };
-  let [gap, taller] = measure();
-  while (gap > EVEN) {
-    // Grow the shorter column first, else trim the taller; stop where one more step would overshoot and widen the gap.
-    const grow = units[1 - taller].find(unit => !fitShown(unit)), step = grow ?? units[taller].findLast(fitShown);
-    if (!step) break;
-    fitSet(step, !!grow);
-    const [after, side] = measure();
-    if (after >= gap) { fitSet(step, !grow); break; }
-    [gap, taller] = [after, side];
-  }
-  return [gap, taller];
-}
-// Move a section to the start of another part of the grid; keep it there only if the columns end closer together.
-function attempt(columns, gap, entry, parent) {
-  const [home, next] = [entry.parentElement, entry.nextElementSibling];
-  homes.set(entry, [home, next]);
-  parent.prepend(entry);
-  const result = even(columns);
-  if (result[0] < gap) return result;
-  home.insertBefore(entry, next);
-  homes.delete(entry);
-  return null;
-}
-function placeColumns(grids) {
-  for (const unit of document.querySelectorAll('[data-fit]:not([data-fit-default])')) unit.dataset.fitDefault = fitShown(unit) ? 'shown' : '';
-  for (const grid of grids) {
-    placed.add(grid);
-    grid.classList.remove('glance-placed');
-    const columns = [...grid.querySelectorAll(':scope > .glance-col')];
-    const band = grid.querySelector(':scope > .glance-band:not(.glance-after)');
-    let after = grid.querySelector(':scope > .glance-after');
-    // Back to the server's layout first; the moves below are worked out afresh each time.
-    for (const entry of [band && columns.map(column => column.firstElementChild).find(entry => homes.get(entry)?.[0] === band), ...(after?.children || [])]) {
-      if (entry && !held(entry)) { const [home, next] = homes.get(entry); home.insertBefore(entry, next?.parentElement === home ? next : null); homes.delete(entry); }
-    }
-    for (const unit of free(grid)) fitSet(unit, unit.dataset.fitDefault === 'shown');
-    if (!twoColumns.matches || columns.length !== 2) continue;
-    let [gap, taller] = even(columns);
-    while (gap > EVEN) {
-      const column = columns[taller], last = column.lastElementChild;
-      if (column.children.length < 2 || !late(last) || held(last)) break;
-      if (!after) {
-        after = document.createElement('div');
-        after.className = 'glance-band glance-after';
-        grid.append(after);
-      }
-      const result = attempt(columns, gap, last, after);
-      if (!result) break;
-      [gap, taller] = result;
-    }
-    const weather = band?.children.length === 1 && !after?.children.length && band.firstElementChild;
-    if (gap > EVEN && weather && !held(weather)) attempt(columns, gap, weather, columns[1 - taller]);
-    // Below the columns the stories have the full width: they show as many as without balancing.
-    if (after) for (const unit of free(after)) fitSet(unit, unit.dataset.fitDefault === 'shown');
-    grid.classList.add('glance-placed');
-  }
-  document.querySelectorAll('[data-news]').forEach(showNews);
-  placedWide = twoColumns.matches;
-  placedWidth = innerWidth;
-}
-// Placed once fonts are ready (or after 300 ms), then shown. Past the stylesheet's own one-second hold the reader
-// already sees the server's layout, which then stays.
-function settle() {
-  if (settled) return;
-  settled = true;
-  const grids = [...document.querySelectorAll('.glance-grid')];
-  if (!twoColumns.matches || grids.some(grid => grid.getAnimations().some(hold => hold.animationName === 'glance-hold'))) {
-    const target = document.querySelector(':target'), top = target?.getBoundingClientRect().top;
-    placeColumns(grids);
-    if (target) scrollBy({top: target.getBoundingClientRect().top - top, behavior: 'instant'});
-  } else for (const grid of grids) grid.classList.add('glance-placed');
-  document.documentElement.classList.add('glance-settled');
-  measureSections();
-}
-const allGap = () => Math.max(0, ...[...document.querySelectorAll('.glance-grid')].map(grid => {
-  const [left, right] = [...grid.querySelectorAll(':scope > .glance-col')].map(column => column.getBoundingClientRect().bottom);
-  return right === undefined ? 0 : Math.abs(left - right);
-}));
-// A resize places the sections again only once it has stopped and only when the layout changed: the window crossed
-// between one and two columns, or the bottoms drifted too far apart. A phone's address bar changes only the height.
-let resizeTimer = 0;
-window.addEventListener('resize', () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => {
-    if (!settled || innerWidth === placedWidth) return;
-    if (twoColumns.matches !== placedWide || (twoColumns.matches && allGap() > REFIT)) {
-      placeColumns(document.querySelectorAll('.glance-grid'));
-      measureSections();
-    }
-  }, 250);
-});
-// The reader's own Show all, Hide, filter, group or Summary toggle wins: their section is left as they set it. Every
-// toggle opens or closes what is below it, so nothing above it moves and the page needs no scrolling; only the News
-// Hide removes stories above its button and scrolls by exactly their height (newsFilters).
+// Equal-Height Bento Bands (#455): band placement and row stretching are handled deterministically in HTML/CSS.
+// Track explicit reader toggles (Show all, filters, task project accordions) so finishInPlace restores them.
 document.addEventListener('click', event => {
   event.target.closest('.glance-grid :is(summary, .filters button)')?.closest('.briefing-section')?.setAttribute('data-fit-user', '');
 }, true);
+// When a Tasks card stretches to match a taller sibling column in a paired row, open collapsed project groups that fit
+// inside the existing slack without increasing the row height.
+function fillStretchedTasks() {
+  if (!matchMedia('(min-width: 901px)').matches) return;
+  for (const section of document.querySelectorAll('.glance-row .briefing-section.tasks:not([data-fit-user]):not([data-pending])')) {
+    const row = section.closest('.glance-row');
+    const body = section.querySelector(':scope > .section-body');
+    if (!row || !body || !body.lastElementChild) continue;
+    const rowHeight = row.getBoundingClientRect().height;
+    for (const group of section.querySelectorAll('details.task-project:not([open])')) {
+      const slack = section.getBoundingClientRect().bottom - body.lastElementChild.getBoundingClientRect().bottom;
+      if (slack < 140) break;
+      group.open = true;
+      if (row.getBoundingClientRect().height > rowHeight + 2) {
+        group.open = false;
+        break;
+      }
+    }
+  }
+}
 function refreshBriefing() {
   const previousSections = sections;
   markNext();
@@ -272,8 +200,9 @@ function refreshBriefing() {
         label: focusedLink.querySelector('.nav-label')?.textContent.trim() || '',
       };
     }
-    // The phone picker lists the sections in view order, each with its icon and saved title.
-    sectionList.replaceChildren(...sections.map(section => {
+    // The phone picker lists the sections in visual order, each with its icon and saved title.
+    const visualSections = [...sections].sort((a, b) => a.offsetTop - b.offsetTop || a.offsetLeft - b.offsetLeft);
+    sectionList.replaceChildren(...visualSections.map(section => {
       const link = document.createElement('a');
       link.href = '#' + section.id;
       const symbol = section.querySelector('.sec-icon');
@@ -305,8 +234,7 @@ function refreshBriefing() {
       observedFrames.add(frame);
     }
   });
-  // A grid that arrives later (a briefing being prepared) is placed as it arrives, before it is drawn.
-  if (settled) placeColumns([...document.querySelectorAll('.glance-grid')].filter(grid => !placed.has(grid)));
+  fillStretchedTasks();
   measureSections();
   if (pickerFocus && sectionList && sectionDialog.open) {
     const links = [...sectionList.children];
@@ -325,7 +253,8 @@ const asked = new URLSearchParams(location.search).get('section');
 const start = asked && sections.find(section => section.classList.contains(asked));
 if (asked) history.replaceState(history.state, '', location.pathname + (start ? '#' + start.id : ''));
 Promise.race([document.fonts?.ready, new Promise(done => setTimeout(done, 300))]).then(() => {
-  settle();
+  fillStretchedTasks();
+  measureSections();
   start?.scrollIntoView({behavior: 'instant'});
 });
 const days = document.querySelector('.briefing-letter .week-picker');
@@ -359,10 +288,9 @@ function markNext() {
     if (badge) badge.hidden = event !== next;
   }
 }
-// News: the first few stories, the same ones balancing left visible (not [hidden]), then Show all. Opening it shows
-// the rest after them in the same order; its one button stays at the end and counts what Hide would hide. A category
-// button shows that many of its own stories, the rest behind the same toggle. Without JavaScript the buttons stay
-// hidden and Show all opens every story (briefing.css).
+// News: the server's initial preview (not [hidden]), then Show all. Opening it shows the rest after them in the same
+// order; its one button stays at the end and counts what Hide would hide. A category button shows that many of its own
+// stories, the rest behind the same toggle. Without JavaScript the buttons stay hidden and Show all opens every story.
 function uiText(node, text) {
   node.dataset.uiText = text;
   node.textContent = typeof goodmorningT === 'function' ? goodmorningT(text) : text;

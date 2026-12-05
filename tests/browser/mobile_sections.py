@@ -177,7 +177,12 @@ def main():
                                         / f"picker-{engine.name}-{kind}-{scheme}-{width}-{language}.png"
                                     )
                                 )
-                                links.nth(1).tap()
+                                # The picker lists sections in visual top-to-bottom order.
+                                picker_tops = page.evaluate("""() => [...document.querySelectorAll('#mobile-section-list a')].map(a =>
+                                    document.querySelector(a.getAttribute('href')).offsetTop
+                                )""")
+                                assert picker_tops == sorted(picker_tops), picker_tops
+                                dialog.locator('a[href="#section-2"]').tap()
                                 expect(dialog).not_to_be_visible()
                                 expect(page).to_have_url(address + f"/{kind}#section-2")
                                 expect(page.locator("#section-2")).to_be_focused()

@@ -1652,10 +1652,8 @@ def _render_project_subgroups(rows, images, briefing_date, collapse=True):
         elif collapsible:
             has_hard = urgencies[id(items)][2]
             open_attr = " open" if (index < 2 or has_hard) else ""
-            # The Glance page may fold or open groups to even its columns; those with a due date stay open.
-            fit = "" if has_hard else " data-fit"
             body.append(
-                f'<details class="task-project"{open_attr}{fit}><summary class="task-project-heading">{heading}</summary>{task_list}</details>'
+                f'<details class="task-project"{open_attr}><summary class="task-project-heading">{heading}</summary>{task_list}</details>'
             )
         else:
             body.append(

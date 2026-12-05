@@ -542,11 +542,6 @@ def story(headline, summary, refs, category, flag, images, extra=""):
     )
 
 
-KEEP_STORIES = (
-    3  # the fewest stories the preview shows when briefing.js balances the columns
-)
-
-
 # A hollow chevron; it points up while the stories are open.
 CHEVRON = (
     '<svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" '
@@ -558,9 +553,7 @@ def news(blocks, images):
     """One story from each category first, round robin, in one list; Show all reveals the rest after the first few, in
     place. Works without JavaScript.
 
-    The list holds every story in that order, those after the first few hidden; on wide screens briefing.js shows
-    more or fewer of the ones marked data-fit so the two columns end together. Show all and Hide are one toggle at the
-    end of the list; each story names its category for the filter buttons."""
+    Show all and Hide are one toggle at the end of the list; each story names its category for the filter buttons."""
     groups = [
         (
             block[1],
@@ -587,10 +580,7 @@ def news(blocks, images):
             groups[n][0],
             groups[n][1],
             images,
-            f' data-group="{n}"'
-            # Only a story Show all can bring back may be hidden.
-            + (" data-fit" if KEEP_STORIES <= index and shown < total else "")
-            + (" hidden" if index >= shown else ""),
+            f' data-group="{n}"' + (" hidden" if index >= shown else ""),
         )
         for index, (n, s) in enumerate(order)
     )
