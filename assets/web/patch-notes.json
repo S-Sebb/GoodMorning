@@ -1,6 +1,39 @@
 {
   "notes": [
     {
+      "version": "0.84.0",
+      "date": "2026-12-05",
+      "author": "GoodMorning agent",
+      "title_en": "Neater briefings & cleaner mobile layout ✨",
+      "title_zh": "简报排布更齐整，手机界面更清爽 ✨",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Morning and evening briefing pages now use an equal-height banded layout on desktop so paired cards end neatly at the same baseline: Weather stays full-width with side-by-side metrics and chart, News expands smoothly across the full width without shifting other cards, evening Stocks splits cleanly by market, and sparse or busy days adapt automatically without empty gaps.",
+            "Mobile briefing pages now display Weather temperature, precipitation, and AQI in a single aligned row above the chart, with cleaner spacing and lighter card framing.",
+            "The secretary activity window now stays anchored at the bottom of the screen while the secretary button, Back to top, mobile Sections button, and Schedule notices glide cleanly above it without overlapping."
+          ],
+          "zh": [
+            "电脑上的早报和晚报换上了等高分带排布，并排卡片的底边整齐对齐：「天气」铺满整行、数字与图表并排显示，「新闻」展开时顺滑占满整宽、不再挤动其他卡片，晚报的「持仓盈亏」按市场清楚分列，内容多或少的一天都能自动贴合，不再留出大片空白。",
+            "手机上的简报页现在把气温、降水和空气质量排在图表上方整齐的一行里，间距更舒展，卡片边框也更轻盈。",
+            "秘书活动窗口现在稳稳停在屏幕底部，秘书按钮、「返回顶部」、手机上的「章节」按钮和「日程」提示都会顺滑地停在它上方，不再互相遮挡。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Removed the opaque blank bar at the bottom of mobile briefing pages and fixed double-counted bottom navigation padding in Android app 0.19 so floating buttons sit cleanly above the bottom edge.",
+            "Centered and full-sized the secretary avatar on mobile while a briefing is waiting to generate or preparing."
+          ],
+          "zh": [
+            "去掉了手机简报页底部多出的一条不透明空白条，并在 Android 应用 0.19 中修复了底部导航栏留白重复计算的问题，让悬浮按钮稳稳贴在底边上方。",
+            "手机上简报等待生成或正在准备时，秘书头像现在会居中并以完整尺寸显示。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.83.0",
       "date": "2026-12-02",
       "author": "GoodMorning agent",
