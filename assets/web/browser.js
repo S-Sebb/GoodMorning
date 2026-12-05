@@ -117,9 +117,11 @@ function applySectionChange(root, change, arriving) {
         if (!strips) {
           strips = document.createElement('div');
           strips.className = 'glance-strips';
-          const firstRow = grid.querySelector(':scope > .glance-row');
-          if (firstRow) firstRow.before(strips);
-          else grid.append(strips);
+          const topBands = [...grid.querySelectorAll(':scope > .glance-band')].filter(
+            band => band.querySelector('.briefing-section:is(.celebration, .weather)')
+          );
+          if (topBands.length) topBands[topBands.length - 1].after(strips);
+          else grid.prepend(strips);
         }
         const entry = section.parentElement?.classList.contains('section-entry') ? section.parentElement : section;
         strips.append(entry);

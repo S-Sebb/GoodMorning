@@ -343,13 +343,13 @@ class BrowserBriefingTests(unittest.TestCase):
                 (
                     "anime",
                     '<section class="briefing-section anime"></section>',
-                    100,
+                    240,
                     "",
                 ),
                 (
                     "games",
                     '<section class="briefing-section games"></section>',
-                    500,
+                    420,
                     "",
                 ),
             ],
@@ -361,6 +361,45 @@ class BrowserBriefingTests(unittest.TestCase):
                 ("band", ["weather"]),
                 ("band", ["anime"]),
                 ("band", ["games"]),
+            ],
+        )
+        # When Tasks vastly outweighs a light Schedule + Reminders column, split into a compact Schedule | Reminders row
+        # above a full-width Tasks band instead of stretching Reminders into an empty void.
+        busy_tasks = web.grid(
+            [
+                (
+                    "weather",
+                    '<section class="briefing-section weather"></section>',
+                    200,
+                    "band",
+                ),
+                (
+                    "schedule",
+                    '<section class="briefing-section schedule"></section>',
+                    260,
+                    "",
+                ),
+                (
+                    "attention",
+                    '<section class="briefing-section attention"></section>',
+                    220,
+                    "strip",
+                ),
+                (
+                    "tasks",
+                    '<section class="briefing-section tasks"></section>',
+                    960,
+                    "",
+                ),
+            ],
+            kind="gm",
+        )
+        self.assertEqual(
+            parse_grid(busy_tasks),
+            [
+                ("band", ["weather"]),
+                ("row", [["schedule"], ["attention"]]),
+                ("band", ["tasks"]),
             ],
         )
 

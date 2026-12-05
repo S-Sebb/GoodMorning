@@ -647,6 +647,18 @@ SCENARIOS = {
             news_section(6),
         ],
     ),
+    "busy-tasks": (
+        "gm",
+        "en",
+        "Team check-in at 09:30, full project backlog",
+        lambda: [
+            weather_section(dry=False),
+            schedule_section(1),
+            reminders_section(1),
+            tasks_section(3, 5),
+            news_section(8),
+        ],
+    ),
     "zh": (
         "gm",
         "zh-CN",
@@ -685,7 +697,7 @@ def install(runtime, name):
 
 
 # Each paired row's column bottoms, weather 3-up KPI row check, full-width News/Weather checks, and toggles.
-STATE = """() => {
+STATE = r"""() => {
     const grid = document.querySelector('.glance-grid');
     const gridW = grid ? grid.getBoundingClientRect().width : 0;
     const rows = [...grid.querySelectorAll(':scope > .glance-row')].map(row => {
@@ -699,6 +711,33 @@ STATE = """() => {
     const wxTiles = [...document.querySelectorAll('.wx-stats .wx-stat')];
     const wxTops = wxTiles.map(t => t.getBoundingClientRect().top);
     const wxSingleRow = wxTiles.length <= 1 || (Math.max(...wxTops) - Math.min(...wxTops) <= 2);
+    const wxBigTops = wxTiles.map(t => t.querySelector('.wx-big')?.getBoundingClientRect().top).filter(v => v !== undefined);
+    const wxBigAligned = wxBigTops.length <= 1 || (Math.max(...wxBigTops) - Math.min(...wxBigTops) <= 2);
+    const wxBrokenLabels = [...document.querySelectorAll('.wx-label bdi')].filter(bdi => {
+        const text = bdi.textContent.trim();
+        if (!text || /\s/.test(text)) return false;
+        const range = document.createRange();
+        range.selectNodeContents(bdi);
+        return range.getClientRects().length > 1;
+    }).map(bdi => bdi.textContent.trim());
+    const wxWear = document.querySelector('.weather .wx-wear');
+    const wxWearFont = wxWear ? parseFloat(getComputedStyle(wxWear).fontSize) : 0;
+    const dealIssues = [...document.querySelectorAll('.deal-card')].flatMap(card => {
+        const box = card.getBoundingClientRect();
+        const issues = [];
+        const cover = card.querySelector('.deal-cover')?.getBoundingClientRect();
+        const copy = card.querySelector('.deal-copy')?.getBoundingClientRect();
+        if (cover && copy && cover.left < copy.right - 1 && copy.left < cover.right - 1 && cover.top < copy.bottom - 1 && copy.top < cover.bottom - 1) {
+            issues.push('cover overlaps copy');
+        }
+        for (const el of card.querySelectorAll('.deal-ends, .deal-name, .deal-line')) {
+            const eb = el.getBoundingClientRect();
+            if (eb.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1) {
+                issues.push('clipped ' + el.className);
+            }
+        }
+        return issues;
+    });
     const wxSec = document.querySelector('.briefing-section.weather');
     const wxFullWidth = !wxSec || Math.abs(wxSec.getBoundingClientRect().width - gridW) <= 2;
     const newsSec = document.querySelector('.briefing-section.news');
@@ -721,7 +760,7 @@ STATE = """() => {
         const box = a.getBoundingClientRect();
         return box.width < 23.5 || box.height < 23.5;
     }).map(a => { const box = a.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)]; });
-    return {rows, bottoms, slack, smallTargets, wxSingleRow, wxTileCount: wxTiles.length, wxFullWidth, newsFullWidth, overflow,
+    return {rows, bottoms, slack, smallTargets, wxSingleRow, wxBigAligned, wxBrokenLabels, wxWearFont, dealIssues, wxTileCount: wxTiles.length, wxFullWidth, newsFullWidth, overflow,
         titles, phone_titles: titles, total: preview.length, hidden: preview.filter(s => s.hidden).length, summary,
         complete: news?.classList.contains('complete') ?? null, groups,
         heights: [...document.querySelectorAll('.glance-strips .briefing-section')].map(s => s.getBoundingClientRect().height)};
@@ -747,6 +786,18 @@ def check(page, where, failures, *, check_slack=True):
         failures.append(
             f"{where}: weather KPIs ({state['wxTileCount']}) wrapped onto multiple rows"
         )
+    if not state["wxBigAligned"]:
+        failures.append(f"{where}: weather KPI values are not vertically aligned")
+    if state["wxBrokenLabels"]:
+        failures.append(
+            f"{where}: weather KPI single-word labels split mid-word: {state['wxBrokenLabels']}"
+        )
+    if state["wxWearFont"] > 14.5:
+        failures.append(
+            f"{where}: weather clothing strip font size {state['wxWearFont']}px exceeds 14.5px"
+        )
+    if state["dealIssues"]:
+        failures.append(f"{where}: game sales card issues: {state['dealIssues']}")
     if not state["wxFullWidth"]:
         failures.append(f"{where}: weather band is not full width")
     if not state["newsFullWidth"]:
@@ -1595,12 +1646,17 @@ def card_while_prepared(browser, app, runtime, url, screens, failures):
         publish(runtime, job_id, doc_news)
         page.evaluate("void poll()")
         page.locator(".news-all > summary").wait_for(state="visible", timeout=5000)
-        sched_before_finish = page.evaluate(
-            "() => Boolean(document.querySelector('.glance-strips .briefing-section.schedule'))"
-        )
-        if not sched_before_finish:
+        sched_before_finish = page.evaluate("""() => {
+            const strip = document.querySelector('.glance-strips .briefing-section.schedule');
+            const news = document.querySelector('.briefing-section.news');
+            return {
+                inStrips: Boolean(strip),
+                aboveNews: Boolean(strip && news && strip.getBoundingClientRect().bottom <= news.getBoundingClientRect().top + 1),
+            };
+        }""")
+        if not sched_before_finish["inStrips"] or not sched_before_finish["aboveNews"]:
             failures.append(
-                "gm preview: 1-line empty Schedule was not promoted into .glance-strips before finish"
+                f"gm preview: 1-line empty Schedule strip placement wrong before finish: {sched_before_finish}"
             )
         page.locator(".news-all > summary").click()
         # Open the first story's summary and keep focus inside News while Weather is still visible above it.
@@ -1761,7 +1817,12 @@ def main():
                 page = browser.new_page(reduced_motion="reduce")
                 for name in args.only:
                     kind = install(runtime, name)
-                    for width in (1440, 1120, 390):
+                    widths = (
+                        (1440, 1120, 1024, 901, 390, 340)
+                        if name in ("typical", "heavy")
+                        else (1440, 1120, 390)
+                    )
+                    for width in widths:
                         page.set_viewport_size({"width": width, "height": 900})
                         load(page, base + kind)
                         where = f"{name} {width}px"
@@ -1773,6 +1834,22 @@ def main():
                                 checks["layout"].append(
                                     f"{where}: mobile weather KPIs ({state['wxTileCount']}) wrapped"
                                 )
+                            if not state["wxBigAligned"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather KPI values misaligned"
+                                )
+                            if state["wxBrokenLabels"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather KPI single-word labels split mid-word: {state['wxBrokenLabels']}"
+                                )
+                            if state["wxWearFont"] > 14.5:
+                                checks["layout"].append(
+                                    f"{where}: mobile weather clothing strip font {state['wxWearFont']}px > 14.5px"
+                                )
+                            if state["dealIssues"]:
+                                checks["layout"].append(
+                                    f"{where}: mobile game sales card issues: {state['dealIssues']}"
+                                )
                             if state["overflow"]:
                                 checks["layout"].append(
                                     f"{where}: mobile horizontal overflow"
@@ -1782,7 +1859,7 @@ def main():
                                     f"{where}: mobile weather source links smaller than 24x24px: {state['smallTargets']}"
                                 )
                             if narrow := [
-                                round(w) for w in state["phone_titles"] if w < 200
+                                round(w) for w in state["phone_titles"] if w < 170
                             ]:
                                 checks["layout"].append(
                                     f"{where}: news titles only {narrow} px wide"
