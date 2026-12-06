@@ -142,8 +142,22 @@ def stat(kind, symbol, label, big, small, frame=None, key="forecast", stale=True
     )
 
 
-SPAN = 6  # degrees: the least the temperature band covers
+MIN_SPAN = 4  # degrees: the least the temperature y-axis covers
 RAIN_SHOWN = 10  # percent: hours below this are dry and draw no bar
+Y_STEPS = (2, 3, 4, 5, 6, 8, 10, 12, 15, 20)
+
+
+def y_scale(temps):
+    """Three evenly spaced integer degree ticks (top, mid, bottom) covering every hour's temperature."""
+    lo_t, hi_t = min(temps), max(temps)
+    need = max(hi_t - lo_t, MIN_SPAN)
+    step = next((s for s in Y_STEPS if 2 * s >= need), (need + 1) // 2)
+    span = 2 * step
+    y_min = (lo_t + hi_t - span) // 2
+    y_min = min(y_min, lo_t)
+    if y_min + span < hi_t:
+        y_min = hi_t - span
+    return y_min + span, y_min + step, y_min
 
 
 def smooth(points):
@@ -181,33 +195,11 @@ def smooth(points):
     return segments
 
 
-DUSK = 0.75  # hours: night shading fades in and out over this much either side of sunset and sunrise
-
-
-def twilight(nights, count, name):
-    """Night as one shaded band that fades at sunset and sunrise instead of ending in a hard edge mid-chart."""
-    if not nights:
-        return ""
-    stops = []
-    for a, b in nights:
-        stops += [(a - DUSK, 0), (a + DUSK, 1)] if a > 0 else [(0, 1)]
-        stops += [(b - DUSK, 1), (b + DUSK, 0)] if b < count else [(count, 1)]
-    stops = [(0, 0)] * (stops[0][0] > 0) + stops + [(count, 0)] * (stops[-1][0] < count)
-    gradient = "".join(
-        f'<stop class="wx-night-stop" offset="{min(max(at / count, 0), 1):.3f}" stop-opacity="{dark}"/>'
-        for at, dark in stops
-    )
-    return (
-        f'<linearGradient id="{name}">{gradient}</linearGradient>'
-        f'<rect class="wx-night" fill="url(#{name})" x="0" y="0" width="{count * 10}" height="100"/>'
-    )
-
-
 def combined_chart(frame, tone="warm"):
-    """The temperature curve over rain-chance bars, labelled only at the high, the low, now and the rain peak.
+    """The temperature curve over rain-chance bars, with degree ticks on the y-axis and sunrise/sunset on the x-axis.
 
     Dry hours draw nothing; with no likely rain at all the temperature takes the whole plot. Temperatures are
-    scaled over at least SPAN degrees, so a small swing reads as a gentle curve rather than a flat line.
+    scaled over at least MIN_SPAN degrees, so a small swing reads as a gentle curve rather than a flat line.
 
     The page CSP forbids inline styles, so shapes are SVG geometry stretched to the card and labels sit in
     equal-width rows aligned with the hours, as in native.weather_chart."""
@@ -227,10 +219,10 @@ def combined_chart(frame, tone="warm"):
     showers = any(p >= RAIN_SHOWN for p in rain)
     # The temperature band leaves room for the dots at its edges and, with rain, the bars' band below.
     band_top, band_bottom = 8, 62 if showers else 92
-    span = max(max(temps) - min(temps), SPAN)
-    top = (max(temps) + min(temps) + span) / 2
+    y_max, y_mid, y_min = y_scale(temps)
+    span = y_max - y_min
     points = [
-        ((i + 0.5) * 10, band_top + (top - v) / span * (band_bottom - band_top))
+        ((i + 0.5) * 10, band_top + (y_max - v) / span * (band_bottom - band_top))
         for i, v in enumerate(temps)
     ]
     segments = smooth(points)
@@ -254,7 +246,11 @@ def combined_chart(frame, tone="warm"):
         last[up] = at
     peak = max(future, key=lambda i: (rain[i], -i))
     fill = "wx-fill-" + re.sub(r"\D", "", frame["start"])
-    night = twilight(frame["night"], count, fill + "-night")
+    mid_y = (band_top + band_bottom) / 2
+    grid = "".join(
+        f'<line class="wx-grid" x1="0" y1="{y:g}" x2="{count * 10}" y2="{y:g}"/>'
+        for y in (band_top, mid_y, band_bottom)
+    )
     bars = "".join(
         f'<rect class="wx-bar{" wet" if p >= native.WET_HOUR_PROB else ""}{" past" if i < past else ""}" '
         f'x="{i * 10 + 2:g}" y="{100 - p * 0.3:g}" width="6" height="{p * 0.3:g}" rx="1"/>'
@@ -291,9 +287,17 @@ def combined_chart(frame, tone="warm"):
         f'<stop class="wx-fill-end" offset="1"/></linearGradient>'
         f'<path class="wx-area" fill="url(#{fill})" d="{curve(now, count - 1)}L{points[-1][0]:g} {band_bottom}L{points[now][0]:g} {band_bottom}Z"/>'
     )
+    deg = lambda v: f"{v:d}°".replace("-", "−")
+    yaxis = (
+        f'<div class="wx-yaxis{" showers" if showers else ""}" aria-hidden="true">'
+        f'<span class="wx-ytick hi">{deg(y_max)}</span>'
+        f'<span class="wx-ytick mid">{deg(y_mid)}</span>'
+        f'<span class="wx-ytick lo">{deg(y_min)}</span>'
+        f"</div>"
+    )
     plot = (
         f'<svg class="wx-plot{" showers" if showers else ""}" viewBox="0 0 {count * 10} 100" preserveAspectRatio="none" aria-hidden="true">'
-        f'{night}{area}{bars}{past_line}<path class="wx-line" d="{curve(now, count - 1)}"/>{dots}</svg>'
+        f'{grid}{area}{bars}{past_line}<path class="wx-line" d="{curve(now, count - 1)}"/>{dots}</svg>'
     )
     return (
         f'<figure class="wx-chart combined {tone}">'
@@ -302,6 +306,7 @@ def combined_chart(frame, tone="warm"):
             "wx-values" + (" staggered" if steps else ""),
             steps,
         )
+        + yaxis
         + plot
         + row(
             [
