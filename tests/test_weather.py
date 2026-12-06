@@ -1029,10 +1029,16 @@ class WeatherTests(unittest.TestCase):
         *,
         fail_goodair=False,
         fail_cma=False,
+        fail_openmeteo=False,
         alarms=None,
         goodair_overrides=None,
+        timezone="Asia/Shanghai",
+        cma_last_update="2026/10/09 16:45",
+        cma_day_code=7,
+        cma_night_code=2,
+        openmeteo_time="2026-10-09T17:00",
     ):
-        # 2026-10-09T09:00Z is 2026-10-09T17:00+08:00 in Asia/Shanghai.
+        # 2026-10-09T09:00Z is 2026-10-09T17:00+08:00 in Asia/Shanghai (15:00+06:00 in Asia/Urumqi).
         sh_times = [f"2026-10-{9 + h // 24:02d}T{h % 24:02d}:00" for h in range(48)]
 
         def provider(url, **kwargs):
@@ -1059,21 +1065,24 @@ class WeatherTests(unittest.TestCase):
                         "city": [
                             ["58367", "徐家汇", "中国", 1, 31.19, 121.43],
                             ["54433", "朝阳", "中国", 1, 39.95, 116.50],
+                            ["51463", "乌鲁木齐", "中国", 1, 43.79, 87.65],
                         ]
                     },
                 }
             if "weather.cma.cn/api/weather/view" in url:
                 if fail_cma:
                     raise w.WeatherError("HTTP 503")
+                sid = "51463" if "51463" in url else "58367"
+                sname = "乌鲁木齐" if sid == "51463" else "徐家汇"
                 return {
                     "code": 0,
                     "data": {
                         "location": {
-                            "id": "58367",
-                            "name": "徐家汇",
-                            "path": "中国, 上海, 徐家汇",
+                            "id": sid,
+                            "name": sname,
+                            "path": f"中国, {sname}",
                         },
-                        "lastUpdate": "2026/10/09 16:45",
+                        "lastUpdate": cma_last_update,
                         "now": {
                             "temperature": 20.4,
                             "humidity": 89.0,
@@ -1084,10 +1093,10 @@ class WeatherTests(unittest.TestCase):
                                 "date": "2026/10/09",
                                 "low": 17.0,
                                 "high": 27.0,
-                                "dayCode": 7,
-                                "dayText": "小雨",
-                                "nightCode": 2,
-                                "nightText": "阴",
+                                "dayCode": cma_day_code,
+                                "dayText": "小雨" if cma_day_code == 7 else "晴",
+                                "nightCode": cma_night_code,
+                                "nightText": "阴" if cma_night_code == 2 else "多云",
                             },
                             {
                                 "date": "2026/10/10",
@@ -1142,9 +1151,9 @@ class WeatherTests(unittest.TestCase):
                 }
             if "air-quality" in url:
                 return {
-                    "timezone": "Asia/Shanghai",
+                    "timezone": timezone,
                     "current": {
-                        "time": "2026-10-09T17:00",
+                        "time": openmeteo_time,
                         "us_aqi": 158,
                         "european_aqi": 110,
                         "pm2_5": 125.0,
@@ -1152,10 +1161,12 @@ class WeatherTests(unittest.TestCase):
                     },
                     "hourly": {"time": sh_times, "us_aqi": [158] * 48},
                 }
+            if fail_openmeteo:
+                raise w.WeatherError("HTTP 503")
             return {
-                "timezone": "Asia/Shanghai",
+                "timezone": timezone,
                 "current": {
-                    "time": "2026-10-09T17:00",
+                    "time": openmeteo_time,
                     "temperature_2m": 23.0,
                     "weather_code": 0,
                 },
@@ -1199,13 +1210,18 @@ class WeatherTests(unittest.TestCase):
         out = json.loads(text)
         # Never calls CAMS when ground-station AQI succeeds.
         self.assertFalse(any("air-quality" in url for url in self.calls))
-        # Weather anchored to CMA ground station observation and daily forecast.
+        # Weather enriches current temp/alerts from CMA while hourly frame remains the single rain source.
         self.assertEqual(out["provider"], "cma+open-meteo")
         self.assertEqual(out["temp_c"], 20.4)
         self.assertEqual((out["temp_min_c"], out["temp_max_c"]), (17.0, 27.0))
-        self.assertEqual(out["rain"], "yes")
-        self.assertIn("take umbrella", out["advice"])
+        self.assertEqual(out["rain"], "no")
+        self.assertIsNone(out["condition"])
+        self.assertNotIn("umbrella", out["advice"])
+        # Open-Meteo and CMA timestamps/cache states stay separate and truthful.
+        self.assertEqual(out["time"], "2026-10-09T17:00")
         self.assertEqual(out["station"]["id"], "58367")
+        self.assertEqual(out["station"]["observed_at"], "2026-10-09T16:45")
+        self.assertEqual(out["station"]["cache_state"], "live")
         self.assertEqual(out["alarms"][0]["title"], "上海市气象台发布大雾黄色预警")
         # Ground-station AQI from Good Air / CNEMC with both US and China AQI.
         self.assertEqual(out["aqi"]["source"], "goodair-station")
@@ -1218,16 +1234,308 @@ class WeatherTests(unittest.TestCase):
         self.assertEqual(
             frame["links"]["air"], "https://goodairapp.com/air-quality/china/shanghai/"
         )
+        self.assertEqual(frame["as_of"]["forecast"], ["17:00", False])
         self.assertEqual(frame["as_of"]["air"], ["16:00", False])
-        # Brief text stays consistent (never "dry ... take umbrella") and surfaces CMA + Good Air.
+        # Brief stays consistent with hourly frame (never contradicts card) and keeps alerts + station tag.
         summary = w.brief(out)
-        self.assertIn("light rain forecast by CMA", summary)
-        self.assertIn("CMA official daily: 17..27C, light rain (小雨 / 阴)", summary)
+        self.assertIn("dry (rain chance up to 47%)", summary)
+        self.assertNotIn("forecast by CMA", summary)
+        self.assertNotIn("CMA official daily:", summary)
+        self.assertIn("[CMA · 徐家汇 / Open-Meteo]", summary)
         self.assertIn("Alert: 上海市气象台发布大雾黄色预警", summary)
         self.assertIn(
             "AQI US 77 moderate (China AQI 34) [Good Air / CNEMC station; 16:00]",
             summary,
         )
+
+    def test_china_xinjiang_converts_cma_timestamp_and_uses_local_hour(self):
+        # 2026-10-09T11:30Z is 19:30 in Asia/Shanghai (night) but 17:30 in Asia/Urumqi (day).
+        xinjiang_now = datetime(2026, 10, 9, 11, 30, tzinfo=UTC).timestamp()
+        provider = self._china_provider(
+            timezone="Asia/Urumqi",
+            openmeteo_time="2026-10-09T17:00",
+            cma_last_update="2026/10/09 19:30",
+            cma_day_code=0,  # clear (day)
+            cma_night_code=2,  # overcast (night)
+            goodair_overrides={"measured_at": "2026-10-09T11:00:00.000Z"},
+        )
+        with patch.object(w.time, "time", return_value=xinjiang_now):
+            code, text, _ = self.run_cli(
+                "--lat",
+                "43.79",
+                "--lon",
+                "87.65",
+                "--city",
+                "Urumqi",
+                "--json",
+                provider=provider,
+            )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["timezone"], "Asia/Urumqi")
+        self.assertEqual(out["time"], "2026-10-09T17:00")
+        self.assertEqual(out["frame"]["as_of"]["forecast"], ["17:00", False])
+        self.assertEqual(out["station"]["id"], "51463")
+        self.assertEqual(out["station"]["observed_at"], "2026-10-09T17:30")
+        self.assertEqual(out["station"]["cache_state"], "live")
+        # Converted local hour is 17 (daytime), so dayCode=0 ("clear") wins over nightCode=2 ("overcast").
+        self.assertEqual(out["condition"], "clear")
+
+    def test_china_openmeteo_failure_falls_back_to_standalone_cma_for_today_and_tomorrow(
+        self,
+    ):
+        provider = self._china_provider(
+            fail_openmeteo=True,
+            alarms=[{"title": "上海市气象台发布暴雨蓝色预警"}],
+        )
+        code, text, _ = self.run_cli(
+            "--city", "上海, 上海市, CN", "--json", provider=provider
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "cma")
+        self.assertEqual(out["time"], "2026-10-09T16:45")
+        self.assertEqual(out["temp_c"], 20.4)
+        self.assertEqual((out["temp_min_c"], out["temp_max_c"]), (17.0, 27.0))
+        self.assertEqual(out["rain"], "yes")
+        self.assertFalse(out["snow"])
+        self.assertEqual(out["condition"], "light rain")
+        self.assertEqual(out["daily_condition"], "light rain")
+        self.assertIn("2026-10-10", out["days"])
+        self.assertEqual(out["alarms"][0]["title"], "上海市气象台发布暴雨蓝色预警")
+        self.assertEqual(out["station"]["observed_at"], "2026-10-09T16:45")
+        self.assertEqual(out["station"]["cache_state"], "live")
+        self.assertIn("take umbrella", out["advice"])
+        self.assertEqual(out["cache_state"], "live")
+        self.assertTrue(out["fetched_at"])
+        self.assertNotIn("frame", out)
+        self.assertIn("weather: HTTP 503", out["warnings"])
+        summary = w.brief(out)
+        self.assertIn("[CMA · 徐家汇]", summary)
+        self.assertIn("Warning: weather: HTTP 503", summary)
+
+        # --day also builds tomorrow's daily-range outlook from CMA when Open-Meteo fails.
+        code, text, _ = self.run_cli(
+            "--city",
+            "上海, 上海市, CN",
+            "--day",
+            "2026-10-10",
+            "--json",
+            provider=provider,
+        )
+        self.assertEqual(code, 0)
+        tmrw = json.loads(text)
+        self.assertEqual(tmrw["provider"], "cma")
+        self.assertNotIn("frame", tmrw)
+        self.assertEqual(tmrw["outlook"][1:5], [11, 22, "rain", ["likely", "rain"]])
+        self.assertEqual(tmrw["outlook"][5], "cooler")
+        self.assertIn("weather: HTTP 503", tmrw["warnings"])
+        tmrw_brief = w.brief(tmrw)
+        self.assertIn("[CMA · 徐家汇]", tmrw_brief)
+        self.assertIn("Warning: weather: HTTP 503", tmrw_brief)
+
+        # When both Open-Meteo and CMA fail, still exits 1.
+        code, _, err = self.run_cli(
+            "--city",
+            "上海, 上海市, CN",
+            "--no-cache",
+            provider=self._china_provider(fail_openmeteo=True, fail_cma=True),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("weather unavailable: HTTP 503", err)
+
+        # Coordinate-only mainland China request also falls back to CMA when Open-Meteo fails,
+        # unless --region global explicitly opts out.
+        code, text, _ = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--json",
+            "--no-cache",
+            provider=provider,
+        )
+        self.assertEqual(code, 0)
+        coord_out = json.loads(text)
+        self.assertEqual(coord_out["provider"], "cma")
+        self.assertEqual(coord_out["station"]["id"], "58367")
+        self.assertEqual(coord_out["aqi"]["source"], "goodair-station")
+        self.assertIn("weather: HTTP 503", coord_out["warnings"])
+
+        code, _, err = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--region",
+            "global",
+            "--no-cache",
+            provider=provider,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("weather unavailable: HTTP 503", err)
+
+        # Named Xinjiang fallback preserves geocoded Asia/Urumqi timezone for local time and day/night condition.
+        xinjiang_now = datetime(2026, 10, 9, 11, 30, tzinfo=UTC).timestamp()
+        base_urumqi = self._china_provider(
+            fail_openmeteo=True,
+            cma_last_update="2026/10/09 19:30",
+            cma_day_code=0,
+            cma_night_code=2,
+            goodair_overrides={"measured_at": "2026-10-09T11:00:00.000Z"},
+        )
+
+        def urumqi_provider(url, **kwargs):
+            if "geocoding" in url:
+                self.calls.append(url)
+                return {
+                    "results": [
+                        {
+                            "latitude": 43.79,
+                            "longitude": 87.65,
+                            "name": "Urumqi",
+                            "country_code": "CN",
+                            "country": "China",
+                            "admin1": "Xinjiang",
+                            "timezone": "Asia/Urumqi",
+                        }
+                    ]
+                }
+            return base_urumqi(url, **kwargs)
+
+        with patch.object(w.time, "time", return_value=xinjiang_now):
+            code, text, _ = self.run_cli(
+                "--city",
+                "Urumqi, CN",
+                "--json",
+                "--no-cache",
+                provider=urumqi_provider,
+            )
+        self.assertEqual(code, 0)
+        u_out = json.loads(text)
+        self.assertEqual(u_out["provider"], "cma")
+        self.assertEqual(u_out["timezone"], "Asia/Urumqi")
+        self.assertEqual(u_out["time"], "2026-10-09T17:30")
+        self.assertEqual(u_out["station"]["observed_at"], "2026-10-09T17:30")
+        self.assertEqual(u_out["condition"], "clear")
+
+    def test_china_tomorrow_with_frame_tags_openmeteo_and_omits_cams_for_coords_too(
+        self,
+    ):
+        # Named CN city --day with Open-Meteo frame tags [Open-Meteo] and omits CAMS.
+        code, text, _ = self.run_cli(
+            "--city",
+            "上海, 上海市, CN",
+            "--day",
+            "2026-10-10",
+            "--json",
+            provider=self._china_provider(),
+        )
+        self.assertEqual(code, 0)
+        named = json.loads(text)
+        self.assertIn("frame", named)
+        self.assertTrue(all(row[2] is None for row in named["frame"]["hours"]))
+        self.assertIsNone(named["frame"]["as_of"]["air"])
+        self.assertNotIn("air_now", named["frame"])
+        self.assertTrue(w.brief(named).endswith("[Open-Meteo]"))
+
+        # Coordinate-only --day resolving to Asia/Shanghai stays consistent: omits CAMS in auto mode.
+        code, text, _ = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--day",
+            "2026-10-10",
+            "--json",
+            "--no-cache",
+            provider=self._china_provider(),
+        )
+        self.assertEqual(code, 0)
+        coord = json.loads(text)
+        self.assertIn("frame", coord)
+        self.assertTrue(all(row[2] is None for row in coord["frame"]["hours"]))
+        self.assertIsNone(coord["frame"]["as_of"]["air"])
+        self.assertNotIn("air_now", coord["frame"])
+        self.assertTrue(w.brief(coord).endswith("[Open-Meteo]"))
+
+    def test_explicit_region_global_opts_out_of_china_routing_while_profile_does_not(
+        self,
+    ):
+        # CLI --region global opts out of CMA and Good Air even for a CN city.
+        code, text, _ = self.run_cli(
+            "--city",
+            "上海, 上海市, CN",
+            "--region",
+            "global",
+            "--json",
+            "--no-cache",
+            provider=self._china_provider(),
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "open-meteo")
+        self.assertEqual(out["aqi"]["source"], "open-meteo/cams-model")
+        self.assertFalse(any("weather.cma.cn" in url for url in self.calls))
+        self.assertFalse(any("goodairapp.com" in url for url in self.calls))
+
+        # CLI --region global also opts out for mainland China coordinates.
+        self.calls.clear()
+        code, text, _ = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--region",
+            "global",
+            "--json",
+            "--no-cache",
+            provider=self._china_provider(),
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "open-meteo")
+        self.assertEqual(out["aqi"]["source"], "open-meteo/cams-model")
+        self.assertFalse(any("weather.cma.cn" in url for url in self.calls))
+        self.assertFalse(any("goodairapp.com" in url for url in self.calls))
+
+        # profile.md region: global does NOT override an explicit CN --city.
+        profile = Path(self.tmp.name) / "profile.md"
+        profile.write_text("city: Paris, FR\nregion: global\n", encoding="utf-8")
+        self.calls.clear()
+        code, text, _ = self.run_cli(
+            "--profile",
+            str(profile),
+            "--city",
+            "上海, 上海市, CN",
+            "--json",
+            "--no-cache",
+            provider=self._china_provider(),
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "cma+open-meteo")
+        self.assertEqual(out["aqi"]["source"], "goodair-station")
+
+        # profile.md region: mainland-china does NOT force China routing onto an explicit non-CN --city.
+        profile.write_text(
+            "city: Shanghai, CN\nregion: mainland-china\n", encoding="utf-8"
+        )
+        self.calls.clear()
+        code, text, _ = self.run_cli(
+            "--profile",
+            str(profile),
+            "--city",
+            "London, GB",
+            "--json",
+            "--no-cache",
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "open-meteo")
+        self.assertEqual(out["aqi"]["source"], "open-meteo/cams-model")
+        self.assertFalse(any("weather.cma.cn" in url for url in self.calls))
+        self.assertFalse(any("goodairapp.com" in url for url in self.calls))
 
     def test_china_prefers_waqi_over_goodair_when_token_is_set(self):
         os.environ["WAQI_TOKEN"] = "fake-test-token"

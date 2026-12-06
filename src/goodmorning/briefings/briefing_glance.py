@@ -97,7 +97,13 @@ def air_stat(frame):
             else str(values[0])
         )
     elif "cn" in now_air:
-        span = ui.ui("US {us} · CN {cn}", us=now_air["us"], cn=now_air["cn"])
+        span = (
+            '<span class="wx-aqi-scales">'
+            f'<span class="wx-aqi-pair">{ui.ui("US {value}", value=now_air["us"])}</span>'
+            '<span class="wx-aqi-sep" aria-hidden="true"> · </span>'
+            f'<span class="wx-aqi-pair">{ui.ui("CN {value}", value=now_air["cn"])}</span>'
+            "</span>"
+        )
     else:
         span = str(now_air["us"])
     level = native.aqi_level(frame)
