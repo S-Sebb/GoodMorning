@@ -37,6 +37,10 @@ class DeployHelperTests(unittest.TestCase):
             [member(".github/workflows/validate.yml")],
             [member("src/.env")],
             [member("src/goodmorning/__pycache__/x.pyc")],
+            [member("assets/readme/morning-tour.gif")],
+            [member("skill-source/goodmorning.md")],
+            [member("requirements/browser.txt")],
+            [member("templates/profile.template.md")],
             [member("src/link", tarfile.SYMTYPE)],
             [member("LICENSE"), member("LICENSE")],
         ):
@@ -171,8 +175,10 @@ class DeployHelperTests(unittest.TestCase):
             "scripts/goodmorning.py",
             "deploy/deploy_native.py",
             ".opencode/agents/secretary.md",
+            "assets/web/icons/app-32.png",
         ):
             self.assertIn(required, names)
+        self.assertFalse(any(name.startswith("assets/readme/") for name in names))
 
 
 if __name__ == "__main__":

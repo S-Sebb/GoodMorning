@@ -47,19 +47,17 @@ ALLOWED = frozenset(
         "LICENSE",
         "README.md",
         "AGENTS.md",
-        "skill-source",
         "scripts",
         "src",
         "assets",
         "integrations",
         "vendor",
-        "requirements",
         "docs",
-        "templates",
         "deploy",
         "tests",
     }
 )
+EXCLUDED = (("assets", "readme"),)
 UNITS = (
     "goodmorning-accounts.slice",
     "goodmorning-account@.socket",
@@ -121,6 +119,10 @@ def marker_path(name):
     return ACCOUNTS / (name + "-staged.json")
 
 
+def is_excluded(path):
+    return any(path.parts[: len(prefix)] == prefix for prefix in EXCLUDED)
+
+
 def check_members(members):
     """Only regular public files; the archive filter must already have run."""
     names = [item.name for item in members]
@@ -130,9 +132,11 @@ def check_members(members):
         assert item.isfile() and not path.is_absolute() and ".." not in path.parts, (
             "Unsafe archive member"
         )
-        assert path.parts[0] in ALLOWED and "__pycache__" not in path.parts, (
-            "Non-public archive member"
-        )
+        assert (
+            path.parts[0] in ALLOWED
+            and "__pycache__" not in path.parts
+            and not is_excluded(path)
+        ), "Non-public archive member"
         assert not path.name.startswith(".env"), "Environment file in archive"
 
 

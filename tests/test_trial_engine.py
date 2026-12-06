@@ -45,7 +45,6 @@ class TrialEngineTests(unittest.TestCase):
             (source / name).mkdir()
         for name in trial_engine.RELEASE_FILES:
             (source / name).write_text("Public release document\n")
-        (source / "skill-source/goodmorning.md").write_text("Secretary skill\n")
         target = self.root / "copy"
         trial_engine.copy_release(target, source)
         self.assertEqual(

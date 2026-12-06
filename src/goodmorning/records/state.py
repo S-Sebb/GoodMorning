@@ -65,8 +65,7 @@ KEEP_DAYS = 14
 MAX_ANSWER_CHARS = 1024 * 1024
 
 # Headings recognised (case-insensitive) when deriving per-day coverage
-# from secretary/daily/YYYY-MM-DD.md. Keep in sync with
-# templates/daily.template.md.
+# from legacy secretary/daily/YYYY-MM-DD.md files.
 SECTION_KEYS = ("weather", "news", "schedule", "tasks", "feedback")
 
 

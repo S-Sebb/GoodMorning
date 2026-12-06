@@ -531,7 +531,6 @@ def code_skipped(log, plan, document):
 
 def trial_config(runtime):
     return {
-        "skills": ["."],
         "agents": {
             "build": {
                 "permissions": [
@@ -1639,7 +1638,6 @@ def main():
         (source / "opencode.json").write_text(
             json.dumps(
                 {
-                    "skills": ["."],
                     "permissions": [
                         {"action": "webfetch", "resource": "*", "effect": "deny"},
                         {"action": "websearch", "resource": "*", "effect": "deny"},

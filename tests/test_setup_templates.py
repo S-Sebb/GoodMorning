@@ -19,6 +19,7 @@ from goodmorning.calendar.secretary_calendar import load_config_file
 from goodmorning.calendar.secretary_calendar import main as calendar_main
 from goodmorning.records.state import read_profile_timezone
 from goodmorning.runtime_files import profile_fields
+from goodmorning.setup_flow import PROFILE_TEMPLATE
 from goodmorning.weather import parse_profile
 
 
@@ -29,7 +30,7 @@ class SetupTemplateTests(unittest.TestCase):
         self.directory = Path(self.tmp.name)
 
     def test_profile_empty_and_confirmed_values(self):
-        template = (ROOT / "templates/profile.template.md").read_text()
+        template = PROFILE_TEMPLATE
         profile = self.directory / "profile.md"
         profile.write_text(template)
         self.assertEqual(parse_profile(profile), ("", ""))
@@ -43,7 +44,7 @@ class SetupTemplateTests(unittest.TestCase):
         self.assertEqual(read_profile_timezone(str(self.directory)), "Europe/London")
 
     def test_reply_language_preserves_explicit_choices(self):
-        template = (ROOT / "templates/profile.template.md").read_text()
+        template = PROFILE_TEMPLATE
         for language in (
             "English",
             "简体中文",
@@ -64,7 +65,7 @@ class SetupTemplateTests(unittest.TestCase):
         from goodmorning.runtime_files import normalize_secretary_name
         from goodmorning.setup_check import profile_status
 
-        template = (ROOT / "templates/profile.template.md").read_text()
+        template = PROFILE_TEMPLATE
         self.assertEqual(normalize_secretary_name("Aria"), "Aria")
         self.assertEqual(normalize_secretary_name("小秘"), "小秘")
         self.assertEqual(normalize_secretary_name(""), "")
@@ -104,12 +105,10 @@ class SetupTemplateTests(unittest.TestCase):
             "Sam",
         )
         self.assertEqual(prepare(self.directory, "todo")["profile"]["user_name"], "Sam")
-        self.assertIn(
-            'user_name: ""', (ROOT / "templates/profile.template.md").read_text()
-        )
+        self.assertIn('user_name: ""', PROFILE_TEMPLATE)
 
     def test_optional_role_and_expertise_fields_are_empty_then_readable(self):
-        template = (ROOT / "templates/profile.template.md").read_text()
+        template = PROFILE_TEMPLATE
         path = self.directory / "profile.md"
         path.write_text(template)
         fields = profile_fields(self.directory)
@@ -129,9 +128,15 @@ class SetupTemplateTests(unittest.TestCase):
 
     def test_every_profile_template_field_has_a_reader(self):
         # Setup can ask for any template field; one that no code reads has no effect.
-        template = (ROOT / "templates/profile.template.md").read_text()
-        source = "".join(path.read_text() for path in (ROOT / "src").rglob("*.py"))
-        for field in re.findall(r'^([a-z_]+): ""$', template, re.MULTILINE):
+        fields = re.findall(r'^([a-z_]+): ""$', PROFILE_TEMPLATE, re.MULTILINE)
+        self.assertTrue(fields)
+        self.assertNotIn("## Setup rules", PROFILE_TEMPLATE)
+        source = "".join(
+            path.read_text()
+            for path in (ROOT / "src").rglob("*.py")
+            if path.name != "setup_flow.py"
+        )
+        for field in fields:
             self.assertIn(field, source)
 
     def test_profile_remains_readable_without_optional_context(self):

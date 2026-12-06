@@ -8,8 +8,8 @@ description: Capture a pending idea without doing the work. Save clear details, 
 Trigger: the secretary workflow decided to save an idea (*Save or do* in
 `docs/workflows/secretary.md`). Inputs: raw idea, confirmed
 runtime/timezone, actual session, stable request key and supplied context/project.
-Result: one verified pending idea. Read `docs/core-rules.md` and
-`templates/eureka.reply.template.md`; use `docs/reply-voice.md` only for detailed discussion.
+Result: one verified pending idea. Read `docs/core-rules.md`; use
+`docs/reply-voice.md` only for detailed discussion.
 
 ## Steps
 
@@ -36,7 +36,10 @@ Result: one verified pending idea. Read `docs/core-rules.md` and
    before requested discussion; details alone do not request discussion or execution.
 4. Verify the receipt. Rename successful local captures once to `Eureka SUMMARY`
    using the helper's short raw summary and shared title/language rules. Never
-   rename browser chats. Confirm in the saved tone, optionally invite `Clarify`,
+   rename browser chats. Confirm in the saved tone—identifying what was captured
+   without repeating long raw text, claiming the idea will work, adding routine
+   bookkeeping, unnecessary headings, long framing, generic caveats, or placeholders
+   (show real interest only when supported)—optionally invite `Clarify`,
    then stop. No now/later question, required reply, gm/gn mark or per-edit rebuild.
 5. On an explicit discussion request, reuse the entry and prior answers. Ask only
    unresolved goal/project/constraint/next-action questions, then quote the clarified
