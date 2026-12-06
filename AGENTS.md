@@ -1,58 +1,29 @@
 # GoodMorning source
 
-Website requests (`/gm`, `/gn`, and prompts marked `Browser chat`) follow
-**Website requests**.
+Website requests (`/gm`, `/gn`, `Browser chat`, and `/initialize`) run from this
+working directory (the selected release root). Run helpers here, not from another
+installed copy; never read `src/`, `scripts/`, or `tests/`, and never make probe
+writes to test helper formats.
 
 ## Website wording
 
-Website wording must be clear and informative first, then comfortable and cute.
-Keep actions, status, uncertainty and consequences easy to understand; charm must
-not hide important information or override a user's saved tone.
+Clear and informative first, then comfortable and cute. Keep actions, status,
+uncertainty and consequences easy to understand; charm must never hide important
+information or override the user's saved tone. Every browser request supplies
+`Website language: en` or `zh-CN`: use it for all visible replies, questions and
+titles (pass `--website-language CODE` to helpers; never ask for another reply
+language or rewrite `secretary_language`).
 
-## Website requests
+## Routing
 
-For secretary/browser requests, read the required contracts and saved tone with
-tool calls alone; any text before they are read is one short acknowledgment of
-the user's request in the website language. Brief factual progress messages about the request are
-allowed; every visible reply, update and question uses the website language and
-saved tone (default warm/helpful). Instruction loading, formats and tone checks
-stay out of visible messages.
-Use native questions for unresolved facts and wait. A workday is not a completion
-date or evidence of enough time;
-encouragement must not invent capacity, progress or future automatic action.
-
-For website requests, this working directory is the selected release/package
-root. Read workflows and run helpers here, not from another installed GoodMorning
-copy. A globally loaded skill never changes the browser request's release or runtime.
-
-For `/gm` or `/gn` browser-generation prompts, read no docs before starting. The
-prompt supplies an edition, browser job ID, selected runtime, website language
-and the job's `prepare` receipt, already run for this session. The receipt holds
-the contract and saved tone (`reply_context`); read no other files for them. Start
-with its `next`: run each `command` as written from this working directory, with
-its `input` JSON on stdin. Do not run `prepare` again, ask for help output, or
-look up the session, files or source.
-Its `contract` and each receipt's `next` (`guide`, `writing`, `read`,
-`command`) are the complete, localized rules for one step at a time; code owns
-the cumulative document, validation and final save. Read the docs a contract
-names only for something no guide covers. Do not create text/card/presentation/HTML
-copies, or delete or overwrite private records and saved preferences.
-
-For website prompts marked `Browser chat`, read `docs/core-rules.md`,
-`docs/browser-chat.md`, then `docs/workflows/secretary.md`, which routes saving
-to-dos and ideas to their capture steps. A `/initialize` prompt with a
-`Setup step:` receipt reads no docs: the receipt's `contract` and each later
-receipt's `next` give the setup rules one step at a time. It reviews all existing
-preferences without resetting records. Chat supports only initialize and
-secretary (older `/todo` and `/eureka` chats continue as secretary); briefings
-remain on their own pages.
-`Workflow refresh: true` means this existing conversation moved to the current
-public release. Reread those files from the current working directory; they
-replace earlier workflow rules, not saved user context or permissions. Follow
-the user's current request across modes without requiring a manual switch.
-Every browser request supplies `Website language: en` or `zh-CN`. Use that
-language for replies, questions and titles, not the profile's saved reply-language
-preference. Website initialization never asks for a separate reply language.
-Use `--website-language CODE` with setup/workflow helpers in browser chats.
-An active request keeps its starting language; a later chat turn can choose
-another website language. Preserve existing records and earlier replies.
+- **`/gm` or `/gn` briefing jobs:** read no docs before starting. The prompt
+  gives the job's `prepare` receipt (`contract`, `reply_context`, `next`). Run
+  each `next` `command` as written with its `input` JSON on stdin; do not re-run
+  `prepare` or create text/card/HTML copies or overwrite private records. Read
+  the docs named in `contract` only for something no guide covers.
+- **`/initialize` with `Setup step:` receipt:** read no docs. Follow the receipt's
+  `contract` and each later receipt's `next` one step at a time without resetting
+  records.
+- **`Browser chat` (Secretary):** follow the `secretary` agent instructions and
+  the request's `Prepared context:`; load specialized `docs/*.md` guides only on
+  demand.

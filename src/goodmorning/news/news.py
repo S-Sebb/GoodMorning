@@ -21,6 +21,7 @@ Config (env only, never hard-code keys):
     - GM_CACHE_DIR: response/headline cache (default: .cache/goodmorning).
     - HTTP_USER_AGENT: optional override for request User-Agent.
 """
+
 import argparse
 import datetime as dt
 import email.utils
@@ -37,75 +38,193 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .news_cache import Fetcher, NewsCache, SourceUnavailable
 from goodmorning.runtime_files import cache_path
-from .news_views import report_view
+
+from .news_cache import Fetcher, NewsCache, SourceUnavailable
 from .news_rank import AI_PATTERN, POLICY, rank_stories, source_genre
+from .news_views import report_view
 
 MAX_WINDOW_DAYS = 7
 DEFAULT_MAX_ITEMS = 4
 TIMEOUT = 8
 UA = os.environ.get("HTTP_USER_AGENT", "GoodMorning-news/2.0")
-SOURCES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "news_sources.json")
+SOURCES_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "news_sources.json"
+)
 HN_API = "https://hn.algolia.com/api/v1/search"
 GDELT_API = "https://api.gdeltproject.org/api/v2/doc/doc"
 
 STOPWORDS = frozenset(
-    "the a an in on of to for and or as at by with from after amid over under "
-    "says say said new says us uk live updates update report reports amid".split()
+    [
+        "the",
+        "a",
+        "an",
+        "in",
+        "on",
+        "of",
+        "to",
+        "for",
+        "and",
+        "or",
+        "as",
+        "at",
+        "by",
+        "with",
+        "from",
+        "after",
+        "amid",
+        "over",
+        "under",
+        "says",
+        "say",
+        "said",
+        "new",
+        "says",
+        "us",
+        "uk",
+        "live",
+        "updates",
+        "update",
+        "report",
+        "reports",
+        "amid",
+    ]
 )
 # Only real tags: a literal "x < y and z > w" in a headline is text, not markup.
 TAG = re.compile(r"</?[A-Za-z][^<>]*>")
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]+")
 MEDIA_NS = ("{http://search.yahoo.com/mrss/}", "{http://www.rssboard.org/media-rss}")
 CONTENT_ENCODED = "{http://purl.org/rss/1.0/modules/content/}encoded"
-IMG_SRC = re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", re.I)
+IMG_SRC = re.compile(
+    r"""<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>""", re.IGNORECASE
+)
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Fetch AI + major news for a date range.")
-    p.add_argument("--since", default=None, help="Start date YYYY-MM-DD (default: yesterday locally)")
-    p.add_argument("--until", default=None, help="End date YYYY-MM-DD (default: same as --since)")
-    p.add_argument("--provider", default="all", choices=["all", "rss", "hn", "gdelt", "newsapi"],
-                   help="'all' = RSS + HN; GDELT is opt-in for historical discovery.")
-    p.add_argument("--format", default="markdown", choices=["markdown", "json"],
-                   help="Output format (default: markdown).")
-    p.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS,
-                   help=f"Max stories per section per day (default: {DEFAULT_MAX_ITEMS}).")
+    p.add_argument(
+        "--since",
+        default=None,
+        help="Start date YYYY-MM-DD (default: yesterday locally)",
+    )
+    p.add_argument(
+        "--until", default=None, help="End date YYYY-MM-DD (default: same as --since)"
+    )
+    p.add_argument(
+        "--provider",
+        default="all",
+        choices=["all", "rss", "hn", "gdelt", "newsapi"],
+        help="'all' = RSS + HN; GDELT is opt-in for historical discovery.",
+    )
+    p.add_argument(
+        "--format",
+        default="markdown",
+        choices=["markdown", "json"],
+        help="Output format (default: markdown).",
+    )
+    p.add_argument(
+        "--max-items",
+        type=int,
+        default=DEFAULT_MAX_ITEMS,
+        help=f"Max stories per section per day (default: {DEFAULT_MAX_ITEMS}).",
+    )
     p.add_argument("--timeout", type=int, default=TIMEOUT, help="HTTP timeout seconds.")
-    p.add_argument("--cache-dir", default=str(cache_path()),
-                   help="Local response cache and headline archive directory.")
-    p.add_argument("--no-cache", action="store_true", help="Use memory only; no persistent reads/writes.")
-    p.add_argument("--offline", action="store_true", help="Read local archive/cache without network access.")
-    p.add_argument("--refresh", action="store_true", help="Revalidate responses before the one-hour TTL.")
+    p.add_argument(
+        "--cache-dir",
+        default=str(cache_path()),
+        help="Local response cache and headline archive directory.",
+    )
+    p.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Use memory only; no persistent reads/writes.",
+    )
+    p.add_argument(
+        "--offline",
+        action="store_true",
+        help="Read local archive/cache without network access.",
+    )
+    p.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Revalidate responses before the one-hour TTL.",
+    )
     p.add_argument("--timezone", default="UTC", help="IANA timezone (default: UTC).")
-    p.add_argument("--country", help="Country ISO code, confirmed during initialization; adds national news.")
-    p.add_argument("--sources", default=SOURCES_FILE, help="Feed config; country feeds can be user-local.")
-    p.add_argument("--max-links", type=int, default=1, choices=[1, 2], help="Links per story (default: 1).")
-    p.add_argument("--details", action="store_true", help="Include full source metadata in JSON.")
-    p.add_argument("--view", choices=("full", "stories", "candidates", "sections"), default="full",
-                   help="--latest JSON projection; stories omits candidate/diagnostic history; "
-                        "sections lists picks and top candidates for every section at once")
-    p.add_argument("--offset", type=int, default=0, help="Candidate page offset for --view candidates")
+    p.add_argument(
+        "--country",
+        help="Country ISO code, confirmed during initialization; adds national news.",
+    )
+    p.add_argument(
+        "--sources",
+        default=SOURCES_FILE,
+        help="Feed config; country feeds can be user-local.",
+    )
+    p.add_argument(
+        "--max-links",
+        type=int,
+        default=1,
+        choices=[1, 2],
+        help="Links per story (default: 1).",
+    )
+    p.add_argument(
+        "--details", action="store_true", help="Include full source metadata in JSON."
+    )
+    p.add_argument(
+        "--view",
+        choices=("full", "stories", "candidates", "sections"),
+        default="full",
+        help="--latest JSON projection; stories omits candidate/diagnostic history; "
+        "sections lists picks and top candidates for every section at once",
+    )
+    p.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Candidate page offset for --view candidates",
+    )
     p.add_argument("--limit", type=int, default=10, help="Candidate page size, 1..30")
-    p.add_argument("--audit", action="store_true", help="Include up to 30 ranked candidates and source diagnostics; no article fetches.")
+    p.add_argument(
+        "--audit",
+        action="store_true",
+        help="Include up to 30 ranked candidates and source diagnostics; no article fetches.",
+    )
     actions = p.add_mutually_exclusive_group()
-    actions.add_argument("--latest", action="store_true", help="The 24 hours before --as-of instead of whole dates.")
-    p.add_argument("--as-of", help="--latest cutoff: ISO time with UTC offset, not in the future (default: now).")
-    actions.add_argument("--verify-sources", action="store_true", help="Fresh national-feed checks only; JSON counts, nothing saved.")
-    p.add_argument("--today", help="Explicit YYYY-MM-DD local date for deterministic tests.")
+    actions.add_argument(
+        "--latest",
+        action="store_true",
+        help="The 24 hours before --as-of instead of whole dates.",
+    )
+    p.add_argument(
+        "--as-of",
+        help="--latest cutoff: ISO time with UTC offset, not in the future (default: now).",
+    )
+    actions.add_argument(
+        "--verify-sources",
+        action="store_true",
+        help="Fresh national-feed checks only; JSON counts, nothing saved.",
+    )
+    p.add_argument(
+        "--today", help="Explicit YYYY-MM-DD local date for deterministic tests."
+    )
     return p.parse_args(argv)
 
 
 def context_key(timezone, country, sources):
     """Stable archive scope for an effective feed configuration."""
-    effective = {"feeds": sources["feeds"],
-                 "national": sources.get("countries", {}).get(country, []),
-                  "domain_lean": sources.get("domain_lean", {})}
+    effective = {
+        "feeds": sources["feeds"],
+        "national": sources.get("countries", {}).get(country, []),
+        "domain_lean": sources.get("domain_lean", {}),
+    }
     effective["ranking_policy"] = POLICY
     if sources.get("editorial_review"):
         effective["editorial_review"] = True
-    encoded = json.dumps([timezone, country, effective], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    encoded = json.dumps(
+        [timezone, country, effective],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
@@ -125,12 +244,18 @@ def load_sources(path=SOURCES_FILE):
     if not isinstance(cfg, dict) or not isinstance(cfg.get("feeds"), list):
         raise ValueError("feed config needs a feeds list")
     countries = cfg.get("countries", {})
-    if not isinstance(countries, dict) or not all(isinstance(v, list) for v in countries.values()):
+    if not isinstance(countries, dict) or not all(
+        isinstance(v, list) for v in countries.values()
+    ):
         raise ValueError("countries must map ISO codes to feed lists")
     for feed in cfg["feeds"] + [f for feeds in countries.values() for f in feeds]:
-        if (not isinstance(feed, dict) or not isinstance(feed.get("name"), str)
-                or not isinstance(feed.get("url"), str) or not canonical_url(feed["url"])
-                or feed.get("section") not in ("ai", "major", "national")):
+        if (
+            not isinstance(feed, dict)
+            or not isinstance(feed.get("name"), str)
+            or not isinstance(feed.get("url"), str)
+            or not canonical_url(feed["url"])
+            or feed.get("section") not in ("ai", "major", "national")
+        ):
             raise ValueError("invalid feed entry")
     if not isinstance(cfg.get("domain_lean", {}), dict):
         raise ValueError("domain_lean must be a mapping")
@@ -139,9 +264,12 @@ def load_sources(path=SOURCES_FILE):
     if type(cfg.get("editorial_review", False)) is not bool:
         raise ValueError("editorial_review must be a boolean")
     for feed in cfg["feeds"] + [feed for feeds in countries.values() for feed in feeds]:
-        if (feed.get("role", "journalism") not in ("journalism", "primary", "discovery")
-                or type(feed.get("priority", 0)) is not int or not 0 <= feed.get("priority", 0) <= 3
-                or type(feed.get("ai_topic", False)) is not bool):
+        if (
+            feed.get("role", "journalism") not in ("journalism", "primary", "discovery")
+            or type(feed.get("priority", 0)) is not int
+            or not 0 <= feed.get("priority", 0) <= 3
+            or type(feed.get("ai_topic", False)) is not bool
+        ):
             raise ValueError("invalid feed selection metadata")
     return cfg
 
@@ -186,12 +314,26 @@ def clean_title(text):
 
 def canonical_url(url):
     parts = urllib.parse.urlsplit(url.strip())
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username
+        or parts.password
+    ):
         return ""
     # Drop tracking parameters but keep every other parameter byte for byte.
-    query = "&".join(part for part in parts.query.split("&") if part and not (
-        (key := part.split("=", 1)[0].lower()).startswith("utm_") or key in ("fbclid", "gclid")))
-    return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, query, ""))
+    query = "&".join(
+        part
+        for part in parts.query.split("&")
+        if part
+        and not (
+            (key := part.split("=", 1)[0].lower()).startswith("utm_")
+            or key in ("fbclid", "gclid")
+        )
+    )
+    return urllib.parse.urlunsplit(
+        (parts.scheme.lower(), parts.netloc.lower(), parts.path, query, "")
+    )
 
 
 def feed_image(item, *markup):
@@ -199,18 +341,31 @@ def feed_image(item, *markup):
     hides its preview metadata or refuses automated requests."""
     found = []
     for ns in MEDIA_NS:
-        found += [e.get("url") for e in item.iter(ns + "content")
-                  if e.get("medium") == "image" or (e.get("type") or "").startswith("image/")]
-    found += [e.get("url") for e in item.iter("enclosure") if (e.get("type") or "").startswith("image/")]
-    found += [e.get("href") for e in item.iter("{http://www.w3.org/2005/Atom}link")
-              if e.get("rel") == "enclosure" and (e.get("type") or "").startswith("image/")]
+        found += [
+            e.get("url")
+            for e in item.iter(ns + "content")
+            if e.get("medium") == "image" or (e.get("type") or "").startswith("image/")
+        ]
+    found += [
+        e.get("url")
+        for e in item.iter("enclosure")
+        if (e.get("type") or "").startswith("image/")
+    ]
+    found += [
+        e.get("href")
+        for e in item.iter("{http://www.w3.org/2005/Atom}link")
+        if e.get("rel") == "enclosure" and (e.get("type") or "").startswith("image/")
+    ]
     for ns in MEDIA_NS:
         found += [e.get("url") for e in item.iter(ns + "thumbnail")]
     for text in markup:
         for match in IMG_SRC.finditer(html.unescape(text or "")):
             # Skip tracking pixels and spacers, which some feeds embed in every item.
-            if (re.search(r"""\b(?:width|height)\s*=\s*["']?[0-2]\b""", match.group(0))
-                    or re.search(r"pixel|tracking|spacer|beacon", match.group(1), re.I)):
+            if re.search(
+                r"""\b(?:width|height)\s*=\s*["']?[0-2]\b""", match.group(0)
+            ) or re.search(
+                r"pixel|tracking|spacer|beacon", match.group(1), re.IGNORECASE
+            ):
                 continue
             found.append(match.group(1))
     for image in found:
@@ -232,128 +387,200 @@ def fetch_rss(url, timeout, fetch=http_get):
         title = clean_title(item.findtext(ns + "title") or "")
         link = (item.findtext(ns + "link") or "").strip()
         pub = rss_pubdate((item.findtext("pubDate") or "").strip())
-        pub = pub or iso_pubdate(item.findtext("{http://purl.org/dc/elements/1.1/}date"))
+        pub = pub or iso_pubdate(
+            item.findtext("{http://purl.org/dc/elements/1.1/}date")
+        )
         if title and link:
             description = item.findtext(ns + "description") or ""
-            items.append({"title": title, "url": link, "published": pub, "summary": plain_text(description, 600)})
+            items.append(
+                {
+                    "title": title,
+                    "url": link,
+                    "published": pub,
+                    "summary": plain_text(description, 600),
+                }
+            )
             image = feed_image(item, description, item.findtext(CONTENT_ENCODED))
             if image:
                 items[-1]["image"] = image
     for entry in root.iter("{http://www.w3.org/2005/Atom}entry"):
         title_el = entry.find("{http://www.w3.org/2005/Atom}title")
-        link_el = next((e for e in entry.findall("{http://www.w3.org/2005/Atom}link")
-                        if e.get("rel", "alternate") == "alternate"), None)
+        link_el = next(
+            (
+                e
+                for e in entry.findall("{http://www.w3.org/2005/Atom}link")
+                if e.get("rel", "alternate") == "alternate"
+            ),
+            None,
+        )
         pub_el = entry.find("{http://www.w3.org/2005/Atom}published")
         date_basis = "published"
         if pub_el is None:
             pub_el = entry.find("{http://www.w3.org/2005/Atom}updated")
             date_basis = "updated"
-        title = clean_title("".join(title_el.itertext())) if title_el is not None else ""
+        title = (
+            clean_title("".join(title_el.itertext())) if title_el is not None else ""
+        )
         link = link_el.get("href", "").strip() if link_el is not None else ""
         pub = None
         if pub_el is not None and pub_el.text:
             try:
-                pub = dt.datetime.fromisoformat(pub_el.text.strip().replace("Z", "+00:00"))
+                pub = dt.datetime.fromisoformat(
+                    pub_el.text.strip().replace("Z", "+00:00")
+                )
             except ValueError:
                 pub = None
         if title and link:
             description = entry.findtext("{http://www.w3.org/2005/Atom}summary") or ""
-            items.append({"title": title, "url": link, "published": pub, "date_basis": date_basis,
-                          "summary": plain_text(description, 600)})
-            image = feed_image(entry, description, entry.findtext("{http://www.w3.org/2005/Atom}content"))
+            items.append(
+                {
+                    "title": title,
+                    "url": link,
+                    "published": pub,
+                    "date_basis": date_basis,
+                    "summary": plain_text(description, 600),
+                }
+            )
+            image = feed_image(
+                entry,
+                description,
+                entry.findtext("{http://www.w3.org/2005/Atom}content"),
+            )
             if image:
                 items[-1]["image"] = image
-    if root.tag not in ("rss", "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF",
-                         "{http://www.w3.org/2005/Atom}feed"):
+    if root.tag not in (
+        "rss",
+        "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF",
+        "{http://www.w3.org/2005/Atom}feed",
+    ):
         raise ValueError("unrecognized feed format")
     return items[:200]
 
 
 def fetch_hn(since, until, timeout, max_items=100, fetch=http_get):
-    start_ts = int(dt.datetime.combine(since, dt.time.min, tzinfo=dt.timezone.utc).timestamp())
-    end_ts = int(dt.datetime.combine(until + dt.timedelta(days=1), dt.time.min,
-                                    tzinfo=dt.timezone.utc).timestamp())
-    params = urllib.parse.urlencode({
-        # Broad date-bounded discovery also finds releases named without 'AI'.
-        "query": "",
-        "tags": "story",
-        "numericFilters": f"created_at_i>={start_ts},created_at_i<{end_ts}",
-        "hitsPerPage": max_items,
-    })
+    start_ts = int(dt.datetime.combine(since, dt.time.min, tzinfo=dt.UTC).timestamp())
+    end_ts = int(
+        dt.datetime.combine(
+            until + dt.timedelta(days=1), dt.time.min, tzinfo=dt.UTC
+        ).timestamp()
+    )
+    params = urllib.parse.urlencode(
+        {
+            # Broad date-bounded discovery also finds releases named without 'AI'.
+            "query": "",
+            "tags": "story",
+            "numericFilters": f"created_at_i>={start_ts},created_at_i<{end_ts}",
+            "hitsPerPage": max_items,
+        }
+    )
     d = json.loads(fetch(f"{HN_API}?{params}", timeout))
     out = []
     for h in d.get("hits", []):
         title = h.get("title") or ""
-        url = h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
+        url = (
+            h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
+        )
         ts = h.get("created_at_i")
-        pub = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc) if ts else None
+        pub = dt.datetime.fromtimestamp(ts, tz=dt.UTC) if ts else None
         if title:
             points = h.get("points")
-            out.append({"title": title.strip(), "url": url, "published": pub, "date_basis": "submitted",
-                        "points": min(max(points, 0), 100000) if type(points) is int else 0, "role": "discovery"})
+            out.append(
+                {
+                    "title": title.strip(),
+                    "url": url,
+                    "published": pub,
+                    "date_basis": "submitted",
+                    "points": min(max(points, 0), 100000) if type(points) is int else 0,
+                    "role": "discovery",
+                }
+            )
     return out
 
 
 def fetch_gdelt(query, since, until, timeout, maxrecords=100, fetch=http_get):
-    params = urllib.parse.urlencode({
-        "query": f"{query} sourcelang:english",
-        "mode": "artlist",
-        "maxrecords": maxrecords,
-        "format": "json",
-        "startdatetime": since.strftime("%Y%m%d%H%M%S"),
-        "enddatetime": (until + dt.timedelta(days=1)).strftime("%Y%m%d%H%M%S"),
-    })
+    params = urllib.parse.urlencode(
+        {
+            "query": f"{query} sourcelang:english",
+            "mode": "artlist",
+            "maxrecords": maxrecords,
+            "format": "json",
+            "startdatetime": since.strftime("%Y%m%d%H%M%S"),
+            "enddatetime": (until + dt.timedelta(days=1)).strftime("%Y%m%d%H%M%S"),
+        }
+    )
     url = f"{GDELT_API}?{params}"
     raw = json.loads(fetch(url, timeout))
     if not isinstance(raw, dict) or "articles" not in raw:
         raise ValueError("invalid GDELT response")
     out = []
-    for a in (raw.get("articles", []) if isinstance(raw, dict) else []):
+    for a in raw.get("articles", []) if isinstance(raw, dict) else []:
         title = (a.get("title") or "").strip()
         link = (a.get("url") or "").strip()
         pub = None
         seen = (a.get("seendate") or "").strip()  # YYYYMMDDTHHMMSSZ
         try:
-            pub = dt.datetime.strptime(seen, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+            pub = dt.datetime.strptime(seen, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.UTC)
         except ValueError:
             pub = None
         if title and link:
-            out.append({"title": title, "url": link, "published": pub,
-                        "date_basis": "first_seen",
-                        "domain": (a.get("domain") or domain_of(link))})
+            out.append(
+                {
+                    "title": title,
+                    "url": link,
+                    "published": pub,
+                    "date_basis": "first_seen",
+                    "domain": (a.get("domain") or domain_of(link)),
+                }
+            )
     return out
 
 
 def fetch_newsapi(since, until, timeout, fetch=http_get):
     key = os.environ.get("NEWS_API_KEY", "")
     if not key:
-        sys.exit("error: --provider newsapi needs NEWS_API_KEY env var. "
-                 "Get one at https://newsapi.org, export NEWS_API_KEY=<key>, retry.")
-    params = urllib.parse.urlencode({
-        "q": "artificial intelligence",
-        "from": since.isoformat(),
-        "to": (until + dt.timedelta(days=1)).isoformat(),
-        "language": "en",
-        "sortBy": "publishedAt",
-        "pageSize": 50,
-    })
-    d = json.loads(fetch(f"https://newsapi.org/v2/everything?{params}", timeout,
-                         headers={"X-Api-Key": key}))
+        sys.exit(
+            "error: --provider newsapi needs NEWS_API_KEY env var. "
+            "Get one at https://newsapi.org, export NEWS_API_KEY=<key>, retry."
+        )
+    params = urllib.parse.urlencode(
+        {
+            "q": "artificial intelligence",
+            "from": since.isoformat(),
+            "to": (until + dt.timedelta(days=1)).isoformat(),
+            "language": "en",
+            "sortBy": "publishedAt",
+            "pageSize": 50,
+        }
+    )
+    d = json.loads(
+        fetch(
+            f"https://newsapi.org/v2/everything?{params}",
+            timeout,
+            headers={"X-Api-Key": key},
+        )
+    )
     if d.get("status") != "ok":
         raise ValueError("NewsAPI request failed")
     out = []
     for a in d.get("articles", []):
         pub = None
         try:
-            pub = dt.datetime.fromisoformat(a.get("publishedAt", "").replace("Z", "+00:00"))
+            pub = dt.datetime.fromisoformat(
+                a.get("publishedAt", "").replace("Z", "+00:00")
+            )
         except ValueError:
             pass
-        out.append({"title": (a.get("title") or "").strip(),
-                    "url": (a.get("url") or "").strip(), "published": pub})
+        out.append(
+            {
+                "title": (a.get("title") or "").strip(),
+                "url": (a.get("url") or "").strip(),
+                "published": pub,
+            }
+        )
     return out
 
 
-def bucket(items, source, section, lean, since, until, timezone=dt.timezone.utc):
+def bucket(items, source, section, lean, since, until, timezone=dt.UTC):
     dated = []
     for it in items:
         pub = it["published"]
@@ -372,10 +599,18 @@ def bucket(items, source, section, lean, since, until, timezone=dt.timezone.utc)
             continue
         if not title or not url or not (since <= day <= until):
             continue
-        dated.append({"date": day.isoformat(), "title": title, "source": source,
-                      "url": url, "lean": lean,
-                      "date_basis": it.get("date_basis", "published"),
-                       "published": pub.astimezone(dt.timezone.utc).isoformat(), "section": section})
+        dated.append(
+            {
+                "date": day.isoformat(),
+                "title": title,
+                "source": source,
+                "url": url,
+                "lean": lean,
+                "date_basis": it.get("date_basis", "published"),
+                "published": pub.astimezone(dt.UTC).isoformat(),
+                "section": section,
+            }
+        )
         for key in ("summary", "role", "priority", "points", "image"):
             if key in it:
                 dated[-1][key] = it[key]
@@ -383,9 +618,15 @@ def bucket(items, source, section, lean, since, until, timezone=dt.timezone.utc)
 
 
 def title_words(title):
-    words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 2 and w not in STOPWORDS}
+    words = {
+        w
+        for w in re.findall(r"[a-z0-9]+", title.lower())
+        if len(w) > 2 and w not in STOPWORDS
+    }
     # Chinese has no spaces between words; character pairs approximate them.
-    return words | {run[i:i + 2] for run in CJK.findall(title) for i in range(len(run) - 1)}
+    return words | {
+        run[i : i + 2] for run in CJK.findall(title) for i in range(len(run) - 1)
+    }
 
 
 def is_ai(title):
@@ -430,9 +671,14 @@ def select_stories(stories, max_items):
     for story in ordered:
         ranking = story["ranking"]
         key = period(story), story["section"]
-        if (counts.get(key, 0) < min(QUIET_DAY_FLOOR, max_items) and not ranking["eligible"] and ranking["score"] > 0
-                and ranking["genre"] == "news" and ranking.get("ai_relevant", True)
-                and key not in filled):
+        if (
+            counts.get(key, 0) < min(QUIET_DAY_FLOOR, max_items)
+            and not ranking["eligible"]
+            and ranking["score"] > 0
+            and ranking["genre"] == "news"
+            and ranking.get("ai_relevant", True)
+            and key not in filled
+        ):
             ranking["reasons"] = ranking["reasons"] + ["best_available_on_quiet_day"]
             selected.append(story)
             counts[key] = counts.get(key, 0) + 1
@@ -442,9 +688,16 @@ def select_stories(stories, max_items):
 
 
 def compact_story(story, max_links):
-    result = {"date": story["date"], "section": story["section"], "title": story["title"],
-            "outlets": story["outlets"],
-            "links": [{"source": s["source"], "url": s["url"]} for s in story["sources"][:max_links]]}
+    result = {
+        "date": story["date"],
+        "section": story["section"],
+        "title": story["title"],
+        "outlets": story["outlets"],
+        "links": [
+            {"source": s["source"], "url": s["url"]}
+            for s in story["sources"][:max_links]
+        ],
+    }
     if story.get("date_basis", "published") != "published":
         result["date_basis"] = story["date_basis"]
     if story.get("ranking"):
@@ -462,8 +715,10 @@ def coverage_for(stories, since, until, country=None):
     sections = ["ai", "major"] + (["national"] if country else [])
     while day <= until:
         ds = day.isoformat()
-        coverage[ds] = {section: sum(s["date"] == ds and s["section"] == section for s in stories)
-                        for section in sections}
+        coverage[ds] = {
+            section: sum(s["date"] == ds and s["section"] == section for s in stories)
+            for section in sections
+        }
         day += dt.timedelta(days=1)
     return coverage
 
@@ -471,20 +726,27 @@ def coverage_for(stories, since, until, country=None):
 def group_stories(items):
     """Conservative headline matching; no transitive chains or neutrality claims."""
     groups = {}
-    for item in sorted(items, key=lambda i: (i["date"], i["section"], i["url"], i["title"])):
+    for item in sorted(
+        items, key=lambda i: (i["date"], i["section"], i["url"], i["title"])
+    ):
         words = title_words(item["title"])
 
         def matches(member):
             if period(item) != period(member) or item["section"] != member["section"]:
                 return False
-            if item["url"] == member["url"] or item["title"].casefold() == member["title"].casefold():
+            if (
+                item["url"] == member["url"]
+                or item["title"].casefold() == member["title"].casefold()
+            ):
                 return True
             other = title_words(member["title"])
             numbers = set(re.findall(r"\b\d+(?:\.\d+)?\b", item["title"]))
             other_numbers = set(re.findall(r"\b\d+(?:\.\d+)?\b", member["title"]))
             if numbers and other_numbers and numbers != other_numbers:
                 return False
-            negated = lambda text: bool(re.search(r"\b(?:not|no|never|denies|denied)\b", text, re.I))
+            negated = lambda text: bool(
+                re.search(r"\b(?:not|no|never|denies|denied)\b", text, re.IGNORECASE)
+            )
             if negated(item["title"]) != negated(member["title"]):
                 return False
             common = len(words & other)
@@ -498,10 +760,16 @@ def group_stories(items):
             group.append(item)
     stories = []
     for members in (g for partition in groups.values() for g in partition):
-        members.sort(key=lambda m: (m.get("via", "rss") != "rss",
-                                    source_genre(m) != "news",
-                                    m.get("role") == "primary", m["published"] or "~~~~",
-                                    m["source"], m["title"]))
+        members.sort(
+            key=lambda m: (
+                m.get("via", "rss") != "rss",
+                source_genre(m) != "news",
+                m.get("role") == "primary",
+                m["published"] or "~~~~",
+                m["source"],
+                m["title"],
+            )
+        )
         # One link per publisher domain, not per retrieval path.
         seen, uniq = set(), []
         for m in members:
@@ -510,22 +778,37 @@ def group_stories(items):
                 continue
             seen.add(publisher)
             uniq.append(m)
-        stories.append({"date": uniq[0]["date"], "period": period(uniq[0]), "section": uniq[0]["section"],
-                        "title": uniq[0]["title"],
-                        "time": (uniq[0]["published"] or "")[11:16] or "--:--",
-                         "date_basis": uniq[0].get("date_basis", "published"),
-                         "outlets": len(uniq), "sources": uniq})
-    stories.sort(key=lambda s: (period(s), s["section"], -s["outlets"],
-                                s["sources"][0].get("via", "rss") != "rss",
-                                -iso_pubdate(s["sources"][0]["published"]).timestamp(),
-                                s["title"].casefold()))
+        stories.append(
+            {
+                "date": uniq[0]["date"],
+                "period": period(uniq[0]),
+                "section": uniq[0]["section"],
+                "title": uniq[0]["title"],
+                "time": (uniq[0]["published"] or "")[11:16] or "--:--",
+                "date_basis": uniq[0].get("date_basis", "published"),
+                "outlets": len(uniq),
+                "sources": uniq,
+            }
+        )
+    stories.sort(
+        key=lambda s: (
+            period(s),
+            s["section"],
+            -s["outlets"],
+            s["sources"][0].get("via", "rss") != "rss",
+            -iso_pubdate(s["sources"][0]["published"]).timestamp(),
+            s["title"].casefold(),
+        )
+    )
     return stories
 
 
 def story_line_md(story, max_links=1):
     title = re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", story["title"])
-    links = ", ".join(f"[{s['source']}]({s['url'].replace('(', '%28').replace(')', '%29')})"
-                      for s in story["sources"][:max_links])
+    links = ", ".join(
+        f"[{s['source']}]({s['url'].replace('(', '%28').replace(')', '%29')})"
+        for s in story["sources"][:max_links]
+    )
     count = "single outlet" if story["outlets"] == 1 else f"{story['outlets']} outlets"
     if story.get("date_basis", "published") != "published":
         count += f"; date {story['date_basis'].replace('_', ' ')}, not publication"
@@ -533,8 +816,11 @@ def story_line_md(story, max_links=1):
 
 
 def to_markdown(stories, since, until, max_items, failures, max_links=1, country=None):
-    lines = [f"# News {since.isoformat()} to {until.isoformat()}",
-              "_Source headlines; outlet counts do not establish independent confirmation._", ""]
+    lines = [
+        f"# News {since.isoformat()} to {until.isoformat()}",
+        "_Source headlines; outlet counts do not establish independent confirmation._",
+        "",
+    ]
     if failures:
         lines.append("_Coverage notes:_")
         for f in failures:
@@ -549,7 +835,9 @@ def to_markdown(stories, since, until, max_items, failures, max_links=1, country
             sections.append(("national", f"National news ({country})"))
         for section, heading in sections:
             lines.append(f"### {heading}")
-            group = [s for s in stories if s["date"] == ds and s["section"] == section][:max_items]
+            group = [s for s in stories if s["date"] == ds and s["section"] == section][
+                :max_items
+            ]
             if not group:
                 lines.append("(no dated items collected; coverage may be incomplete)")
             for story in group:
@@ -564,7 +852,10 @@ def main(argv=None):
         return run(argv)
     except (OSError, UnicodeError, sqlite3.Error, ValueError, OverflowError):
         # Never print provider text, configuration contents, or credentials.
-        print("error: news cache/configuration is unavailable or invalid; preserve files and check configuration", file=sys.stderr)
+        print(
+            "error: news cache/configuration is unavailable or invalid; preserve files and check configuration",
+            file=sys.stderr,
+        )
         return 1
 
 
@@ -579,28 +870,43 @@ def run(argv=None):
         timezone = ZoneInfo(args.timezone)
     except (ZoneInfoNotFoundError, ValueError):
         sys.exit("error: --timezone must be a valid IANA timezone")
-    today = parse_day(args.today, "today") if args.today else dt.datetime.now(timezone).date()
+    today = (
+        parse_day(args.today, "today")
+        if args.today
+        else dt.datetime.now(timezone).date()
+    )
     if args.as_of and not args.latest:
         sys.exit("error: --as-of requires --latest")
     if args.latest:
         if args.since or args.until or args.today:
-            sys.exit("error: --latest covers the 24 hours before its cutoff; omit --today and --since/--until")
+            sys.exit(
+                "error: --latest covers the 24 hours before its cutoff; omit --today and --since/--until"
+            )
         try:
-            args.as_of = dt.datetime.fromisoformat(args.as_of) if args.as_of else dt.datetime.now(dt.timezone.utc)
+            args.as_of = (
+                dt.datetime.fromisoformat(args.as_of)
+                if args.as_of
+                else dt.datetime.now(dt.UTC)
+            )
         except ValueError:
             sys.exit("error: --as-of must be an ISO time")
-        if args.as_of.tzinfo is None or args.as_of > dt.datetime.now(dt.timezone.utc):
+        if args.as_of.tzinfo is None or args.as_of > dt.datetime.now(dt.UTC):
             sys.exit("error: --as-of needs a UTC offset and must not be in the future")
         cutoff = args.as_of.astimezone(timezone)
-        args.since, args.until = (cutoff - dt.timedelta(days=1)).date().isoformat(), cutoff.date().isoformat()
+        args.since, args.until = (
+            (cutoff - dt.timedelta(days=1)).date().isoformat(),
+            cutoff.date().isoformat(),
+        )
     yesterday = today - dt.timedelta(days=1)
     since = parse_day(args.since, "since") if args.since else yesterday
     until = parse_day(args.until, "until") if args.until else since
     if since > until:
         sys.exit(f"error: --since {since} is after --until {until}")
     if (until - since).days > MAX_WINDOW_DAYS - 1:
-        sys.exit(f"error: max {MAX_WINDOW_DAYS}-day backfill exceeded "
-                 f"({(until - since).days + 1} days requested)")
+        sys.exit(
+            f"error: max {MAX_WINDOW_DAYS}-day backfill exceeded "
+            f"({(until - since).days + 1} days requested)"
+        )
     if until > today:
         sys.exit(f"error: --until {until} is in the future")
     if args.max_items < 1:
@@ -612,29 +918,49 @@ def run(argv=None):
     try:
         cfg = load_sources(args.sources)
     except (OSError, ValueError, TypeError):
-        sys.exit("error: --sources must be a readable news feed JSON config; see docs/news-pipeline.md")
+        sys.exit(
+            "error: --sources must be a readable news feed JSON config; see docs/integrations.md"
+        )
     country = args.country.upper() if args.country else None
     national_feeds = cfg.get("countries", {}).get(country, []) if country else []
     national_feeds = [{**f, "section": "national"} for f in national_feeds]
     if country and not national_feeds:
-        sys.exit("error: country has no configured national feeds; confirm feeds during initialization "
-                  "and add them to the 'countries' map in --sources")
+        sys.exit(
+            "error: country has no configured national feeds; confirm feeds during initialization "
+            "and add them to the 'countries' map in --sources"
+        )
     if args.verify_sources:
         if not country or args.offline:
             sys.exit("error: source verification requires --country and online access")
         return verify_sources(args, national_feeds, country, today, timezone)
     result = collect(args, since, until, timezone, cfg, country, today)
     if args.format == "json":
-        output = {**result, "stories": result["stories"] if args.details else
-                   [compact_story(s, args.max_links) for s in result["stories"]]}
+        output = {
+            **result,
+            "stories": result["stories"]
+            if args.details
+            else [compact_story(s, args.max_links) for s in result["stories"]],
+        }
         if args.view != "full":
             output = report_view(output, args.view, args.offset, args.limit)
         print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
     else:
         if args.latest:
-            print(f"# Latest developments as of {result['as_of']} (not necessarily breaking or independently verified)\n")
-        print(to_markdown(result["stories"], since, until, args.max_items,
-                          result["failures"], args.max_links, country), end="")
+            print(
+                f"# Latest developments as of {result['as_of']} (not necessarily breaking or independently verified)\n"
+            )
+        print(
+            to_markdown(
+                result["stories"],
+                since,
+                until,
+                args.max_items,
+                result["failures"],
+                args.max_links,
+                country,
+            ),
+            end="",
+        )
     if not result["stories"]:
         print("error: no dated news available; coverage is incomplete", file=sys.stderr)
         return 1
@@ -645,82 +971,182 @@ def verify_sources(args, feeds, country, today, timezone):
     """Setup checks never use archived headlines as evidence of feed health."""
     cache = NewsCache(args.cache_dir, enabled=False)
     fetcher = Fetcher(cache, args.timeout)
+
     def check(feed):
         try:
             raw = fetch_rss(feed["url"], args.timeout, fetcher.get)
-            dated = bucket(raw, feed["name"], "national", feed.get("lean", "unrated"),
-                           today - dt.timedelta(days=34), today, timezone)
-            return {"name": feed["name"], "status": "verified" if dated else "pending",
-                    "dated_items": len(dated), **({} if dated else {"reason": "no_recent_dated_items"})}
+            dated = bucket(
+                raw,
+                feed["name"],
+                "national",
+                feed.get("lean", "unrated"),
+                today - dt.timedelta(days=34),
+                today,
+                timezone,
+            )
+            return {
+                "name": feed["name"],
+                "status": "verified" if dated else "pending",
+                "dated_items": len(dated),
+                **({} if dated else {"reason": "no_recent_dated_items"}),
+            }
         except Exception as error:
-            reason = error.reason if isinstance(error, SourceUnavailable) else "source_unavailable"
-            return {"name": feed["name"], "status": "pending", "dated_items": 0, "reason": reason}
+            reason = (
+                error.reason
+                if isinstance(error, SourceUnavailable)
+                else "source_unavailable"
+            )
+            return {
+                "name": feed["name"],
+                "status": "pending",
+                "dated_items": 0,
+                "reason": reason,
+            }
+
     try:
         with ThreadPoolExecutor(max_workers=6) as pool:
             results = list(pool.map(check, feeds))
         ok = bool(results) and all(row["status"] == "verified" for row in results)
-        print(json.dumps({"country": country, "status": "verified" if ok else "pending",
-                          "feeds": results, "fetch": fetcher.stats}, separators=(",", ":")))
+        print(
+            json.dumps(
+                {
+                    "country": country,
+                    "status": "verified" if ok else "pending",
+                    "feeds": results,
+                    "fetch": fetcher.stats,
+                },
+                separators=(",", ":"),
+            )
+        )
         return 0 if ok else 1
     finally:
         cache.close()
 
 
 def collect(args, since, until, timezone, cfg, country, today):
-    national_feeds = [{**f, "section": "national"} for f in cfg.get("countries", {}).get(country, [])]
+    national_feeds = [
+        {**f, "section": "national"} for f in cfg.get("countries", {}).get(country, [])
+    ]
     domain_lean = cfg.get("domain_lean", {})
     items, failures, source_status = [], [], []
-    if args.provider == "newsapi" and not args.offline and not os.environ.get("NEWS_API_KEY"):
+    if (
+        args.provider == "newsapi"
+        and not args.offline
+        and not os.environ.get("NEWS_API_KEY")
+    ):
         sys.exit("error: --provider newsapi needs NEWS_API_KEY env var")
     try:
         cache = NewsCache(args.cache_dir, enabled=not args.no_cache)
     except (OSError, sqlite3.Error):
-        sys.exit("error: news cache is unavailable; check the cache directory or use --no-cache")
-    fetcher = Fetcher(cache, args.timeout, ttl=300 if args.latest else 3600, offline=args.offline, refresh=args.refresh)
-    start = dt.datetime.combine(since, dt.time.min, timezone).astimezone(dt.timezone.utc)
-    end = dt.datetime.combine(until + dt.timedelta(days=1), dt.time.min, timezone).astimezone(dt.timezone.utc)
+        sys.exit(
+            "error: news cache is unavailable; check the cache directory or use --no-cache"
+        )
+    fetcher = Fetcher(
+        cache,
+        args.timeout,
+        ttl=300 if args.latest else 3600,
+        offline=args.offline,
+        refresh=args.refresh,
+    )
+    start = dt.datetime.combine(since, dt.time.min, timezone).astimezone(dt.UTC)
+    end = dt.datetime.combine(
+        until + dt.timedelta(days=1), dt.time.min, timezone
+    ).astimezone(dt.UTC)
     if args.latest:
-        end = (args.as_of or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+        end = (args.as_of or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
         start = end - dt.timedelta(days=1)
     jobs = []
     provider = args.provider
     if provider in ("all", "rss"):
         for feed in cfg["feeds"] + national_feeds:
-            jobs.append((feed["name"], feed["section"], feed.get("lean", "unrated"),
-                         lambda f=feed: fetch_rss(f["url"], args.timeout, fetcher.get)))
+            jobs.append(
+                (
+                    feed["name"],
+                    feed["section"],
+                    feed.get("lean", "unrated"),
+                    lambda f=feed: fetch_rss(f["url"], args.timeout, fetcher.get),
+                )
+            )
     # Query a UTC envelope, then filter exact local-day boundaries in bucket().
     query_since, query_until = start.date(), (end - dt.timedelta(seconds=1)).date()
     if provider in ("all", "hn"):
         query_day = since
         while query_day <= until:
-            day_start = dt.datetime.combine(query_day, dt.time.min, timezone).astimezone(dt.timezone.utc)
-            day_end = dt.datetime.combine(query_day + dt.timedelta(days=1), dt.time.min,
-                                          timezone).astimezone(dt.timezone.utc)
+            day_start = dt.datetime.combine(
+                query_day, dt.time.min, timezone
+            ).astimezone(dt.UTC)
+            day_end = dt.datetime.combine(
+                query_day + dt.timedelta(days=1), dt.time.min, timezone
+            ).astimezone(dt.UTC)
             hs, hu = day_start.date(), (day_end - dt.timedelta(seconds=1)).date()
-            jobs.append(("Hacker News", "ai", "unrated",
-                         lambda s=hs, u=hu: fetch_hn(s, u, args.timeout, fetch=fetcher.get)))
+            jobs.append(
+                (
+                    "Hacker News",
+                    "ai",
+                    "unrated",
+                    lambda s=hs, u=hu: fetch_hn(s, u, args.timeout, fetch=fetcher.get),
+                )
+            )
             query_day += dt.timedelta(days=1)
     if provider == "gdelt":
-        jobs.append(("GDELT", "ai", "unrated",
-                     lambda: fetch_gdelt("artificial intelligence", query_since, query_until,
-                                         args.timeout, fetch=fetcher.get)))
+        jobs.append(
+            (
+                "GDELT",
+                "ai",
+                "unrated",
+                lambda: fetch_gdelt(
+                    "artificial intelligence",
+                    query_since,
+                    query_until,
+                    args.timeout,
+                    fetch=fetcher.get,
+                ),
+            )
+        )
     if provider == "newsapi":
-        jobs.append(("NewsAPI", "ai", "unrated",
-                     lambda: fetch_newsapi(query_since, query_until, args.timeout, fetch=fetcher.get)))
+        jobs.append(
+            (
+                "NewsAPI",
+                "ai",
+                "unrated",
+                lambda: fetch_newsapi(
+                    query_since, query_until, args.timeout, fetch=fetcher.get
+                ),
+            )
+        )
 
     def run(job):
         label, section, lean, fn = job
         try:
             raw = fn()
-            metadata = next((feed for feed in cfg["feeds"] + national_feeds if feed["name"] == label), {})
+            metadata = next(
+                (
+                    feed
+                    for feed in cfg["feeds"] + national_feeds
+                    if feed["name"] == label
+                ),
+                {},
+            )
             # Archive the whole feed window, not only requested days.
             archive_start = today - dt.timedelta(days=34)
             dated = bucket(raw, label, section, lean, archive_start, today, timezone)
             if section == "ai":
-                dated = [i for i in dated if metadata.get("ai_topic") or is_ai(i["title"] + " " + i.get("summary", ""))]
+                dated = [
+                    i
+                    for i in dated
+                    if metadata.get("ai_topic")
+                    or is_ai(i["title"] + " " + i.get("summary", ""))
+                ]
             for item in dated:
-                item["via"] = {"GDELT": "gdelt", "Hacker News": "hn", "NewsAPI": "newsapi"}.get(label, "rss")
-                item.update(role=metadata.get("role", item.get("role", "journalism")), priority=metadata.get("priority", 0))
+                item["via"] = {
+                    "GDELT": "gdelt",
+                    "Hacker News": "hn",
+                    "NewsAPI": "newsapi",
+                }.get(label, "rss")
+                item.update(
+                    role=metadata.get("role", item.get("role", "journalism")),
+                    priority=metadata.get("priority", 0),
+                )
             if label in ("GDELT", "Hacker News", "NewsAPI"):
                 for item in dated:
                     domain = domain_of(item["url"])
@@ -729,15 +1155,35 @@ def collect(args, since, until, timezone, cfg, country, today):
             warning = None
             if raw and not dated:
                 warning = f"{label}: no recent dated {section} items"
-            status = {"source": label, "section": section, "status": "ok" if dated else "no_recent_dated_items",
-                      "fetched_items": len(raw), "recent_topic_items": len(dated),
-                      "window_items": sum(start <= iso_pubdate(item["published"]) < end for item in dated)}
+            status = {
+                "source": label,
+                "section": section,
+                "status": "ok" if dated else "no_recent_dated_items",
+                "fetched_items": len(raw),
+                "recent_topic_items": len(dated),
+                "window_items": sum(
+                    start <= iso_pubdate(item["published"]) < end for item in dated
+                ),
+            }
             if dated and not status["window_items"]:
                 status["status"] = "no_window_items"
             return dated, warning, status
         except Exception as error:
-            reason = error.reason if isinstance(error, SourceUnavailable) else type(error).__name__
-            return [], f"{label}: {reason} (source unavailable)", {"source": label, "section": section, "status": "unavailable", "reason": reason}
+            reason = (
+                error.reason
+                if isinstance(error, SourceUnavailable)
+                else type(error).__name__
+            )
+            return (
+                [],
+                f"{label}: {reason} (source unavailable)",
+                {
+                    "source": label,
+                    "section": section,
+                    "status": "unavailable",
+                    "reason": reason,
+                },
+            )
 
     try:
         with ThreadPoolExecutor(max_workers=6) as pool:
@@ -748,11 +1194,18 @@ def collect(args, since, until, timezone, cfg, country, today):
                 items.extend(dated)
         if provider in ("all", "rss"):
             world_scope = "rss:world:" + context_key("", "", {"feeds": cfg["feeds"]})
-            cache.archive([i for i in items if i["via"] == "rss" and i["section"] != "national"], world_scope)
+            cache.archive(
+                [i for i in items if i["via"] == "rss" and i["section"] != "national"],
+                world_scope,
+            )
             scopes = [world_scope]
             if country:
-                national_scope = f"rss:{country}:" + context_key("", country, {"feeds": [], "countries": {country: national_feeds}})
-                cache.archive([i for i in items if i["section"] == "national"], national_scope)
+                national_scope = f"rss:{country}:" + context_key(
+                    "", country, {"feeds": [], "countries": {country: national_feeds}}
+                )
+                cache.archive(
+                    [i for i in items if i["section"] == "national"], national_scope
+                )
                 scopes.append(national_scope)
             if provider == "all":
                 cache.archive([i for i in items if i["via"] == "hn"], "hn")
@@ -761,17 +1214,31 @@ def collect(args, since, until, timezone, cfg, country, today):
             cache.archive(items, provider)
             scopes = [provider]
         archived = cache.articles(start, end, scopes)
-        discovery = [item for item in archived if item.get("date_basis") in ("submitted", "first_seen")]
+        discovery = [
+            item
+            for item in archived
+            if item.get("date_basis") in ("submitted", "first_seen")
+        ]
         known = cache.publication_times([item["url"] for item in discovery], scopes)
+
         def resurfaced_item(item):
-            return item.get("date_basis") in ("submitted", "first_seen") and item["url"] in known and (
-                not start <= known[item["url"]] < end or known[item["url"]].astimezone(timezone).date()
-                != iso_pubdate(item["published"]).astimezone(timezone).date())
+            return (
+                item.get("date_basis") in ("submitted", "first_seen")
+                and item["url"] in known
+                and (
+                    not start <= known[item["url"]] < end
+                    or known[item["url"]].astimezone(timezone).date()
+                    != iso_pubdate(item["published"]).astimezone(timezone).date()
+                )
+            )
+
         resurfaced = sum(resurfaced_item(item) for item in discovery)
         archived = [item for item in archived if not resurfaced_item(item)]
         # Recompute local dates so changing --timezone does not corrupt attribution.
         for item in archived:
-            item["date"] = iso_pubdate(item["published"]).astimezone(timezone).date().isoformat()
+            item["date"] = (
+                iso_pubdate(item["published"]).astimezone(timezone).date().isoformat()
+            )
             if args.latest:
                 item["period"] = "latest"
         uniq = {}
@@ -783,30 +1250,58 @@ def collect(args, since, until, timezone, cfg, country, today):
         if args.offline:
             failures.append("offline: saved headlines only; no live coverage check")
         coverage = coverage_for(stories, since, until, country)
-        result = {"since": since.isoformat(), "until": until.isoformat(),
-                "timezone": args.timezone, "country": country, "failures": failures,
-                "coverage": coverage, "fetch": fetcher.stats,
-                "stories": stories, "source_status": source_status,
-                "selection": {"policy": POLICY, "candidate_counts": coverage_for(groups, since, until, country),
-                              "selected_counts": coverage, "importance_is_heuristic": True,
-                              "resurfaced_discovery_items_excluded": resurfaced}}
+        result = {
+            "since": since.isoformat(),
+            "until": until.isoformat(),
+            "timezone": args.timezone,
+            "country": country,
+            "failures": failures,
+            "coverage": coverage,
+            "fetch": fetcher.stats,
+            "stories": stories,
+            "source_status": source_status,
+            "selection": {
+                "policy": POLICY,
+                "candidate_counts": coverage_for(groups, since, until, country),
+                "selected_counts": coverage,
+                "importance_is_heuristic": True,
+                "resurfaced_discovery_items_excluded": resurfaced,
+            },
+        }
         if args.audit:
             ranked = rank_stories(groups)
-            sampled = [story for section in ("ai", "major", "national")
-                       for story in [row for row in ranked if row["section"] == section][:10]]
-            result["candidates"] = [compact_story(story, args.max_links) for story in sampled]
+            sampled = [
+                story
+                for section in ("ai", "major", "national")
+                for story in [row for row in ranked if row["section"] == section][:10]
+            ]
+            result["candidates"] = [
+                compact_story(story, args.max_links) for story in sampled
+            ]
             result["candidates_truncated"] = len(sampled) < len(ranked)
         if args.latest:
-            result.update(scope="latest_24h", as_of=end.astimezone(timezone).isoformat(timespec="seconds"),
-                          response_cache_ttl_seconds=300)
+            result.update(
+                scope="latest_24h",
+                as_of=end.astimezone(timezone).isoformat(timespec="seconds"),
+                response_cache_ttl_seconds=300,
+            )
         if cfg.get("editorial_review"):
             # A wider pool than the heuristic picks, for the assistant's own selection.
             ranked = rank_stories(groups)
-            pool = [story for key in sorted({period(row) for row in ranked})
-                    for section in ("ai", "major", "national")
-                    for story in [row for row in ranked if period(row) == key and row["section"] == section][:30]]
-            result.update(candidates=[compact_story(story, args.max_links) for story in pool],
-                          candidates_truncated=len(pool) < len(ranked))
+            pool = [
+                story
+                for key in sorted({period(row) for row in ranked})
+                for section in ("ai", "major", "national")
+                for story in [
+                    row
+                    for row in ranked
+                    if period(row) == key and row["section"] == section
+                ][:30]
+            ]
+            result.update(
+                candidates=[compact_story(story, args.max_links) for story in pool],
+                candidates_truncated=len(pool) < len(ranked),
+            )
         return result
     finally:
         cache.close()

@@ -16,7 +16,7 @@ from support import TEMP_ROOT
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from goodmorning import setup_flow
-from goodmorning.records import custom, inbox, memory, task, workflow
+from goodmorning.records import custom, daily, inbox, memory, task, workflow
 from goodmorning.records.inbox_store import initialize, stamp
 from goodmorning.web import website_settings
 
@@ -186,6 +186,27 @@ class HelperInputTests(unittest.TestCase):
             receipt = json.loads(out.getvalue())
             self.assertEqual(code, 0, receipt)
             return receipt
+        if operation == ["daily", "--amend"]:
+            today = stamp(self.root)[:10]
+            info = daily.show(self.root, today)
+            with (
+                patch("sys.stdin", io.StringIO(json.dumps(payload))),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                code = daily.main(
+                    [
+                        "--date",
+                        today,
+                        "--amend",
+                        "--expect",
+                        info["sha256"],
+                        "--input-stdin",
+                    ]
+                )
+            receipt = json.loads(out.getvalue())
+            self.assertEqual(code, 0, receipt)
+            self.assertTrue(receipt.get("saved"), receipt)
+            return receipt
         self.fail("No runner for documented example: " + command)
 
     def test_every_documented_example_saves(self):
@@ -196,12 +217,10 @@ class HelperInputTests(unittest.TestCase):
                 self.save(command, payload)
 
     def test_workflow_capture_examples_save(self):
+        found = examples(ROOT / "docs" / "helper-inputs.md")
+        commands = [command for command, _ in found]
         for name in ("todo", "eureka"):
-            found = examples(ROOT / "docs" / "workflows" / f"{name}.md")
-            self.assertEqual(
-                [command for command, _ in found], [f"workflow --capture {name}"]
-            )
-            self.save(*found[0])
+            self.assertIn(f"workflow --capture {name}", commands)
 
     def test_malformed_json_is_named_as_an_input_error(self):
         for main, args in (

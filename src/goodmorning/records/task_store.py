@@ -530,7 +530,7 @@ def default_title(raw, limit=280):
 
     Collapses whitespace, strips trailing periods, capitalizes the first letter and
     truncates cleanly. Semantic rewrites (imperative verb, specific object, useful
-    detail) remain the secretary's job per docs/workflows/todo.md; this only stops
+    detail) remain the secretary's job per docs/tasks.md; this only stops
     the worst verbatim artifacts such as trailing periods and lowercase starts.
     """
     collapsed = " ".join((raw or "").split())

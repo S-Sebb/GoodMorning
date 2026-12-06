@@ -1,14 +1,17 @@
 """Account-local, durable conversations for website setup and secretary chats."""
 
+import datetime as dt
 import hashlib
 import html
 import json
+import logging
 import re
 import secrets
 import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from goodmorning import setup_flow, setup_guides
 from goodmorning.runtime_files import atomic_text
@@ -1247,7 +1250,7 @@ class Chats:
                 selected = turn.get("language", "en")
                 chosen = turn.get("model", site_models.DEFAULT)
                 attachments = list(turn.get("attachments", []))
-                # Website settings follow the page the message came from (docs/workflows/secretary.md).
+                # Website settings follow the page the message came from (docs/settings.md).
                 source = (
                     "Android chat widget"
                     if turn.get("source") == "widget"
@@ -1336,6 +1339,38 @@ class Chats:
                 if key in targets:
                     names = [entry["name"] for entry in targets[key]]
                     prompt += f"{label}: {', '.join(names) or 'none'}\n"
+            prepared = None
+            if mode != "initialize":
+                if first or refresh:
+                    from goodmorning.records import workflow as secretary_workflow
+
+                    try:
+                        prepared = secretary_workflow.secretary_context(
+                            runtime, website_language=selected
+                        )
+                    except Exception:
+                        logging.getLogger(__name__).warning(
+                            "Failed to build server-side secretary context for chat %s",
+                            chat_id,
+                            exc_info=True,
+                        )
+                        prepared = None
+                elif fields.get("timezone"):
+                    from goodmorning.briefings.briefing_day import briefing_day
+
+                    try:
+                        tz = ZoneInfo(fields["timezone"])
+                        local_now = dt.datetime.now(tz)
+                        current_day = briefing_day(fields["timezone"], local_now)
+                        if local_now.date().isoformat() != current_day:
+                            prompt += (
+                                f"Current date: {current_day} "
+                                f"(after midnight: {local_now.date().isoformat()})\n"
+                            )
+                        else:
+                            prompt += f"Current date: {current_day}\n"
+                    except Exception:
+                        pass
             prompt += f"\n{text}"
             if mode == "initialize":
                 setup_flow.begin(runtime, chat_id)
@@ -1344,6 +1379,10 @@ class Chats:
                 )
                 prompt += "\n\nSetup step: " + json.dumps(
                     step, ensure_ascii=False, separators=(",", ":")
+                )
+            elif prepared is not None:
+                prompt += "\n\nPrepared context: " + json.dumps(
+                    prepared, ensure_ascii=False, separators=(",", ":")
                 )
             if attachments:
                 # Distinguish file-only turns with identical text when matching

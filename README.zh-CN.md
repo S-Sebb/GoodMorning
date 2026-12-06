@@ -140,8 +140,8 @@ API 密钥。
 
 ## 更多
 
-[事项类型与时间](docs/item-taxonomy.md) ·
-[网站对话](docs/browser-chat.md) ·
+[任务与事项规则](docs/tasks.md) ·
+[辅助命令输入](docs/helper-inputs.md) ·
 [问题反馈](https://github.com/S-Sebb/GoodMorning/issues)
 
 截图使用虚构数据，由[演示工具](tests/browser/readme_demo.py)生成，

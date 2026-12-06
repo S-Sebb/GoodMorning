@@ -112,8 +112,9 @@ class StructureTests(unittest.TestCase):
         self.assertFalse((ROOT / "plugins/briefing-delivery").is_dir())
         for path in [
             ROOT / "README.md",
+            ROOT / "AGENTS.md",
+            ROOT / ".opencode/agents/secretary.md",
             *list((ROOT / "docs").glob("*.md")),
-            *list((ROOT / "docs/workflows").glob("*.md")),
         ]:
             for obsolete in (
                 "briefing_cards",
@@ -121,3 +122,31 @@ class StructureTests(unittest.TestCase):
                 "docs/image-delivery.md",
             ):
                 self.assertNotIn(obsolete, path.read_text(), str(path))
+
+    def test_doc_links_resolve_to_existing_files(self):
+        import re
+
+        pattern = re.compile(r"`(docs/[A-Za-z0-9_./-]+\.md)`")
+        files = [
+            ROOT / "AGENTS.md",
+            ROOT / ".opencode/agents/secretary.md",
+            *sorted((ROOT / "docs").glob("*.md")),
+        ]
+        for path in files:
+            for ref in pattern.findall(path.read_text()):
+                self.assertTrue(
+                    (ROOT / ref).is_file(),
+                    f"Broken doc link `{ref}` in {path.relative_to(ROOT)}",
+                )
+        for readme in (ROOT / "README.md", ROOT / "README.zh-CN.md"):
+            for ref in re.findall(
+                r"\((docs/[A-Za-z0-9_./-]+\.md)\)", readme.read_text()
+            ):
+                self.assertTrue(
+                    (ROOT / ref).is_file(),
+                    f"Broken doc link `{ref}` in {readme.name}",
+                )
+
+    def test_secretary_agent_denies_execute_tool(self):
+        text = (ROOT / ".opencode/agents/secretary.md").read_text()
+        self.assertIn('- action: execute\n    resource: "*"\n    effect: deny', text)
