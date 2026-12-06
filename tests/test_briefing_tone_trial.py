@@ -443,6 +443,7 @@ class BriefingTrialTests(unittest.TestCase):
         return code, json.loads(output.getvalue())
 
     def test_active_actor_cannot_fetch_future_sections_even_without_the_job_flag(self):
+        seed_tasks(self.runtime, "en", "evening-feedback", "2026-10-14")
         job = self.scoped_job()
         with patch("goodmorning.records.routing.prepare") as query:
             code, result = self.read_section(job, "schedule")
@@ -456,16 +457,23 @@ class BriefingTrialTests(unittest.TestCase):
             "publish",
             {"position": 0, "section": ["weather", [["p", "Unavailable."]]]},
         )
-        act(
+        # Schedule auto-publishes after News; Tasks has fallback rows so it stays at position 3.
+        next_step_result = act(
             self.runtime,
             job["id"],
             "ses_trial",
             "publish",
             {"position": 1, "section": ["news", [["p", "Unavailable."]]]},
-        )
-        code, result = self.read_section(job, "schedule")
+        )["next"]
+        self.assertEqual(next_step_result["section"][0], "tasks")
+        code, result = self.read_section(job, "tasks")
         self.assertEqual(code, 0)
         self.assertIn("items", result)
+        with patch("goodmorning.records.routing.prepare") as query:
+            code, future = self.read_section(job, "attention")
+        self.assertEqual(code, 1)
+        self.assertEqual(future["error"], "browser_section_not_ready")
+        query.assert_not_called()
 
     def test_explicit_foreign_actor_and_wrong_day_are_rejected_before_data_fetch(self):
         job = self.scoped_job("gn")
@@ -600,7 +608,8 @@ class BriefingTrialTests(unittest.TestCase):
             "publish",
             {"position": 0, "section": ["today", [["p", "The draft is started."]], ""]},
         )
-        act(
+        # Schedule auto-publishes after Weather tomorrow.
+        return act(
             self.runtime,
             job["id"],
             "ses_trial",
@@ -609,13 +618,6 @@ class BriefingTrialTests(unittest.TestCase):
                 "position": 1,
                 "section": ["weather", [["p", "Unavailable."]], "", "Weather tomorrow"],
             },
-        )
-        return act(
-            self.runtime,
-            job["id"],
-            "ses_trial",
-            "publish",
-            {"position": 2, "section": ["schedule", [["p", "Nothing saved."]], ""]},
         )["next"]
 
     def test_evening_sections_with_empty_reads_are_skipped_by_code(self):

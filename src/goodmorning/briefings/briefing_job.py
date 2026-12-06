@@ -1,6 +1,7 @@
 """Code-owned browser workflow context and incremental authoring commands."""
 
 import argparse
+import contextvars
 import io
 import json
 import os
@@ -8,8 +9,10 @@ import re
 import shlex
 import sqlite3
 import sys
+import threading
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 
@@ -414,8 +417,8 @@ def next_step(runtime, identifier, session, context, checkpoint):
         action["input"] = {"position": position, "celebration": {"wish": "…"}}
     elif context.get("document_version") == 2:
         # A filled example: string placeholders led models to send blocks/note as separate keys or unwrapped weather cards.
-        blocks = (
-            (
+        if tag == "weather":
+            blocks = (
                 [["outlook"]]
                 if context["workflow"] == "gn"
                 else [
@@ -428,9 +431,18 @@ def next_step(runtime, identifier, session, context, checkpoint):
                     ]
                 ]
             )
-            if tag == "weather"
-            else [["p", "…"]]
-        )
+        elif tag == "news":
+            story = [["Headline", "Summary", [["Source", "https://..."]]]]
+            blocks = [
+                ["news", "AI", story],
+                ["news", "World", story],
+                *[
+                    ["news", country, story, country]
+                    for country in context.get("news", {}).get("countries", [])
+                ],
+            ]
+        else:
+            blocks = [["p", "…"]]
         action["input"] = {"position": position, "section": [tag, blocks, "", title]}
     else:
         action["instruction"] = instruction
@@ -680,37 +692,221 @@ def quiet_evening(context, results):
     )
 
 
-def empty_evening_read(context, tag, results):
-    """An evening Tasks or Reminders read returned no rows (and Tasks no errands), so there is nothing to publish."""
+SUMMARY_SECTIONS = (
+    "today",
+    "weather",
+    "schedule",
+    "tasks",
+    "attention",
+    "anime",
+    "games",
+    "stocks",
+)
+
+
+def compact_block(block, lang):
+    """Compact representation of a published block for finish grounding without bulky frames or cover URLs."""
+    if not isinstance(block, list) or not block:
+        return block
+    kind = block[0]
+    if kind == "outlook" and len(block) >= 8:
+        say = lambda words, **values: ui.text(words, lang=lang, **values)
+        words = native.outlook_text(block, say)
+        parts = [f"{block[1]}–{block[2]}°C", words["sky"]]
+        for key in ("compare", "alert"):
+            if words[key]:
+                parts.append(words[key])
+        if words["bring"]:
+            parts.append(", ".join(words["bring"]))
+        return ["outlook", "; ".join(parts)]
+    if kind == "weather" and len(block) >= 2:
+        return ["weather", block[1]]
+    if kind == "episodes" and len(block) >= 2 and isinstance(block[1], list):
+        return [
+            "episodes",
+            [row[:7] if isinstance(row, list) else row for row in block[1]],
+        ]
+    if kind == "deals" and len(block) >= 2 and isinstance(block[1], list):
+        return [
+            "deals",
+            [row[:6] if isinstance(row, list) else row for row in block[1]],
+        ]
+    return block
+
+
+def published_summaries(document):
+    """Compact summaries of published sections so finish has verified facts for headline and hello."""
+    lang = document.get("lang", "en")
+    return [
+        {
+            "section": section[0],
+            "blocks": [compact_block(block, lang) for block in section[1]],
+        }
+        for section in document.get("sections", [])
+        if isinstance(section, list)
+        and len(section) >= 2
+        and section[0] in SUMMARY_SECTIONS
+    ]
+
+
+def auto_section_outcome(runtime, identifier, context, tag, title, results):
+    """Deterministic code-owned v2 section outcome: ('skip', None), ('publish', section), or (None, None)."""
+    if tag == "today":
+        return ("skip", None) if quiet_evening(context, results) else (None, None)
+    if tag == "weather":
+        if context["workflow"] == "gn" and results and results[0]["exit"] == 0:
+            lang = context.get("website_language", "en")
+            section = with_weather_frame(
+                runtime, identifier, ["weather", [["outlook"]], "", title], lang
+            )
+            if section[1][0] != ["outlook"]:
+                return ("publish", section)
+        return (None, None)
     read = results[-1] if results else {}
-    output = read.get("output") if read.get("exit") == 0 else None
-    return (
-        context["workflow"] == "gn"
-        and tag in ("tasks", "attention")
-        and isinstance(output, dict)
-        and output.get("total") == 0
-        and not output.get("errands")
+    output = (
+        read.get("output")
+        if read.get("exit") == 0 and isinstance(read.get("output"), dict)
+        else None
     )
+    if output is None:
+        return (None, None)
+    if tag == "schedule":
+        block = output.get("block")
+        if (
+            not output.get("warnings")
+            and output.get("next_offset") is None
+            and isinstance(block, list)
+            and block
+            and (block[0] != "events" or bool(block[1]))
+        ):
+            return ("publish", ["schedule", [block], "", title])
+        return (None, None)
+    if tag == "tasks":
+        block = output.get("block")
+        if (
+            isinstance(block, list)
+            and block
+            and not output.get("fallback")
+            and not output.get("errands")
+            and output.get("next_offset") is None
+        ):
+            if output.get("total") == 0:
+                return ("skip", None)
+            if output.get("total", 0) > 0:
+                return ("publish", ["tasks", [block], "", title])
+        return (None, None)
+    if tag == "attention":
+        block = output.get("block")
+        if isinstance(block, list) and block and output.get("next_offset") is None:
+            if output.get("total") == 0:
+                return ("skip", None)
+            if output.get("total", 0) > 0:
+                return ("publish", ["attention", [block], "", title])
+        return (None, None)
+    if tag in ("anime", "games", "stocks"):
+        block = output.get("block")
+        if block is not None and (tag != "stocks" or not output.get("not_found")):
+            return ("publish", [tag, [block], "", title])
+        return (None, None)
+    return (None, None)
+
+
+class _ThreadStream:
+    """Route sys.stdout/sys.stderr per thread while concurrent reads capture output."""
+
+    def __init__(self, fallback):
+        self._fallback = fallback
+        self._local = threading.local()
+
+    def bind(self, buffer):
+        previous = getattr(self._local, "buffer", None)
+        self._local.buffer = buffer
+        return previous
+
+    def restore(self, previous):
+        if previous is None:
+            self._local.__dict__.pop("buffer", None)
+        else:
+            self._local.buffer = previous
+
+    def _target(self):
+        return getattr(self._local, "buffer", None) or self._fallback
+
+    def write(self, data):
+        return self._target().write(data)
+
+    def writelines(self, lines):
+        return self._target().writelines(lines)
+
+    def flush(self):
+        return self._target().flush()
+
+    def isatty(self):
+        return self._target().isatty()
+
+    def __getattr__(self, name):
+        return getattr(self._target(), name)
+
+
+_REAL_THREAD = threading.Thread
+_CAPTURE_LOCK = threading.Lock()
+_CAPTURE_DEPTH = 0
+_ORIG_STREAMS = None
+_PROXY_STREAMS = None
+
+
+@contextmanager
+def _captured_stdio():
+    global _CAPTURE_DEPTH, _ORIG_STREAMS, _PROXY_STREAMS
+    output, errors = io.StringIO(), io.StringIO()
+    with _CAPTURE_LOCK:
+        if _CAPTURE_DEPTH == 0:
+            _ORIG_STREAMS = (sys.stdout, sys.stderr)
+            _PROXY_STREAMS = (_ThreadStream(sys.stdout), _ThreadStream(sys.stderr))
+            sys.stdout, sys.stderr = _PROXY_STREAMS
+        _CAPTURE_DEPTH += 1
+        out_proxy, err_proxy = _PROXY_STREAMS
+    prev_out = out_proxy.bind(output)
+    prev_err = err_proxy.bind(errors)
+    try:
+        yield output, errors
+    finally:
+        out_proxy.restore(prev_out)
+        err_proxy.restore(prev_err)
+        with _CAPTURE_LOCK:
+            _CAPTURE_DEPTH -= 1
+            if _CAPTURE_DEPTH == 0:
+                sys.stdout, sys.stderr = _ORIG_STREAMS
+                _ORIG_STREAMS = None
+                _PROXY_STREAMS = None
+
+
+def _run_one_read(command):
+    from goodmorning.cli import main as cli
+
+    with _captured_stdio() as (output, errors):
+        try:
+            code = cli(shlex.split(command)[2:])
+        except SystemExit as error:
+            code = error.code if isinstance(error.code, int) else 1
+    try:
+        value = json.loads(output.getvalue())
+    except ValueError:
+        value = (output.getvalue().strip() or errors.getvalue().strip())[-4000:]
+    return {"command": command, "exit": code or 0, "output": value}
 
 
 def run_reads(commands):
     """Run a section's read recipes for the agent, exactly as written, so each costs no model turn."""
-    from goodmorning.cli import main as cli
-
-    results = []
-    for command in commands:
-        output, errors = io.StringIO(), io.StringIO()
-        with redirect_stdout(output), redirect_stderr(errors):
-            try:
-                code = cli(shlex.split(command)[2:])
-            except SystemExit as error:
-                code = error.code if isinstance(error.code, int) else 1
-        try:
-            value = json.loads(output.getvalue())
-        except ValueError:
-            value = (output.getvalue().strip() or errors.getvalue().strip())[-4000:]
-        results.append({"command": command, "exit": code or 0, "output": value})
-    return results
+    if len(commands) <= 1 or threading.Thread is not _REAL_THREAD:
+        return [_run_one_read(command) for command in commands]
+    contexts = [contextvars.copy_context() for _ in commands]
+    with ThreadPoolExecutor(max_workers=min(len(commands), 4)) as pool:
+        futures = [
+            pool.submit(ctx.run, _run_one_read, command)
+            for ctx, command in zip(contexts, commands)
+        ]
+        return [future.result() for future in futures]
 
 
 def news_path(runtime, identifier):
@@ -1031,6 +1227,8 @@ def act(runtime, identifier, session, action, payload=None):
 
         def receipt(value):
             checkpoint = load(target)
+            if checkpoint and "next_position" in value:
+                value = {**value, "next_position": len(checkpoint["outcomes"])}
             next_action = next_step(runtime, identifier, session, context, checkpoint)
             if (
                 next_action["action"] == "init"
@@ -1078,19 +1276,23 @@ def act(runtime, identifier, session, action, payload=None):
                     next_action.get("position"),
                     next_action.get("section", [None])[0],
                 )
+                title = (
+                    next_action["section"][1]
+                    if next_action.get("section") and len(next_action["section"]) > 1
+                    else ""
+                )
                 if next_action.get("read"):
-                    reads, next_action["results"] = next_action.pop("read"), []
-                    for done, command in enumerate(reads):
-                        note(
-                            runtime,
-                            identifier,
-                            "collect",
-                            position=position,
-                            section=tag,
-                            done=done,
-                            total=len(reads),
-                        )
-                        next_action["results"] += run_reads([command])
+                    reads = next_action.pop("read")
+                    note(
+                        runtime,
+                        identifier,
+                        "collect",
+                        position=position,
+                        section=tag,
+                        done=0,
+                        total=len(reads),
+                    )
+                    next_action["results"] = run_reads(reads)
                     if tag == "weather":
                         save_weather_frame(
                             runtime, identifier, reads[0], next_action["results"]
@@ -1099,12 +1301,10 @@ def act(runtime, identifier, session, action, payload=None):
                         fresh_news(
                             runtime, identifier, job, context, next_action["results"]
                         )
-                    if (
-                        tag == "today"
-                        and quiet_evening(context, next_action["results"])
-                        or empty_evening_read(context, tag, next_action["results"])
-                    ):
-                        # No outcome cards and nothing reported, or nothing to remind: the section stays out, with no model turn.
+                    outcome, auto_section = auto_section_outcome(
+                        runtime, identifier, context, tag, title, next_action["results"]
+                    )
+                    if outcome == "skip":
                         return receipt(
                             {
                                 **value,
@@ -1113,6 +1313,49 @@ def act(runtime, identifier, session, action, payload=None):
                                 ),
                             }
                         )
+                    if outcome == "publish":
+                        updated = deepcopy(checkpoint["document"])
+                        updated["sections"].append(auto_section)
+                        published_result = publish(
+                            runtime, identifier, updated, position=position
+                        )
+                        if tag in ("anime", "games"):
+                            pictures = native.cover_urls(updated)
+                            if pictures:
+                                note(
+                                    runtime,
+                                    identifier,
+                                    "images",
+                                    position=position + 1,
+                                    total=len(pictures),
+                                    pictures="covers",
+                                )
+                            covers = cover_previews(runtime, job, load(target))
+                            if covers is not None:
+                                published_result["images"] = covers
+                        lang = context.get("website_language", "en")
+                        auto_list = list(value.get("auto_published", []))
+                        auto_list.append(
+                            {
+                                "section": tag,
+                                "title": title,
+                                "blocks": [
+                                    compact_block(block, lang)
+                                    for block in auto_section[1]
+                                ],
+                            }
+                        )
+                        return receipt(
+                            {
+                                **value,
+                                **published_result,
+                                "auto_published": auto_list,
+                            }
+                        )
+                if next_action["action"] == "finish" and checkpoint:
+                    summaries = published_summaries(checkpoint["document"])
+                    if summaries:
+                        next_action["published_sections"] = summaries
                 if next_action["action"] == "publish":
                     note(
                         runtime,
@@ -1137,6 +1380,25 @@ def act(runtime, identifier, session, action, payload=None):
 
         if action == "prepare":
             # Preparation is saved once by the server, not reread by the agent.
+            if (
+                checkpoint is None
+                and context.get("document_version") == 2
+                and late_intro(context)
+            ):
+                selected = context.get("website_language", "en")
+                publish(
+                    runtime,
+                    identifier,
+                    {
+                        "v": 2,
+                        "greeting": "",
+                        "opening": "",
+                        "sections": [],
+                        "lang": selected,
+                    },
+                    default_plan(context),
+                )
+                checkpoint = load(target)
             prepared = {
                 k: v
                 for k, v in context.items()

@@ -1,4 +1,5 @@
 """Local response cache and headline archive. No article bodies or credentials."""
+
 import datetime as dt
 import email.utils
 import http.client
@@ -16,6 +17,7 @@ MAX_BYTES = 4 * 1024 * 1024
 
 class SourceUnavailable(OSError):
     """Controlled transport reason, never provider response text or credentials."""
+
     def __init__(self, reason):
         super().__init__("source unavailable")
         self.reason = reason
@@ -27,8 +29,11 @@ class NewsCache:
         self.lock = threading.Lock()
         if enabled:
             os.makedirs(directory, exist_ok=True)
-        self.db = sqlite3.connect(os.path.join(directory, "news.sqlite") if enabled else ":memory:",
-                                  check_same_thread=False)
+        self.db = sqlite3.connect(
+            os.path.join(directory, "news.sqlite") if enabled else ":memory:",
+            timeout=15,
+            check_same_thread=False,
+        )
         try:
             self._initialize()
         except sqlite3.Error:
@@ -47,10 +52,12 @@ class NewsCache:
                 PRIMARY KEY (scope, section, url));
             CREATE INDEX IF NOT EXISTS article_dates ON articles(published);
         """)
-        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=35)).isoformat()
+        cutoff = (dt.datetime.now(dt.UTC) - dt.timedelta(days=35)).isoformat()
         with self.db:
             self.db.execute("DELETE FROM articles WHERE published < ?", (cutoff,))
-            self.db.execute("DELETE FROM responses WHERE checked < ?", (time.time() - 35 * 86400,))
+            self.db.execute(
+                "DELETE FROM responses WHERE checked < ?", (time.time() - 35 * 86400,)
+            )
             self.db.execute("DELETE FROM cooldowns WHERE until < ?", (time.time(),))
 
     def close(self):
@@ -58,16 +65,29 @@ class NewsCache:
 
     def archive(self, items, scope="all"):
         with self.lock, self.db:
-            self.db.executemany("INSERT OR REPLACE INTO articles VALUES (?, ?, ?, ?, ?)",
-                                [(scope, i["section"], i["url"], i["published"],
-                                  json.dumps(i, ensure_ascii=False)) for i in items])
+            self.db.executemany(
+                "INSERT OR REPLACE INTO articles VALUES (?, ?, ?, ?, ?)",
+                [
+                    (
+                        scope,
+                        i["section"],
+                        i["url"],
+                        i["published"],
+                        json.dumps(i, ensure_ascii=False),
+                    )
+                    for i in items
+                ],
+            )
 
     def articles(self, start, end, scopes):
         with self.lock:
             rows = self.db.execute(
                 "SELECT payload FROM articles WHERE published >= ? AND published < ? "
-                "AND scope IN (" + ",".join("?" for _ in scopes) + ") ORDER BY published, url",
-                (start.isoformat(), end.isoformat(), *scopes)).fetchall()
+                "AND scope IN ("
+                + ",".join("?" for _ in scopes)
+                + ") ORDER BY published, url",
+                (start.isoformat(), end.isoformat(), *scopes),
+            ).fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def publication_times(self, urls, scopes):
@@ -76,12 +96,21 @@ class NewsCache:
         known = {}
         with self.lock:
             for offset in range(0, len(urls), 200):
-                batch = urls[offset:offset + 200]
-                rows = self.db.execute("SELECT payload FROM articles WHERE url IN (" + ",".join("?" for _ in batch)
-                    + ") AND scope IN (" + ",".join("?" for _ in scopes) + ")", (*batch, *scopes)).fetchall()
+                batch = urls[offset : offset + 200]
+                rows = self.db.execute(
+                    "SELECT payload FROM articles WHERE url IN ("
+                    + ",".join("?" for _ in batch)
+                    + ") AND scope IN ("
+                    + ",".join("?" for _ in scopes)
+                    + ")",
+                    (*batch, *scopes),
+                ).fetchall()
                 for row in rows:
                     item = json.loads(row[0])
-                    if item.get("date_basis", "published") == "published" and item.get("via", "rss") == "rss":
+                    if (
+                        item.get("date_basis", "published") == "published"
+                        and item.get("via", "rss") == "rss"
+                    ):
                         date = dt.datetime.fromisoformat(item["published"])
                         known[item["url"]] = min(date, known.get(item["url"], date))
         return known
@@ -93,18 +122,38 @@ def feed_images(directory, urls):
     urls = list(dict.fromkeys(urls))
     if not urls or not os.path.isfile(path):
         return {}
-    db = sqlite3.connect("file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro", uri=True, timeout=5)
+    db = sqlite3.connect(
+        "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro",
+        uri=True,
+        timeout=5,
+    )
     try:
-        rows = db.execute("SELECT url, payload FROM articles WHERE url IN (" + ",".join("?" for _ in urls)
-                          + ")", urls).fetchall()
+        rows = db.execute(
+            "SELECT url, payload FROM articles WHERE url IN ("
+            + ",".join("?" for _ in urls)
+            + ")",
+            urls,
+        ).fetchall()
     finally:
         db.close()
-    return {url: image for url, payload in rows if isinstance(image := json.loads(payload).get("image"), str)}
+    return {
+        url: image
+        for url, payload in rows
+        if isinstance(image := json.loads(payload).get("image"), str)
+    }
 
 
 class Fetcher:
-    def __init__(self, cache, timeout=8, ttl=3600, offline=False, refresh=False,
-                 opener=urllib.request.urlopen, clock=time.time):
+    def __init__(
+        self,
+        cache,
+        timeout=8,
+        ttl=3600,
+        offline=False,
+        refresh=False,
+        opener=urllib.request.urlopen,
+        clock=time.time,
+    ):
         self.cache, self.timeout, self.ttl = cache, timeout, ttl
         self.offline, self.refresh = offline, refresh
         self.opener, self.clock = opener, clock
@@ -116,10 +165,16 @@ class Fetcher:
         host = urllib.parse.urlsplit(url).netloc
         now = self.clock()
         with self.cache.lock:
-            row = self.cache.db.execute("SELECT body, checked, etag, modified FROM responses WHERE url=?",
-                                        (url,)).fetchone()
-            cooldown = self.cache.db.execute("SELECT until FROM cooldowns WHERE host=?", (host,)).fetchone()
-        if row and (self.offline or (not self.refresh and 0 <= now - row[1] < self.ttl)):
+            row = self.cache.db.execute(
+                "SELECT body, checked, etag, modified FROM responses WHERE url=?",
+                (url,),
+            ).fetchone()
+            cooldown = self.cache.db.execute(
+                "SELECT until FROM cooldowns WHERE host=?", (host,)
+            ).fetchone()
+        if row and (
+            self.offline or (not self.refresh and 0 <= now - row[1] < self.ttl)
+        ):
             with self.cache.lock:
                 self.stats["cache_hits"] += 1
             return bytes(row[0])
@@ -127,7 +182,9 @@ class Fetcher:
             raise OSError("offline: response not cached")
         if cooldown and cooldown[0] > now:
             return self._stale(row, host, now, "rate-limit cooldown")
-        request_headers = {"User-Agent": os.environ.get("HTTP_USER_AGENT", "GoodMorning-news/2.0")}
+        request_headers = {
+            "User-Agent": os.environ.get("HTTP_USER_AGENT", "GoodMorning-news/2.0")
+        }
         request_headers.update(headers or {})
         if row:
             if row[2]:
@@ -137,21 +194,30 @@ class Fetcher:
         with self.cache.lock:
             self.stats["requests"] += 1
         try:
-            with self.opener(urllib.request.Request(url, headers=request_headers),
-                             timeout=timeout or self.timeout) as response:
+            with self.opener(
+                urllib.request.Request(url, headers=request_headers),
+                timeout=timeout or self.timeout,
+            ) as response:
                 body = response.read(MAX_BYTES + 1)
                 if len(body) > MAX_BYTES:
                     raise ValueError("response exceeds 4 MiB limit")
-                etag, modified = response.headers.get("ETag"), response.headers.get("Last-Modified")
+                etag, modified = (
+                    response.headers.get("ETag"),
+                    response.headers.get("Last-Modified"),
+                )
             with self.cache.lock, self.cache.db:
-                self.cache.db.execute("INSERT OR REPLACE INTO responses VALUES (?, ?, ?, ?, ?)",
-                                      (url, body, now, etag, modified))
+                self.cache.db.execute(
+                    "INSERT OR REPLACE INTO responses VALUES (?, ?, ?, ?, ?)",
+                    (url, body, now, etag, modified),
+                )
             return body
         except urllib.error.HTTPError as error:
             error.close()
             if error.code == 304 and row:
                 with self.cache.lock, self.cache.db:
-                    self.cache.db.execute("UPDATE responses SET checked=? WHERE url=?", (now, url))
+                    self.cache.db.execute(
+                        "UPDATE responses SET checked=? WHERE url=?", (now, url)
+                    )
                     self.stats["revalidated"] += 1
                 return bytes(row[0])
             if error.code == 429:
@@ -160,12 +226,16 @@ class Fetcher:
                     delay = float(retry)
                 except ValueError:
                     try:
-                        delay = email.utils.parsedate_to_datetime(retry).timestamp() - now
+                        delay = (
+                            email.utils.parsedate_to_datetime(retry).timestamp() - now
+                        )
                     except (ValueError, TypeError, OverflowError):
                         delay = 3600
                 with self.cache.lock, self.cache.db:
-                    self.cache.db.execute("INSERT OR REPLACE INTO cooldowns VALUES (?, ?)",
-                                          (host, now + max(60, min(delay, 86400))))
+                    self.cache.db.execute(
+                        "INSERT OR REPLACE INTO cooldowns VALUES (?, ?)",
+                        (host, now + max(60, min(delay, 86400))),
+                    )
             # Do not expose URLs, credentials, or provider response text in failures.
             return self._stale(row, host, now, f"HTTP {error.code}")
         except (OSError, ValueError, http.client.HTTPException):

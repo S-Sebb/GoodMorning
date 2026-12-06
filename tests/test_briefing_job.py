@@ -3276,5 +3276,369 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         self.assertTrue(still_final["feedback"]["saved"])
 
 
+class AutoPublishAndParallelReadsTests(unittest.TestCase):
+    DAY = "2026-10-14"
+    NOW = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        complete_profile(self.root)
+        (self.root / "daily").mkdir()
+        from goodmorning.records.inbox_store import initialize as init_v2
+
+        init_v2(self.root)
+        self.app = BrowserApp(
+            self.root, FakeChamber(), now=lambda: self.NOW, preflight=True
+        )
+
+    def make_job(self, identifier, kind):
+        job = {
+            "id": identifier,
+            "date": self.DAY,
+            "kind": kind,
+            "session": "ses_auto",
+            "state": "running",
+            "created": self.NOW.timestamp(),
+        }
+        self.app.jobs[f"{self.DAY}.{kind}"] = job
+        self.app.save_jobs()
+        ctx = initialize(self.root, job)
+        if ctx.get("awaiting"):
+            fields = ctx["form"]["fields"]
+            ans = {
+                f["key"]: (
+                    ["none"]
+                    if f["key"] == "completed"
+                    else "No other updates"
+                    if f["key"] == "details"
+                    and any(
+                        o["key"] == "completed"
+                        for o in [{"key": x["key"]} for x in fields]
+                    )
+                    else "No updates today"
+                    if f["key"] == "details"
+                    else []
+                )
+                for f in fields
+            }
+            answer(self.root, job, ans)
+        return job
+
+    def test_v2_prepare_auto_inits_and_auto_publishes_with_finish_grounding(self):
+        from goodmorning.calendar.calendar_store import CalendarStore
+        from goodmorning.records.inbox_store import InboxStore
+
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        try:
+            cal.add(
+                {
+                    "subject": "Dentist checkup",
+                    "start": f"{self.DAY}T10:30:00+01:00",
+                    "end": f"{self.DAY}T11:30:00+01:00",
+                    "location": "Town Clinic",
+                },
+                actor="test",
+                external_id="ev-dentist",
+            )
+            cal.add(
+                {
+                    "subject": "Lab sync",
+                    "start": "2026-10-15T09:00:00+01:00",
+                    "end": "2026-10-15T10:00:00+01:00",
+                    "location": "Main room",
+                },
+                actor="test",
+                external_id="ev-lab",
+            )
+        finally:
+            cal.close()
+
+        inbox = InboxStore(self.root, write=True)
+        try:
+            # Worded task (no fallback) -> eligible for auto-publish.
+            inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": "Send draft",
+                    "summary": "Send draft",
+                    "task": {
+                        "title": "Send draft to reviewer",
+                        "planned_date": self.DAY,
+                        "detail": "Attach updated table.",
+                        "display": {
+                            "en": {
+                                "morning": {
+                                    "title": "Send draft to reviewer",
+                                    "detail": "Attach updated table.",
+                                },
+                                "evening": {
+                                    "title": "Send draft to reviewer",
+                                    "detail": "Attach updated table.",
+                                },
+                                "schedule": "Send draft to reviewer",
+                            },
+                            "zh": {
+                                "morning": {
+                                    "title": "将草稿发给审稿人",
+                                    "detail": "附上更新后的表格。",
+                                },
+                                "evening": {
+                                    "title": "将草稿发给审稿人",
+                                    "detail": "附上更新后的表格。",
+                                },
+                                "schedule": "将草稿发给审稿人",
+                            },
+                        },
+                    },
+                },
+                "ses_auto",
+                "k-worded",
+                self.NOW.isoformat(),
+            )
+            # An idea becomes a Reminders/attention decision row -> auto-publishes.
+            inbox.mutate(
+                "add",
+                {
+                    "kind": "idea",
+                    "raw": "Try weekend hike",
+                    "summary": "Try weekend hike",
+                },
+                "ses_auto",
+                "k-idea",
+                self.NOW.isoformat(),
+            )
+        finally:
+            inbox.close()
+
+        # 1) Morning (/gm): prepare auto-inits and lands directly on Weather (pos 0).
+        gm_id = "1" * 32
+        self.make_job(gm_id, "gm")
+        from goodmorning.briefings import briefing_job
+
+        real_reads = briefing_job.run_reads
+        outlook_card = [
+            "outlook",
+            9,
+            15,
+            "rain",
+            ["from", "rain", "14:00"],
+            None,
+            None,
+            [["umbrella"]],
+        ]
+        frame = {
+            "start": "2026-10-15T06:00",
+            "past": 0,
+            "hours": [[11, 20, None]] * 8 + [[14, 70, None]] * 10,
+            "sun": [],
+            "night": [],
+            "snow": False,
+            "links": {
+                "forecast": "https://open-meteo.com/en/docs#api_response",
+                "air": "https://open-meteo.com/en/docs/air-quality-api#api_response",
+            },
+        }
+
+        def mocked_reads(commands):
+            out = []
+            for cmd in commands:
+                kind = cmd.split()[2]
+                if kind == "weather":
+                    if "--day" in cmd:
+                        out.append(
+                            {
+                                "command": cmd,
+                                "exit": 0,
+                                "output": {"outlook": outlook_card, "frame": frame}
+                                if "--json" in cmd
+                                else "Rain from 14:00.",
+                            }
+                        )
+                    else:
+                        out.append(
+                            {"command": cmd, "exit": 1, "output": {"error": "offline"}}
+                        )
+                elif kind == "news":
+                    out.append(
+                        {"command": cmd, "exit": 1, "output": {"error": "offline"}}
+                    )
+                else:
+                    out.extend(real_reads([cmd]))
+            return out
+
+        with patch.object(briefing_job, "run_reads", side_effect=mocked_reads):
+            prep = act(self.root, gm_id, "ses_auto", "prepare")
+            self.assertEqual(prep["next"]["action"], "publish")
+            self.assertEqual(prep["next"]["section"][0], "weather")
+            self.assertEqual(prep["next_position"], 0)
+            # Calling init {} afterwards is idempotent.
+            reinit = act(self.root, gm_id, "ses_auto", "init", {})
+            self.assertEqual(reinit["next"]["section"][0], "weather")
+            after_weather = act(
+                self.root,
+                gm_id,
+                "ses_auto",
+                "publish",
+                {
+                    "position": 0,
+                    "section": ["weather", [["p", "Weather unavailable."]]],
+                },
+            )
+            self.assertEqual(after_weather["next"]["section"][0], "news")
+            self.assertEqual(
+                after_weather["next"]["input"]["section"][1],
+                [
+                    [
+                        "news",
+                        "AI",
+                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                    ],
+                    [
+                        "news",
+                        "World",
+                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                    ],
+                    [
+                        "news",
+                        "GB",
+                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        "GB",
+                    ],
+                ],
+            )
+            after_news = act(
+                self.root,
+                gm_id,
+                "ses_auto",
+                "publish",
+                {"position": 1, "section": ["news", [["p", "News unavailable."]]]},
+            )
+        # Schedule, worded Tasks, and Reminders auto-published straight to finish!
+        self.assertEqual(after_news["next"]["action"], "finish")
+        self.assertEqual(
+            [item["section"] for item in after_news["auto_published"]],
+            ["schedule", "tasks", "attention"],
+        )
+        finish_sections = {
+            item["section"]: item["blocks"]
+            for item in after_news["next"]["published_sections"]
+        }
+        self.assertIn("Dentist checkup", json.dumps(finish_sections["schedule"]))
+        self.assertIn("Send draft to reviewer", json.dumps(finish_sections["tasks"]))
+        self.assertIn("Try weekend hike", json.dumps(finish_sections["attention"]))
+        done = act(
+            self.root,
+            gm_id,
+            "ses_auto",
+            "finish",
+            {"greeting": "Dentist checkup at 10:30", "opening": "Good morning!"},
+        )
+        self.assertTrue(done["saved"])
+
+        # 2) Evening (/gn) quiet evening + succeeding weather tomorrow -> prepare resolves straight to finish!
+        gn_id = "2" * 32
+        self.make_job(gn_id, "gn")
+        with patch.object(briefing_job, "run_reads", side_effect=mocked_reads):
+            gn_prep = act(self.root, gn_id, "ses_auto", "prepare")
+        self.assertEqual(gn_prep["next"]["action"], "finish")
+        self.assertEqual(gn_prep["next_position"], 5)
+        self.assertEqual(
+            [item["section"] for item in gn_prep["auto_published"]],
+            ["weather", "schedule", "tasks", "attention"],
+        )
+        gn_finish_sections = {
+            item["section"]: item["blocks"]
+            for item in gn_prep["next"]["published_sections"]
+        }
+        # Outlook summary is compact (no bulky 18-hour frame) and contains real facts for headline_facts().
+        self.assertEqual(gn_finish_sections["weather"][0][0], "outlook")
+        self.assertIn("9–15°C", gn_finish_sections["weather"][0][1])
+        self.assertIn("Lab sync", json.dumps(gn_finish_sections["schedule"]))
+        gn_done = act(
+            self.root,
+            gn_id,
+            "ses_auto",
+            "finish",
+            {
+                "greeting": "Lab sync at 09:00, rain from 14:00",
+                "opening": "Good evening!",
+            },
+        )
+        self.assertTrue(gn_done["saved"])
+
+    def test_tasks_with_fallback_errands_or_next_offset_still_route_to_model(self):
+        from goodmorning.briefings import briefing_job
+
+        gm_id = "3" * 32
+        self.make_job(gm_id, "gm")
+        base_task_read = {
+            "items": [],
+            "total": 1,
+            "next_offset": None,
+            "fallback": [],
+            "errands": [],
+            "warnings": [],
+            "block": ["actions", []],
+        }
+        for variant in (
+            {"fallback": ["t1"]},
+            {"errands": [{"id": "e1", "title": "Check price"}]},
+            {"next_offset": 7},
+        ):
+            out = briefing_job.auto_section_outcome(
+                self.root,
+                gm_id,
+                {"workflow": "gm", "website_language": "en"},
+                "tasks",
+                "Tasks",
+                [
+                    {
+                        "command": "task",
+                        "exit": 0,
+                        "output": {**base_task_read, **variant},
+                    }
+                ],
+            )
+            self.assertEqual(out, (None, None))
+        # Failed evening weather also routes to model.
+        self.assertEqual(
+            briefing_job.auto_section_outcome(
+                self.root,
+                gm_id,
+                {"workflow": "gn", "website_language": "en"},
+                "weather",
+                "Weather tomorrow",
+                [{"command": "weather", "exit": 1, "output": "offline"}],
+            ),
+            (None, None),
+        )
+
+    def test_run_reads_parallelizes_independent_commands_and_preserves_order(self):
+        import threading
+
+        from goodmorning.briefings import briefing_job
+
+        barrier = threading.Barrier(2, timeout=3)
+
+        def fake_cli(argv):
+            tag = argv[-1]
+            barrier.wait()  # Fails with BrokenBarrierError unless both commands run concurrently.
+            print(json.dumps({"tag": tag}))
+            return 0
+
+        commands = [
+            "python scripts/goodmorning.py news --country GB",
+            "python scripts/goodmorning.py news --country US",
+        ]
+        with patch("goodmorning.cli.main", side_effect=fake_cli):
+            results = briefing_job.run_reads(commands)
+        self.assertEqual([r["command"] for r in results], commands)
+        self.assertEqual([r["output"] for r in results], [{"tag": "GB"}, {"tag": "US"}])
+        self.assertEqual([r["exit"] for r in results], [0, 0])
+
+
 if __name__ == "__main__":
     unittest.main()

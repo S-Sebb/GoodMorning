@@ -1226,13 +1226,7 @@ class TaxonomyTests(unittest.TestCase):
             "publish",
             {"position": 1, "section": ["news", [["p", "News unavailable."]]]},
         )
-        act(
-            self.root,
-            job["id"],
-            "ses_test",
-            "publish",
-            {"position": 2, "section": ["schedule", [["p", "No appointments."]]]},
-        )
+        # Schedule auto-publishes; Undated action has no stored wording (fallback), so Tasks waits for the model.
         act(
             self.root,
             job["id"],
@@ -1240,7 +1234,6 @@ class TaxonomyTests(unittest.TestCase):
             "publish",
             {"position": 3, "section": ["tasks", [self.view()["blocks"]["tasks"]]]},
         )
-        act(self.root, job["id"], "ses_test", "skip", {"position": 4})
         # The morning headline is written last; until then the page shows a placeholder that is never saved.
         app = BrowserApp(
             self.root,
@@ -1295,9 +1288,6 @@ class TaxonomyTests(unittest.TestCase):
             (
                 ["weather", [["p", "Weather unavailable."]]],
                 ["news", [["p", "News unavailable."]]],
-                ["schedule", [["p", "No appointments."]]],
-                ["tasks", [["p", "Nothing due."]]],
-                ["attention", [self.view()["blocks"]["attention"]]],
             )
         ):
             act(
@@ -1307,6 +1297,7 @@ class TaxonomyTests(unittest.TestCase):
                 "publish",
                 {"position": position, "section": section},
             )
+        # Schedule and Reminders auto-publish (empty Tasks auto-skips), putting the idea row on the live preview.
         app = BrowserApp(
             self.root,
             now=lambda: datetime(2026, 10, 13, 12, tzinfo=UTC),
@@ -1804,7 +1795,8 @@ class TaxonomyTests(unittest.TestCase):
         self.assertNotIn("tasks", result["daily"])
         self.assertNotIn("items", result)
         self.assertNotIn("feedback_tasks", result)
-        self.assertEqual(result["next"]["action"], "init")
+        self.assertEqual(result["next"]["action"], "publish")
+        self.assertEqual(result["next"]["section"][0], "weather")
 
     def test_v2_receipts_carry_one_localized_step_guide_at_a_time(self):
         app = BrowserApp(
@@ -1833,9 +1825,8 @@ class TaxonomyTests(unittest.TestCase):
             self.assertIn(contract, result["contract"])
             self.assertIn("docs/tasks.md", result["contract"])
             self.assertIn("docs/helper-inputs.md", result["contract"])
-            self.assertEqual(result["next"]["input"], {})
+            self.assertEqual(result["next"]["action"], "publish")
             self.assertNotIn("instruction", result["next"])
-            result = act(self.root, identifier, "ses_test", "init", {})
             guide = result["next"]["guide"]
             self.assertEqual(
                 result["next"]["input"],
@@ -1934,10 +1925,9 @@ class TaxonomyTests(unittest.TestCase):
                     (entry["step"], entry.get("action") or entry.get("section"))
                     for entry in log
                 ],
-                # A morning init writes no text, so it records no opening step.
+                # Auto-init in prepare advances directly to Weather without a separate init turn.
                 [
                     ("receive", "prepare"),
-                    ("receive", "init"),
                     ("collect", "weather"),
                     ("write", "weather"),
                 ]
@@ -1949,6 +1939,27 @@ class TaxonomyTests(unittest.TestCase):
             )
             self.assertEqual(result["next"]["input"]["position"], 1)
             self.assertEqual(result["next"]["input"]["section"][0], "news")
+            self.assertEqual(
+                result["next"]["input"]["section"][1],
+                [
+                    [
+                        "news",
+                        "AI",
+                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                    ],
+                    [
+                        "news",
+                        "World",
+                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                    ],
+                    [
+                        "news",
+                        "GB",
+                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        "GB",
+                    ],
+                ],
+            )
         guide = briefing_guides.guide(
             {"date": DAY},
             {"action": "publish", "section": ["tasks", "Tasks"]},
@@ -1993,15 +2004,11 @@ class TaxonomyTests(unittest.TestCase):
                 "publish",
                 {"position": position, "section": [tag, [["p", "Unavailable."]]]},
             )
-        (schedule,) = result["next"]["results"]
-        self.assertEqual((schedule["exit"], schedule["output"]["block"][0]), (0, "p"))
-        result = act(
-            self.root,
-            job["id"],
-            "ses_test",
-            "publish",
-            {"position": 2, "section": ["schedule", [schedule["output"]["block"]]]},
+        # Schedule auto-publishes after News; Buy milk has no stored wording (fallback), so Tasks waits with its read.
+        self.assertEqual(
+            [entry["section"] for entry in result["auto_published"]], ["schedule"]
         )
+        self.assertEqual(result["auto_published"][0]["blocks"][0][0], "p")
         (tasks,) = result["next"]["results"]
         self.assertEqual(
             tasks["exit"], 0
