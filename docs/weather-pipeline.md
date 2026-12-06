@@ -32,11 +32,11 @@ visible when they affect the user's decision, once and in concise language.
 - Region routing: `--region mainland-china` enables mainland China provider
   routing (CMA weather + station-first AQI); `--region global` explicitly opts
   out of mainland China routing even for CN cities or coordinates. When
-  `--region` is omitted, `profile.md`'s `region` applies only when using the
-  profile's location (so `region: global` in `profile.md` never overrides an
-  explicit CN `--city` or coordinates), and mainland China is also detected
-  automatically from geocoded country (`CN`) or Open-Meteo timezone
-  (`Asia/Shanghai`, `Asia/Urumqi`).
+  `--region` is omitted, `profile.md`'s `region: mainland-china` applies only
+  when using the profile's location (while `region: global` in `profile.md`
+  does not opt out CN cities or coordinates—use explicit CLI `--region global`
+  to opt out), and mainland China is also detected automatically from geocoded
+  country (`CN`) or Open-Meteo timezone (`Asia/Shanghai`, `Asia/Urumqi`).
 - Comma-qualified names search the city component and filter returned country
   ISO code/full English name and optional administrative region. Several matching
   coordinates or a country mismatch fail clearly; no arbitrary first result.

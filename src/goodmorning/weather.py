@@ -586,13 +586,16 @@ def openmeteo_geocode(city, timeout=TIMEOUT):
                 raise WeatherError("invalid geocoding name")
             lat, lon = number(location["latitude"]), number(location["longitude"])
             validate_coordinates(lat, lon)
-            return {
+            out = {
                 "latitude": lat,
                 "longitude": lon,
                 "city": location.get("name", city),
                 "country": location.get("country_code"),
                 "admin1": location.get("admin1"),
             }
+            if isinstance(location.get("timezone"), str) and location["timezone"]:
+                out["timezone"] = location["timezone"]
+            return out
         except (KeyError, TypeError, IndexError, AttributeError):
             raise WeatherError("invalid geocoding response") from None
     if saw_ambiguous:
@@ -1144,12 +1147,20 @@ def apply_cma(out, cma, distance_km=None):
 
 def cma_weather_dict(cma, city, lat, lon, location=None, distance_km=None):
     """Build a standalone normalized weather dict from CMA when Open-Meteo fails."""
+    loc_tz = (location or {}).get("timezone")
     tz = cma.get("timezone") or "Asia/Shanghai"
+    if isinstance(loc_tz, str) and loc_tz:
+        try:
+            ZoneInfo(loc_tz)
+            tz = loc_tz
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    observed_at, _ = _cma_local_time(cma, tz)
     out = {
         "city": city,
         "latitude": lat,
         "longitude": lon,
-        "date": cma["date"],
+        "date": observed_at[:10] if len(observed_at) >= 10 else cma["date"],
         "timezone": tz,
         "time": None,
         "provider": "cma",
@@ -1796,6 +1807,31 @@ def read(a):
     results, warnings = run_jobs(jobs)
     weather_failed = "temp_c" not in results["weather"]
     cma_entry = results.get("cma")
+    if (
+        weather_failed
+        and not isinstance(cma_entry, tuple)
+        and not china
+        and not force_global
+        and not location.get("country")
+        and 18 <= lat <= 54
+        and 73 <= lon <= 135
+    ):
+        fb_cma_results, _ = run_jobs({"cma": fetch_cma_for_coords})
+        if isinstance(fb_cma_results.get("cma"), tuple):
+            china = True
+            cma_entry = fb_cma_results["cma"]
+            results["cma"] = cma_entry
+            if a.aqi_source == "auto" and not a.day:
+                extra_results, extra_warnings = run_jobs(
+                    {"goodair": lambda: fetch_goodair_cached("Asia/Shanghai")}
+                )
+                results.update(extra_results)
+                warnings.extend(extra_warnings)
+            elif a.aqi_source == "auto" and a.day:
+                results.pop("model", None)
+                warnings = [
+                    w_msg for w_msg in warnings if not w_msg.startswith("model: ")
+                ]
     if weather_failed:
         if not isinstance(cma_entry, tuple):
             raise WeatherError("weather unavailable: " + results["weather"]["error"])

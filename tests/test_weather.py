@@ -1344,6 +1344,81 @@ class WeatherTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("weather unavailable: HTTP 503", err)
 
+        # Coordinate-only mainland China request also falls back to CMA when Open-Meteo fails,
+        # unless --region global explicitly opts out.
+        code, text, _ = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--json",
+            "--no-cache",
+            provider=provider,
+        )
+        self.assertEqual(code, 0)
+        coord_out = json.loads(text)
+        self.assertEqual(coord_out["provider"], "cma")
+        self.assertEqual(coord_out["station"]["id"], "58367")
+        self.assertEqual(coord_out["aqi"]["source"], "goodair-station")
+        self.assertIn("weather: HTTP 503", coord_out["warnings"])
+
+        code, _, err = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--region",
+            "global",
+            "--no-cache",
+            provider=provider,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("weather unavailable: HTTP 503", err)
+
+        # Named Xinjiang fallback preserves geocoded Asia/Urumqi timezone for local time and day/night condition.
+        xinjiang_now = datetime(2026, 10, 9, 11, 30, tzinfo=UTC).timestamp()
+        base_urumqi = self._china_provider(
+            fail_openmeteo=True,
+            cma_last_update="2026/10/09 19:30",
+            cma_day_code=0,
+            cma_night_code=2,
+            goodair_overrides={"measured_at": "2026-10-09T11:00:00.000Z"},
+        )
+
+        def urumqi_provider(url, **kwargs):
+            if "geocoding" in url:
+                self.calls.append(url)
+                return {
+                    "results": [
+                        {
+                            "latitude": 43.79,
+                            "longitude": 87.65,
+                            "name": "Urumqi",
+                            "country_code": "CN",
+                            "country": "China",
+                            "admin1": "Xinjiang",
+                            "timezone": "Asia/Urumqi",
+                        }
+                    ]
+                }
+            return base_urumqi(url, **kwargs)
+
+        with patch.object(w.time, "time", return_value=xinjiang_now):
+            code, text, _ = self.run_cli(
+                "--city",
+                "Urumqi, CN",
+                "--json",
+                "--no-cache",
+                provider=urumqi_provider,
+            )
+        self.assertEqual(code, 0)
+        u_out = json.loads(text)
+        self.assertEqual(u_out["provider"], "cma")
+        self.assertEqual(u_out["timezone"], "Asia/Urumqi")
+        self.assertEqual(u_out["time"], "2026-10-09T17:30")
+        self.assertEqual(u_out["station"]["observed_at"], "2026-10-09T17:30")
+        self.assertEqual(u_out["condition"], "clear")
+
     def test_china_tomorrow_with_frame_tags_openmeteo_and_omits_cams_for_coords_too(
         self,
     ):
