@@ -850,8 +850,9 @@ class DocumentTests(unittest.TestCase):
             )
 
     def test_glance_bands_strips_and_stories_the_page_can_balance(self):
-        """Weather with its chart spans the page, a one-line section is a strip, the night fades rather than ending in
-        an edge, and only stories Show all can bring back may be hidden to even the columns (#426)."""
+        """Weather with its chart spans the page, a one-line section is a strip, the chart shows degree ticks on
+        the y-axis without night shading, and only stories Show all can bring back may be hidden to even the
+        columns (#426)."""
         doc = document()
         doc["sections"][0][1][0].append(self.weather_frame())
         doc["sections"].append(["schedule", [["p", "No saved appointments today."]]])
@@ -864,12 +865,13 @@ class DocumentTests(unittest.TestCase):
         strips = band[1].split('<div class="glance-row">', 1)[0]
         self.assertIn("No saved appointments today.", strips)
         self.assertNotIn("A long note.", strips)
-        night = re.findall(
-            r'<stop class="wx-night-stop" offset="([\d.]+)" stop-opacity="(\d)"', page
-        )
+        self.assertNotIn("wx-night", page)
+        self.assertIn('class="wx-yaxis showers"', page)
         self.assertEqual(
-            [dark for _, dark in night], ["1", "1", "0", "0", "1", "1"]
-        )  # dark, fading at 07:36 and 17:53
+            re.findall(r'<span class="wx-ytick [^"]+">([^<]+)</span>', page),
+            ["14°", "12°", "10°"],
+        )
+        self.assertEqual(page.count('class="wx-grid"'), 3)
         stories = lambda count: [
             [
                 "news",
