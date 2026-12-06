@@ -1024,6 +1024,284 @@ class WeatherTests(unittest.TestCase):
         ):
             w.fetch_aqi_openmeteo(0, 0)
 
+    def _china_provider(
+        self,
+        *,
+        fail_goodair=False,
+        fail_cma=False,
+        alarms=None,
+        goodair_overrides=None,
+    ):
+        # 2026-10-09T09:00Z is 2026-10-09T17:00+08:00 in Asia/Shanghai.
+        sh_times = [f"2026-10-{9 + h // 24:02d}T{h % 24:02d}:00" for h in range(48)]
+
+        def provider(url, **kwargs):
+            self.calls.append(url)
+            if "geocoding" in url:
+                return {
+                    "results": [
+                        {
+                            "latitude": 31.23,
+                            "longitude": 121.47,
+                            "name": "上海",
+                            "country_code": "CN",
+                            "country": "中国",
+                            "admin1": "上海市",
+                        }
+                    ]
+                }
+            if "weather.cma.cn/api/map/weather" in url:
+                if fail_cma:
+                    raise w.WeatherError("HTTP 503")
+                return {
+                    "code": 0,
+                    "data": {
+                        "city": [
+                            ["58367", "徐家汇", "中国", 1, 31.19, 121.43],
+                            ["54433", "朝阳", "中国", 1, 39.95, 116.50],
+                        ]
+                    },
+                }
+            if "weather.cma.cn/api/weather/view" in url:
+                if fail_cma:
+                    raise w.WeatherError("HTTP 503")
+                return {
+                    "code": 0,
+                    "data": {
+                        "location": {
+                            "id": "58367",
+                            "name": "徐家汇",
+                            "path": "中国, 上海, 徐家汇",
+                        },
+                        "lastUpdate": "2026/10/09 16:45",
+                        "now": {
+                            "temperature": 20.4,
+                            "humidity": 89.0,
+                            "precipitation": 0.0,
+                        },
+                        "daily": [
+                            {
+                                "date": "2026/10/09",
+                                "low": 17.0,
+                                "high": 27.0,
+                                "dayCode": 7,
+                                "dayText": "小雨",
+                                "nightCode": 2,
+                                "nightText": "阴",
+                            },
+                            {
+                                "date": "2026/10/10",
+                                "low": 11.0,
+                                "high": 22.0,
+                                "dayCode": 2,
+                                "dayText": "阴",
+                                "nightCode": 7,
+                                "nightText": "小雨",
+                            },
+                        ],
+                        "alarm": alarms or [],
+                    },
+                }
+            if "goodairapp.com/api/v1/near" in url:
+                if fail_goodair:
+                    raise w.WeatherError("HTTP 503")
+                payload = {
+                    "found": True,
+                    "distance_km": 6,
+                    "city": "Shanghai",
+                    "region": "China",
+                    "aqi": 34,
+                    "scale": "China AQI",
+                    "us_aqi": 77,
+                    "main_pollutant": "PM2.5",
+                    "stations": 19,
+                    "measured_at": "2026-10-09T08:00:00.000Z",
+                    "url": "https://goodairapp.com/air-quality/china/shanghai/",
+                }
+                if goodair_overrides:
+                    payload.update(goodair_overrides)
+                return payload
+            if "waqi" in url:
+                return {
+                    "status": "ok",
+                    "data": {
+                        "aqi": 74,
+                        "time": {"iso": "2026-10-09T16:00:00+08:00"},
+                        "iaqi": {"pm25": {"v": 74}},
+                        "city": {
+                            "name": "Shanghai (上海)",
+                            "url": "https://aqicn.org/city/shanghai",
+                        },
+                        "attributions": [
+                            {
+                                "name": "Shanghai Environment Monitoring Center",
+                                "url": "https://sthj.sh.gov.cn/",
+                            }
+                        ],
+                    },
+                }
+            if "air-quality" in url:
+                return {
+                    "timezone": "Asia/Shanghai",
+                    "current": {
+                        "time": "2026-10-09T17:00",
+                        "us_aqi": 158,
+                        "european_aqi": 110,
+                        "pm2_5": 125.0,
+                        "ozone": 12.0,
+                    },
+                    "hourly": {"time": sh_times, "us_aqi": [158] * 48},
+                }
+            return {
+                "timezone": "Asia/Shanghai",
+                "current": {
+                    "time": "2026-10-09T17:00",
+                    "temperature_2m": 23.0,
+                    "weather_code": 0,
+                },
+                "daily": {
+                    "time": ["2026-10-09", "2026-10-10"],
+                    "temperature_2m_min": [18.0, 14.0],
+                    "temperature_2m_max": [29.0, 27.0],
+                    "weather_code": [95, 3],
+                    "precipitation_probability_max": [47, 25],
+                    "rain_sum": [1.8, 0.0],
+                    "showers_sum": [0.0, 0.0],
+                    "snowfall_sum": [0.0, 0.0],
+                    "sunrise": ["2026-10-09T06:38", "2026-10-10T06:39"],
+                    "sunset": ["2026-10-09T16:51", "2026-10-10T16:51"],
+                },
+                "hourly": {
+                    "time": sh_times,
+                    "temperature_2m": [20.0 + (h % 12) * 0.5 for h in range(48)],
+                    "precipitation_probability": [
+                        47 if h == 20 else 10 for h in range(48)
+                    ],
+                },
+            }
+
+        return provider
+
+    def test_china_prefers_cma_and_goodair_over_cams_and_keeps_truthful_frame(self):
+        provider = self._china_provider(
+            alarms=[
+                {
+                    "title": "上海市气象台发布大雾黄色预警",
+                    "signaltype": "大雾",
+                    "signallevel": "黄色",
+                }
+            ]
+        )
+        code, text, _ = self.run_cli(
+            "--city", "上海, 上海市, CN", "--json", provider=provider
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        # Never calls CAMS when ground-station AQI succeeds.
+        self.assertFalse(any("air-quality" in url for url in self.calls))
+        # Weather anchored to CMA ground station observation and daily forecast.
+        self.assertEqual(out["provider"], "cma+open-meteo")
+        self.assertEqual(out["temp_c"], 20.4)
+        self.assertEqual((out["temp_min_c"], out["temp_max_c"]), (17.0, 27.0))
+        self.assertEqual(out["rain"], "yes")
+        self.assertIn("take umbrella", out["advice"])
+        self.assertEqual(out["station"]["id"], "58367")
+        self.assertEqual(out["alarms"][0]["title"], "上海市气象台发布大雾黄色预警")
+        # Ground-station AQI from Good Air / CNEMC with both US and China AQI.
+        self.assertEqual(out["aqi"]["source"], "goodair-station")
+        self.assertEqual(out["aqi"]["us_aqi"], 77)
+        self.assertEqual(out["aqi"]["china_aqi"], 34)
+        # Frame keeps live station reading in air_now and never fabricates CAMS hourly AQI.
+        frame = out["frame"]
+        self.assertEqual(frame["air_now"], {"us": 77, "cn": 34})
+        self.assertTrue(all(row[2] is None for row in frame["hours"]))
+        self.assertEqual(
+            frame["links"]["air"], "https://goodairapp.com/air-quality/china/shanghai/"
+        )
+        self.assertEqual(frame["as_of"]["air"], ["16:00", False])
+        # Brief text stays consistent (never "dry ... take umbrella") and surfaces CMA + Good Air.
+        summary = w.brief(out)
+        self.assertIn("light rain forecast by CMA", summary)
+        self.assertIn("CMA official daily: 17..27C, light rain (小雨 / 阴)", summary)
+        self.assertIn("Alert: 上海市气象台发布大雾黄色预警", summary)
+        self.assertIn(
+            "AQI US 77 moderate (China AQI 34) [Good Air / CNEMC station; 16:00]",
+            summary,
+        )
+
+    def test_china_prefers_waqi_over_goodair_when_token_is_set(self):
+        os.environ["WAQI_TOKEN"] = "fake-test-token"
+        code, text, _ = self.run_cli(
+            "--city", "上海, 上海市, CN", "--json", provider=self._china_provider()
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["aqi"]["source"], "waqi-station")
+        self.assertEqual(out["aqi"]["us_aqi"], 74)
+        self.assertEqual(out["frame"]["air_now"], {"us": 74})
+        self.assertTrue(all(row[2] is None for row in out["frame"]["hours"]))
+        self.assertEqual(
+            out["frame"]["links"]["air"], "https://aqicn.org/city/shanghai"
+        )
+
+    def test_china_falls_back_to_cams_only_when_station_sources_fail(self):
+        code, text, _ = self.run_cli(
+            "--city",
+            "上海, 上海市, CN",
+            "--json",
+            provider=self._china_provider(fail_goodair=True, fail_cma=True),
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "open-meteo")
+        self.assertEqual(out["aqi"]["source"], "open-meteo/cams-model")
+        self.assertEqual(out["aqi"]["us_aqi"], 158)
+        self.assertTrue(any(w_msg.startswith("goodair:") for w_msg in out["warnings"]))
+        self.assertTrue(any(w_msg.startswith("cma:") for w_msg in out["warnings"]))
+
+    def test_goodair_validation_rejects_stale_missing_or_distant_readings(self):
+        for overrides in (
+            {"found": False},
+            {"distance_km": 120},
+            {"measured_at": None},
+            {"measured_at": "2026-10-08T08:00:00.000Z"},
+            {"us_aqi": None},
+        ):
+            payload = {
+                "found": True,
+                "distance_km": 6,
+                "city": "Shanghai",
+                "region": "China",
+                "aqi": 34,
+                "scale": "China AQI",
+                "us_aqi": 77,
+                "measured_at": "2026-10-09T08:00:00.000Z",
+                "url": "https://goodairapp.com/air-quality/china/shanghai/",
+                **overrides,
+            }
+            with (
+                patch.object(w, "http_get_json", return_value=payload),
+                self.assertRaises(w.WeatherError),
+            ):
+                w.fetch_aqi_goodair(31.23, 121.47)
+
+    def test_china_coordinates_without_city_detect_mainland_china_via_timezone(self):
+        code, text, _ = self.run_cli(
+            "--lat",
+            "31.23",
+            "--lon",
+            "121.47",
+            "--city",
+            "Shanghai",
+            "--json",
+            provider=self._china_provider(),
+        )
+        self.assertEqual(code, 0)
+        out = json.loads(text)
+        self.assertEqual(out["provider"], "cma+open-meteo")
+        self.assertEqual(out["aqi"]["source"], "goodair-station")
+        self.assertEqual(out["frame"]["air_now"], {"us": 77, "cn": 34})
+
 
 if __name__ == "__main__":
     unittest.main()

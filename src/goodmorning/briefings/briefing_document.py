@@ -123,9 +123,17 @@ AQI_LEVELS = (
 )
 
 
+def air_source_name(url):
+    if "goodairapp.com" in url:
+        return "Good Air"
+    if "open-meteo.com" in url:
+        return "CAMS"
+    return "WAQI"
+
+
 def weather_frame(value, path):
     """The code-owned hourly frame weather.py attached to a weather block."""
-    if not isinstance(value, dict) or set(value) - {"as_of"} != {
+    if not isinstance(value, dict) or set(value) - {"as_of", "air_now"} != {
         "start",
         "past",
         "hours",
@@ -135,6 +143,20 @@ def weather_frame(value, path):
         "links",
     }:
         fail(path, "invalid weather frame")
+    if "air_now" in value:
+        now_air = value["air_now"]
+        if (
+            not isinstance(now_air, dict)
+            or not set(now_air).issubset({"us", "cn"})
+            or "us" not in now_air
+            or type(now_air["us"]) is not int
+            or not 0 <= now_air["us"] <= 999
+            or (
+                "cn" in now_air
+                and (type(now_air["cn"]) is not int or not 0 <= now_air["cn"] <= 999)
+            )
+        ):
+            fail(path + ".air_now", "invalid current AQI")
     if "as_of" in value:
         stamp = lambda v: (
             v is None
@@ -213,8 +235,9 @@ def hours_ahead(frame):
 
 
 def aqi_level(frame):
-    """Index into AQI_LEVELS for the worst hour still ahead."""
-    worst = max(a for _, _, a in hours_ahead(frame) if a is not None)
+    """Index into AQI_LEVELS for the worst hour still ahead, or the live station reading."""
+    values = [a for _, _, a in hours_ahead(frame) if a is not None]
+    worst = max(values) if values else frame["air_now"]["us"]
     return next(index for index, (limit, _) in enumerate(AQI_LEVELS) if worst <= limit)
 
 
@@ -274,6 +297,14 @@ def weather_summary(card, frame, say=ui.ui):
         return say(level), say(
             "AQI {span} overnight" if late else "AQI {span} through the day", span=span
         )
+    if card == "air" and frame.get("air_now"):
+        now_air = frame["air_now"]
+        level = AQI_LEVELS[aqi_level(frame)][1]
+        if "cn" in now_air:
+            return say(level), say(
+                "US AQI {us} · China AQI {cn}", us=now_air["us"], cn=now_air["cn"]
+            )
+        return say(level), say("AQI {value} now", value=now_air["us"])
     return None
 
 
@@ -2111,19 +2142,16 @@ def render_block(value, images, briefing_date=None):
                     "Couldn't refresh · as of {time}" if stamp[1] else "As of {time}"
                 )
                 metric += f'<p class="weather-asof{" stale" if stamp[1] else ""}">{ui.ui(words, time=stamp[0])}</p>'
+            has_air = bool(
+                frame and (frame["hours"][0][2] is not None or frame.get("air_now"))
+            )
             if (
                 frame
                 and card in ("temperature", "precipitation", "air")
-                and (card != "air" or frame["hours"][0][2] is not None or stamp)
+                and (card != "air" or has_air or stamp)
             ):
                 url = frame["links"]["air" if card == "air" else "forecast"]
-                name = (
-                    "Open-Meteo"
-                    if card != "air"
-                    else "WAQI"
-                    if "open-meteo.com" not in url
-                    else "CAMS"
-                )
+                name = "Open-Meteo" if card != "air" else air_source_name(url)
                 purpose = ui.text(
                     "Air quality source: {name}"
                     if card == "air"
@@ -2138,7 +2166,7 @@ def render_block(value, images, briefing_date=None):
             # A dot in the usual AQI colour; the level word beside it says the same thing.
             dot = (
                 f'<span class="aqi-dot aqi-{aqi_level(frame)}" aria-hidden="true"></span>'
-                if card == "air" and frame and frame["hours"][0][2] is not None
+                if card == "air" and has_air
                 else ""
             )
             cards.append(

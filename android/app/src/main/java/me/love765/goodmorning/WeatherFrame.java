@@ -23,6 +23,9 @@ final class WeatherFrame {
     final int[] rain = new int[HOURS];
     /** Null when the server had no hourly air quality. */
     final int[] air;
+    /** Live station AQI when no hourly air forecast is attached (US AQI, plus optional China AQI). */
+    final Integer airNowUs;
+    final Integer airNowCn;
     /** Sunrise and sunset as hours from the start; true marks a sunrise. */
     final double[] sun;
     final boolean[] sunrise;
@@ -41,6 +44,14 @@ final class WeatherFrame {
             temp[i] = row.getDouble(0);
             rain[i] = row.getInt(1);
             if (hasAir) air[i] = row.getInt(2);
+        }
+        JSONObject airNow = frame.optJSONObject("air_now");
+        if (airNow != null && !airNow.isNull("us")) {
+            airNowUs = airNow.getInt("us");
+            airNowCn = airNow.has("cn") && !airNow.isNull("cn") ? airNow.getInt("cn") : null;
+        } else {
+            airNowUs = null;
+            airNowCn = null;
         }
         JSONArray marks = frame.getJSONArray("sun");
         sun = new double[marks.length()];
@@ -112,19 +123,25 @@ final class WeatherFrame {
         return -1;
     }
 
+    boolean hasAir() {
+        return air != null || airNowUs != null;
+    }
+
     int airLow(int past) {
+        if (air == null) return airNowUs;
         int value = Integer.MAX_VALUE;
         for (int i = past; i < HOURS; i++) value = Math.min(value, air[i]);
         return value;
     }
 
     int airHigh(int past) {
+        if (air == null) return airNowUs;
         int value = 0;
         for (int i = past; i < HOURS; i++) value = Math.max(value, air[i]);
         return value;
     }
 
-    /** 0 good … 5 hazardous, from the worst hour ahead. */
+    /** 0 good … 5 hazardous, from the worst hour ahead (or the live station reading). */
     int airLevel(int past) {
         int high = airHigh(past);
         int level = 0;
