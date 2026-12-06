@@ -988,12 +988,15 @@ class DocumentTests(unittest.TestCase):
         page = web.edition(parsed, DATE, "gm", {"gm": True})
         for expected in (
             'data-ui-text="Moderate">Moderate</bdi>',
-            'data-ui-text="US 77 · CN 34">US 77 · CN 34</bdi>',
+            '<span class="wx-aqi-scales"><span class="wx-aqi-pair"><bdi lang="en" data-ui-text="US 77">US 77</bdi></span><span class="wx-aqi-sep" aria-hidden="true"> · </span><span class="wx-aqi-pair"><bdi lang="en" data-ui-text="CN 34">CN 34</bdi></span></span>',
             'href="https://goodairapp.com/air-quality/china/shanghai/"',
             'aria-label="Source: Good Air · 08:00"',
             'class="aqi-dot aqi-1" aria-hidden="true"',
         ):
             self.assertIn(expected, page)
+        self.assertNotIn(
+            "style=", page.split("wx-stats", 1)[1].split("</section>", 1)[0]
+        )
         self.assertEqual(
             native.weather_summary("air", frame, ui.text),
             ("Moderate", "US AQI 77 · China AQI 34"),
@@ -1001,8 +1004,16 @@ class DocumentTests(unittest.TestCase):
         token = ui.CURRENT.set("zh-CN")
         try:
             zh_page = web.edition(parsed, DATE, "gm", {"gm": True})
-            self.assertIn("美标 77 · 国标 34", zh_page)
+            self.assertIn(
+                '<span class="wx-aqi-pair"><bdi lang="zh-CN" data-ui-text="US 77">美标 77</bdi></span>'
+                '<span class="wx-aqi-sep" aria-hidden="true"> · </span>'
+                '<span class="wx-aqi-pair"><bdi lang="zh-CN" data-ui-text="CN 34">国标 34</bdi></span>',
+                zh_page,
+            )
             self.assertIn("来源：Good Air · 08:00", zh_page)
+            self.assertNotIn(
+                "style=", zh_page.split("wx-stats", 1)[1].split("</section>", 1)[0]
+            )
         finally:
             ui.CURRENT.reset(token)
         # Reject invalid air_now shapes.
@@ -1010,6 +1021,70 @@ class DocumentTests(unittest.TestCase):
         bad["air_now"] = {"us": -1}
         with self.assertRaises(ValueError):
             native.weather_frame(bad, "test.frame")
+
+    def test_cma_enriched_dry_frame_stays_consistent_with_headline_facts(self):
+        from goodmorning import weather as wx
+
+        frame = self.weather_frame(air=None)
+        for hour in frame["hours"]:
+            hour[1] = 35  # Dry hourly frame (< 50%), even if CMA daily mentions rain.
+        out = {
+            "city": "上海",
+            "date": "2034-03-17",
+            "timezone": "Asia/Shanghai",
+            "time": "2034-03-17T08:00",
+            "temp_c": 20.0,
+            "temp_min_c": 10.0,
+            "temp_max_c": 14.0,
+            "rain": "no",
+            "snow": False,
+            "condition": "clear",
+            "daily_condition": "clear",
+            "advice": "",
+            "provider": "open-meteo",
+            "hourly": {"time": [], "temp": [], "prob": []},
+            "cache_state": "live",
+            "aqi": None,
+            "aqi_source": "off",
+            "warnings": [],
+        }
+        cma = {
+            "station_id": "58367",
+            "station_name": "徐家汇",
+            "url": "https://weather.cma.cn/web/weather/58367.html",
+            "date": "2034-03-17",
+            "timezone": "Asia/Shanghai",
+            "time": "2034-03-17T07:45",
+            "temp_c": 12.0,
+            "daily": [
+                {
+                    "date": "2034-03-17",
+                    "low": 9.0,
+                    "high": 15.0,
+                    "day_wmo": 61,
+                    "night_wmo": 2,
+                    "wmo": 61,
+                    "day_text": "小雨",
+                    "night_text": "阴",
+                    "rain": True,
+                    "snow": False,
+                    "storm": False,
+                }
+            ],
+            "alarms": [],
+        }
+        wx.apply_cma(out, cma)
+        wx.apply_frame(out, frame)
+        self.assertEqual(out["rain"], "no")
+        self.assertNotIn("umbrella", out["advice"])
+        self.assertIn("dry (rain chance up to 35%)", wx.brief(out))
+        doc = document()
+        doc["opening"] = "Dry day ahead in Shanghai, up to 14°C."
+        doc["sections"][0][1][0].append(frame)
+        native.headline_facts(doc)
+        doc["opening"] = "Rain expected today, bring an umbrella."
+        with self.assertRaises(ValueError):
+            native.headline_facts(doc)
 
     def test_code_writes_morning_card_values_and_their_times(self):
         from goodmorning.web import language as ui

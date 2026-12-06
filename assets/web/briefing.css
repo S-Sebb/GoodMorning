@@ -1072,6 +1072,8 @@ html[data-edition="gn"] .wx-stat.aqi.level-1 { --tile-bg: #38331f; --tile-ink: #
 .wx-big:lang(zh) { font-family: Georgia, var(--cn-sans, sans-serif); }
 .wx-stat.long .wx-big { font-size: clamp(14px, 13.5cqi, 21px); line-height: 1.2; white-space: normal; overflow-wrap: anywhere; }
 .wx-status { font-size: 13px; line-height: 1.35; font-weight: 400; min-width: 0; overflow-wrap: anywhere; }
+.wx-aqi-scales { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: .3em; }
+.wx-aqi-pair { white-space: nowrap; }
 .wx-chart.combined { margin: 0; padding: 12px 18px 10px 12px; border-radius: 16px; background: var(--surface); border: 1px solid var(--card2-line);
   display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 6px;
   --wx-line: #d47926; --wx-temp: #f0a44b; --wx-val: #944e12; }
@@ -1301,10 +1303,15 @@ article ~ .app-card { max-width: 640px; margin: 28px auto 24px; }
   .glance-band .weather .wx-stat.long .wx-big { font-size: clamp(13px, 12.5cqi, 19px); }
   .glance-band .weather .wx-status { font-size: 12.5px; }
 }
-/* Tight KPI tiles drop the redundant leading icon so words like Precipitation never split mid-word. */
+/* Tight KPI tiles drop the redundant leading icon so words like Precipitation never split mid-word,
+   and stack US/CN AQI pairs cleanly onto two lines with no dangling separator. */
 @container wx-stat (max-width: 132px) {
   .glance-band .weather .wx-label, .wx-label { gap: 2px; font-size: 9.5px; letter-spacing: 0; }
   .glance-band .weather .wx-label > .data-icon, .wx-label > .data-icon { display: none; }
+}
+@container wx-stat (max-width: 124px) {
+  .wx-aqi-scales { display: grid; gap: 1px; }
+  .wx-aqi-sep { display: none; }
 }
 .app-card > div { min-width: 0; }
 @media (max-width: 480px) { .app-card-art { width: 44px; height: 77px; } .app-card { gap: 12px; padding: 16px; } .app-card-download { white-space: normal; text-align: center; } }

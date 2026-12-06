@@ -770,6 +770,8 @@
   "AQI {value} now": "当前 AQI {value}",
   "US AQI {us} · China AQI {cn}": "美标 {us} · 国标 {cn}",
   "US {us} · CN {cn}": "美标 {us} · 国标 {cn}",
+  "US {value}": "美标 {value}",
+  "CN {value}": "国标 {value}",
   "This morning": "上午",
   "This afternoon": "下午",
   "This evening": "晚上",

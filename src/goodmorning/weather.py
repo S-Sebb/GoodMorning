@@ -1054,19 +1054,42 @@ def fetch_cma_weather(station_id, timeout=TIMEOUT):
     }
 
 
+def _cma_local_time(cma, target_zone):
+    """Convert CMA's Asia/Shanghai observation timestamp into target_zone."""
+    cma_zone_name = cma.get("timezone") or "Asia/Shanghai"
+    try:
+        src_zone = ZoneInfo(cma_zone_name)
+        dst_zone = ZoneInfo(target_zone or cma_zone_name)
+        obs = datetime.fromisoformat(cma["time"])
+        if obs.tzinfo is None:
+            obs = obs.replace(tzinfo=src_zone)
+        local_obs = obs.astimezone(dst_zone)
+        return local_obs.strftime("%Y-%m-%dT%H:%M"), local_obs.hour
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        raw = str(cma.get("time") or "")
+        return raw, int(raw[11:13]) if len(raw) >= 13 and raw[11:13].isdigit() else 12
+
+
 def apply_cma(out, cma, distance_km=None):
-    """Anchor a mainland-China weather read to official CMA station observations and daily forecasts."""
-    today = cma["daily"][0]
+    """Enrich a mainland-China weather read with official CMA station observations and daily forecasts."""
+    target_zone = out.get("timezone") or cma.get("timezone") or "Asia/Shanghai"
+    observed_at, hour = _cma_local_time(cma, target_zone)
+    today = next(
+        (entry for entry in cma["daily"] if entry["date"] == out.get("date")),
+        cma["daily"][0],
+    )
+    has_hourly = bool(out.get("hourly"))
     out["temp_c"] = cma["temp_c"]
-    out["time"] = cma["time"]
+    if not out.get("time"):
+        out["time"] = observed_at
     out["temp_min_c"] = today["low"]
     out["temp_max_c"] = today["high"]
     if cma.get("humidity_pct") is not None:
         out["humidity_pct"] = cma["humidity_pct"]
-    out["snow"] = today["snow"]
-    out["rain"] = "yes" if (today["rain"] and not today["snow"]) else "no"
+    if not has_hourly:
+        out["snow"] = today["snow"]
+    out["rain"] = "yes" if (today["rain"] and not out.get("snow")) else "no"
     out["daily_condition"] = WMO_TEXT.get(today["wmo"], "unknown")
-    hour = int(cma["time"][11:13])
     current_wmo = (
         today["wmo"]
         if (cma.get("precip_now_mm") or 0) > 0
@@ -1079,14 +1102,18 @@ def apply_cma(out, cma, distance_km=None):
         )
     )
     out["condition"] = WMO_TEXT.get(current_wmo, out.get("condition") or "unknown")
-    out["provider"] = "cma+open-meteo" if out.get("hourly") else "cma"
-    out["station"] = {
+    out["provider"] = "cma+open-meteo" if has_hourly else "cma"
+    station = {
         "id": cma["station_id"],
         "name": cma["station_name"],
         "path": cma.get("station_path"),
         "distance_km": round(distance_km, 1) if distance_km is not None else None,
         "url": cma["url"],
+        "observed_at": observed_at,
     }
+    if cma.get("cache_state"):
+        station["cache_state"] = cma["cache_state"]
+    out["station"] = station
     out["cma_forecast"] = {
         "low": today["low"],
         "high": today["high"],
@@ -1095,10 +1122,11 @@ def apply_cma(out, cma, distance_km=None):
         "rain": today["rain"],
         "snow": today["snow"],
     }
-    if cma.get("alarms"):
-        out["alarms"] = cma["alarms"]
+    out["alarms"] = list(cma.get("alarms") or [])
     days = dict(out.get("days") or {})
     for entry in cma["daily"]:
+        if has_hourly and entry["date"] in days:
+            continue
         existing = days.get(entry["date"])
         existing_prob = (
             existing[4] if isinstance(existing, list) and len(existing) > 4 else None
@@ -1112,6 +1140,29 @@ def apply_cma(out, cma, distance_km=None):
         ]
     out["days"] = days
     out["advice"] = build_advice(out["temp_c"], out["rain"] == "yes", snow=out["snow"])
+
+
+def cma_weather_dict(cma, city, lat, lon, location=None, distance_km=None):
+    """Build a standalone normalized weather dict from CMA when Open-Meteo fails."""
+    tz = cma.get("timezone") or "Asia/Shanghai"
+    out = {
+        "city": city,
+        "latitude": lat,
+        "longitude": lon,
+        "date": cma["date"],
+        "timezone": tz,
+        "time": None,
+        "provider": "cma",
+        "cache_state": cma.get("cache_state", "live"),
+        "fetched_at": cma.get("fetched_at"),
+        "aqi": None,
+        "hourly": None,
+    }
+    if location and location.get("country"):
+        out["country"] = location["country"]
+        out["admin1"] = location.get("admin1")
+    apply_cma(out, cma, distance_km)
+    return out
 
 
 def validate_coordinates(lat, lon):
@@ -1267,8 +1318,9 @@ def frame_ahead(frame):
 def apply_frame(out, frame):
     """Judge rain and advice from the hours ahead, not hours that already passed."""
     ahead = frame_ahead(frame)
-    cma_rain = bool((out.get("cma_forecast") or {}).get("rain")) and not out.get("snow")
-    rain = (ahead["rain_from"] is not None or cma_rain) and not out.get("snow")
+    wet_ahead = ahead["rain_from"] is not None
+    snow = bool(out.get("snow")) and wet_ahead
+    rain = wet_ahead and not snow
     later = (
         ahead["rain_from"]
         if ahead["rain_from"] is not None and ahead["rain_from"] != ahead["from"]
@@ -1279,14 +1331,10 @@ def apply_frame(out, frame):
         ahead=ahead,
         rain="yes" if rain else "no",
         precip_prob_pct=ahead["rain_peak_pct"],
-        advice=build_advice(out["temp_c"], rain, snow=out.get("snow"), rain_from=later),
+        advice=build_advice(out["temp_c"], rain, snow=snow, rain_from=later),
     )
     # The current code can show model drizzle in an hour the frame calls dry; the hours ahead are the one precipitation source.
-    if (
-        not cma_rain
-        and ahead["rain_from"] != ahead["from"]
-        and out["condition"] in PRECIP_TEXT
-    ):
+    if ahead["rain_from"] != ahead["from"] and out["condition"] in PRECIP_TEXT:
         out["condition"] = None
     stamp_frame(out, frame)
 
@@ -1434,13 +1482,11 @@ def brief(out):
             words[key] for key in ("compare", "alert") if words[key]
         ]
         tomorrow_tag = (
-            f"[CMA · {cma_station['name']} / Open-Meteo]"
-            if cma_station and out.get("frame")
-            else f"[CMA · {cma_station['name']}]"
-            if cma_station
+            f"[CMA · {cma_station['name']}]"
+            if cma_station and not out.get("frame")
             else "[Open-Meteo]"
         )
-        return (
+        lines = [
             f"{out['city']} tomorrow ({out['day']}, "
             + ("06:00–24:00 " if out.get("frame") else "")
             + f"{out['timezone']}){stale}: {card[1]}..{card[2]}C"
@@ -1451,7 +1497,10 @@ def brief(out):
             + ", ".join(words["bring"]).lower()
             + ". "
             + tomorrow_tag
-        )
+        ]
+        if out.get("warnings"):
+            lines.append("Warning: " + "; ".join(out["warnings"]))
+        return "\n".join(lines)
     probability = out.get("precip_prob_pct")
     rain = out["rain"] + (
         f" ({fmt(probability)}% precip)" if probability is not None else ""
@@ -1467,11 +1516,7 @@ def brief(out):
         precip = out["condition"] in PRECIP_TEXT
         sky = "" if precip or not out["condition"] else out["condition"] + ", "
         if ahead["rain_from"] is None:
-            wet = (
-                f"{out.get('daily_condition') or 'rain'} forecast by CMA"
-                if (out.get("cma_forecast") or {}).get("rain") and not out.get("snow")
-                else "dry"
-            )
+            wet = "dry"
         elif ahead["rain_from"] == ahead["from"]:
             wet = (
                 "rain likely now"
@@ -1500,17 +1545,6 @@ def brief(out):
         else "[Open-Meteo]"
     )
     lines = [line + " " + provider_tag]
-    cma_fc = out.get("cma_forecast")
-    if cma_fc and out.get("ahead"):
-        cond_zh = " / ".join(
-            part for part in (cma_fc.get("day_text"), cma_fc.get("night_text")) if part
-        )
-        lines.append(
-            f"CMA official daily: {fmt(cma_fc['low'])}..{fmt(cma_fc['high'])}C, "
-            f"{out.get('daily_condition', 'unknown')}"
-            + (f" ({cond_zh})" if cond_zh else "")
-            + "."
-        )
     for alarm in out.get("alarms") or []:
         if isinstance(alarm, dict) and alarm.get("title"):
             lines.append("Alert: " + alarm["title"])
@@ -1631,8 +1665,16 @@ def read(a):
     from .runtime_files import cache_path
 
     prof_city, prof_region = parse_profile(find_profile(a.profile or None))
+    using_profile_location = (
+        a.lat is None
+        and a.lon is None
+        and not a.city
+        and not os.environ.get("GM_CITY")
+        and not os.environ.get("CITY")
+    )
     city = a.city or os.environ.get("GM_CITY") or os.environ.get("CITY") or prof_city
-    region = a.region or prof_region
+    region = a.region or (prof_region if using_profile_location else "")
+    force_global = a.region == "global"
     waqi_tok = os.environ.get("WAQI_TOKEN") or os.environ.get("WAQI_API_TOKEN", "")
     if not math.isfinite(a.timeout) or a.timeout <= 0:
         raise WeatherError("--timeout must be a positive finite number")
@@ -1661,7 +1703,9 @@ def read(a):
         )
         lat, lon, city = location["latitude"], location["longitude"], location["city"]
     key = f"{lat},{lon}"
-    china = is_mainland_china(region, location.get("country"))
+    china = (
+        False if force_global else is_mainland_china(region, location.get("country"))
+    )
 
     def fetch_cma_for_coords():
         directory = cache.get(
@@ -1739,9 +1783,8 @@ def read(a):
                         if isinstance(e, WeatherError)
                         else "invalid provider response"
                     )
-                    if name == "weather":
-                        raise WeatherError("weather unavailable: " + message) from None
                     source_name = {
+                        "weather": "open-meteo",
                         "station": "waqi-station",
                         "goodair": "goodair-station",
                         "cma": "cma",
@@ -1751,32 +1794,53 @@ def read(a):
         return batch_results, batch_warnings
 
     results, warnings = run_jobs(jobs)
-    out = results["weather"]
-    out["city"] = city  # Labels are not part of the coordinate-keyed cache.
-    out["latitude"], out["longitude"] = lat, lon
-    if location.get("country"):
-        out["country"], out["admin1"] = location["country"], location.get("admin1")
-
-    # Coordinates in mainland China passed without --city/--region are detected via Open-Meteo's timezone.
-    if not china and is_mainland_china(timezone=out.get("timezone")):
-        china = True
-        late_jobs = {"cma": fetch_cma_for_coords}
-        if a.aqi_source == "auto" and not a.day:
-            late_jobs["goodair"] = lambda: fetch_goodair_cached(
-                out.get("timezone") or "Asia/Shanghai"
-            )
-        extra_results, extra_warnings = run_jobs(late_jobs)
-        results.update(extra_results)
-        warnings.extend(extra_warnings)
-
+    weather_failed = "temp_c" not in results["weather"]
     cma_entry = results.get("cma")
-    if isinstance(cma_entry, tuple):
+    if weather_failed:
+        if not isinstance(cma_entry, tuple):
+            raise WeatherError("weather unavailable: " + results["weather"]["error"])
         cma_data, cma_dist = cma_entry
-        apply_cma(out, cma_data, cma_dist)
+        out = cma_weather_dict(cma_data, city, lat, lon, location, cma_dist)
         if cma_data.get("cache_state") == "stale":
             warnings.append(
                 "cma: using stale same-day data (" + cma_data["error"] + ")"
             )
+    else:
+        out = results["weather"]
+        out["city"] = city  # Labels are not part of the coordinate-keyed cache.
+        out["latitude"], out["longitude"] = lat, lon
+        if location.get("country"):
+            out["country"], out["admin1"] = location["country"], location.get("admin1")
+
+        # Coordinates in mainland China passed without --city/--region are detected via Open-Meteo's timezone.
+        if (
+            not force_global
+            and not china
+            and is_mainland_china(timezone=out.get("timezone"))
+        ):
+            china = True
+            late_jobs = {"cma": fetch_cma_for_coords}
+            if a.aqi_source == "auto" and not a.day:
+                late_jobs["goodair"] = lambda: fetch_goodair_cached(
+                    out.get("timezone") or "Asia/Shanghai"
+                )
+            extra_results, extra_warnings = run_jobs(late_jobs)
+            results.update(extra_results)
+            warnings.extend(extra_warnings)
+            if a.aqi_source == "auto" and a.day:
+                results.pop("model", None)
+                warnings = [
+                    w_msg for w_msg in warnings if not w_msg.startswith("model: ")
+                ]
+
+        cma_entry = results.get("cma")
+        if isinstance(cma_entry, tuple):
+            cma_data, cma_dist = cma_entry
+            apply_cma(out, cma_data, cma_dist)
+            if cma_data.get("cache_state") == "stale":
+                warnings.append(
+                    "cma: using stale same-day data (" + cma_data["error"] + ")"
+                )
 
     # For mainland China in auto mode, fall back to Open-Meteo/CAMS only if every ground-station source failed.
     if china and a.aqi_source == "auto" and not a.day:
@@ -1812,8 +1876,10 @@ def read(a):
     elif a.aqi_source == "open-meteo":
         aqi = model
     elif china:
+        if a.day:
+            aqi = None
         # Mainland China: prefer live ground-station observations (WAQI > Good Air / CNEMC) over CAMS global model.
-        if waqi and waqi.get("us_aqi") is not None:
+        elif waqi and waqi.get("us_aqi") is not None:
             aqi = {**waqi}
             if goodair:
                 aqi["goodair"] = goodair
