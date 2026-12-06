@@ -35,8 +35,8 @@ jobs:
         env:
           GM_TEST_TMPDIR: ${{ runner.temp }}/goodmorning-tests
       - run: |
-          if [ -z "$BASE" ] || git diff --name-only "$BASE...HEAD" | grep -qE '^(integrations/opencode/parked-reasoning/|tests/test_parked_reasoning\.mjs)'; then
-            node --test tests/test_parked_reasoning.mjs
+          if [ -z "$BASE" ] || git diff --name-only "$BASE...HEAD" | grep -qE '^(integrations/opencode/(parked-reasoning|no-execute)/|tests/test_(parked_reasoning|no_execute)\.mjs)'; then
+            node --test tests/test_parked_reasoning.mjs tests/test_no_execute.mjs
           fi
           if [ -z "$BASE" ] || git diff --name-only "$BASE...HEAD" | grep -qE '^(integrations/opencode/session-title/|tests/test_session_title\.mjs)'; then
             node --test tests/test_session_title.mjs

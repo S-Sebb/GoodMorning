@@ -270,16 +270,8 @@ class LetterTests(unittest.TestCase):
             },
             identifier,
         )
-        self.step(
-            "publish",
-            {
-                "position": 2,
-                "section": ["schedule", [["p", "One appointment tomorrow."]]],
-            },
-            identifier,
-        )
-        self.step("skip", {"position": 3}, identifier)
-        return self.step("skip", {"position": 4}, identifier)
+        # Schedule auto-publishes; seeded fallback tasks wait at position 3, then attention auto-skips to letter.
+        return self.step("skip", {"position": 3}, identifier)
 
     def test_the_week_comes_from_saved_records_only(self):
         self.assertEqual(
@@ -480,15 +472,7 @@ class LetterTests(unittest.TestCase):
                 ],
             },
         )
-        self.step(
-            "publish",
-            {
-                "position": 2,
-                "section": ["schedule", [["p", "One appointment tomorrow."]]],
-            },
-        )
-        self.step("skip", {"position": 3})
-        result = self.step("skip", {"position": 4})
+        result = self.step("skip", {"position": 3})
         self.assertEqual(result["next"]["section"], ["letter", "Weekly letter"])
         self.assertEqual(result["next"]["results"][0]["output"]["week"], WEEK)
         self.step("publish", {"position": 5, "letter": WORDS})

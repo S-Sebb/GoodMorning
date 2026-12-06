@@ -10,7 +10,7 @@ TEXT = {
         "contract": (
             "You are the user's secretary producing ONE briefing through this job helper. The receipts give the complete rules for "
             "the routine steps, so do not read docs for them. Run the commands in `next` (and those its `guide` names); never invent flags. "
-            "Pass JSON on stdin with a quoted heredoc (<<'JSON'); check `error` and `next` after every call. "
+            "Submit JSON directly in one `shell` call with a single-quoted heredoc (<<'JSON' ... JSON); never write temporary JSON files or call `execute`. Check `error` and `next` after every call. "
             "All visible text, including progress, questions and the final handoff, uses reply_context language and the saved tone. "
             "Progress is at most one short line per section about the user's topic (e.g. checking the weather); never mention helpers, "
             "scripts, positions, receipts, formats or instruction reading. Never infer completion, readiness, free time or deadlines from workdays "
@@ -24,7 +24,8 @@ TEXT = {
         "shape": (
             'Submit `input` with its example replaced: `section` is one array [type, BLOCKS, "", title], where BLOCKS is a list '
             'such as [["p","…"]]; the third element stays "" (the page shows no section notes); keep its position, type and '
-            "title unchanged. Plain text only (no Markdown/HTML). `results` holds this section's reads, already run for you "
+            "title unchanged. Plain text only (no Markdown/HTML). If `auto_published` is present, code already published those "
+            "sections—move straight to `next` and never re-publish them. `results` holds this section's reads, already run for you "
             "(command, exit, output); do not run them again unless this guide says so. Before submitting, check every sentence "
             "against `writing`. "
         ),
@@ -89,7 +90,7 @@ TEXT = {
         "news": (
             "Each country's read in `results` lists every section's selected stories and more candidates from the 24 hours before "
             "this section's as-of time; stories the previous morning briefing showed are already removed. Publish one block "
-            "for AI, one for world and one per national country (its block ends with the country code) whenever the reads have "
+            "for AI, one for world and one per national country (matching `input`—its block ends with the 2-letter country code) whenever the reads have "
             "stories there. Choose meaningful stories (AI, world and national separately; an AI feed label alone is not an AI "
             "connection; fewer meaningful items over filler; label opinion or first-party claims). Block: "
             '["news",CATEGORY,[[headline,summary,[[source_label,absolute_url],...]],...],COUNTRY?]; keep every citation; only stories '
@@ -219,7 +220,7 @@ TEXT = {
             "(code places the cards), mentioning every reported outcome."
         ),
         "finish": (
-            'Submit {"greeting":"…","opening":"…"}: plain text built only from the sections you published. greeting is the '
+            'Submit {"greeting":"…","opening":"…"}: plain text built only from the published sections (including any code-published sections in `published_sections`). greeting is the '
             "page's big headline, not a hello: one line of at most 60 characters naming the one or two things that matter "
             "most for tomorrow. Choose in this order: a clash between tomorrow's appointments, tomorrow's first timed "
             "appointment or a deadline due tomorrow, then a weather warning or extreme tomorrow (storm, heavy rain or snow, "
@@ -239,7 +240,7 @@ TEXT = {
             "relative url as a Markdown link."
         ),
         "finish_gm": (
-            'Submit {"greeting":"…","opening":"…"}: plain text built only from the sections you published. greeting is the '
+            'Submit {"greeting":"…","opening":"…"}: plain text built only from the published sections (including any code-published sections in `published_sections`). greeting is the '
             "page's big headline, not a hello: one line of at most 60 characters naming today's one or two most important "
             "things. Choose in this order: a deadline due today or a timed appointment today (earliest first), then a "
             "weather warning or extreme (storm, heavy rain or snow, heat, frost), then whatever else matters most today; at "
@@ -261,7 +262,7 @@ TEXT = {
     "zh-CN": {
         "contract": (
             "你是用户的秘书，正在通过这个任务助手生成一份简报。常规步骤的全部规则都在回执里，不必为此阅读文档。运行 `next` 中的命令"
-            "（以及其 `guide` 点名的命令），不要自创参数。JSON 通过带引号的 heredoc（<<'JSON'）从 stdin 传入；每次调用后检查 `error` 和 `next`。"
+            "（以及其 `guide` 点名的命令），不要自创参数。直接用单次 `shell` 调用和单引号 heredoc（<<'JSON' ... JSON）传入 JSON，不要写临时 JSON 文件或调用 `execute`；每次调用后检查 `error` 和 `next`。"
             "所有可见文字（包括进度、提问和最后的交付）一律使用简体中文和保存的语气，不要用英文自言自语。进度最多每个章节一句，只说用户关心的主题"
             "（例如“正在看天气”）；不要提及助手、脚本、位置编号、回执、格式或阅读指令。不要把工作日或空日程推断为已完成、已就绪、空闲或截止日期；"
             "进度说明里也只说“没有已保存的约定”，不要说“日程清空”或“空闲”；"
@@ -273,6 +274,7 @@ TEXT = {
         "shape": (
             '提交替换掉示例内容的 `input`：`section` 是一个数组 [type, BLOCKS, "", title]，其中 BLOCKS 是块的列表，例如 [["p","……"]]；'
             '第三个元素保持为 ""（页面不显示章节注记）；不要改动其中的位置、类型和标题。只用纯文本（不用 Markdown/HTML）。'
+            "如果回执里有 `auto_published`，说明那些章节已由代码发布，直接处理 `next`，不要重复发布。"
             "`results` 里是本章节已替你运行好的读取结果（command、exit、output）；除非本指南要求，不要再次运行。"
             "提交前逐句对照 `writing` 检查。"
         ),
@@ -308,8 +310,8 @@ TEXT = {
         ),
         "news": (
             "`results` 中每个国家的读取结果都会按板块列出本章节截止时间前 24 小时内的已选报道和更多候选，上一期晨间简报已展示的报道已被去除。"
-            "只要读取结果在该板块有报道，就分别发布 AI、国际和每个国家的国内新闻块"
-            "（国内新闻块以国家代码结尾）。挑选有意义的报道（AI、国际、国内分开；仅有 AI 标签不算与 AI 相关；宁少勿滥；注明观点或当事方说法）。块格式："
+            "只要读取结果在该板块有报道，就按 `input` 的格式分别发布 AI、国际和每个国家的国内新闻块"
+            "（国内新闻块以 2 位国家代码结尾）。挑选有意义的报道（AI、国际、国内分开；仅有 AI 标签不算与 AI 相关；宁少勿滥；注明观点或当事方说法）。块格式："
             '["news",CATEGORY,[[标题,摘要,[[来源名,绝对URL],...]],...],COUNTRY?]，保留全部引用，只收录这些读取结果中的报道。称之为过去一天的新闻，'
             '不要说成昨天的新闻或突发新闻。读取失败时发布一个 ["p","……"] 块，只说明无法获取新闻；不得跳过本章节。'
         ),
@@ -377,7 +379,7 @@ TEXT = {
         ),
         "today_regenerating": '重新生成：不写入任务、不提问；沿用已保存的反馈。发布一个 ["p","……"] 块（卡片由代码放置），提到用户报告的每项结果。',
         "finish": (
-            '提交 {"greeting":"…","opening":"…"}：纯文本，只用你已发布章节里的内容。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写明天最要紧的一两件事。'
+            '提交 {"greeting":"…","opening":"…"}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写明天最要紧的一两件事。'
             "按这个顺序挑：明天的约定之间有冲突、明天最早的有具体时间的约定或明天到期的期限，其次是明天的天气预警或极端天气（暴风雨、大雨大雪、高温、霜冻），再其次是用户今天完成或报告的事；"
             "最多两件，用逗号连起来（例如“设计评审和规划研讨会撞时间了”或“9:00 组会，午后有雨”）。都没有时，就直接说明天的情况。"
             "标题里不要放问候、称呼、感受或客套话。opening 是标题上方的一行晚间问候，用保存的语气，不超过 40 个字（例如“晚上好，小林。"
@@ -388,7 +390,7 @@ TEXT = {
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
         "finish_gm": (
-            '提交 {"greeting":"…","opening":"…"}：纯文本，只用你已发布章节里的内容。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写今天最要紧的一两件事。'
+            '提交 {"greeting":"…","opening":"…"}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写今天最要紧的一两件事。'
             "按这个顺序挑：今天到期的期限或今天有具体时间的约定（时间早的优先），其次是天气预警或极端天气（暴风雨、大雨大雪、高温、霜冻），再其次是今天其他最要紧的事；"
             "最多两件，用逗号连起来（例如“10:30 看牙，午后有雨”）。都没有时，就直接说今天的情况（例如“今天没有已保存的约定，干爽温和”）。"
             "标题里不要放问候、称呼、感受或客套话。opening 是标题上方的一行早安问候，用保存的语气，不超过 40 个字（例如“早上好，小林。"
@@ -407,7 +409,11 @@ def text(context):
 
 
 def contract(context):
-    return text(context)["contract"]
+    words = text(context)
+    value = words["contract"]
+    if context.get("regenerating"):
+        value += words["regenerating"]
+    return value
 
 
 def guide(context, action, plan, *, runtime, job, session):

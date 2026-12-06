@@ -1,6 +1,7 @@
 """One command dispatcher, with lazy imports and unchanged helper arguments."""
 
 import argparse
+import inspect
 import sys
 from importlib import import_module
 
@@ -45,9 +46,12 @@ def main(argv=None):
     if not argv or argv[0] in ("-h", "--help") or argv[0] not in COMMANDS:
         parser.parse_args(argv)
     command = argv.pop(0)
+    target = import_module("goodmorning." + COMMANDS[command]).main
+    if inspect.signature(target).parameters:
+        return target(argv) or 0
     original = sys.argv
     try:
         sys.argv = [original[0] + " " + command, *argv]
-        return import_module("goodmorning." + COMMANDS[command]).main() or 0
+        return target() or 0
     finally:
         sys.argv = original
