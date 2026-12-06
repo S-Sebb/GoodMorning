@@ -3639,6 +3639,147 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
         self.assertEqual([r["output"] for r in results], [{"tag": "GB"}, {"tag": "US"}])
         self.assertEqual([r["exit"] for r in results], [0, 0])
 
+    def test_auto_publish_validation_failure_and_read_error_fall_back_to_model(self):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.calendar.calendar_store import CalendarStore
+
+        # 601-character calendar subject fails briefing_document validation (>600 chars).
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        try:
+            cal.add(
+                {
+                    "subject": "Long meeting " + "x" * 588,
+                    "start": f"{self.DAY}T10:00:00+01:00",
+                    "end": f"{self.DAY}T11:00:00+01:00",
+                    "location": "Room A",
+                },
+                actor="test",
+                external_id="ev-oversized",
+            )
+        finally:
+            cal.close()
+
+        gm_id = "4" * 32
+        self.make_job(gm_id, "gm")
+        real_reads = briefing_job.run_reads
+
+        def offline_external(commands):
+            out = []
+            for cmd in commands:
+                if cmd.split()[2] in ("weather", "news"):
+                    out.append(
+                        {"command": cmd, "exit": 1, "output": {"error": "offline"}}
+                    )
+                else:
+                    out.extend(real_reads([cmd]))
+            return out
+
+        with patch.object(briefing_job, "run_reads", side_effect=offline_external):
+            act(self.root, gm_id, "ses_auto", "prepare")
+            act(
+                self.root,
+                gm_id,
+                "ses_auto",
+                "publish",
+                {
+                    "position": 0,
+                    "section": ["weather", [["p", "Weather unavailable."]]],
+                },
+            )
+            after_news = act(
+                self.root,
+                gm_id,
+                "ses_auto",
+                "publish",
+                {"position": 1, "section": ["news", [["p", "News unavailable."]]]},
+            )
+        # Instead of crashing/trapping the briefing, Schedule falls back cleanly to model authoring.
+        self.assertEqual(after_news["next"]["action"], "publish")
+        self.assertEqual(after_news["next"]["section"][0], "schedule")
+        self.assertIn("auto_publish_error", after_news["next"])
+        self.assertIn("600", after_news["next"]["auto_publish_error"])
+        # The model can recover by publishing a fallback Schedule paragraph.
+        recovered = act(
+            self.root,
+            gm_id,
+            "ses_auto",
+            "publish",
+            {
+                "position": 2,
+                "section": [
+                    "schedule",
+                    [["p", "One long-titled appointment at 10:00."]],
+                ],
+            },
+        )
+        self.assertEqual(recovered["next"]["action"], "finish")
+
+        # Unexpected exception inside a read command returns exit=1 instead of crashing prepare.
+        gm_err = "5" * 32
+        self.make_job(gm_err, "gm")
+        with patch("goodmorning.cli.main", side_effect=RuntimeError("boom")):
+            prep = act(self.root, gm_err, "ses_auto", "prepare")
+        self.assertEqual(prep["next"]["action"], "publish")
+        self.assertEqual(prep["next"]["section"][0], "weather")
+        self.assertEqual(prep["next"]["results"][0]["exit"], 1)
+        self.assertIn("RuntimeError: boom", prep["next"]["results"][0]["output"])
+
+    def test_concurrent_cold_news_cache_fetches_shared_url_once(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from goodmorning.news.news_cache import Fetcher, NewsCache
+
+        cache_dir = self.root / "news-cache"
+        calls = []
+        calls_lock = threading.Lock()
+        shared_started = threading.Event()
+        release_shared = threading.Event()
+
+        class FakeResponse:
+            def __init__(self, body):
+                self._body = body
+                self.headers = {}
+
+            def read(self, _limit=-1):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def opener(req, timeout=8):
+            url = req.full_url
+            with calls_lock:
+                calls.append(url)
+            if url.endswith("/shared"):
+                shared_started.set()
+                release_shared.wait(2)
+            return FakeResponse(f"body:{url}".encode())
+
+        def fetch(url):
+            cache = NewsCache(str(cache_dir), enabled=True)
+            try:
+                return Fetcher(cache, opener=opener, clock=lambda: now).get(url)
+            finally:
+                cache.close()
+
+        import time as _time
+
+        now = _time.time()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(fetch, "https://example.test/shared")
+            self.assertTrue(shared_started.wait(2))
+            f2 = pool.submit(fetch, "https://example.test/shared")
+            # Let f2 queue on the per-URL in-flight lock, then release f1.
+            release_shared.set()
+            r1, r2 = f1.result(), f2.result()
+        self.assertEqual((r1, r2), (b"body:https://example.test/shared",) * 2)
+        self.assertEqual(calls, ["https://example.test/shared"])
+
 
 if __name__ == "__main__":
     unittest.main()

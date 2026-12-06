@@ -11,7 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
@@ -849,6 +849,16 @@ class _ThreadStream:
 
 
 _REAL_THREAD = threading.Thread
+_READ_PROGRESS = contextvars.ContextVar("goodmorning_read_progress", default=None)
+_FATAL_PUBLISH_ERRORS = (
+    "Invalid job",
+    "Unknown job",
+    "Unsafe preview path",
+    "This browser job was replaced",
+    "Job no longer accepts previews",
+    "A saved edition already exists",
+    "Preview advanced",
+)
 _CAPTURE_LOCK = threading.Lock()
 _CAPTURE_DEPTH = 0
 _ORIG_STREAMS = None
@@ -889,6 +899,12 @@ def _run_one_read(command):
             code = cli(shlex.split(command)[2:])
         except SystemExit as error:
             code = error.code if isinstance(error.code, int) else 1
+        except Exception as error:  # noqa: BLE001
+            return {
+                "command": command,
+                "exit": 1,
+                "output": f"{type(error).__name__}: {error}"[:4000],
+            }
     try:
         value = json.loads(output.getvalue())
     except ValueError:
@@ -898,15 +914,28 @@ def _run_one_read(command):
 
 def run_reads(commands):
     """Run a section's read recipes for the agent, exactly as written, so each costs no model turn."""
+    on_done = _READ_PROGRESS.get()
     if len(commands) <= 1 or threading.Thread is not _REAL_THREAD:
-        return [_run_one_read(command) for command in commands]
+        results = []
+        for idx, command in enumerate(commands, start=1):
+            results.append(_run_one_read(command))
+            if on_done and idx < len(commands):
+                on_done(idx)
+        return results
     contexts = [contextvars.copy_context() for _ in commands]
+    results = [None] * len(commands)
     with ThreadPoolExecutor(max_workers=min(len(commands), 4)) as pool:
-        futures = [
-            pool.submit(ctx.run, _run_one_read, command)
-            for ctx, command in zip(contexts, commands)
-        ]
-        return [future.result() for future in futures]
+        future_to_index = {
+            pool.submit(ctx.run, _run_one_read, command): index
+            for index, (ctx, command) in enumerate(zip(contexts, commands))
+        }
+        completed = 0
+        for future in as_completed(future_to_index):
+            results[future_to_index[future]] = future.result()
+            completed += 1
+            if on_done and completed < len(commands):
+                on_done(completed)
+    return results
 
 
 def news_path(runtime, identifier):
@@ -1292,7 +1321,21 @@ def act(runtime, identifier, session, action, payload=None):
                         done=0,
                         total=len(reads),
                     )
-                    next_action["results"] = run_reads(reads)
+                    token = _READ_PROGRESS.set(
+                        lambda done: note(
+                            runtime,
+                            identifier,
+                            "collect",
+                            position=position,
+                            section=tag,
+                            done=done,
+                            total=len(reads),
+                        )
+                    )
+                    try:
+                        next_action["results"] = run_reads(reads)
+                    finally:
+                        _READ_PROGRESS.reset(token)
                     if tag == "weather":
                         save_weather_frame(
                             runtime, identifier, reads[0], next_action["results"]
@@ -1316,42 +1359,54 @@ def act(runtime, identifier, session, action, payload=None):
                     if outcome == "publish":
                         updated = deepcopy(checkpoint["document"])
                         updated["sections"].append(auto_section)
-                        published_result = publish(
-                            runtime, identifier, updated, position=position
-                        )
-                        if tag in ("anime", "games"):
-                            pictures = native.cover_urls(updated)
-                            if pictures:
-                                note(
-                                    runtime,
-                                    identifier,
-                                    "images",
-                                    position=position + 1,
-                                    total=len(pictures),
-                                    pictures="covers",
-                                )
-                            covers = cover_previews(runtime, job, load(target))
-                            if covers is not None:
-                                published_result["images"] = covers
-                        lang = context.get("website_language", "en")
-                        auto_list = list(value.get("auto_published", []))
-                        auto_list.append(
-                            {
-                                "section": tag,
-                                "title": title,
-                                "blocks": [
-                                    compact_block(block, lang)
-                                    for block in auto_section[1]
-                                ],
-                            }
-                        )
-                        return receipt(
-                            {
-                                **value,
-                                **published_result,
-                                "auto_published": auto_list,
-                            }
-                        )
+                        try:
+                            published_result = publish(
+                                runtime, identifier, updated, position=position
+                            )
+                        except ValueError as error:
+                            if any(
+                                str(error).startswith(prefix)
+                                for prefix in _FATAL_PUBLISH_ERRORS
+                            ):
+                                raise
+                            # Fall back to the normal authoring receipt so the model can recover
+                            # instead of trapping the job on a validation failure (e.g. >600-char title).
+                            next_action["auto_publish_error"] = str(error)
+                            published_result = None
+                        if published_result is not None:
+                            if tag in ("anime", "games"):
+                                pictures = native.cover_urls(updated)
+                                if pictures:
+                                    note(
+                                        runtime,
+                                        identifier,
+                                        "images",
+                                        position=position + 1,
+                                        total=len(pictures),
+                                        pictures="covers",
+                                    )
+                                covers = cover_previews(runtime, job, load(target))
+                                if covers is not None:
+                                    published_result["images"] = covers
+                            lang = context.get("website_language", "en")
+                            auto_list = list(value.get("auto_published", []))
+                            auto_list.append(
+                                {
+                                    "section": tag,
+                                    "title": title,
+                                    "blocks": [
+                                        compact_block(block, lang)
+                                        for block in auto_section[1]
+                                    ],
+                                }
+                            )
+                            return receipt(
+                                {
+                                    **value,
+                                    **published_result,
+                                    "auto_published": auto_list,
+                                }
+                            )
                 if next_action["action"] == "finish" and checkpoint:
                     summaries = published_summaries(checkpoint["document"])
                     if summaries:

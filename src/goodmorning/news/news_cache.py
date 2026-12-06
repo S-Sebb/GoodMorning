@@ -11,8 +11,34 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 
 MAX_BYTES = 4 * 1024 * 1024
+
+_INFLIGHT_GUARD = threading.Lock()
+_INFLIGHT_URLS = {}
+
+
+@contextmanager
+def _inflight_url(key):
+    """Serialize concurrent cold-cache fetches of the same (cache_path, url) in this process."""
+    if key is None:
+        yield
+        return
+    with _INFLIGHT_GUARD:
+        entry = _INFLIGHT_URLS.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _INFLIGHT_URLS[key] = entry
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _INFLIGHT_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _INFLIGHT_URLS.pop(key, None)
 
 
 class SourceUnavailable(OSError):
@@ -26,6 +52,9 @@ class SourceUnavailable(OSError):
 class NewsCache:
     def __init__(self, directory, enabled=True):
         self.enabled = enabled
+        self.path = (
+            os.path.abspath(os.path.join(directory, "news.sqlite")) if enabled else None
+        )
         self.lock = threading.Lock()
         if enabled:
             os.makedirs(directory, exist_ok=True)
@@ -180,66 +209,84 @@ class Fetcher:
             return bytes(row[0])
         if self.offline:
             raise OSError("offline: response not cached")
-        if cooldown and cooldown[0] > now:
-            return self._stale(row, host, now, "rate-limit cooldown")
-        request_headers = {
-            "User-Agent": os.environ.get("HTTP_USER_AGENT", "GoodMorning-news/2.0")
-        }
-        request_headers.update(headers or {})
-        if row:
-            if row[2]:
-                request_headers["If-None-Match"] = row[2]
-            if row[3]:
-                request_headers["If-Modified-Since"] = row[3]
-        with self.cache.lock:
-            self.stats["requests"] += 1
-        try:
-            with self.opener(
-                urllib.request.Request(url, headers=request_headers),
-                timeout=timeout or self.timeout,
-            ) as response:
-                body = response.read(MAX_BYTES + 1)
-                if len(body) > MAX_BYTES:
-                    raise ValueError("response exceeds 4 MiB limit")
-                etag, modified = (
-                    response.headers.get("ETag"),
-                    response.headers.get("Last-Modified"),
-                )
-            with self.cache.lock, self.cache.db:
-                self.cache.db.execute(
-                    "INSERT OR REPLACE INTO responses VALUES (?, ?, ?, ?, ?)",
-                    (url, body, now, etag, modified),
-                )
-            return body
-        except urllib.error.HTTPError as error:
-            error.close()
-            if error.code == 304 and row:
+        cache_path = getattr(self.cache, "path", None)
+        key = (cache_path, url) if cache_path else None
+        with _inflight_url(key):
+            now = self.clock()
+            if key is not None:
+                with self.cache.lock:
+                    row = self.cache.db.execute(
+                        "SELECT body, checked, etag, modified FROM responses WHERE url=?",
+                        (url,),
+                    ).fetchone()
+                    cooldown = self.cache.db.execute(
+                        "SELECT until FROM cooldowns WHERE host=?", (host,)
+                    ).fetchone()
+                if row and not self.refresh and 0 <= now - row[1] < self.ttl:
+                    with self.cache.lock:
+                        self.stats["cache_hits"] += 1
+                    return bytes(row[0])
+            if cooldown and cooldown[0] > now:
+                return self._stale(row, host, now, "rate-limit cooldown")
+            request_headers = {
+                "User-Agent": os.environ.get("HTTP_USER_AGENT", "GoodMorning-news/2.0")
+            }
+            request_headers.update(headers or {})
+            if row:
+                if row[2]:
+                    request_headers["If-None-Match"] = row[2]
+                if row[3]:
+                    request_headers["If-Modified-Since"] = row[3]
+            with self.cache.lock:
+                self.stats["requests"] += 1
+            try:
+                with self.opener(
+                    urllib.request.Request(url, headers=request_headers),
+                    timeout=timeout or self.timeout,
+                ) as response:
+                    body = response.read(MAX_BYTES + 1)
+                    if len(body) > MAX_BYTES:
+                        raise ValueError("response exceeds 4 MiB limit")
+                    etag, modified = (
+                        response.headers.get("ETag"),
+                        response.headers.get("Last-Modified"),
+                    )
                 with self.cache.lock, self.cache.db:
                     self.cache.db.execute(
-                        "UPDATE responses SET checked=? WHERE url=?", (now, url)
+                        "INSERT OR REPLACE INTO responses VALUES (?, ?, ?, ?, ?)",
+                        (url, body, now, etag, modified),
                     )
-                    self.stats["revalidated"] += 1
-                return bytes(row[0])
-            if error.code == 429:
-                retry = (error.headers or {}).get("Retry-After", "3600")
-                try:
-                    delay = float(retry)
-                except ValueError:
-                    try:
-                        delay = (
-                            email.utils.parsedate_to_datetime(retry).timestamp() - now
+                return body
+            except urllib.error.HTTPError as error:
+                error.close()
+                if error.code == 304 and row:
+                    with self.cache.lock, self.cache.db:
+                        self.cache.db.execute(
+                            "UPDATE responses SET checked=? WHERE url=?", (now, url)
                         )
-                    except (ValueError, TypeError, OverflowError):
-                        delay = 3600
-                with self.cache.lock, self.cache.db:
-                    self.cache.db.execute(
-                        "INSERT OR REPLACE INTO cooldowns VALUES (?, ?)",
-                        (host, now + max(60, min(delay, 86400))),
-                    )
-            # Do not expose URLs, credentials, or provider response text in failures.
-            return self._stale(row, host, now, f"HTTP {error.code}")
-        except (OSError, ValueError, http.client.HTTPException):
-            return self._stale(row, host, now, "network/response failure")
+                        self.stats["revalidated"] += 1
+                    return bytes(row[0])
+                if error.code == 429:
+                    retry = (error.headers or {}).get("Retry-After", "3600")
+                    try:
+                        delay = float(retry)
+                    except ValueError:
+                        try:
+                            delay = (
+                                email.utils.parsedate_to_datetime(retry).timestamp()
+                                - now
+                            )
+                        except (ValueError, TypeError, OverflowError):
+                            delay = 3600
+                    with self.cache.lock, self.cache.db:
+                        self.cache.db.execute(
+                            "INSERT OR REPLACE INTO cooldowns VALUES (?, ?)",
+                            (host, now + max(60, min(delay, 86400))),
+                        )
+                # Do not expose URLs, credentials, or provider response text in failures.
+                return self._stale(row, host, now, f"HTTP {error.code}")
+            except (OSError, ValueError, http.client.HTTPException):
+                return self._stale(row, host, now, "network/response failure")
 
     def _stale(self, row, host, now, reason):
         if row and 0 <= now - row[1] <= 86400:
