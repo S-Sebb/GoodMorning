@@ -35,6 +35,7 @@ ADMIN = (
     SERVER_PYTHON
     + " /opt/goodmorning/current/scripts/goodmorning.py admin --account-mount /srv/goodmorning/live/accounts"
 )
+# Keep Pillow/cryptography pins in sync with .github/workflows/validate.yml and tests/benchmarks/trial.py.
 UV_BROWSER = [
     "uv",
     "run",

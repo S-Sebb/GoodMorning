@@ -10,7 +10,7 @@ Trigger: the secretary workflow decided to save a to-do (*Save or do* in
 runtime/timezone, actual session, stable request key, and supplied context.
 Result: one verified pending TODO and linked action, not execution or a project-plan change.
 
-Read `docs/core-rules.md` and `templates/todo.reply.template.md`. Use the package
+Read `docs/core-rules.md`. Use the package
 root and selected absolute paths. `docs/reply-voice.md` is for detailed discussion;
 simple capture uses the core voice rules. Other requested work returns to the
 secretary workflow in this conversation; capture wording alone does not grant consent.
@@ -82,7 +82,13 @@ secretary workflow in this conversation; capture wording alone does not grant co
 4. Check the receipt. Rename successful local captures once to `Todo SUMMARY`
    using the revised title and shared language/title rules. Never rename browser chats.
    Brief factual progress may stay visible in the saved language/tone. Confirm the
-   verified result, then stop. Confirm workday and deadline as separate facts; do not imply that
+   saved TODO (not completion of its work) in natural wording using the saved tone,
+   naming the revised title and only the timing that matters, then stop—never
+   substitute a generic receipt, display placeholders, or announce internal
+   workflow/format/tone checks. Put warmth or wit in the confirmation itself, not a
+   prediction or invented history after it (saving is not proof the user will finish,
+   remember, or have enough time; several messages today are not evidence of activity
+   “over the last few days”). Confirm workday and deadline as separate facts; do not imply that
    assigning a workday ensures completion or enough time. A brief optional `Clarify` invitation
    requires no reply. Do not mark gm/gn or rebuild state for capture.
 5. Only an explicit discussion request permits explanation/clarification. Save clear

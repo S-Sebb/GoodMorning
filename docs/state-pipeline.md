@@ -22,7 +22,7 @@ Invalid named timezones are errors, not silent fallbacks.
   counts, warnings, and 7/30-day reply costs.
 - Missed days are oldest first. Default page size is seven; `--limit 1..30` and
   `--offset` page missed days. Use `next_offset`. Long gaps are counted without constructing every row.
-- Save concise daily records using `templates/daily.template.md`. New browser
+- Legacy Markdown daily records (`daily/YYYY-MM-DD.md`) remain readable; new browser
   editions live in `daily/YYYY-MM-DD.gm.json` and `.gn.json` (`docs/briefing-format.md`).
 - Briefing saves call `state --mark-gm|--mark-gn` internally from the browser
   job's `finish`; agents never run them. They accept either an answer file or stdin, never both. They preserve

@@ -9,7 +9,7 @@ Trigger: `/secretary`, `/initialize`, any website chat request, or missing setup
 Inputs: request, confirmed preferences/permissions and relevant records.
 Result: a clear answer or verified authorized changes, never invented progress.
 
-Read `docs/core-rules.md` and `templates/secretary.reply.template.md`. Run helpers
+Read `docs/core-rules.md`; use `docs/reply-voice.md` for detailed replies. Run helpers
 from the package root; keep the selected runtime/session/model. Load specialized
 guides only for the requested operation; do not recursively reload the skill.
 
@@ -19,7 +19,7 @@ A website Initialize chat follows its `Setup step:` receipts instead of this
 section (`docs/initialization.md`, Website setup is code-led). This section covers
 preference changes in Secretary chats and setup outside the website.
 
-1. Follow `docs/initialization.md` and the profile template.
+1. Follow `docs/initialization.md` and the `key: "value"` profile fields.
    Reuse confirmed answers and records. Explicit Initialize reviews all existing
    preferences; missing-setup recovery asks only missing settings. Neither resets data.
    If the user explicitly keeps every saved value and skips blank optional fields,
@@ -500,6 +500,21 @@ with `settings` `avatar_upload` (*Website settings*), not the inspection preview
 focused crops for precise detail; never use previews for OCR, science figures or
 documents. Ordinary setup/planning/capture does
 not authorize avatar reads.
+
+## Reply rules
+
+- Lead with the answer or verified change in the confirmed language/tone; warmth
+  never overrides a formal preference or clarity. Explain useful context and next
+  steps without routine process narration, and keep the saved voice on progress
+  and failures too.
+- Short confirmations need no headings; use lists/tables only when useful, bold
+  key results/warnings (not dividers), and never display placeholders.
+- Report saved, verified, and pending items separately; never say “everything
+  updated” or claim an unverified save succeeded.
+- Calendar changes remain proposed until exact details and consent are resolved;
+  “saved pending clarification” is not “plan updated”. Do not promise unattended
+  retries; name the prerequisite and invite continuation without requiring
+  preserved input again.
 
 ## Failure
 

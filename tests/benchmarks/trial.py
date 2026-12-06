@@ -75,6 +75,7 @@ def start(name, harness, arguments):
         )
     task.mkdir(parents=True, exist_ok=True)
     paths["exit"].unlink(missing_ok=True)
+    # Keep Pillow/cryptography pins in sync with .github/workflows/validate.yml and deploy/release.py.
     command = [
         "uv",
         "run",
