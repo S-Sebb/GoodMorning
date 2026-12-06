@@ -24,7 +24,8 @@ TEXT = {
         "shape": (
             'Submit `input` with its example replaced: `section` is one array [type, BLOCKS, "", title], where BLOCKS is a list '
             'such as [["p","…"]]; the third element stays "" (the page shows no section notes); keep its position, type and '
-            "title unchanged. Plain text only (no Markdown/HTML). `results` holds this section's reads, already run for you "
+            "title unchanged. Plain text only (no Markdown/HTML). If `auto_published` is present, code already published those "
+            "sections—move straight to `next` and never re-publish them. `results` holds this section's reads, already run for you "
             "(command, exit, output); do not run them again unless this guide says so. Before submitting, check every sentence "
             "against `writing`. "
         ),
@@ -273,6 +274,7 @@ TEXT = {
         "shape": (
             '提交替换掉示例内容的 `input`：`section` 是一个数组 [type, BLOCKS, "", title]，其中 BLOCKS 是块的列表，例如 [["p","……"]]；'
             '第三个元素保持为 ""（页面不显示章节注记）；不要改动其中的位置、类型和标题。只用纯文本（不用 Markdown/HTML）。'
+            "如果回执里有 `auto_published`，说明那些章节已由代码发布，直接处理 `next`，不要重复发布。"
             "`results` 里是本章节已替你运行好的读取结果（command、exit、output）；除非本指南要求，不要再次运行。"
             "提交前逐句对照 `writing` 检查。"
         ),

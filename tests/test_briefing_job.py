@@ -3436,6 +3436,7 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
             "sun": [],
             "night": [],
             "snow": False,
+            "as_of": {"forecast": ["20:30", False], "air": None},
             "links": {
                 "forecast": "https://open-meteo.com/en/docs#api_response",
                 "air": "https://open-meteo.com/en/docs/air-quality-api#api_response",
@@ -3494,21 +3495,30 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
                     [
                         "news",
                         "AI",
-                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                     ],
                     [
                         "news",
                         "World",
-                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                     ],
                     [
                         "news",
                         "GB",
-                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                         "GB",
                     ],
                 ],
             )
+            # Publishing the news template verbatim must be rejected by URL validation.
+            with self.assertRaises(ValueError):
+                act(
+                    self.root,
+                    gm_id,
+                    "ses_auto",
+                    "publish",
+                    after_weather["next"]["input"],
+                )
             after_news = act(
                 self.root,
                 gm_id,
@@ -3553,10 +3563,14 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
             item["section"]: item["blocks"]
             for item in gn_prep["next"]["published_sections"]
         }
-        # Outlook summary is compact (no bulky 18-hour frame) and contains real facts for headline_facts().
+        # Outlook summary is compact (no bulky 18-hour frame) and preserves sky & freshness for headline_facts().
         self.assertEqual(gn_finish_sections["weather"][0][0], "outlook")
         self.assertIn("9–15°C", gn_finish_sections["weather"][0][1])
+        self.assertIn("sky: rain", gn_finish_sections["weather"][0][1])
+        self.assertIn("as of 20:30", gn_finish_sections["weather"][0][1])
         self.assertIn("Lab sync", json.dumps(gn_finish_sections["schedule"]))
+        for lang in ("en", "zh-CN"):
+            self.assertIn("auto_published", briefing_guides.TEXT[lang]["shape"])
         gn_done = act(
             self.root,
             gn_id,
@@ -3779,6 +3793,204 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
             r1, r2 = f1.result(), f2.result()
         self.assertEqual((r1, r2), (b"body:https://example.test/shared",) * 2)
         self.assertEqual(calls, ["https://example.test/shared"])
+
+    def test_concurrent_failing_cold_news_cache_shares_single_attempt_and_retries_later(
+        self,
+    ):
+        import threading
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from goodmorning.news.news_cache import Fetcher, NewsCache, SourceUnavailable
+
+        cache_dir = self.root / "news-fail-cache"
+        calls = []
+        calls_lock = threading.Lock()
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        def failing_opener(req, timeout=8):
+            with calls_lock:
+                calls.append(req.full_url)
+                count = len(calls)
+            if count == 1:
+                first_started.set()
+                release_first.wait(2)
+            raise OSError("synthetic timeout")
+
+        now = _time.time()
+
+        def fetch():
+            cache = NewsCache(str(cache_dir), enabled=True)
+            try:
+                return Fetcher(cache, opener=failing_opener, clock=lambda: now).get(
+                    "https://example.test/failing"
+                )
+            finally:
+                cache.close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            leader = pool.submit(fetch)
+            self.assertTrue(first_started.wait(2))
+            waiters = [pool.submit(fetch) for _ in range(3)]
+            _time.sleep(0.05)
+            release_first.set()
+            for future in (leader, *waiters):
+                with self.assertRaises(SourceUnavailable):
+                    future.result()
+        self.assertEqual(len(calls), 1)
+        # A subsequent fetch after the flight completes starts a fresh attempt.
+        with self.assertRaises(SourceUnavailable):
+            fetch()
+        self.assertEqual(len(calls), 2)
+
+    def test_auto_publish_propagates_replacement_conflict(self):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.briefings.briefing_replacement import (
+            ReplacementConflictError,
+            snapshot,
+        )
+        from goodmorning.calendar.calendar_store import CalendarStore
+
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        try:
+            cal.add(
+                {
+                    "subject": "Sync",
+                    "start": f"{self.DAY}T10:00:00+01:00",
+                    "end": f"{self.DAY}T10:30:00+01:00",
+                    "location": "Room 1",
+                },
+                actor="test",
+                external_id="ev-rep",
+            )
+        finally:
+            cal.close()
+
+        saved_path = self.root / "daily" / f"{self.DAY}.gm.json"
+        saved_path.write_text(
+            json.dumps(
+                {
+                    "v": 2,
+                    "greeting": "Old",
+                    "opening": "Old",
+                    "lang": "en",
+                    "sections": [["weather", [["p", "Old."]]]],
+                }
+            )
+        )
+        (self.root / "daily" / f"{self.DAY}.md").write_text(
+            f"# {self.DAY}\n- gm: yes (session ses_old, answer daily/{self.DAY}.gm.json)\n"
+        )
+        baseline, _ = snapshot(self.root, self.DAY, "gm")
+        rep_id = "6" * 32
+        job = {
+            "id": rep_id,
+            "date": self.DAY,
+            "kind": "gm",
+            "session": "ses_auto",
+            "state": "running",
+            "created": self.NOW.timestamp(),
+            "replacement": baseline,
+        }
+        self.app.jobs[f"{self.DAY}.gm"] = job
+        self.app.save_jobs()
+        initialize(self.root, job)
+
+        real_reads = briefing_job.run_reads
+
+        def tamper_before_schedule(commands):
+            out = []
+            for cmd in commands:
+                kind = cmd.split()[2]
+                if kind in ("weather", "news"):
+                    out.append(
+                        {"command": cmd, "exit": 1, "output": {"error": "offline"}}
+                    )
+                else:
+                    if "--section schedule" in cmd:
+                        saved_path.write_text(saved_path.read_text() + " ")
+                    out.extend(real_reads([cmd]))
+            return out
+
+        with patch.object(
+            briefing_job, "run_reads", side_effect=tamper_before_schedule
+        ):
+            act(self.root, rep_id, "ses_auto", "prepare")
+            act(
+                self.root,
+                rep_id,
+                "ses_auto",
+                "publish",
+                {
+                    "position": 0,
+                    "section": ["weather", [["p", "Weather unavailable."]]],
+                },
+            )
+            with self.assertRaises(ReplacementConflictError):
+                act(
+                    self.root,
+                    rep_id,
+                    "ses_auto",
+                    "publish",
+                    {"position": 1, "section": ["news", [["p", "News unavailable."]]]},
+                )
+
+    def test_auto_publish_stops_network_chain_when_wall_clock_budget_exceeded(self):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.calendar.calendar_store import CalendarStore
+
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        cal.close()
+        (self.root / "profile.md").write_text(
+            (self.root / "profile.md").read_text()
+            + 'anime_updates: "true"\nanime_source: "anilist"\nanime_titles: "235"\nweekly_letter: "false"\n'
+        )
+        gn_id = "7" * 32
+        self.make_job(gn_id, "gn")
+
+        outlook_card = ["outlook", 9, 15, "cloud", ["dry"], None, None, [["jacket"]]]
+        clock = {"now": 100.0}
+        seen_reads = []
+        real_reads = briefing_job.run_reads
+
+        def slow_weather_reads(commands):
+            out = []
+            for cmd in commands:
+                kind = cmd.split()[2]
+                seen_reads.append(kind)
+                if kind == "weather":
+                    clock["now"] += briefing_job.AUTO_CHAIN_BUDGET_S + 1.0
+                    out.append(
+                        {
+                            "command": cmd,
+                            "exit": 0,
+                            "output": {"outlook": outlook_card}
+                            if "--json" in cmd
+                            else "Dry.",
+                        }
+                    )
+                else:
+                    out.extend(real_reads([cmd]))
+            return out
+
+        with (
+            patch.object(briefing_job, "run_reads", side_effect=slow_weather_reads),
+            patch(
+                "goodmorning.briefings.briefing_job.time.monotonic",
+                side_effect=lambda: clock["now"],
+            ),
+        ):
+            prep = act(self.root, gn_id, "ses_auto", "prepare")
+        self.assertEqual(prep["next"]["action"], "publish")
+        self.assertEqual(prep["next"]["section"][0], "anime")
+        self.assertIn("read", prep["next"])
+        self.assertNotIn("anime", seen_reads)
+        self.assertEqual(
+            [item["section"] for item in prep["auto_published"]],
+            ["weather", "schedule"],
+        )
+        self.assertIn("Run each command in `read` first", prep["next"]["guide"])
 
 
 if __name__ == "__main__":

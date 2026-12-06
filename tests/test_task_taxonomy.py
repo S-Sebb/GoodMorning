@@ -1945,17 +1945,17 @@ class TaxonomyTests(unittest.TestCase):
                     [
                         "news",
                         "AI",
-                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                     ],
                     [
                         "news",
                         "World",
-                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                     ],
                     [
                         "news",
                         "GB",
-                        [["Headline", "Summary", [["Source", "https://..."]]]],
+                        [["Headline", "Summary", [["Source", "URL_FROM_READ"]]]],
                         "GB",
                     ],
                 ],
