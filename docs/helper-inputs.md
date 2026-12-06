@@ -2,6 +2,9 @@
 
 Every write helper takes one JSON object via `--input-stdin` with a quoted heredoc (`<<'JSON'`) or `--input-json '…'`. Code rejects unknown fields and invalid values with `invalid_input: …` naming the fix. Never read `src/`, `scripts/` or `tests/`, and never make probe writes to test formats. All writes except `memory --write` require `--session SESSION --request-key STABLE_KEY`. Examples below are tested against the real helpers.
 
+- **Uncertain outcomes:** if a write is interrupted or returns `outcome_unknown`, inspect the target record/receipt before retrying with the **exact same `--request-key` and input** — never replay an uncertain mutation with a new key.
+- **Pagination:** list/search helpers return 7 items per page by default; always follow `next_after` (`--after`) or `next_offset` (`--offset`) before treating results as complete.
+
 ## Capture: `workflow --capture todo|eureka`
 
 Fields: `raw` (required, verbatim), `summary` (imperative title), `context` (request as agreed), `project`, `review_after` (`YYYY-MM-DD`). Ideas only: `questions` (<=12). TODO only: `task` (TASK below) and `also` (1–4 sibling TASKs, each with `title`). Never send `kind`; unclear TODOs get a native `question` before capture, not saved `questions`.
@@ -164,8 +167,16 @@ Takes one change per call: `{"setting":NAME,"value":VALUE}` (behavior & wording 
 {"setting":"unlink_phone","value":"Pixel 8"}
 ```
 
+## Daily history: `daily --date DATE --amend --expect HASH`
+
+Read the current hash first with `daily --date DATE --show`. Fields: `append` / `replace` (maps section names `weather`, `news`, `schedule`, `feedback`, `progress` to line lists; omitted sections stay untouched), `tasks` (compatibility legacy checklist groups `must-do`, `nice-to-do`, `flexible` with `{"text":"…","ref":"ib_…"}`), `complete` (exact task IDs from `--show`, requires `"confirmed_completion":true`). Never alters snapshots or marks gm/gn.
+
+```json daily --amend
+{"append":{"feedback":["User reports the outline is blocked."]}}
+```
+
 ## Other writes
 
-- `task --adopt`, `task --convert`, `daily --amend`: `docs/tasks.md`.
+- `task --adopt`, `task --convert`: `docs/tasks.md`.
 - Calendar (`calendar --add`/`--update`/`--cancel`/`--import-json`): `docs/calendar.md`.
 - Profile fields (names, tone, city, anime/games/stocks/holidays/birthday/gender/weekly letter): no helper — edit only that `key: "value"` line in `RUNTIME/profile.md` (`""` clears), then read the line back (`docs/integrations.md`).

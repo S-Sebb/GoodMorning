@@ -6,12 +6,14 @@ Profile lines in `RUNTIME/profile.md` use `key: "value"` (`""` clears). Edit ONL
 
 - **Names (`secretary_name`, `user_name`):** 1–30 chars, >=1 letter/number, no control chars; ask only if spelling is unclear; `""` `user_name` greets unnamed; apply immediately.
 - **Location ("I moved"):** confirm `"City, Province/State, CC"`, `region` (`"mainland-china"` or `"global"`), ask if `timezone` changed, verify weather if authorized. `news_country` stays independent.
-- **News:** categories are fixed (AI, world, national), none can be turned off. If asked to favor/drop a topic, say briefings cannot follow topic preferences, offer country/outlet settings, save nothing. Bundled national feeds: `US`, `GB`, `CA`, `AU`, `CN` (`news_country` primary, `news_additional_countries` comma-separated). Other countries: copy full `src/goodmorning/news/news_sources.json` to `RUNTIME/news_sources.json` (NOT a merge overlay), add confirmed feeds under `countries[ISO_CODE]` (`section: national`), set `news_sources_path`.
+- **News:** categories are fixed (AI, world, national), none can be turned off. If asked to favor/drop a topic, say briefings cannot follow topic preferences, offer country/outlet settings, save nothing. Bundled national feeds: `US`, `GB`, `CA`, `AU`, `CN` (`news_country` primary, `news_additional_countries` comma-separated). Custom country feeds need an owner/admin-supplied full feed config (`--sources PATH`, NOT a merge overlay) set via `news_sources_path`.
 - **Birthday (`birthday`):** `"MM-DD"` only (never year/age; `""` clears). User's own birthday lives here, never in calendar. Morning briefing opens with a birthday card (also on About me).
 - **Gender (`gender`):** `woman`, `man`, `unspecified` — only picks About me icon in page bar. Save only as stated; never infer or use elsewhere.
 - **Celebrations** (birthday, festive holidays, anniversaries, milestones) are always on; if asked to turn off, say they cannot be turned off, offer to clear birthday, save nothing else.
 - **Weekly letter (`weekly_letter`):** on unless `"false"`; toggling keeps saved letters. Sunday's evening briefing writes a week letter (finished work, habits, saved ideas, next week's plans) on Letters ("来信") with a short notice at end of briefing. Promise no other notifications.
 - Confirm edits to `occupations`, `expertise_fields`, `special_needs`, `work_days`, `work_hours`, `sleep_time`, `secretary_tone` before writing.
+- **Provider checks (`setup --verify`):** run `setup --secretary-dir RUNTIME --verify SELECTED_CHECKS --budget 20` (`weather`, `news`) only when explicitly authorized. Inspect returned statuses, counts, and warnings (not exit codes alone); if checks were not authorized, report plainly that none were performed rather than inferring integration status.
+- **Ad hoc weather & news reads:** `weather --secretary-dir RUNTIME --city "CITY"` and `news --latest --country CC --timezone ZONE --format json --view sections` are stateless reads that save nothing. Format temperatures as e.g. `16°C (14.5–20.4°C)` and never treat missing/unknown AQI as good air.
 
 ## Anime (`anime`)
 

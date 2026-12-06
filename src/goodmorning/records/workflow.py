@@ -154,13 +154,16 @@ def prepare(
             result["document_version"] = store.version
             if kind == "secretary" and store.version == 2:
                 # Reference notes surface only when the user mentions their trigger.
-                result["references"] = [
+                refs = [
                     {"id": r[0], "title": r[1], "trigger": r[2]}
                     for r in store.db.execute(
                         "SELECT id,json_extract(data,'$.title'),json_extract(data,'$.trigger') FROM tasks "
-                        "WHERE json_extract(data,'$.kind')='reference' AND json_extract(data,'$.status')='open' ORDER BY rowid LIMIT 50"
+                        "WHERE json_extract(data,'$.kind')='reference' AND json_extract(data,'$.status')='open' ORDER BY rowid LIMIT 51"
                     )
                 ]
+                result["references"] = refs[:50]
+                if len(refs) > 50:
+                    result["references_truncated"] = True
         finally:
             store.close()
     cache = cache_path(cache)
@@ -231,11 +234,14 @@ def prepare(
                 rows = custom.briefing(date, "gm" if kind == "secretary" else kind)
                 if kind == "secretary":
                     # Saved habits, so "on my training days" links to an existing plan instead of a new question.
-                    result["habits"] = [
+                    open_habits = [
                         {"id": r["id"], "title": r["title"]}
                         for r in custom.all()
                         if r["status"] == "open"
-                    ][:50]
+                    ]
+                    result["habits"] = open_habits[:50]
+                    if len(open_habits) > 50:
+                        result["habits_truncated"] = True
             finally:
                 custom.close()
             result["custom"] = {"items": rows, "total": len(rows)}
@@ -314,13 +320,16 @@ def secretary_context(
                 try:
                     prep["document_version"] = store.version
                     if store.version == 2:
-                        prep["references"] = [
+                        refs = [
                             {"id": r[0], "title": r[1], "trigger": r[2]}
                             for r in store.db.execute(
                                 "SELECT id,json_extract(data,'$.title'),json_extract(data,'$.trigger') FROM tasks "
-                                "WHERE json_extract(data,'$.kind')='reference' AND json_extract(data,'$.status')='open' ORDER BY rowid LIMIT 50"
+                                "WHERE json_extract(data,'$.kind')='reference' AND json_extract(data,'$.status')='open' ORDER BY rowid LIMIT 51"
                             )
                         ]
+                        prep["references"] = refs[:50]
+                        if len(refs) > 50:
+                            prep["references_truncated"] = True
                         from .task_store import TaskStore
 
                         tasks = TaskStore(store)
@@ -442,8 +451,13 @@ def secretary_context(
     if inbox_attention is not None:
         prep["inbox_attention"] = inbox_attention
 
-    cal_db = prep.get("paths", {}).get("calendar_db")
-    if cal_db and Path(cal_db).is_file() and not Path(cal_db).is_symlink():
+    # Never honor process-wide CALENDAR_DB_PATH in chat context: always read this account's DB.
+    cal_path = Path(directory) / "calendar.sqlite"
+    if isinstance(prep.get("paths"), dict):
+        prep["paths"]["calendar_db"] = None if cal_path.is_symlink() else str(cal_path)
+    if cal_path.is_symlink():
+        prep["calendar_upcoming"] = {"error": "calendar_unavailable"}
+    elif cal_path.is_file():
         try:
             from goodmorning.calendar.calendar_store import CalendarStore
 
@@ -451,7 +465,7 @@ def secretary_context(
             day = dt.date.fromisoformat(prep["date"])
             start = dt.datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz)
             end = start + dt.timedelta(days=CALENDAR_UPCOMING_DAYS)
-            cal = CalendarStore(cal_db, readonly=True)
+            cal = CalendarStore(str(cal_path), readonly=True)
             try:
                 raw_events = cal.query(start, end, limit=200, details=False)
             finally:
@@ -485,11 +499,24 @@ def secretary_context(
             )
         except (ValueError, OSError, sqlite3.Error):
             prep["calendar_upcoming"] = {"error": "calendar_unavailable"}
-    elif "calendar_configuration" not in prep:
+    else:
         prep["calendar_upcoming"] = _compact_section([], 0, CALENDAR_UPCOMING_LIMIT)
 
     def _bytes(obj):
         return len(encode(obj).encode("utf-8"))
+
+    def _shrink_profile(char_limit):
+        profile = prep.get("profile")
+        if not isinstance(profile, dict):
+            return False
+        changed = False
+        for key, value in list(profile.items()):
+            if isinstance(value, str) and len(value) > char_limit:
+                profile[key] = value[:char_limit] + "…"
+                changed = True
+        if changed:
+            prep["profile_truncated"] = True
+        return changed
 
     def _omit_memory():
         mem = prep.get("memory")
@@ -502,6 +529,14 @@ def secretary_context(
             }
             return True
         return False
+
+    # Bound oversized profile fields early so a huge profile value cannot starve the working set.
+    if (
+        _bytes(prep) > max_bytes
+        and isinstance(prep.get("profile"), dict)
+        and _bytes(prep["profile"]) > max_bytes // 3
+    ):
+        _shrink_profile(200)
 
     # If a large memory note (e.g. ~4,000 CJK chars) alone consumes over half the cap,
     # replace it with an explicit on-demand marker before starving the active working set.
@@ -550,6 +585,23 @@ def secretary_context(
             if isinstance(section, list) and section:
                 while section and _bytes(prep) > max_bytes:
                     section.pop()
+                    prep[f"{key}_truncated"] = True
+
+    # Final guard: shrink longest remaining profile string values until strictly within max_bytes.
+    profile = prep.get("profile")
+    while _bytes(prep) > max_bytes and isinstance(profile, dict):
+        str_keys = [
+            key
+            for key, value in profile.items()
+            if isinstance(value, str) and len(value) > 1
+        ]
+        if not str_keys:
+            break
+        longest = max(str_keys, key=lambda key: len(profile[key].encode("utf-8")))
+        val = profile[longest]
+        cut = max(1, len(val) // 2)
+        profile[longest] = (val[:cut] + "…") if cut > 1 else "…"
+        prep["profile_truncated"] = True
 
     return prep
 

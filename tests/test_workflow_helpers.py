@@ -715,6 +715,147 @@ class HelpersTests(unittest.TestCase):
             ["Atlas milestone moved"],
         )
 
+    def test_secretary_context_ignores_process_calendar_env_and_tracks_truncation_and_large_profile(
+        self,
+    ):
+        from goodmorning.calendar.calendar_store import CalendarStore
+        from goodmorning.records.custom_store import CustomStore
+        from goodmorning.records.inbox_store import InboxStore, initialize
+
+        # 1. Process-wide CALENDAR_DB_PATH pointing to another account's DB is ignored.
+        other_cal_path = self.root / "other-account-calendar.sqlite"
+        other_cal = CalendarStore(str(other_cal_path))
+        try:
+            other_cal.add(
+                {
+                    "subject": "Secret other-account meeting",
+                    "start": f"{DAY}T10:00:00+00:00",
+                    "end": f"{DAY}T11:00:00+00:00",
+                },
+                actor="ses-other",
+            )
+        finally:
+            other_cal.close()
+
+        acct_dir = self.root / "acct"
+        acct_dir.mkdir()
+        (acct_dir / "profile.md").write_text((self.root / "profile.md").read_text())
+        own_cal = CalendarStore(str(acct_dir / "calendar.sqlite"))
+        try:
+            own_cal.add(
+                {
+                    "subject": "Own account event",
+                    "start": f"{DAY}T14:00:00+00:00",
+                    "end": f"{DAY}T15:00:00+00:00",
+                },
+                actor="ses-own",
+            )
+        finally:
+            own_cal.close()
+
+        with patch.dict(os.environ, {"CALENDAR_DB_PATH": str(other_cal_path)}):
+            ctx = workflow.secretary_context(acct_dir, today=DAY, website_language="en")
+        self.assertEqual(
+            [e["subject"] for e in ctx["calendar_upcoming"]["items"]],
+            ["Own account event"],
+        )
+        self.assertEqual(ctx["paths"]["calendar_db"], str(acct_dir / "calendar.sqlite"))
+
+        # Symlinked calendar.sqlite inside runtime is refused.
+        sym_dir = self.root / "sym"
+        sym_dir.mkdir()
+        (sym_dir / "profile.md").write_text((self.root / "profile.md").read_text())
+        (sym_dir / "calendar.sqlite").symlink_to(other_cal_path)
+        sym_ctx = workflow.secretary_context(sym_dir, today=DAY, website_language="en")
+        self.assertEqual(
+            sym_ctx["calendar_upcoming"], {"error": "calendar_unavailable"}
+        )
+        self.assertIsNone(sym_ctx["paths"]["calendar_db"])
+
+        # 2. >50 open references and >50 open habits explicitly mark truncated.
+        big_dir = self.root / "big"
+        big_dir.mkdir()
+        (big_dir / "profile.md").write_text((self.root / "profile.md").read_text())
+        initialize(big_dir)
+        store = InboxStore(big_dir, write=True)
+        try:
+            for idx in range(52):
+                store.mutate(
+                    "add",
+                    {
+                        "kind": "todo",
+                        "raw": f"Ref {idx}",
+                        "summary": f"Ref {idx}",
+                        "task": {
+                            "title": f"Ref {idx}",
+                            "kind": "reference",
+                            "trigger": f"trigger {idx}",
+                            "detail": "info",
+                        },
+                    },
+                    "ses-1",
+                    f"k-ref-{idx}",
+                    f"{DAY}T08:00:00+00:00",
+                )
+        finally:
+            store.close()
+        custom = CustomStore(big_dir, write=True)
+        try:
+            for idx in range(52):
+                custom.add(
+                    {
+                        "title": f"Habit {idx}",
+                        "timezone": "UTC",
+                        "policy": {
+                            "base": "weekdays",
+                            "weekdays": [0],
+                            "start": DAY,
+                            "anchor": "fixed",
+                            "miss_policy": "fixed",
+                        },
+                    },
+                    "ses-1",
+                    f"k-hab-{idx}",
+                    f"{DAY}T08:00:00+00:00",
+                )
+        finally:
+            custom.close()
+        big_ctx = workflow.secretary_context(
+            big_dir, today=DAY, website_language="en", max_bytes=30000
+        )
+        self.assertEqual(len(big_ctx["references"]), 50)
+        self.assertTrue(big_ctx["references_truncated"])
+        self.assertEqual(len(big_ctx["habits"]), 50)
+        self.assertTrue(big_ctx["habits_truncated"])
+
+        # Tight byte cap trimming references/habits marks them truncated too.
+        tight_ctx = workflow.secretary_context(
+            big_dir, today=DAY, website_language="en", max_bytes=1600
+        )
+        tight_bytes = json.dumps(
+            tight_ctx, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        self.assertLessEqual(len(tight_bytes), 1600)
+        self.assertTrue(tight_ctx.get("references_truncated"))
+        self.assertTrue(tight_ctx.get("habits_truncated"))
+
+        # 3. Oversized profile fields stay strictly <= 12,000 UTF-8 bytes.
+        prof_dir = self.root / "large-profile"
+        prof_dir.mkdir()
+        (prof_dir / "profile.md").write_text(
+            (self.root / "profile.md").read_text()
+            + f'special_needs: "{"备注" * 4500}"\n'
+            + f'occupations: "{"Engineer " * 1200}"\n'
+        )
+        prof_ctx = workflow.secretary_context(
+            prof_dir, today=DAY, website_language="zh-CN"
+        )
+        prof_bytes = json.dumps(
+            prof_ctx, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        self.assertLessEqual(len(prof_bytes), workflow.SECRETARY_CONTEXT_MAX_BYTES)
+        self.assertTrue(prof_ctx.get("profile_truncated"))
+
 
 class NewsViewTests(unittest.TestCase):
     def payload(self):
