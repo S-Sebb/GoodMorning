@@ -30,7 +30,7 @@ jobs:
             pull_request/*) echo "BASE=origin/${{ github.base_ref }}" >> "$GITHUB_ENV" ;;
             push/refs/heads/*) echo "BASE=${{ github.event.before }}" >> "$GITHUB_ENV" ;;
           esac
-      - run: uv run --no-project --with-requirements requirements/browser.txt python tests/run.py ${BASE:+--changed "$BASE"}
+      - run: uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' python tests/run.py ${BASE:+--changed "$BASE"}
         env:
           GM_TEST_TMPDIR: ${{ runner.temp }}/goodmorning-tests
       - run: |

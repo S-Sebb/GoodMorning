@@ -123,12 +123,9 @@ GoodMorning 还在 **beta**。它不是独立的聊天机器人，需要：
 - 一个能访问模型的 **[OpenCode](https://opencode.ai)** 智能体
   （英文和中文请求都用 DeepSeek V4.1 Flash）。
 
-1. 将 `skill-source/goodmorning.md` 作为 `SKILL.md` 复制到你的 OpenCode 技能目录，
-   并一并放入 `LICENSE`、`scripts/`、`src/`、`assets/`、`integrations/`、`vendor/`、
-   `requirements/`、`docs/` 和 `templates/`（或直接登录托管网站；本地查看器可运行
-   `python scripts/goodmorning.py serve --secretary-dir PATH`）。
-2. 在网站里打开**初始化**（或在 OpenCode 中运行 `/initialize`）。秘书会问你的偏好、
-   位置和集成，可选项都可以先放着。
+1. 登录托管网站，或在源码目录运行
+   `python scripts/goodmorning.py serve --secretary-dir PATH` 启动本地查看器。
+2. 在网站里打开**初始化**。秘书会问你的偏好、位置和集成，可选项都可以先放着。
 3. 在早报或晚报页面准备一份简报，或者直接开始对话。
 
 天气、模型估算的空气质量以及新闻都需要访问外部 HTTPS，但不需要

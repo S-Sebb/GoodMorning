@@ -42,9 +42,7 @@ RELEASE_DIRECTORIES = (
     "src",
     "scripts",
     "docs",
-    "templates",
     "assets",
-    "skill-source",
     ".opencode",
     "integrations",
 )
@@ -117,7 +115,7 @@ def private_output(parser, path):
 
 
 def copy_release(destination, source=ROOT):
-    """The public files an account engine runs from, with the skill at the release root."""
+    """The public files an account engine runs from."""
     destination.mkdir(parents=True)
     for name in RELEASE_DIRECTORIES:
         shutil.copytree(
@@ -127,10 +125,6 @@ def copy_release(destination, source=ROOT):
         )
     for name in RELEASE_FILES:
         shutil.copyfile(source / name, destination / name)
-    shutil.copyfile(
-        source / "skill-source/goodmorning.md", destination / "goodmorning.md"
-    )
-    (destination / "opencode.json").write_text(json.dumps({"skills": ["."]}))
 
 
 def engine_versions():
