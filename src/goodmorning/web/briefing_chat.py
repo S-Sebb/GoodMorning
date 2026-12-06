@@ -1,14 +1,17 @@
 """Account-local, durable conversations for website setup and secretary chats."""
 
+import datetime as dt
 import hashlib
 import html
 import json
+import logging
 import re
 import secrets
 import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from goodmorning import setup_flow, setup_guides
 from goodmorning.runtime_files import atomic_text
@@ -1257,7 +1260,6 @@ class Chats:
                 mode = item["mode"]
                 runtime = self.runtime
                 opening = item.get("opening") if first else None
-                previous_context_day = item.get("context_day")
             if first:
                 # A custom title disables the engine's built-in AI title generation.
                 result = self.chamber.control("session.create")
@@ -1337,7 +1339,6 @@ class Chats:
                 if key in targets:
                     names = [entry["name"] for entry in targets[key]]
                     prompt += f"{label}: {', '.join(names) or 'none'}\n"
-            context_day = None
             prepared = None
             if mode != "initialize":
                 if first or refresh:
@@ -1347,20 +1348,27 @@ class Chats:
                         prepared = secretary_workflow.secretary_context(
                             runtime, website_language=selected
                         )
-                        if isinstance(prepared, dict) and isinstance(
-                            prepared.get("date"), str
-                        ):
-                            context_day = prepared["date"]
                     except Exception:
+                        logging.getLogger(__name__).warning(
+                            "Failed to build server-side secretary context for chat %s",
+                            chat_id,
+                            exc_info=True,
+                        )
                         prepared = None
-                elif previous_context_day and fields.get("timezone"):
+                elif fields.get("timezone"):
                     from goodmorning.briefings.briefing_day import briefing_day
 
                     try:
-                        current_day = briefing_day(fields["timezone"])
-                        if current_day != previous_context_day:
+                        tz = ZoneInfo(fields["timezone"])
+                        local_now = dt.datetime.now(tz)
+                        current_day = briefing_day(fields["timezone"], local_now)
+                        if local_now.date().isoformat() != current_day:
+                            prompt += (
+                                f"Current date: {current_day} "
+                                f"(after midnight: {local_now.date().isoformat()})\n"
+                            )
+                        else:
                             prompt += f"Current date: {current_day}\n"
-                            context_day = current_day
                     except Exception:
                         pass
             prompt += f"\n{text}"
@@ -1390,8 +1398,6 @@ class Chats:
                 )
                 if turn is None:
                     return
-                if context_day:
-                    item["context_day"] = context_day
                 turn["prompt_hash"] = hashlib.sha256(prompt.encode()).hexdigest()
                 self.save()
             if attachments:

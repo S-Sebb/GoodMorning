@@ -50,6 +50,7 @@ def prepare(
     task_limit=7,
     website_language=None,
     replacement=False,
+    include_inbox=True,
 ):
     fields = profile_fields(directory)
     ready = profile_status(directory, fields, website_language)
@@ -146,7 +147,7 @@ def prepare(
         result["daily"] = daily_show(
             directory, date, limit=task_limit, full_titles=task_limit > 7
         )
-    if Path(directory, "inbox.sqlite").exists():
+    if include_inbox and Path(directory, "inbox.sqlite").exists():
         store = InboxStore(directory)
         try:
             result["inbox"] = store.list()
@@ -294,14 +295,15 @@ def secretary_context(
         today=today,
         cache=cache,
         website_language=website_language,
+        include_inbox=False,
     )
     if not prep.get("ready"):
         return prep
-    prep.pop("inbox", None)
 
     active_tasks = _compact_section([], 0, ACTIVE_TASK_LIMIT)
     event_drafts = _compact_section([], 0, EVENT_DRAFT_LIMIT)
     pending_ideas = _compact_section([], 0, PENDING_IDEA_LIMIT)
+    inbox_attention = None
 
     inbox_path = Path(directory) / "inbox.sqlite"
     if inbox_path.exists():
@@ -310,7 +312,15 @@ def secretary_context(
             try:
                 store.db.execute("BEGIN")
                 try:
+                    prep["document_version"] = store.version
                     if store.version == 2:
+                        prep["references"] = [
+                            {"id": r[0], "title": r[1], "trigger": r[2]}
+                            for r in store.db.execute(
+                                "SELECT id,json_extract(data,'$.title'),json_extract(data,'$.trigger') FROM tasks "
+                                "WHERE json_extract(data,'$.kind')='reference' AND json_extract(data,'$.status')='open' ORDER BY rowid LIMIT 50"
+                            )
+                        ]
                         from .task_store import TaskStore
 
                         tasks = TaskStore(store)
@@ -355,13 +365,52 @@ def secretary_context(
                             open_drafts, len(open_drafts), EVENT_DRAFT_LIMIT
                         )
 
+                        attn_where = (
+                            "kind!='idea' AND ("
+                            "(kind IN ('project_update','event_proposal') AND "
+                            + store.status_sql
+                            + "='pending') OR needs_review=1)"
+                        )
+                        attn_total = store.db.execute(
+                            "SELECT COUNT(*) FROM entries WHERE " + attn_where
+                        ).fetchone()[0]
+                        if attn_total:
+                            attn_rows = []
+                            for row in store.db.execute(
+                                f"SELECT id,revision,kind,{store.status_sql} AS status,summary,project,needs_review "
+                                f"FROM entries WHERE {attn_where} ORDER BY seq DESC LIMIT 20"
+                            ):
+                                entry = {
+                                    "id": row["id"],
+                                    "rev": row["revision"],
+                                    "kind": row["kind"],
+                                    "status": row["status"],
+                                    "summary": row["summary"],
+                                    "needs_review": bool(row["needs_review"]),
+                                }
+                                if row["project"]:
+                                    entry["project"] = row["project"]
+                                attn_rows.append(entry)
+                            inbox_attention = _compact_section(
+                                attn_rows, attn_total, 20
+                            )
+                    else:
+                        # Legacy v1 store: to-dos live in entries, not the tasks table.
+                        prep["inbox"] = store.list()
+                        active_tasks = {
+                            "error": "v1_store_use_inbox",
+                            "next": "use inbox or run inbox --list --kind todo",
+                        }
+                        event_drafts = {"error": "v1_store_use_inbox"}
+
+                    idea_where = "kind='idea' AND " + store.active_sql
                     idea_total = store.db.execute(
-                        "SELECT COUNT(*) FROM entries WHERE kind='idea' AND status='pending'"
+                        "SELECT COUNT(*) FROM entries WHERE " + idea_where
                     ).fetchone()[0]
                     idea_rows = []
                     for row in store.db.execute(
-                        "SELECT id,revision,summary,project,needs_review FROM entries "
-                        "WHERE kind='idea' AND status='pending' ORDER BY seq DESC LIMIT ?",
+                        f"SELECT id,revision,{store.status_sql} AS status,summary,project,needs_review "
+                        f"FROM entries WHERE {idea_where} ORDER BY seq DESC LIMIT ?",
                         (PENDING_IDEA_LIMIT,),
                     ):
                         entry = {
@@ -370,6 +419,8 @@ def secretary_context(
                             "summary": row["summary"],
                             "needs_review": bool(row["needs_review"]),
                         }
+                        if row["status"] != "pending":
+                            entry["status"] = row["status"]
                         if row["project"]:
                             entry["project"] = row["project"]
                         idea_rows.append(entry)
@@ -388,6 +439,8 @@ def secretary_context(
     prep["active_tasks"] = active_tasks
     prep["event_drafts"] = event_drafts
     prep["pending_ideas"] = pending_ideas
+    if inbox_attention is not None:
+        prep["inbox_attention"] = inbox_attention
 
     cal_db = prep.get("paths", {}).get("calendar_db")
     if cal_db and Path(cal_db).is_file() and not Path(cal_db).is_symlink():
@@ -438,7 +491,42 @@ def secretary_context(
     def _bytes(obj):
         return len(encode(obj).encode("utf-8"))
 
-    trimmable = ("active_tasks", "calendar_upcoming", "pending_ideas", "event_drafts")
+    def _omit_memory():
+        mem = prep.get("memory")
+        if isinstance(mem, dict) and not mem.get("omitted") and "error" not in mem:
+            prep["memory"] = {
+                "enabled": bool(mem.get("enabled", True)),
+                "revision": mem.get("revision"),
+                "omitted": True,
+                "next": "run memory --show before reading or writing memory",
+            }
+            return True
+        return False
+
+    # If a large memory note (e.g. ~4,000 CJK chars) alone consumes over half the cap,
+    # replace it with an explicit on-demand marker before starving the active working set.
+    if (
+        _bytes(prep) > max_bytes
+        and isinstance(prep.get("memory"), dict)
+        and _bytes(prep["memory"]) > max_bytes // 2
+    ):
+        _omit_memory()
+
+    # Trim verbose today-habit briefing rows before trimming primary working-set items.
+    custom = prep.get("custom")
+    if isinstance(custom, dict) and isinstance(custom.get("items"), list):
+        while custom["items"] and _bytes(prep) > max_bytes:
+            custom["items"].pop()
+            custom["truncated"] = True
+
+    trimmable = (
+        "active_tasks",
+        "calendar_upcoming",
+        "pending_ideas",
+        "event_drafts",
+        "inbox_attention",
+        "inbox",
+    )
     while _bytes(prep) > max_bytes:
         candidates = [
             key
@@ -454,13 +542,12 @@ def secretary_context(
         prep[widest]["truncated"] = True
 
     if _bytes(prep) > max_bytes:
-        for key in ("custom", "references", "habits"):
+        _omit_memory()
+
+    if _bytes(prep) > max_bytes:
+        for key in ("references", "habits"):
             section = prep.get(key)
-            if isinstance(section, dict) and isinstance(section.get("items"), list):
-                while section["items"] and _bytes(prep) > max_bytes:
-                    section["items"].pop()
-                    section["truncated"] = True
-            elif isinstance(section, list):
+            if isinstance(section, list) and section:
                 while section and _bytes(prep) > max_bytes:
                     section.pop()
 

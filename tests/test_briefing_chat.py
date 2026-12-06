@@ -1813,7 +1813,7 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(ctx[key]["items"], [])
             self.assertFalse(ctx[key]["truncated"])
 
-        # Follow-up on the same briefing day does not re-inject Prepared context or Current date.
+        # Follow-up skips Prepared context but includes a 1-line Current date header.
         self.chats.send(self.id, {"id": "c" * 32, "text": "And tomorrow?"})
         prompts = [
             body["prompt"]
@@ -1822,19 +1822,28 @@ class ChatTests(unittest.TestCase):
         ]
         self.assertEqual(len(prompts), 2)
         self.assertNotIn("Prepared context:", prompts[1])
-        self.assertNotIn("Current date:", prompts[1])
+        self.assertIn(f"Current date: {ctx['date']}\n", prompts[1])
         self.assertTrue(prompts[1].endswith("\n\nAnd tomorrow?"))
 
-        # Day rollover on a follow-up adds only a 1-line Current date hint.
-        self.chats.items[self.id]["context_day"] = "2020-01-01"
-        self.chats.send(self.id, {"id": "d" * 32, "text": "Morning again"})
+        # Crossing midnight (00:00-03:59) includes the civil date alongside briefing day.
+        import datetime as dt
+
+        class FakeDateTime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return dt.datetime(2026, 10, 16, 1, 15, tzinfo=tz)
+
+        with patch("goodmorning.web.briefing_chat.dt.datetime", FakeDateTime):
+            self.chats.send(self.id, {"id": "d" * 32, "text": "Remind me today"})
         prompts = [
             body["prompt"]
             for action, body in self.chamber.calls
             if action == "session.send"
         ]
         self.assertNotIn("Prepared context:", prompts[2])
-        self.assertIn(f"Current date: {ctx['date']}\n", prompts[2])
+        self.assertIn(
+            "Current date: 2026-10-15 (after midnight: 2026-10-16)\n", prompts[2]
+        )
 
     def test_prepared_context_handles_non_ready_profile_and_skips_initialize(self):
         # Missing profile still dispatches cleanly with profile_ready: false.

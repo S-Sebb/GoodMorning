@@ -565,6 +565,156 @@ class HelpersTests(unittest.TestCase):
         self.assertLess(len(ctx["active_tasks"]["items"]), 40)
         self.assertEqual(ctx["calendar_upcoming"], {"error": "calendar_unavailable"})
 
+    def test_secretary_context_preserves_calendar_on_corrupt_inbox_and_handles_v1_and_cjk_memory(
+        self,
+    ):
+        import sqlite3
+
+        from goodmorning.calendar.calendar_store import CalendarStore
+        from goodmorning.records import memory
+        from goodmorning.records.inbox_store import InboxStore, initialize
+
+        # 1. Corrupt inbox.sqlite still returns healthy calendar and memory.
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        try:
+            cal.add(
+                {
+                    "subject": "Healthy event",
+                    "start": f"{DAY}T10:00:00+00:00",
+                    "end": f"{DAY}T11:00:00+00:00",
+                },
+                actor="ses-1",
+            )
+        finally:
+            cal.close()
+        (self.root / "inbox.sqlite").write_text("not a sqlite db")
+        corrupt = workflow.secretary_context(
+            self.root, today=DAY, website_language="en"
+        )
+        self.assertTrue(corrupt["ready"])
+        self.assertEqual(corrupt["active_tasks"], {"error": "inbox_unavailable"})
+        self.assertEqual(
+            [e["subject"] for e in corrupt["calendar_upcoming"]["items"]],
+            ["Healthy event"],
+        )
+
+        # 2. Legacy v1 inbox preserves inbox entries instead of reporting 0 active tasks.
+        v1_dir = self.root / "v1"
+        v1_dir.mkdir()
+        (v1_dir / "profile.md").write_text((self.root / "profile.md").read_text())
+        con = sqlite3.connect(v1_dir / "inbox.sqlite")
+        try:
+            con.executescript(
+                """
+                CREATE TABLE entries (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                    revision INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+                    project TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    raw TEXT NOT NULL, summary TEXT NOT NULL, context TEXT NOT NULL,
+                    questions TEXT NOT NULL, needs_review INTEGER NOT NULL DEFAULT 0,
+                    reviewed_event INTEGER NOT NULL DEFAULT 0, review_after TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, entry_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL,
+                    session TEXT NOT NULL, detail TEXT NOT NULL, changes TEXT NOT NULL,
+                    request_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, receipt TEXT NOT NULL
+                );
+                INSERT INTO entries VALUES (1,'ib_v1',1,'todo','pending','','2026-10-01T08:00:00+00:00',
+                    '2026-10-01T08:00:00+00:00','Send report','Send report','','[]',0,0,'');
+                PRAGMA user_version=1;
+                """
+            )
+        finally:
+            con.close()
+        v1_ctx = workflow.secretary_context(v1_dir, today=DAY, website_language="en")
+        self.assertEqual(v1_ctx["document_version"], 1)
+        self.assertEqual(v1_ctx["active_tasks"]["error"], "v1_store_use_inbox")
+        self.assertEqual(v1_ctx["inbox"]["items"][0]["summary"], "Send report")
+
+        # 3. Large zh-CN memory (~4,000 CJK chars) is omitted cleanly without wiping tasks or exceeding cap;
+        #    needs_review closed ideas and pending project_update entries stay visible.
+        cjk_dir = self.root / "cjk"
+        cjk_dir.mkdir()
+        (cjk_dir / "profile.md").write_text((self.root / "profile.md").read_text())
+        initialize(cjk_dir)
+        store = InboxStore(cjk_dir, write=True)
+        try:
+            for idx in range(5):
+                store.mutate(
+                    "add",
+                    {
+                        "kind": "todo",
+                        "raw": f"Keep task {idx}",
+                        "summary": f"Keep task {idx}",
+                        "task": {"title": f"Keep task {idx}"},
+                    },
+                    "ses-1",
+                    f"k-cjk-{idx}",
+                    f"{DAY}T08:00:00+00:00",
+                )
+            idea = store.mutate(
+                "add",
+                {"kind": "idea", "raw": "Old idea", "summary": "Old idea"},
+                "ses-1",
+                "k-idea-close",
+                f"{DAY}T08:01:00+00:00",
+            )
+            store.mutate(
+                "update",
+                {"status": "done", "reviewed": True},
+                "ses-1",
+                "k-idea-close-2",
+                f"{DAY}T08:02:00+00:00",
+                identifier=idea["id"],
+                revision=1,
+            )
+            store.mutate(
+                "append",
+                {"detail": "Follow-up after closing"},
+                "ses-1",
+                "k-idea-close-3",
+                f"{DAY}T08:03:00+00:00",
+                identifier=idea["id"],
+            )
+            store.mutate(
+                "add",
+                {
+                    "kind": "project_update",
+                    "raw": "Atlas milestone moved",
+                    "summary": "Atlas milestone moved",
+                    "project": "Atlas",
+                },
+                "ses-1",
+                "k-proj-upd",
+                f"{DAY}T08:04:00+00:00",
+            )
+        finally:
+            store.close()
+        memory.change(
+            cjk_dir,
+            memory.load(cjk_dir)["revision"],
+            note={"life": "你" * 3900},
+        )
+        cjk_ctx = workflow.secretary_context(
+            cjk_dir, today=DAY, website_language="zh-CN"
+        )
+        raw_bytes = json.dumps(
+            cjk_ctx, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        self.assertLessEqual(len(raw_bytes), workflow.SECRETARY_CONTEXT_MAX_BYTES)
+        self.assertTrue(cjk_ctx["memory"]["omitted"])
+        self.assertNotIn("note", cjk_ctx["memory"])
+        self.assertEqual(len(cjk_ctx["active_tasks"]["items"]), 5)
+        self.assertEqual(
+            [i["summary"] for i in cjk_ctx["pending_ideas"]["items"]], ["Old idea"]
+        )
+        self.assertTrue(cjk_ctx["pending_ideas"]["items"][0]["needs_review"])
+        self.assertEqual(
+            [a["summary"] for a in cjk_ctx["inbox_attention"]["items"]],
+            ["Atlas milestone moved"],
+        )
+
 
 class NewsViewTests(unittest.TestCase):
     def payload(self):
