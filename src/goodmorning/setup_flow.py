@@ -708,7 +708,7 @@ def owner(runtime, session):
     ]
     if len(chats) != 1 or load(runtime, chats[0]["id"]) is None:
         raise SetupError(
-            "setup_not_active: this session has no setup; follow docs/workflows/secretary.md"
+            "setup_not_active: this session has no setup; follow secretary chat rules"
         )
     return chats[0]
 

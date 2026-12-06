@@ -1,20 +1,10 @@
 # Helper inputs
 
-Every write helper takes one JSON object: `--input-stdin` with a quoted heredoc
-(`<<'JSON'`), or `--input-json '…'`. This page is the complete input contract.
-Code rejects unknown fields and invalid values with an `invalid_input: …` message
-that names the fix. Never read source code or tests to learn an input format; if
-a rejection is unclear, fix what its message names, then report the failure.
-Every write also needs the actual `--session` and a stable `--request-key`.
-Examples are tested against the real helpers.
+Every write helper takes one JSON object via `--input-stdin` with a quoted heredoc (`<<'JSON'`) or `--input-json '…'`. Code rejects unknown fields and invalid values with `invalid_input: …` naming the fix. Never read `src/`, `scripts/` or `tests/`, and never make probe writes to test formats. All writes except `memory --write` require `--session SESSION --request-key STABLE_KEY`. Examples below are tested against the real helpers.
 
 ## Capture: `workflow --capture todo|eureka`
 
-Fields: `raw` (required, the user's words verbatim), `summary` (revised title),
-`context` (the request as agreed), `project`, `review_after` (YYYY-MM-DD). Ideas
-only: `questions` (at most 12 open questions). TODO only: `task` (TASK, below) and
-`also` (1–4 sibling TASKs, each with its own `title`). Never send `kind`; an
-unclear TODO gets a native question before capture, not saved `questions`.
+Fields: `raw` (required, verbatim), `summary` (imperative title), `context` (request as agreed), `project`, `review_after` (`YYYY-MM-DD`). Ideas only: `questions` (<=12). TODO only: `task` (TASK below) and `also` (1–4 sibling TASKs, each with `title`). Never send `kind`; unclear TODOs get a native `question` before capture, not saved `questions`.
 
 ```json workflow --capture todo
 {"raw":"Add new todo, record muscle training at home videos for my mom.",
@@ -33,47 +23,36 @@ unclear TODO gets a native question before capture, not saved `questions`.
 
 ## TASK fields
 
-All optional except `title` in a new task. Unset dates and text use `""`; unset
-`repeat`/`when` use `null`. Category rules and wording are in `docs/item-taxonomy.md`.
+All optional except `title` on a new task. Unset strings/dates use `""`; unset `repeat`/`when` use `null`. Routing and wording rules: `docs/tasks.md`.
 
 | Field | Value |
 |---|---|
-| `title` | Imperative in the reply language (browser: website language), at most 600 characters |
-| `detail` | 1–2 grounded sentences, or `""` |
-| `extra` | Secretary's own notes for next time, at most 2000 characters |
-| `kind` | `""` (action), `nudge`, `errand` or `reference` |
-| `trigger` | Reference notes only: the situation that recalls it |
-| `project`, `optional`, `priority` | Text; boolean; `""`, `high`, `normal` or `low` |
+| `title` | Imperative in website language, <=600 chars |
+| `detail` | 0–2 grounded user-facing sentences, or `""` |
+| `extra` | Secretary notes for next time, <=2000 chars |
+| `kind` | `""` (action), `nudge`, `errand`, or `reference` |
+| `trigger` | Reference notes only: situation that recalls it |
+| `project`, `optional`, `priority` | Text; boolean; `""`, `high`, `normal`, or `low` |
 | `status` | `open`, `partial`, `blocked`, `done`, `cancelled` |
-| `planned_date` | Agreed workday, YYYY-MM-DD |
+| `planned_date` | Agreed workday (`YYYY-MM-DD`) |
 | `due_date`, `due_soft` | Deadline day; `true` for a soft project target |
-| `due_at` | ISO timestamp with offset; needs `timezone` |
+| `due_at` | ISO timestamp with offset (needs `timezone`) |
 | `defer_until` | First day the work may start |
-| `timezone` | IANA zone; required with `repeat`, `when` or `due_at` |
-| `repeat` | `{"start":DATE}` plus exactly one of `weekdays` (0=Monday..6=Sunday), `monthdays` (1–31; a day the month lacks falls on its last day; optional `every_months` 1–24 counts months from `start`'s month), `interval_days` (1–366), `dates`, or `event_subject` (with `offset_days` -14..0); optional `until`, `exclude`, `include`. No `planned_date` alongside |
+| `timezone` | IANA zone (required with `repeat`, `when`, `due_at`) |
+| `repeat` | `{"start":DATE}` + one of `weekdays` (0=Mon..6=Sun), `monthdays` (1–31; optional `every_months` 1–24), `interval_days` (1–366), `dates`, or `event_subject` (`offset_days` -14..0); optional `until`, `exclude`, `include`. Not with `planned_date` |
 | `when` | `morning_before` (`"HH:MM"`), `unless_experiment_plan`, `unless_timed_plan`, `planned_task_id`, `custom_rule_id` |
-| `time_of_day` | `"HH:MM"` (24-hour), `"morning"`, `"afternoon"` or `"evening"`; `""` for none. Orders and labels the day's to-do list only |
-| `follow_up` | `""`, `until-done` (one-off) or `one-outstanding` (with `interval_days`) |
+| `time_of_day` | `"HH:MM"` (24h), `"morning"`, `"afternoon"`, `"evening"`, or `""` (orders/labels list only; no alert) |
+| `follow_up` | `""`, `until-done` (one-off), or `one-outstanding` (with `interval_days`) |
 | `after` | `task_…` ID this undated step waits for |
 | `work_kind` | `""` or `experiment` |
 | `notice` | `{"morning":N,"evening":N,"early":BOOL}`, any subset; dated actions only |
-| `display` | DISPLAY, below |
+| `display` | DISPLAY below (never send `source`; code adds it) |
 
-**DISPLAY**: `{"en":{"morning":{"title","detail"},"evening":{"title","detail"},"schedule":TEXT},"zh":{…}}`.
-Both languages; `morning` and `schedule` required, `evening` optional. One-line
-text: titles at most 120 characters, details at most 240 (may be `""`), schedule at most 40.
-No relative day words (today, tomorrow, 今天, 明天…; evening may say "tonight").
-Never send `source`; code adds it.
+**DISPLAY:** `{"en":{"morning":{"title","detail"},"evening":{"title","detail"},"schedule":TEXT},"zh":{…}}`. Both `en` and `zh`; `morning` and `schedule` required, `evening` optional. Single-line text: titles <=120, details <=240 (or `""`), schedule <=40. No relative day words (`today`, `tomorrow`, `今天`, `明天`…; `tonight` allowed in `evening`).
 
 ## `task --add` and `task --capture-draft`
 
-`task --add` takes the TODO capture fields above. `task --capture-draft` saves an
-unknown-time appointment: `raw`, optional `summary`/`context`/`project`, and
-`draft` with `title`, `date`, `timezone`, `location`, `detail`, `confirmed_day`,
-`state` (`tentative`, `needs-details`, `ready-for-confirmation`; a confirmed day is
-`needs-details`, the default), `event`,
-`repeat` (`{"weekdays":[…],"start":DATE,"until"?,"exclude"?}`, start equal to
-`date`, confirmed day only), `notice` (`morning`/`evening`), `extra`, `display`.
+`task --add` takes TODO capture fields above. `task --capture-draft` saves an unknown-time appointment: `raw`, optional `summary`/`context`/`project`, and `draft` (`title`, `date`, `timezone`, `location`, `detail`, `confirmed_day`, `state` in `tentative`/`needs-details`/`ready-for-confirmation` [default `needs-details`], `event`, `repeat` [`{"weekdays":[…],"start":DATE,"until"?,"exclude"?}`, `start == date`, confirmed day only], `notice` [`morning`/`evening`], `extra`, `display`).
 
 ```json task --add
 {"raw":"Remind me to bring gym clothes on Tuesdays and Thursdays",
@@ -89,32 +68,23 @@ unknown-time appointment: `raw`, optional `summary`/`context`/`project`, and
   "location":"Town Clinic","confirmed_day":true}}
 ```
 
-## `task --update ID --expect-revision REV`
+## `task --update` and `task --report`
 
-Only the changed TASK (or, with `--draft`, draft) fields. Completion adds
-`"confirmed_completion":true` after the user confirmed it. A repeating task is
-completed one day at a time with `--report`.
+- `task --update ID --expect-revision REV`: changed TASK (or with `--draft`, draft) fields only. Add `"confirmed_completion":true` for `done`.
+- `task --report ID --date DATE --expect-revision REV`: one day of a dated task (`status`, optional `detail`, `"confirmed_completion":true` for `done`). Add `--actual` for an off-plan actual day (not future).
 
 ```json task --update
 {"planned_date":"2026-10-23","notice":{"morning":1}}
 ```
 
-## `task --report ID --date DATE --expect-revision REV`
-
-One day of a dated task: `status`, optional `detail`, and
-`"confirmed_completion":true` for `done`. Add `--actual` when the user did it on
-a day outside the plan; the date must not be in the future.
-
 ```json task --report
 {"status":"done","detail":"Finished before lunch.","confirmed_completion":true}
 ```
 
-## `inbox --append ID` and `inbox --update ID --expect-revision REV`
+## `inbox --append` and `inbox --update`
 
-`--append` adds the user's follow-up wording: `{"detail":"…"}`. `--update` changes
-`summary`, `context`, `project`, `questions` (ideas only), `status` (`pending`,
-`confirmed`, `done`), `reviewed` (boolean), `review_after`, and
-`confirmed_completion` (closing a TODO).
+- `inbox --append ID`: `{"detail":"…"}` (adds follow-up wording, sets `needs_review`).
+- `inbox --update ID --expect-revision REV`: `summary`, `context`, `project`, `questions` (ideas only), `status` (`pending`/`confirmed`/`done`), `reviewed`, `review_after`, `confirmed_completion`.
 
 ```json inbox --append
 {"detail":"Also film the stretching warm-up."}
@@ -124,18 +94,12 @@ a day outside the plan; the date must not be in the future.
 {"summary":"Weekly mood line","reviewed":true}
 ```
 
-## `custom --add`, `custom --update ID`, `custom --report ID --date DATE`
+## `custom --add`, `custom --update`, `custom --report`
 
-A habit whose rhythm a fixed repeat cannot express. `--add` needs `title`,
-`timezone` and `policy`, plus optional `detail`. `policy` has `base`
-(`interval_days` or `weekdays`, with that field), `start`, `anchor` (`fixed`, or
-`last_completion` to restart the gap from each finish), `miss_policy` (`chase`
-daily or `fixed`), `weekly_cap` (1–7 per Monday–Sunday week, or `null`) and
-`nightly` (`due_only` or `always`), plus optional `time_of_day` (as in TASK).
-`--update` sends changed `title`, `detail`, `timezone`, `policy` (whole),
-`status` or `time_of_day`. `--report` records a confirmed finish
-on its actual day: `{"status":"done","confirmed_completion":true}` with optional
-`detail`.
+Habits needing flexible scheduling (`docs/tasks.md` section 4):
+- `custom --add`: `title`, `timezone`, `policy` (`base`: `interval_days` or `weekdays` + that field; `start`; `anchor`: `fixed` or `last_completion`; `miss_policy`: `chase` or `fixed`; `weekly_cap`: 1–7 or `null`; `nightly`: `due_only` or `always`), optional `detail`, `time_of_day`.
+- `custom --update ID --expect-revision REV`: changed `title`, `detail`, `timezone`, `policy` (whole), `status`, `time_of_day`.
+- `custom --report ID --date DATE --expect-revision REV`: `{"status":"done","confirmed_completion":true}`, optional `detail`.
 
 ```json custom --add
 {"title":"Go to the gym","detail":"","timezone":"Europe/London",
@@ -153,15 +117,9 @@ on its actual day: `{"status":"done","confirmed_completion":true}` with optional
 
 ## Memory: `memory --write`
 
-The note the secretary keeps about the user (`docs/workflows/secretary.md`,
-*Memory*): any of `life`, `likes` and `lately`, each plain prose (line breaks
-allowed), and `projects`, which maps a project's name (its to-dos' `project`
-label) to its whole new entry, or to `null` to drop it. Send only the parts and
-projects that change, each rewritten whole; `""` empties one. A project entry holds
-at most 500 characters, the note keeps at most 8 projects, and the whole note with
-its projects holds at most 4,000 characters. Names match ignoring case and spacing.
-Instead of a request key, every write passes `--expect-revision N`; each receipt
-returns the next revision, and an unchanged note returns `"saved": false`.
+Command: `python scripts/goodmorning.py memory --secretary-dir RUNTIME --write --expect-revision N --session SESSION --input-stdin`
+**Do NOT pass `--request-key` to `memory`** (it is revision-checked, not request-keyed).
+Send only changed top-level parts (`life`, `likes`, `lately`, `projects`), NOT wrapped in `"note"`, each rewritten whole (`""` clears a section; `null` drops a project). Limits: 500 chars/project, 8 projects max, 4,000 chars total.
 
 ```json memory --write
 {"life":"You have a dog, Mochi, and head home early after work to walk him.","lately":"Night shifts all this week."}
@@ -173,11 +131,7 @@ returns the next revision, and an unchanged note returns `"saved": false`.
 
 ## Project rename: `task --rename-project`
 
-Renames a project on every to-do and capture that carries its label, and moves its
-memory entry with them, in one call with a session and request key. It never starts an entry,
-moves one while memory is off too, and leaves each to-do's `updated_at`. It fails with
-`project_exists`, renaming nothing, when memory has entries under both names: ask
-the user whether to merge them before anything else.
+Renames a project across all to-dos, captures and its memory entry together (even while memory is off). Fails with `project_exists` if both names have memory entries (ask whether to merge first).
 
 ```json task --rename-project
 {"from":"Atlas","to":"Atlas comparison study"}
@@ -185,41 +139,18 @@ the user whether to merge them before anything else.
 
 ## Website settings: `settings`
 
-`settings --secretary-dir RUNTIME --session SESSION --request-key KEY --input-stdin`
-takes one change, `{"setting":NAME,"value":VALUE}`, rules in
-`docs/workflows/secretary.md` (*Website settings*). A retry with the same key
-records nothing new; a different change needs a new key.
+Command: `python scripts/goodmorning.py settings --secretary-dir RUNTIME --session SESSION --request-key KEY --input-stdin`
+Takes one change per call: `{"setting":NAME,"value":VALUE}` (behavior & wording rules: `docs/settings.md`).
 
-- `avatar`: `f1`, `f2`, `m1`, `m2` or `custom` (only after an upload). Saved at once.
-- `avatar_upload`: `{"variant":"day|night|profile","source":PATH}`, PATH an image
-  attached in this chat. Saved at once and selects the uploaded avatar.
-- Applied by the chat page the user wrote from: `language` (`en`, `zh-CN`);
-  `style` (`soft`, `pixel`); `day_scheme` (`classic`, `warm`, `morning-sky`,
-  `first-light`, `grass-block`, `picnic`); `night_scheme` (`classic`, `starry`,
-  `city-lights`, `midnight-violet`, `grass-block`, `picnic`); `widget_theme`
-  (`clock`, `phone`, `day`, `night`); `notifications`, only the choices that
-  change: `briefing`, `waiting`, `chat`, `events`, `gm`, `gn` (true/false),
-  `gm_time`, `gn_time` (`"HH:MM"`), `lead` (5, 10, 15, 30 or 60 minutes);
-  `notifications_here` (`"off"`); `device_notifications_off` and `unlink_phone`
-  (the name as the user says it; case, spacing and a unique part are enough);
-  `link_phone` (the app's code, only as the user typed it in their own message
-  or answer); `sign_out` (`true`);
-  `open` (`appearance`, `notifications`, `phones`, `account`, `password`,
-  `avatar`, `download`) opens that pop-up or control.
-- `link_phone`, `unlink_phone` and `sign_out` are never applied by the page: the
-  card under the reply shows a button, and the user's tap confirms it
-  (`"applies":"user_tap"`). `password` is always refused.
-- Bound to the newest message the engine accepted, in the engine's own session
-  (`OPENCODE_SESSION_ID`; `--session` counts only without it). If that message is
-  still being delivered or interrupted a reply, nothing changes (`ask_again`):
-  ask the user to ask again once this reply ends. From the phone's
-  chat widget only the avatar, `language`, `device_notifications_off` and
-  `unlink_phone` work, the last three each on the user's tap of a row and button
-  in the widget (`"applies":"user_tap"`; others: `widget_source`; a device or
-  phone must be named once in the message's own list, else `invalid_value`), an upload's
-  PATH must be
-  an image attached to that message, and a link code the user did not type is
-  refused (`invalid_value`).
+- `avatar`: `f1`, `f2`, `m1`, `m2`, or `custom` (after upload).
+- `avatar_upload`: `{"variant":"day|night|profile","source":PATH}` (PATH attached to this message).
+- `language`: `en`, `zh-CN`; `style`: `soft`, `pixel`; `widget_theme`: `clock`, `phone`, `day`, `night`.
+- `day_scheme`: `classic`, `warm`, `morning-sky`, `first-light`, `grass-block`, `picnic`.
+- `night_scheme`: `classic`, `starry`, `city-lights`, `midnight-violet`, `grass-block`, `picnic`.
+- `notifications`: only changed keys from `briefing`, `waiting`, `chat`, `events`, `gm`, `gn` (bool), `gm_time`, `gn_time` (`"HH:MM"`), `lead` (`5`, `10`, `15`, `30`, `60`).
+- `notifications_here`: `"off"`; `device_notifications_off` / `unlink_phone`: device/phone name as user says it.
+- `link_phone`: 8-char code typed by user in their message/answer; `sign_out`: `true`.
+- `open`: `appearance`, `notifications`, `phones`, `account`, `password`, `avatar`, `download`.
 
 ```json settings
 {"setting":"night_scheme","value":"city-lights"}
@@ -233,36 +164,8 @@ records nothing new; a different change needs a new key.
 {"setting":"unlink_phone","value":"Pixel 8"}
 ```
 
-## Website setup: `setup ask` and `setup answer`
+## Other writes
 
-Only a website Initialize chat's own session runs these (`docs/initialization.md`).
-Each names the current step from the last receipt. `ask` takes a one-line `title`
-(code builds the form; optional `clarify` lists 2–8 candidate answers for an
-unclear one). `answer` takes `values` and, for each value, the user's own words
-from this chat in `quotes`; region and timezone sent with a city need none.
-Keeping or skipping sends `"values":{}` with one `quote`; a review may send
-`"keep_all":true` instead.
-
-```json setup answer
-{"step":"secretary_name","values":{"secretary_name":"Pip"},"quotes":{"secretary_name":"call yourself Pip"}}
-```
-
-```json setup ask
-{"step":"secretary_name","title":"What would you like to call me?"}
-```
-
-## Other inputs
-
-- `task --adopt ENTRY` and `task --convert ID`: `docs/item-taxonomy.md` rules 6–7.
-- Calendar events (`calendar --update`, `event`): `docs/calendar-pipeline.md`.
-- `daily --amend`: `docs/workflow-helpers.md`.
-- New-episode updates: `anime --source anilist|bangumi|myanimelist --check-account NAME` (or `--check-account LINK`, which picks the source) and
-  `--search "TITLE"` only read; the profile lines they inform follow the rule
-  below (`docs/workflows/secretary.md`, step 4).
-- Game-sale updates: `games --check-account NAME` and `--search "TITLE" --country CC`
-  only read; the same rule applies.
-- Stock holdings: `stocks --search "NAME OR CODE"` and `--check "ENTRIES"` only
-  read; the same rule applies.
-- Profile fields (names, tone, city): no helper. Edit only that field's
-  `key: "value"` line in `RUNTIME/profile.md` (with `""` for empty values), then
-  read the line back.
+- `task --adopt`, `task --convert`, `daily --amend`: `docs/tasks.md`.
+- Calendar (`calendar --add`/`--update`/`--cancel`/`--import-json`): `docs/calendar.md`.
+- Profile fields (names, tone, city, anime/games/stocks/holidays/birthday/gender/weekly letter): no helper — edit only that `key: "value"` line in `RUNTIME/profile.md` (`""` clears), then read the line back (`docs/integrations.md`).

@@ -15,7 +15,7 @@ Design rule (token discipline): daily files and the calendar database are source
 is a derived index. Skills read --check + today's daily file by
 default and open briefing snapshots ONLY on explicit
 need (user asks "what did you say...", audit, dispute). Never bulk-read
-snapshots. See docs/state-pipeline.md for usage.
+snapshots.
 
 Usage:
   python scripts/goodmorning.py state --check [--json]

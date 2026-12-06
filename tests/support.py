@@ -192,9 +192,9 @@ class MockChamber(Chamber):
                         "resources": ["Synthetic profile only"],
                     }
                 ]
-            elif body["prompt"].startswith("/initialize") or body["prompt"].endswith(
-                "Ask my city"
-            ):
+            elif body["prompt"].startswith("/initialize") or body["prompt"].partition(
+                "\n\nPrepared context: "
+            )[0].endswith("Ask my city"):
                 self.add(
                     session,
                     "assistant",

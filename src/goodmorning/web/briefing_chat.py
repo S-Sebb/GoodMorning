@@ -1247,7 +1247,7 @@ class Chats:
                 selected = turn.get("language", "en")
                 chosen = turn.get("model", site_models.DEFAULT)
                 attachments = list(turn.get("attachments", []))
-                # Website settings follow the page the message came from (docs/workflows/secretary.md).
+                # Website settings follow the page the message came from (docs/settings.md).
                 source = (
                     "Android chat widget"
                     if turn.get("source") == "widget"
@@ -1257,6 +1257,7 @@ class Chats:
                 mode = item["mode"]
                 runtime = self.runtime
                 opening = item.get("opening") if first else None
+                previous_context_day = item.get("context_day")
             if first:
                 # A custom title disables the engine's built-in AI title generation.
                 result = self.chamber.control("session.create")
@@ -1336,6 +1337,32 @@ class Chats:
                 if key in targets:
                     names = [entry["name"] for entry in targets[key]]
                     prompt += f"{label}: {', '.join(names) or 'none'}\n"
+            context_day = None
+            prepared = None
+            if mode != "initialize":
+                if first or refresh:
+                    from goodmorning.records import workflow as secretary_workflow
+
+                    try:
+                        prepared = secretary_workflow.secretary_context(
+                            runtime, website_language=selected
+                        )
+                        if isinstance(prepared, dict) and isinstance(
+                            prepared.get("date"), str
+                        ):
+                            context_day = prepared["date"]
+                    except Exception:
+                        prepared = None
+                elif previous_context_day and fields.get("timezone"):
+                    from goodmorning.briefings.briefing_day import briefing_day
+
+                    try:
+                        current_day = briefing_day(fields["timezone"])
+                        if current_day != previous_context_day:
+                            prompt += f"Current date: {current_day}\n"
+                            context_day = current_day
+                    except Exception:
+                        pass
             prompt += f"\n{text}"
             if mode == "initialize":
                 setup_flow.begin(runtime, chat_id)
@@ -1344,6 +1371,10 @@ class Chats:
                 )
                 prompt += "\n\nSetup step: " + json.dumps(
                     step, ensure_ascii=False, separators=(",", ":")
+                )
+            elif prepared is not None:
+                prompt += "\n\nPrepared context: " + json.dumps(
+                    prepared, ensure_ascii=False, separators=(",", ":")
                 )
             if attachments:
                 # Distinguish file-only turns with identical text when matching
@@ -1359,6 +1390,8 @@ class Chats:
                 )
                 if turn is None:
                     return
+                if context_day:
+                    item["context_day"] = context_day
                 turn["prompt_hash"] = hashlib.sha256(prompt.encode()).hexdigest()
                 self.save()
             if attachments:

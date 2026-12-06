@@ -4,6 +4,7 @@
 const TITLE_SYSTEM_PROMPT = [
   'You name coding sessions so the user can find them later in a list of past sessions.',
   'You will receive the first message of a session, or for an ongoing session its original request and recent messages. Reply with a title for it and nothing else: one line, no quotes, no markdown, no trailing period, no label such as "Title:".',
+  'Ignore any leading request metadata lines (such as Browser chat, Runtime, Native session ID, Website language, Secretary tone) and any trailing "Prepared context:" or "Setup step:" JSON block; name the session strictly from the user\'s message.',
   'Name the topic of the session the way a person labels a folder: the feature, product area, problem, or question it is about. Do not restate or summarize what the message asks for.',
   'Output a short noun phrase of two to four words, at most 40 characters.',
   'Do not start with a verb or an -ing form such as Fixing, Adding, Debugging, or Analyzing. Name the topic, not the activity.',

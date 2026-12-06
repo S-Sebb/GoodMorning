@@ -9,8 +9,7 @@ otherwise city comes from --city > GM_CITY/CITY > secretary/profile.md.
 Use a qualified city (e.g. London, GB) or coordinates to avoid location
 ambiguity.
 
-Sources fetch concurrently and cache independently. See docs/weather-pipeline.md
-for freshness, failure handling, attribution, and the JSON contract.
+Sources fetch concurrently and cache independently.
 """
 
 import argparse

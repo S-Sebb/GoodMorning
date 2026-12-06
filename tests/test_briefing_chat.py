@@ -123,7 +123,7 @@ class ChatTests(unittest.TestCase):
         )
         self.assertTrue(prompt.startswith("/secretary\nBrowser chat: " + self.id))
         self.assertIn("Secretary opening: " + json.dumps(note), prompt)
-        self.assertTrue(prompt.endswith("\n\nYes please!"))
+        self.assertIn("\n\nYes please!\n\nPrepared context: ", prompt)
         status = self.chats.status(self.id)
         self.assertEqual(status["state"], "idle")
         self.assertEqual(
@@ -413,8 +413,9 @@ class ChatTests(unittest.TestCase):
             if action == "session.send"
         ]
         self.assertEqual(len(prompts), 1)
-        self.assertTrue(
-            prompts[0].endswith("First, add milk to my list\n\nThen remind me at 6")
+        self.assertIn(
+            "\n\nFirst, add milk to my list\n\nThen remind me at 6\n\nPrepared context: ",
+            prompts[0],
         )
         item = self.chats.items[self.id]
         self.assertFalse(any(turn.get("local") for turn in item["turns"]))
@@ -611,7 +612,7 @@ class ChatTests(unittest.TestCase):
             line for line in prompt.splitlines() if line.startswith("Call the user: ")
         )
         self.assertEqual(json.loads(line.split(": ", 1)[1]), "小王")
-        self.assertTrue(prompt.endswith("\n\nHello"))
+        self.assertIn("\n\nHello\n\nPrepared context: ", prompt)
 
     def test_saved_profile_changes_default_without_restart_or_provider_verification(
         self,
@@ -693,7 +694,7 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(
             prompt.startswith("/secretary\n"), "older To-do chats continue as Secretary"
         )
-        self.assertTrue(prompt.endswith(text))
+        self.assertIn(f"\n\n{text}\n\nPrepared context: ", prompt)
         self.assertEqual(self.chats.status(self.id)["messages"][-2]["text"], text)
         self.chats.send(self.id, {"id": "c" * 32, "text": "Thanks"})
         moves = [body for path, body in self.chamber.replies if path.endswith("/move")]
@@ -1784,6 +1785,80 @@ class ChatTests(unittest.TestCase):
             self.start()
         self.assertNotIn(self.id, self.chats.items)
         self.assertEqual(self.chamber.calls, [])
+
+    def test_prepared_context_injected_once_and_skipped_on_followup(self):
+        (self.root / "profile.md").write_text(
+            "secretary_language: English\ncity: London, GB\ntimezone: Europe/London\nnews_country: GB\n"
+        )
+        self.start("secretary", "What is on my list?")
+        prompts = [
+            body["prompt"]
+            for action, body in self.chamber.calls
+            if action == "session.send"
+        ]
+        self.assertEqual(len(prompts), 1)
+        body, marker, payload_text = prompts[0].partition("\n\nPrepared context: ")
+        self.assertEqual(marker, "\n\nPrepared context: ")
+        self.assertTrue(body.endswith("\n\nWhat is on my list?"))
+        ctx = json.loads(payload_text)
+        self.assertTrue(ctx["ready"])
+        self.assertNotIn("inbox", ctx)
+        for key in (
+            "active_tasks",
+            "event_drafts",
+            "pending_ideas",
+            "calendar_upcoming",
+        ):
+            self.assertIn(key, ctx)
+            self.assertEqual(ctx[key]["items"], [])
+            self.assertFalse(ctx[key]["truncated"])
+
+        # Follow-up on the same briefing day does not re-inject Prepared context or Current date.
+        self.chats.send(self.id, {"id": "c" * 32, "text": "And tomorrow?"})
+        prompts = [
+            body["prompt"]
+            for action, body in self.chamber.calls
+            if action == "session.send"
+        ]
+        self.assertEqual(len(prompts), 2)
+        self.assertNotIn("Prepared context:", prompts[1])
+        self.assertNotIn("Current date:", prompts[1])
+        self.assertTrue(prompts[1].endswith("\n\nAnd tomorrow?"))
+
+        # Day rollover on a follow-up adds only a 1-line Current date hint.
+        self.chats.items[self.id]["context_day"] = "2020-01-01"
+        self.chats.send(self.id, {"id": "d" * 32, "text": "Morning again"})
+        prompts = [
+            body["prompt"]
+            for action, body in self.chamber.calls
+            if action == "session.send"
+        ]
+        self.assertNotIn("Prepared context:", prompts[2])
+        self.assertIn(f"Current date: {ctx['date']}\n", prompts[2])
+
+    def test_prepared_context_handles_non_ready_profile_and_skips_initialize(self):
+        # Missing profile still dispatches cleanly with profile_ready: false.
+        self.start("secretary", "Hello")
+        prompt = [
+            body["prompt"]
+            for action, body in self.chamber.calls
+            if action == "session.send"
+        ][-1]
+        _, marker, payload_text = prompt.partition("\n\nPrepared context: ")
+        self.assertEqual(marker, "\n\nPrepared context: ")
+        ctx = json.loads(payload_text)
+        self.assertFalse(ctx["profile_ready"])
+
+        # Initialize mode receives Setup step, never Prepared context.
+        init_chat = "e" * 32
+        self.begin("initialize", "Start setup", chat=init_chat)
+        init_prompt = [
+            body["prompt"]
+            for action, body in self.chamber.calls
+            if action == "session.send"
+        ][-1]
+        self.assertIn("\n\nSetup step: ", init_prompt)
+        self.assertNotIn("Prepared context:", init_prompt)
 
 
 class WidgetReportTests(unittest.TestCase):

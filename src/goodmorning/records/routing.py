@@ -22,7 +22,7 @@ def clean_task_detail(title, detail):
 
     Display-time cleanup so both future captures and existing polluted rows
     read cleanly without rewriting canonical history. Secretary capture rules
-    (docs/workflows/todo.md, docs/item-taxonomy.md) prevent new duplication;
+    (docs/tasks.md) prevent new duplication;
     this handles what is already saved.
     """
     if not detail or not isinstance(detail, str):

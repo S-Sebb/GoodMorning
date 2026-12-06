@@ -146,8 +146,8 @@ Weather, modelled air quality and news need outbound HTTPS but no API keys.
 
 ## More
 
-[Item types and timing](docs/item-taxonomy.md) ·
-[Browser chat](docs/browser-chat.md) ·
+[Tasks and items](docs/tasks.md) ·
+[Helper inputs](docs/helper-inputs.md) ·
 [Issues](https://github.com/S-Sebb/GoodMorning/issues)
 
 Screenshots use fictional data, made by the [demo helper](tests/browser/readme_demo.py)

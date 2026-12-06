@@ -17,7 +17,7 @@ TEXT = {
             'or an empty calendar; in progress lines too, an empty schedule is "no saved appointments", never "clear", "free" or "open". '
             "Never promise retries or later updates. Make no record writes except those a guide allows. "
             "ESCAPE HATCH: if the user's saved feedback contains something no guide covers (a new task, idea, correction, unclear "
-            "attribution), grep docs/core-rules.md and docs/item-taxonomy.md for that operation only, then either do the clearly requested, "
+            "attribution), read docs/tasks.md and docs/helper-inputs.md for that operation only, then either do the clearly requested, "
             "permitted write or ask with the native question tool and wait. Keep progress in the website language while doing so. Never "
             "inspect files outside this release root and the runtime. Do not publish the affected section or finish while waiting."
         ),
@@ -266,8 +266,8 @@ TEXT = {
             "（例如“正在看天气”）；不要提及助手、脚本、位置编号、回执、格式或阅读指令。不要把工作日或空日程推断为已完成、已就绪、空闲或截止日期；"
             "进度说明里也只说“没有已保存的约定”，不要说“日程清空”或“空闲”；"
             "不要承诺重试或稍后补充。除指南允许的写入外不修改记录。"
-            "例外通道：如果用户保存的反馈里有任何指南未覆盖的内容（新待办、灵感、更正、归属不清），只为该操作在 docs/core-rules.md 和 "
-            "docs/item-taxonomy.md 中 grep 相关规则，然后执行明确要求且允许的写入，或用原生提问工具询问并等待。期间的进度说明仍用简体中文。"
+            "例外通道：如果用户保存的反馈里有任何指南未覆盖的内容（新待办、灵感、更正、归属不清），只为该操作读 docs/tasks.md 和 "
+            "docs/helper-inputs.md 中的相关规则，然后执行明确要求且允许的写入，或用原生提问工具询问并等待。期间的进度说明仍用简体中文。"
             "不要查看本发布目录和运行目录之外的文件。等待期间不要发布受影响的章节或调用 finish。"
         ),
         "shape": (

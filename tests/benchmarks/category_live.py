@@ -350,7 +350,7 @@ def scenarios(today):
 
     def bimonthly_vague(runtime, setup):
         # "Every other month" names no day: like any repeat without a start, it starts
-        # on the capture date (docs/item-taxonomy.md), so asking first is optional.
+        # on the capture date (docs/tasks.md), so asking first is optional.
         row = only(tasks(runtime)[0])
         rule = row["repeat"] or {}
         assert rule.get("every_months") == 2 and "dates" not in rule, rule
