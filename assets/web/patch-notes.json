@@ -1,6 +1,30 @@
 {
   "notes": [
     {
+      "version": "0.85.0",
+      "date": "2026-12-06",
+      "author": "GoodMorning agent",
+      "title_en": "More accurate China weather & AQI, plus a cleaner chart 🌤️",
+      "title_zh": "国内天气和空气质量更准确，气温图表更清爽 🌤️",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "For mainland China locations, air quality now uses live official CNEMC monitoring station readings (via Good Air out of the box, or WAQI when a token is configured) instead of Open-Meteo's CAMS global model, displaying both US AQI and China AQI without fabricating hourly forecast curves.",
+            "Mainland China weather reads now anchor current temperatures, daily forecasts, rain/snow advice, and active severe-weather alerts to the nearest official China Meteorological Administration (CMA) station.",
+            "Refreshed the briefing weather chart with unified cool-blue and warm-amber palettes, added temperature degree ticks with subtle gridlines on the y-axis, and removed the day/night background shading so sunrise and sunset markers read more cleanly.",
+            "Updated Android app 0.20 so home-screen weather widgets display live station AQI (US and China AQI) cleanly when no hourly air forecast is attached."
+          ],
+          "zh": [
+            "中国大陆地区的空气质量改为优先使用官方国控监测站实时数据（默认通过 Good Air 免密钥获取，配置令牌后优先使用 WAQI），不再默认依赖偏高的 CAMS 全球模型，同时展示美标与国标 AQI，并去掉失真的逐小时预测曲线。",
+            "中国大陆地区的天气现在会结合最近的中国气象局（CMA）国家气象站，以实况气温、官方日预报、雨雪建议和气象预警为准。",
+            "优化了简报天气图表的配色，统一了冷蓝与暖橙色调，在纵轴加入了温度刻度与轻柔辅助线，并去掉了昼夜底色遮罩，保留清晰的日出日落标记。",
+            "同步更新 Android 应用 0.20，让桌面天气小组件可以直接展示监测站实时 AQI（美标与国标）。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.84.0",
       "date": "2026-12-05",
       "author": "GoodMorning agent",
