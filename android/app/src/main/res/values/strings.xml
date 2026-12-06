@@ -175,6 +175,8 @@
     <string name="weather_aqi_hazardous">Hazardous</string>
     <string name="weather_aqi_day">AQI %1$s through the day</string>
     <string name="weather_aqi_night">AQI %1$s overnight</string>
+    <string name="weather_aqi_now">AQI %1$d now</string>
+    <string name="weather_aqi_now_cn">US %1$d · CN %2$d</string>
     <string name="weather_this_morning">This morning</string>
     <string name="weather_this_afternoon">This afternoon</string>
     <string name="weather_this_evening">This evening</string>

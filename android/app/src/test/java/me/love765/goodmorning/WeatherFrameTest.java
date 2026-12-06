@@ -1,7 +1,9 @@
 package me.love765.goodmorning;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -44,8 +46,23 @@ public class WeatherFrameTest {
         assertEquals("12:00", late.clock(WeatherFrame.HOURS));
         assertEquals(WeatherFrame.Rain.THROUGH, late.rainState(16));
         assertNull(late.air);
+        assertFalse(late.hasAir());
         assertEquals(-1, late.past(LocalDateTime.parse("2026-10-23T12:00")));
         assertNull(WeatherFrame.parse(frame("2026-10-22T07:00", 30)));
         assertNull(WeatherFrame.parse(null));
+    }
+
+    @Test
+    public void liveStationAirNowWorksWithoutHourlyAirSeries() throws Exception {
+        JSONObject raw = frame("2026-10-22T06:00", null)
+                .put("air_now", new JSONObject().put("us", 77).put("cn", 34));
+        WeatherFrame day = WeatherFrame.parse(raw);
+        assertNull(day.air);
+        assertTrue(day.hasAir());
+        assertEquals(Integer.valueOf(77), day.airNowUs);
+        assertEquals(Integer.valueOf(34), day.airNowCn);
+        assertEquals(1, day.airLevel(4));
+        assertEquals(77, day.airLow(4));
+        assertEquals(77, day.airHigh(4));
     }
 }

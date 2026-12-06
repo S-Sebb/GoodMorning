@@ -973,6 +973,42 @@ class DocumentTests(unittest.TestCase):
             "Unhealthy for sensitive groups",
         )
 
+    def test_weather_frame_renders_live_station_air_now_with_goodair_attribution(self):
+        from goodmorning.web import language as ui
+
+        doc = document()
+        frame = self.weather_frame(air=None)
+        frame["air_now"] = {"us": 77, "cn": 34}
+        frame["links"]["air"] = "https://goodairapp.com/air-quality/china/shanghai/"
+        frame["as_of"] = {"forecast": ["08:50", False], "air": ["08:00", False]}
+        doc["sections"][0][1][0].append(frame)
+        parsed = native.parse(native.encode(doc))
+        page = web.edition(parsed, DATE, "gm", {"gm": True})
+        for expected in (
+            'data-ui-text="Moderate">Moderate</bdi>',
+            'data-ui-text="US 77 · CN 34">US 77 · CN 34</bdi>',
+            'href="https://goodairapp.com/air-quality/china/shanghai/"',
+            'aria-label="Source: Good Air · 08:00"',
+            'class="aqi-dot aqi-1" aria-hidden="true"',
+        ):
+            self.assertIn(expected, page)
+        self.assertEqual(
+            native.weather_summary("air", frame, ui.text),
+            ("Moderate", "US AQI 77 · China AQI 34"),
+        )
+        token = ui.CURRENT.set("zh-CN")
+        try:
+            zh_page = web.edition(parsed, DATE, "gm", {"gm": True})
+            self.assertIn("美标 77 · 国标 34", zh_page)
+            self.assertIn("来源：Good Air · 08:00", zh_page)
+        finally:
+            ui.CURRENT.reset(token)
+        # Reject invalid air_now shapes.
+        bad = self.weather_frame(air=None)
+        bad["air_now"] = {"us": -1}
+        with self.assertRaises(ValueError):
+            native.weather_frame(bad, "test.frame")
+
     def test_code_writes_morning_card_values_and_their_times(self):
         from goodmorning.web import language as ui
 

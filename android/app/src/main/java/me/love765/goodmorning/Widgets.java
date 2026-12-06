@@ -1327,20 +1327,20 @@ public abstract class Widgets extends AppWidgetProvider {
         views.setOnClickPendingIntent(R.id.refresh, action(context, REFRESH, id, "weather"));
         WeatherFrame frame = WeatherFrame.parse(data == null ? null : data.optJSONObject("frame"));
         int past = frame == null ? -1 : frame.past(LocalDateTime.now());
-        if (past < 0 || (only == WeatherChart.Kind.AIR && frame.air == null)) {
+        if (past < 0 || (only == WeatherChart.Kind.AIR && !frame.hasAir())) {
             message(views, context.getString(data == null ? R.string.weather_loading : R.string.weather_unavailable));
             return views;
         }
         views.setViewVisibility(R.id.message, View.GONE);
         int width = size[0], height = size[1];
-        int topics = frame.air == null ? 2 : 3;
+        int topics = frame.hasAir() ? 3 : 2;
         // A single topic stacks its chart under the headline; the details widget puts each chart beside it.
         // What is left after the text decides the chart's size; too little hides it.
         int chartWidth = only != null ? width - 44 : (width - 48) * 3 / 5;
         int chart = only != null ? Math.min(180, height - 112) : Math.min(120, (height - 82) / topics - 20);
         float density = context.getResources().getDisplayMetrics().density;
         for (WeatherChart.Kind kind : WeatherChart.Kind.values()) {
-            if ((only != null && kind != only) || (kind == WeatherChart.Kind.AIR && frame.air == null)) continue;
+            if ((only != null && kind != only) || (kind == WeatherChart.Kind.AIR && !frame.hasAir())) continue;
             RemoteViews tile = new RemoteViews(context.getPackageName(), !charts ? R.layout.widget_weather_brief
                     : only != null ? R.layout.widget_weather_tile : R.layout.widget_weather_row);
             int[] colors = tileColors(kind);
@@ -1363,8 +1363,9 @@ public abstract class Widgets extends AppWidgetProvider {
             tile.setTextViewText(R.id.tile_main, headline[0]);
             tile.setTextViewText(R.id.tile_sub, headline[1]);
             if (charts) {
-                tile.setViewVisibility(R.id.tile_chart, chart >= 56 ? View.VISIBLE : View.GONE);
-                if (chart >= 56) {
+                boolean showChart = chart >= 56 && (kind != WeatherChart.Kind.AIR || frame.air != null);
+                tile.setViewVisibility(R.id.tile_chart, showChart ? View.VISIBLE : View.GONE);
+                if (showChart) {
                     Bitmap[] layers = new WeatherChart(frame, kind, past, density, chartWidth >= 240 ? periods(context, frame) : null)
                             .draw(Math.round(chartWidth * density), Math.round(chart * density));
                     tile.setImageViewBitmap(R.id.chart_accent, layers[0]);
@@ -1406,11 +1407,18 @@ public abstract class Widgets extends AppWidgetProvider {
             return new String[] {frame.high(past) + "°", context.getString(R.string.weather_high_low, frame.low(past))};
         }
         if (kind == WeatherChart.Kind.AIR) {
-            int low = frame.airLow(past), high = frame.airHigh(past);
-            String span = low == high ? String.valueOf(low) : low + "–" + high;
             int[] levels = {R.string.weather_aqi_good, R.string.weather_aqi_moderate, R.string.weather_aqi_sensitive,
                     R.string.weather_aqi_unhealthy, R.string.weather_aqi_very_unhealthy, R.string.weather_aqi_hazardous};
-            return new String[] {context.getString(levels[frame.airLevel(past)]),
+            String level = context.getString(levels[frame.airLevel(past)]);
+            if (frame.air == null && frame.airNowUs != null) {
+                String sub = frame.airNowCn != null
+                        ? context.getString(R.string.weather_aqi_now_cn, frame.airNowUs, frame.airNowCn)
+                        : context.getString(R.string.weather_aqi_now, frame.airNowUs);
+                return new String[] {level, sub};
+            }
+            int low = frame.airLow(past), high = frame.airHigh(past);
+            String span = low == high ? String.valueOf(low) : low + "–" + high;
+            return new String[] {level,
                     context.getString(frame.late() ? R.string.weather_aqi_night : R.string.weather_aqi_day, span)};
         }
         int peak = frame.rainPeak(past);

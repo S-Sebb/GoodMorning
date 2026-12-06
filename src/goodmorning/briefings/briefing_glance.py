@@ -87,11 +87,19 @@ def air_stat(frame):
     values = [
         frame["hours"][i][2] for i in ahead(frame) if frame["hours"][i][2] is not None
     ]
-    if not values:
+    now_air = frame.get("air_now")
+    if not values and not now_air:
         return stat("aqi", "leaf", "AQI", "–", ui.ui("Unavailable"), frame, "air")
-    span = (
-        f"{min(values)}–{max(values)}" if min(values) != max(values) else str(values[0])
-    )
+    if values:
+        span = (
+            f"{min(values)}–{max(values)}"
+            if min(values) != max(values)
+            else str(values[0])
+        )
+    elif "cn" in now_air:
+        span = ui.ui("US {us} · CN {cn}", us=now_air["us"], cn=now_air["cn"])
+    else:
+        span = str(now_air["us"])
     level = native.aqi_level(frame)
     word = native.AQI_LEVELS[level][1]
     # A long level ("Unhealthy for sensitive groups") wraps in a smaller size rather than leaving its tile.
@@ -311,15 +319,14 @@ def source(frame, key):
     """A small link to where a tile's figures come from, named with the time they were current; a stale copy also
     says so beside the figures, since that must not hide behind an icon."""
     stamp, url = (frame.get("as_of") or {}).get(key), frame["links"][key]
-    if key == "air" and not stamp and frame["hours"][0][2] is None:
+    if (
+        key == "air"
+        and not stamp
+        and frame["hours"][0][2] is None
+        and not frame.get("air_now")
+    ):
         return "", ""
-    name = (
-        "Open-Meteo"
-        if key == "forecast"
-        else "CAMS"
-        if "open-meteo.com" in url
-        else "WAQI"
-    )
+    name = "Open-Meteo" if key == "forecast" else native.air_source_name(url)
     words = native.escaped(
         ui.text("Source: {name}", name=name) + (f" · {stamp[0]}" if stamp else "")
     )
@@ -397,7 +404,7 @@ def outlook(value):
         frame,
     )
     stats += rain_tile(frame)
-    if any(hour[2] is not None for hour in frame["hours"]):
+    if any(hour[2] is not None for hour in frame["hours"]) or frame.get("air_now"):
         stats += air_stat(frame)
     return (
         alert(words["alert"])
