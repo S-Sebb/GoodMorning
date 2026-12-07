@@ -866,6 +866,7 @@ class DocumentTests(unittest.TestCase):
         self.assertIn("No saved appointments today.", strips)
         self.assertNotIn("A long note.", strips)
         self.assertNotIn("wx-night", page)
+        self.assertNotIn("wx-values", page)
         self.assertIn('class="wx-yaxis showers"', page)
         self.assertEqual(
             re.findall(r'<span class="wx-ytick [^"]+">([^<]+)</span>', page),
