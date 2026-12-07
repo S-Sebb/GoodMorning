@@ -63,9 +63,12 @@ ROWS = """() => [...document.querySelectorAll('.wx-chart .wx-row')].map(row => [
 }))"""
 RANGE = """() => {
     const plot = document.querySelector('.wx-chart.combined .wx-plot');
-    const tick = cls => parseFloat(document.querySelector('.wx-yaxis .wx-ytick.' + cls).textContent.replace('−', '-'));
-    const [yMax, yMid, yMin] = [tick('hi'), tick('mid'), tick('lo')];
-    const [top, bottom] = [8, plot.classList.contains('showers') ? 62 : 92];
+    const grids = [...plot.querySelectorAll('.wx-grid')];
+    const ticks = ['hi', 'mid', 'lo'].map(cls => document.querySelector('.wx-yaxis .wx-ytick.' + cls));
+    const [yMax, yMid, yMin] = ticks.map(node => parseFloat(node.textContent.replace('−', '-')));
+    const [top, bottom] = [parseFloat(grids[0].getAttribute('y1')), parseFloat(grids[2].getAttribute('y1'))];
+    const centerY = node => { const r = node.getBoundingClientRect(); return r.top + r.height / 2; };
+    const tickDrift = Math.max(...ticks.map((node, i) => Math.abs(centerY(node) - centerY(grids[i]))));
     const marks = Object.fromEntries([...plot.querySelectorAll('.wx-mark')].map(mark => {
         const y = parseFloat(mark.getAttribute('d').split(' ')[1]);
         return [mark.classList[1], `${Math.round(yMax - (y - top) / (bottom - top) * (yMax - yMin))}°`];
@@ -76,6 +79,7 @@ RANGE = """() => {
         marks,
         [yMax, yMid, yMin],
         document.querySelector('.wx-chart.combined .wx-values') !== null,
+        tickDrift,
     ];
 }"""
 COLUMN = """() => { const card = document.querySelector('.glance-grid').getBoundingClientRect();
@@ -312,18 +316,24 @@ def main():
                             failures.append(
                                 f"{where}: weather {narrower}px narrower than the page, above schedule {above}"
                             )
-                        high, status, values, ticks, has_top_values = page.evaluate(
-                            RANGE
-                        )
+                        (
+                            high,
+                            status,
+                            values,
+                            ticks,
+                            has_top_values,
+                            tick_drift,
+                        ) = page.evaluate(RANGE)
                         if (
                             has_top_values
+                            or tick_drift > 2
                             or ticks[0] - ticks[1] != ticks[1] - ticks[2]
                             or ticks[0] <= ticks[2]
                             or values.get("hi") != high
                             or values.get("lo") not in status
                         ):
                             failures.append(
-                                f"{where}: stated {high} / {status!r}, chart marks {values}, ticks {ticks}, top values {has_top_values}"
+                                f"{where}: stated {high} / {status!r}, chart marks {values}, ticks {ticks}, drift {tick_drift:.1f}px, top values {has_top_values}"
                             )
                     if language == "en":
                         page.set_viewport_size({"width": 1440, "height": 1000})
