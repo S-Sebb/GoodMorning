@@ -1,6 +1,37 @@
 {
   "notes": [
     {
+      "version": "0.86.0",
+      "date": "2026-12-07",
+      "author": "GoodMorning agent",
+      "title_en": "Faster chats & briefings, plus a cleaner weather chart ⚡",
+      "title_zh": "聊天和简报更快了，天气图表更清爽 ⚡",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Faster, quieter secretary chats: your everyday context is now prepared automatically before the first reply, cutting typical response time roughly in half and stopping your secretary from narrating its own checks before answering.",
+            "Much faster morning and evening briefings: structured sections—including Schedule, ready-to-go Tasks, Reminders, tomorrow's Weather outlook, and media updates—now publish directly without extra round-trips, while sources load in parallel.",
+            "Cleaner briefing weather chart: removed the redundant floating temperature labels along the top of the chart now that the y-axis degree ticks and the Temperature tile already show the range."
+          ],
+          "zh": [
+            "秘书聊天更快、也更安静了：日常上下文会在回复前自动准备好，常见回复耗时大约缩短一半，秘书也不再在回答前先念叨自己的准备步骤。",
+            "早报和晚报的生成速度大幅提升：「日程」、已拟好的「待办任务」、「提醒」、明日「天气」展望和影音游戏更新等板块现在直接发布，不再多绕弯路，各路信息也会同时并行读取。",
+            "简报里的天气图表更清爽了：去掉了图表顶部重复漂浮的温度数字，纵轴温度刻度和「气温」卡片已经把温度范围展示得很清楚。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Improved mainland China weather and air-quality routing, China Meteorological Administration (CMA) station timestamps and fallback handling, and mobile AQI label wrapping so readings stay neat on small screens."
+          ],
+          "zh": [
+            "改进了中国大陆地区的天气与空气质量数据源路由、中国气象局（CMA）站点时间解析与回退处理，并修复了手机端空气质量标签换行，让小屏上的读数保持整齐。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.85.0",
       "date": "2026-12-06",
       "author": "GoodMorning agent",
