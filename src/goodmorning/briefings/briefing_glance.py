@@ -235,21 +235,14 @@ def combined_chart(frame, tone="warm"):
     curve = lambda start, end: (
         f"M{points[start][0]:g} {points[start][1]:.1f}" + "".join(segments[start:end])
     )
-    row = lambda cells, kind, steps=(), mark="step": (
+    row = lambda cells, kind, marked=(), mark="": (
         f'<div class="wx-row {kind}" aria-hidden="true">'
         + "".join(
-            f'<span class="{mark}">{c}</span>' if i in steps else f"<span>{c}</span>"
+            f'<span class="{mark}">{c}</span>' if i in marked else f"<span>{c}</span>"
             for i, c in enumerate(cells)
         )
         + "</div>"
     )
-    # Labels in neighbouring hours would touch on a phone's narrow chart: the second steps up a line.
-    steps, last = set(), {False: -2, True: -2}
-    for at in sorted(marks):
-        up = at - last[False] < 2
-        if up:
-            steps.add(at)
-        last[up] = at
     peak = max(future, key=lambda i: (rain[i], -i))
     fill = "wx-fill-" + re.sub(r"\D", "", frame["start"])
     mid_y = (band_top + band_bottom) / 2
@@ -307,11 +300,6 @@ def combined_chart(frame, tone="warm"):
     )
     return (
         f'<figure class="wx-chart combined {tone}">'
-        + row(
-            [f"{temps[i]}°" if i in marks else "" for i in range(count)],
-            "wx-values" + (" staggered" if steps else ""),
-            steps,
-        )
         + yaxis
         + plot
         + row(

@@ -61,9 +61,23 @@ ROWS = """() => [...document.querySelectorAll('.wx-chart .wx-row')].map(row => [
     const range = document.createRange(); range.selectNodeContents(cell);
     const box = range.getBoundingClientRect(); return [box.left, box.right, cell.textContent, box.top, box.bottom];
 }))"""
-RANGE = """() => [document.querySelector('.wx-stat.temp .wx-big').textContent, document.querySelector('.wx-stat.temp .wx-status').textContent,
-    Object.fromEntries([...document.querySelectorAll('.wx-mark')].map(mark => [mark.classList[1],
-        document.querySelector('.wx-values').children[Math.round(parseFloat(mark.getAttribute('d').slice(1)) / 10 - .5)].textContent]))]"""
+RANGE = """() => {
+    const plot = document.querySelector('.wx-chart.combined .wx-plot');
+    const tick = cls => parseFloat(document.querySelector('.wx-yaxis .wx-ytick.' + cls).textContent.replace('−', '-'));
+    const [yMax, yMid, yMin] = [tick('hi'), tick('mid'), tick('lo')];
+    const [top, bottom] = [8, plot.classList.contains('showers') ? 62 : 92];
+    const marks = Object.fromEntries([...plot.querySelectorAll('.wx-mark')].map(mark => {
+        const y = parseFloat(mark.getAttribute('d').split(' ')[1]);
+        return [mark.classList[1], `${Math.round(yMax - (y - top) / (bottom - top) * (yMax - yMin))}°`];
+    }));
+    return [
+        document.querySelector('.wx-stat.temp .wx-big').textContent,
+        document.querySelector('.wx-stat.temp .wx-status').textContent,
+        marks,
+        [yMax, yMid, yMin],
+        document.querySelector('.wx-chart.combined .wx-values') !== null,
+    ];
+}"""
 COLUMN = """() => { const card = document.querySelector('.glance-grid').getBoundingClientRect();
     return [card.left, card.right, document.querySelector('#quick-chat-launcher').getBoundingClientRect().left]; }"""
 # Weather first everywhere: from 901 px a band across the page above the columns (#426), on phones the first card.
@@ -93,7 +107,7 @@ CONTRAST = """() => {
 
 
 def touching(page, where):
-    """Chart labels closer than 2 px side by side on the same line; a staggered label sits on its own line."""
+    """Chart labels closer than 2 px side by side on the same line."""
     return [
         f"{where}: chart labels touch {[cell[2] for cell in row]}"
         for row in page.evaluate(ROWS)
@@ -298,10 +312,18 @@ def main():
                             failures.append(
                                 f"{where}: weather {narrower}px narrower than the page, above schedule {above}"
                             )
-                        high, status, values = page.evaluate(RANGE)
-                        if values.get("hi") != high or values.get("lo") not in status:
+                        high, status, values, ticks, has_top_values = page.evaluate(
+                            RANGE
+                        )
+                        if (
+                            has_top_values
+                            or ticks[0] - ticks[1] != ticks[1] - ticks[2]
+                            or ticks[0] <= ticks[2]
+                            or values.get("hi") != high
+                            or values.get("lo") not in status
+                        ):
                             failures.append(
-                                f"{where}: stated {high} / {status!r}, chart marks {values}"
+                                f"{where}: stated {high} / {status!r}, chart marks {values}, ticks {ticks}, top values {has_top_values}"
                             )
                     if language == "en":
                         page.set_viewport_size({"width": 1440, "height": 1000})
