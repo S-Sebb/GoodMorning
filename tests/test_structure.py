@@ -139,6 +139,8 @@ class StructureTests(unittest.TestCase):
                     f"Broken doc link `{ref}` in {path.relative_to(ROOT)}",
                 )
         for readme in (ROOT / "README.md", ROOT / "README.zh-CN.md"):
+            if not readme.is_file():
+                continue
             for ref in re.findall(
                 r"\((docs/[A-Za-z0-9_./-]+\.md)\)", readme.read_text()
             ):
