@@ -1802,6 +1802,7 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(body.endswith("\n\nWhat is on my list?"))
         ctx = json.loads(payload_text)
         self.assertTrue(ctx["ready"])
+        self.assertRegex(ctx["date"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertNotIn("inbox", ctx)
         for key in (
             "active_tasks",
@@ -1813,8 +1814,22 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(ctx[key]["items"], [])
             self.assertFalse(ctx[key]["truncated"])
 
+        import datetime as dt
+
+        def fake_datetime(fixed_now):
+            class FakeDateTime(dt.datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return fixed_now.replace(tzinfo=tz)
+
+            return FakeDateTime
+
         # Follow-up skips Prepared context but includes a 1-line Current date header.
-        self.chats.send(self.id, {"id": "c" * 32, "text": "And tomorrow?"})
+        with patch(
+            "goodmorning.web.briefing_chat.dt.datetime",
+            fake_datetime(dt.datetime(2026, 10, 15, 14, 30)),
+        ):
+            self.chats.send(self.id, {"id": "c" * 32, "text": "And tomorrow?"})
         prompts = [
             body["prompt"]
             for action, body in self.chamber.calls
@@ -1822,18 +1837,14 @@ class ChatTests(unittest.TestCase):
         ]
         self.assertEqual(len(prompts), 2)
         self.assertNotIn("Prepared context:", prompts[1])
-        self.assertIn(f"Current date: {ctx['date']}\n", prompts[1])
+        self.assertIn("Current date: 2026-10-15\n", prompts[1])
         self.assertTrue(prompts[1].endswith("\n\nAnd tomorrow?"))
 
         # Crossing midnight (00:00-03:59) includes the civil date alongside briefing day.
-        import datetime as dt
-
-        class FakeDateTime(dt.datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return dt.datetime(2026, 10, 16, 1, 15, tzinfo=tz)
-
-        with patch("goodmorning.web.briefing_chat.dt.datetime", FakeDateTime):
+        with patch(
+            "goodmorning.web.briefing_chat.dt.datetime",
+            fake_datetime(dt.datetime(2026, 10, 16, 1, 15)),
+        ):
             self.chats.send(self.id, {"id": "d" * 32, "text": "Remind me today"})
         prompts = [
             body["prompt"]
