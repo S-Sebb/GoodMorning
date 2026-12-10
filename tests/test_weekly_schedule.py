@@ -1364,7 +1364,10 @@ class TapToTickTests(unittest.TestCase):
         # Completed by the secretary, not by a tap: not done simply reopens it.
         self.assertEqual(self.stored("Review the outline")[0], "done")
         self.tap("Review the outline", "2026-10-12", False)
-        self.assertEqual(self.stored("Review the outline"), ("open", []))
+        self.assertEqual(
+            self.stored("Review the outline"),
+            ("open", [{"date": "2026-10-13", "status": "open", "detail": ""}]),
+        )
 
     def test_future_days_deadline_markers_stale_pages_and_retries(self):
         rows = self.rows()

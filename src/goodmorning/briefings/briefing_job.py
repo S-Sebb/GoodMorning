@@ -362,7 +362,8 @@ def next_step(runtime, identifier, session, context, checkpoint):
             "--website-language",
             context.get("website_language", "en"),
         ]
-        reads.append(shlex.join(read_command))
+        today_command = read_command + (["--limit", "200"] if tag == "today" else [])
+        reads.append(shlex.join(today_command))
         feedback = context.get("feedback") or {}
         if (
             tag == "today"
@@ -583,15 +584,30 @@ def with_today_cards(runtime, identifier, session, context, checkpoint, section)
         for read in next_step(runtime, identifier, session, context, checkpoint)["read"]
         if "--section today" in read
     )
-    result = run_reads([command])[0]
-    if result["exit"] != 0 or not isinstance(result["output"], dict):
-        raise ValueError(
-            "The Today read failed while placing its cards: "
-            + json.dumps(result["output"], ensure_ascii=False)[:500]
-        )
+    rows = []
+    offset = 0
+    seen_offsets = set()
+    while True:
+        page_command = command if offset == 0 else f"{command} --offset {offset}"
+        result = run_reads([page_command])[0]
+        if result["exit"] != 0 or not isinstance(result["output"], dict):
+            raise ValueError(
+                "The Today read failed while placing its cards: "
+                + json.dumps(result["output"], ensure_ascii=False)[:500]
+            )
+        output = result["output"]
+        block = output.get("block")
+        if isinstance(block, list) and len(block) == 2 and block[0] == "actions":
+            rows.extend(block[1])
+        next_offset = output.get("next_offset")
+        if next_offset is None or next_offset in seen_offsets:
+            break
+        seen_offsets.add(next_offset)
+        offset = next_offset
     section = without_cards(section)
-    if result["output"].get("block"):
-        section[1].insert(0, result["output"]["block"])
+    if rows:
+        chunks = [["actions", rows[i : i + 200]] for i in range(0, len(rows), 200)]
+        section[1][:0] = chunks
     return section
 
 
@@ -1499,7 +1515,8 @@ def act(runtime, identifier, session, action, payload=None):
             prepared = {
                 k: v
                 for k, v in context.items()
-                if k not in ("form", "browser_answer", "awaiting")
+                if k
+                not in ("form", "browser_answer", "awaiting", "feedback_completed_ids")
             }
             if context.get("feedback"):
                 prepared["feedback"] = {**context["feedback"], "date": context["date"]}

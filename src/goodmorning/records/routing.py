@@ -675,7 +675,15 @@ def planned_day(store, day, completed=True, chase=False, *, flexible=True):
             occ = store.occurrence(task, day)
         except ValueError:
             continue
-        if task["status"] == "done" and occ["revision"] == 0:
+        if (
+            not task["repeat"]
+            and task["planned_date"]
+            and task["planned_date"] != day
+            and not (chase and chasing(task, day))
+            and occ["status"] in ("done", "open")
+        ):
+            continue
+        if task["status"] == "done" and (occ["revision"] == 0 or not task["repeat"]):
             occ = {**occ, "status": "done"}
         if occ["status"] != "cancelled" and (completed or occ["status"] != "done"):
             rows.append(task_row(task, day, occ, "planned"))
@@ -743,8 +751,8 @@ def reported_day(store, day):
     return [
         task_row(store.show(row["task_id"]), day, dict(row), "reported")
         for row in store.db.execute(
-            "SELECT * FROM task_occurrences WHERE date=? AND status!=?",
-            (day, "cancelled"),
+            "SELECT * FROM task_occurrences WHERE date=? AND status IN ('done','partial','blocked') ORDER BY rowid",
+            (day,),
         )
     ]
 

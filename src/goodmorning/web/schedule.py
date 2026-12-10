@@ -1519,8 +1519,9 @@ def tick(app, body):
     if not zone:
         raise ValueError("Initialize your profile timezone first")
     now = (app.now() if app.now else datetime.now(UTC)).astimezone(ZoneInfo(zone))
+    today = briefing_day(zone, now)
     day = body["date"]
-    if date.fromisoformat(day).isoformat() != day or day > briefing_day(zone, now):
+    if date.fromisoformat(day).isoformat() != day or day > today:
         raise ValueError("invalid_date: only today and earlier days can be ticked")
     arguments = (
         body["id"],
@@ -1536,7 +1537,7 @@ def tick(app, body):
 
     inbox = InboxStore(app.runtime, write=True)
     try:
-        receipt = TaskStore(inbox).tick(*arguments)
+        receipt = TaskStore(inbox).tick(*arguments, today=today)
     finally:
         inbox.close()
     return {

@@ -135,7 +135,9 @@ TEXT = {
         ),
         "today": (
             "Saved browser feedback (in prepare) is final: selected completions are already applied; never reapply or re-ask "
-            "them. feedback.progress lines are project progress, not completion: mention them and never mark a step done from "
+            "them. feedback.completed and the Today cards include every to-do and habit completed for DATE, including items "
+            "already ticked earlier in the day via Schedule, the Android widget, or chat (not only evening check-in form "
+            "ticks). feedback.progress lines are project progress, not completion: mention them and never mark a step done from "
             'them. A plan in feedback.details or feedback.progress that names a clear day for a step ("the day after tomorrow, '
             "check growth\") is scheduling (step 1). Blocked means something outside the user's control stops it (waiting on "
             'someone, missing material, closed). "Not done yet", "didn\'t get to it" or "will do it tomorrow" is neither '
@@ -332,7 +334,7 @@ TEXT = {
         ),
         "attention": '原样复制读取返回的 decisions 块（标题不变）。读取为 0 行时用 skip {"position":N}。',
         "today": (
-            "prepare 中保存的网页反馈是最终答案：已选的完成项已经应用，不要重复应用或再次询问。feedback.progress 是项目进展而不是完成：要提到，但不要据此把任何步骤标为完成。"
+            "prepare 中保存的网页反馈是最终答案：已选的完成项已经应用，不要重复应用或再次询问。feedback.completed 和「今天」卡片包含 DATE 当天所有已完成的待办和习惯，包括更早通过日程页、Android 小组件或聊天勾选的事项（不仅限于晚间回顾表单的勾选）。feedback.progress 是项目进展而不是完成：要提到，但不要据此把任何步骤标为完成。"
             "feedback.details 或 feedback.progress 中给某个步骤说了明确日期的计划（“后天看细胞生长情况”）属于排期，按第 1 步处理。"
             "受阻指用户无法控制的原因阻止了它（在等别人、缺材料、店没开）。“还没做”“没顾上”“明天再去/明天再做”既不是受阻也不是部分完成：不要写入状态。"
             "每天跟进的事项和有截止日期的事项会自动再次出现；其他事项如明确说了哪一天，按下面的改期处理。按以下顺序处理。1）核对：对 feedback.details 中每条部分完成/受阻的报告，在 `results` 的 Tasks 读取结果中找到对应事项；"

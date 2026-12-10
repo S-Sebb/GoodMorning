@@ -588,28 +588,21 @@ class InboxStore:
                             )
                         from .task_store import TaskStore
 
-                        task = TaskStore(self).show(current["task_ids"][0])
-                        if task["repeat"]:
-                            raise ValueError(
-                                "occurrence_required: use task --report for one recurring day"
-                            )
-                        data = {
-                            k: v
-                            for k, v in task.items()
-                            if k
-                            not in (
-                                "id",
-                                "source_entry_id",
-                                "revision",
-                                "created_at",
-                                "updated_at",
-                            )
-                        }
-                        data["status"] = "done"
-                        self.db.execute(
-                            "UPDATE tasks SET revision=revision+1,updated_at=?,data=? WHERE id=?",
-                            (now, encode(data), task["id"]),
-                        )
+                        tasks = TaskStore(self)
+                        task = tasks.show(current["task_ids"][0])
+                        tasks.complete_one_off(task, now)
+                    elif (
+                        current["kind"] == "todo"
+                        and current["status"] == "done"
+                        and payload.get("status") == "pending"
+                        and len(current["task_ids"]) == 1
+                    ):
+                        from .task_store import TaskStore
+
+                        tasks = TaskStore(self)
+                        task = tasks.show(current["task_ids"][0])
+                        if not task["repeat"] and task["status"] == "done":
+                            tasks.reopen_one_off(task, now)
                     updates = {
                         k: encode(v) if k == "questions" else v
                         for k, v in payload.items()

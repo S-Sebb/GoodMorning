@@ -465,7 +465,7 @@ class MemoryTests(unittest.TestCase):
             "Wed 2026-10-14 to-do done: Water the plants",
             "Mon 2026-10-19 to-do done: Water the plants",
             "Wed 2026-10-21 10:00 idea saved: Try a weekly review with Mia",
-            "Thu 2026-10-22 10:00 to-do done: Renew passport photo [project: Home]",
+            "Thu 2026-10-22 to-do done: Renew passport photo [project: Home]",
             "Sun 2026-10-25 check-in: Other updates: Long run with Mia",
         ):
             self.assertIn(line, lines)

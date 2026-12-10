@@ -1596,6 +1596,68 @@ class TaskStore:
             "digest": digest,
         }
 
+    def _stamp_completion_occurrence(self, task_id, task_timezone, now):
+        """Ensure a completed one-off task has a 'done' occurrence row for its completion briefing day."""
+        from goodmorning.briefings.briefing_day import briefing_day
+        from goodmorning.runtime_files import profile_fields
+
+        if self.db.execute(
+            "SELECT 1 FROM task_occurrences WHERE task_id=? AND status='done' LIMIT 1",
+            (task_id,),
+        ).fetchone():
+            return
+        zone = task_timezone or profile_fields(self.inbox.directory).get("timezone", "")
+        completion_day = briefing_day(zone, dt.datetime.fromisoformat(now))
+        occ_id = occurrence_id(task_id, completion_day)
+        existing = self.db.execute(
+            "SELECT revision FROM task_occurrences WHERE id=?", (occ_id,)
+        ).fetchone()
+        rev = (existing["revision"] if existing else 0) + 1
+        self.db.execute(
+            "INSERT INTO task_occurrences VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "revision=excluded.revision,status=excluded.status,detail=excluded.detail",
+            (occ_id, task_id, completion_day, rev, "done", ""),
+        )
+
+    def _clear_completion_occurrences(self, task_id, new_status="open"):
+        """Clear 'done' occurrences when a one-off task is reopened or cancelled."""
+        self.db.execute(
+            "UPDATE task_occurrences SET revision=revision+1,status=?,detail='' "
+            "WHERE task_id=? AND status='done'",
+            (new_status, task_id),
+        )
+
+    def complete_one_off(self, task, now):
+        """Mark a non-repeating task done inside an active transaction and stamp its completion day."""
+        if task.get("repeat"):
+            raise ValueError(
+                "occurrence_required: use task --report for one recurring day"
+            )
+        data = {k: v for k, v in task.items() if k in FIELDS}
+        if "time_of_day" in data:
+            data["time_of_day"] = time_of_day(data["time_of_day"])
+        data["status"] = "done"
+        data = validate(data)
+        self.db.execute(
+            "UPDATE tasks SET revision=revision+1,updated_at=?,data=? WHERE id=?",
+            (now, encode(data), task["id"]),
+        )
+        if task["status"] != "done":
+            self._stamp_completion_occurrence(task["id"], data.get("timezone", ""), now)
+
+    def reopen_one_off(self, task, now):
+        """Reopen a completed non-repeating task inside an active transaction and clear its 'done' occurrences."""
+        data = {k: v for k, v in task.items() if k in FIELDS}
+        if "time_of_day" in data:
+            data["time_of_day"] = time_of_day(data["time_of_day"])
+        data["status"] = "open"
+        data = validate(data)
+        self.db.execute(
+            "UPDATE tasks SET revision=revision+1,updated_at=?,data=? WHERE id=?",
+            (now, encode(data), task["id"]),
+        )
+        self._clear_completion_occurrences(task["id"], "open")
+
     def apply_complete_day(self, plan, day, now):
         """Apply a plan produced by `plan_complete_day` inside the caller's write transaction."""
         if plan["replayed"]:
@@ -1603,6 +1665,23 @@ class TaskStore:
         for task, occ, already_done in plan["resolved"]:
             if not already_done:
                 self.done(task, occ, day, now)
+            elif (
+                not task["repeat"]
+                and not self.db.execute(
+                    "SELECT 1 FROM task_occurrences WHERE task_id=? AND status='done' LIMIT 1",
+                    (task["id"],),
+                ).fetchone()
+            ):
+                occ_id = occurrence_id(task["id"], day)
+                existing = self.db.execute(
+                    "SELECT revision FROM task_occurrences WHERE id=?", (occ_id,)
+                ).fetchone()
+                rev = (existing["revision"] if existing else 0) + 1
+                self.db.execute(
+                    "INSERT INTO task_occurrences VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "revision=excluded.revision,status=excluded.status,detail=excluded.detail",
+                    (occ_id, task["id"], day, rev, "done", ""),
+                )
         result = {"saved": True, "completed": [s["id"] for s in plan["selections"]]}
         self.db.execute(
             "INSERT INTO task_events(item_id,action,at,session,snapshot,request_key,fingerprint,receipt) VALUES (?,?,?,?,?,?,?,?)",
@@ -1748,13 +1827,15 @@ class TaskStore:
             (now, encode(data), task["id"]),
         )
 
-    def tick(self, identifier, expected, day, done, session, key, now):
+    def tick(self, identifier, expected, day, done, session, key, now, *, today=None):
         """One Schedule tap. Done means the check-in's Done. When the task is unchanged since the
         previous tap, the opposite tap restores exactly what that tap replaced; otherwise not
         done reopens the day (and a one-off task)."""
         checked(session, 200, False)
         checked(key, 240, False)
         date(day)
+        if today is not None:
+            date(today)
         digest = hashlib.sha256(
             encode([identifier, expected, day, done, session]).encode()
         ).hexdigest()
@@ -1784,6 +1865,14 @@ class TaskStore:
                 raise ValueError(
                     "write_conflict: closed recurring task cannot be ticked"
                 )
+            if today is None and not task["repeat"]:
+                from goodmorning.briefings.briefing_day import briefing_day
+                from goodmorning.runtime_files import profile_fields
+
+                zone = task.get("timezone") or profile_fields(self.inbox.directory).get(
+                    "timezone", ""
+                )
+                today = briefing_day(zone, dt.datetime.fromisoformat(now))
             last = self.db.execute(
                 "SELECT snapshot,receipt FROM task_events WHERE item_id=? AND action='tick' "
                 "ORDER BY seq DESC LIMIT 1",
@@ -1827,15 +1916,36 @@ class TaskStore:
                     }
                 else:
                     raise
-            if occ["status"] == "cancelled" or (occ["status"] == "done") == done:
+            already = occ["status"] == "done" or (
+                not task["repeat"] and task["status"] == "done"
+            )
+            if occ["status"] == "cancelled" or already == done:
                 raise ValueError(
                     "write_conflict: the day already has that state; refresh the schedule"
                 )
-            target = undo["day"] if undo else day
+            if undo:
+                target = undo["day"]
+            elif not task["repeat"] and done and today and day < today:
+                target = today
+            else:
+                target = day
             row = self.db.execute(
                 "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
                 (identifier, target),
             ).fetchone()
+            if (
+                not undo
+                and not done
+                and not task["repeat"]
+                and (not row or row["status"] != "done")
+            ):
+                done_row = self.db.execute(
+                    "SELECT * FROM task_occurrences WHERE task_id=? AND status='done' ORDER BY date DESC LIMIT 1",
+                    (identifier,),
+                ).fetchone()
+                if done_row:
+                    target = done_row["date"]
+                    row = done_row
             before = {
                 "day": target,
                 "done": done,
@@ -1869,9 +1979,29 @@ class TaskStore:
                     (now, encode(data), identifier),
                 )
             elif done:
-                self.done(task, occ, day, now)
+                target_occ = (
+                    dict(row)
+                    if row
+                    else {
+                        "id": occurrence_id(identifier, target),
+                        "task_id": identifier,
+                        "date": target,
+                        "revision": 0,
+                        "status": task["status"],
+                        "detail": "",
+                    }
+                )
+                self.done(task, target_occ, target, now)
             else:
-                if row:
+                if not task["repeat"]:
+                    self.db.execute(
+                        "UPDATE task_occurrences SET revision=revision+1,status='open',detail='' "
+                        "WHERE task_id=? AND status='done'",
+                        (identifier,),
+                    )
+                    if task["status"] == "done":
+                        data["status"] = "open"
+                elif row:
                     if is_flexible(effective_repeat(task)):
                         self.db.execute(
                             "DELETE FROM task_occurrences WHERE id=?",
@@ -1882,8 +2012,6 @@ class TaskStore:
                             "UPDATE task_occurrences SET revision=revision+1,status='open',detail='' WHERE id=?",
                             (row["id"],),
                         )
-                if not task["repeat"] and task["status"] == "done":
-                    data["status"] = "open"
                 self.db.execute(
                     "UPDATE tasks SET revision=revision+1,updated_at=?,data=? WHERE id=?",
                     (now, encode(data), identifier),
@@ -1892,7 +2020,7 @@ class TaskStore:
                 "saved": True,
                 "id": identifier,
                 "revision": expected + 1,
-                "occurrence_id": occ["id"],
+                "occurrence_id": occurrence_id(identifier, target),
                 "done": done,
             }
             self.db.execute(
@@ -2076,6 +2204,23 @@ class TaskStore:
                         "UPDATE tasks SET revision=revision+1,updated_at=?,data=? WHERE id=?",
                         (now, encode(merged), identifier),
                     )
+                    if (
+                        not merged.get("repeat")
+                        and current["status"] != "done"
+                        and merged["status"] == "done"
+                    ):
+                        self._stamp_completion_occurrence(
+                            identifier, merged.get("timezone", ""), now
+                        )
+                    elif (
+                        not merged.get("repeat")
+                        and current["status"] == "done"
+                        and merged["status"] != "done"
+                    ):
+                        self._clear_completion_occurrences(
+                            identifier,
+                            "cancelled" if merged["status"] == "cancelled" else "open",
+                        )
             result = {"saved": True, "id": identifier, "revision": expected + 1}
             if day:
                 result["occurrence_id"] = occurrence_id(identifier, day)

@@ -827,18 +827,35 @@ class TaxonomyTests(unittest.TestCase):
             "2026-10-14T12:00:00+01:00",
         )
         self.assertEqual(self.view("gn")["today"][0]["status"], "partial")
-        other = self.capture(task={"title": "Unreported outcome", "planned_date": DAY})[
-            "task_id"
-        ]
+        other = self.capture(
+            task={"title": "Completed today via update", "planned_date": DAY}
+        )["task_id"]
         self.tasks.mutate(
             other,
             1,
             {"status": "done", "confirmed_completion": True},
             "ses_test",
-            "global-only",
+            "global-today",
             NOW,
         )
-        self.assertEqual([r["id"] for r in self.view("gn")["today"]], [identifier])
+        later = self.capture(task={"title": "Completed next day", "planned_date": DAY})[
+            "task_id"
+        ]
+        self.tasks.mutate(
+            later,
+            1,
+            {"status": "done", "confirmed_completion": True},
+            "ses_test",
+            "global-later",
+            "2026-10-14T12:00:00+01:00",
+        )
+        self.assertEqual(
+            [r["id"] for r in self.view("gn")["today"]], [identifier, other]
+        )
+        self.assertEqual(
+            {r["id"] for r in self.view("gn", day="2026-10-14")["today"]},
+            {identifier, later},
+        )
 
     def test_recurring_completion_is_one_occurrence_and_reads_do_not_materialize(self):
         identifier = self.capture(
