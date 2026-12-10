@@ -35,6 +35,7 @@ function showBriefingQueued(position, depth) {
   status.textContent = queueLabel(position, depth);
   status.classList.add('is-queued');
   document.querySelector('.desk-animation')?.classList.add('is-paused');
+  updateDeskIcon({state: 'queued'});
 }
 
 function clearBriefingQueued() {
@@ -576,9 +577,50 @@ function stepMeter() {
   clock.textContent = browserT('Working for {time}', {time});
 }
 
+const GEN_SCENES = {
+  weather: 'weather',
+  schedule: 'schedule',
+  tomorrow: 'schedule',
+  tasks: 'tasks',
+  'must-do': 'tasks',
+  'nice-to-do': 'tasks',
+  'still-open': 'tasks',
+  news: 'news',
+  attention: 'attention',
+  reminders: 'attention',
+  notes: 'attention',
+  today: 'today',
+  anime: 'anime',
+  games: 'games',
+  stocks: 'stocks',
+  letter: 'letter',
+};
+
+function deskSceneFor(state, pending) {
+  const fallback = config.kind === 'gn' ? 'desk-evening' : 'desk-morning';
+  if (state?.scene && Object.hasOwn(GEN_SCENES, state.scene)) return GEN_SCENES[state.scene];
+  let tag = state?.section || '';
+  if (!tag && pending?.length) {
+    tag = [...pending[0].classList].find(name => Object.hasOwn(GEN_SCENES, name)) || '';
+  }
+  return GEN_SCENES[tag] || fallback;
+}
+
+function updateDeskIcon(state, pending) {
+  const anim = document.querySelector('.desk-animation');
+  const icon = anim?.querySelector('.desk-icon');
+  if (!anim || !icon) return;
+  const scene = deskSceneFor(state, pending);
+  if (anim.dataset.scene === scene) return;
+  anim.dataset.scene = scene;
+  const src = config.genIcons?.[scene] || `/icons/gen-${scene}.png`;
+  if (icon.getAttribute('src') !== src) icon.src = src;
+}
+
 function sectionActivity(state) {
   const pending = [...document.querySelectorAll('.briefing-section[data-pending]:not([hidden])')]
     .sort((a, b) => Number(a.id.slice(8)) - Number(b.id.slice(8)));
+  updateDeskIcon(state, pending);
   const running = ['running', 'starting'].includes(state.state);
   const chips = [...document.querySelectorAll('.plan-chips li')];
   if (sectionsRevealed) {

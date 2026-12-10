@@ -37,6 +37,7 @@ from goodmorning.briefings.briefing_web import (
     TOP_BANDS,
     build,
     edition,
+    loader_scene,
     one_line,
     open_count,
     plan_chips,
@@ -75,7 +76,13 @@ from .briefing_chat import (
 )
 from .briefing_chat import page as chat_page
 from .briefing_reminders import ReminderLines, Unknown
-from .briefing_resources import ByteCache, Resources, accepts_gzip, favicon_links
+from .briefing_resources import (
+    GEN_ICON_NAMES,
+    ByteCache,
+    Resources,
+    accepts_gzip,
+    favicon_links,
+)
 from .chat_theme import clock_theme
 from .chat_uploads import (
     IMAGE_ROUTE,
@@ -90,7 +97,17 @@ from .release import VERSION, acknowledge_version, release_info
 from .session_inventory import job_session_title
 
 DROPPED_ROUTE = re.compile(r"/api/chats/([a-f0-9]{32})/dropped")
-DESK_ART = '<svg viewBox="0 0 64 64" width="64" height="64" fill="none" aria-hidden="true"><rect x="15" y="8" width="36" height="48" rx="7" fill="var(--surface)" stroke="currentColor" stroke-width="1.5"/><path d="M24 19h18M24 25h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".4"/><circle cx="27" cy="36" r="1.5" fill="currentColor"/><circle cx="39" cy="36" r="1.5" fill="currentColor"/><path d="M28 43q5 5 10 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+
+
+def desk_animation_markup(kind):
+    scene = "desk-evening" if kind == "gn" else "desk-morning"
+    return (
+        f'<div class="desk-animation" aria-hidden="true" data-scene="{scene}">'
+        '<i class="desk-sparkle">✦</i>'
+        f'<span class="desk-icon-wrap"><img class="desk-icon" src="/icons/gen-{scene}.png" alt="" width="46" height="46" decoding="async"></span>'
+        '<i class="desk-sparkle">✦</i></div>'
+    )
+
 
 # Waiting-page labels for the step the job helper recorded: collecting a section's
 # sources, then writing it with (one, many, none-or-unknown) item counts.
@@ -827,7 +844,7 @@ class BrowserApp:
                 f'<a class="edition-link{" selected" if other == kind else ""}" href="{f"/d/{date}/{other}" if pinned else f"/{other}"}">{label}</a>'
                 for other, label in KINDS.items()
             )
-            text = f'<!doctype html><html lang="en" data-edition="{kind}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>{KINDS[kind]} briefing — GoodMorning</title><link rel="stylesheet" href="/briefing.css"></head><body><header class="masthead"><a class="wordmark" href="/{kind}">GoodMorning</a><nav class="edition-switch" aria-label="Edition">{switches}</nav></header><main>{week}<section class="waiting-room"><div class="waiting-art">{celestial(kind)}</div><p class="eyebrow">{KINDS[kind]} edition</p><h1>{heading}</h1><p class="subtitle">{detail}</p>{button}<div id="generation" hidden><div class="desk-animation" aria-hidden="true">✦<span>▱</span>✦</div><progress id="generation-progress" max="100" value="5" aria-label="Briefing preparation stages"></progress><p id="generation-status" role="status"></p><div id="agent-questions"></div></div><p id="generation-error" role="alert"></p><noscript>Enable JavaScript to prepare a briefing. Saved editions can still be read.</noscript></section></main></body></html>'
+            text = f'<!doctype html><html lang="en" data-edition="{kind}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>{KINDS[kind]} briefing — GoodMorning</title><link rel="stylesheet" href="/briefing.css"></head><body><header class="masthead"><a class="wordmark" href="/{kind}">GoodMorning</a><nav class="edition-switch" aria-label="Edition">{switches}</nav></header><main>{week}<section class="waiting-room"><div class="waiting-art">{celestial(kind)}</div><p class="eyebrow">{KINDS[kind]} edition</p><h1>{heading}</h1><p class="subtitle">{detail}</p>{button}<div id="generation" hidden>{desk_animation_markup(kind)}<progress id="generation-progress" max="100" value="5" aria-label="Briefing preparation stages"></progress><p id="generation-status" role="status"></p><div id="agent-questions"></div></div><p id="generation-error" role="alert"></p><noscript>Enable JavaScript to prepare a briefing. Saved editions can still be read.</noscript></section></main></body></html>'
             if (current and self.chamber) or date + "." + kind in self.jobs:
                 controls = re.search(r'<div id="generation".*?</noscript>', text)[0]
                 document = {
@@ -894,26 +911,28 @@ class BrowserApp:
                 '<div class="dialog-actions"><button value="cancel">Keep this briefing</button><button value="regenerate" id="confirm-regenerate">Regenerate briefing</button></div></form></dialog>'
             )
             text = text.replace("</body>", dialog + "</body>")
-        text = text.replace("<span>▱</span>", "<span>" + DESK_ART + "</span>")
         text = text.replace(
             '<p id="generation-status" role="status"></p>',
             '<p id="generation-status" role="status"></p><p id="generation-elapsed"></p><p id="request-language-note" role="status"></p>',
         )
         missing = not confirmed
-        config = json.dumps(
-            {
-                "date": date,
-                "kind": kind,
-                "pinned": pinned,
-                "csrf": self.csrf if missing or can_restart else None,
-                "missing": missing,
-                "job": current_job["id"] if current_job else None,
-                # Namespaces the evening check-in answers this device keeps; the gateway changes it with every sign-in.
-                "workspaceScope": hashlib.sha256(
-                    ("chat-workspace:" + self.csrf).encode()
-                ).hexdigest(),
-            }
-        ).replace("<", "\\u003c")
+        config_data = {
+            "date": date,
+            "kind": kind,
+            "pinned": pinned,
+            "csrf": self.csrf if missing or can_restart else None,
+            "missing": missing,
+            "job": current_job["id"] if current_job else None,
+            # Namespaces the evening check-in answers this device keeps; the gateway changes it with every sign-in.
+            "workspaceScope": hashlib.sha256(
+                ("chat-workspace:" + self.csrf).encode()
+            ).hexdigest(),
+            "genIcons": {
+                name: self.resources.urls[f"icons/gen-{name}.png"]
+                for name in GEN_ICON_NAMES
+            },
+        }
+        config = json.dumps(config_data).replace("<", "\\u003c")
         # Inert JSON in a data attribute; no inline scripts or unsafe HTML.
         marker = (
             '<div id="browser-config" hidden data-config="'
@@ -1568,7 +1587,9 @@ class BrowserApp:
             "changes": changes,
         }
         if after == -1:
-            result["sections"] = preview_shell(plan, kind=job["kind"])
+            result["sections"] = self.resources.rewrite(
+                preview_shell(plan, kind=job["kind"])
+            )
             result["chips"] = plan_chips(plan, False, job["kind"])
         return result
 
@@ -1842,6 +1863,10 @@ class BrowserApp:
                     if resolved == planned
                     else f"Preparing {checkpoint['plan'][resolved][1]}",
                 )
+                if resolved < planned:
+                    tag = checkpoint["plan"][resolved][0]
+                    result["section"] = tag
+                    result["scene"] = loader_scene(tag)
             except (ValueError, OSError, UnicodeError, TypeError, KeyError):
                 result.update(
                     preview_error="The preview is unreadable. Preserve it and inspect the briefing session."

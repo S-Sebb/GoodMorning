@@ -18,7 +18,7 @@ body:not(.chat-page):has(#quick-chat:not([hidden]), .back-to-top.is-visible, #mo
 .activity-item + .activity-item { border-top: 1px solid var(--line, #d8dfd4); margin-top: 12px; padding-top: 12px; }
 .activity-window-body { display: flex; align-items: center; gap: 12px; padding: 4px 0 8px; }
 .activity-desk { position: relative; display: grid; place-items: center; flex-shrink: 0; width: 60px; height: 56px; border-radius: 13px; background: var(--wash, #e8eee3); color: var(--accent, #35765b); }
-.activity-desk svg { width: 60px; height: 52px; }
+.activity-desk-icon { display: block; width: 48px; height: 48px; object-fit: contain; transform-origin: 50% 65%; }
 .activity-copy { min-width: 0; overflow-wrap: anywhere; }
 .activity-title { margin: 0 0 3px; font: 500 15px/1.4 Georgia, serif; letter-spacing: -.15px; }
 .activity-detail { margin: 0; color: var(--muted, #607169); font-size: 10px; line-height: 1.6; }
@@ -32,12 +32,7 @@ body:not(.chat-page):has(#quick-chat:not([hidden]), .back-to-top.is-visible, #mo
 #account-activity button:focus-visible, .activity-item a:focus-visible { outline: 2px solid var(--accent, #35765b); outline-offset: 3px; }
 .activity-question-mark { display: none; }
 .activity-item[data-state="waiting"] .activity-question-mark { position: absolute; bottom: -4px; right: -4px; display: grid; place-items: center; width: 22px; height: 22px; border: 3px solid var(--surface, #fffefa); border-radius: 50%; background: var(--warm, #d8b471); color: var(--ink, #233c36); font-size: 13px; font-weight: 650; }
-.activity-paper-lines path { stroke-dasharray: 24; stroke-dashoffset: 0; }
-.activity-item[data-state="working"] .activity-pencil { transform-origin: 56px 36px; animation: activity-pencil-write 1.8s ease-in-out infinite; }
-.activity-item[data-state="working"] .activity-paper-lines path { animation: activity-paper-write 3.6s ease-in-out infinite; }
-.activity-item[data-state="working"] .activity-paper-lines path:nth-child(2) { animation-delay: .3s; }
-.activity-item[data-state="working"] .activity-paper-lines path:nth-child(3) { animation-delay: .6s; }
-.activity-item[data-state="working"] .activity-steam { animation: activity-steam-drift 2.8s ease-in-out infinite; }
+.activity-item[data-state="working"] .activity-desk-icon { animation: activity-desk-bob 2.1s ease-in-out infinite; }
 .activity-item[data-state="working"] .activity-dots i { animation: activity-typing 1.6s ease-in-out infinite; }
 .activity-item[data-state="working"] .activity-dots i:nth-child(2) { animation-delay: .18s; }
 .activity-item[data-state="working"] .activity-dots i:nth-child(3) { animation-delay: .36s; }
@@ -46,9 +41,7 @@ body:not(.chat-page):has(#quick-chat:not([hidden]), .back-to-top.is-visible, #mo
 #activity-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-chip-light { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--accent, #35765b); }
 #account-activity[data-state="working"] .activity-chip-light { animation: activity-chip-pulse 2s ease-in-out infinite; }
-@keyframes activity-pencil-write { 0%, 100% { transform: translate(0, 0) rotate(-4deg); } 45% { transform: translate(-3px, 3px) rotate(5deg); } 70% { transform: translate(1px, 1px) rotate(-2deg); } }
-@keyframes activity-paper-write { 0%, 8% { stroke-dashoffset: 24; opacity: .45; } 50%, 80% { stroke-dashoffset: 0; opacity: .75; } 100% { stroke-dashoffset: 0; opacity: 0; } }
-@keyframes activity-steam-drift { 0%, 100% { transform: translateY(1px); opacity: .25; } 50% { transform: translateY(-2px); opacity: .7; } }
+@keyframes activity-desk-bob { 0%, 100% { transform: translateY(0) rotate(-3deg); } 35% { transform: translateY(-3px) rotate(3.5deg); } 70% { transform: translateY(-1px) rotate(-1.5deg); } }
 @keyframes activity-typing { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
 @keyframes activity-chip-pulse { 0%, 100% { box-shadow: 0 0 0 0 #35765b00; } 50% { box-shadow: 0 0 0 4px #35765b18; } }
 /* Keep #account-activity anchored at the bottom; smaller floating controls stack cleanly above it. */
@@ -69,4 +62,4 @@ body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])):
   .floaters-tucked body:not(.chat-page):not(.quick-chat-open):has(#account-activity:not([hidden])) :is(#quick-chat-launcher, #mobile-sections, .back-to-top) { translate: 0 16px; }
 }
 @media (max-height: 280px) { :root { --activity-bottom: max(8px, env(safe-area-inset-bottom)); --activity-gap: 8px; } #activity-window { padding: 6px 12px 8px; } }
-@media (prefers-reduced-motion: reduce) { #account-activity, #account-activity *, #account-activity *::before { animation: none !important; } #quick-chat, .back-to-top, #mobile-sections { transition: none !important; } .activity-paper-lines path { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { #account-activity, #account-activity *, #account-activity *::before { animation: none !important; } #quick-chat, .back-to-top, #mobile-sections { transition: none !important; } }

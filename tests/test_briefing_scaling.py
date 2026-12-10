@@ -122,6 +122,29 @@ class ResourceTests(unittest.TestCase):
                 css,
             )
 
+    def test_generation_icons_are_hashed_and_served(self):
+        from goodmorning.briefings.briefing_web import loader_scene
+        from goodmorning.web.briefing_resources import GEN_ICON_TYPES
+
+        resources = Resources(web.ASSETS)
+        for name, mime in GEN_ICON_TYPES.items():
+            resource = resources.alias("/" + name)
+            self.assertIsNotNone(resource, name)
+            self.assertEqual(resource.mime, mime)
+            self.assertTrue(resource.data.startswith(b"\x89PNG"), name)
+            self.assertIn(resources.urls[name], resources.paths)
+        for layout, expected in (
+            ("weather", "weather"),
+            ("tomorrow", "schedule"),
+            ("reminders", "attention"),
+            ("notes", "attention"),
+            ("must-do", "tasks"),
+            ("nice-to-do", "tasks"),
+            ("still-open", "tasks"),
+            ("unknown", "tasks"),
+        ):
+            self.assertEqual(loader_scene(layout), expected)
+
 
 class TransportTests(HTTPFixture):
     def test_assets_compress_and_revalidate_without_caching_private_pages(self):
