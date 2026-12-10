@@ -354,11 +354,18 @@ LOADER_LAYOUTS = {
     "tomorrow": "schedule",
     "reminders": "attention",
     "notes": "attention",
+    "must-do": "tasks",
+    "nice-to-do": "tasks",
+    "still-open": "tasks",
 }
 
 
+def loader_scene(layout):
+    return LOADER_LAYOUTS.get(layout, layout if layout in LOADER_SCENES else "tasks")
+
+
 def loading_body(layout):
-    scene = LOADER_LAYOUTS.get(layout, layout if layout in LOADER_SCENES else "tasks")
+    scene = loader_scene(layout)
     loader = (
         f'<div class="loader-scene loader-{scene}">'
         f'<img class="a1" src="/icons/gen-{scene}.png" alt="" width="56" height="56" decoding="async">'

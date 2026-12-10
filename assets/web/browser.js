@@ -582,6 +582,9 @@ const GEN_SCENES = {
   schedule: 'schedule',
   tomorrow: 'schedule',
   tasks: 'tasks',
+  'must-do': 'tasks',
+  'nice-to-do': 'tasks',
+  'still-open': 'tasks',
   news: 'news',
   attention: 'attention',
   reminders: 'attention',
@@ -595,6 +598,7 @@ const GEN_SCENES = {
 
 function deskSceneFor(state, pending) {
   const fallback = config.kind === 'gn' ? 'desk-evening' : 'desk-morning';
+  if (state?.scene && Object.hasOwn(GEN_SCENES, state.scene)) return GEN_SCENES[state.scene];
   let tag = state?.section || '';
   if (!tag && pending?.length) {
     tag = [...pending[0].classList].find(name => Object.hasOwn(GEN_SCENES, name)) || '';

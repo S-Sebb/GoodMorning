@@ -37,6 +37,7 @@ from goodmorning.briefings.briefing_web import (
     TOP_BANDS,
     build,
     edition,
+    loader_scene,
     one_line,
     open_count,
     plan_chips,
@@ -926,12 +927,11 @@ class BrowserApp:
             "workspaceScope": hashlib.sha256(
                 ("chat-workspace:" + self.csrf).encode()
             ).hexdigest(),
-        }
-        if missing:
-            config_data["genIcons"] = {
+            "genIcons": {
                 name: self.resources.urls[f"icons/gen-{name}.png"]
                 for name in GEN_ICON_NAMES
-            }
+            },
+        }
         config = json.dumps(config_data).replace("<", "\\u003c")
         # Inert JSON in a data attribute; no inline scripts or unsafe HTML.
         marker = (
@@ -1864,7 +1864,9 @@ class BrowserApp:
                     else f"Preparing {checkpoint['plan'][resolved][1]}",
                 )
                 if resolved < planned:
-                    result["section"] = checkpoint["plan"][resolved][0]
+                    tag = checkpoint["plan"][resolved][0]
+                    result["section"] = tag
+                    result["scene"] = loader_scene(tag)
             except (ValueError, OSError, UnicodeError, TypeError, KeyError):
                 result.update(
                     preview_error="The preview is unreadable. Preserve it and inspect the briefing session."

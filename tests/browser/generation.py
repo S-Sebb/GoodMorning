@@ -337,6 +337,15 @@ def main():
                             )
                             mobile.goto(address + "/gm")
                             expect(mobile.locator("#generation")).to_be_visible()
+                            mobile.locator(".desk-animation").evaluate(
+                                "el => { el.classList.remove('is-paused'); el.dataset.scene = 'weather'; }"
+                            )
+                            expect(
+                                mobile.locator(".desk-animation .desk-icon-wrap")
+                            ).to_have_css("animation-name", "none")
+                            expect(
+                                mobile.locator(".desk-animation .desk-sparkle").first
+                            ).to_have_css("animation-name", "none")
                             assert_hero_avatar(mobile, stacked=True)
                             mobile.close()
                         assert (
