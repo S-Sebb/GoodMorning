@@ -2,7 +2,6 @@
 
 import datetime as dt
 import json
-from contextlib import ExitStack
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -28,7 +27,7 @@ def write(path, value):
 
 
 class PreflightConflictError(ValueError):
-    """The underlying tasks, custom rules, or daily plan changed incompatibly during check-in."""
+    """The underlying tasks or daily plan changed incompatibly during check-in."""
 
 
 def _is_store_conflict(error):
@@ -69,20 +68,6 @@ def has_committed_feedback(runtime, job, context, *, daily_text=None, daily_sha=
                     return True
         finally:
             inbox.close()
-    if (runtime / "custom.sqlite").exists():
-        from goodmorning.records.custom_store import CustomStore
-
-        custom_store = CustomStore(runtime, write=False)
-        try:
-            custom_prefix = "browser-feedback:" + job_id + ":custom:"
-            row = custom_store.db.execute(
-                "SELECT 1 FROM custom_events WHERE substr(request_key, 1, ?) = ? LIMIT 1",
-                (len(custom_prefix), custom_prefix),
-            ).fetchone()
-            if row is not None:
-                return True
-        finally:
-            custom_store.close()
     return False
 
 
@@ -137,7 +122,12 @@ def initialize(runtime, job, previous=None):
     if (Path(runtime) / "inbox.sqlite").exists():
         from goodmorning.records.inbox_store import InboxStore
         from goodmorning.records.routing import feedback_day, planned_day
-        from goodmorning.records.task_store import TaskStore
+        from goodmorning.records.task_store import (
+            UNCHECKED,
+            TaskStore,
+            effective_repeat,
+            occurrence_id,
+        )
 
         inbox = InboxStore(runtime)
         try:
@@ -146,8 +136,9 @@ def initialize(runtime, job, previous=None):
                     "migration_required: review and explicitly upgrade task storage before a new edition"
                 )
             if inbox.version == 2:
+                store = TaskStore(inbox)
                 rows = (feedback_day if job["kind"] == "gn" else planned_day)(
-                    TaskStore(inbox), job["date"]
+                    store, job["date"]
                 )
                 if len(rows) > 200:
                     raise ValueError(
@@ -167,49 +158,46 @@ def initialize(runtime, job, previous=None):
                     }
                     for r in rows
                 ]
-                try:
-                    from goodmorning.records.custom_store import CustomStore
-
-                    custom_store = CustomStore(runtime, write=False)
-                    try:
-                        for s in custom_store.briefing(
-                            job["date"], "gn" if job["kind"] == "gn" else "gm"
-                        ):
-                            if job["kind"] != "gn" and not s["due"]:
-                                continue
-                            if not s["due"] and s["last_done"] == job["date"]:
-                                continue  # Already recorded today; there is nothing to ask.
-                            context["feedback_tasks"].append(
-                                {
-                                    "id": s["occurrence_id"],
-                                    "task_id": s["id"],
-                                    "revision": s["revision"],
-                                    "text": s["title"],
-                                    "project": "",
-                                    "done": False,
-                                    "custom": True,
-                                    "custom_reason": s["reason"],
-                                    "weekly_count": s["weekly_count"],
-                                    # An off-day row is only an optional "did it anyway" tick, never a due question.
-                                    **(
-                                        {}
-                                        if s["due"]
-                                        else {
-                                            "rest_day": True,
-                                            "weekly_cap": s["policy"].get("weekly_cap"),
-                                            "next_due": s["next_due"],
-                                        }
-                                    ),
-                                }
-                            )
-                    finally:
-                        custom_store.close()
-                except (ValueError, OSError):
-                    pass
                 if job["kind"] == "gn":
+                    seen_tasks = {r["id"] for r in rows}
+                    for task in store.all():
+                        if (
+                            task["id"] in seen_tasks
+                            or task["status"] != "open"
+                            or task["category"] in UNCHECKED
+                        ):
+                            continue
+                        rule = effective_repeat(task)
+                        if not rule or rule.get("nightly") != "always":
+                            continue
+                        decision = store.repeat_due(task, job["date"])
+                        if decision["due"] or decision["last_done"] == job["date"]:
+                            continue
+                        if store.db.execute(
+                            "SELECT 1 FROM task_occurrences WHERE task_id=? AND date=?",
+                            (task["id"], job["date"]),
+                        ).fetchone():
+                            continue
+                        # An off-day row is only an optional "did it anyway" tick, never a due question.
+                        context["feedback_tasks"].append(
+                            {
+                                "id": occurrence_id(task["id"], job["date"]),
+                                "task_id": task["id"],
+                                "revision": task["revision"],
+                                "text": task["title"],
+                                "project": task["project"],
+                                "done": False,
+                                "category": task["category"],
+                                "actual": True,
+                                "rest_day": True,
+                                "weekly_count": decision["weekly_count"],
+                                "weekly_cap": rule.get("weekly_cap"),
+                                "next_due": decision["next_due"],
+                            }
+                        )
                     from goodmorning.records.routing import stale_tasks
 
-                    context["tidy"] = stale_tasks(TaskStore(inbox), job["date"])
+                    context["tidy"] = stale_tasks(store, job["date"])
         finally:
             inbox.close()
     fields = []
@@ -593,17 +581,16 @@ def answer(runtime, job, value):
             if "_section" in _t:
                 return (
                     _t["_section"] == "future"
-                )  # Includes custom schedules only on their rest days.
-            return bool(_t.get("actual")) and not _t.get("custom")
+                )  # Includes flexible habits only on their rest days.
+            return bool(_t.get("actual"))
 
         def _is_today(_t):
             if "_section" in _t:
-                return _t["_section"] == "today" and not _t.get("custom")
-            return not _t.get("actual") and not _t.get("custom")
+                return _t["_section"] == "today"
+            return not _t.get("actual")
 
         known_today = {tid for tid, t in known.items() if _is_today(t)}
         known_longterm = {tid for tid, t in known.items() if _is_future(t)}
-        known_custom = {tid for tid, t in known.items() if t.get("custom")}
         # Today check is required when present; future tasks are optional.
         # Older single-list answers may mix both sets in `completed`; split them.
         if "completed" in keys:
@@ -625,7 +612,7 @@ def answer(runtime, job, value):
             _chosen_today = [
                 x for x in chosen if x != "none" and x not in known_longterm
             ]
-            if set(_chosen_today) - known_today - {"none"} - known_custom:
+            if set(_chosen_today) - known_today - {"none"}:
                 raise ValueError(
                     "Choose listed tasks or “None of these today.”, not both"
                 )
@@ -774,74 +761,45 @@ def answer(runtime, job, value):
                     from goodmorning.records.task_store import TaskStore
 
                     now = stamp(runtime)
-                    task_choices = [
-                        known[x] for x in complete if not known[x].get("custom")
-                    ]
-                    custom_choices = [
-                        known[x] for x in complete if known[x].get("custom")
-                    ]
-                    # Hold both store write locks from validation through both commits so concurrent ticks cannot interleave.
-                    with ExitStack() as stack:
+                    task_choices = [known[x] for x in complete]
+                    if task_choices:
+                        inbox = InboxStore(runtime, write=True)
                         try:
-                            custom_store = None
-                            custom_plans = None
-                            if custom_choices:
-                                from goodmorning.records.custom_store import (
-                                    NAME as CUSTOM_NAME,
-                                )
-                                from goodmorning.records.custom_store import (
-                                    CustomStore,
-                                )
-
-                                if not (Path(runtime) / CUSTOM_NAME).exists():
-                                    raise ValueError(
-                                        "setup_required: no custom schedules saved yet"
-                                    )
-                                stack.enter_context(
-                                    runtime_lock(runtime, ".custom.lock", wait=2)
-                                )
-                                custom_store = CustomStore(runtime, write=True)
-                                stack.callback(custom_store.close)
-                            task_store = None
-                            task_plan = None
-                            if task_choices:
-                                inbox = InboxStore(runtime, write=True)
-                                stack.callback(inbox.close)
-                                stack.enter_context(inbox.transaction())
+                            with inbox.transaction():
                                 task_store = TaskStore(inbox)
-                                task_plan = task_store.plan_complete_day(
-                                    task_choices,
-                                    job["date"],
-                                    "browser:" + job["id"],
-                                    "browser-feedback:" + job["id"],
-                                    now,
-                                    details,
+                                try:
+                                    task_plan = task_store.plan_complete_day(
+                                        task_choices,
+                                        job["date"],
+                                        "browser:" + job["id"],
+                                        "browser-feedback:" + job["id"],
+                                        now,
+                                        details,
+                                    )
+                                except ValueError as error:
+                                    if _is_store_conflict(error):
+                                        raise PreflightConflictError(
+                                            str(error)
+                                        ) from None
+                                    raise
+                                # Store the exact explicit input right before applying validated writes, making interrupted retries recoverable.
+                                context.update(
+                                    browser_answer=value,
+                                    feedback_result_sha256=receipt["sha256"],
                                 )
-                            if custom_choices:
-                                custom_plans = custom_store.plan_complete_day(
-                                    custom_choices,
-                                    job["date"],
-                                    "browser:" + job["id"],
-                                    "browser-feedback:" + job["id"] + ":custom:",
-                                    now,
+                                write(target, context)
+                                # Preflight precedes agent-session creation. Audit the browser job itself.
+                                task_store.apply_complete_day(
+                                    task_plan, job["date"], now
                                 )
-                        except ValueError as error:
-                            if _is_store_conflict(error):
-                                raise PreflightConflictError(str(error)) from None
-                            raise
-                        # Store the exact explicit input right before applying validated writes, making interrupted retries recoverable.
+                        finally:
+                            inbox.close()
+                    else:
                         context.update(
                             browser_answer=value,
                             feedback_result_sha256=receipt["sha256"],
                         )
                         write(target, context)
-                        if task_choices:
-                            # Preflight precedes agent-session creation. Audit the browser job itself.
-                            task_store.apply_complete_day(task_plan, job["date"], now)
-                        if custom_choices:
-                            custom_store.apply_complete_day(
-                                custom_plans, job["date"], "browser:" + job["id"], now
-                            )
                     if offered:
                         inbox = InboxStore(runtime, write=True)
                         try:

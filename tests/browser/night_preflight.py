@@ -146,8 +146,10 @@ def fixture(root, scenario):
         finally:
             inbox.close()
     if scenario == "rest":
-        from goodmorning.records.custom_store import CustomStore
+        from goodmorning.records.task_store import TaskStore
 
+        # Done yesterday, so tonight is this every-other-day schedule's rest day.
+        yesterday = (date.fromisoformat(app.today()) - timedelta(days=1)).isoformat()
         inbox = InboxStore(root, write=True)
         try:
             inbox.mutate(
@@ -161,41 +163,40 @@ def fixture(root, scenario):
                 "planned",
                 stamp(root),
             )
-        finally:
-            inbox.close()
-        # Done yesterday, so tonight is this every-other-day schedule's rest day.
-        yesterday = (date.fromisoformat(app.today()) - timedelta(days=1)).isoformat()
-        custom = CustomStore(root, write=True)
-        try:
-            rule = custom.add(
+            gym_id = inbox.mutate(
+                "add",
                 {
-                    "title": "Go gym",
-                    "timezone": "Europe/London",
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 2,
-                        "start": yesterday,
-                        "anchor": "last_completion",
-                        "miss_policy": "chase",
-                        "weekly_cap": 3,
-                        "nightly": "always",
+                    "kind": "todo",
+                    "raw": "Go gym",
+                    "task": {
+                        "title": "Go gym",
+                        "timezone": "Europe/London",
+                        "repeat": {
+                            "interval_days": 2,
+                            "start": yesterday,
+                            "anchor": "last_completion",
+                            "miss_policy": "chase",
+                            "weekly_cap": 3,
+                            "nightly": "always",
+                        },
                     },
                 },
                 "ses_fixture",
                 "gym",
                 stamp(root),
-            )
-            custom.report(
-                rule["id"],
-                rule["revision"],
+            )["task_id"]
+            TaskStore(inbox).mutate(
+                gym_id,
+                1,
                 {"status": "done", "confirmed_completion": True},
                 "ses_fixture",
                 "gym-yesterday",
                 stamp(root),
-                yesterday,
+                day=yesterday,
+                actual=True,
             )
         finally:
-            custom.close()
+            inbox.close()
     serve_live(app, 0)
 
 

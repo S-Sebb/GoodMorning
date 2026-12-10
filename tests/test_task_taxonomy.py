@@ -346,6 +346,12 @@ class TaxonomyTests(unittest.TestCase):
                 "follow_up": "one-outstanding",
             }
         )["task_id"]
+        # Retired follow_up="one-outstanding" normalizes to repeat.miss_policy="chase" while preserving habit=False.
+        saved = self.tasks.show(identifier)
+        self.assertNotIn("follow_up", saved)
+        self.assertEqual(saved["repeat"]["miss_policy"], "chase")
+        self.assertFalse(saved["habit"])
+        self.assertEqual(saved["category"], "routine")
         self.tasks.mutate(
             identifier,
             1,
@@ -355,16 +361,11 @@ class TaxonomyTests(unittest.TestCase):
             NOW,
             day="2026-10-12",
         )
+        # Missed 14th: chases on 15th, and on 16th shows once (no pile-up).
         pending = self.view(day="2026-10-15")["tasks"]["items"]
-        self.assertEqual(
-            [r["date"] for r in pending if r["group"] == "still-open"], ["2026-10-14"]
-        )
-        overdue = next(r["detail"] for r in pending if r["date"] == "2026-10-14")
+        self.assertEqual([r["date"] for r in pending], ["2026-10-15"])
         overlapping = self.view(day="2026-10-16")["tasks"]["items"]
-        self.assertEqual(
-            next(r["detail"] for r in overlapping if r["date"] == "2026-10-16"), overdue
-        )
-        self.assertNotIn("2026-10-14", [r["date"] for r in overlapping])
+        self.assertEqual([r["date"] for r in overlapping], ["2026-10-16"])
         self.tasks.mutate(
             identifier,
             2,
@@ -377,11 +378,11 @@ class TaxonomyTests(unittest.TestCase):
         )
         self.assertEqual(
             [r["date"] for r in self.view(day="2026-10-15")["tasks"]["items"]], []
-        )  # No lookahead to the 16th.
-        current = self.view(day="2026-10-16")["tasks"]["items"][0]["detail"]
-        self.assertTrue(
-            overdue.startswith(current + "\n")
-        )  # The firmer follow-up applies only while overdue.
+        )  # Actual completion clears the chased day; no lookahead to the 16th.
+        self.assertEqual(
+            [r["date"] for r in self.view(day="2026-10-16")["tasks"]["items"]],
+            ["2026-10-16"],
+        )
         self.assertEqual(
             self.view("gn", day="2026-10-15")["today"][0]["date"], "2026-10-15"
         )
@@ -392,9 +393,7 @@ class TaxonomyTests(unittest.TestCase):
             ).fetchone()
         )
         later = self.view(day="2026-10-19")["tasks"]["items"]
-        self.assertEqual(
-            [r["date"] for r in later if r["group"] == "still-open"], ["2026-10-18"]
-        )
+        self.assertEqual([r["date"] for r in later], ["2026-10-19"])
         self.assertEqual(self.tasks.show(identifier)["repeat"]["start"], "2026-10-12")
 
     def test_actual_completion_closes_an_undated_action_but_cannot_claim_future_work(

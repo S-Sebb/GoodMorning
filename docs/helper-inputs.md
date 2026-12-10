@@ -20,6 +20,18 @@ Fields: `raw` (required, verbatim), `summary` (imperative title), `context` (req
          "schedule":"给妈妈录训练视频"}}}}
 ```
 
+```json workflow --capture todo
+{"raw":"Go to the gym every 2 days from my last session, chase if I miss, max 3 times a week, ask nightly",
+ "summary":"Go to the gym",
+ "task":{"title":"Go to the gym","detail":"","timezone":"Europe/London",
+  "repeat":{"interval_days":2,"start":"2026-10-13","anchor":"last_completion",
+            "miss_policy":"chase","weekly_cap":3,"nightly":"always"},
+  "habit":true,"time_of_day":"evening",
+  "display":{
+   "en":{"morning":{"title":"Go to the gym","detail":""},"schedule":"Gym"},
+   "zh":{"morning":{"title":"去健身房","detail":""},"schedule":"去健身房"}}}}
+```
+
 ```json workflow --capture eureka
 {"raw":"What if the weekly page showed a mood line?","context":"Idea only; no work requested."}
 ```
@@ -42,11 +54,12 @@ All optional except `title` on a new task. Unset strings/dates use `""`; unset `
 | `due_at` | ISO timestamp with offset (needs `timezone`) |
 | `defer_until` | First day the work may start |
 | `timezone` | IANA zone (required with `repeat`, `when`, `due_at`) |
-| `repeat` | `{"start":DATE}` + one of `weekdays` (0=Mon..6=Sun), `monthdays` (1–31; optional `every_months` 1–24), `interval_days` (1–366), `dates`, or `event_subject` (`offset_days` -14..0); optional `until`, `exclude`, `include`. Not with `planned_date` |
-| `when` | `morning_before` (`"HH:MM"`), `unless_experiment_plan`, `unless_timed_plan`, `planned_task_id`, `custom_rule_id` |
+| `repeat` | `{"start":DATE}` + one of `weekdays` (0=Mon..6=Sun), `monthdays` (1–31; optional `every_months` 1–24), `interval_days` (1–366), `dates`, or `event_subject` (`offset_days` -14..0); optional `until`, `exclude`, `include`. On `interval_days`/`weekdays` actions, also optional `anchor` (`fixed`/`last_completion`), `miss_policy` (`fixed`/`chase`), `weekly_cap` (1–7/`null`), `nightly` (`due_only`/`always`). Not with `planned_date` |
+| `habit` | Boolean on repeating actions (`kind:""` with `repeat`). Auto-`true` when flexible `repeat` options are set; set `true` for fixed personal habits/wellness routines |
+| `when` | `morning_before` (`"HH:MM"`), `unless_experiment_plan`, `unless_timed_plan`, `planned_task_id` |
 | `time_of_day` | `"HH:MM"` (24h), `"morning"`, `"afternoon"`, `"evening"`, or `""` (orders/labels list only; no alert) |
-| `follow_up` | `""`, `until-done` (one-off), or `one-outstanding` (with `interval_days`) |
-| `after` | `task_…` ID this undated step waits for |
+| `follow_up` | `""` or `until-done` (one-off action only) |
+| `after` | `task_…` (or migrated `cu_…`) ID this undated step waits for |
 | `work_kind` | `""` or `experiment` |
 | `notice` | `{"morning":N,"evening":N,"early":BOOL}`, any subset; dated actions only |
 | `display` | DISPLAY below (never send `source`; code adds it) |
@@ -74,7 +87,7 @@ All optional except `title` on a new task. Unset strings/dates use `""`; unset `
 ## `task --update` and `task --report`
 
 - `task --update ID --expect-revision REV`: changed TASK (or with `--draft`, draft) fields only. Add `"confirmed_completion":true` for `done`.
-- `task --report ID --date DATE --expect-revision REV`: one day of a dated task (`status`, optional `detail`, `"confirmed_completion":true` for `done`). Add `--actual` for an off-plan actual day (not future).
+- `task --report ID --date DATE --expect-revision REV`: one day of a dated or repeating task/habit (`status`, optional `detail`, `"confirmed_completion":true` for `done`). Add `--actual` for an off-plan actual day (not future).
 
 ```json task --update
 {"planned_date":"2026-10-23","notice":{"morning":1}}
@@ -95,27 +108,6 @@ All optional except `title` on a new task. Unset strings/dates use `""`; unset `
 
 ```json inbox --update
 {"summary":"Weekly mood line","reviewed":true}
-```
-
-## `custom --add`, `custom --update`, `custom --report`
-
-Habits needing flexible scheduling (`docs/tasks.md` section 4):
-- `custom --add`: `title`, `timezone`, `policy` (`base`: `interval_days` or `weekdays` + that field; `start`; `anchor`: `fixed` or `last_completion`; `miss_policy`: `chase` or `fixed`; `weekly_cap`: 1–7 or `null`; `nightly`: `due_only` or `always`), optional `detail`, `time_of_day`.
-- `custom --update ID --expect-revision REV`: changed `title`, `detail`, `timezone`, `policy` (whole), `status`, `time_of_day`.
-- `custom --report ID --date DATE --expect-revision REV`: `{"status":"done","confirmed_completion":true}`, optional `detail`.
-
-```json custom --add
-{"title":"Go to the gym","detail":"","timezone":"Europe/London",
- "policy":{"base":"interval_days","interval_days":2,"start":"2026-10-13",
-  "anchor":"last_completion","miss_policy":"chase","weekly_cap":3,"nightly":"always"}}
-```
-
-```json custom --update
-{"time_of_day":"evening"}
-```
-
-```json custom --report
-{"status":"done","confirmed_completion":true}
 ```
 
 ## Memory: `memory --write`

@@ -719,7 +719,6 @@ class HelpersTests(unittest.TestCase):
         self,
     ):
         from goodmorning.calendar.calendar_store import CalendarStore
-        from goodmorning.records.custom_store import CustomStore
         from goodmorning.records.inbox_store import InboxStore, initialize
 
         # 1. Process-wide CALENDAR_DB_PATH pointing to another account's DB is ignored.
@@ -797,21 +796,18 @@ class HelpersTests(unittest.TestCase):
                     f"k-ref-{idx}",
                     f"{DAY}T08:00:00+00:00",
                 )
-        finally:
-            store.close()
-        custom = CustomStore(big_dir, write=True)
-        try:
             for idx in range(52):
-                custom.add(
+                store.mutate(
+                    "add",
                     {
-                        "title": f"Habit {idx}",
-                        "timezone": "UTC",
-                        "policy": {
-                            "base": "weekdays",
-                            "weekdays": [0],
-                            "start": DAY,
-                            "anchor": "fixed",
-                            "miss_policy": "fixed",
+                        "kind": "todo",
+                        "raw": f"Habit {idx}",
+                        "summary": f"Habit {idx}",
+                        "task": {
+                            "title": f"Habit {idx}",
+                            "timezone": "UTC",
+                            "repeat": {"weekdays": [0], "start": DAY},
+                            "habit": True,
                         },
                     },
                     "ses-1",
@@ -819,16 +815,19 @@ class HelpersTests(unittest.TestCase):
                     f"{DAY}T08:00:00+00:00",
                 )
         finally:
-            custom.close()
+            store.close()
         big_ctx = workflow.secretary_context(
             big_dir, today=DAY, website_language="en", max_bytes=30000
         )
         self.assertEqual(len(big_ctx["references"]), 50)
         self.assertTrue(big_ctx["references_truncated"])
-        self.assertEqual(len(big_ctx["habits"]), 50)
-        self.assertTrue(big_ctx["habits_truncated"])
+        self.assertNotIn("habits", big_ctx)
+        self.assertNotIn("custom", big_ctx)
+        self.assertEqual(len(big_ctx["active_tasks"]["items"]), 50)
+        self.assertTrue(big_ctx["active_tasks"]["truncated"])
+        self.assertTrue(all(t.get("habit") for t in big_ctx["active_tasks"]["items"]))
 
-        # Tight byte cap trimming references/habits marks them truncated too.
+        # Tight byte cap trimming references and active_tasks marks them truncated too.
         tight_ctx = workflow.secretary_context(
             big_dir, today=DAY, website_language="en", max_bytes=1600
         )
@@ -837,7 +836,7 @@ class HelpersTests(unittest.TestCase):
         ).encode("utf-8")
         self.assertLessEqual(len(tight_bytes), 1600)
         self.assertTrue(tight_ctx.get("references_truncated"))
-        self.assertTrue(tight_ctx.get("habits_truncated"))
+        self.assertTrue(tight_ctx["active_tasks"]["truncated"])
 
         # 3. Oversized profile fields stay strictly <= 12,000 UTF-8 bytes.
         prof_dir = self.root / "large-profile"

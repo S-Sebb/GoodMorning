@@ -1,7 +1,7 @@
 """Account-local events, confirmed TBC appointments and planned task occurrences.
 
 Everything is read-only except one action: ticking a to-do or habit done (or back) on today
-or an earlier day, through the task and habit stores. Calendar events are never changed."""
+or an earlier day, through the task store. Calendar events are never changed."""
 
 import hashlib
 import html
@@ -166,14 +166,14 @@ def saved_week(runtime, zone, now, offset):
                         )
                     )
                 ]
-                rules = rhythms(store, runtime)
+                rules = rhythms(store)
                 for day in days:
                     day["plan_error"] = (
                         False  # Legacy history is not a canonical source failure.
                     )
-                    rows = planned_day(store, day["date"]) + calendar_day_extras(
-                        store, day["date"], today.isoformat()
-                    )
+                    rows = planned_day(
+                        store, day["date"], flexible=False
+                    ) + calendar_day_extras(store, day["date"], today.isoformat())
                     day["tasks"] = [
                         worded(
                             dict(
@@ -246,19 +246,9 @@ def saved_week(runtime, zone, now, offset):
     }
 
 
-def rhythms(store, runtime):
-    """Each repeating task's rule and each habit's policy, by ID, for its cadence label."""
-    from goodmorning.records.custom_store import CustomStore
-
-    rules = {task["id"]: task["repeat"] for task in store.all() if task["repeat"]}
-    try:
-        custom = CustomStore(runtime, write=False)
-    except ValueError:
-        return rules  # No habits saved yet.
-    try:
-        return rules | {rule["id"]: rule["policy"] for rule in custom.all()}
-    finally:
-        custom.close()
+def rhythms(store):
+    """Each repeating task's rule, by ID, for its cadence label."""
+    return {task["id"]: task["repeat"] for task in store.all() if task["repeat"]}
 
 
 WEEKDAYS = {
@@ -335,8 +325,6 @@ def worded(item, kind):
     """The Schedule label and morning line the secretary saved for this item; saved fields when missing or stale."""
     from goodmorning.records.display import wording
 
-    if kind == "task" and item.get("category") == "habit":
-        return item
     label = wording(item, kind, "schedule", ui.current())
     if not label:
         return item
@@ -516,7 +504,7 @@ def task_card(task, day=None):
             + ui.ui("Deadline · no workday assigned")
             + "</small>"
         )
-    elif task.get("marker") == "flexible":
+    elif task.get("marker") == "flexible" and task.get("category") == "habit":
         metadata.append(
             '<small class="task-marker is-long">'
             + ui.ui("Flexible habit · moves with what you actually do")
@@ -605,7 +593,9 @@ def task_card(task, day=None):
 def task_kind(task):
     """The icon that tells to-dos apart, and the tooltip that says what it means."""
     if task.get("category") == "habit":
-        return "habit", "Flexible habit · moves with what you actually do"
+        if task.get("marker") == "flexible":
+            return "habit", "Flexible habit · moves with what you actually do"
+        return "habit", "Habit"
     if task.get("prep_for"):
         return "prep", "Preparation for an event"
     if task.get("marker") == "due":
@@ -1541,23 +1531,14 @@ def tick(app, body):
         "schedule-tap:" + body["key"],
         now.isoformat(timespec="seconds"),
     )
-    if body["id"].startswith("cu_"):
-        from goodmorning.records.custom_store import CustomStore
+    from goodmorning.records.inbox_store import InboxStore
+    from goodmorning.records.task_store import TaskStore
 
-        store = CustomStore(app.runtime, write=True)
-        try:
-            receipt = store.tick(*arguments)
-        finally:
-            store.close()
-    else:
-        from goodmorning.records.inbox_store import InboxStore
-        from goodmorning.records.task_store import TaskStore
-
-        inbox = InboxStore(app.runtime, write=True)
-        try:
-            receipt = TaskStore(inbox).tick(*arguments)
-        finally:
-            inbox.close()
+    inbox = InboxStore(app.runtime, write=True)
+    try:
+        receipt = TaskStore(inbox).tick(*arguments)
+    finally:
+        inbox.close()
     return {
         "saved": True,
         "id": body["id"],

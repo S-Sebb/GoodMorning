@@ -2628,31 +2628,19 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
             inbox.close()
 
     def add_custom(self, title, *, key=None):
-        from goodmorning.records.custom_store import CustomStore
-
-        store = CustomStore(self.root, write=True)
-        try:
-            return store.add(
-                {
-                    "title": title,
-                    "detail": "",
-                    "timezone": "Europe/London",
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 2,
-                        "start": self.DAY,
-                        "anchor": "last_completion",
-                        "miss_policy": "chase",
-                        "weekly_cap": 3,
-                        "nightly": "always",
-                    },
-                },
-                "ses_test",
-                key or ("cu-" + title),
-                self.NOW,
-            )["id"]
-        finally:
-            store.close()
+        return self.add_task(
+            title,
+            planned_date="",
+            repeat={
+                "interval_days": 2,
+                "start": self.DAY,
+                "anchor": "last_completion",
+                "miss_policy": "chase",
+                "weekly_cap": 3,
+                "nightly": "always",
+            },
+            key=key or ("cu-" + title),
+        )
 
     def start_evening(self):
         with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
@@ -2663,7 +2651,6 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
     def test_ticking_regular_and_custom_tasks_before_submit_succeeds_without_duplicate_writes(
         self,
     ):
-        from goodmorning.records.custom_store import CustomStore
         from goodmorning.records.inbox_store import InboxStore
         from goodmorning.records.task_store import TaskStore
         from goodmorning.web import schedule
@@ -2681,7 +2668,7 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         job_id, context = self.start_evening()
         by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
 
-        # Tick one-off, repeating, and custom tasks through the Schedule tick API.
+        # Tick one-off, repeating, and flexible habit tasks through the Schedule tick API.
         schedule.tick(
             self.app,
             {
@@ -2716,15 +2703,12 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         # Capture revisions right after the Schedule ticks.
         inbox = InboxStore(self.root)
         try:
-            one_off_rev = TaskStore(inbox).show(one_off)["revision"]
-            repeating_rev = TaskStore(inbox).show(repeating)["revision"]
+            tasks = TaskStore(inbox)
+            one_off_rev = tasks.show(one_off)["revision"]
+            repeating_rev = tasks.show(repeating)["revision"]
+            custom_rev = tasks.show(custom_id)["revision"]
         finally:
             inbox.close()
-        custom = CustomStore(self.root, write=False)
-        try:
-            custom_rev = custom.show(custom_id)["revision"]
-        finally:
-            custom.close()
 
         # Submit the evening check-in with all four selected.
         with patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread):
@@ -2760,19 +2744,19 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
             self.assertEqual(tasks.show(one_off)["revision"], one_off_rev)
             self.assertEqual(tasks.show(repeating)["revision"], repeating_rev)
             self.assertEqual(tasks.show(unticked)["status"], "done")
+            self.assertEqual(tasks.show(custom_id)["revision"], custom_rev)
+            self.assertEqual(
+                inbox.db.execute(
+                    "SELECT COUNT(*) FROM task_occurrences WHERE task_id=? AND status='done'",
+                    (custom_id,),
+                ).fetchone()[0],
+                1,
+            )
         finally:
             inbox.close()
-        custom = CustomStore(self.root, write=False)
-        try:
-            rule = custom.show(custom_id)
-            self.assertEqual(rule["revision"], custom_rev)
-            self.assertEqual(len(rule["completions"]), 1)
-        finally:
-            custom.close()
 
     def test_genuine_conflict_is_atomic_does_not_poison_and_refresh_recovers(self):
         from goodmorning.briefings.briefing_preflight import PreflightConflictError
-        from goodmorning.records.custom_store import CustomStore
         from goodmorning.records.inbox_store import InboxStore
         from goodmorning.records.task_store import TaskStore
 
@@ -2783,10 +2767,10 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         job_id, context = self.start_evening()
         by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
 
-        # Cancel one custom rule after preflight started.
-        custom = CustomStore(self.root, write=True)
+        # Cancel one habit after preflight started.
+        inbox = InboxStore(self.root, write=True)
         try:
-            custom.update(
+            TaskStore(inbox).mutate(
                 custom_cancelled,
                 by_task[custom_cancelled]["revision"],
                 {"status": "cancelled"},
@@ -2795,7 +2779,7 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
                 self.NOW,
             )
         finally:
-            custom.close()
+            inbox.close()
 
         # Submitting fails cleanly with PreflightConflictError.
         with self.assertRaises(PreflightConflictError):
@@ -2815,20 +2799,22 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
                 },
             )
 
-        # Neither browser_answer nor either store was partially mutated.
+        # Neither browser_answer nor inbox.sqlite was partially mutated.
         after_fail = json.loads(context_path(self.root, job_id).read_text())
         self.assertTrue(after_fail["awaiting"])
         self.assertNotIn("browser_answer", after_fail)
         inbox = InboxStore(self.root)
         try:
             self.assertEqual(TaskStore(inbox).show(regular_ok)["status"], "open")
+            self.assertEqual(
+                inbox.db.execute(
+                    "SELECT COUNT(*) FROM task_occurrences WHERE task_id=? AND status='done'",
+                    (custom_ok,),
+                ).fetchone()[0],
+                0,
+            )
         finally:
             inbox.close()
-        custom = CustomStore(self.root, write=False)
-        try:
-            self.assertEqual(custom.show(custom_ok)["completions"], [])
-        finally:
-            custom.close()
 
         # Refresh task list (recover) refreshes cleanly and omits the cancelled rule.
         self.app.recover(job_id, {"id": "a" * 32})
@@ -3080,7 +3066,7 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         daily_text = (self.root / "daily" / (self.DAY + ".md")).read_text()
         self.assertEqual(daily_text.count("Completed: Pack bag"), 1)
 
-        # Subcase B: custom.sqlite receipt committed before amend failed -> recover() reconciles.
+        # Subcase B: flexible habit receipt committed before amend failed -> recover() reconciles.
         self.app.jobs = {}
         self.app.save_jobs()
         (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
@@ -3216,7 +3202,6 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
     def test_concurrent_schedule_untick_during_submission_cannot_interleave_stores(
         self,
     ):
-        from goodmorning.records.custom_store import CustomStore
         from goodmorning.records.inbox_store import InboxStore
         from goodmorning.records.task_store import TaskStore
         from goodmorning.web import schedule
@@ -3226,7 +3211,7 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         job_id, context = self.start_evening()
         by_task = {t["task_id"]: t for t in context["feedback_tasks"]}
 
-        # Tick the custom rule done first so a concurrent untick is possible.
+        # Tick the habit done first so a concurrent untick is possible.
         ticked = schedule.tick(
             self.app,
             {
@@ -3238,8 +3223,9 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
             },
         )
 
-        # While answer() is between task_store and custom_store writes, a concurrent
-        # Schedule untick on custom.sqlite must be blocked by .custom.lock.
+        # While answer() holds the inbox transaction, a concurrent Schedule untick is blocked by SQLite's write lock.
+        import sqlite3
+
         untick_errors = []
         original_apply = TaskStore.apply_complete_day
 
@@ -3256,7 +3242,7 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
                         "key": "tick_conc_off_12345",
                     },
                 )
-            except ValueError as error:
+            except (ValueError, sqlite3.OperationalError) as error:
                 untick_errors.append(str(error))
             return result
 
@@ -3284,12 +3270,16 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
                 },
             )
         self.assertEqual(len(untick_errors), 1)
-        self.assertTrue(untick_errors[0].startswith("runtime_busy"))
+        self.assertTrue(
+            untick_errors[0].startswith("runtime_busy")
+            or "locked" in untick_errors[0].lower(),
+            untick_errors[0],
+        )
         saved = json.loads(context_path(self.root, job_id).read_text())
         self.assertFalse(saved["awaiting"])
         self.assertTrue(saved["feedback"]["saved"])
 
-        # Also verify that an error during custom apply rolls back the inbox transaction.
+        # Also verify that an error during apply rolls back the entire inbox transaction.
         self.app.jobs = {}
         self.app.save_jobs()
         (self.root / "daily" / (self.DAY + ".md")).unlink(missing_ok=True)
@@ -3299,9 +3289,9 @@ class PreflightConflictRecoveryTests(unittest.TestCase):
         by_task2 = {t["task_id"]: t for t in context2["feedback_tasks"]}
         with (
             patch.object(
-                CustomStore,
+                TaskStore,
                 "apply_complete_day",
-                side_effect=OSError("Synthetic custom commit failure"),
+                side_effect=OSError("Synthetic commit failure"),
             ),
             self.assertRaises(OSError),
         ):

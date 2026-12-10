@@ -11,6 +11,9 @@ from .task_store import (
     UNCHECKED,
     TaskStore,
     chasing,
+    effective_repeat,
+    is_flexible,
+    is_habit,
     occurrence_id,
     planned_on,
     series_days,
@@ -218,55 +221,6 @@ def reminder_eligible(store, task, day):
     )
 
 
-def outstanding_reminder(store, task, today):
-    """One outstanding reminder; actual completion clears it without rewriting missed days."""
-    rule = task["repeat"]
-    stop = min(today, rule.get("until") or today)
-    if stop < rule["start"]:
-        return None
-    start = dt.date.fromisoformat(rule["start"])
-    distance = (dt.date.fromisoformat(stop) - start).days
-    due = start + dt.timedelta(
-        days=distance // rule["interval_days"] * rule["interval_days"]
-    )
-    while due.isoformat() in rule.get("exclude", []):
-        due -= dt.timedelta(days=rule["interval_days"])
-    if due < start:
-        return None
-    day = due.isoformat()
-    completed = store.db.execute(
-        "SELECT MAX(date) FROM task_occurrences WHERE task_id=? AND status='done'",
-        (task["id"],),
-    ).fetchone()[0]
-    if completed and completed >= day:
-        return None
-    occurrence = store.occurrence(task, day)
-    if occurrence["status"] in ("done", "cancelled"):
-        return None
-    row = task_row(task, day, occurrence, "still-open")
-    from goodmorning.web import language as ui
-
-    row["detail"] += ("\n" if row["detail"] else "") + ui.text(
-        "Shown until you report it done. Missed times don’t pile up, and the repeat schedule stays the same."
-    )
-    first = start
-    if completed:
-        elapsed = (dt.date.fromisoformat(completed) - start).days
-        first = start + dt.timedelta(
-            days=max(0, elapsed // rule["interval_days"] + 1) * rule["interval_days"]
-        )
-    while first < due and (
-        first.isoformat() in rule.get("exclude", [])
-        or store.occurrence(task, first.isoformat())["status"] == "cancelled"
-    ):
-        first += dt.timedelta(days=rule["interval_days"])
-    if first.isoformat() < today:
-        row["detail"] += "\n" + ui.text(
-            "Use the requested firmer follow-up: a prior planned workout remains unconfirmed. Ask for an actual completion report; do not assume failure or shame the user."
-        )
-    return row
-
-
 def task_row(task, day="", occurrence=None, group="other"):
     return {
         "id": task["id"],
@@ -367,7 +321,7 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
     evening due tomorrow), items with their own notice, and unfinished earlier work."""
     day = dt.date.fromisoformat(today)
     start = day + dt.timedelta(days=kind == "gn")
-    rows = habit_rows(store, start.isoformat(), chase=kind == "gm")
+    rows = []
     for task in store.all():
         if (
             task["status"] in ("done", "cancelled")
@@ -378,6 +332,7 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
         nudge = task["category"] in ("nudge", "errand")
         if nudge and kind == "gn":
             continue  # Heads-ups and errands are for the morning; the evening never asks about them.
+        flexible = is_flexible(effective_repeat(task))
         scheduled = []
         target = start.isoformat()
         quiet = (
@@ -388,14 +343,36 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
             and reminder_eligible(store, task, target)
             and (task.get("follow_up") != "until-done" or planned_on(task, target))
         ):
-            try:
-                occ = store.occurrence(task, target)
-            except ValueError:
-                occ = None
-            if occ and occ["status"] not in ("done", "cancelled"):
-                scheduled.append(
-                    task_row(task, target, occ, "nudge" if nudge else "planned")
-                )
+            if flexible:
+                decision = store.repeat_due(task, target)
+                if decision["due"] and (kind == "gm" or decision["reason"] == "due"):
+                    occ_row = store.db.execute(
+                        "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
+                        (task["id"], target),
+                    ).fetchone()
+                    occ = (
+                        dict(occ_row)
+                        if occ_row
+                        else {
+                            "id": occurrence_id(task["id"], target),
+                            "task_id": task["id"],
+                            "date": target,
+                            "revision": 0,
+                            "status": task["status"],
+                            "detail": "",
+                        }
+                    )
+                    if occ["status"] not in ("done", "cancelled"):
+                        scheduled.append(task_row(task, target, occ, "planned"))
+            else:
+                try:
+                    occ = store.occurrence(task, target)
+                except ValueError:
+                    occ = None
+                if occ and occ["status"] not in ("done", "cancelled"):
+                    scheduled.append(
+                        task_row(task, target, occ, "nudge" if nudge else "planned")
+                    )
         if nudge:
             if scheduled:
                 rows.extend(scheduled)
@@ -421,10 +398,31 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
                 target = (start + dt.timedelta(days=n)).isoformat()
                 if not reminder_eligible(store, task, target):
                     continue
-                try:
-                    occ = store.occurrence(task, target)
-                except ValueError:
-                    continue  # Not one of its days.
+                if flexible:
+                    decision = store.repeat_due(task, target)
+                    if not (decision["due"] and decision["reason"] == "due"):
+                        continue
+                    occ_row = store.db.execute(
+                        "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
+                        (task["id"], target),
+                    ).fetchone()
+                    occ = (
+                        dict(occ_row)
+                        if occ_row
+                        else {
+                            "id": occurrence_id(task["id"], target),
+                            "task_id": task["id"],
+                            "date": target,
+                            "revision": 0,
+                            "status": task["status"],
+                            "detail": "",
+                        }
+                    )
+                else:
+                    try:
+                        occ = store.occurrence(task, target)
+                    except ValueError:
+                        continue  # Not one of its days.
                 if occ["status"] not in ("done", "cancelled"):
                     scheduled.append(coming(task_row(task, target, occ), task))
                 break
@@ -446,7 +444,9 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
                 )  # Only on the day: a heads-up until then.
             else:
                 rows.append(task_row(task, group="deadline"))
-        elif kind == "gn" and (task["planned_date"] == today or task["repeat"]):
+        elif kind == "gn" and (
+            task["planned_date"] == today or (task["repeat"] and not is_habit(task))
+        ):
             try:
                 occ = store.occurrence(task, today)
             except ValueError:
@@ -467,27 +467,6 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
             and not (task.get("notice") and task["due_date"])
         ):  # A chosen notice waits until it starts.
             rows.append(task_row(task))
-    for task in store.all():
-        if (
-            task["status"] in ("done", "cancelled")
-            or task.get("follow_up") != "one-outstanding"
-        ):
-            continue
-        row = outstanding_reminder(store, task, today)
-        if row:
-            existing = next(
-                (
-                    r
-                    for r in rows
-                    if (r["id"], r["occurrence_id"])
-                    == (row["id"], row["occurrence_id"])
-                ),
-                None,
-            )
-            if existing:
-                existing["detail"] = row["detail"]
-            else:
-                rows.append(row)
     rows = [row for row in rows if (row["id"], row["occurrence_id"]) not in owned]
     # The secretary does errands itself; they are never cards unless it reports a finding.
     from goodmorning.web import language as ui
@@ -652,13 +631,39 @@ def errand_memory(directory, today, days=60):
     return found
 
 
-def planned_day(store, day, completed=True, chase=False):
+def planned_day(store, day, completed=True, chase=False, *, flexible=True):
     """Agreed work for one day. Heads-ups, errands and reference notes are never work to tick off."""
     rows = []
     for task in store.all():
         if task["status"] == "cancelled" or task["category"] in UNCHECKED:
             continue
         if not reminder_eligible(store, task, day):
+            continue
+        if is_flexible(effective_repeat(task)):
+            if not flexible:
+                continue
+            occ_row = store.db.execute(
+                "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
+                (task["id"], day),
+            ).fetchone()
+            if occ_row:
+                occ = dict(occ_row)
+                if occ["status"] != "cancelled" and (
+                    completed or occ["status"] != "done"
+                ):
+                    rows.append(task_row(task, day, occ, "planned"))
+            elif task["status"] == "open":
+                decision = store.repeat_due(task, day)
+                if decision["due"] and (chase or decision["reason"] == "due"):
+                    occ = {
+                        "id": occurrence_id(task["id"], day),
+                        "task_id": task["id"],
+                        "date": day,
+                        "revision": 0,
+                        "status": "open",
+                        "detail": "",
+                    }
+                    rows.append(task_row(task, day, occ, "planned"))
             continue
         if (
             task.get("follow_up") == "until-done"
@@ -678,9 +683,9 @@ def planned_day(store, day, completed=True, chase=False):
 
 
 def calendar_day_extras(store, day, today):
-    """Schedule-tab markers that reserve no workday: hard deadlines and habit days.
+    """Schedule-tab markers that reserve no workday: hard deadlines and flexible habit days.
 
-    A habit's future days are projections from its saved rule and confirmed
+    A flexible habit's future days are projections from its saved rule and confirmed
     completions; they move when the user actually does it earlier or later."""
     rows = []
     for task in store.all():
@@ -691,87 +696,46 @@ def calendar_day_extras(store, day, today):
             and not task["repeat"]
         ):
             rows.append({**task_row(task, day, None, "due"), "marker": "due"})
-    if day >= today:
-        rows.extend(
-            {**row, "marker": "flexible"}
-            for row in habit_rows(store, day, chase=day == today)
-        )
-    from .custom_store import CustomStore
-
-    try:
-        custom = CustomStore(store.inbox.directory, write=False)
-    except ValueError:
-        return rows  # No habits saved yet.
-    try:
-        for rule in custom.all():
-            if (
-                day <= today
-                and custom.db.execute(
-                    "SELECT 1 FROM custom_completions WHERE rule_id=? AND date=? AND status='done'",
-                    (rule["id"], day),
-                ).fetchone()
-            ):
-                rows = [
-                    row for row in rows if row["id"] != rule["id"]
-                ]  # A done day shows once, as done.
-                rows.append(
-                    {
-                        **habit_row(rule, day, "done"),
-                        "marker": "flexible",
-                        "closed": rule["status"] != "open",
+        if task["category"] in UNCHECKED or not is_flexible(effective_repeat(task)):
+            continue
+        occ_row = store.db.execute(
+            "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
+            (task["id"], day),
+        ).fetchone()
+        if day <= today and occ_row and occ_row["status"] == "done":
+            rows.append(
+                {
+                    **task_row(task, day, dict(occ_row), "planned"),
+                    "marker": "flexible",
+                    "closed": task["status"] != "open",
+                }
+            )
+            continue
+        if (
+            day >= today
+            and task["status"] == "open"
+            and reminder_eligible(store, task, day)
+        ):
+            if occ_row and occ_row["status"] == "cancelled":
+                continue
+            decision = store.repeat_due(task, day)
+            if decision["due"] and (day == today or decision["reason"] == "due"):
+                occ = (
+                    dict(occ_row)
+                    if occ_row
+                    else {
+                        "id": occurrence_id(task["id"], day),
+                        "task_id": task["id"],
+                        "date": day,
+                        "revision": 0,
+                        "status": "open",
+                        "detail": "",
                     }
                 )
-    finally:
-        custom.close()
+                rows.append(
+                    {**task_row(task, day, occ, "planned"), "marker": "flexible"}
+                )
     return rows
-
-
-def habit_row(rule, day, status):
-    return {
-        "id": rule["id"],
-        "revision": rule["revision"],
-        "occurrence_id": f"cuoc_{rule['id'][3:]}_" + day.replace("-", ""),
-        "date": day,
-        "status": status,
-        "title": rule["title"],
-        "detail": rule["detail"],
-        "project": "",
-        "optional": False,
-        "priority": "",
-        "due_date": "",
-        "due_at": "",
-        "timezone": rule["timezone"],
-        "report_detail": "",
-        "category": "habit",
-        "kind": "",
-        "group": "planned",
-        "created_at": "",
-        "source_entry_id": "",
-        "owner": "tasks",
-        **({"time_of_day": rule["time_of_day"]} if rule.get("time_of_day") else {}),
-    }
-
-
-def habit_rows(store, day, chase):
-    """Habits due on one day. Only the current day carries a missed-day follow-up;
-    later days are projections that move when the user actually trains."""
-    from .custom_store import CustomStore
-
-    try:
-        custom = CustomStore(store.inbox.directory, write=False)
-    except ValueError:
-        return []  # No habits saved yet.
-    try:
-        rows = []
-        for rule in custom.all():
-            if rule["status"] != "open":
-                continue
-            decision = custom.due(rule, day)
-            if decision["due"] and (chase or decision["reason"] == "due"):
-                rows.append(habit_row(rule, day, "open"))
-        return rows
-    finally:
-        custom.close()
 
 
 def reported_day(store, day):
@@ -1276,8 +1240,7 @@ def prepare(runtime, today, kind, offset=0, limit=7):
             result["tasks"]["fallback"] = [
                 r["id"]
                 for r in result["tasks"]["items"]
-                if r.get("category") == "habit"
-                or not wording(r, "task", place_for(kind), ui.current())
+                if not wording(r, "task", place_for(kind), ui.current())
             ]
             return result
     finally:
@@ -1441,11 +1404,7 @@ def action_cells(row, place="morning"):
 
     from .display import wording
 
-    stored = (
-        wording(row, "task", place, ui.current())
-        if row.get("category") != "habit"
-        else None
-    )
+    stored = wording(row, "task", place, ui.current())
     title = stored["title"] if stored else row["title"]
     cleaned = (
         stored["detail"]
