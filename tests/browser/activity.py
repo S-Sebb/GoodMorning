@@ -222,7 +222,7 @@ def run(artifacts):
                     expect(page.locator("#account-activity")).to_have_css(
                         "position", "fixed"
                     )
-                    expect(page.locator(".activity-pencil")).to_have_css(
+                    expect(page.locator(".activity-desk-icon")).to_have_css(
                         "animation-name", "none"
                     )
                     for width in (1232, 1280, 1366, 1432, 1440, 1920, 390, 320):
@@ -658,14 +658,14 @@ def run(artifacts):
                 page = pages[-1]
                 page.set_viewport_size({"width": 1440, "height": 900})
                 page.emulate_media(reduced_motion="no-preference")
-                expect(page.locator(".activity-pencil")).to_have_css(
-                    "animation-name", "activity-pencil-write"
+                expect(page.locator(".activity-desk-icon")).to_have_css(
+                    "animation-name", "activity-desk-bob"
                 )
                 page.locator("#activity-window").screenshot(
                     path=str(artifacts / "little-desk-working.png")
                 )
                 page.emulate_media(reduced_motion="reduce")
-                expect(page.locator(".activity-pencil")).to_have_css(
+                expect(page.locator(".activity-desk-icon")).to_have_css(
                     "animation-name", "none"
                 )
                 # Observe real server changes without focus events or manual refreshes.

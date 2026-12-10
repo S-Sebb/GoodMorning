@@ -122,6 +122,20 @@ class ResourceTests(unittest.TestCase):
                 css,
             )
 
+    def test_generation_icons_are_hashed_and_allowed_by_gateway(self):
+        from goodmorning.security.briefing_gateway import GET_ROUTES
+        from goodmorning.web.briefing_resources import GEN_ICON_TYPES
+
+        resources = Resources(web.ASSETS)
+        for name, mime in GEN_ICON_TYPES.items():
+            resource = resources.alias("/" + name)
+            self.assertIsNotNone(resource, name)
+            self.assertEqual(resource.mime, mime)
+            self.assertTrue(resource.data.startswith(b"\x89PNG"), name)
+            self.assertTrue(GET_ROUTES.fullmatch("/" + name), name)
+            self.assertTrue(GET_ROUTES.fullmatch(resources.urls[name]), name)
+        self.assertIsNone(GET_ROUTES.fullmatch("/icons/gen-unknown.png"))
+
 
 class TransportTests(HTTPFixture):
     def test_assets_compress_and_revalidate_without_caching_private_pages(self):

@@ -43,6 +43,22 @@ DESK_ICON_TYPES |= {
     f"icons/desk-person-{person}.png": "image/png"
     for person in ("woman", "man", "neutral")
 }
+GEN_ICON_NAMES = (
+    "desk-morning",
+    "desk-evening",
+    "activity-desk",
+    "weather",
+    "news",
+    "schedule",
+    "tasks",
+    "attention",
+    "today",
+    "anime",
+    "games",
+    "stocks",
+    "letter",
+)
+GEN_ICON_TYPES = {f"icons/gen-{name}.png": "image/png" for name in GEN_ICON_NAMES}
 PIXEL_FONTS = {
     f"fonts/{name}.woff2": "font/woff2"
     for name in ("pixelify-sans", "silkscreen", "jersey-10", "fusion-pixel-zh")
@@ -122,6 +138,7 @@ class Resources:
             if types is not None
             else {
                 **DESK_ICON_TYPES,
+                **GEN_ICON_TYPES,
                 **PIXEL_FONTS,
                 **PIXEL_SCENES,
                 "fonts/lora-italic.woff2": "font/woff2",
