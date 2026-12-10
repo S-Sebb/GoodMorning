@@ -21,7 +21,6 @@ from goodmorning.briefings.briefing_preflight import answer
 from goodmorning.briefings.briefing_preflight import initialize as preflight
 from goodmorning.calendar.calendar_store import CalendarStore
 from goodmorning.records import letters
-from goodmorning.records.custom_store import CustomStore
 from goodmorning.records.inbox_store import InboxStore, initialize
 from goodmorning.records.task_store import TaskStore
 from goodmorning.security.briefing_gateway import GET_ROUTES, PAGE_ROUTES
@@ -124,19 +123,6 @@ def records(root):
         )
         for day in ("2026-10-14", "2026-10-19", "2026-10-21", "2026-10-23"):
             done(plants, day, "plants-" + day)
-        add("slides", {"title": "Prepare slides", "planned_date": "2026-10-27"})
-        add("abstract", {"title": "Submit abstract", "due_date": "2026-10-28"})
-        for key, raw, day in (
-            ("mia", "Try a weekly review with Mia", "2026-10-21"),
-            ("old", "An idea from last week", "2026-10-14"),
-        ):
-            inbox.mutate(
-                "add", {"kind": "idea", "raw": raw}, "ses_synthetic", key, stamp(day)
-            )
-    finally:
-        inbox.close()
-    custom = CustomStore(root, write=True)
-    try:
         for title, days in (
             (
                 "Stretching",
@@ -152,34 +138,31 @@ def records(root):
             ("Reading", ("2026-10-07", "2026-10-21")),
             ("Running", ("2026-10-15",)),
         ):
-            rule = custom.add(
+            habit_id = add(
+                "habit-" + title,
                 {
                     "title": title,
-                    "timezone": ZONE,
-                    "policy": {
-                        "base": "weekdays",
+                    "repeat": {
                         "weekdays": [0, 1, 2, 3, 4, 5, 6],
                         "start": "2026-10-01",
-                        "anchor": "fixed",
-                        "miss_policy": "fixed",
                     },
+                    "habit": True,
                 },
-                "ses_synthetic",
-                title,
-                stamp("2026-10-01"),
-            )["id"]
-            for revision, day in enumerate(days, 1):
-                custom.report(
-                    rule,
-                    revision,
-                    {"status": "done", "confirmed_completion": True},
-                    "ses_synthetic",
-                    title + day,
-                    stamp(day, 22),
-                    day,
-                )
+                day="2026-10-01",
+            )
+            for day in days:
+                done(habit_id, day, title + "-" + day)
+        add("slides", {"title": "Prepare slides", "planned_date": "2026-10-27"})
+        add("abstract", {"title": "Submit abstract", "due_date": "2026-10-28"})
+        for key, raw, day in (
+            ("mia", "Try a weekly review with Mia", "2026-10-21"),
+            ("old", "An idea from last week", "2026-10-14"),
+        ):
+            inbox.mutate(
+                "add", {"kind": "idea", "raw": raw}, "ses_synthetic", key, stamp(day)
+            )
     finally:
-        custom.close()
+        inbox.close()
     calendar = CalendarStore(str(root / "calendar.sqlite"))
     try:
         calendar.add(

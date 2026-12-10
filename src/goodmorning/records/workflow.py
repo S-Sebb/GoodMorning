@@ -225,28 +225,6 @@ def prepare(
         finally:
             if token is not None:
                 ui.CURRENT.reset(token)
-    if kind in ("gm", "gn", "secretary"):
-        try:
-            from .custom_store import CustomStore
-
-            custom = CustomStore(directory, write=False)
-            try:
-                rows = custom.briefing(date, "gm" if kind == "secretary" else kind)
-                if kind == "secretary":
-                    # Saved habits, so "on my training days" links to an existing plan instead of a new question.
-                    open_habits = [
-                        {"id": r["id"], "title": r["title"]}
-                        for r in custom.all()
-                        if r["status"] == "open"
-                    ]
-                    result["habits"] = open_habits[:50]
-                    if len(open_habits) > 50:
-                        result["habits_truncated"] = True
-            finally:
-                custom.close()
-            result["custom"] = {"items": rows, "total": len(rows)}
-        except (ValueError, OSError, sqlite3.Error):
-            result["custom"] = {"items": [], "total": 0}
     if kind == "secretary":
         from .memory import context as memory
 
@@ -262,6 +240,7 @@ def prepare(
 
 ACTIVE_TASK_FIELDS = (
     "kind",
+    "habit",
     "project",
     "planned_date",
     "due_date",
@@ -547,13 +526,6 @@ def secretary_context(
     ):
         _omit_memory()
 
-    # Trim verbose today-habit briefing rows before trimming primary working-set items.
-    custom = prep.get("custom")
-    if isinstance(custom, dict) and isinstance(custom.get("items"), list):
-        while custom["items"] and _bytes(prep) > max_bytes:
-            custom["items"].pop()
-            custom["truncated"] = True
-
     trimmable = (
         "active_tasks",
         "calendar_upcoming",
@@ -580,12 +552,11 @@ def secretary_context(
         _omit_memory()
 
     if _bytes(prep) > max_bytes:
-        for key in ("references", "habits"):
-            section = prep.get(key)
-            if isinstance(section, list) and section:
-                while section and _bytes(prep) > max_bytes:
-                    section.pop()
-                    prep[f"{key}_truncated"] = True
+        section = prep.get("references")
+        if isinstance(section, list) and section:
+            while section and _bytes(prep) > max_bytes:
+                section.pop()
+                prep["references_truncated"] = True
 
     # Final guard: shrink longest remaining profile string values until strictly within max_bytes.
     profile = prep.get("profile")

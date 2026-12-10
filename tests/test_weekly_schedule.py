@@ -18,7 +18,6 @@ from support import TEMP_ROOT, start_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.calendar.calendar_store import CalendarStore
-from goodmorning.records.custom_store import CustomStore
 from goodmorning.records.inbox_store import InboxStore, initialize
 from goodmorning.records.task_store import TaskStore
 from goodmorning.web import language as ui
@@ -1032,27 +1031,14 @@ class TimeOfDayTests(unittest.TestCase):
             inbox.close()
 
     def habit(self, **fields):
-        store = CustomStore(self.root, write=True)
-        try:
-            return store.add(
-                {
-                    "title": "Walk the dog",
-                    "timezone": "Europe/London",
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 1,
-                        "start": "2026-10-01",
-                        "anchor": "fixed",
-                        "miss_policy": "fixed",
-                    },
-                    **fields,
-                },
-                "ses_synthetic",
-                "walk-" + str(fields),
-                NOW.isoformat(),
-            )
-        finally:
-            store.close()
+        return self.add(
+            "walk-" + str(fields),
+            title="Walk the dog",
+            timezone="Europe/London",
+            repeat={"interval_days": 1, "start": "2026-10-01"},
+            habit=True,
+            **fields,
+        )
 
     def test_rejects_anything_but_a_clock_time_or_part_of_day(self):
         for value in (
@@ -1157,22 +1143,14 @@ class TimeOfDayTests(unittest.TestCase):
             with self.subTest(value=bad):
                 inbox = InboxStore(self.root, write=True)
                 try:
-                    inbox.db.execute(
-                        "UPDATE tasks SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
-                        (json.dumps(bad), receipt["task_id"]),
-                    )
+                    for target_id in (receipt["task_id"], rule["task_id"]):
+                        inbox.db.execute(
+                            "UPDATE tasks SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
+                            (json.dumps(bad), target_id),
+                        )
                     inbox.db.commit()
                 finally:
                     inbox.close()
-                store = CustomStore(self.root, write=True)
-                try:
-                    store.db.execute(
-                        "UPDATE custom_rules SET data=json_set(data,'$.time_of_day',json(?)) WHERE id=?",
-                        (json.dumps(bad), rule["id"]),
-                    )
-                    store.db.commit()
-                finally:
-                    store.close()
                 day = saved_week(self.root, "Europe/London", NOW, 0)["days"][1]
                 self.assertNotIn("tl-time", day_checklist({"today": "2026-10-13"}, day))
                 rows = {t["text"]: t for t in compact(self.app)["days"][0]["tasks"]}
@@ -1190,10 +1168,11 @@ class TimeOfDayTests(unittest.TestCase):
         rule = self.habit()
         inbox = InboxStore(self.root, write=True)
         try:
-            inbox.db.execute(
-                "UPDATE tasks SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
-                (receipt["task_id"],),
-            )
+            for target_id in (receipt["task_id"], rule["task_id"]):
+                inbox.db.execute(
+                    "UPDATE tasks SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
+                    (target_id,),
+                )
             inbox.db.commit()
             store = TaskStore(inbox)
             store.mutate(
@@ -1208,29 +1187,22 @@ class TimeOfDayTests(unittest.TestCase):
             self.assertEqual(
                 (renamed["title"], renamed["time_of_day"]), ("Ring the bank", "")
             )
-        finally:
-            inbox.close()
-        custom = CustomStore(self.root, write=True)
-        try:
-            custom.db.execute(
-                "UPDATE custom_rules SET data=json_set(data,'$.time_of_day','bad') WHERE id=?",
-                (rule["id"],),
-            )
-            custom.db.commit()
-            custom.update(
-                rule["id"],
+            store.mutate(
+                rule["task_id"],
                 1,
                 {"title": "Walk Mochi"},
                 "ses_synthetic",
-                "rename",
+                "rename-habit",
                 NOW.isoformat(),
             )
-            renamed = custom.show(rule["id"])
-            self.assertEqual(renamed["title"], "Walk Mochi")
-            self.assertNotIn("time_of_day", renamed)
+            renamed_habit = store.show(rule["task_id"])
+            self.assertEqual(
+                (renamed_habit["title"], renamed_habit["time_of_day"]),
+                ("Walk Mochi", ""),
+            )
             with self.assertRaisesRegex(ValueError, "time_of_day"):
-                custom.update(
-                    rule["id"],
+                store.mutate(
+                    rule["task_id"],
                     2,
                     {"time_of_day": "bad"},
                     "ses_synthetic",
@@ -1238,7 +1210,7 @@ class TimeOfDayTests(unittest.TestCase):
                     NOW.isoformat(),
                 )
         finally:
-            custom.close()
+            inbox.close()
 
     def test_moving_and_clearing_a_to_do_time(self):
         receipt = self.add("bank", title="Call the bank", planned_date="2026-10-13")
@@ -1270,33 +1242,33 @@ class TimeOfDayTests(unittest.TestCase):
 
     def test_moving_and_clearing_a_habit_time_keeps_its_rule(self):
         receipt = self.habit()
-        store = CustomStore(self.root, write=True)
+        inbox = InboxStore(self.root, write=True)
         try:
-            # A habit saved without a time has no field at all, as before #395.
-            self.assertNotIn("time_of_day", store.show(receipt["id"]))
-            store.update(
-                receipt["id"],
+            store = TaskStore(inbox)
+            self.assertNotIn("time_of_day", store.show(receipt["task_id"]))
+            store.mutate(
+                receipt["task_id"],
                 1,
                 {"time_of_day": "evening"},
                 "ses_synthetic",
                 "move",
                 NOW.isoformat(),
             )
-            moved = store.show(receipt["id"])
+            moved = store.show(receipt["task_id"])
             self.assertEqual(
-                (moved["time_of_day"], moved["policy"]["interval_days"]), ("evening", 1)
+                (moved["time_of_day"], moved["repeat"]["interval_days"]), ("evening", 1)
             )
-            store.update(
-                receipt["id"],
+            store.mutate(
+                receipt["task_id"],
                 2,
                 {"time_of_day": ""},
                 "ses_synthetic",
                 "clear",
                 NOW.isoformat(),
             )
-            self.assertNotIn("time_of_day", store.show(receipt["id"]))
+            self.assertEqual(store.show(receipt["task_id"])["time_of_day"], "")
         finally:
-            store.close()
+            inbox.close()
 
 
 class TapToTickTests(unittest.TestCase):
@@ -1455,36 +1427,41 @@ class TapToTickTests(unittest.TestCase):
         self.assertEqual(self.stored("Pick up a parcel")[0], "done")
 
     def test_habit_tick_stays_visible_today_and_undo_restores_its_detail(self):
-        store = CustomStore(self.root, write=True)
+        inbox = InboxStore(self.root, write=True)
         try:
-            habit = store.add(
+            habit_id = inbox.mutate(
+                "add",
                 {
-                    "title": "Go gym",
-                    "detail": "",
-                    "timezone": "Europe/London",
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 2,
-                        "start": "2026-10-12",
-                        "anchor": "last_completion",
-                        "miss_policy": "chase",
+                    "kind": "todo",
+                    "raw": "Go gym",
+                    "task": {
+                        "title": "Go gym",
+                        "detail": "",
+                        "timezone": "Europe/London",
+                        "repeat": {
+                            "interval_days": 2,
+                            "start": "2026-10-12",
+                            "anchor": "last_completion",
+                            "miss_policy": "chase",
+                        },
                     },
                 },
                 "ses_synthetic",
                 "gym",
                 NOW.isoformat(),
-            )
-            store.report(
-                habit["id"],
+            )["task_id"]
+            TaskStore(inbox).mutate(
+                habit_id,
                 1,
                 {"status": "done", "confirmed_completion": True, "detail": "Legs day."},
                 "ses_synthetic",
                 "gym-12",
                 NOW.isoformat(),
-                "2026-10-12",
+                day="2026-10-12",
+                actual=True,
             )
         finally:
-            store.close()
+            inbox.close()
         self.assertTrue(self.rows()["Go gym", "2026-10-12"]["tickable"])
         self.assertNotIn(
             ("Go gym", "2026-10-13"), self.rows()
@@ -1501,17 +1478,20 @@ class TapToTickTests(unittest.TestCase):
                 "key": "undo-key-0000000002",
             },
         )
-        store = CustomStore(self.root)
+        inbox = InboxStore(self.root)
         try:
             self.assertEqual(
                 [
-                    (c["date"], c["detail"])
-                    for c in store.show(habit["id"])["completions"]
+                    (r["date"], r["detail"])
+                    for r in inbox.db.execute(
+                        "SELECT date, detail FROM task_occurrences WHERE task_id=? AND status='done' ORDER BY date",
+                        (habit_id,),
+                    )
                 ],
                 [("2026-10-12", "Legs day.")],
             )
         finally:
-            store.close()
+            inbox.close()
         wednesday = BrowserApp(
             self.root, now=lambda: datetime(2026, 10, 14, 12, tzinfo=UTC)
         )

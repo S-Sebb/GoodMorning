@@ -53,7 +53,10 @@ FIELDS = {
     "notice",
     "extra",
     "display",
+    "habit",
 }
+FLEXIBLE_FIELDS = {"anchor", "miss_policy", "weekly_cap", "nightly"}
+TASK_ID_RE = r"(?:task|cu)_[0-9a-f]{16}"
 DRAFT_FIELDS = {
     "title",
     "date",
@@ -68,7 +71,10 @@ DRAFT_FIELDS = {
     "notice",
     "extra",
     "display",
+    "habit",
 }
+FLEXIBLE_FIELDS = {"anchor", "miss_policy", "weekly_cap", "nightly"}
+TASK_ID_RE = r"(?:task|cu)_[0-9a-f]{16}"
 # Nudges, errands and reference notes are never completed: they surface or are retired.
 # An errand is work the secretary itself does while writing the morning briefing.
 UNCHECKED = ("nudge", "errand", "reference")
@@ -124,12 +130,94 @@ def time_order(value):
     return int(hours) * 60 + int(minutes)
 
 
+def effective_repeat(task):
+    """Repeat rule with read-side compatibility for retired follow_up='one-outstanding'."""
+    rule = task.get("repeat")
+    if not rule:
+        return None
+    if task.get("follow_up") == "one-outstanding" and not rule.get("miss_policy"):
+        return {**rule, "miss_policy": "chase"}
+    return rule
+
+
+def is_flexible(rule):
+    """True when a repeat rule re-anchors, chases misses, caps weekly count, or asks nightly on rest days."""
+    if not isinstance(rule, dict):
+        return False
+    return (
+        rule.get("anchor") == "last_completion"
+        or rule.get("miss_policy") == "chase"
+        or rule.get("weekly_cap") is not None
+        or rule.get("nightly") == "always"
+    )
+
+
+def is_habit(task):
+    """True for repeating actions marked as a habit or using flexible habit scheduling."""
+    if task.get("kind") in UNCHECKED or not task.get("repeat"):
+        return False
+    return bool(task.get("habit")) or is_flexible(effective_repeat(task))
+
+
+def _week_bounds(day, timezone=""):
+    target = dt.date.fromisoformat(day)
+    if timezone:
+        try:
+            ZoneInfo(timezone)
+        except Exception:
+            pass
+    monday = target - dt.timedelta(days=target.weekday())
+    return monday.isoformat(), (monday + dt.timedelta(days=6)).isoformat()
+
+
+def _fixed_due_dates(rule, day):
+    start = dt.date.fromisoformat(rule["start"])
+    stop_str = min(day, rule["until"]) if rule.get("until") else day
+    target = dt.date.fromisoformat(stop_str)
+    if target < start:
+        return []
+    excluded = set(rule.get("exclude", []))
+    included = {d for d in rule.get("include", []) if rule["start"] <= d <= stop_str}
+    if "interval_days" in rule:
+        step = rule["interval_days"]
+        dates = set(included)
+        cursor = start
+        while cursor <= target:
+            dates.add(cursor.isoformat())
+            cursor += dt.timedelta(days=step)
+        return sorted(dates - excluded)
+    dates = {
+        d.isoformat()
+        for d in (
+            start + dt.timedelta(days=n) for n in range((target - start).days + 1)
+        )
+        if d.weekday() in rule["weekdays"]
+    } | included
+    return sorted(dates - excluded)
+
+
+def _next_after_last(rule, last_done):
+    base = dt.date.fromisoformat(last_done)
+    excluded = set(rule.get("exclude", []))
+    if "interval_days" in rule:
+        cursor = base + dt.timedelta(days=rule["interval_days"])
+        while cursor.isoformat() in excluded:
+            cursor += dt.timedelta(days=rule["interval_days"])
+        return cursor.isoformat()
+    cursor = base + dt.timedelta(days=1)
+    for _ in range(366):
+        if cursor.weekday() in rule["weekdays"] and cursor.isoformat() not in excluded:
+            return cursor.isoformat()
+        cursor += dt.timedelta(days=1)
+    return cursor.isoformat()
+
+
 def category(task):
     """Code-owned category from explicit kind and timing fields; storage never trusts a label."""
     if task.get("kind") in UNCHECKED:
         return task["kind"]
     if task.get("repeat"):
-        return "routine"
+        return "habit" if is_habit(task) else "routine"
     if task.get("planned_date"):
         return "day"
     if task.get("due_date") and not task.get("due_soft"):
@@ -231,6 +319,8 @@ def validate(data, *, draft=False):
     for key in ("optional", "confirmed_day", "due_soft"):
         if key in out and type(out[key]) is not bool:
             raise ValueError("invalid_input: optional/confirmed_day must be boolean")
+    if "habit" in out and type(out["habit"]) is not bool:
+        raise ValueError("invalid_input: habit must be boolean")
     if draft:
         if out.get("state", "needs-details") not in (
             "tentative",
@@ -303,7 +393,7 @@ def validate(data, *, draft=False):
 
         if (
             not isinstance(out["after"], str)
-            or not re.fullmatch(r"task_[0-9a-f]{16}", out["after"])
+            or not re.fullmatch(TASK_ID_RE, out["after"])
             or out.get("planned_date")
             or out.get("repeat")
         ):
@@ -346,6 +436,7 @@ def validate(data, *, draft=False):
                     "offset_days",
                     "every_months",
                 }
+                | FLEXIBLE_FIELDS
             )
             or "start" not in rule
             or len(set(rule) & modes) != 1
@@ -353,6 +444,23 @@ def validate(data, *, draft=False):
             raise ValueError(
                 "invalid_input: recurrence needs start and exactly one of weekdays, monthdays, interval_days, dates or event_subject"
             )
+        if set(rule) & FLEXIBLE_FIELDS:
+            if "interval_days" not in rule and "weekdays" not in rule:
+                raise ValueError(
+                    "invalid_input: flexible repeat options (anchor, miss_policy, weekly_cap, nightly) apply only to interval_days or weekdays"
+                )
+            if "anchor" in rule and rule["anchor"] not in ("fixed", "last_completion"):
+                raise ValueError(
+                    "invalid_input: anchor must be fixed or last_completion"
+                )
+            if "miss_policy" in rule and rule["miss_policy"] not in ("fixed", "chase"):
+                raise ValueError("invalid_input: miss_policy must be fixed or chase")
+            if "weekly_cap" in rule:
+                cap = rule["weekly_cap"]
+                if cap is not None and (type(cap) is not int or not 1 <= cap <= 7):
+                    raise ValueError("invalid_input: weekly_cap must be 1..7 or null")
+            if "nightly" in rule and rule["nightly"] not in ("due_only", "always"):
+                raise ValueError("invalid_input: nightly must be due_only or always")
         if "event_subject" in rule:
             checked(rule["event_subject"], 200, False)
             if (
@@ -447,14 +555,17 @@ def validate(data, *, draft=False):
         if "custom_rule_id" in rule:
             if (
                 not isinstance(rule["custom_rule_id"], str)
-                or not re.fullmatch(r"cu_[0-9a-f]{16}", rule["custom_rule_id"])
+                or not re.fullmatch(TASK_ID_RE, rule["custom_rule_id"])
                 or "planned_task_id" in rule
                 or out.get("repeat")
                 or out.get("planned_date")
             ):
                 raise ValueError(
-                    "invalid_input: a habit-linked reminder needs one custom rule ID and no separate schedule"
+                    "invalid_input: linked planned-day reminder needs one task ID and no separate schedule"
                 )
+            rule = {k: v for k, v in rule.items() if k != "custom_rule_id"}
+            rule["planned_task_id"] = out["when"]["custom_rule_id"]
+            out["when"] = rule
         if "morning_before" in rule and (
             not isinstance(rule["morning_before"], str)
             or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", rule["morning_before"])
@@ -466,7 +577,7 @@ def validate(data, *, draft=False):
         if "planned_task_id" in rule:
             if (
                 not isinstance(rule["planned_task_id"], str)
-                or not re.fullmatch(r"task_[0-9a-f]{16}", rule["planned_task_id"])
+                or not re.fullmatch(TASK_ID_RE, rule["planned_task_id"])
                 or out.get("repeat")
                 or out.get("planned_date")
             ):
@@ -478,19 +589,36 @@ def validate(data, *, draft=False):
     if out.get("work_kind", "") not in ("", "experiment"):
         raise ValueError("invalid_input: work_kind must be empty or experiment")
     if out.get("follow_up", "") not in ("", "one-outstanding", "until-done"):
-        raise ValueError(
-            "invalid_input: follow_up must be empty, one-outstanding or until-done"
-        )
-    if out.get("follow_up") == "one-outstanding" and not (out.get("repeat") or {}).get(
-        "interval_days"
-    ):
-        raise ValueError(
-            "invalid_input: one-outstanding follow-up requires an interval_days rule"
-        )
+        raise ValueError("invalid_input: follow_up must be empty or until-done")
+    if out.get("follow_up") == "one-outstanding":
+        if not (out.get("repeat") or {}).get("interval_days"):
+            raise ValueError(
+                "invalid_input: one-outstanding follow-up requires an interval_days rule"
+            )
+        out["repeat"] = {**out["repeat"], "miss_policy": "chase"}
+        out.pop("follow_up", None)
     if out.get("follow_up") == "until-done" and out.get("repeat"):
         raise ValueError(
             "invalid_input: until-done follows up a one-off action; a repeat has its own occurrences"
         )
+    flexible = is_flexible(out.get("repeat"))
+    if flexible and kind:
+        raise ValueError(
+            "invalid_input: flexible habit schedules apply only to actions, not nudges, errands or reference notes"
+        )
+    if flexible:
+        if out.get("habit") is False:
+            raise ValueError(
+                "invalid_input: flexible repeating schedules are habits; remove anchor, miss_policy, weekly_cap and nightly to set habit false"
+            )
+        out["habit"] = True
+    elif out.get("habit") is True:
+        if kind or not out.get("repeat"):
+            raise ValueError(
+                "invalid_input: habit requires a repeating action (empty kind and repeat set)"
+            )
+    elif "habit" in out:
+        out.pop("habit")
     if out.get("calendar_event_id"):
         import re
 
@@ -668,7 +796,7 @@ def capture(db, entry, payload, now):
 class TaskStore:
     def __init__(self, inbox):
         self.inbox, self.db = inbox, inbox.db
-        self._event_days, self._habits = {}, {}
+        self._event_days = {}
         if inbox.version != 2:
             raise ValueError(
                 "migration_required: use task --migrate --confirm after reviewing its dry run"
@@ -722,23 +850,157 @@ class TaskStore:
             self._event_days[key] = days
         return self._event_days[key]
 
-    def habit_due(self, identifier, day):
-        """A habit-linked nudge follows the habit's code-owned due decision for that day."""
-        if (identifier, day) not in self._habits:
-            from .custom_store import CustomStore
-
-            try:
-                store = CustomStore(self.inbox.directory, write=False)
-            except ValueError:
-                return False  # No habits saved yet.
-            try:
-                rule = next((r for r in store.all() if r["id"] == identifier), None)
-                self._habits[identifier, day] = (
-                    bool(rule) and store.due(rule, day)["due"]
-                )
-            finally:
-                store.close()
-        return self._habits[identifier, day]
+    def repeat_due(self, task, day):
+        """Code-owned due decision for a repeating action (including flexible habits)."""
+        date(day)
+        if task["status"] in ("done", "cancelled"):
+            return {
+                "due": False,
+                "reason": "closed",
+                "weekly_count": 0,
+                "last_done": None,
+                "next_due": "",
+            }
+        rule = effective_repeat(task)
+        if not rule or ("interval_days" not in rule and "weekdays" not in rule):
+            due = planned_on(task, day, self.event_days(task))
+            return {
+                "due": due,
+                "reason": "due" if due else "off_cadence",
+                "weekly_count": 0,
+                "last_done": None,
+                "next_due": day if due else "",
+            }
+        if day < rule["start"]:
+            return {
+                "due": False,
+                "reason": "before_start",
+                "weekly_count": 0,
+                "last_done": None,
+                "next_due": rule["start"],
+            }
+        if rule.get("until") and day > rule["until"]:
+            return {
+                "due": False,
+                "reason": "after_until",
+                "weekly_count": 0,
+                "last_done": None,
+                "next_due": "",
+            }
+        done_dates_list = [
+            row[0]
+            for row in self.db.execute(
+                "SELECT date FROM task_occurrences WHERE task_id=? AND status='done' ORDER BY date",
+                (task["id"],),
+            )
+        ]
+        done_dates = set(done_dates_list)
+        week_start, week_end = _week_bounds(day, task.get("timezone", ""))
+        weekly_count = sum(week_start <= d <= week_end for d in done_dates_list)
+        last_done = done_dates_list[-1] if done_dates_list else None
+        cap = rule.get("weekly_cap")
+        if cap is not None and weekly_count >= cap:
+            return {
+                "due": False,
+                "reason": "weekly_cap_reached",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": "",
+            }
+        if day in rule.get("exclude", []):
+            return {
+                "due": False,
+                "reason": "off_cadence",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": "",
+            }
+        anchor = rule.get("anchor", "fixed")
+        miss_policy = rule.get("miss_policy", "fixed")
+        if anchor == "last_completion" and last_done:
+            nxt = _next_after_last(rule, last_done)
+            if day < nxt:
+                return {
+                    "due": False,
+                    "reason": "waiting_gap",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": nxt,
+                }
+            if day == nxt:
+                return {
+                    "due": True,
+                    "reason": "due",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": nxt,
+                }
+            if miss_policy == "chase":
+                return {
+                    "due": True,
+                    "reason": "chasing_missed",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": nxt,
+                }
+            fixed = _fixed_due_dates(rule, day)
+            if day in fixed and day not in done_dates:
+                return {
+                    "due": True,
+                    "reason": "due",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": day,
+                }
+            return {
+                "due": False,
+                "reason": "off_cadence",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": fixed[-1] if fixed else nxt,
+            }
+        fixed = _fixed_due_dates(rule, day)
+        if day in fixed:
+            if day in done_dates:
+                return {
+                    "due": False,
+                    "reason": "already_done",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": day,
+                }
+            return {
+                "due": True,
+                "reason": "due",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": day,
+            }
+        if miss_policy == "chase" and fixed:
+            latest = fixed[-1]
+            if not (last_done and last_done >= latest):
+                return {
+                    "due": True,
+                    "reason": "chasing_missed",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": latest,
+                }
+        if day in done_dates:
+            return {
+                "due": False,
+                "reason": "already_done",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": fixed[-1] if fixed else rule["start"],
+            }
+        return {
+            "due": False,
+            "reason": "off_cadence",
+            "weekly_count": weekly_count,
+            "last_done": last_done,
+            "next_due": fixed[-1] if fixed else rule["start"],
+        }
 
     def show(self, identifier, draft=False):
         row = self.db.execute(
@@ -836,16 +1098,25 @@ class TaskStore:
             return dict(
                 row
             )  # A confirmed report survives later rescheduling/recurrence edits.
-        matches = planned_on(task, day, self.event_days(task))
-        parent = (task.get("when") or {}).get("planned_task_id")
+        rule = effective_repeat(task)
+        if is_flexible(rule):
+            matches = self.repeat_due(task, day)["due"]
+        else:
+            matches = planned_on(task, day, self.event_days(task))
+        when = task.get("when") or {}
+        parent = when.get("planned_task_id") or when.get("custom_rule_id")
         if parent:
-            source = self.show(parent)
-            matches = source["status"] != "cancelled" and planned_on(
-                source, day, self.event_days(source)
-            )
-        habit = (task.get("when") or {}).get("custom_rule_id")
-        if habit:
-            matches = self.habit_due(habit, day)
+            try:
+                source = self.show(parent)
+            except ValueError:
+                matches = False
+            else:
+                if is_flexible(effective_repeat(source)):
+                    matches = self.repeat_due(source, day)["due"]
+                else:
+                    matches = source["status"] != "cancelled" and planned_on(
+                        source, day, self.event_days(source)
+                    )
         if not matches and task.get("kind") != "nudge" and chasing(task, day):
             matches = True
         if not matches:
@@ -1468,10 +1739,9 @@ class TaskStore:
                 raise ValueError(
                     "invalid_input: nudges, errands and reference notes are never ticked off"
                 )
-            occ = self.occurrence(task, day)
-            if occ["status"] == "cancelled" or (occ["status"] == "done") == done:
+            if task["repeat"] and task["status"] in ("done", "cancelled"):
                 raise ValueError(
-                    "write_conflict: the day already has that state; refresh the schedule"
+                    "write_conflict: closed recurring task cannot be ticked"
                 )
             last = self.db.execute(
                 "SELECT snapshot,receipt FROM task_events WHERE item_id=? AND action='tick' "
@@ -1485,6 +1755,23 @@ class TaskStore:
             )
             if undo and (undo["done"] == done or task["repeat"] and undo["day"] != day):
                 undo = None
+            try:
+                occ = self.occurrence(task, day)
+            except ValueError:
+                if not undo:
+                    raise
+                occ = {
+                    "id": occurrence_id(identifier, day),
+                    "task_id": identifier,
+                    "date": day,
+                    "revision": 0,
+                    "status": "open" if done else "done",
+                    "detail": "",
+                }
+            if occ["status"] == "cancelled" or (occ["status"] == "done") == done:
+                raise ValueError(
+                    "write_conflict: the day already has that state; refresh the schedule"
+                )
             target = undo["day"] if undo else day
             row = self.db.execute(
                 "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
@@ -1526,10 +1813,16 @@ class TaskStore:
                 self.done(task, occ, day, now)
             else:
                 if row:
-                    self.db.execute(
-                        "UPDATE task_occurrences SET revision=revision+1,status='open',detail='' WHERE id=?",
-                        (row["id"],),
-                    )
+                    if is_flexible(effective_repeat(task)):
+                        self.db.execute(
+                            "DELETE FROM task_occurrences WHERE id=?",
+                            (row["id"],),
+                        )
+                    else:
+                        self.db.execute(
+                            "UPDATE task_occurrences SET revision=revision+1,status='open',detail='' WHERE id=?",
+                            (row["id"],),
+                        )
                 if not task["repeat"] and task["status"] == "done":
                     data["status"] = "open"
                 self.db.execute(
@@ -1637,6 +1930,12 @@ class TaskStore:
                 if current.get("kind") in UNCHECKED:
                     raise ValueError(
                         "invalid_input: nudges, errands and reference notes have no occurrence reports; cancel them instead"
+                    )
+                if current["status"] == "cancelled" or (
+                    current.get("repeat") and current["status"] == "done"
+                ):
+                    raise ValueError(
+                        "write_conflict: closed task cannot gain occurrence reports"
                     )
                 if (
                     draft

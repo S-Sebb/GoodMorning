@@ -16,7 +16,6 @@ from goodmorning.briefings.briefing_preflight import answer
 from goodmorning.briefings.briefing_preflight import initialize as preflight
 from goodmorning.calendar.calendar_store import CalendarStore
 from goodmorning.records import routing
-from goodmorning.records.custom_store import CustomStore
 from goodmorning.records.inbox_store import InboxStore, initialize
 from goodmorning.records.task_store import TaskStore, category, occurrence_id
 from goodmorning.web import language as ui
@@ -78,28 +77,15 @@ class CategoryTests(unittest.TestCase):
         )["days"]
         return {day["date"]: day for day in days}
 
-    def habit(self, title="Strength training", start=DAY):
-        store = CustomStore(self.root, write=True)
-        try:
-            return store.add(
-                {
-                    "title": title,
-                    "timezone": ZONE,
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 2,
-                        "start": start,
-                        "anchor": "fixed",
-                        "miss_policy": "fixed",
-                        "nightly": "due_only",
-                    },
-                },
-                "ses_test",
-                "habit-" + title,
-                NOW,
-            )["id"]
-        finally:
-            store.close()
+    def habit(self, title="Strength training", start=DAY, **extra):
+        repeat = {
+            "interval_days": 2,
+            "start": start,
+            "anchor": "last_completion",
+            "miss_policy": "chase",
+            **extra,
+        }
+        return self.capture(title=title, timezone=ZONE, repeat=repeat)
 
     def meeting(self, day, subject="Lab meeting"):
         calendar = CalendarStore(str(self.root / "calendar.sqlite"))
@@ -120,6 +106,11 @@ class CategoryTests(unittest.TestCase):
             "day": {"planned_date": DAY},
             "deadline": {"due_date": "2026-10-20"},
             "routine": {"timezone": ZONE, "repeat": {"weekdays": [4], "start": DAY}},
+            "habit": {
+                "timezone": ZONE,
+                "repeat": {"weekdays": [0, 2, 4], "start": DAY},
+                "habit": True,
+            },
             "project": {"project": "Atlas", "due_date": "2026-12-31", "due_soft": True},
             "anytime": {},
             "nudge": {"kind": "nudge"},
@@ -779,7 +770,7 @@ class CategoryTests(unittest.TestCase):
             )
 
     def test_secretary_preparation_lists_reference_triggers_and_habits(self):
-        from goodmorning.records.workflow import prepare
+        from goodmorning.records.workflow import prepare, secretary_context
 
         reference = self.capture(
             title="Rebuy supplements", kind="reference", trigger="A supplement runs out"
@@ -797,10 +788,14 @@ class CategoryTests(unittest.TestCase):
                 }
             ],
         )
-        self.assertEqual(
-            context["habits"], [{"id": rule, "title": "Strength training"}]
-        )
+        self.assertNotIn("habits", context)
+        self.assertNotIn("custom", context)
         self.assertNotIn("references", prepare(self.root, "gm", DAY))
+        sec = secretary_context(self.root, DAY)
+        habit_rows = [t for t in sec["active_tasks"]["items"] if t.get("habit")]
+        self.assertEqual(
+            [(t["id"], t["title"]) for t in habit_rows], [(rule, "Strength training")]
+        )
 
     def test_until_done_follows_up_daily_and_one_tick_closes_it(self):
         identifier = self.capture(
@@ -941,13 +936,15 @@ class CategoryTests(unittest.TestCase):
             )
 
     def test_habit_nudge_and_schedule_show_flexible_habit_days(self):
-        rule = self.habit()
-        self.capture(
+        rule = self.habit(anchor="fixed", miss_policy="fixed", nightly="always")
+        nudge = self.capture(
             title="Bring gym clothes",
             kind="nudge",
             timezone=ZONE,
-            when={"custom_rule_id": rule},
+            when={"planned_task_id": rule},
         )
+        # Legacy when.custom_rule_id also normalizes to planned_task_id.
+        self.assertEqual(self.tasks.show(nudge)["when"], {"planned_task_id": rule})
         self.assertIn("Bring gym clothes", self.items())
         self.assertNotIn("Bring gym clothes", self.items(day="2026-10-14"))
         week = self.week()
@@ -958,6 +955,19 @@ class CategoryTests(unittest.TestCase):
             if t.get("marker") == "flexible"
         ]
         self.assertEqual(habit_days, ["2026-10-13", "2026-10-15", "2026-10-17"])
+        # Fixed habit gets the sprout icon with "Habit" tooltip (no flexible marker);
+        # non-habit routine keeps the repeat-arrows icon with "Repeats" tooltip.
+        supp = self.capture(
+            title="Take supplements",
+            timezone=ZONE,
+            repeat={"weekdays": [1], "start": DAY},
+            habit=True,
+        )
+        self.capture(
+            title="Water the plants",
+            timezone=ZONE,
+            repeat={"weekdays": [1], "start": DAY},
+        )
         markup = snapshot(
             BrowserApp(self.root, now=lambda: datetime(2026, 10, 13, 9, tzinfo=UTC)), 0
         )["view"]
@@ -970,6 +980,39 @@ class CategoryTests(unittest.TestCase):
             + '"',
             markup,
         )
+        self.assertIn(
+            'class="task-icon is-habit" role="img" title="' + ui.text("Habit") + '"',
+            markup,
+        )
+        self.assertIn(
+            'class="task-icon is-routine" role="img" title="'
+            + ui.text("Repeats")
+            + '"',
+            markup,
+        )
+        # Fixed habit flips cleanly to routine and back; invalid habit combinations are rejected.
+        self.tasks.mutate(supp, 1, {"habit": False}, "ses_test", "flip-off", NOW)
+        self.assertEqual(self.tasks.show(supp)["category"], "routine")
+        self.tasks.mutate(supp, 2, {"habit": True}, "ses_test", "flip-on", NOW)
+        self.assertEqual(self.tasks.show(supp)["category"], "habit")
+        for bad in (
+            {"title": "One-off", "planned_date": DAY, "habit": True},
+            {
+                "title": "Nudge",
+                "kind": "nudge",
+                "timezone": ZONE,
+                "repeat": {"weekdays": [1], "start": DAY},
+                "habit": True,
+            },
+            {
+                "title": "Flex",
+                "timezone": ZONE,
+                "repeat": {"interval_days": 2, "start": DAY, "weekly_cap": 3},
+                "habit": False,
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid_input"):
+                self.capture(**bad)
 
     def test_weekly_tbc_series_shows_each_date_and_converts_once(self):
         identifier = self.draft(

@@ -664,8 +664,6 @@ def timed_records(root):
     """Timed and untimed routines, to-dos and a habit for today (#395), on top of the canonical records."""
     from test_weekly_schedule import NOW
 
-    from goodmorning.records.custom_store import CustomStore
-
     daily = {
         "timezone": "Europe/London",
         "repeat": {"interval_days": 1, "start": "2026-10-01"},
@@ -685,6 +683,12 @@ def timed_records(root):
                 "planned_date": "2026-10-13",
                 "time_of_day": "17:30",
             },
+            "walk": {
+                "title": "Walk the dog",
+                "time_of_day": "evening",
+                "habit": True,
+                **daily,
+            },
         }.items():
             inbox.mutate(
                 "add",
@@ -695,27 +699,6 @@ def timed_records(root):
             )
     finally:
         inbox.close()
-    custom = CustomStore(root, write=True)
-    try:
-        custom.add(
-            {
-                "title": "Walk the dog",
-                "timezone": "Europe/London",
-                "time_of_day": "evening",
-                "policy": {
-                    "base": "interval_days",
-                    "interval_days": 1,
-                    "start": "2026-10-01",
-                    "anchor": "fixed",
-                    "miss_policy": "fixed",
-                },
-            },
-            "ses_synthetic",
-            "walk",
-            NOW.isoformat(),
-        )
-    finally:
-        custom.close()
 
 
 def check_times(url, shots):
