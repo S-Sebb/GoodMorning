@@ -213,14 +213,35 @@ class JobTests(unittest.TestCase):
             "timezone": "Europe/London",
             "paths": {"cache": str(self.root / "cache")},
         }
-        for language, title in (("en", "Weather tomorrow"), ("zh-CN", "明日天气")):
+        for language, expected_titles in (
+            (
+                "en",
+                [
+                    "Today",
+                    "Weather tomorrow",
+                    "Schedule tomorrow",
+                    "Tasks tomorrow",
+                    "Reminders",
+                ],
+            ),
+            (
+                "zh-CN",
+                [
+                    "今天",
+                    "明日天气",
+                    "明日日程",
+                    "明日待办",
+                    "提醒",
+                ],
+            ),
+        ):
             context["website_language"] = language
             plan = default_plan(context)
             self.assertEqual(
                 [tag for tag, _ in plan],
                 ["today", "weather", "schedule", "tasks", "attention"],
             )
-            self.assertEqual(plan[1][1], title)
+            self.assertEqual([title for _, title in plan], expected_titles)
             action = next_step(
                 self.root,
                 self.identifier,
@@ -243,6 +264,22 @@ class JobTests(unittest.TestCase):
             "workflow": "gm",
             "news": {"countries": [], "as_of": "2026-10-11T07:30:00+01:00"},
         }
+        for language, expected_titles in (
+            ("en", ["Weather", "News — as of 07:30", "Schedule", "Tasks", "Reminders"]),
+            (
+                "zh-CN",
+                ["天气", "新闻 — 截至 07:30", "日程", "待办任务", "提醒"],
+            ),
+        ):
+            self.assertEqual(
+                [
+                    title
+                    for _, title in default_plan(
+                        {**morning, "website_language": language}
+                    )
+                ],
+                expected_titles,
+            )
         action = next_step(
             self.root,
             self.identifier,
@@ -262,6 +299,137 @@ class JobTests(unittest.TestCase):
                 session="ses_fixture",
             ),
         )
+
+    def test_evening_schedule_and_tasks_keep_tomorrow_titles_and_reject_mismatches(
+        self,
+    ):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.records.inbox_store import initialize as init_v2
+
+        init_v2(self.root)
+        real_reads = briefing_job.run_reads
+        for (
+            language,
+            weather_title,
+            schedule_title,
+            wrong_schedule,
+            tasks_title,
+            wrong_tasks,
+        ) in (
+            (
+                "en",
+                "Weather tomorrow",
+                "Schedule tomorrow",
+                "Schedule",
+                "Tasks tomorrow",
+                "Tasks",
+            ),
+            ("zh-CN", "明日天气", "明日日程", "日程", "明日待办", "待办任务"),
+        ):
+            # Model-published schedule and tasks fill omitted titles with the plan's tomorrow title
+            # and still reject an explicit mismatched title ("Schedule" / "Tasks").
+            gn_id = ("b" if language == "en" else "c") * 32
+            job = {
+                "id": gn_id,
+                "date": "2026-10-11",
+                "kind": "gn",
+                "session": "ses_gn",
+                "state": "preflight",
+                "workflow": 2,
+                "language": language,
+                "created": datetime(2026, 10, 11, 20, 0, tzinfo=UTC).timestamp(),
+            }
+            self.app.jobs["2026-10-11.gn"] = job
+            self.app.save_jobs()
+            initialize(self.root, job)
+            answer(self.root, job, {"details": "No updates today"})
+            job["state"] = "running"
+            self.app.jobs["2026-10-11.gn"] = job
+            self.app.save_jobs()
+
+            def offline_future(commands):
+                return [
+                    real_reads([cmd])[0]
+                    if "--section today" in cmd
+                    else {"command": cmd, "exit": 1, "output": "offline"}
+                    for cmd in commands
+                ]
+
+            with patch(
+                "goodmorning.briefings.briefing_job.run_reads",
+                side_effect=offline_future,
+            ):
+                act(self.root, gn_id, "ses_gn", "init", {})
+                act(
+                    self.root,
+                    gn_id,
+                    "ses_gn",
+                    "publish",
+                    {
+                        "position": 1,
+                        "section": [
+                            "weather",
+                            [["p", "Weather unavailable."]],
+                            "",
+                            weather_title,
+                        ],
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, "title must match"):
+                    act(
+                        self.root,
+                        gn_id,
+                        "ses_gn",
+                        "publish",
+                        {
+                            "position": 2,
+                            "section": [
+                                "schedule",
+                                [["p", "No saved appointments."]],
+                                "",
+                                wrong_schedule,
+                            ],
+                        },
+                    )
+                act(
+                    self.root,
+                    gn_id,
+                    "ses_gn",
+                    "publish",
+                    {
+                        "position": 2,
+                        "section": ["schedule", [["p", "No saved appointments."]]],
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, "title must match"):
+                    act(
+                        self.root,
+                        gn_id,
+                        "ses_gn",
+                        "publish",
+                        {
+                            "position": 3,
+                            "section": [
+                                "tasks",
+                                [["p", "Task records unavailable."]],
+                                "",
+                                wrong_tasks,
+                            ],
+                        },
+                    )
+                act(
+                    self.root,
+                    gn_id,
+                    "ses_gn",
+                    "publish",
+                    {
+                        "position": 3,
+                        "section": ["tasks", [["p", "Task records unavailable."]]],
+                    },
+                )
+            checkpoint = load(self.app.job_dir / (gn_id + ".preview.json"))
+            self.assertEqual(checkpoint["document"]["sections"][1][3], schedule_title)
+            self.assertEqual(checkpoint["document"]["sections"][2][3], tasks_title)
 
     def test_weather_read_frame_is_attached_by_code_when_publishing(self):
         frame = {
@@ -3547,6 +3715,17 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
             {"greeting": "Dentist checkup at 10:30", "opening": "Good morning!"},
         )
         self.assertTrue(done["saved"])
+        gm_saved = json.loads(
+            (self.root / "daily" / (self.DAY + ".gm.json")).read_text()
+        )
+        self.assertEqual(
+            {
+                s[0]: native.section_title(s, self.DAY, "en")
+                for s in gm_saved["sections"]
+                if s[0] in ("schedule", "tasks")
+            },
+            {"schedule": "Schedule", "tasks": "Tasks"},
+        )
 
         # 2) Evening (/gn) quiet evening + succeeding weather tomorrow -> prepare resolves straight to finish!
         gn_id = "2" * 32
@@ -3582,6 +3761,21 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
             },
         )
         self.assertTrue(gn_done["saved"])
+        gn_saved = json.loads(
+            (self.root / "daily" / (self.DAY + ".gn.json")).read_text()
+        )
+        self.assertEqual(
+            {
+                s[0]: native.section_title(s, self.DAY, "en")
+                for s in gn_saved["sections"]
+                if s[0] in ("weather", "schedule", "tasks")
+            },
+            {
+                "weather": "Weather tomorrow",
+                "schedule": "Schedule tomorrow",
+                "tasks": "Tasks tomorrow",
+            },
+        )
 
     def test_tasks_with_fallback_errands_or_next_offset_still_route_to_model(self):
         from goodmorning.briefings import briefing_job

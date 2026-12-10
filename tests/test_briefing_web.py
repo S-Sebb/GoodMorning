@@ -430,6 +430,96 @@ class BrowserBriefingTests(unittest.TestCase):
             self.assertNotIn('data-pending="true"', page)
             self.assertRegex(page, r"<article\b[^>]*></article>")
 
+    def test_evening_preview_labels_and_historical_titles_render_cleanly(self):
+        from goodmorning.briefings.briefing_stream import DEFAULT_PLANS
+        from goodmorning.web import app_briefings
+        from goodmorning.web import language as ui
+
+        doc = {
+            "v": 1,
+            "greeting": "Your briefing awaits.",
+            "opening": "Would you like your secretary to put it together?",
+            "sections": [],
+        }
+        for lang, gm_labels, gn_labels in (
+            (
+                "en",
+                ("Schedule", "Tasks"),
+                ("Weather tomorrow", "Schedule tomorrow", "Tasks tomorrow"),
+            ),
+            ("zh-CN", ("日程", "待办任务"), ("明日天气", "明日日程", "明日待办")),
+        ):
+            token = ui.CURRENT.set(lang)
+            try:
+                gm_page = web.edition(
+                    doc,
+                    "2026-10-10",
+                    "gm",
+                    web.KINDS,
+                    preview_plan=DEFAULT_PLANS["gm"],
+                    ui_intro=True,
+                )
+                gn_page = web.edition(
+                    doc,
+                    "2026-10-10",
+                    "gn",
+                    web.KINDS,
+                    preview_plan=DEFAULT_PLANS["gn"],
+                    ui_intro=True,
+                )
+                gn_shell = web.preview_shell(
+                    DEFAULT_PLANS["gn"], ui_titles=True, kind="gn"
+                )
+                for label in gm_labels:
+                    self.assertIn(label, gm_page)
+                for label in gn_labels:
+                    self.assertIn(label, gn_page)
+                    self.assertIn(label, gn_shell)
+            finally:
+                ui.CURRENT.reset(token)
+
+        # Already-saved evening editions with plain "Schedule" / "Tasks" (explicit or omitted) still render cleanly.
+        legacy_gn = {
+            "v": 2,
+            "lang": "en",
+            "greeting": "Quiet evening.",
+            "opening": "Good evening.",
+            "sections": [
+                [
+                    "schedule",
+                    [["p", "No saved appointments tomorrow."]],
+                    "",
+                    "Schedule",
+                ],
+                ["tasks", [["p", "No tasks tomorrow."]]],
+            ],
+        }
+        rendered = web.edition(legacy_gn, "2026-10-10", "gn", web.KINDS)
+        self.assertIn('<span class="section-name">Schedule</span>', rendered)
+        self.assertIn('<span class="section-name">Tasks</span>', rendered)
+        widget = app_briefings.document(legacy_gn, "2026-10-10")
+        self.assertEqual(
+            [s["title"] for s in widget["sections"]], ["Schedule", "Tasks"]
+        )
+
+        legacy_gn_zh = {
+            "v": 2,
+            "lang": "zh-CN",
+            "greeting": "今晚很平静。",
+            "opening": "晚上好。",
+            "sections": [
+                ["schedule", [["p", "明天没有已保存的约定。"]], "", "日程"],
+                ["tasks", [["p", "明天没有待办。"]]],
+            ],
+        }
+        rendered_zh = web.edition(legacy_gn_zh, "2026-10-10", "gn", web.KINDS)
+        self.assertIn('<span class="section-name">日程</span>', rendered_zh)
+        self.assertIn('<span class="section-name">待办任务</span>', rendered_zh)
+        widget_zh = app_briefings.document(legacy_gn_zh, "2026-10-10")
+        self.assertEqual(
+            [s["title"] for s in widget_zh["sections"]], ["日程", "待办任务"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,13 +9,18 @@ from goodmorning.runtime_files import atomic_text, runtime_lock
 
 from . import briefing_document as native
 
+GN_TITLES = {
+    "weather": "Weather tomorrow",
+    "schedule": "Schedule tomorrow",
+    "tasks": "Tasks tomorrow",
+}
 DEFAULT_PLANS = {
     "gm": [
         [tag, native.TITLES[tag]]
         for tag in ("weather", "news", "schedule", "tasks", "attention")
     ],
     "gn": [
-        [tag, "Weather tomorrow" if tag == "weather" else native.TITLES[tag]]
+        [tag, GN_TITLES.get(tag, native.TITLES[tag])]
         for tag in ("today", "weather", "schedule", "tasks", "attention")
     ],
 }
