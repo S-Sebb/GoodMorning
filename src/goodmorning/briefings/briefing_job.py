@@ -1557,7 +1557,7 @@ def act(runtime, identifier, session, action, payload=None):
             if context.get("document_version") == 2 and checkpoint is None:
                 if "plan" in payload and payload["plan"] != expected:
                     raise ValueError(
-                        "Briefing plan order is fixed; use the default plan unchanged (gm Weather, News, Schedule, Tasks, Reminders; gn Today, Weather tomorrow, Schedule, Tasks, Reminders, then New episodes, Game sales and Stocks when on; either ends with the Weekly letter when one is due)"
+                        "Briefing plan order is fixed; use the default plan unchanged (gm Weather, News, Schedule, Tasks, Reminders; gn Today, Weather tomorrow, Schedule tomorrow, Tasks tomorrow, Reminders, then New episodes, Game sales and Stocks when on; either ends with the Weekly letter when one is due)"
                     )
                 plan = expected
             else:
@@ -1666,11 +1666,19 @@ def act(runtime, identifier, session, action, payload=None):
             section = payload.get("section")
             if (
                 isinstance(section, list)
-                and section[:1] == ["news"]
                 and 2 <= len(section) < 4
                 and requested < len(checkpoint["plan"])
+                and section[0] == checkpoint["plan"][requested][0]
+                and (
+                    section[0] == "news"
+                    or native.section_title(
+                        section, job["date"], document.get("lang", "en")
+                    )
+                    != checkpoint["plan"][requested][1]
+                )
             ):
-                # An omitted news title renders as yesterday's date for older editions, so new ones keep their as-of title.
+                # Omitted titles fall back to generic/legacy labels (yesterday's date for news, or plain
+                # Weather/Schedule/Tasks in evening editions), so keep the plan's explicit title.
                 payload["section"] = (
                     section
                     + [""] * (3 - len(section))
