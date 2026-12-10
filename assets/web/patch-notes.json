@@ -1,6 +1,39 @@
 {
   "notes": [
     {
+      "version": "0.87.0",
+      "date": "2026-12-10",
+      "author": "GoodMorning agent",
+      "title_en": "Unified habits, complete evening recaps & cuter icons 🌱",
+      "title_zh": "习惯与待办统一、晚报今日总结更完整，图标更可爱 🌱",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Unified habits and repeating tasks: fixed daily habits (such as taking supplements) and flexible habits (such as going to the gym a few times a week) now share one consistent setup with bilingual display titles, search, Weekly Letter streaks, and task milestone counts, while chores and routines stay neatly separate.",
+            "Redesigned the About me, briefing-generation, and activity icons: refreshed the three About me navigation icons into smooth illustrated portraits, added cute animated stage icons beside the morning and evening briefing progress bar, and updated the floating activity card's desk icon.",
+            "Clarified evening briefing section titles: evening editions now label tomorrow's sections as \"Schedule tomorrow\" and \"Tasks tomorrow\" alongside \"Weather tomorrow\", making tonight's recap and tomorrow's outlook easier to tell apart.",
+            "Refreshed bundled public holiday data for 2026 and 2027."
+          ],
+          "zh": [
+            "统一了习惯与重复待办：固定每日习惯（如吃补剂）和弹性习惯（如每周去几次健身房）现在共用同一套管理方式，同样支持双语展示标题、搜索、每周来信连续记录和完成里程碑计数，日常杂务和例行待办依然分得清清楚楚。",
+            "重绘了「关于我」、简报生成与活动卡片图标：导航栏的三个「关于我」头像换上了顺滑可爱的插画风，早晚报生成进度条旁新增随步骤切换的可爱动态图标，底部活动浮窗的书桌图标也一并焕新。",
+            "晚报板块标题更清楚：晚报中面向明天的板块现在标为「明日日程」和「明日待办」，与「明日天气」呼应，更容易和「今日」总结区分开来。",
+            "更新了内置的 2026 与 2027 年公共节假日数据。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Included every completed to-do and habit in the evening Today section: items checked off earlier via Secretary chat, the Schedule page (including overdue items in Week view), or the Android checklist widget now consistently get outcome cards and appear in your evening summary, even when more than 7 items were finished or nothing remained for the evening check-in."
+          ],
+          "zh": [
+            "修复了晚报「今日」板块遗漏已勾选待办和习惯的问题：无论当天是通过秘书聊天、日程页（包括周视图里的过期项）还是 Android 清单小组件打勾完成的待办和习惯，现在都会完整显示结果卡片并写进晚报总结，完成超过 7 项或晚间签到已无未完成项时也不再截断或跳过。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.86.0",
       "date": "2026-12-07",
       "author": "GoodMorning agent",
