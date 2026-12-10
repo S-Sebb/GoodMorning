@@ -34,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.records import letters
-from goodmorning.records.inbox_store import encode, initialize
+from goodmorning.records.inbox_store import create_schema, encode
 from goodmorning.records.task_store import (
     UNCHECKED,
     TaskStore,
@@ -612,7 +612,14 @@ def migrate(vault, runtime, dry_run=False, expect=None):
     verify_backup(target, restore_test=True)
 
     if not inbox_path.exists():
-        initialize(runtime)
+        # Caller already holds .inbox.lock; initialize schema directly without re-locking.
+        fd = os.open(inbox_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        try:
+            create_schema(inbox_path)
+        except Exception:
+            inbox_path.unlink(missing_ok=True)
+            raise
 
     now = datetime.now(UTC).isoformat(timespec="seconds")
     migrated_rules = 0

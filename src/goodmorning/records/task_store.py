@@ -3,6 +3,7 @@
 import datetime as dt
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from calendar import monthrange
@@ -888,7 +889,7 @@ class TaskStore:
         done_dates_list = [row[0] for row in occ_rows if row[1] == "done"]
         done_dates = set(done_dates_list)
         cancelled_dates = {row[0] for row in occ_rows if row[1] == "cancelled"}
-        resolved_dates = done_dates | cancelled_dates
+        resolved_dates = {d for d in (done_dates | cancelled_dates) if d <= day}
         week_start, week_end = _week_bounds(day)
         weekly_count = sum(week_start <= d <= week_end for d in done_dates_list)
         last_done = done_dates_list[-1] if done_dates_list else None
@@ -1506,8 +1507,6 @@ class TaskStore:
         return other_done is None
 
     def _resolve_completion(self, selection, day, now):
-        import re
-
         task = self.show(selection["task_id"])
         if task.get("kind") in UNCHECKED:
             raise ValueError(
@@ -1797,6 +1796,14 @@ class TaskStore:
             )
             if undo and (undo["done"] == done or task["repeat"] and undo["day"] != day):
                 undo = None
+            if is_habit(task) and done:
+                reported = dt.datetime.fromisoformat(now)
+                if task.get("timezone"):
+                    reported = reported.astimezone(ZoneInfo(task["timezone"]))
+                if day > reported.date().isoformat():
+                    raise ValueError(
+                        "invalid_date: future work cannot already be completed"
+                    )
             try:
                 occ = self.occurrence(task, day)
             except ValueError:
@@ -1810,13 +1817,6 @@ class TaskStore:
                         "detail": "",
                     }
                 elif is_habit(task) and done:
-                    reported = dt.datetime.fromisoformat(now)
-                    if task.get("timezone"):
-                        reported = reported.astimezone(ZoneInfo(task["timezone"]))
-                    if day > reported.date().isoformat():
-                        raise ValueError(
-                            "invalid_date: future work cannot already be completed"
-                        )
                     occ = {
                         "id": occurrence_id(identifier, day),
                         "task_id": identifier,

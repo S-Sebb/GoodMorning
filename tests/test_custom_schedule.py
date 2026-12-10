@@ -521,6 +521,73 @@ class FlexibleHabitTests(unittest.TestCase):
         fri_r = store.repeat_due(store.show(reanchor_id), "2026-10-16")
         self.assertEqual((fri_r["due"], fri_r["reason"]), (True, "due"))
 
+    def test_cancelling_future_occurrence_does_not_hide_todays_chase_or_due(self):
+        # Fixed + chase: start Mon 12, miss Mon 12, cancel future Wed 14 -> Tue 13 must still chase Mon 12.
+        fixed_id = self.add(
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-12",
+                "anchor": "fixed",
+                "miss_policy": "chase",
+            },
+            key="future-cancel-fixed",
+        )["task_id"]
+        # Last-completion + chase: done Mon 12 -> due Wed 14; cancel future Fri 16 -> Wed 14 still due & Thu 15 still chases.
+        reanchor_id = self.add(
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-12",
+                "anchor": "last_completion",
+                "miss_policy": "chase",
+            },
+            key="future-cancel-reanchor",
+        )["task_id"]
+        inbox = InboxStore(self.root, write=True)
+        self.addCleanup(inbox.close)
+        store = TaskStore(inbox)
+
+        store.mutate(
+            fixed_id,
+            1,
+            {"status": "cancelled"},
+            "ses_test",
+            "cancel-future-wed",
+            "2026-10-13T09:00:00+01:00",
+            day="2026-10-14",
+        )
+        tue_fixed = store.repeat_due(store.show(fixed_id), "2026-10-13")
+        self.assertEqual(
+            (tue_fixed["due"], tue_fixed["reason"]), (True, "chasing_missed")
+        )
+
+        store.mutate(
+            reanchor_id,
+            1,
+            DONE,
+            "ses_test",
+            "done-mon-fc",
+            "2026-10-12T18:00:00+01:00",
+            day="2026-10-12",
+            actual=True,
+        )
+        # Insert future cancelled occurrence on Fri 16 ahead of time.
+        store.db.execute(
+            "INSERT INTO task_occurrences(id,task_id,date,revision,status,detail) VALUES (?,?,?,?,?,?)",
+            (
+                "oc_0123456789abcdef",
+                reanchor_id,
+                "2026-10-16",
+                1,
+                "cancelled",
+                "",
+            ),
+        )
+        store.db.commit()
+        wed_r = store.repeat_due(store.show(reanchor_id), "2026-10-14")
+        self.assertEqual((wed_r["due"], wed_r["reason"]), (True, "due"))
+        thu_r = store.repeat_due(store.show(reanchor_id), "2026-10-15")
+        self.assertEqual((thu_r["due"], thu_r["reason"]), (True, "chasing_missed"))
+
     def test_include_dates_honored_during_last_completion_waiting_gap(self):
         task_id = self.add(
             repeat={
@@ -628,6 +695,27 @@ class FlexibleHabitTests(unittest.TestCase):
                 "schedule",
                 "tk-future",
                 "2026-10-13T18:07:00+01:00",
+            )
+        # Future SCHEDULED habit day (e.g. Oct 14 when now is Oct 13) is also rejected before occurrence().
+        scheduled_future_id = self.add(
+            repeat={
+                "interval_days": 1,
+                "start": "2026-10-13",
+                "anchor": "fixed",
+                "miss_policy": "fixed",
+            },
+            habit=True,
+            key="scheduled-future-tick",
+        )["task_id"]
+        with self.assertRaisesRegex(ValueError, "future"):
+            store.tick(
+                scheduled_future_id,
+                1,
+                "2026-10-14",
+                True,
+                "schedule",
+                "tk-sched-future",
+                "2026-10-13T18:08:00+01:00",
             )
 
     def test_deploy_window_cuoc_checkin_selection_completes_migrated_cu_task(self):

@@ -612,6 +612,61 @@ class CustomScheduleMigrationTests(unittest.TestCase):
         finally:
             inbox.close()
 
+    def test_custom_only_account_without_inbox_sqlite_migrates_and_restores_without_deadlock(
+        self,
+    ):
+        # Remove inbox.sqlite so only custom.sqlite exists (account that never created tasks).
+        (self.root / "inbox.sqlite").unlink()
+        custom = CustomStore(self.root, write=True)
+        try:
+            gym = custom.add(
+                {
+                    "title": "Evening stretch",
+                    "timezone": ZONE,
+                    "policy": {
+                        "base": "interval_days",
+                        "interval_days": 1,
+                        "start": DAY,
+                        "anchor": "fixed",
+                        "miss_policy": "fixed",
+                        "nightly": "due_only",
+                    },
+                },
+                "ses_legacy",
+                "add-stretch",
+                NOW,
+            )["id"]
+            custom.report(
+                gym,
+                1,
+                {"status": "done", "confirmed_completion": True},
+                "ses_legacy",
+                "stretch-19",
+                stamp(DAY),
+                DAY,
+            )
+        finally:
+            custom.close()
+
+        self.assertFalse((self.root / "inbox.sqlite").exists())
+        code, result = self.run_main("migrate")
+        self.assertEqual((code, result["status"]), (0, "migrated"), result)
+        self.assertTrue((self.root / "inbox.sqlite").exists())
+        self.assertFalse((self.root / "custom.sqlite").exists())
+        inbox = InboxStore(self.root, write=False)
+        try:
+            task = TaskStore(inbox).show(gym)
+            self.assertEqual(task["title"], "Evening stretch")
+            self.assertTrue(is_habit(task))
+        finally:
+            inbox.close()
+
+        # Restoring removes the newly created inbox.sqlite and puts custom.sqlite back.
+        rcode, rres = self.run_main("restore", result["backup"])
+        self.assertEqual((rcode, rres["status"]), (0, "restored"))
+        self.assertFalse((self.root / "inbox.sqlite").exists())
+        self.assertTrue((self.root / "custom.sqlite").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
