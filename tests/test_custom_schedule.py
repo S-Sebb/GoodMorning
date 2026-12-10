@@ -451,6 +451,277 @@ class FlexibleHabitTests(unittest.TestCase):
         self.assertEqual(brief["items"][0]["reason"], "waiting_gap")
         self.assertFalse((self.root / "custom.sqlite").exists())
 
+    def test_cancelled_occurrence_resolves_chasing_without_counting_as_done(self):
+        # Fixed anchor + chase: cancelling Monday (2026-10-12) stops Tuesday from chasing it.
+        fixed_id = self.add(
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-12",
+                "anchor": "fixed",
+                "miss_policy": "chase",
+            },
+            key="cancel-fixed",
+        )["task_id"]
+        # Last-completion anchor + chase: done Mon (12), next due Wed (14); cancelling Wed stops Thu chasing.
+        reanchor_id = self.add(
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-12",
+                "anchor": "last_completion",
+                "miss_policy": "chase",
+            },
+            key="cancel-reanchor",
+        )["task_id"]
+        inbox = InboxStore(self.root, write=True)
+        self.addCleanup(inbox.close)
+        store = TaskStore(inbox)
+
+        store.mutate(
+            fixed_id,
+            1,
+            {"status": "cancelled"},
+            "ses_test",
+            "cancel-mon",
+            "2026-10-12T18:00:00+01:00",
+            day="2026-10-12",
+        )
+        tue = store.repeat_due(store.show(fixed_id), "2026-10-13")
+        self.assertEqual(
+            (tue["due"], tue["reason"], tue["weekly_count"]), (False, "off_cadence", 0)
+        )
+        wed = store.repeat_due(store.show(fixed_id), "2026-10-14")
+        self.assertEqual((wed["due"], wed["reason"]), (True, "due"))
+
+        store.mutate(
+            reanchor_id,
+            1,
+            DONE,
+            "ses_test",
+            "done-mon",
+            "2026-10-12T18:00:00+01:00",
+            day="2026-10-12",
+            actual=True,
+        )
+        store.mutate(
+            reanchor_id,
+            2,
+            {"status": "cancelled"},
+            "ses_test",
+            "cancel-wed",
+            "2026-10-14T18:00:00+01:00",
+            day="2026-10-14",
+        )
+        wed_r = store.repeat_due(store.show(reanchor_id), "2026-10-14")
+        self.assertEqual((wed_r["due"], wed_r["reason"]), (False, "cancelled"))
+        thu_r = store.repeat_due(store.show(reanchor_id), "2026-10-15")
+        self.assertEqual(
+            (thu_r["due"], thu_r["reason"], thu_r["weekly_count"]),
+            (False, "waiting_gap", 1),
+        )
+        fri_r = store.repeat_due(store.show(reanchor_id), "2026-10-16")
+        self.assertEqual((fri_r["due"], fri_r["reason"]), (True, "due"))
+
+    def test_include_dates_honored_during_last_completion_waiting_gap(self):
+        task_id = self.add(
+            repeat={
+                "interval_days": 3,
+                "start": "2026-10-12",
+                "anchor": "last_completion",
+                "miss_policy": "chase",
+                "weekly_cap": 2,
+                "include": ["2026-10-13", "2026-10-14"],
+                "exclude": ["2026-10-14"],
+            },
+            key="inc-gap",
+        )["task_id"]
+        inbox = InboxStore(self.root, write=True)
+        self.addCleanup(inbox.close)
+        store = TaskStore(inbox)
+        store.mutate(
+            task_id,
+            1,
+            DONE,
+            "ses_test",
+            "inc-done-12",
+            "2026-10-12T20:00:00+01:00",
+            day="2026-10-12",
+            actual=True,
+        )
+        # 2026-10-13 is inside the 3-day gap after 10-12, but explicitly included -> due!
+        self.assertEqual(
+            store.repeat_due(store.show(task_id), "2026-10-13")["due"], True
+        )
+        # Exclusions still win over include.
+        self.assertEqual(
+            store.repeat_due(store.show(task_id), "2026-10-14")["due"], False
+        )
+        # Weekly cap still applies even to included dates once cap is hit.
+        store.mutate(
+            task_id,
+            2,
+            DONE,
+            "ses_test",
+            "inc-done-13",
+            "2026-10-13T20:00:00+01:00",
+            day="2026-10-13",
+            actual=True,
+        )
+        self.assertEqual(
+            store.repeat_due(store.show(task_id), "2026-10-13")["reason"],
+            "weekly_cap_reached",
+        )
+
+    def test_habit_tick_allows_off_plan_non_future_days_and_rejects_future(self):
+        task_id = self.add(
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-12",
+                "anchor": "last_completion",
+                "miss_policy": "chase",
+                "weekly_cap": 1,
+            },
+            key="offplan-tick",
+        )["task_id"]
+        inbox = InboxStore(self.root, write=True)
+        self.addCleanup(inbox.close)
+        store = TaskStore(inbox)
+        # Tick Mon 12th -> now weekly_cap=1 is reached and Tue 13th is also in waiting_gap.
+        r1 = store.tick(
+            task_id,
+            1,
+            "2026-10-12",
+            True,
+            "schedule",
+            "tk-12",
+            "2026-10-13T18:00:00+01:00",
+        )
+        self.assertTrue(r1["saved"])
+        # Ticking off-plan Tue 13th (non-future) still succeeds (e.g. stale screen or extra workout).
+        r2 = store.tick(
+            task_id,
+            r1["revision"],
+            "2026-10-13",
+            True,
+            "schedule",
+            "tk-13",
+            "2026-10-13T18:05:00+01:00",
+        )
+        self.assertTrue(r2["saved"])
+        # Immediate undo removes Tue 13th cleanly.
+        r3 = store.tick(
+            task_id,
+            r2["revision"],
+            "2026-10-13",
+            False,
+            "schedule",
+            "tk-13-undo",
+            "2026-10-13T18:06:00+01:00",
+        )
+        self.assertTrue(r3["saved"])
+        # Future off-plan day is rejected.
+        with self.assertRaisesRegex(ValueError, "future"):
+            store.tick(
+                task_id,
+                r3["revision"],
+                "2026-10-15",
+                True,
+                "schedule",
+                "tk-future",
+                "2026-10-13T18:07:00+01:00",
+            )
+
+    def test_deploy_window_cuoc_checkin_selection_completes_migrated_cu_task(self):
+        # Simulate a migrated cu_* habit row and an in-flight pre-migration check-in payload using cuoc_*.
+        cu_id = "cu_" + "a" * 16
+        inbox = InboxStore(self.root, write=True)
+        self.addCleanup(inbox.close)
+        inbox.db.execute(
+            "INSERT INTO entries(id,revision,kind,status,project,created_at,updated_at,raw,summary,context,questions,needs_review,reviewed_event,review_after) "
+            "VALUES ('ib_0123456789abcdef',1,'todo','confirmed','','2026-10-13T08:00:00+01:00','2026-10-13T08:00:00+01:00','Go gym','Go gym','','[]',0,0,'')"
+        )
+        inbox.db.execute(
+            "INSERT INTO tasks(id,source_entry_id,revision,created_at,updated_at,data) VALUES (?,?,?,?,?,?)",
+            (
+                cu_id,
+                "ib_0123456789abcdef",
+                1,
+                "2026-10-13T08:00:00+01:00",
+                "2026-10-13T08:00:00+01:00",
+                json.dumps(
+                    {
+                        "title": "Go gym",
+                        "detail": "",
+                        "project": "",
+                        "optional": False,
+                        "priority": "",
+                        "status": "open",
+                        "due_date": "",
+                        "due_at": "",
+                        "planned_date": "",
+                        "timezone": "Europe/London",
+                        "repeat": gym_repeat(),
+                        "defer_until": "",
+                        "calendar_event_id": "",
+                        "habit": True,
+                    }
+                ),
+            ),
+        )
+        inbox.db.commit()
+        store = TaskStore(inbox)
+        # Due day with legacy cuoc_ ID completes cleanly.
+        res = store.complete_day(
+            [
+                {
+                    "id": f"cuoc_{'a' * 16}_20261013",
+                    "task_id": cu_id,
+                    "revision": 1,
+                    "custom": True,
+                }
+            ],
+            "2026-10-13",
+            "browser:legacy",
+            "browser-feedback:legacy-1",
+            "2026-10-13T21:00:00+01:00",
+            "Done",
+        )
+        self.assertTrue(res["saved"])
+        # Rest day with legacy cuoc_ ID (rest_day=True, no explicit actual flag) also completes cleanly.
+        res2 = store.complete_day(
+            [
+                {
+                    "id": f"cuoc_{'a' * 16}_20261014",
+                    "task_id": cu_id,
+                    "revision": 2,
+                    "custom": True,
+                    "rest_day": True,
+                }
+            ],
+            "2026-10-14",
+            "browser:legacy",
+            "browser-feedback:legacy-2",
+            "2026-10-14T21:00:00+01:00",
+            "Extra session",
+        )
+        self.assertTrue(res2["saved"])
+        # Mismatched date in cuoc_ is still rejected.
+        with self.assertRaisesRegex(ValueError, "unknown_occurrence"):
+            store.complete_day(
+                [
+                    {
+                        "id": f"cuoc_{'a' * 16}_20261013",
+                        "task_id": cu_id,
+                        "revision": 3,
+                        "custom": True,
+                    }
+                ],
+                "2026-10-15",
+                "browser:legacy",
+                "browser-feedback:legacy-bad",
+                "2026-10-15T21:00:00+01:00",
+                "Bad",
+            )
+
 
 class CustomPreflightTests(unittest.TestCase):
     """Focused evening check: flexible habit due and rest-day rows work through unified TaskStore."""

@@ -71,10 +71,7 @@ DRAFT_FIELDS = {
     "notice",
     "extra",
     "display",
-    "habit",
 }
-FLEXIBLE_FIELDS = {"anchor", "miss_policy", "weekly_cap", "nightly"}
-TASK_ID_RE = r"(?:task|cu)_[0-9a-f]{16}"
 # Nudges, errands and reference notes are never completed: they surface or are retired.
 # An errand is work the secretary itself does while writing the morning briefing.
 UNCHECKED = ("nudge", "errand", "reference")
@@ -153,19 +150,18 @@ def is_flexible(rule):
 
 
 def is_habit(task):
-    """True for repeating actions marked as a habit or using flexible habit scheduling."""
+    """True for repeating actions marked as a habit, or flexible repeats unless habit is explicitly False."""
     if task.get("kind") in UNCHECKED or not task.get("repeat"):
         return False
-    return bool(task.get("habit")) or is_flexible(effective_repeat(task))
+    if "habit" in task:
+        return bool(task["habit"])
+    if task.get("follow_up") == "one-outstanding":
+        return False
+    return is_flexible(effective_repeat(task))
 
 
-def _week_bounds(day, timezone=""):
+def _week_bounds(day):
     target = dt.date.fromisoformat(day)
-    if timezone:
-        try:
-            ZoneInfo(timezone)
-        except Exception:
-            pass
     monday = target - dt.timedelta(days=target.weekday())
     return monday.isoformat(), (monday + dt.timedelta(days=6)).isoformat()
 
@@ -597,6 +593,7 @@ def validate(data, *, draft=False):
             )
         out["repeat"] = {**out["repeat"], "miss_policy": "chase"}
         out.pop("follow_up", None)
+        out.setdefault("habit", False)
     if out.get("follow_up") == "until-done" and out.get("repeat"):
         raise ValueError(
             "invalid_input: until-done follows up a one-off action; a repeat has its own occurrences"
@@ -607,11 +604,8 @@ def validate(data, *, draft=False):
             "invalid_input: flexible habit schedules apply only to actions, not nudges, errands or reference notes"
         )
     if flexible:
-        if out.get("habit") is False:
-            raise ValueError(
-                "invalid_input: flexible repeating schedules are habits; remove anchor, miss_policy, weekly_cap and nightly to set habit false"
-            )
-        out["habit"] = True
+        # Omitting habit on a flexible repeat defaults to True; explicit False stays False (e.g. chasing chores).
+        out.setdefault("habit", True)
     elif out.get("habit") is True:
         if kind or not out.get("repeat"):
             raise ValueError(
@@ -887,17 +881,18 @@ class TaskStore:
                 "last_done": None,
                 "next_due": "",
             }
-        done_dates_list = [
-            row[0]
-            for row in self.db.execute(
-                "SELECT date FROM task_occurrences WHERE task_id=? AND status='done' ORDER BY date",
-                (task["id"],),
-            )
-        ]
+        occ_rows = self.db.execute(
+            "SELECT date, status FROM task_occurrences WHERE task_id=? AND status IN ('done', 'cancelled') ORDER BY date",
+            (task["id"],),
+        ).fetchall()
+        done_dates_list = [row[0] for row in occ_rows if row[1] == "done"]
         done_dates = set(done_dates_list)
-        week_start, week_end = _week_bounds(day, task.get("timezone", ""))
+        cancelled_dates = {row[0] for row in occ_rows if row[1] == "cancelled"}
+        resolved_dates = done_dates | cancelled_dates
+        week_start, week_end = _week_bounds(day)
         weekly_count = sum(week_start <= d <= week_end for d in done_dates_list)
         last_done = done_dates_list[-1] if done_dates_list else None
+        last_resolved = max(resolved_dates) if resolved_dates else None
         cap = rule.get("weekly_cap")
         if cap is not None and weekly_count >= cap:
             return {
@@ -915,10 +910,38 @@ class TaskStore:
                 "last_done": last_done,
                 "next_due": "",
             }
+        if day in cancelled_dates:
+            return {
+                "due": False,
+                "reason": "cancelled",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": "",
+            }
+        if day in rule.get("include", []):
+            if day in done_dates:
+                return {
+                    "due": False,
+                    "reason": "already_done",
+                    "weekly_count": weekly_count,
+                    "last_done": last_done,
+                    "next_due": day,
+                }
+            return {
+                "due": True,
+                "reason": "due",
+                "weekly_count": weekly_count,
+                "last_done": last_done,
+                "next_due": day,
+            }
         anchor = rule.get("anchor", "fixed")
         miss_policy = rule.get("miss_policy", "fixed")
         if anchor == "last_completion" and last_done:
             nxt = _next_after_last(rule, last_done)
+            if last_resolved and last_resolved >= nxt and last_resolved != last_done:
+                nxt = _next_after_last(rule, last_resolved)
+            while nxt in cancelled_dates:
+                nxt = _next_after_last(rule, nxt)
             if day < nxt:
                 return {
                     "due": False,
@@ -978,7 +1001,7 @@ class TaskStore:
             }
         if miss_policy == "chase" and fixed:
             latest = fixed[-1]
-            if not (last_done and last_done >= latest):
+            if not (last_resolved and last_resolved >= latest):
                 return {
                     "due": True,
                     "reason": "chasing_missed",
@@ -1483,12 +1506,19 @@ class TaskStore:
         return other_done is None
 
     def _resolve_completion(self, selection, day, now):
+        import re
+
         task = self.show(selection["task_id"])
         if task.get("kind") in UNCHECKED:
             raise ValueError(
                 "invalid_input: nudges, errands and reference notes are never ticked off"
             )
-        if selection.get("actual"):
+        allow_actual = bool(
+            selection.get("actual")
+            or selection.get("rest_day")
+            or selection.get("custom")
+        )
+        if allow_actual:
             date(day)
             reported = dt.datetime.fromisoformat(now)
             if task.get("timezone"):
@@ -1506,14 +1536,26 @@ class TaskStore:
         try:
             occ = self.occurrence(task, day)
         except ValueError:
-            if not selection.get("actual"):
+            if not allow_actual:
                 raise
             occ = {
                 "id": occurrence_id(task["id"], day),
                 "revision": 0,
                 "status": task["status"],
             }
-        if selection["id"] != occ["id"] or occ["status"] == "cancelled":
+        selection_id = selection["id"]
+        # Deploy-window compat: map pre-migration cuoc_<16hex>_<YYYYMMDD> IDs to the unified occurrence_id.
+        legacy_match = (
+            re.fullmatch(r"cuoc_([0-9a-f]{16})_([0-9]{8})", selection_id)
+            if isinstance(selection_id, str)
+            else None
+        )
+        if legacy_match:
+            hex_id, ymd = legacy_match.groups()
+            legacy_day = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
+            if task["id"] == f"cu_{hex_id}" and legacy_day == day:
+                selection_id = occurrence_id(task["id"], day)
+        if selection_id != occ["id"] or occ["status"] == "cancelled":
             raise ValueError(
                 "unknown_occurrence: complete only exact planned occurrences"
             )
@@ -1758,16 +1800,33 @@ class TaskStore:
             try:
                 occ = self.occurrence(task, day)
             except ValueError:
-                if not undo:
+                if undo:
+                    occ = {
+                        "id": occurrence_id(identifier, day),
+                        "task_id": identifier,
+                        "date": day,
+                        "revision": 0,
+                        "status": "open" if done else "done",
+                        "detail": "",
+                    }
+                elif is_habit(task) and done:
+                    reported = dt.datetime.fromisoformat(now)
+                    if task.get("timezone"):
+                        reported = reported.astimezone(ZoneInfo(task["timezone"]))
+                    if day > reported.date().isoformat():
+                        raise ValueError(
+                            "invalid_date: future work cannot already be completed"
+                        )
+                    occ = {
+                        "id": occurrence_id(identifier, day),
+                        "task_id": identifier,
+                        "date": day,
+                        "revision": 0,
+                        "status": "open",
+                        "detail": "",
+                    }
+                else:
                     raise
-                occ = {
-                    "id": occurrence_id(identifier, day),
-                    "task_id": identifier,
-                    "date": day,
-                    "revision": 0,
-                    "status": "open" if done else "done",
-                    "detail": "",
-                }
             if occ["status"] == "cancelled" or (occ["status"] == "done") == done:
                 raise ValueError(
                     "write_conflict: the day already has that state; refresh the schedule"

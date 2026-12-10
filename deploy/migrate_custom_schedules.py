@@ -9,9 +9,9 @@ migrate [--expect F]  With F, refuse unless the fingerprint still matches. Back 
                       (via SQLite .backup()) to VAULT/backups/custom-unify-477-<UTC>/, run verify-backup --restore-test,
                       copy custom_rules and custom_completions into tasks and task_occurrences in one BEGIN IMMEDIATE
                       transaction, rewrite when.custom_rule_id and follow_up='one-outstanding', verify counts and
-                      weekly streak parity, then remove custom.sqlite.
+                      weekly streak parity before COMMIT, then remove custom.sqlite.
 restore BACKUP        Put every backed-up file back byte for byte, with its mode, owner and mtime, unless inbox.sqlite
-                      changed after the migration.
+                      (including committed WAL frames) changed after the migration.
 verify-backup BACKUP  Check the backup against its manifest and SQLite integrity_check; --restore-test also restores it
                       into a scratch directory inside the backup, compares that with the manifest and deletes it.
 
@@ -34,8 +34,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.records import letters
-from goodmorning.records.inbox_store import InboxStore, encode, initialize
+from goodmorning.records.inbox_store import encode, initialize
 from goodmorning.records.task_store import (
+    UNCHECKED,
     TaskStore,
     defaults,
     is_habit,
@@ -47,6 +48,16 @@ from goodmorning.runtime_files import runtime_lock
 
 PREFIX = "custom-unify-477-"
 WAIT = 5
+
+
+class _TxInbox:
+    """Minimal InboxStore shim exposing an already-open SQLite transaction to TaskStore/letters."""
+
+    version = 2
+
+    def __init__(self, db, directory):
+        self.db = db
+        self.directory = Path(directory)
 
 
 def sha256(data):
@@ -121,9 +132,24 @@ def check_metadata(paths):
             )
 
 
+def _open_readonly(path):
+    """Open a SQLite DB read-only, including committed WAL frames when WAL mode is active."""
+    try:
+        conn = sqlite3.connect(
+            path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0
+        )
+        # Touch schema to catch WAL-without-shm read-only errors immediately.
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        return conn
+    except sqlite3.OperationalError:
+        conn = sqlite3.connect(str(path), timeout=0)
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+
+
 def sqlite_backup(source, destination):
-    """Consistent SQLite snapshot using the online backup API."""
-    src = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+    """Consistent SQLite snapshot using the online backup API (captures committed WAL frames)."""
+    src = _open_readonly(source)
     try:
         fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
@@ -139,6 +165,68 @@ def sqlite_backup(source, destination):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def sqlite_snapshot_sha256(path):
+    """SHA-256 of a consistent SQLite .backup() snapshot, including any committed WAL frames."""
+    if not path.exists():
+        return None
+    with tempfile.TemporaryDirectory(prefix="gm-snap-") as tmp:
+        snap = Path(tmp) / "snap.sqlite"
+        sqlite_backup(path, snap)
+        return sha256(snap.read_bytes())
+
+
+def logical_state_digest(db):
+    """Deterministic SHA-256 over all v2 inbox.sqlite table rows (journal-mode independent)."""
+    digest = hashlib.sha256()
+    for table, query in (
+        (
+            "entries",
+            "SELECT seq,id,revision,kind,status,project,created_at,updated_at,raw,summary,context,questions,needs_review,reviewed_event,review_after FROM entries ORDER BY seq",
+        ),
+        (
+            "events",
+            "SELECT seq,entry_id,revision,action,created_at,session,detail,changes,request_key,fingerprint,receipt FROM events ORDER BY seq",
+        ),
+        (
+            "tasks",
+            "SELECT id,source_entry_id,revision,created_at,updated_at,data FROM tasks ORDER BY id",
+        ),
+        (
+            "task_occurrences",
+            "SELECT id,task_id,date,revision,status,detail FROM task_occurrences ORDER BY id",
+        ),
+        (
+            "task_events",
+            "SELECT seq,item_id,action,at,session,snapshot,request_key,fingerprint,receipt FROM task_events ORDER BY seq",
+        ),
+        (
+            "event_drafts",
+            "SELECT id,source_entry_id,revision,data FROM event_drafts ORDER BY id",
+        ),
+    ):
+        digest.update(table.encode() + b"\0")
+        for row in db.execute(query):
+            digest.update(
+                json.dumps(
+                    list(row), ensure_ascii=False, separators=(",", ":")
+                ).encode()
+                + b"\n"
+            )
+    return digest.hexdigest()
+
+
+def inbox_logical_digest(path):
+    if not path.exists():
+        return None
+    conn = _open_readonly(path)
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 2:
+            return None
+        return logical_state_digest(conn)
+    finally:
+        conn.close()
 
 
 def sqlite_integrity_ok(path):
@@ -172,6 +260,30 @@ def rule_to_task_data(rule_data):
     return validate(candidate)
 
 
+def normalize_legacy_task(data):
+    """Rewrite legacy when.custom_rule_id and follow_up='one-outstanding', preserving habit=False on chores."""
+    when_rewritten = False
+    follow_up_rewritten = False
+    out = dict(data)
+    when = out.get("when")
+    if isinstance(when, dict) and "custom_rule_id" in when:
+        when_rewritten = True
+    if out.get("follow_up") == "one-outstanding":
+        follow_up_rewritten = True
+        if out.get("kind") in UNCHECKED or not (out.get("repeat") or {}).get(
+            "interval_days"
+        ):
+            # Drop stale follow_up cleanly on non-action kinds or non-interval rows instead of aborting.
+            out.pop("follow_up", None)
+        else:
+            out["repeat"] = {**out["repeat"], "miss_policy": "chase"}
+            out.pop("follow_up", None)
+            out.setdefault("habit", False)
+    if not (when_rewritten or follow_up_rewritten):
+        return out, False, False
+    return validate(out), when_rewritten, follow_up_rewritten
+
+
 def entry_id_for(rule_id):
     return (
         "ib_" + hashlib.sha256(("custom-migrate:" + rule_id).encode()).hexdigest()[:16]
@@ -195,31 +307,31 @@ def inspect_plan(runtime):
     existing_task_ids = set()
 
     if inbox_path.exists():
-        inbox = InboxStore(runtime, write=False)
+        conn = _open_readonly(inbox_path)
         try:
-            if inbox.version != 2:
+            if conn.execute("PRAGMA user_version").fetchone()[0] != 2:
                 raise ValueError(
                     "migration_required: inbox.sqlite must be schema v2 before migrating custom schedules"
                 )
-            for row_id, raw in inbox.db.execute("SELECT id, data FROM tasks"):
+            for row_id, raw in conn.execute("SELECT id, data FROM tasks"):
                 existing_task_ids.add(row_id)
                 data = json.loads(raw)
-                when = data.get("when") or {}
-                if "custom_rule_id" in when:
+                # Validate every legacy rewrite upfront so --dry-run catches schema issues before mutating.
+                _, w_changed, f_changed = normalize_legacy_task(data)
+                if w_changed:
                     counts["when_rewrites"] += 1
-                if data.get("follow_up") == "one-outstanding":
+                if f_changed:
                     counts["follow_up_rewrites"] += 1
         finally:
-            inbox.close()
+            conn.close()
 
     if custom_path.exists():
-        cdb = sqlite3.connect(custom_path.resolve().as_uri() + "?mode=ro", uri=True)
+        cdb = _open_readonly(custom_path)
         cdb.row_factory = sqlite3.Row
         try:
             for row in cdb.execute(
                 "SELECT id, revision, created_at, updated_at, data FROM custom_rules ORDER BY rowid"
             ):
-                # Validate each rule up front so dry-run catches malformed rows before mutating.
                 rule_to_task_data(json.loads(row["data"]))
                 if row["id"] in existing_task_ids:
                     counts["skipped_rules"] += 1
@@ -239,8 +351,8 @@ def inspect_plan(runtime):
     digest = hashlib.sha256(
         json.dumps(
             [
-                file_sha256(inbox_path),
-                file_sha256(custom_path),
+                sqlite_snapshot_sha256(inbox_path),
+                sqlite_snapshot_sha256(custom_path),
                 counts,
             ],
             sort_keys=True,
@@ -272,6 +384,8 @@ def backup(vault, runtime, sources):
             "sha256": sha256(data),
             "source_sha256": file_sha256(path),
         }
+        if relative.name == "inbox.sqlite":
+            entry["logical_digest"] = inbox_logical_digest(copy)
         files.append(entry)
     sync(target / "files")
     write_json(
@@ -393,16 +507,15 @@ def _custom_habits_for_week(custom_db, start, end):
     return result
 
 
-def verify_parity(runtime, custom_backup_path):
-    """Verify every migrated custom rule, completion, and weekly streak matches custom.sqlite."""
-    cdb = sqlite3.connect(custom_backup_path.resolve().as_uri() + "?mode=ro", uri=True)
-    cdb.row_factory = sqlite3.Row
-    inbox = InboxStore(runtime, write=False)
-    try:
-        store = TaskStore(inbox)
+def verify_parity(db, runtime, custom_db):
+    """Verify every migrated custom rule, completion, and weekly streak inside the open transaction before COMMIT."""
+    inbox = _TxInbox(db, runtime)
+    store = TaskStore(inbox)
+
+    if custom_db is not None:
         all_weeks = set()
         exact_rules = set()
-        for row in cdb.execute(
+        for row in custom_db.execute(
             "SELECT id, revision, data FROM custom_rules ORDER BY rowid"
         ):
             rule_id = row["id"]
@@ -419,14 +532,14 @@ def verify_parity(runtime, custom_backup_path):
                 )
             src_completions = {
                 (r["date"], r["status"], r["detail"])
-                for r in cdb.execute(
+                for r in custom_db.execute(
                     "SELECT date, status, detail FROM custom_completions WHERE rule_id=?",
                     (rule_id,),
                 )
             }
             dst_completions = {
                 (r["date"], r["status"], r["detail"])
-                for r in inbox.db.execute(
+                for r in db.execute(
                     "SELECT date, status, detail FROM task_occurrences WHERE task_id=?",
                     (rule_id,),
                 )
@@ -441,10 +554,9 @@ def verify_parity(runtime, custom_backup_path):
                 if st == "done":
                     all_weeks.add(letters.week_of(d))
 
-        # Verify weekly streak parity for every week with completions.
         for week in sorted(all_weeks):
             end = (Date.fromisoformat(week) + timedelta(days=6)).isoformat()
-            expected = _custom_habits_for_week(cdb, week, end)
+            expected = _custom_habits_for_week(custom_db, week, end)
             actual_list = letters.habits(inbox, week, end, "en")
             for rule_id, (title, times, run) in expected.items():
                 if rule_id in exact_rules:
@@ -462,20 +574,17 @@ def verify_parity(runtime, custom_backup_path):
                             "verification_failed: weekly streak parity mismatch"
                         )
 
-        # Verify no leftover when.custom_rule_id or follow_up='one-outstanding'.
-        for _, raw in inbox.db.execute("SELECT id, data FROM tasks"):
-            data = json.loads(raw)
-            if "custom_rule_id" in (data.get("when") or {}):
-                raise ValueError(
-                    "verification_failed: unrewritten when.custom_rule_id remains"
-                )
-            if data.get("follow_up") == "one-outstanding":
-                raise ValueError(
-                    "verification_failed: unrewritten follow_up='one-outstanding' remains"
-                )
-    finally:
-        cdb.close()
-        inbox.close()
+    # Verify no leftover when.custom_rule_id or follow_up='one-outstanding'.
+    for _, raw in db.execute("SELECT id, data FROM tasks"):
+        data = json.loads(raw)
+        if "custom_rule_id" in (data.get("when") or {}):
+            raise ValueError(
+                "verification_failed: unrewritten when.custom_rule_id remains"
+            )
+        if data.get("follow_up") == "one-outstanding":
+            raise ValueError(
+                "verification_failed: unrewritten follow_up='one-outstanding' remains"
+            )
 
 
 def migrate(vault, runtime, dry_run=False, expect=None):
@@ -512,11 +621,7 @@ def migrate(vault, runtime, dry_run=False, expect=None):
     when_rewrites = 0
     follow_up_rewrites = 0
 
-    custom_db = (
-        sqlite3.connect(custom_path.resolve().as_uri() + "?mode=ro", uri=True)
-        if custom_path.exists()
-        else None
-    )
+    custom_db = _open_readonly(custom_path) if custom_path.exists() else None
     if custom_db is not None:
         custom_db.row_factory = sqlite3.Row
 
@@ -596,16 +701,12 @@ def migrate(vault, runtime, dry_run=False, expect=None):
                 "SELECT id, revision, data FROM tasks ORDER BY rowid"
             ).fetchall():
                 data = json.loads(row["data"])
-                changed = False
-                when = data.get("when")
-                if isinstance(when, dict) and "custom_rule_id" in when:
+                normalized, w_changed, f_changed = normalize_legacy_task(data)
+                if w_changed:
                     when_rewrites += 1
-                    changed = True
-                if data.get("follow_up") == "one-outstanding":
+                if f_changed:
                     follow_up_rewrites += 1
-                    changed = True
-                if changed:
-                    normalized = validate(data)
+                if w_changed or f_changed:
                     db.execute(
                         "UPDATE tasks SET revision=revision+1, updated_at=?, data=? WHERE id=?",
                         (now, encode(normalized), row["id"]),
@@ -641,6 +742,21 @@ def migrate(vault, runtime, dry_run=False, expect=None):
                     encode(audit_receipt),
                 ),
             )
+
+            # Verify full parity inside the open transaction so any failure rolls back cleanly.
+            verify_parity(db, runtime, custom_db)
+
+            # Write durable pre-commit marker with exact logical digest so a crash right after COMMIT stays restorable.
+            post_logical_digest = logical_state_digest(db)
+            write_json(
+                target / "committing.json",
+                {
+                    "at": now,
+                    "counts": actual_counts,
+                    "audit_key": audit_key,
+                    "logical_digest": post_logical_digest,
+                },
+            )
             db.execute("COMMIT")
         except Exception:
             db.execute("ROLLBACK")
@@ -650,25 +766,16 @@ def migrate(vault, runtime, dry_run=False, expect=None):
         if custom_db is not None:
             custom_db.close()
 
-    # Verify full parity against the backed-up custom.sqlite before removing the live custom.sqlite.
-    custom_backup = target / "files" / "custom.sqlite"
-    if custom_backup.exists():
-        verify_parity(runtime, custom_backup)
-    else:
-        # Even without custom.sqlite, verify no legacy fields remain.
-        inbox = InboxStore(runtime, write=False)
-        try:
-            for _, raw in inbox.db.execute("SELECT id, data FROM tasks"):
-                data = json.loads(raw)
-                if (
-                    "custom_rule_id" in (data.get("when") or {})
-                    or data.get("follow_up") == "one-outstanding"
-                ):
-                    raise ValueError(
-                        "verification_failed: legacy fields remain after migration"
-                    )
-        finally:
-            inbox.close()
+    # Record post-commit consistent snapshot hash (captures WAL frames too) before removing custom.sqlite.
+    post_snapshot = sqlite_snapshot_sha256(inbox_path)
+    write_json(
+        target / "committed.json",
+        {
+            "at": now,
+            "inbox_snapshot_sha256": post_snapshot,
+            "logical_digest": post_logical_digest,
+        },
+    )
 
     if custom_path.exists():
         custom_path.unlink()
@@ -684,6 +791,8 @@ def migrate(vault, runtime, dry_run=False, expect=None):
             "at": now,
             "counts": actual_counts,
             "inbox_sha256": file_sha256(inbox_path),
+            "inbox_snapshot_sha256": post_snapshot,
+            "logical_digest": post_logical_digest,
         },
     )
     return {
@@ -704,16 +813,51 @@ def restore(vault, runtime, target):
             "status": "already_restored",
             "backup": str(target),
         }
+    inbox_path = runtime / "inbox.sqlite"
     done = read_json(target / "done.json")
+    committed = read_json(target / "committed.json")
+    committing = read_json(target / "committing.json")
     backed_inbox = next(
         (entry for entry in data["files"] if entry["path"] == "inbox.sqlite"), None
     )
-    allowed_inbox = {
+
+    # Compare via consistent SQLite snapshot + logical digest so committed WAL frames are never missed.
+    current_snapshot = sqlite_snapshot_sha256(inbox_path)
+    current_logical = inbox_logical_digest(inbox_path)
+    allowed_snapshots = {
         backed_inbox["sha256"] if backed_inbox else None,
-        backed_inbox.get("source_sha256") if backed_inbox else None,
-        *([done["inbox_sha256"]] if done and "inbox_sha256" in done else []),
+        *(
+            [committed["inbox_snapshot_sha256"]]
+            if committed and "inbox_snapshot_sha256" in committed
+            else []
+        ),
+        *(
+            [done["inbox_snapshot_sha256"]]
+            if done and "inbox_snapshot_sha256" in done
+            else []
+        ),
     }
-    if file_sha256(runtime / "inbox.sqlite") not in allowed_inbox:
+    allowed_logical = {
+        *(
+            [backed_inbox["logical_digest"]]
+            if backed_inbox and backed_inbox.get("logical_digest")
+            else []
+        ),
+        *(
+            [committing["logical_digest"]]
+            if committing and committing.get("logical_digest")
+            else []
+        ),
+        *(
+            [committed["logical_digest"]]
+            if committed and committed.get("logical_digest")
+            else []
+        ),
+        *([done["logical_digest"]] if done and done.get("logical_digest") else []),
+    }
+    if current_snapshot not in allowed_snapshots and (
+        current_logical is None or current_logical not in allowed_logical
+    ):
         raise ValueError(
             "inbox_changed: inbox.sqlite changed after the migration; restoring would lose newer writes; inspect it"
         )

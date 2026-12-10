@@ -259,7 +259,13 @@ class CustomScheduleMigrationTests(unittest.TestCase):
         )
         self.assertEqual(
             sorted(p.name for p in backup.iterdir()),
-            ["done.json", "files", "manifest.json"],
+            [
+                "committed.json",
+                "committing.json",
+                "done.json",
+                "files",
+                "manifest.json",
+            ],
         )
 
         # Inspect migrated inbox.sqlite: IDs, revisions, fields, rewrites, audit event.
@@ -295,7 +301,9 @@ class CustomScheduleMigrationTests(unittest.TestCase):
             chase = store.show(ids["chase"])
             self.assertNotIn("follow_up", chase)
             self.assertEqual(chase["repeat"]["miss_policy"], "chase")
-            self.assertTrue(is_habit(chase))
+            self.assertFalse(chase["habit"])
+            self.assertFalse(is_habit(chase))
+            self.assertEqual(chase["category"], "routine")
 
             # Audit row recorded in task_events.
             audit = inbox.db.execute(
@@ -450,6 +458,159 @@ class CustomScheduleMigrationTests(unittest.TestCase):
         (self.root / "profile.md").unlink()
         code2, res2 = self.run_main("migrate")
         self.assertEqual((code2, res2["status"]), (0, "no_runtime"))
+
+    def test_verify_parity_failure_rolls_back_transaction(self):
+        from unittest.mock import patch
+
+        ids = self.seed_legacy_account()
+        with patch.object(
+            migration,
+            "verify_parity",
+            side_effect=ValueError("verification_failed: synthetic parity mismatch"),
+        ):
+            code, res = self.run_main("migrate")
+        self.assertEqual((code, res["error"]), (1, "verification_failed"))
+        # Transaction rolled back: no migrated cu_* tasks in inbox.sqlite and custom.sqlite stays intact.
+        self.assertTrue((self.root / "custom.sqlite").exists())
+        inbox = InboxStore(self.root, write=False)
+        try:
+            self.assertIsNone(
+                inbox.db.execute(
+                    "SELECT 1 FROM tasks WHERE id=?", (ids["gym"],)
+                ).fetchone()
+            )
+            self.assertIsNone(
+                inbox.db.execute(
+                    "SELECT 1 FROM task_events WHERE action='migrate-custom'"
+                ).fetchone()
+            )
+        finally:
+            inbox.close()
+
+    def test_crash_after_commit_before_done_remains_restorable(self):
+        ids = self.seed_legacy_account()
+        code, result = self.run_main("migrate")
+        self.assertEqual((code, result["status"]), (0, "migrated"))
+        backup = Path(result["backup"])
+        # Simulate crash immediately after COMMIT: only committing.json exists (no committed.json or done.json).
+        (backup / "committed.json").unlink()
+        (backup / "done.json").unlink()
+        rcode, rres = self.run_main("restore", str(backup))
+        self.assertEqual((rcode, rres["status"]), (0, "restored"))
+        self.assertTrue((self.root / "custom.sqlite").exists())
+        inbox = InboxStore(self.root, write=False)
+        try:
+            self.assertIsNone(
+                inbox.db.execute(
+                    "SELECT 1 FROM tasks WHERE id=?", (ids["gym"],)
+                ).fetchone()
+            )
+        finally:
+            inbox.close()
+
+    def test_wal_mode_post_migration_write_refuses_restore(self):
+        self.seed_legacy_account()
+        # Enable WAL mode on inbox.sqlite before migration.
+        conn = sqlite3.connect(self.root / "inbox.sqlite")
+        try:
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            self.assertEqual(mode.lower(), "wal")
+            conn.commit()
+        finally:
+            conn.close()
+
+        code, result = self.run_main("migrate")
+        self.assertEqual((code, result["status"]), (0, "migrated"))
+        backup = result["backup"]
+
+        # Keep an open reader + disable autocheckpoint so a new committed write stays ONLY in inbox.sqlite-wal.
+        inbox_main_before = (self.root / "inbox.sqlite").read_bytes()
+        reader = sqlite3.connect(self.root / "inbox.sqlite")
+        try:
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM tasks").fetchone()
+            writer = sqlite3.connect(self.root / "inbox.sqlite")
+            try:
+                writer.execute("PRAGMA wal_autocheckpoint=0")
+                writer.execute(
+                    "UPDATE tasks SET updated_at='2026-10-25T12:00:00+00:00' WHERE rowid=1"
+                )
+                writer.commit()
+            finally:
+                writer.close()
+            # Main DB bytes didn't change, committed write sits in -wal.
+            self.assertTrue((self.root / "inbox.sqlite-wal").exists())
+            self.assertGreater((self.root / "inbox.sqlite-wal").stat().st_size, 0)
+            self.assertEqual(
+                (self.root / "inbox.sqlite").read_bytes(), inbox_main_before
+            )
+        finally:
+            reader.close()
+
+        # restore MUST detect the committed WAL write via consistent snapshot/logical digest and refuse!
+        rcode, rres = self.run_main("restore", backup)
+        self.assertEqual((rcode, rres["error"]), (1, "inbox_changed"))
+        self.assertFalse((self.root / "custom.sqlite").exists())
+        # Confirm the newer WAL write was NOT lost.
+        check = sqlite3.connect(self.root / "inbox.sqlite")
+        try:
+            updated = check.execute(
+                "SELECT updated_at FROM tasks WHERE rowid=1"
+            ).fetchone()[0]
+            self.assertEqual(updated, "2026-10-25T12:00:00+00:00")
+        finally:
+            check.close()
+
+    def test_legacy_one_outstanding_on_nudge_drops_follow_up_cleanly_and_dry_run_validates(
+        self,
+    ):
+        inbox = InboxStore(self.root, write=True)
+        try:
+            nudge_id = inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": "Check weather",
+                    "task": {
+                        "title": "Check weather",
+                        "kind": "nudge",
+                        "timezone": ZONE,
+                        "repeat": {"interval_days": 2, "start": DAY},
+                    },
+                },
+                "ses_legacy",
+                "add-nudge-fu",
+                NOW,
+            )["task_id"]
+            raw = json.loads(
+                inbox.db.execute(
+                    "SELECT data FROM tasks WHERE id=?", (nudge_id,)
+                ).fetchone()[0]
+            )
+            raw["follow_up"] = "one-outstanding"
+            inbox.db.execute(
+                "UPDATE tasks SET data=? WHERE id=?", (json.dumps(raw), nudge_id)
+            )
+            inbox.db.commit()
+        finally:
+            inbox.close()
+
+        dcode, dry = self.run_main("migrate", "--dry-run")
+        self.assertEqual(
+            (dcode, dry["status"], dry["counts"]["follow_up_rewrites"]),
+            (0, "dry_run", 1),
+        )
+        mcode, res = self.run_main("migrate", "--expect", dry["fingerprint"])
+        self.assertEqual((mcode, res["status"]), (0, "migrated"))
+        inbox = InboxStore(self.root, write=False)
+        try:
+            nudge = TaskStore(inbox).show(nudge_id)
+            self.assertEqual(nudge["kind"], "nudge")
+            self.assertNotIn("follow_up", nudge)
+            self.assertNotIn("miss_policy", nudge["repeat"])
+            self.assertFalse(is_habit(nudge))
+        finally:
+            inbox.close()
 
 
 if __name__ == "__main__":

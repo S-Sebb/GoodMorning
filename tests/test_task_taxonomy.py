@@ -346,11 +346,12 @@ class TaxonomyTests(unittest.TestCase):
                 "follow_up": "one-outstanding",
             }
         )["task_id"]
-        # Retired follow_up="one-outstanding" normalizes to repeat.miss_policy="chase" + habit=True.
+        # Retired follow_up="one-outstanding" normalizes to repeat.miss_policy="chase" while preserving habit=False.
         saved = self.tasks.show(identifier)
         self.assertNotIn("follow_up", saved)
         self.assertEqual(saved["repeat"]["miss_policy"], "chase")
-        self.assertTrue(saved["habit"])
+        self.assertFalse(saved["habit"])
+        self.assertEqual(saved["category"], "routine")
         self.tasks.mutate(
             identifier,
             1,

@@ -990,11 +990,19 @@ class CategoryTests(unittest.TestCase):
             + '"',
             markup,
         )
-        # Fixed habit flips cleanly to routine and back; invalid habit combinations are rejected.
+        # Fixed habit flips cleanly to routine and back; flexible repeats allow explicit habit=False.
         self.tasks.mutate(supp, 1, {"habit": False}, "ses_test", "flip-off", NOW)
         self.assertEqual(self.tasks.show(supp)["category"], "routine")
         self.tasks.mutate(supp, 2, {"habit": True}, "ses_test", "flip-on", NOW)
         self.assertEqual(self.tasks.show(supp)["category"], "habit")
+        chore = self.capture(
+            title="Flex chore",
+            timezone=ZONE,
+            repeat={"interval_days": 2, "start": DAY, "miss_policy": "chase"},
+            habit=False,
+        )
+        self.assertEqual(self.tasks.show(chore)["category"], "routine")
+        self.assertFalse(self.tasks.show(chore)["habit"])
         for bad in (
             {"title": "One-off", "planned_date": DAY, "habit": True},
             {
@@ -1004,15 +1012,12 @@ class CategoryTests(unittest.TestCase):
                 "repeat": {"weekdays": [1], "start": DAY},
                 "habit": True,
             },
-            {
-                "title": "Flex",
-                "timezone": ZONE,
-                "repeat": {"interval_days": 2, "start": DAY, "weekly_cap": 3},
-                "habit": False,
-            },
         ):
             with self.assertRaisesRegex(ValueError, "invalid_input"):
                 self.capture(**bad)
+        from goodmorning.records.task_store import DRAFT_FIELDS
+
+        self.assertNotIn("habit", DRAFT_FIELDS)
 
     def test_weekly_tbc_series_shows_each_date_and_converts_once(self):
         identifier = self.draft(

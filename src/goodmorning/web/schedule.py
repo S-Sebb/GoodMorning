@@ -504,7 +504,7 @@ def task_card(task, day=None):
             + ui.ui("Deadline · no workday assigned")
             + "</small>"
         )
-    elif task.get("marker") == "flexible":
+    elif task.get("marker") == "flexible" and task.get("category") == "habit":
         metadata.append(
             '<small class="task-marker is-long">'
             + ui.ui("Flexible habit · moves with what you actually do")
