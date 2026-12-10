@@ -1619,6 +1619,14 @@ class TaskStore:
             (occ_id, task_id, completion_day, rev, "done", ""),
         )
 
+    def _clear_completion_occurrences(self, task_id, new_status="open"):
+        """Clear 'done' occurrences when a one-off task is reopened or cancelled."""
+        self.db.execute(
+            "UPDATE task_occurrences SET revision=revision+1,status=?,detail='' "
+            "WHERE task_id=? AND status='done'",
+            (new_status, task_id),
+        )
+
     def complete_one_off(self, task, now):
         """Mark a non-repeating task done inside an active transaction and stamp its completion day."""
         if task.get("repeat"):
@@ -1636,6 +1644,19 @@ class TaskStore:
         )
         if task["status"] != "done":
             self._stamp_completion_occurrence(task["id"], data.get("timezone", ""), now)
+
+    def reopen_one_off(self, task, now):
+        """Reopen a completed non-repeating task inside an active transaction and clear its 'done' occurrences."""
+        data = {k: v for k, v in task.items() if k in FIELDS}
+        if "time_of_day" in data:
+            data["time_of_day"] = time_of_day(data["time_of_day"])
+        data["status"] = "open"
+        data = validate(data)
+        self.db.execute(
+            "UPDATE tasks SET revision=revision+1,updated_at=?,data=? WHERE id=?",
+            (now, encode(data), task["id"]),
+        )
+        self._clear_completion_occurrences(task["id"], "open")
 
     def apply_complete_day(self, plan, day, now):
         """Apply a plan produced by `plan_complete_day` inside the caller's write transaction."""
@@ -2190,6 +2211,15 @@ class TaskStore:
                     ):
                         self._stamp_completion_occurrence(
                             identifier, merged.get("timezone", ""), now
+                        )
+                    elif (
+                        not merged.get("repeat")
+                        and current["status"] == "done"
+                        and merged["status"] != "done"
+                    ):
+                        self._clear_completion_occurrences(
+                            identifier,
+                            "cancelled" if merged["status"] == "cancelled" else "open",
                         )
             result = {"saved": True, "id": identifier, "revision": expected + 1}
             if day:

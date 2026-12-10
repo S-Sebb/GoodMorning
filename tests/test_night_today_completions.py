@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.briefings import briefing_guides, briefing_job
 from goodmorning.briefings.briefing_job import (
     act,
+    next_step,
     quiet_evening,
 )
 from goodmorning.briefings.briefing_preflight import answer, initialize
@@ -826,6 +827,328 @@ class NightTodayCompletionChannelTests(unittest.TestCase):
             self.assertIn("Historical pre-fix task", all_titles)
         finally:
             inbox.close()
+
+    def test_reopening_or_cancelling_one_off_via_task_or_inbox_update_clears_done_occurrences(
+        self,
+    ):
+        next_day = "2026-10-14"
+        next_now = "2026-10-14T11:00:00+01:00"
+        _, tid_a = self.add_task("Draft proposal", planned_date=self.DAY)
+        _, tid_b = self.add_task("Cancel me later", planned_date=self.DAY)
+        entry_c, tid_c = self.add_task("Book train ticket", planned_date=self.DAY)
+
+        inbox = InboxStore(self.root, write=True)
+        try:
+            store = TaskStore(inbox)
+            # Complete A on Oct 13 -> appears in reported_day(Oct 13)
+            r1 = store.mutate(
+                tid_a,
+                1,
+                {"status": "done", "confirmed_completion": True},
+                "ses_chat",
+                self._key("a-done-13"),
+                self.NOW,
+            )
+            self.assertEqual(
+                [r["id"] for r in routing.reported_day(store, self.DAY)], [tid_a]
+            )
+            # Reopen A via task --update -> cleared from reported_day(Oct 13) and planned_day shows open
+            r2 = store.mutate(
+                tid_a,
+                r1["revision"],
+                {"status": "open"},
+                "ses_chat",
+                self._key("a-reopen"),
+                self.NOW,
+            )
+            self.assertEqual(routing.reported_day(store, self.DAY), [])
+            planned_a = {r["id"]: r for r in routing.planned_day(store, self.DAY)}
+            self.assertEqual(planned_a[tid_a]["status"], "open")
+            # Complete A again on Oct 14 -> stamped on Oct 14, Oct 13 stays empty
+            store.mutate(
+                tid_a,
+                r2["revision"],
+                {"status": "done", "confirmed_completion": True},
+                "ses_chat",
+                self._key("a-done-14"),
+                next_now,
+            )
+            self.assertEqual(routing.reported_day(store, self.DAY), [])
+            self.assertEqual(
+                [r["id"] for r in routing.reported_day(store, next_day)], [tid_a]
+            )
+
+            # Complete B on Oct 13 -> cancel via task --update -> occurrence becomes 'cancelled'
+            rb = store.mutate(
+                tid_b,
+                1,
+                {"status": "done", "confirmed_completion": True},
+                "ses_chat",
+                self._key("b-done"),
+                self.NOW,
+            )
+            store.mutate(
+                tid_b,
+                rb["revision"],
+                {"status": "cancelled"},
+                "ses_chat",
+                self._key("b-cancel"),
+                self.NOW,
+            )
+            self.assertEqual(routing.reported_day(store, self.DAY), [])
+            occ_b = inbox.db.execute(
+                "SELECT status FROM task_occurrences WHERE task_id=?", (tid_b,)
+            ).fetchone()
+            self.assertEqual(occ_b["status"], "cancelled")
+
+            # Complete C via inbox --update on Oct 13 -> reopen via inbox --update -> re-complete Oct 14
+            rc1 = inbox.mutate(
+                "update",
+                {"status": "done", "confirmed_completion": True},
+                "ses_chat",
+                self._key("c-done-13"),
+                self.NOW,
+                identifier=entry_c,
+                revision=1,
+            )
+            self.assertEqual(
+                [r["id"] for r in routing.reported_day(store, self.DAY)], [tid_c]
+            )
+            rc2 = inbox.mutate(
+                "update",
+                {"status": "pending"},
+                "ses_chat",
+                self._key("c-reopen"),
+                self.NOW,
+                identifier=entry_c,
+                revision=rc1["revision"],
+            )
+            self.assertEqual(store.show(tid_c)["status"], "open")
+            self.assertEqual(routing.reported_day(store, self.DAY), [])
+            inbox.mutate(
+                "update",
+                {"status": "done", "confirmed_completion": True},
+                "ses_chat",
+                self._key("c-done-14"),
+                next_now,
+                identifier=entry_c,
+                revision=rc2["revision"],
+            )
+            self.assertEqual(routing.reported_day(store, self.DAY), [])
+            self.assertEqual(
+                {r["id"] for r in routing.reported_day(store, next_day)}, {tid_a, tid_c}
+            )
+        finally:
+            inbox.close()
+
+    def test_future_planned_one_off_completed_early_not_duplicated_in_schedule_week(
+        self,
+    ):
+        future_day = "2026-10-15"
+        _, tid = self.add_task("Prepare slides early", planned_date=future_day)
+        inbox = InboxStore(self.root, write=True)
+        try:
+            store = TaskStore(inbox)
+            store.mutate(
+                tid,
+                1,
+                {"status": "done", "confirmed_completion": True},
+                "ses_chat",
+                self._key("early-done"),
+                self.NOW,
+            )
+            # Shows once on planned_date (Oct 15) as done, NOT duplicated on Oct 13 in Schedule Week
+            oct15 = {
+                r["id"]: r
+                for r in routing.planned_day(store, future_day, flexible=False)
+            }
+            oct13 = {
+                r["id"]: r for r in routing.planned_day(store, self.DAY, flexible=False)
+            }
+            self.assertEqual(oct15[tid]["status"], "done")
+            self.assertNotIn(tid, oct13)
+            # Still appears in reported_day(Oct 13) for Today outcome cards
+            rep = routing.reported_day(store, self.DAY)
+            self.assertEqual(
+                [(r["id"], r["date"], r["status"]) for r in rep],
+                [(tid, self.DAY, "done")],
+            )
+        finally:
+            inbox.close()
+
+    def test_regeneration_after_synthetic_feedback_and_renamed_completed_task(self):
+        from goodmorning.briefings import briefing_preflight
+
+        _, tid = self.add_task("Buy milk", planned_date=self.DAY)
+        schedule.tick(
+            self.app,
+            {
+                "id": tid,
+                "date": self.DAY,
+                "revision": 1,
+                "done": True,
+                "key": "regen_tick_milk_0001",
+            },
+        )
+        # Subcase A: answer() calls _completed_for_day() only once and records feedback_completed_ids
+        job = self.make_gn_job("7" * 32)
+        initialize(self.root, job)
+        real_completed = briefing_preflight._completed_for_day
+        calls = []
+
+        def counted_completed(*args, **kwargs):
+            calls.append(args)
+            return real_completed(*args, **kwargs)
+
+        with patch.object(
+            briefing_preflight, "_completed_for_day", side_effect=counted_completed
+        ):
+            answered = answer(self.root, job, {"details": "No updates today"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(answered["feedback"]["completed"], ["Buy milk"])
+        self.assertEqual(answered["feedback_completed_ids"], [tid])
+
+        # Subcase B: rename completed task -> regeneration reconciles by task_id without duplicating
+        inbox = InboxStore(self.root, write=True)
+        try:
+            TaskStore(inbox).mutate(
+                tid,
+                2,
+                {"title": "Buy oat milk"},
+                "ses_chat",
+                self._key("rename-milk"),
+                self.NOW,
+            )
+        finally:
+            inbox.close()
+        regen_job = {
+            "id": "8" * 32,
+            "date": self.DAY,
+            "kind": "gn",
+            "session": "ses_gn_regen",
+            "state": "running",
+            "created": self.NOW_DT.timestamp(),
+            "replacement": {"hash": "0" * 64},
+        }
+        regen_ctx = initialize(self.root, regen_job, previous=answered)
+        self.assertFalse(regen_ctx["awaiting"])
+        self.assertEqual(regen_ctx["feedback"]["completed"], ["Buy oat milk"])
+
+        # Subcase C: synthetic feedback (no saved: True) still shows check-in form on regeneration after a new task is added
+        synthetic_previous = {
+            "feedback": {
+                "completed": ["Buy oat milk"],
+                "details": "No updates today",
+            }
+        }
+        _, new_open = self.add_task("Call plumber", planned_date=self.DAY)
+        regen_new_job = {
+            "id": "9" * 32,
+            "date": self.DAY,
+            "kind": "gn",
+            "session": "ses_gn_new",
+            "state": "preflight",
+            "created": self.NOW_DT.timestamp(),
+            "replacement": {"hash": "1" * 64},
+        }
+        regen_new_ctx = initialize(
+            self.root, regen_new_job, previous=synthetic_previous
+        )
+        self.assertTrue(regen_new_ctx["awaiting"])
+        self.assertIsNotNone(regen_new_ctx["form"])
+        labels = [
+            opt["label"]
+            for field in regen_new_ctx["form"]["fields"]
+            if field["key"] == "completed"
+            for opt in field["options"]
+        ]
+        self.assertIn("Call plumber", labels)
+
+    def test_today_limit_200_scoped_to_today_and_chunks_over_200_cards(self):
+        from goodmorning.briefings import briefing_document as native
+
+        # Verify --limit 200 is scoped strictly to --section today (never tasks/schedule/attention)
+        ctx = {
+            "document_version": 2,
+            "workflow": "gn",
+            "date": self.DAY,
+            "tomorrow": "2026-10-14",
+            "timezone": "Europe/London",
+            "city": "London, GB",
+            "website_language": "en",
+            "paths": {"cache": str(self.root / "cache")},
+            "feedback": {"completed": [], "details": "Partial progress on report"},
+        }
+        for tag in ("today", "tasks", "schedule", "attention"):
+            cp = {"plan": [[tag, tag.title()]], "outcomes": []}
+            reads = next_step(self.root, "a" * 32, "ses_gn", ctx, cp)["read"]
+            for cmd in reads:
+                if "--section today" in cmd:
+                    self.assertIn("--limit 200", cmd)
+                else:
+                    self.assertNotIn("--limit 200", cmd)
+
+        # Verify with_today_cards chunks >200 outcome rows into valid <=200-row actions blocks
+        fake_rows = [
+            [
+                f"task_{i:016x}",
+                1,
+                f"oc_{i:016x}",
+                self.DAY,
+                "done",
+                f"Task {i}",
+                "",
+            ]
+            for i in range(205)
+        ]
+
+        def fake_reads(commands):
+            cmd = commands[0]
+            if "--offset 200" in cmd:
+                return [
+                    {
+                        "command": cmd,
+                        "exit": 0,
+                        "output": {
+                            "block": ["actions", fake_rows[200:]],
+                            "next_offset": None,
+                        },
+                    }
+                ]
+            return [
+                {
+                    "command": cmd,
+                    "exit": 0,
+                    "output": {
+                        "block": ["actions", fake_rows[:200]],
+                        "next_offset": 200,
+                    },
+                }
+            ]
+
+        cp = {"plan": [["today", "Today"]], "outcomes": []}
+        with patch.object(briefing_job, "run_reads", side_effect=fake_reads):
+            section = briefing_job.with_today_cards(
+                self.root,
+                "a" * 32,
+                "ses_gn",
+                ctx,
+                cp,
+                ["today", [["p", "Huge day."]], "", "Today"],
+            )
+        action_blocks = [b for b in section[1] if b[0] == "actions"]
+        self.assertEqual([len(b[1]) for b in action_blocks], [200, 5])
+        self.assertEqual(section[1][-1], ["p", "Huge day."])
+        # Document validator accepts the chunked section cleanly
+        native.validate(
+            {
+                "v": 2,
+                "greeting": "Big day wrapped up",
+                "opening": "Good evening.",
+                "lang": "en",
+                "sections": [section],
+            }
+        )
 
 
 if __name__ == "__main__":

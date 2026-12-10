@@ -606,7 +606,8 @@ def with_today_cards(runtime, identifier, session, context, checkpoint, section)
         offset = next_offset
     section = without_cards(section)
     if rows:
-        section[1].insert(0, ["actions", rows])
+        chunks = [["actions", rows[i : i + 200]] for i in range(0, len(rows), 200)]
+        section[1][:0] = chunks
     return section
 
 
@@ -1514,7 +1515,8 @@ def act(runtime, identifier, session, action, payload=None):
             prepared = {
                 k: v
                 for k, v in context.items()
-                if k not in ("form", "browser_answer", "awaiting")
+                if k
+                not in ("form", "browser_answer", "awaiting", "feedback_completed_ids")
             }
             if context.get("feedback"):
                 prepared["feedback"] = {**context["feedback"], "date": context["date"]}

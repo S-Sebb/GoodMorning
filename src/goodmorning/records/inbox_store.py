@@ -591,6 +591,18 @@ class InboxStore:
                         tasks = TaskStore(self)
                         task = tasks.show(current["task_ids"][0])
                         tasks.complete_one_off(task, now)
+                    elif (
+                        current["kind"] == "todo"
+                        and current["status"] == "done"
+                        and payload.get("status") == "pending"
+                        and len(current["task_ids"]) == 1
+                    ):
+                        from .task_store import TaskStore
+
+                        tasks = TaskStore(self)
+                        task = tasks.show(current["task_ids"][0])
+                        if not task["repeat"] and task["status"] == "done":
+                            tasks.reopen_one_off(task, now)
                     updates = {
                         k: encode(v) if k == "questions" else v
                         for k, v in payload.items()

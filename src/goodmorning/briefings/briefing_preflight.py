@@ -444,28 +444,63 @@ def initialize(runtime, job, previous=None):
             )
     context["awaiting"] = bool(fields)
     if job["kind"] == "gn" and not context["awaiting"]:
-        reported_titles = [
-            title for _, title in _completed_for_day(runtime, job["date"])
-        ]
+        reported_pairs = _completed_for_day(runtime, job["date"])
         if context.get("feedback"):
-            existing = list(context["feedback"].get("completed") or [])
-            if reported_titles:
-                merged = list(existing)
-                existing_counts = {}
-                for title in existing:
-                    existing_counts[title] = existing_counts.get(title, 0) + 1
-                reported_counts = {}
-                for title in reported_titles:
-                    reported_counts[title] = reported_counts.get(title, 0) + 1
-                    if reported_counts[title] > existing_counts.get(title, 0):
-                        merged.append(title)
-                context["feedback"]["completed"] = merged
-        elif reported_titles:
+            existing_titles = list(context["feedback"].get("completed") or [])
+            existing_ids = list((previous or {}).get("feedback_completed_ids") or [])
+            if reported_pairs:
+                if len(existing_ids) == len(existing_titles) and any(existing_ids):
+                    reported_by_id = dict(reported_pairs)
+                    merged_pairs = []
+                    seen_ids = set()
+                    untagged_counts = {}
+                    for tid, old_title in zip(existing_ids, existing_titles):
+                        if tid:
+                            merged_pairs.append(
+                                (tid, reported_by_id.get(tid, old_title))
+                            )
+                            seen_ids.add(tid)
+                        else:
+                            merged_pairs.append(("", old_title))
+                            untagged_counts[old_title] = (
+                                untagged_counts.get(old_title, 0) + 1
+                            )
+                    for tid, live_title in reported_pairs:
+                        if tid in seen_ids:
+                            continue
+                        if untagged_counts.get(live_title, 0) > 0:
+                            untagged_counts[live_title] -= 1
+                            continue
+                        merged_pairs.append((tid, live_title))
+                        seen_ids.add(tid)
+                    context["feedback"]["completed"] = [
+                        title for _, title in merged_pairs
+                    ]
+                    context["feedback_completed_ids"] = [tid for tid, _ in merged_pairs]
+                else:
+                    merged_titles = list(existing_titles)
+                    merged_ids = [""] * len(existing_titles)
+                    unmatched_counts = {}
+                    for title in existing_titles:
+                        unmatched_counts[title] = unmatched_counts.get(title, 0) + 1
+                    for tid, live_title in reported_pairs:
+                        if unmatched_counts.get(live_title, 0) > 0:
+                            unmatched_counts[live_title] -= 1
+                        else:
+                            merged_titles.append(live_title)
+                            merged_ids.append(tid)
+                    context["feedback"]["completed"] = merged_titles
+                    context["feedback_completed_ids"] = merged_ids
+            elif existing_ids:
+                context["feedback_completed_ids"] = existing_ids
+        elif reported_pairs:
+            # No `saved: True`: this is synthetic read-through from earlier completions,
+            # so a regeneration after adding a new open task still shows the check-in form.
             context["feedback"] = {
-                "completed": reported_titles,
+                "completed": [title for _, title in reported_pairs],
                 "details": "No updates today",
-                "saved": True,
             }
+            context["feedback_completed_ids"] = [tid for tid, _ in reported_pairs]
     if any(field.get("tidy") for field in fields):
         from goodmorning.records.inbox_store import InboxStore, stamp
         from goodmorning.records.task_store import TaskStore
@@ -887,18 +922,16 @@ def answer(runtime, job, value):
                 raise PreflightConflictError(
                     "The daily plan changed; reconcile feedback before continuing"
                 )
-        all_completed = list(finished)
-        seen_ids = set(finished_ids)
-        for tid, title in _completed_for_day(runtime, job["date"]):
-            if tid not in seen_ids:
-                all_completed.append(title)
-                seen_ids.add(tid)
+        all_completed_pairs = [
+            (tid or "", title) for tid, title in finished_pairs
+        ] + earlier_completed
         context["feedback"] = {
-            "completed": all_completed,
+            "completed": [title for _, title in all_completed_pairs],
             "details": details,
             "saved": True,
             **({"progress": progress} if progress else {}),
         }
+        context["feedback_completed_ids"] = [tid for tid, _ in all_completed_pairs]
         context["daily"]["sha256"] = receipt["sha256"]
         for task in context.get("feedback_tasks", context["daily"]["tasks"]):
             if task["id"] in complete:

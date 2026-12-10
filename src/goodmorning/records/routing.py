@@ -678,7 +678,7 @@ def planned_day(store, day, completed=True, chase=False, *, flexible=True):
         if (
             not task["repeat"]
             and task["planned_date"]
-            and task["planned_date"] < day
+            and task["planned_date"] != day
             and not (chase and chasing(task, day))
             and occ["status"] in ("done", "open")
         ):
