@@ -139,13 +139,18 @@ Takes one change per call: `{"setting":NAME,"value":VALUE}` (behavior & wording 
 
 - `avatar`: `f1`, `f2`, `m1`, `m2`, or `custom` (after upload).
 - `avatar_upload`: `{"variant":"day|night|profile","source":PATH}` (PATH attached to this message).
+- `timezone`: canonical IANA time zone (e.g. `Europe/London`, `Asia/Shanghai`, `America/New_York`, `UTC`).
 - `language`: `en`, `zh-CN`; `style`: `soft`, `pixel`; `widget_theme`: `clock`, `phone`, `day`, `night`.
 - `day_scheme`: `classic`, `warm`, `morning-sky`, `first-light`, `grass-block`, `picnic`.
 - `night_scheme`: `classic`, `starry`, `city-lights`, `midnight-violet`, `grass-block`, `picnic`.
 - `notifications`: only changed keys from `briefing`, `waiting`, `chat`, `events`, `gm`, `gn` (bool), `gm_time`, `gn_time` (`"HH:MM"`), `lead` (`5`, `10`, `15`, `30`, `60`).
 - `notifications_here`: `"off"`; `device_notifications_off` / `unlink_phone`: device/phone name as user says it.
 - `link_phone`: 8-char code typed by user in their message/answer; `sign_out`: `true`.
-- `open`: `appearance`, `notifications`, `phones`, `account`, `password`, `avatar`, `download`.
+- `open`: `appearance`, `notifications`, `phones`, `account`, `password`, `avatar`, `timezone`, `download`.
+
+```json settings
+{"setting":"timezone","value":"Asia/Tokyo"}
+```
 
 ```json settings
 {"setting":"night_scheme","value":"city-lights"}

@@ -247,6 +247,13 @@ function refreshBriefing() {
 }
 document.addEventListener('briefing:updated', refreshBriefing);
 document.addEventListener('website:language', refreshBriefing);
+document.addEventListener('secretary:timezone', event => {
+  const zone = event.detail?.timezone;
+  if (typeof zone === 'string' && zone && document.body.hasAttribute('data-zone')) {
+    document.body.dataset.zone = zone;
+    markNext();
+  }
+});
 refreshBriefing();
 // The app's News widget opens ?section=news: start at that kind of section, as its own anchor would.
 const asked = new URLSearchParams(location.search).get('section');

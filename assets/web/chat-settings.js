@@ -12,12 +12,12 @@ const goodmorningSettings = (() => {
   const NAMES = {style: 'Style', day_scheme: 'Day color scheme', night_scheme: 'Night color scheme', language: 'Website language',
     widget_theme: 'Widget theme', notifications: 'Notification choices', notifications_here: 'Notifications on this device',
     device_notifications_off: 'Turn off notifications', link_phone: 'Link a phone', unlink_phone: 'Unlink a phone',
-    sign_out: 'Sign out', open: 'Open', avatar: 'Secretary avatar', avatar_upload: 'Secretary avatar'};
+    sign_out: 'Sign out', open: 'Open', avatar: 'Secretary avatar', avatar_upload: 'Secretary avatar', timezone: 'Time zone'};
   const VALUES = {soft: 'Soft', pixel: 'Pixel', classic: 'Classic', warm: 'Warm', 'morning-sky': 'Morning Sky', 'first-light': 'First Light',
     'grass-block': 'Grass Block', picnic: 'Picnic', starry: 'Starry', 'city-lights': 'City Lights', 'midnight-violet': 'Midnight Violet',
     clock: 'Day and night by the clock', phone: 'Follow the phone’s dark mode', day: 'Always the day scheme', night: 'Always the night scheme',
     appearance: 'Appearance', notifications: 'Notifications', phones: 'Phones', account: 'Account', password: 'Change password',
-    avatar: 'Secretary avatar', download: 'Download the Android app', off: 'Off', custom: 'Your upload'};
+    avatar: 'Secretary avatar', timezone: 'Time zone', download: 'Download the Android app', off: 'Off', custom: 'Your upload'};
   const NOT_CHANGED = 'Not changed. Ask again here, or use the pop-up.';
   const MISSING = 'This setting isn’t available on this page.';
 
@@ -41,9 +41,29 @@ const goodmorningSettings = (() => {
     try { sessionStorage.setItem(resultsKey(chat), JSON.stringify(all)); } catch { /* Shown until reload. */ }
   }
 
+  const AREAS = ['Africa', 'America', 'Antarctica', 'Arctic', 'Asia', 'Atlantic', 'Australia', 'Europe', 'Indian', 'Pacific'];
+  function timezoneText(zone) {
+    if (typeof zone !== 'string' || !zone) return '';
+    let place = 'UTC';
+    if (zone !== 'UTC') {
+      const slash = zone.indexOf('/');
+      const area = slash > 0 ? zone.slice(0, slash) : '';
+      const rest = slash > 0 && AREAS.includes(area) ? zone.slice(slash + 1) : zone;
+      place = rest.replaceAll('_', ' ').replaceAll('/', ' / ');
+    }
+    try {
+      const part = new Intl.DateTimeFormat('en-US', {timeZone: zone, timeZoneName: 'longOffset'})
+        .formatToParts(new Date()).find(entry => entry.type === 'timeZoneName')?.value || '';
+      if (part === 'GMT') return `UTC+00:00 · ${place}`;
+      if (part.startsWith('GMT')) return `${part.replace(/^GMT/, 'UTC').replace('-', '−')} · ${place}`;
+    } catch { /* Fall back to friendly place name when Intl lacks this zone. */ }
+    return place;
+  }
+
   const label = text => text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, '');
   function valueText(setting, value) {
     if (setting === 'language') return {en: 'English', 'zh-CN': '简体中文'}[value] || value;
+    if (setting === 'timezone') return timezoneText(value);
     if (setting === 'avatar') return /^[fm][12]$/.test(value) ? t('Avatar {number}', {number: ['f1', 'f2', 'm1', 'm2'].indexOf(value) + 1}) : t(VALUES[value] || value);
     if (setting === 'avatar_upload') return t({day: 'Scene · day', night: 'Scene · night', profile: 'Profile'}[value.variant]);
     if (setting === 'notifications') return '';
@@ -199,8 +219,9 @@ const goodmorningSettings = (() => {
       // The download now lives on the briefing pages' app card, not in a pop-up, so this starts it directly.
       if (value === 'download') { location.assign('/app/download'); return; }
       const targets = {appearance: '#color-scheme-form', notifications: '#notification-form', phones: '#app-link-form', account: '#language-form',
-        password: 'a[href="/password"]', avatar: '#avatar-settings'};
+        password: 'a[href="/password"]', avatar: '#avatar-settings', timezone: '#account-timezone'};
       const target = $(targets[value]);
+      if (value === 'timezone' && target && !shown(target)) await until(() => shown(target), 5000);
       if (!shown(target) || !reveal(target)) throw new Error(t(MISSING));
       return;
     }
@@ -210,6 +231,7 @@ const goodmorningSettings = (() => {
   // Each change waits for the one before it, so controls that save asynchronously never drop one.
   let queue = Promise.resolve();
   const running = new Set();
+  const syncedTimezones = new Set();
   const cards = new Map();
   function run(chat, action, tap) {
     const id = chat + ':' + action.seq;
@@ -292,7 +314,17 @@ const goodmorningSettings = (() => {
   function update(chat, messages, state) {
     if (!chat) return;
     states.set(chat, state);
-    for (const item of messages) if (item.action?.target === 'setting') card(chat, item);
+    for (const item of messages) {
+      if (item.action?.target !== 'setting') continue;
+      card(chat, item);
+      if (item.action.setting === 'timezone' && item.action.state === 'saved' && turns.has(item.from_turn)) {
+        const id = chat + ':' + item.action.seq;
+        if (!syncedTimezones.has(id)) {
+          syncedTimezones.add(id);
+          document.dispatchEvent(new CustomEvent('secretary:timezone', {detail: {timezone: item.action.value, source: 'chat'}}));
+        }
+      }
+    }
     if (!finished(chat)) return;
     for (const item of messages) {
       const action = item.action;

@@ -351,6 +351,27 @@ function scheduleChatTheme() {
   updateChatTheme();
   themeTimer = setTimeout(scheduleChatTheme, 60000 - Date.now() % 60000);
 }
+function formatHistoryTime(started) {
+  return new Intl.DateTimeFormat(document.documentElement.lang || 'en', {
+    timeZone: chatConfig.timezone || undefined,
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(started);
+}
+
+function refreshHistoryTimes() {
+  document.querySelectorAll('#chat-history .history-time').forEach(node => {
+    if (node.title) node.textContent = formatHistoryTime(new Date(node.title));
+  });
+}
+
+document.addEventListener('secretary:timezone', event => {
+  const zone = event.detail?.timezone;
+  if (typeof zone === 'string' && zone && zone !== chatConfig.timezone) {
+    chatConfig.timezone = zone;
+    scheduleChatTheme();
+    refreshHistoryTimes();
+  }
+});
 
 function applySecretaryName() {
   const heading = document.querySelector('#secretary-heading');
@@ -779,6 +800,7 @@ async function fetchHistoryList() {
   if (typeof result.timezone === 'string' && result.timezone !== chatConfig.timezone) {
     chatConfig.timezone = result.timezone;
     scheduleChatTheme();
+    document.dispatchEvent(new CustomEvent('secretary:timezone', {detail: {timezone: result.timezone, source: 'chat'}}));
   }
   if (typeof result.secretary_name === 'string' && result.secretary_name && result.secretary_name !== secretaryName) {
     secretaryName = result.secretary_name;
@@ -802,8 +824,7 @@ async function fetchHistoryList() {
     }
     if (typeof item.created === 'number') {
       const started = new Date(item.created * 1000);
-      const when = make('small', new Intl.DateTimeFormat(document.documentElement.lang || 'en', {timeZone: chatConfig.timezone || undefined,
-        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false}).format(started), 'history-time');
+      const when = make('small', formatHistoryTime(started), 'history-time');
       when.title = started.toISOString();
       meta.append(when);
     }

@@ -404,6 +404,18 @@ def page(source, csrf, return_to="/", avatars=False):
         '<p class="notification-note">Turn off notifications on a device you no longer use.</p>'
         '<ul id="notification-device-list"></ul><span id="notification-devices-feedback" role="status"></span></section>'
     )
+    # timezone.js reveals this once /api/timezone confirms an initialized profile.
+    timezone_form = (
+        (
+            '<form id="timezone-form" class="language-toolbar" hidden>'
+            '<label for="account-timezone">Time zone</label>'
+            '<select id="account-timezone" name="timezone"></select>'
+            '<button id="timezone-device" type="button" hidden></button>'
+            '<span id="timezone-feedback" role="status"></span></form>'
+        )
+        if avatars or account
+        else ""
+    )
     # avatar.js fills in the choices and reveals the picker once the account's avatars load.
     avatar = (
         (
@@ -458,11 +470,17 @@ def page(source, csrf, return_to="/", avatars=False):
                 PERSON,
                 "Account",
                 "On every device you sign in on",
-                language_form + avatar + account,
+                language_form + timezone_form + avatar + account,
             )
         )
     else:
-        menus = menu("prefs", GEAR, "Settings", "", language_form + appearance + avatar)
+        menus = menu(
+            "prefs",
+            GEAR,
+            "Settings",
+            "",
+            language_form + timezone_form + appearance + avatar,
+        )
     # The update pill is in the page from the start, so the top row doesn't shift when update.js finds the notes.
     controls = (
         '<div class="toolbar-row">'
@@ -475,6 +493,12 @@ def page(source, csrf, return_to="/", avatars=False):
         source = source.replace(
             "</head>",
             '<link rel="stylesheet" href="/avatar.css"><script src="/avatar.js" defer></script></head>',
+            1,
+        )
+    if timezone_form and "/timezone.js" not in source:
+        source = source.replace(
+            "</head>",
+            '<script src="/timezone.js" defer></script></head>',
             1,
         )
     if 'id="language-form"' not in source:
