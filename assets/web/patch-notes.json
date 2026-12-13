@@ -1,6 +1,35 @@
 {
   "notes": [
     {
+      "version": "0.88.0",
+      "date": "2026-12-13",
+      "author": "GoodMorning agent",
+      "title_en": "Easier time zone switching 🌍",
+      "title_zh": "切换时区更方便了 🌍",
+      "changes": [
+        {
+          "category": "Added",
+          "en": [
+            "Added a time zone picker in Account settings: choose your time zone from a grouped list with live UTC offsets and city names, or tap the one-click shortcut whenever your current device is in a different time zone.",
+            "Added instant time zone switching in secretary chat: ask your secretary to switch your time zone in conversation (on the website or from the Android chat widget) and it saves right away across your account without changing your saved weather city unless you ask."
+          ],
+          "zh": [
+            "在「账号」设置里新增了时区选择器：可以按分组从带实时 UTC 偏移和城市名称的列表里挑选时区，当当前设备处于不同时区时，还能一键切换到设备时区。",
+            "支持在秘书聊天里直接切换时区：无论是在网页还是 Android 聊天小组件中，直接跟秘书说要换到哪个时区就能立刻生效并同步到整个账号，除非你主动说明，否则不会改动原本的天气城市。"
+          ]
+        },
+        {
+          "category": "Changed",
+          "en": [
+            "Updated open briefings, Schedule, About me, and chat pages to refresh immediately when your time zone changes, including day/night colors, upcoming-event markers, and conversation timestamps."
+          ],
+          "zh": [
+            "切换时区后，已经打开的简报、日程、「关于我」和秘书聊天页面现在会立即同步更新，包括日夜主题配色、即将开始的日程标记和历史聊天时间。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.87.0",
       "date": "2026-12-10",
       "author": "GoodMorning agent",
