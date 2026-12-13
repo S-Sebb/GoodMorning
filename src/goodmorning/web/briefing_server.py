@@ -51,6 +51,7 @@ from . import about_me, app_briefings, ideas, letters, quick_chat, schedule
 from . import color_schemes as site_colors
 from . import language as ui
 from . import models as site_models
+from . import timezones as site_timezones
 from .activity import ACTIVITY_PATH
 from .activity import snapshot as activity_snapshot
 from .avatar_images import (
@@ -329,7 +330,6 @@ class Chamber:
 class BrowserApp:
     def __init__(self, runtime, chamber=None, now=None, *, preflight=False):
         self.runtime = runtime.resolve()
-        self.zone = profile_fields(runtime).get("timezone")
         self.chamber, self.now = chamber, now
         self.preflight = preflight
         self.csrf = secrets.token_urlsafe(32)
@@ -396,11 +396,40 @@ class BrowserApp:
         except FileNotFoundError:
             return None
 
+    @property
+    def zone(self):
+        return self.profile().get("timezone")
+
     def today(self):
-        self.zone = self.profile().get("timezone")
-        if not self.zone:
+        zone = self.zone
+        if not zone:
             raise ValueError("Initialize your profile timezone first")
-        return briefing_day(self.zone, self.now() if self.now else None)
+        return briefing_day(zone, self.now() if self.now else None)
+
+    def timezone_settings(self):
+        initialized, current = site_timezones.read_timezone(self.runtime)
+        if not initialized:
+            return {"initialized": False, "timezone": None}
+        common, zones = site_timezones.list_zones(
+            current, self.now() if self.now else None
+        )
+        return {
+            "initialized": True,
+            "timezone": current,
+            "common": common,
+            "zones": zones,
+        }
+
+    def set_timezone(self, value):
+        with self.lock:
+            saved = site_timezones.write_timezone(self.runtime, value)
+            self.profile_cache = None
+        now = self.now() if self.now else None
+        return {
+            "timezone": saved,
+            "date": briefing_day(saved, now),
+            **clock_theme(saved, now),
+        }
 
     def avatar(self):
         return read_avatar(self.runtime)
@@ -774,6 +803,7 @@ class BrowserApp:
                 json.dumps(self.avatar_sources(), sort_keys=True),
                 self.profile().get("secretary_name"),
                 self.profile().get("gender"),
+                self.zone,
                 current_job and (current_job["id"], current_job["state"]),
             )
             with self.lock:
@@ -2239,6 +2269,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(site_colors.current())
                 if path == "/api/avatar":
                     return self.respond(app.avatar_settings())
+                if path == "/api/timezone":
+                    return self.respond(app.timezone_settings(), compress=True)
                 avatar_image = re.fullmatch(
                     r"/api/avatar/image/([a-f0-9]{64})\.png", path
                 )
@@ -2722,6 +2754,15 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     if set(body) != {"avatar"}:
                         raise ValueError("Choose a secretary avatar")
                     return self.respond({"avatar": app.set_avatar(body["avatar"])})
+                if path == "/api/timezone":
+                    if not isinstance(body, dict) or set(body) != {"timezone"}:
+                        return self.respond(
+                            {"error": site_timezones.INVALID_MESSAGE}, 400
+                        )
+                    try:
+                        return self.respond(app.set_timezone(body["timezone"]))
+                    except ValueError as error:
+                        return self.respond({"error": str(error)}, 400)
                 chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})/messages", path)
                 if chat:
                     return self.respond(

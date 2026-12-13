@@ -5,7 +5,7 @@ Profile lines in `RUNTIME/profile.md` use `key: "value"` (`""` clears). Edit ONL
 ## Core profile & preferences
 
 - **Names (`secretary_name`, `user_name`):** 1–30 chars, >=1 letter/number, no control chars; ask only if spelling is unclear; `""` `user_name` greets unnamed; apply immediately.
-- **Location ("I moved"):** confirm `"City, Province/State, CC"`, `region` (`"mainland-china"` or `"global"`), ask if `timezone` changed, verify weather if authorized. `news_country` stays independent.
+- **Location ("I moved"):** confirm `"City, Province/State, CC"`, `region` (`"mainland-china"` or `"global"`), ask if `timezone` changed (use `settings` in `docs/settings.md` to switch `timezone`), verify weather if authorized. `news_country` stays independent. For switching `timezone` alone (e.g. while traveling), use `settings` (`docs/settings.md`) and leave `city`/weather untouched unless the user also moved or asked to update their city.
 - **News:** categories are fixed (AI, world, national), none can be turned off. If asked to favor/drop a topic, say briefings cannot follow topic preferences, offer country/outlet settings, save nothing. Bundled national feeds: `US`, `GB`, `CA`, `AU`, `CN` (`news_country` primary, `news_additional_countries` comma-separated). Custom country feeds need an owner/admin-supplied full feed config (`--sources PATH`, NOT a merge overlay) set via `news_sources_path`.
 - **Birthday (`birthday`):** `"MM-DD"` only (never year/age; `""` clears). User's own birthday lives here, never in calendar. Morning briefing opens with a birthday card (also on About me).
 - **Gender (`gender`):** `woman`, `man`, `unspecified` — only picks About me icon in page bar. Save only as stated; never infer or use elsewhere.

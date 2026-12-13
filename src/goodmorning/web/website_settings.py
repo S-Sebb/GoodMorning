@@ -34,6 +34,7 @@ from goodmorning.runtime_files import atomic_text, runtime_lock, secretary_path
 from goodmorning.web import color_schemes
 from goodmorning.web.avatar_images import MAX_AVATAR_BYTES, VARIANTS, save_image
 from goodmorning.web.briefing_chat import AVATAR_IDS, write_avatar
+from goodmorning.web.timezones import validate_timezone, write_timezone
 
 FILE = "website-settings-requests.json"
 KEEP_SECONDS = (
@@ -53,8 +54,11 @@ POP_UPS = (
     "account",
     "password",
     "avatar",
+    "timezone",
     "download",
 )
+# Saved directly in the account's runtime; applies everywhere at once (web, local viewer, widget).
+ACCOUNT = ("avatar", "avatar_upload", "timezone")
 # Applied only when the user taps the card's button.
 TAP = ("link_phone", "unlink_phone", "sign_out")
 # Stored by the gateway, which applies them for a turn sent from the chat widget, each only on the
@@ -290,13 +294,18 @@ def change(runtime, session, key, request):
             "password_self_service: never change a password; guide the user to Account → Change password, "
             'optionally with {"setting":"open","value":"password"}'
         )
-    if setting not in ("avatar", "avatar_upload", *PAGE):
-        raise ValueError(
-            "unknown_setting: one of " + ", ".join(("avatar", "avatar_upload", *PAGE))
-        )
+    if setting not in (*ACCOUNT, *PAGE):
+        raise ValueError("unknown_setting: one of " + ", ".join((*ACCOUNT, *PAGE)))
     chat, turn = dispatched_turn(runtime, session)
     target = None
-    if setting in PAGE:
+    if setting == "timezone":
+        try:
+            value = validate_timezone(value)
+        except ValueError:
+            raise ValueError(
+                "invalid_value: timezone must be a canonical IANA time zone such as Europe/London or Asia/Shanghai"
+            ) from None
+    elif setting in PAGE:
         value = PAGE[setting](value)
         if turn.get("source") == "widget" and setting not in WIDGET:
             raise ValueError(
@@ -345,6 +354,15 @@ def change(runtime, session, key, request):
             )
         elif setting == "avatar_upload":
             stored = avatar_upload(runtime, turn, value)
+        elif setting == "timezone":
+            try:
+                stored = write_timezone(runtime, value)
+            except ValueError as error:
+                raise ValueError(
+                    "profile_uninitialized: finish setup before changing the time zone"
+                    if "Initialize" in str(error)
+                    else f"invalid_value: {error}"
+                ) from None
         entry = {
             "seq": data["next"],
             "at": datetime.now().astimezone().isoformat(),
@@ -375,7 +393,7 @@ def receipt(entry, repeated=False):
     }
     if repeated:
         result["repeated"] = True
-    if setting.startswith("avatar"):
+    if setting in ACCOUNT:
         return result | {"applies": "account"}
     if entry.get("source") == "widget":
         return result | {
@@ -431,7 +449,7 @@ def state(entry, now=None):
     is used only once the gateway's write succeeded; claimed without that it is still applying,
     and failed once the gateway gave up or the claim window passed."""
     late = (now or time.time()) - entry["created"] > CLAIM_SECONDS
-    if entry["setting"].startswith("avatar"):
+    if entry["setting"] in ACCOUNT:
         return "saved"
     if entry.get("source") == "widget" and entry.get("claimed"):
         if entry.get("applied"):
@@ -494,7 +512,7 @@ def claim(runtime, chat, seq, body, finished):
         if (
             entry is None
             or entry["setting"] != body["setting"]
-            or entry["setting"].startswith("avatar")
+            or entry["setting"] in ACCOUNT
         ):
             raise ValueError("Unknown settings request")
         if not entry.get("page") or not hmac.compare_digest(

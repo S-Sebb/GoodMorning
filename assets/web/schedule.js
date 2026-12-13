@@ -277,6 +277,7 @@ document.addEventListener('visibilitychange', () => {
 // Server-worded labels (dates in rows, repeat rules) come back in the new language.
 let scheduleApplying = false;
 document.addEventListener('website:language', () => { scheduleStatus(); if (!scheduleApplying) refreshSchedule(); });
+document.addEventListener('secretary:timezone', () => { if (!scheduleApplying) refreshSchedule(); });
 if (scheduleConfig.ready) rememberScheduleView(scheduleConfig.mode);
 enableTicks();
 scheduleDay();

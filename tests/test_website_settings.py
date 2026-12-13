@@ -15,6 +15,7 @@ from unittest.mock import patch
 from support import TEMP_ROOT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from goodmorning.runtime_files import profile_fields
 from goodmorning.web import website_settings
 from goodmorning.web.briefing_chat import read_avatar
 from goodmorning.web.chat_actions import action_history, read_changes
@@ -430,6 +431,76 @@ class WebsiteSettingsTests(unittest.TestCase):
         placed = action_history(messages, changes, turns, 1.0)
         self.assertEqual(
             [entry["id"] for entry in placed], ["u1", "u2", changes[0]["id"], "u3"]
+        )
+
+    def test_timezone_saves_immediately_across_web_and_widget_with_idempotency(self):
+        # Without profile.md, timezone change refuses cleanly.
+        code, receipt = self.helper({"setting": "timezone", "value": "Asia/Tokyo"})
+        self.assertEqual((code, receipt["error"]), (1, "profile_uninitialized"))
+
+        (self.root / "profile.md").write_text(
+            'city: "London, GB"\ntimezone: "Europe/London"\nnews_country: "GB"\n'
+        )
+        # Invalid/non-IANA values are rejected before writing.
+        for bad in ("", "EST", "UTC+8", "US/Eastern", "Mars/Olympus", 42):
+            code, receipt = self.helper({"setting": "timezone", "value": bad})
+            self.assertEqual((code, receipt["error"]), (1, "invalid_value"), bad)
+        self.assertEqual(profile_fields(self.root)["timezone"], "Europe/London")
+
+        # Valid IANA timezone saves atomically with applies: "account" and preserves city.
+        code, receipt = self.helper(
+            {"setting": "timezone", "value": "Asia/Tokyo"}, key="tz-1"
+        )
+        self.assertEqual(
+            (code, receipt["applies"], receipt["value"]), (0, "account", "Asia/Tokyo")
+        )
+        self.assertEqual(profile_fields(self.root)["timezone"], "Asia/Tokyo")
+        self.assertEqual(profile_fields(self.root)["city"], "London, GB")
+
+        # Repeated request-key is idempotent; reusing key for another zone is refused.
+        code, again = self.helper(
+            {"setting": "timezone", "value": "Asia/Tokyo"}, key="tz-1"
+        )
+        self.assertEqual(
+            (code, again["repeated"], again["id"]), (0, True, receipt["id"])
+        )
+        code, conflict = self.helper(
+            {"setting": "timezone", "value": "America/New_York"}, key="tz-1"
+        )
+        self.assertEqual((code, conflict["error"]), (1, "request_key_reused"))
+        self.assertEqual(profile_fields(self.root)["timezone"], "Asia/Tokyo")
+
+        # Already-saved account setting cannot be claimed by a page.
+        with self.assertRaisesRegex(ValueError, "Unknown settings request"):
+            self.claim(receipt["id"], setting="timezone")
+
+        # Action history emits a saved receipt card.
+        changes, unavailable = read_changes(self.root, SESSION)
+        self.assertFalse(unavailable)
+        self.assertEqual(
+            (
+                changes[-1]["action"]["setting"],
+                changes[-1]["action"]["value"],
+                changes[-1]["action"]["state"],
+            ),
+            ("timezone", "Asia/Tokyo", "saved"),
+        )
+
+        # Android chat widget saves timezone immediately too (unlike page-only settings).
+        chats(self.root, [turn("w1", source="widget", page=None)])
+        code, widget_receipt = self.helper(
+            {"setting": "timezone", "value": "America/New_York"}, key="tz-widget"
+        )
+        self.assertEqual((code, widget_receipt["applies"]), (0, "account"))
+        self.assertEqual(profile_fields(self.root)["timezone"], "America/New_York")
+
+        # open: timezone is valid on web, refused on widget.
+        code, open_widget = self.helper({"setting": "open", "value": "timezone"})
+        self.assertEqual((code, open_widget["error"]), (1, "widget_source"))
+        chats(self.root, [turn("t1")])
+        code, open_web = self.helper({"setting": "open", "value": "timezone"})
+        self.assertEqual(
+            (code, open_web["applies"], open_web["value"]), (0, "this_page", "timezone")
         )
 
 

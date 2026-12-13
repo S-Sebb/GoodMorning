@@ -12,12 +12,12 @@ const goodmorningSettings = (() => {
   const NAMES = {style: 'Style', day_scheme: 'Day color scheme', night_scheme: 'Night color scheme', language: 'Website language',
     widget_theme: 'Widget theme', notifications: 'Notification choices', notifications_here: 'Notifications on this device',
     device_notifications_off: 'Turn off notifications', link_phone: 'Link a phone', unlink_phone: 'Unlink a phone',
-    sign_out: 'Sign out', open: 'Open', avatar: 'Secretary avatar', avatar_upload: 'Secretary avatar'};
+    sign_out: 'Sign out', open: 'Open', avatar: 'Secretary avatar', avatar_upload: 'Secretary avatar', timezone: 'Time zone'};
   const VALUES = {soft: 'Soft', pixel: 'Pixel', classic: 'Classic', warm: 'Warm', 'morning-sky': 'Morning Sky', 'first-light': 'First Light',
     'grass-block': 'Grass Block', picnic: 'Picnic', starry: 'Starry', 'city-lights': 'City Lights', 'midnight-violet': 'Midnight Violet',
     clock: 'Day and night by the clock', phone: 'Follow the phone’s dark mode', day: 'Always the day scheme', night: 'Always the night scheme',
     appearance: 'Appearance', notifications: 'Notifications', phones: 'Phones', account: 'Account', password: 'Change password',
-    avatar: 'Secretary avatar', download: 'Download the Android app', off: 'Off', custom: 'Your upload'};
+    avatar: 'Secretary avatar', timezone: 'Time zone', download: 'Download the Android app', off: 'Off', custom: 'Your upload'};
   const NOT_CHANGED = 'Not changed. Ask again here, or use the pop-up.';
   const MISSING = 'This setting isn’t available on this page.';
 
@@ -199,8 +199,9 @@ const goodmorningSettings = (() => {
       // The download now lives on the briefing pages' app card, not in a pop-up, so this starts it directly.
       if (value === 'download') { location.assign('/app/download'); return; }
       const targets = {appearance: '#color-scheme-form', notifications: '#notification-form', phones: '#app-link-form', account: '#language-form',
-        password: 'a[href="/password"]', avatar: '#avatar-settings'};
+        password: 'a[href="/password"]', avatar: '#avatar-settings', timezone: '#account-timezone'};
       const target = $(targets[value]);
+      if (value === 'timezone' && target && !shown(target)) await until(() => shown(target), 5000);
       if (!shown(target) || !reveal(target)) throw new Error(t(MISSING));
       return;
     }
@@ -210,6 +211,7 @@ const goodmorningSettings = (() => {
   // Each change waits for the one before it, so controls that save asynchronously never drop one.
   let queue = Promise.resolve();
   const running = new Set();
+  const syncedTimezones = new Set();
   const cards = new Map();
   function run(chat, action, tap) {
     const id = chat + ':' + action.seq;
@@ -292,7 +294,17 @@ const goodmorningSettings = (() => {
   function update(chat, messages, state) {
     if (!chat) return;
     states.set(chat, state);
-    for (const item of messages) if (item.action?.target === 'setting') card(chat, item);
+    for (const item of messages) {
+      if (item.action?.target !== 'setting') continue;
+      card(chat, item);
+      if (item.action.setting === 'timezone' && item.action.state === 'saved' && turns.has(item.from_turn)) {
+        const id = chat + ':' + item.action.seq;
+        if (!syncedTimezones.has(id)) {
+          syncedTimezones.add(id);
+          document.dispatchEvent(new CustomEvent('secretary:timezone', {detail: {timezone: item.action.value, source: 'chat'}}));
+        }
+      }
+    }
     if (!finished(chat)) return;
     for (const item of messages) {
       const action = item.action;

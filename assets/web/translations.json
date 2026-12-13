@@ -1103,5 +1103,22 @@
   "Already installed? In the app, open Link this phone, then enter its code under Phones.": "已经装好了？在应用里打开「关联这台手机」，然后到「手机」里输入它给的代码。",
   "It will include": "会包含这些",
   "Source: {name}": "来源：{name}",
-  "Hide {count} stories": "收起 {count} 条新闻"
+  "Hide {count} stories": "收起 {count} 条新闻",
+  "Common time zones": "常用时区",
+  "Current time zone": "当前时区",
+  "Africa": "非洲",
+  "America": "美洲",
+  "Antarctica": "南极洲",
+  "Arctic": "北极",
+  "Asia": "亚洲",
+  "Atlantic": "大西洋",
+  "Europe": "欧洲",
+  "Indian": "印度洋",
+  "Pacific": "太平洋",
+  "Use this device’s time zone · {offset} {place}": "使用此设备的时区 · {offset} {place}",
+  "Saving time zone…": "正在保存时区…",
+  "Time zone saved.": "时区已保存。",
+  "Time zone could not be saved. Try again.": "时区保存失败，请再试一次。",
+  "Choose a time zone from the list.": "请从列表中选择一个时区。",
+  "Initialize your profile before changing the time zone.": "请先完成秘书初始化，再更改时区。"
 }
