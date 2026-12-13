@@ -41,9 +41,29 @@ const goodmorningSettings = (() => {
     try { sessionStorage.setItem(resultsKey(chat), JSON.stringify(all)); } catch { /* Shown until reload. */ }
   }
 
+  const AREAS = ['Africa', 'America', 'Antarctica', 'Arctic', 'Asia', 'Atlantic', 'Australia', 'Europe', 'Indian', 'Pacific'];
+  function timezoneText(zone) {
+    if (typeof zone !== 'string' || !zone) return '';
+    let place = 'UTC';
+    if (zone !== 'UTC') {
+      const slash = zone.indexOf('/');
+      const area = slash > 0 ? zone.slice(0, slash) : '';
+      const rest = slash > 0 && AREAS.includes(area) ? zone.slice(slash + 1) : zone;
+      place = rest.replaceAll('_', ' ').replaceAll('/', ' / ');
+    }
+    try {
+      const part = new Intl.DateTimeFormat('en-US', {timeZone: zone, timeZoneName: 'longOffset'})
+        .formatToParts(new Date()).find(entry => entry.type === 'timeZoneName')?.value || '';
+      if (part === 'GMT') return `UTC+00:00 · ${place}`;
+      if (part.startsWith('GMT')) return `${part.replace(/^GMT/, 'UTC').replace('-', '−')} · ${place}`;
+    } catch { /* Fall back to friendly place name when Intl lacks this zone. */ }
+    return place;
+  }
+
   const label = text => text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, '');
   function valueText(setting, value) {
     if (setting === 'language') return {en: 'English', 'zh-CN': '简体中文'}[value] || value;
+    if (setting === 'timezone') return timezoneText(value);
     if (setting === 'avatar') return /^[fm][12]$/.test(value) ? t('Avatar {number}', {number: ['f1', 'f2', 'm1', 'm2'].indexOf(value) + 1}) : t(VALUES[value] || value);
     if (setting === 'avatar_upload') return t({day: 'Scene · day', night: 'Scene · night', profile: 'Profile'}[value.variant]);
     if (setting === 'notifications') return '';

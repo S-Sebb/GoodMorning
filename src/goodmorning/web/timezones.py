@@ -90,22 +90,15 @@ def _zoneinfo_cache():
 
 
 def validate_timezone(value):
-    """Accept canonical IANA time zones (geographic Area/Location or UTC/Etc/UTC); reject all else."""
+    """Accept canonical dropdown IANA zones (normalizing Etc/UTC to UTC); reject aliases and invalid values."""
     if not isinstance(value, str) or not value or value != value.strip():
         raise ValueError(INVALID_MESSAGE)
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or ".." in value:
         raise ValueError(INVALID_MESSAGE)
-    if value not in _available():
+    canonical = "UTC" if value == "Etc/UTC" else value
+    if canonical not in _zoneinfo_cache():
         raise ValueError(INVALID_MESSAGE)
-    if value not in ("UTC", "Etc/UTC"):
-        area, sep, location = value.partition("/")
-        if not sep or area not in AREAS or not location or location.startswith("/"):
-            raise ValueError(INVALID_MESSAGE)
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError(INVALID_MESSAGE) from None
-    return value
+    return canonical
 
 
 def format_offset(minutes):
@@ -115,37 +108,46 @@ def format_offset(minutes):
     return f"UTC{sign}{hours:02d}:{mins:02d}"
 
 
-def format_label(name):
+def format_label(name, *, current_only=False):
     """Human-friendly place label for the dropdown; `<option value>` keeps the exact IANA ID."""
     if name == "UTC":
         return "UTC"
+    if current_only:
+        return name.replace("_", " ").replace("/", " / ")
     area, sep, rest = name.partition("/")
     if sep and area in AREAS:
         return rest.replace("_", " ").replace("/", " / ")
     return name.replace("_", " ").replace("/", " / ")
 
 
-def zone_entry(name, zone_obj, instant):
-    offset = instant.astimezone(zone_obj).utcoffset()
-    minutes = int(offset.total_seconds() // 60) if offset is not None else 0
-    area, sep, _ = name.partition("/")
-    if name == "UTC":
-        group = "UTC"
-    elif sep and area in AREAS:
-        group = area
+def zone_entry(name, zone_obj, instant, *, current_only=False):
+    if zone_obj is not None:
+        offset_delta = instant.astimezone(zone_obj).utcoffset()
+        minutes = (
+            int(offset_delta.total_seconds() // 60) if offset_delta is not None else 0
+        )
+        offset = format_offset(minutes)
     else:
+        minutes = 0
+        offset = ""
+    if current_only:
         group = "Current"
+    elif name == "UTC":
+        group = "UTC"
+    else:
+        area, sep, _ = name.partition("/")
+        group = area if sep and area in AREAS else "Current"
     return {
         "id": name,
         "group": group,
-        "label": format_label(name),
-        "offset": format_offset(minutes),
+        "label": format_label(name, current_only=current_only),
+        "offset": offset,
         "minutes": minutes,
     }
 
 
 def _existing_zoneinfo(name):
-    """Resolve an already-saved legacy/alias ZoneInfo (e.g. US/Eastern, Etc/GMT+8) safely."""
+    """Resolve an already-saved legacy/alias ZoneInfo safely, or return None if unavailable on this host."""
     if (
         not isinstance(name, str)
         or not name
@@ -166,10 +168,10 @@ def list_zones(current=None, now=None):
     instant = now if now is not None else datetime.now(UTC)
     cache = _zoneinfo_cache()
     entries = [zone_entry(name, zi, instant) for name, zi in cache.items()]
-    if current and current not in cache:
+    if isinstance(current, str) and current.strip() and current not in cache:
+        # Always include an already-saved legacy, alias, or unresolvable zone so the user can see it and switch away.
         existing = _existing_zoneinfo(current)
-        if existing is not None:
-            entries.append(zone_entry(current, existing, instant))
+        entries.append(zone_entry(current, existing, instant, current_only=True))
     entries.sort(key=lambda item: (item["minutes"], item["id"]))
     common = [name for name in COMMON if name in cache]
     return common, entries

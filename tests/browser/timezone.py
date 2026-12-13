@@ -378,6 +378,39 @@ def main():
                     == "Common time zones"
                 )
 
+                # Unresolvable saved zone stays visible without a leading "·" and switches cleanly
+                set_profile_fields(app.runtime, {"timezone": "Legacy/Unknown"})
+                page.goto(origin + "/chat")
+                open_account(page)
+                expect(select).to_have_value("Legacy/Unknown")
+                assert (
+                    select.locator('option[value="Legacy/Unknown"]').text_content()
+                    == "Legacy / Unknown"
+                )
+                device_btn.click()
+                expect(select).to_have_value("Asia/Tokyo")
+
+                # Intl normalization matches legacy browser IDs (e.g. America/Indianapolis -> America/Indiana/Indianapolis)
+                set_profile_fields(app.runtime, {"timezone": "Europe/London"})
+                ctx_alias = browser.new_context(
+                    viewport={"width": 1280, "height": 900},
+                    timezone_id="America/Indianapolis",
+                )
+                ctx_alias.route("**/*", forward)
+                page_alias = ctx_alias.new_page()
+                page_alias.on("pageerror", lambda e: browser_errors.append(str(e)))
+                page_alias.goto(origin + "/gm")
+                open_account(page_alias)
+                expect(page_alias.locator("#timezone-device")).to_have_text(
+                    "Use this device’s time zone · UTC−04:00 Indiana / Indianapolis"
+                )
+                page_alias.locator("#timezone-device").click()
+                expect(page_alias.locator("#account-timezone")).to_have_value(
+                    "America/Indiana/Indianapolis"
+                )
+                ctx_alias.close()
+                set_profile_fields(app.runtime, {"timezone": "Asia/Tokyo"})
+
                 # Selecting another zone on /about-me updates displayed time zone live (untouched about_me.py)
                 page.goto(origin + "/about-me")
                 tz_about = page.locator(
@@ -414,7 +447,7 @@ def main():
                 page.locator("#chat-send").click()
                 setting_card = page.locator(".chat-setting").last
                 expect(setting_card.locator(".chat-setting-title")).to_have_text(
-                    "Time zone → Asia/Tokyo"
+                    "Time zone → UTC+09:00 · Tokyo"
                 )
                 expect(setting_card.locator(".chat-setting-result")).to_have_text(
                     "Done."
@@ -434,7 +467,7 @@ def main():
                 page.locator("#chat-send").click()
                 expect(
                     page.locator(".chat-setting").last.locator(".chat-setting-title")
-                ).to_have_text("Time zone → Europe/London")
+                ).to_have_text("Time zone → UTC+01:00 · London")
                 expect(page.locator("html")).to_have_attribute("data-edition", "gm")
                 expect(history_time).not_to_have_text(tokyo_time)
                 if args.shots:

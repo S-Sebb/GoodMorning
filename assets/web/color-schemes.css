@@ -150,12 +150,12 @@ html:not([data-edition="gn"])[data-day-scheme]:not([data-day-scheme="classic"]) 
 #widget-theme-form label { color: inherit; font-weight: 600; }
 :is(#language-form, #widget-theme-form) > :not(label, select) { grid-column: 1 / -1; }
 #timezone-form { grid-template-columns: minmax(0, 1fr); }
-:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) .language-toolbar #timezone-device { width: auto; min-height: 28px; padding: 2px 0; border: 0; border-radius: 4px; background: transparent; color: var(--accent-fill, var(--accent)); font-size: 12px; font-weight: 500; line-height: 1.35; justify-self: start; text-align: left; }
-:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) .language-toolbar #timezone-device:hover:not(:disabled) { background: transparent; text-decoration: underline; text-underline-offset: 2px; }
+:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) .language-toolbar #timezone-device { width: auto; min-height: 28px; padding: 2px 0; border: 0; border-radius: 4px; background: transparent; color: var(--accent-fill, var(--accent)); font-size: 12px; font-weight: 500; line-height: 1.35; justify-self: start; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+:is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) .language-toolbar #timezone-device:hover:not(:disabled) { background: transparent; color: var(--ink); }
 :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) .language-toolbar #timezone-device:disabled { opacity: .6; cursor: progress; }
 :is(#prefs-menu, #notify-menu, #phones-menu, #account-menu) .language-toolbar #timezone-device:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #timezone-feedback:empty { display: none; }
-#timezone-feedback { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#timezone-feedback { font-size: .75rem; color: var(--muted); overflow-wrap: anywhere; }
 #timezone-feedback.is-error { color: #a0362e; }
 html[data-edition="gn"] #timezone-feedback.is-error { color: #f1b1a8; }
 /* Status beside its on/off button; the lead time beside its label. */

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from zoneinfo import available_timezones
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -53,15 +54,17 @@ class TimezoneTests(unittest.TestCase):
     def test_validate_timezone_accepts_canonical_iana_and_rejects_invalid(self):
         for good in (
             "UTC",
-            "Etc/UTC",
             "Europe/London",
             "Asia/Shanghai",
             "Asia/Tokyo",
+            "Asia/Kolkata",
             "America/New_York",
             "America/Argentina/Buenos_Aires",
             "Pacific/Auckland",
         ):
             self.assertEqual(timezones.validate_timezone(good), good)
+        # Etc/UTC normalizes to canonical UTC
+        self.assertEqual(timezones.validate_timezone("Etc/UTC"), "UTC")
         for bad in (
             "",
             "   ",
@@ -76,6 +79,7 @@ class TimezoneTests(unittest.TestCase):
             "UTC+08:00",
             "Etc/GMT+8",
             "US/Eastern",
+            "Asia/Calcutta",
             "localtime",
             "Factory",
             "Mars/Olympus",
@@ -120,9 +124,12 @@ class TimezoneTests(unittest.TestCase):
         self,
     ):
         summer = datetime(2026, 7, 15, 10, 0, tzinfo=UTC)
-        for legacy, expected_offset, expected_label in (
+        installed = available_timezones()
+        for legacy, resolved_offset, expected_label in (
             ("US/Eastern", "UTC−04:00", "US / Eastern"),
             ("Etc/GMT+8", "UTC−08:00", "Etc / GMT+8"),
+            ("Asia/Calcutta", "UTC+05:30", "Asia / Calcutta"),
+            ("Legacy/Unknown", "", "Legacy / Unknown"),
         ):
             with self.subTest(legacy=legacy):
                 (self.root / "profile.md").write_text(
@@ -141,11 +148,12 @@ class TimezoneTests(unittest.TestCase):
                 by_id = {z["id"]: z for z in payload["zones"]}
                 self.assertIn(legacy, by_id)
                 self.assertEqual(by_id[legacy]["group"], "Current")
+                expected_offset = resolved_offset if legacy in installed else ""
                 self.assertEqual(by_id[legacy]["offset"], expected_offset)
                 self.assertEqual(by_id[legacy]["label"], expected_label)
 
                 csrf_headers = {"Origin": origin, "X-Briefing-CSRF": app.csrf}
-                # Re-posting a legacy zone is rejected; switching to a canonical zone succeeds.
+                # Re-posting a legacy/alias/unresolvable zone is rejected; switching to a canonical zone succeeds.
                 status, err = http_json(
                     origin + "/api/timezone",
                     method="POST",

@@ -11,24 +11,14 @@
   const csrf = JSON.parse(document.querySelector('#language-config').dataset.config).csrf;
 
   const AREAS = ['Africa', 'America', 'Antarctica', 'Arctic', 'Asia', 'Atlantic', 'Australia', 'Europe', 'Indian', 'Pacific'];
-  const ALIASES = {
-    'Etc/UTC': 'UTC',
-    'Asia/Calcutta': 'Asia/Kolkata',
-    'Asia/Saigon': 'Asia/Ho_Chi_Minh',
-    'Asia/Katmandu': 'Asia/Kathmandu',
-    'Europe/Kiev': 'Europe/Kyiv',
-    'Asia/Rangoon': 'Asia/Yangon',
-    'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
-    'Asia/Chongqing': 'Asia/Shanghai',
-    'Asia/Chungking': 'Asia/Shanghai',
-    'Asia/Harbin': 'Asia/Shanghai',
-  };
 
   let initialized = false;
   let saved = null;
   let zones = [];
   let common = [];
   let zoneMap = new Map();
+  let intlIndex = new Map();
+  let intlKey = '';
   let listKey = '';
   let saving = false;
   let syncRevision = 0;
@@ -44,13 +34,33 @@
     return rest.replaceAll('_', ' ').replaceAll('/', ' / ');
   }
 
+  function refreshIntlIndex(entries) {
+    const canonicalIds = entries.filter(entry => entry.group !== 'Current').map(entry => entry.id);
+    const nextKey = canonicalIds.join(',');
+    if (nextKey === intlKey) return;
+    intlKey = nextKey;
+    const map = new Map();
+    for (const id of canonicalIds) {
+      map.set(id, id);
+      try {
+        const normalized = new Intl.DateTimeFormat('en', {timeZone: id}).resolvedOptions().timeZone;
+        if (normalized && !map.has(normalized)) map.set(normalized, id);
+      } catch { /* Ignore zones unsupported by this browser's Intl. */ }
+    }
+    if (map.has('UTC')) map.set('Etc/UTC', 'UTC');
+    intlIndex = map;
+  }
+
   function detectDeviceZone() {
     let raw;
     try { raw = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return null; }
     if (typeof raw !== 'string' || !raw) return null;
-    if (zoneMap.has(raw) && zoneMap.get(raw).group !== 'Current') return raw;
-    const mapped = ALIASES[raw];
-    return mapped && zoneMap.has(mapped) && zoneMap.get(mapped).group !== 'Current' ? mapped : null;
+    if (intlIndex.has(raw)) return intlIndex.get(raw);
+    try {
+      const normalized = new Intl.DateTimeFormat('en', {timeZone: raw}).resolvedOptions().timeZone;
+      if (normalized && intlIndex.has(normalized)) return intlIndex.get(normalized);
+    } catch { /* Fall through. */ }
+    return null;
   }
 
   function applyZoneToDocument(zone) {
@@ -67,12 +77,13 @@
     const makeOption = entry => {
       const option = document.createElement('option');
       option.value = entry.id;
-      option.textContent = `${entry.offset} · ${placeLabel(entry)}`;
+      const place = placeLabel(entry);
+      option.textContent = entry.offset ? `${entry.offset} · ${place}` : place;
       return option;
     };
 
     const groups = [];
-    // Legacy/alias zones already saved in profile.md stay selectable so existing users can switch cleanly.
+    // Legacy/alias/unresolvable zones already saved in profile.md stay selectable so users can switch cleanly.
     const legacyEntries = zones.filter(entry => entry.group === 'Current');
     if (legacyEntries.length) {
       const group = document.createElement('optgroup');
@@ -195,6 +206,7 @@
       common = Array.isArray(result.common) ? result.common : [];
       zones = result.zones;
       zoneMap = new Map(zones.map(entry => [entry.id, entry]));
+      refreshIntlIndex(zones);
       render();
       if (previous && previous !== saved) {
         applyZoneToDocument(saved);
