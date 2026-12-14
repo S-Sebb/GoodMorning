@@ -404,14 +404,19 @@ def page(source, csrf, return_to="/", avatars=False):
         '<p class="notification-note">Turn off notifications on a device you no longer use.</p>'
         '<ul id="notification-device-list"></ul><span id="notification-devices-feedback" role="status"></span></section>'
     )
-    # timezone.js reveals this once /api/timezone confirms an initialized profile.
-    timezone_form = (
+    # location.js reveals this once /api/location confirms an initialized profile.
+    location_form = (
         (
-            '<form id="timezone-form" class="language-toolbar" hidden>'
-            '<label for="account-timezone">Time zone</label>'
-            '<select id="account-timezone" name="timezone"></select>'
-            '<button id="timezone-device" type="button" hidden></button>'
-            '<span id="timezone-feedback" role="status"></span></form>'
+            '<form id="location-form" class="language-toolbar" hidden>'
+            '<label for="account-location">Location</label>'
+            '<p id="location-current" class="location-current"></p>'
+            '<div class="location-search-row">'
+            '<input id="account-location" name="location" type="search" autocomplete="off" placeholder="Search city, e.g. London or Tokyo">'
+            '<button id="location-search" type="submit">Search</button>'
+            "</div>"
+            '<ul id="location-results" class="location-results" role="listbox" aria-label="Matching locations" hidden></ul>'
+            '<p class="notification-note">Updates weather, air quality, and time zone across your account.</p>'
+            '<span id="location-feedback" role="status"></span></form>'
         )
         if avatars or account
         else ""
@@ -470,7 +475,7 @@ def page(source, csrf, return_to="/", avatars=False):
                 PERSON,
                 "Account",
                 "On every device you sign in on",
-                language_form + timezone_form + avatar + account,
+                language_form + location_form + avatar + account,
             )
         )
     else:
@@ -479,7 +484,7 @@ def page(source, csrf, return_to="/", avatars=False):
             GEAR,
             "Settings",
             "",
-            language_form + timezone_form + appearance + avatar,
+            language_form + location_form + appearance + avatar,
         )
     # The update pill is in the page from the start, so the top row doesn't shift when update.js finds the notes.
     controls = (
@@ -495,10 +500,10 @@ def page(source, csrf, return_to="/", avatars=False):
             '<link rel="stylesheet" href="/avatar.css"><script src="/avatar.js" defer></script></head>',
             1,
         )
-    if timezone_form and "/timezone.js" not in source:
+    if location_form and "/location.js" not in source:
         source = source.replace(
             "</head>",
-            '<script src="/timezone.js" defer></script></head>',
+            '<script src="/location.js" defer></script></head>',
             1,
         )
     if 'id="language-form"' not in source:

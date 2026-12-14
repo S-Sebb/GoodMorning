@@ -272,16 +272,23 @@
   }
 
   document.addEventListener('website:language', names);
-  document.addEventListener('secretary:timezone', event => {
+  document.addEventListener('secretary:location', event => {
+    const city = event.detail?.city;
     const zone = event.detail?.timezone;
-    if (typeof zone !== 'string' || !zone) return;
-    const row = page.querySelector('[data-field="timezone"]')
-      || page.querySelector('#about-day [data-ui-text="Time zone"]')?.closest('.about-row');
-    if (row) show(row, zone);
-    try {
-      const hour = Number(new Intl.DateTimeFormat('en-GB', {timeZone: zone, hour: '2-digit', hourCycle: 'h23'}).format(new Date()));
-      document.documentElement.dataset.edition = hour >= 6 && hour < 18 ? 'gm' : 'gn';
-    } catch { /* Keep current edition theme if the browser lacks this zone. */ }
+    if (typeof city === 'string' && city) {
+      const cityRow = page.querySelector('[data-field="city"]')
+        || page.querySelector('#about-day [data-ui-text="City"]')?.closest('.about-row');
+      if (cityRow) show(cityRow, city);
+    }
+    if (typeof zone === 'string' && zone) {
+      const zoneRow = page.querySelector('[data-field="timezone"]')
+        || page.querySelector('#about-day [data-ui-text="Time zone"]')?.closest('.about-row');
+      if (zoneRow) show(zoneRow, zone);
+      try {
+        const hour = Number(new Intl.DateTimeFormat('en-GB', {timeZone: zone, hour: '2-digit', hourCycle: 'h23'}).format(new Date()));
+        document.documentElement.dataset.edition = hour >= 6 && hour < 18 ? 'gm' : 'gn';
+      } catch { /* Keep current edition theme if the browser lacks this zone. */ }
+    }
   });
   names();
   // Before setup there is no profile to change; the page stays read-only.

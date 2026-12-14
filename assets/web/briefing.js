@@ -247,7 +247,7 @@ function refreshBriefing() {
 }
 document.addEventListener('briefing:updated', refreshBriefing);
 document.addEventListener('website:language', refreshBriefing);
-document.addEventListener('secretary:timezone', event => {
+document.addEventListener('secretary:location', event => {
   const zone = event.detail?.timezone;
   if (typeof zone === 'string' && zone && document.body.hasAttribute('data-zone')) {
     document.body.dataset.zone = zone;

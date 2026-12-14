@@ -364,7 +364,7 @@ function refreshHistoryTimes() {
   });
 }
 
-document.addEventListener('secretary:timezone', event => {
+document.addEventListener('secretary:location', event => {
   const zone = event.detail?.timezone;
   if (typeof zone === 'string' && zone && zone !== chatConfig.timezone) {
     chatConfig.timezone = zone;
@@ -800,7 +800,7 @@ async function fetchHistoryList() {
   if (typeof result.timezone === 'string' && result.timezone !== chatConfig.timezone) {
     chatConfig.timezone = result.timezone;
     scheduleChatTheme();
-    document.dispatchEvent(new CustomEvent('secretary:timezone', {detail: {timezone: result.timezone, source: 'chat'}}));
+    document.dispatchEvent(new CustomEvent('secretary:location', {detail: {timezone: result.timezone, source: 'chat'}}));
   }
   if (typeof result.secretary_name === 'string' && result.secretary_name && result.secretary_name !== secretaryName) {
     secretaryName = result.secretary_name;

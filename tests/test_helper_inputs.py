@@ -157,6 +157,23 @@ class HelperInputTests(unittest.TestCase):
                     }
                 )
             )
+            if payload.get("setting") == "location":
+                fake_geo = {
+                    "results": [
+                        {
+                            "name": "Tokyo",
+                            "admin1": "Tokyo",
+                            "country": "Japan",
+                            "country_code": "JP",
+                            "timezone": "Asia/Tokyo",
+                            "latitude": 35.6895,
+                            "longitude": 139.6917,
+                            "population": 9733276,
+                        }
+                    ]
+                }
+                with patch("goodmorning.weather.http_get_json", return_value=fake_geo):
+                    return self.run_helper(website_settings.main, [], payload)
             return self.run_helper(website_settings.main, [], payload)
         if operation[0] == "setup":
             chat = (

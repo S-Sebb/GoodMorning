@@ -433,75 +433,167 @@ class WebsiteSettingsTests(unittest.TestCase):
             [entry["id"] for entry in placed], ["u1", "u2", changes[0]["id"], "u3"]
         )
 
-    def test_timezone_saves_immediately_across_web_and_widget_with_idempotency(self):
-        # Without profile.md, timezone change refuses cleanly.
-        code, receipt = self.helper({"setting": "timezone", "value": "Asia/Tokyo"})
-        self.assertEqual((code, receipt["error"]), (1, "profile_uninitialized"))
+    def test_location_saves_immediately_across_web_and_widget_with_idempotency(self):
+        fake_places = {
+            "Tokyo": [
+                {
+                    "name": "Tokyo",
+                    "admin1": "Tokyo",
+                    "country": "Japan",
+                    "country_code": "JP",
+                    "timezone": "Asia/Tokyo",
+                    "latitude": 35.6895,
+                    "longitude": 139.6917,
+                    "population": 9733276,
+                }
+            ],
+            "Shanghai": [
+                {
+                    "name": "Shanghai",
+                    "admin1": "Shanghai Municipality",
+                    "country": "China",
+                    "country_code": "CN",
+                    "timezone": "Asia/Shanghai",
+                    "latitude": 31.2222,
+                    "longitude": 121.4581,
+                    "population": 24874500,
+                }
+            ],
+            "Cambridge": [
+                {
+                    "name": "Cambridge",
+                    "admin1": "England",
+                    "country": "United Kingdom",
+                    "country_code": "GB",
+                    "timezone": "Europe/London",
+                    "latitude": 52.2,
+                    "longitude": 0.1167,
+                    "population": 145674,
+                },
+                {
+                    "name": "Cambridge",
+                    "admin1": "Massachusetts",
+                    "country": "United States",
+                    "country_code": "US",
+                    "timezone": "America/New_York",
+                    "latitude": 42.3751,
+                    "longitude": -71.1056,
+                    "population": 110402,
+                },
+            ],
+        }
 
-        (self.root / "profile.md").write_text(
-            'city: "London, GB"\ntimezone: "Europe/London"\nnews_country: "GB"\n'
-        )
-        # Invalid/non-IANA values are rejected before writing.
-        for bad in ("", "EST", "UTC+8", "US/Eastern", "Mars/Olympus", 42):
-            code, receipt = self.helper({"setting": "timezone", "value": bad})
-            self.assertEqual((code, receipt["error"]), (1, "invalid_value"), bad)
-        self.assertEqual(profile_fields(self.root)["timezone"], "Europe/London")
+        def fake_fetch(url, timeout=8):
+            from urllib.parse import parse_qs, urlparse
 
-        # Valid IANA timezone saves atomically with applies: "account" and preserves city.
-        code, receipt = self.helper(
-            {"setting": "timezone", "value": "Asia/Tokyo"}, key="tz-1"
-        )
-        self.assertEqual(
-            (code, receipt["applies"], receipt["value"]), (0, "account", "Asia/Tokyo")
-        )
-        self.assertEqual(profile_fields(self.root)["timezone"], "Asia/Tokyo")
-        self.assertEqual(profile_fields(self.root)["city"], "London, GB")
+            name = parse_qs(urlparse(url).query).get("name", [""])[0]
+            return {"results": fake_places.get(name, [])}
 
-        # Repeated request-key is idempotent; reusing key for another zone is refused.
-        code, again = self.helper(
-            {"setting": "timezone", "value": "Asia/Tokyo"}, key="tz-1"
-        )
-        self.assertEqual(
-            (code, again["repeated"], again["id"]), (0, True, receipt["id"])
-        )
-        code, conflict = self.helper(
-            {"setting": "timezone", "value": "America/New_York"}, key="tz-1"
-        )
-        self.assertEqual((code, conflict["error"]), (1, "request_key_reused"))
-        self.assertEqual(profile_fields(self.root)["timezone"], "Asia/Tokyo")
+        with patch("goodmorning.weather.http_get_json", side_effect=fake_fetch):
+            # Without profile.md, location change refuses cleanly.
+            code, receipt = self.helper({"setting": "location", "value": "Tokyo, JP"})
+            self.assertEqual((code, receipt["error"]), (1, "profile_uninitialized"))
 
-        # Already-saved account setting cannot be claimed by a page.
-        with self.assertRaisesRegex(ValueError, "Unknown settings request"):
-            self.claim(receipt["id"], setting="timezone")
+            (self.root / "profile.md").write_text(
+                'city: "London, England, GB"\nregion: "global"\ntimezone: "Europe/London"\nnews_country: "GB"\n'
+            )
+            # Empty, non-string, unknown, and ambiguous values are rejected before writing.
+            for bad in ("", "   ", 42):
+                code, receipt = self.helper({"setting": "location", "value": bad})
+                self.assertEqual((code, receipt["error"]), (1, "invalid_value"), bad)
+            code, missing = self.helper({"setting": "location", "value": "Atlantis"})
+            self.assertEqual((code, missing["error"]), (1, "location_not_found"))
+            code, ambig = self.helper({"setting": "location", "value": "Cambridge"})
+            self.assertEqual((code, ambig["error"]), (1, "ambiguous_location"))
+            self.assertEqual(profile_fields(self.root)["city"], "London, England, GB")
+            self.assertEqual(profile_fields(self.root)["timezone"], "Europe/London")
 
-        # Action history emits a saved receipt card.
-        changes, unavailable = read_changes(self.root, SESSION)
-        self.assertFalse(unavailable)
-        self.assertEqual(
-            (
-                changes[-1]["action"]["setting"],
-                changes[-1]["action"]["value"],
-                changes[-1]["action"]["state"],
-            ),
-            ("timezone", "Asia/Tokyo", "saved"),
-        )
+            # Valid location saves city, region, and timezone atomically with applies: "account".
+            code, receipt = self.helper(
+                {"setting": "location", "value": "Tokyo, JP"}, key="loc-1"
+            )
+            self.assertEqual(
+                (code, receipt["applies"], receipt["value"]),
+                (
+                    0,
+                    "account",
+                    {"city": "Tokyo, JP", "region": "global", "timezone": "Asia/Tokyo"},
+                ),
+            )
+            saved = profile_fields(self.root)
+            self.assertEqual(
+                (
+                    saved["city"],
+                    saved["region"],
+                    saved["timezone"],
+                    saved["news_country"],
+                ),
+                ("Tokyo, JP", "global", "Asia/Tokyo", "GB"),
+            )
 
-        # Android chat widget saves timezone immediately too (unlike page-only settings).
-        chats(self.root, [turn("w1", source="widget", page=None)])
-        code, widget_receipt = self.helper(
-            {"setting": "timezone", "value": "America/New_York"}, key="tz-widget"
-        )
-        self.assertEqual((code, widget_receipt["applies"]), (0, "account"))
-        self.assertEqual(profile_fields(self.root)["timezone"], "America/New_York")
+            # Repeated request-key is idempotent; reusing key for another place is refused.
+            code, again = self.helper(
+                {"setting": "location", "value": "Tokyo, JP"}, key="loc-1"
+            )
+            self.assertEqual(
+                (code, again["repeated"], again["id"]), (0, True, receipt["id"])
+            )
+            code, conflict = self.helper(
+                {"setting": "location", "value": "Shanghai, CN"}, key="loc-1"
+            )
+            self.assertEqual((code, conflict["error"]), (1, "request_key_reused"))
+            self.assertEqual(profile_fields(self.root)["timezone"], "Asia/Tokyo")
 
-        # open: timezone is valid on web, refused on widget.
-        code, open_widget = self.helper({"setting": "open", "value": "timezone"})
-        self.assertEqual((code, open_widget["error"]), (1, "widget_source"))
-        chats(self.root, [turn("t1")])
-        code, open_web = self.helper({"setting": "open", "value": "timezone"})
-        self.assertEqual(
-            (code, open_web["applies"], open_web["value"]), (0, "this_page", "timezone")
-        )
+            # Already-saved account setting cannot be claimed by a page.
+            with self.assertRaisesRegex(ValueError, "Unknown settings request"):
+                self.claim(receipt["id"], setting="location")
+
+            # Action history emits a saved receipt card.
+            changes, unavailable = read_changes(self.root, SESSION)
+            self.assertFalse(unavailable)
+            self.assertEqual(
+                (
+                    changes[-1]["action"]["setting"],
+                    changes[-1]["action"]["value"],
+                    changes[-1]["action"]["state"],
+                ),
+                (
+                    "location",
+                    {"city": "Tokyo, JP", "region": "global", "timezone": "Asia/Tokyo"},
+                    "saved",
+                ),
+            )
+
+            # Android chat widget saves location immediately too (including mainland-china region).
+            chats(self.root, [turn("w1", source="widget", page=None)])
+            code, widget_receipt = self.helper(
+                {"setting": "location", "value": "Shanghai, CN"}, key="loc-widget"
+            )
+            self.assertEqual((code, widget_receipt["applies"]), (0, "account"))
+            saved = profile_fields(self.root)
+            self.assertEqual(
+                (saved["city"], saved["region"], saved["timezone"]),
+                (
+                    "Shanghai, Shanghai Municipality, CN",
+                    "mainland-china",
+                    "Asia/Shanghai",
+                ),
+            )
+
+            # open: location is valid on web, refused on widget.
+            code, open_widget = self.helper({"setting": "open", "value": "location"})
+            self.assertEqual((code, open_widget["error"]), (1, "widget_source"))
+            chats(self.root, [turn("t1")])
+            code, open_web = self.helper({"setting": "open", "value": "location"})
+            self.assertEqual(
+                (code, open_web["applies"], open_web["value"]),
+                (0, "this_page", "location"),
+            )
+
+            # Legacy historical "timezone" entries remain readable as saved.
+            self.assertEqual(
+                website_settings.state({"setting": "timezone", "created": 1.0}), "saved"
+            )
 
 
 if __name__ == "__main__":
