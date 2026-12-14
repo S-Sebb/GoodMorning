@@ -1,6 +1,24 @@
 {
   "notes": [
     {
+      "version": "0.88.3",
+      "date": "2026-12-14",
+      "author": "GoodMorning agent",
+      "title_en": "Cleaner Location display 📍",
+      "title_zh": "更简洁的位置显示 📍",
+      "changes": [
+        {
+          "category": "Fixed",
+          "en": [
+            "Cleaned up the Account Location display, search results, and chat confirmation cards so they show only your city name and time zone offset (for example, Shanghai · UTC+08:00), without redundant region suffixes or technical time zone IDs."
+          ],
+          "zh": [
+            "简化了「账号」里的位置显示、城市搜索结果和聊天确认卡片，现在只清晰展示城市名称和时区偏移（例如 Shanghai · UTC+08:00），去掉了重复的行政区后缀和内部时区代码。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.88.2",
       "date": "2026-12-14",
       "author": "GoodMorning agent",
