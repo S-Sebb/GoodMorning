@@ -587,6 +587,16 @@ def check_images(browser, address, artifacts):
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode()
+
+    def photo_bytes(w, h, fill):
+        pic = Image.new("RGB", (w, h), fill)
+        out = io.BytesIO()
+        pic.save(out, format="PNG")
+        return out.getvalue()
+
+    hires_landscape = photo_bytes(2400, 1800, "#4d766b")
+    hires_portrait = photo_bytes(1800, 2400, "#6d6091")
+    hires_wide = photo_bytes(2400, 600, "#876333")
     checks = []
     for width in (1440, 390, 320):
         page = browser.new_page(
@@ -672,6 +682,122 @@ def check_images(browser, address, artifacts):
         expect(saved).to_be_focused()
         page.locator(".conversation-panel").screenshot(
             path=str(artifacts / f"image-inline-{width}.png")
+        )
+        # High-resolution photos stay compact inside their chat bubble both while uploading (pending)
+        # and after delivery, without stretching the bubble across the chat window (#489).
+        held_routes = []
+        release_uploads = False
+
+        def hold_upload(route):
+            if release_uploads:
+                route.continue_()
+            else:
+                held_routes.append(route)
+
+        page.route("**/api/chat-uploads/*", hold_upload)
+        page.locator("#chat-files").set_input_files(
+            [
+                {
+                    "name": "land.png",
+                    "mimeType": "image/png",
+                    "buffer": hires_landscape,
+                },
+                {"name": "port.png", "mimeType": "image/png", "buffer": hires_portrait},
+                {"name": "wide.png", "mimeType": "image/png", "buffer": hires_wide},
+            ]
+        )
+        expect(page.locator("#chat-attachments .attachment-preview")).to_have_count(3)
+        page.get_by_role("button", name="Send reply", exact=True).click()
+        pending_bubble = page.locator(".chat-message.user.pending")
+        expect(pending_bubble).to_have_count(1)
+        page.wait_for_function(
+            "() => { const imgs = [...document.querySelectorAll('.chat-message.pending .message-attachment img')]; return imgs.length === 3 && imgs.every(i => i.complete && i.naturalWidth >= 1800); }"
+        )
+        pending_metrics = pending_bubble.evaluate("""bubble => {
+            const rb = bubble.getBoundingClientRect();
+            const scroller = document.querySelector('#chat-scroll');
+            return {
+                bubbleW: rb.width,
+                scrollOverflow: scroller.scrollWidth > scroller.clientWidth,
+                imgs: [...bubble.querySelectorAll('.message-attachment img')].map(img => {
+                    const ri = img.getBoundingClientRect();
+                    return {
+                        w: ri.width, h: ri.height,
+                        ratio: ri.width / ri.height,
+                        naturalRatio: img.naturalWidth / img.naturalHeight,
+                        inside: ri.left >= rb.left - 0.5 && ri.right <= rb.right + 0.5 && ri.bottom <= rb.bottom + 0.5,
+                    };
+                }),
+            };
+        }""")
+        assert not pending_metrics["scrollOverflow"], pending_metrics
+        for item in pending_metrics["imgs"]:
+            assert item["w"] <= 160.5 and item["h"] <= 160.5, item
+            assert item["inside"], item
+            assert abs(item["ratio"] - item["naturalRatio"]) < 0.05, item
+        page.locator(".conversation-panel").screenshot(
+            path=str(artifacts / f"image-hires-pending-{width}.png")
+        )
+        release_uploads = True
+        for route in held_routes:
+            route.continue_()
+        page.unroute("**/api/chat-uploads/*", hold_upload)
+        expect(pending_bubble).to_have_count(0)
+        expect(
+            page.get_by_role("button", name="Send reply", exact=True)
+        ).to_be_enabled()
+        delivered_hires = page.locator(".chat-message.user").last
+        expect(delivered_hires.locator(".attachment-preview img")).to_have_count(3)
+        page.wait_for_function(
+            "() => { const bubbles = document.querySelectorAll('.chat-message.user'); const imgs = [...bubbles[bubbles.length - 1].querySelectorAll('.attachment-preview img')]; return imgs.length === 3 && imgs.every(i => i.complete && i.naturalWidth >= 1800); }"
+        )
+        delivered_metrics = delivered_hires.evaluate("""bubble => {
+            const rb = bubble.getBoundingClientRect();
+            const scroller = document.querySelector('#chat-scroll');
+            return {
+                bubbleW: rb.width,
+                scrollOverflow: scroller.scrollWidth > scroller.clientWidth,
+                imgs: [...bubble.querySelectorAll('.attachment-preview img')].map(img => {
+                    const ri = img.getBoundingClientRect();
+                    return {
+                        w: ri.width, h: ri.height,
+                        ratio: ri.width / ri.height,
+                        naturalRatio: img.naturalWidth / img.naturalHeight,
+                        inside: ri.left >= rb.left - 0.5 && ri.right <= rb.right + 0.5 && ri.bottom <= rb.bottom + 0.5,
+                    };
+                }),
+            };
+        }""")
+        assert not delivered_metrics["scrollOverflow"], delivered_metrics
+        for item in delivered_metrics["imgs"]:
+            assert item["w"] <= 160.5 and item["h"] <= 160.5, item
+            assert item["inside"], item
+            assert abs(item["ratio"] - item["naturalRatio"]) < 0.05, item
+        # A single wide high-res photo must shrink-wrap the bubble tightly instead of bloating it.
+        page.locator("#chat-files").set_input_files(
+            {"name": "wide-only.png", "mimeType": "image/png", "buffer": hires_wide}
+        )
+        page.get_by_role("button", name="Send reply", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Send reply", exact=True)
+        ).to_be_enabled()
+        wide_bubble = page.locator(".chat-message.user").last
+        page.wait_for_function(
+            "() => { const bubbles = document.querySelectorAll('.chat-message.user'); const img = bubbles[bubbles.length - 1].querySelector('.attachment-preview img'); return img && img.complete && img.naturalWidth === 2400; }"
+        )
+        wide_metrics = wide_bubble.evaluate("""bubble => {
+            const rb = bubble.getBoundingClientRect();
+            const ri = bubble.querySelector('.attachment-preview img').getBoundingClientRect();
+            return {bubbleW: rb.width, imgW: ri.width, imgH: ri.height,
+                inside: ri.left >= rb.left - 0.5 && ri.right <= rb.right + 0.5};
+        }""")
+        assert wide_metrics["imgW"] <= 160.5 and wide_metrics["imgH"] <= 160.5, (
+            wide_metrics
+        )
+        assert wide_metrics["inside"], wide_metrics
+        assert wide_metrics["bubbleW"] <= 210, wide_metrics
+        page.locator(".conversation-panel").screenshot(
+            path=str(artifacts / f"image-hires-delivered-{width}.png")
         )
         # Normal text paste remains native. Image paste while working is allowed for interrupts.
         page.evaluate('navigator.clipboard.writeText(" pasted text")')

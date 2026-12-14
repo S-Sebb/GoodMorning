@@ -1,5 +1,6 @@
 """Floating quick chat on desk pages: shared tab conversation, layout and setup gating. Synthetic, no model calls."""
 
+import io
 import json
 import re
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
@@ -607,6 +609,30 @@ def check_attachments(browser, address, artifacts):
         "image => image.complete ? image.naturalWidth : new Promise(done => image.onload = () => done(image.naturalWidth))"
     )
     expect(user).to_contain_text("notes.txt")
+    # High-resolution wide photo stays compact inside the quick-chat bubble (#489).
+    wide_buf = io.BytesIO()
+    Image.new("RGB", (2400, 600), "#876333").save(wide_buf, format="PNG")
+    page.locator("#quick-chat-files").set_input_files(
+        {"name": "wide.png", "mimeType": "image/png", "buffer": wide_buf.getvalue()}
+    )
+    page.locator("#quick-chat-send").click()
+    wide_bubble = page.locator(".quick-chat-message.user").last
+    expect(wide_bubble.locator("img")).to_have_count(1)
+    page.wait_for_function(
+        "() => { const bubbles = document.querySelectorAll('.quick-chat-message.user'); const img = bubbles[bubbles.length - 1]?.querySelector('img'); return img && img.complete && img.naturalWidth === 2400; }"
+    )
+    qc_metrics = wide_bubble.evaluate("""bubble => {
+        const rb = bubble.getBoundingClientRect();
+        const ri = bubble.querySelector('img').getBoundingClientRect();
+        return {bubbleW: rb.width, imgW: ri.width, imgH: ri.height,
+            inside: ri.left >= rb.left - 0.5 && ri.right <= rb.right + 0.5};
+    }""")
+    assert qc_metrics["imgW"] <= 160.5 and qc_metrics["imgH"] <= 160.5, qc_metrics
+    assert qc_metrics["inside"], qc_metrics
+    assert qc_metrics["bubbleW"] <= 200, qc_metrics
+    page.locator("#quick-chat-window").screenshot(
+        path=str(artifacts / "quick-chat-hires-image.png")
+    )
     expect(page.locator("#quick-chat-attachments")).to_be_hidden()
     expect(page.locator("#quick-chat-attachments .quick-chat-chip")).to_have_count(0)
     # A file dropped outside the open panel never navigates away from the page.

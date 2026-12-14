@@ -2,6 +2,7 @@ package me.love765.goodmorning;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -14,6 +15,7 @@ import android.os.Looper;
 import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
+import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -28,12 +30,20 @@ import android.window.OnBackInvokedDispatcher;
 import org.json.JSONException;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Function;
 
 /** GoodMorning in the app's own WebView. Pages of the chosen server stay here; other links open in the phone's browser. */
 public class WebActivity extends Activity {
     private static final int FILES = 1;
     private WebView web;
     private ValueCallback<Uri[]> chooser;
+    private boolean chooserMultiple;
     private String agent;
     /** Covers the WebView's own error page while the server can't be reached. */
     private View offline;
@@ -122,13 +132,15 @@ public class WebActivity extends Activity {
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (chooser != null) chooser.onReceiveValue(null);
                 chooser = callback;
-                try {
-                    startActivityForResult(params.createIntent(), FILES);
-                } catch (ActivityNotFoundException missing) {
-                    chooser = null;
-                    return false;
+                chooserMultiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                String[] accept = params == null ? null : params.getAcceptTypes();
+                if (launchChooser(buildChooserIntent(Intent.ACTION_GET_CONTENT, chooserMultiple, accept))
+                        || launchChooser(buildChooserIntent(Intent.ACTION_OPEN_DOCUMENT, chooserMultiple, accept))
+                        || (params != null && launchChooser(params.createIntent()))) {
+                    return true;
                 }
-                return true;
+                chooser = null;
+                return false;
             }
         });
         if (Build.VERSION.SDK_INT >= 33) {
@@ -244,9 +256,108 @@ public class WebActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == FILES && chooser != null) {
-            chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            chooser.onReceiveValue(parseChooserResult(result, data, chooserMultiple));
             chooser = null;
         }
+    }
+
+    private boolean launchChooser(Intent intent) {
+        if (intent == null) return false;
+        try {
+            startActivityForResult(intent, FILES);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    private static Intent buildChooserIntent(String action, boolean multiple, String[] acceptTypes) {
+        String[] mimes = normalizeAcceptTypes(acceptTypes,
+                ext -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext));
+        Intent intent = new Intent(action)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(primaryMimeType(mimes))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (mimes.length > 1) intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+        if (multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        return intent;
+    }
+
+    /**
+     * Parses file-picker results across Android OEM pickers, including Xiaomi MIUI / HyperOS gallery pickers
+     * that return selected media in ClipData (even for single selection) or getDataString() instead of getData().
+     */
+    static Uri[] parseChooserResult(int result, Intent data, boolean multiple) {
+        if (result != RESULT_OK || data == null) return null;
+        List<Uri> picked = extractUris(data, multiple);
+        if (!picked.isEmpty()) return picked.toArray(new Uri[0]);
+        return WebChromeClient.FileChooserParams.parseResult(result, data);
+    }
+
+    /** Extracts unique non-null URIs from ClipData, falling back to getData() or getDataString(). */
+    static List<Uri> extractUris(Intent data, boolean multiple) {
+        if (data == null) return Collections.emptyList();
+        List<Uri> clip = null;
+        ClipData items = data.getClipData();
+        if (items != null) {
+            clip = new ArrayList<>(items.getItemCount());
+            for (int i = 0; i < items.getItemCount(); i++) clip.add(items.getItemAt(i).getUri());
+        }
+        Uri single = data.getData();
+        if (single == null) {
+            String raw = data.getDataString();
+            if (raw != null && !raw.isEmpty()) single = Uri.parse(raw);
+        }
+        return selectPicked(clip, single, multiple);
+    }
+
+    /** Pure selection logic: prefers non-null unique ClipData items, falls back to single, caps to 1 unless multiple. */
+    static <T> List<T> selectPicked(List<T> clip, T single, boolean multiple) {
+        Set<T> unique = new LinkedHashSet<>();
+        if (clip != null) {
+            for (T item : clip) if (item != null) unique.add(item);
+        }
+        if (unique.isEmpty() && single != null) unique.add(single);
+        if (unique.isEmpty()) return Collections.emptyList();
+        List<T> result = new ArrayList<>(unique);
+        return multiple || result.size() == 1 ? result : result.subList(0, 1);
+    }
+
+    /**
+     * Normalizes WebView acceptTypes into MIME types for Intent.setType / EXTRA_MIME_TYPES.
+     * Returns an empty array when unrestricted (wildcard) or when any token cannot be mapped safely.
+     */
+    static String[] normalizeAcceptTypes(String[] acceptTypes, Function<String, String> extensionToMime) {
+        if (acceptTypes == null || acceptTypes.length == 0) return new String[0];
+        Set<String> mimes = new LinkedHashSet<>();
+        for (String raw : acceptTypes) {
+            if (raw == null) continue;
+            for (String part : raw.split(",")) {
+                String token = part.trim().toLowerCase(Locale.ROOT);
+                if (token.isEmpty()) continue;
+                if ("*/*".equals(token)) return new String[0];
+                if (token.startsWith(".")) {
+                    String mapped = token.length() > 1 && extensionToMime != null
+                            ? extensionToMime.apply(token.substring(1)) : null;
+                    if (mapped == null || mapped.isEmpty() || "*/*".equals(mapped)) return new String[0];
+                    token = mapped.toLowerCase(Locale.ROOT);
+                }
+                if (!token.matches("[a-z0-9.+-]+/(?:\\*|[a-z0-9.+-]+)")) return new String[0];
+                mimes.add(token);
+            }
+        }
+        return mimes.toArray(new String[0]);
+    }
+
+    /** Chooses the primary Intent MIME type: single type, shared major wildcard (e.g. image), or wildcard. */
+    static String primaryMimeType(String[] mimes) {
+        if (mimes == null || mimes.length == 0) return "*/*";
+        if (mimes.length == 1) return mimes[0];
+        String major = mimes[0].substring(0, mimes[0].indexOf('/'));
+        for (int i = 1; i < mimes.length; i++) {
+            if (!mimes[i].startsWith(major + "/")) return "*/*";
+        }
+        return major + "/*";
     }
 
     @Override
@@ -288,6 +399,10 @@ public class WebActivity extends Activity {
     @Override
     protected void onDestroy() {
         later.removeCallbacks(again);
+        if (chooser != null) {
+            chooser.onReceiveValue(null);
+            chooser = null;
+        }
         web.destroy();
         super.onDestroy();
     }

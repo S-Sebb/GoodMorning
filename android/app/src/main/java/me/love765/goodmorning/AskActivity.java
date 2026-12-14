@@ -342,13 +342,8 @@ public class AskActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != PICK || result != RESULT_OK || data == null) return;
-        ArrayList<Uri> picked = new ArrayList<>();
-        if (data.getClipData() != null) {
-            for (int i = 0; i < data.getClipData().getItemCount(); i++) picked.add(data.getClipData().getItemAt(i).getUri());
-        } else if (data.getData() != null) {
-            picked.add(data.getData());
-        }
-        resolve(picked);
+        List<Uri> picked = WebActivity.extractUris(data, true);
+        if (!picked.isEmpty()) resolve(picked);
     }
 
     private void resolve(List<Uri> picked) {
