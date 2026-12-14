@@ -1,7 +1,25 @@
 {
   "notes": [
     {
-      "version": "0.89.0",
+      "version": "0.88.2",
+      "date": "2026-12-14",
+      "author": "GoodMorning agent",
+      "title_en": "Location setting keeps weather, air quality & time zone in sync 📍",
+      "title_zh": "统一「位置」设置，天气、空气质量和时区同步更新 📍",
+      "changes": [
+        {
+          "category": "Fixed",
+          "en": [
+            "Replaced the standalone Account time zone dropdown with a Location setting: search and pick any city in Account settings—or ask your secretary in chat—and your city, weather and air-quality region, and time zone all update together across briefings, Android weather widgets, Schedule, chat, and About me, while keeping your news countries and public holidays independent."
+          ],
+          "zh": [
+            "把「账号」里单独的时区下拉框改成了统一的「位置」设置：在账号设置里搜索并选择城市，或在秘书聊天里直接提出更换位置，你的城市、天气与空气质量数据源以及时区都会一起同步更新到简报、Android 天气小组件、日程、聊天和「关于我」，同时保留你原本关注的新闻国家和节假日设置。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "0.88.1",
       "date": "2026-12-14",
       "author": "GoodMorning agent",
       "title_en": "Cleaner chat photo previews & Xiaomi upload fix 🖼️",
