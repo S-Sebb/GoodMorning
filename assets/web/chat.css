@@ -176,8 +176,10 @@ html[data-edition="gn"] .chat-page { --special-question: #dfbd85; --special-answ
 #chat-attachments:empty + #upload-note { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 12px; }
 .message-attachment { min-width: 0; max-width: 100%; margin-top: 8px; }
+.message-attachment:has(img) { max-width: 160px; }
 .chat-page .message-attachment .attachment-preview, .chat-page .message-attachment .attachment-preview:hover { border: 0; background: transparent; border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.message-attachment .attachment-preview img { width: auto; height: auto; max-width: min(160px, 100%); max-height: 160px; background: transparent; }
+.message-attachment > img, .message-attachment .attachment-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 160px; background: transparent; }
+.message-attachment > img { border-radius: 0 10px 10px 0; }
 .chat-image-dialog { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); padding: 48px 12px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); }
 .chat-image-dialog::backdrop { background: #000b; }
 .chat-image-dialog > button { position: absolute; top: 6px; right: 6px; }
