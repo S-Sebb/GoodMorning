@@ -50,8 +50,8 @@ from goodmorning.runtime_files import atomic_text, profile_fields, runtime_lock
 from . import about_me, app_briefings, ideas, letters, quick_chat, schedule
 from . import color_schemes as site_colors
 from . import language as ui
+from . import location as site_location
 from . import models as site_models
-from . import timezones as site_timezones
 from .activity import ACTIVITY_PATH
 from .activity import snapshot as activity_snapshot
 from .avatar_images import (
@@ -406,29 +406,32 @@ class BrowserApp:
             raise ValueError("Initialize your profile timezone first")
         return briefing_day(zone, self.now() if self.now else None)
 
-    def timezone_settings(self):
-        initialized, current = site_timezones.read_timezone(self.runtime)
-        if not initialized:
-            return {"initialized": False, "timezone": None}
-        common, zones = site_timezones.list_zones(
-            current, self.now() if self.now else None
+    def location_settings(self):
+        initialized, current = site_location.read_location(
+            self.runtime, self.now() if self.now else None
         )
-        return {
-            "initialized": True,
-            "timezone": current,
-            "common": common,
-            "zones": zones,
-        }
+        if not initialized:
+            return {
+                "initialized": False,
+                "city": None,
+                "region": None,
+                "timezone": None,
+            }
+        return {"initialized": True, **current}
 
-    def set_timezone(self, value):
-        with self.lock:
-            saved = site_timezones.write_timezone(self.runtime, value)
-            self.profile_cache = None
+    def search_locations(self, query):
         now = self.now() if self.now else None
+        return {"results": site_location.search_locations(query, now=now)}
+
+    def set_location(self, payload):
+        now = self.now() if self.now else None
+        with self.lock:
+            saved = site_location.write_location(self.runtime, payload, now=now)
+            self.profile_cache = None
         return {
-            "timezone": saved,
-            "date": briefing_day(saved, now),
-            **clock_theme(saved, now),
+            **saved,
+            "date": briefing_day(saved["timezone"], now),
+            **clock_theme(saved["timezone"], now),
         }
 
     def avatar(self):
@@ -2269,8 +2272,20 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(site_colors.current())
                 if path == "/api/avatar":
                     return self.respond(app.avatar_settings())
-                if path == "/api/timezone":
-                    return self.respond(app.timezone_settings(), compress=True)
+                if path == "/api/location":
+                    return self.respond(app.location_settings())
+                if path == "/api/location/search":
+                    query = parse_qs(parsed.query, keep_blank_values=True).get(
+                        "q", [""]
+                    )[0]
+                    try:
+                        return self.respond(app.search_locations(query))
+                    except ValueError as error:
+                        return self.respond({"error": str(error)}, 400)
+                    except Exception:
+                        return self.respond(
+                            {"error": site_location.SEARCH_UNAVAILABLE_MESSAGE}, 503
+                        )
                 avatar_image = re.fullmatch(
                     r"/api/avatar/image/([a-f0-9]{64})\.png", path
                 )
@@ -2754,15 +2769,42 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     if set(body) != {"avatar"}:
                         raise ValueError("Choose a secretary avatar")
                     return self.respond({"avatar": app.set_avatar(body["avatar"])})
-                if path == "/api/timezone":
-                    if not isinstance(body, dict) or set(body) != {"timezone"}:
+                if path == "/api/location":
+                    allowed = {
+                        "city",
+                        "timezone",
+                        "region",
+                        "country_code",
+                        "latitude",
+                        "longitude",
+                        "name",
+                        "admin1",
+                    }
+                    if not isinstance(body, dict):
                         return self.respond(
-                            {"error": site_timezones.INVALID_MESSAGE}, 400
+                            {"error": site_location.INVALID_MESSAGE}, 400
+                        )
+                    if set(body) == {"query"} and isinstance(body.get("query"), str):
+                        payload = body["query"]
+                    elif (
+                        body
+                        and set(body) <= allowed
+                        and "city" in body
+                        and "timezone" in body
+                    ):
+                        payload = body
+                    else:
+                        return self.respond(
+                            {"error": site_location.INVALID_MESSAGE}, 400
                         )
                     try:
-                        return self.respond(app.set_timezone(body["timezone"]))
+                        return self.respond(app.set_location(payload))
                     except ValueError as error:
                         return self.respond({"error": str(error)}, 400)
+                    except Exception:
+                        return self.respond(
+                            {"error": site_location.SEARCH_UNAVAILABLE_MESSAGE}, 503
+                        )
                 chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})/messages", path)
                 if chat:
                     return self.respond(

@@ -462,7 +462,7 @@ def main():
                 # Ask Mochi to change this opens the quick chat with an unsent starter line.
                 phone.locator("#about-day .about-chat").first.click()
                 expect(phone.locator("#quick-chat-text")).to_have_value(
-                    "I’d like to change my city."
+                    "I’d like to change my location."
                 )
                 phone.locator("#quick-chat-text").fill("")
                 phone.locator("#quick-chat-minimize").click()

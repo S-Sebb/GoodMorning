@@ -123,6 +123,6 @@ Decide before any write or action:
 |---|---|
 | Complex tasks (item kinds, errands live trial, nudges, `time_of_day`, advance `notice`, recurring rules & habits, TBC drafts, `task --adopt`, inbox follow-ups, `daily --amend`, v1 migration) | `docs/tasks.md` |
 | Exact JSON field tables & tested examples for any write helper | `docs/helper-inputs.md` |
-| Website/app settings (time zone, themes, dark mode, notifications, phones, Android widget, password) | `docs/settings.md` |
+| Website/app settings (location, themes, dark mode, notifications, phones, Android widget, password) | `docs/settings.md` |
 | Profile edits, news feeds, birthday/gender/weekly letter, anime, Steam games, stocks, public holidays, What's new (`releases`), avatars | `docs/integrations.md` |
 | Calendar add/edit/cancel, yearly occasions, `.ics` feeds, batch imports, boilerplate stripping | `docs/calendar.md` |
