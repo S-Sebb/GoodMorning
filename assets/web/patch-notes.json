@@ -1,6 +1,26 @@
 {
   "notes": [
     {
+      "version": "0.89.0",
+      "date": "2026-12-14",
+      "author": "GoodMorning agent",
+      "title_en": "Cleaner chat photo previews & Xiaomi upload fix 🖼️",
+      "title_zh": "修复聊天图片预览过大与小米端文件上传 🖼️",
+      "changes": [
+        {
+          "category": "Fixed",
+          "en": [
+            "Fixed oversized photo previews in Secretary chat and quick chat: uploaded photos now stay at a compact thumbnail size inside their chat bubble—both while uploading and after sending—on desktop and mobile without stretching or overflowing the bubble.",
+            "Fixed in-app file and photo uploads on Xiaomi phones (Android app 0.21): picking one or multiple photos or files from the gallery now reliably attaches and uploads them inside the app."
+          ],
+          "zh": [
+            "修复了秘书聊天和悬浮快捷聊天中上传图片预览过大、甚至撑破气泡的问题：无论在上传中还是发送完成后，手机和电脑端的图片都会以紧凑的比例整齐显示在聊天气泡内。",
+            "修复了小米手机在 Android 应用（0.21）内无法上传相册图片和文件的问题：从系统相册或文件选择器单选或多选文件后，现在都能正常添加并上传。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.88.0",
       "date": "2026-12-13",
       "author": "GoodMorning agent",
