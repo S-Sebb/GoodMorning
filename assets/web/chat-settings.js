@@ -42,6 +42,17 @@ const goodmorningSettings = (() => {
   }
 
   const AREAS = ['Africa', 'America', 'Antarctica', 'Arctic', 'Asia', 'Atlantic', 'Australia', 'Europe', 'Indian', 'Pacific'];
+  function timezoneOffset(zone) {
+    if (typeof zone !== 'string' || !zone) return '';
+    try {
+      const part = new Intl.DateTimeFormat('en-US', {timeZone: zone, timeZoneName: 'longOffset'})
+        .formatToParts(new Date()).find(entry => entry.type === 'timeZoneName')?.value || '';
+      if (part === 'GMT') return 'UTC+00:00';
+      if (part.startsWith('GMT')) return part.replace(/^GMT/, 'UTC').replace('-', '−');
+    } catch { /* Fall back to empty offset when Intl lacks this zone. */ }
+    return '';
+  }
+
   function timezoneText(zone) {
     if (typeof zone !== 'string' || !zone) return '';
     let place = 'UTC';
@@ -51,13 +62,8 @@ const goodmorningSettings = (() => {
       const rest = slash > 0 && AREAS.includes(area) ? zone.slice(slash + 1) : zone;
       place = rest.replaceAll('_', ' ').replaceAll('/', ' / ');
     }
-    try {
-      const part = new Intl.DateTimeFormat('en-US', {timeZone: zone, timeZoneName: 'longOffset'})
-        .formatToParts(new Date()).find(entry => entry.type === 'timeZoneName')?.value || '';
-      if (part === 'GMT') return `UTC+00:00 · ${place}`;
-      if (part.startsWith('GMT')) return `${part.replace(/^GMT/, 'UTC').replace('-', '−')} · ${place}`;
-    } catch { /* Fall back to friendly place name when Intl lacks this zone. */ }
-    return place;
+    const offset = timezoneOffset(zone);
+    return offset ? `${offset} · ${place}` : place;
   }
 
   const label = text => text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, '');
@@ -66,11 +72,13 @@ const goodmorningSettings = (() => {
     if (setting === 'location') {
       if (value && typeof value === 'object') {
         const parts = [];
-        if (value.city) parts.push(value.city);
-        if (value.timezone) parts.push(timezoneText(value.timezone));
+        const city = typeof value.city === 'string' ? value.city.split(',', 1)[0].trim() : '';
+        if (city) parts.push(city);
+        const offset = value.timezone ? timezoneOffset(value.timezone) : '';
+        if (offset) parts.push(offset);
         return parts.join(' · ');
       }
-      return typeof value === 'string' ? value : '';
+      return typeof value === 'string' ? value.split(',', 1)[0].trim() : '';
     }
     if (setting === 'timezone') return timezoneText(value);
     if (setting === 'avatar') return /^[fm][12]$/.test(value) ? t('Avatar {number}', {number: ['f1', 'f2', 'm1', 'm2'].indexOf(value) + 1}) : t(VALUES[value] || value);

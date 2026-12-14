@@ -184,9 +184,16 @@ class LocationUnitTests(unittest.TestCase):
 
         zh = site_location.search_locations("上海", now=winter, fetcher=fake_geocode)
         self.assertEqual(zh[0]["city"], "上海, 上海市, CN")
+        self.assertEqual(zh[0]["label"], "上海, 中国")
         self.assertEqual(zh[0]["region"], "mainland-china")
         self.assertEqual(zh[0]["timezone"], "Asia/Shanghai")
         self.assertEqual(zh[0]["offset"], "UTC+08:00")
+
+        sh_en = site_location.search_locations(
+            "Shanghai, CN", now=winter, fetcher=fake_geocode
+        )
+        self.assertEqual(sh_en[0]["city"], "Shanghai, CN")
+        self.assertEqual(sh_en[0]["label"], "Shanghai, China")
 
         with self.assertRaises(ValueError):
             site_location.search_locations("   ", fetcher=fake_geocode)

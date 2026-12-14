@@ -574,7 +574,7 @@ class WebsiteSettingsTests(unittest.TestCase):
             self.assertEqual(
                 (saved["city"], saved["region"], saved["timezone"]),
                 (
-                    "Shanghai, Shanghai Municipality, CN",
+                    "Shanghai, CN",
                     "mainland-china",
                     "Asia/Shanghai",
                 ),

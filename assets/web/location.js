@@ -24,12 +24,18 @@
   let noticeIsError = false;
   let noMatches = false;
 
+  function shortCity(city) {
+    if (typeof city !== 'string') return '';
+    return city.split(',', 1)[0].trim();
+  }
+
   function formatCurrent(loc) {
     if (!loc) return '';
     const parts = [];
-    if (loc.city) parts.push(loc.city);
-    const zoneBits = [loc.offset, loc.timezone].filter(Boolean).join(' · ');
-    if (zoneBits) parts.push(zoneBits);
+    const name = shortCity(loc.city);
+    if (name) parts.push(name);
+    const zone = loc.offset || loc.timezone;
+    if (zone) parts.push(zone);
     return parts.join(' · ');
   }
 
@@ -56,7 +62,7 @@
       name.textContent = entry.label || entry.city;
       const meta = document.createElement('span');
       meta.className = 'location-option-meta';
-      meta.textContent = [entry.offset, entry.timezone].filter(Boolean).join(' · ');
+      meta.textContent = entry.offset || entry.timezone || '';
       button.append(name, meta);
       button.addEventListener('click', () => save(entry));
       li.append(button);
