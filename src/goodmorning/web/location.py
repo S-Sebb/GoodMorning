@@ -136,12 +136,40 @@ def derive_region(country_code="", timezone="", region=""):
     return "global"
 
 
+REDUNDANT_ADMIN_SUFFIXES = (
+    "municipality",
+    "city",
+    "metropolis",
+    "prefecture",
+    "province",
+    "state",
+    "region",
+    "shi",
+    "sar",
+    "special administrative region",
+)
+
+
+def _is_redundant_admin1(name, admin1, *, include_cjk=True):
+    n = (name or "").strip().casefold()
+    a = (admin1 or "").strip().casefold()
+    if not n or not a:
+        return True
+    if a == n:
+        return True
+    if a.startswith(n + " ") and a[len(n) + 1 :] in REDUNDANT_ADMIN_SUFFIXES:
+        return True
+    if include_cjk and a.startswith(n) and a[len(n) :] in ("市", "省", "特别行政区"):
+        return True
+    return False
+
+
 def format_city(name, admin1="", country_code=""):
-    """Canonical `city` stored in profile.md (e.g. 'Edinburgh, Scotland, GB' or 'Tokyo, JP')."""
+    """Canonical `city` stored in profile.md (e.g. 'Edinburgh, Scotland, GB', 'Shanghai, CN', or 'Tokyo, JP')."""
     parts = [name.strip()]
     a1 = (admin1 or "").strip()
     cc = (country_code or "").strip().upper()
-    if a1 and a1.casefold() != parts[0].casefold():
+    if a1 and not _is_redundant_admin1(parts[0], a1, include_cjk=False):
         parts.append(a1)
     if cc:
         parts.append(cc)
@@ -151,12 +179,12 @@ def format_city(name, admin1="", country_code=""):
 def format_label(name, admin1="", country=""):
     """Human-friendly candidate label for the search dropdown."""
     parts = [name.strip()]
-    for extra in (admin1, country):
-        cleaned = (extra or "").strip()
-        if cleaned and all(
-            cleaned.casefold() != existing.casefold() for existing in parts
-        ):
-            parts.append(cleaned)
+    a1 = (admin1 or "").strip()
+    if a1 and not _is_redundant_admin1(parts[0], a1, include_cjk=True):
+        parts.append(a1)
+    c = (country or "").strip()
+    if c and all(c.casefold() != existing.casefold() for existing in parts):
+        parts.append(c)
     return ", ".join(part for part in parts if part)
 
 

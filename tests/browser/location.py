@@ -242,11 +242,8 @@ def main():
                 page.goto(origin + "/about-me")
                 page.locator("#account-menu > summary").click()
                 expect(page.locator("#location-form")).to_be_visible()
-                expect(page.locator("#location-current")).to_contain_text(
-                    "London, England, GB"
-                )
-                expect(page.locator("#location-current")).to_contain_text(
-                    "Europe/London"
+                expect(page.locator("#location-current")).to_have_text(
+                    "London · UTC+00:00"
                 )
                 no_overflow(page)
 
@@ -255,6 +252,12 @@ def main():
                 expect(
                     page.locator("#location-results .location-option")
                 ).to_have_count(2)
+                expect(
+                    page.locator("#location-results .location-option-name").first
+                ).to_have_text("Shanghai, China")
+                expect(
+                    page.locator("#location-results .location-option-meta").first
+                ).to_have_text("UTC+08:00")
                 page.locator("#account-menu .menu-panel").screenshot(
                     path=str(artifacts / "desktop-soft-day.png")
                 )
@@ -275,21 +278,18 @@ def main():
                     "Location saved."
                 )
                 expect(page.locator("#location-results")).to_be_hidden()
-                expect(page.locator("#location-current")).to_contain_text(
-                    "Shanghai, Shanghai Municipality, CN"
-                )
-                expect(page.locator("#location-current")).to_contain_text(
-                    "Asia/Shanghai"
+                expect(page.locator("#location-current")).to_have_text(
+                    "Shanghai · UTC+08:00"
                 )
 
                 fields = profile_fields(root)
-                assert fields["city"] == "Shanghai, Shanghai Municipality, CN", fields
+                assert fields["city"] == "Shanghai, CN", fields
                 assert fields["region"] == "mainland-china", fields
                 assert fields["timezone"] == "Asia/Shanghai", fields
                 assert fields["news_country"] == "GB", fields
 
                 expect(page.locator('[data-field="city"] .about-value')).to_have_text(
-                    "Shanghai, Shanghai Municipality, CN"
+                    "Shanghai, CN"
                 )
                 expect(
                     page.locator('[data-field="timezone"] .about-value')
@@ -325,8 +325,8 @@ def main():
                 page.locator("#chat-text").fill("SWITCH_TOKYO")
                 page.locator("#chat-send").click()
                 expect(page.locator("#chat-messages")).to_contain_text("Tokyo, JP")
-                expect(page.locator(".chat-setting-title").last).to_contain_text(
-                    "Location → Tokyo, JP"
+                expect(page.locator(".chat-setting-title").last).to_have_text(
+                    "Location → Tokyo · UTC+09:00"
                 )
                 page.wait_for_function("() => chatConfig.timezone === 'Asia/Tokyo'")
                 fields = profile_fields(root)
@@ -337,7 +337,9 @@ def main():
                 page.locator("#chat-text").fill("OPEN_LOC_PICKER")
                 page.locator("#chat-send").click()
                 expect(page.locator("#account-location")).to_be_focused()
-                expect(page.locator("#location-current")).to_contain_text("Tokyo, JP")
+                expect(page.locator("#location-current")).to_have_text(
+                    "Tokyo · UTC+09:00"
+                )
 
                 assert not errors, errors
                 ctx.close()
