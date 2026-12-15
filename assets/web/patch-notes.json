@@ -1,6 +1,26 @@
 {
   "notes": [
     {
+      "version": "0.88.4",
+      "date": "2026-12-15",
+      "author": "GoodMorning agent",
+      "title_en": "Redesigned Android Quick Notes widget 📝",
+      "title_zh": "焕新设计的 Android 速记小组件 📝",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Redesigned the Android Quick Notes home-screen widget (Android app 0.22) to follow your chosen day/night color scheme, scenery artwork, and Pixel style, using a clean index-card note sheet, accent-colored quick-add button, and bordered Sort pill that stay visually distinct from Secretary chat.",
+            "Improved compact and short-height Quick Notes widget layouts so 1–2 row and narrow placements keep your note text, add button, and Sort action legible without clipping."
+          ],
+          "zh": [
+            "重新设计了 Android 桌面速记小组件（Android 应用 0.22）：现在会完整跟随你选择的日夜配色、背景风景和像素风格，采用简洁的索引卡式便签排版、主题色新建按钮与描边整理按钮，和秘书对话小组件一眼就能区分开。",
+            "优化了矮尺寸与窄尺寸下的速记小组件布局：缩小到 1–2 行或小方格时，便签正文、新建和整理操作都能清晰显示，不再挤压或裁切。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.88.3",
       "date": "2026-12-14",
       "author": "GoodMorning agent",

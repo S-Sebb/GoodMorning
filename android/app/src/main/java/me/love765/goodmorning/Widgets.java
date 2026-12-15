@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
@@ -29,6 +30,7 @@ import android.text.Spanned;
 import android.text.format.DateFormat;
 import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
+import android.util.SizeF;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -328,76 +330,152 @@ public abstract class Widgets extends AppWidgetProvider {
         }
     }
 
-    /** The newest quick note as a sticky note, with up to five earlier notes peeking out behind it. */
+    /** The newest quick note as an index-card memo sheet in the shared widget card system. */
     public static class QuickNote extends Widgets {
-        private static final int[][] TABS = {
-                {R.id.tab1, R.id.tab1_fill, R.id.tab1_title, R.id.tab1_time}, {R.id.tab2, R.id.tab2_fill, R.id.tab2_title, R.id.tab2_time},
-                {R.id.tab3, R.id.tab3_fill, R.id.tab3_title, R.id.tab3_time}, {R.id.tab4, R.id.tab4_fill, R.id.tab4_title, R.id.tab4_time},
-                {R.id.tab5, R.id.tab5_fill, R.id.tab5_title, R.id.tab5_time}};
+        static final int[][] TABS = {
+                {R.id.tab1, R.id.tab1_fill, R.id.tab1_dot, R.id.tab1_title, R.id.tab1_time},
+                {R.id.tab2, R.id.tab2_fill, R.id.tab2_dot, R.id.tab2_title, R.id.tab2_time},
+                {R.id.tab3, R.id.tab3_fill, R.id.tab3_dot, R.id.tab3_title, R.id.tab3_time},
+                {R.id.tab4, R.id.tab4_fill, R.id.tab4_dot, R.id.tab4_title, R.id.tab4_time},
+                {R.id.tab5, R.id.tab5_fill, R.id.tab5_dot, R.id.tab5_title, R.id.tab5_time}};
 
+        @SuppressLint("NewApi")
         @Override
         RemoteViews draw(Context context, int id) {
-            boolean pixel = Palette.pixel(context);
-            RemoteViews views = new RemoteViews(context.getPackageName(), pixel ? R.layout.widget_note_pixel : R.layout.widget_note);
-            Palette.Schemes schemes = Palette.of(context);
-            views.setImageViewResource(R.id.note_fill, pixel ? R.drawable.note_square : R.drawable.note_paper);
-            views.setImageViewResource(R.id.note_shadow, pixel ? R.drawable.note_square : R.drawable.note_shadow);
-            views.setImageViewResource(R.id.tape, pixel ? R.drawable.note_tape_pixel : R.drawable.note_tape);
-            if (pixel) {
-                Palette.tint(views, schemes, R.id.note_shadow, p -> p.border);
-                for (int shape : new int[] {R.id.add_fill, R.id.chip_fill, R.id.sort_fill}) views.setImageViewResource(shape, R.drawable.note_square);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Bundle options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id);
+                @SuppressWarnings("deprecation")
+                ArrayList<SizeF> sizes = options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES);
+                if (sizes != null && !sizes.isEmpty()) {
+                    Map<SizeF, RemoteViews> responsive = new LinkedHashMap<>();
+                    for (SizeF slot : sizes) {
+                        int w = Math.round(slot.getWidth()), h = Math.round(slot.getHeight());
+                        if (w <= 0 || h <= 0) continue;
+                        responsive.put(slot, drawForSize(context, new int[] {w, h}));
+                        if (responsive.size() >= 4) break;
+                    }
+                    if (responsive.size() == 1) return responsive.values().iterator().next();
+                    if (responsive.size() > 1) return new RemoteViews(responsive);
+                }
             }
-            Palette.tint(views, schemes, R.id.note_fill, p -> p.note);
-            Palette.tint(views, schemes, R.id.tape, p -> p.tape);
-            views.setInt(R.id.tape, "setImageAlpha", 210);
-            Palette.tint(views, schemes, R.id.add_fill, p -> p.ink);
-            Palette.tint(views, schemes, R.id.add_icon, p -> p.note);
-            Palette.tint(views, schemes, R.id.chip_fill, p -> p.surface);
-            Palette.tint(views, schemes, R.id.sort_fill, p -> p.ink);
-            Palette.text(views, schemes, R.id.sort_text, p -> p.note);
-            Palette.text(views, schemes, R.id.label, p -> p.muted);
+            return drawForSize(context, currentSize(context, id));
+        }
+
+        private RemoteViews drawForSize(Context context, int[] size) {
+            boolean small = isSmallQuickNote(size);
+            boolean pixel = Palette.pixel(context);
+            RemoteViews views = new RemoteViews(context.getPackageName(), small ? R.layout.widget_note_small : R.layout.widget_note);
+            Palette.Schemes schemes = Palette.of(context);
+            card(context, views, schemes, size, p -> p.line, p -> p.surface);
+
+            int glassTile = pixel ? R.drawable.square_glass : R.drawable.round_glass;
+            int pill = pixel ? R.drawable.note_square : R.drawable.round_pill;
+            int dot = pixel ? R.drawable.note_square : R.drawable.round_circle;
+            views.setImageViewResource(R.id.note_fill, glassTile);
+            views.setImageViewResource(R.id.add_fill, dot);
+            views.setImageViewResource(R.id.status_dot, dot);
+            views.setImageViewResource(R.id.sort_border, pill);
+            views.setImageViewResource(R.id.sort_fill, pill);
+            if (small) {
+                views.setImageViewResource(R.id.header_sort_border, pill);
+                views.setImageViewResource(R.id.header_sort_fill, pill);
+            }
+
+            Palette.tint(views, schemes, R.id.icon, p -> p.accent);
+            Palette.tint(views, schemes, R.id.note_fill, p -> p.scene == 0 ? p.wash : p.surface);
+            Palette.tint(views, schemes, R.id.note_rule, p -> p.accent);
+            Palette.tint(views, schemes, R.id.add_fill, p -> p.accent);
+            Palette.tint(views, schemes, R.id.add_icon, p -> p.surface);
+            Palette.tint(views, schemes, R.id.sort_border, p -> p.border);
+            Palette.tint(views, schemes, R.id.sort_fill, p -> p.surface);
+            Palette.text(views, schemes, R.id.sort_text, p -> p.accentText);
+            Palette.text(views, schemes, R.id.title, p -> p.ink);
+            if (small) {
+                Palette.tint(views, schemes, R.id.header_sort_border, p -> p.border);
+                Palette.tint(views, schemes, R.id.header_sort_fill, p -> p.surface);
+                Palette.text(views, schemes, R.id.header_sort_text, p -> p.accentText);
+            } else {
+                Palette.text(views, schemes, R.id.note_time, p -> p.muted);
+            }
+
             views.setContentDescription(R.id.add, context.getString(R.string.note_new));
             views.setOnClickPendingIntent(R.id.add, NoteActivity.fresh(context));
-            portrait(context, views, Sync.cached(context).optJSONObject("secretary"));
 
-            // Each earlier title takes 24dp; the front note keeps room for at least three lines.
-            int height = AppWidgetManager.getInstance(context).getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 280);
-            int fit = Math.max(0, Math.min(TABS.length, (height - 200) / 24));
             List<Notes.Note> notes = Notes.visible(context);
-            boolean stacked = fit > 0 && notes.size() > 1;
-            views.setViewVisibility(R.id.tabs, stacked ? View.VISIBLE : View.GONE);
-            views.setViewVisibility(R.id.tape, stacked ? View.GONE : View.VISIBLE);  // It would cover the nearest title.
-            for (int i = 0; i < TABS.length; i++) {
-                int[] tab = TABS[i];
-                Notes.Note earlier = i + 1 < notes.size() && i < fit ? notes.get(i + 1) : null;
-                views.setViewVisibility(tab[0], earlier == null ? View.GONE : View.VISIBLE);
-                if (earlier == null) continue;
-                views.setImageViewResource(tab[1], pixel ? R.drawable.note_square : R.drawable.note_tab);
-                Palette.tint(views, schemes, tab[1], i % 2 == 0 ? (p -> p.noteBehind) : (p -> p.noteBack));
-                Palette.text(views, schemes, tab[2], p -> p.ink);
-                Palette.text(views, schemes, tab[3], p -> p.muted);
-                views.setTextViewText(tab[2], earlier.text.split("\n", 2)[0]);
-                views.setTextViewText(tab[3], Notes.shortWhen(context, earlier.created));
-                views.setOnClickPendingIntent(tab[0], NoteActivity.open(context, earlier.id));
-            }
             Notes.Note front = notes.isEmpty() ? null : notes.get(0);
-            String label = front == null ? context.getString(R.string.note_label) : Notes.when(context, front.created);
-            views.setTextViewText(R.id.label, label.toUpperCase(Language.of(context)));
-            views.setTextViewText(R.id.text, front == null ? context.getString(R.string.note_empty) : front.text);
-            Palette.text(views, schemes, R.id.text, front == null ? (p -> p.muted) : (p -> p.ink));
-            views.setInt(R.id.text, "setMaxLines", Math.max(2, (height - fit * 24 - 150) / 22));
-            views.setViewVisibility(R.id.status, front == null ? View.GONE : View.VISIBLE);
-            views.setOnClickPendingIntent(R.id.note, front == null ? NoteActivity.fresh(context) : NoteActivity.open(context, front.id));
-            if (front != null) {
-                views.setTextViewText(R.id.chip_text, Notes.status(context, front));
-                boolean needed = "question".equals(front.state) && front.sent;
-                Palette.text(views, schemes, R.id.chip_text, needed ? (p -> p.accent) : (p -> p.muted));
-            }
             int pending = Notes.pending(context);
             boolean sort = Sync.linked(context) && pending > 0;
-            views.setViewVisibility(R.id.sort, sort ? View.VISIBLE : View.GONE);
-            if (sort) {
-                views.setTextViewText(R.id.sort_text, context.getResources().getQuantityString(R.plurals.note_sort, pending, pending, Notes.name(context, false)));
+
+            String heading = context.getString(R.string.note_label);
+            if (!small) {
+                countPill(context, views, schemes, pixel, notes.size() > 1 && showsCountPill(size) ? notes.size() : 0, R.plurals.widget_count_notes);
+            } else if (front != null && !quickNoteShowsStatus(size, true) && size[0] >= 200) {
+                // Ultra-short wide cards hide the in-card meta line, so keep the timestamp right beside the heading.
+                heading = context.getString(R.string.note_when, heading, Notes.shortWhen(context, front.created));
+            }
+            views.setTextViewText(R.id.title, heading);
+
+            int fit = quickNoteEarlierFit(size, small, front != null, sort);
+            int shownEarlier = Math.min(fit, Math.max(0, notes.size() - 1));
+            if (!small) {
+                views.setViewVisibility(R.id.tabs, shownEarlier > 0 ? View.VISIBLE : View.GONE);
+                for (int i = 0; i < TABS.length; i++) {
+                    int[] tab = TABS[i];
+                    Notes.Note earlier = i < shownEarlier ? notes.get(i + 1) : null;
+                    views.setViewVisibility(tab[0], earlier == null ? View.GONE : View.VISIBLE);
+                    if (earlier == null) continue;
+                    views.setImageViewResource(tab[1], glassTile);
+                    views.setImageViewResource(tab[2], dot);
+                    Palette.tint(views, schemes, tab[1], p -> p.scene == 0 ? p.wash : p.surface);
+                    Palette.tint(views, schemes, tab[2], p -> p.accent);
+                    Palette.text(views, schemes, tab[3], p -> p.ink);
+                    Palette.text(views, schemes, tab[4], p -> p.muted);
+                    views.setTextViewText(tab[3], earlier.text.split("\n", 2)[0]);
+                    views.setTextViewText(tab[4], Notes.shortWhen(context, earlier.created));
+                    views.setOnClickPendingIntent(tab[0], NoteActivity.open(context, earlier.id));
+                }
+            }
+
+            views.setTextViewText(R.id.text, front == null ? context.getString(R.string.note_empty) : front.text);
+            Palette.text(views, schemes, R.id.text, front == null ? (p -> p.muted) : (p -> p.ink));
+            views.setInt(R.id.text, "setMaxLines", quickNoteMaxLines(size, small, front != null, sort, shownEarlier));
+
+            PendingIntent openFront = front == null ? NoteActivity.fresh(context) : NoteActivity.open(context, front.id);
+            views.setOnClickPendingIntent(R.id.root, openFront);
+            views.setOnClickPendingIntent(R.id.note, openFront);
+
+            boolean showMeta = front != null && quickNoteShowsStatus(size, small);
+            views.setViewVisibility(R.id.note_meta, showMeta ? View.VISIBLE : View.GONE);
+            if (showMeta) {
+                boolean needed = "question".equals(front.state) && front.sent;
+                boolean sorted = "sorted".equals(front.state) && front.sent;
+                String statusText = Notes.status(context, front);
+                views.setViewVisibility(R.id.status_dot, sorted ? View.GONE : View.VISIBLE);
+                Palette.tint(views, schemes, R.id.status_dot, needed ? (p -> p.accent) : (p -> p.muted));
+                Palette.text(views, schemes, R.id.chip_text, needed ? (p -> p.accentText) : (p -> p.muted));
+                if (small) {
+                    views.setTextViewText(R.id.chip_text, context.getString(R.string.note_when, Notes.shortWhen(context, front.created), statusText));
+                } else {
+                    views.setTextViewText(R.id.note_time, Notes.when(context, front.created).toUpperCase(Language.of(context)));
+                    views.setTextViewText(R.id.chip_text, statusText);
+                }
+            }
+
+            boolean showHeaderSort = sort && quickNoteUsesHeaderSort(size, small);
+            boolean showBottomSort = sort && quickNoteShowsBottomSort(size, small);
+            if (small) {
+                views.setViewVisibility(R.id.header_sort, showHeaderSort ? View.VISIBLE : View.GONE);
+                if (showHeaderSort) {
+                    views.setTextViewText(R.id.header_sort_text, context.getResources().getQuantityString(R.plurals.note_sort_short, pending, pending));
+                    views.setOnClickPendingIntent(R.id.header_sort, NoteActivity.sort(context));
+                }
+            }
+            views.setViewVisibility(R.id.sort, showBottomSort ? View.VISIBLE : View.GONE);
+            if (showBottomSort) {
+                String sortLabel = size[0] < 200
+                        ? context.getResources().getQuantityString(R.plurals.note_sort_short, pending, pending)
+                        : context.getResources().getQuantityString(R.plurals.note_sort, pending, pending, Notes.name(context, false));
+                views.setTextViewText(R.id.sort_text, sortLabel);
                 views.setOnClickPendingIntent(R.id.sort, NoteActivity.sort(context));
             }
             return views;
@@ -686,15 +764,18 @@ public abstract class Widgets extends AppWidgetProvider {
     }
 
     /** The rounded card with its 1dp border, both in this phone's colors, over the scheme's scenery where it has some. */
-    @SuppressLint("NewApi")  // schemes.dark is null only on Android 12 and newer; see Palette.of().
     static void card(Context context, RemoteViews views, Palette.Schemes schemes, int id, Palette.Pick border, Palette.Pick fill) {
+        card(context, views, schemes, size(context, id), border, fill);
+    }
+
+    @SuppressLint("NewApi")  // schemes.dark is null only on Android 12 and newer; see Palette.of().
+    static void card(Context context, RemoteViews views, Palette.Schemes schemes, int[] size, Palette.Pick border, Palette.Pick fill) {
         Palette.tint(views, schemes, R.id.card_border, border);
         boolean scenery = (!Boolean.TRUE.equals(schemes.dark) && schemes.day.scene != 0) || (!Boolean.FALSE.equals(schemes.dark) && schemes.night.scene != 0);
         if (!scenery) {
             Palette.tint(views, schemes, R.id.card_fill, fill);
             return;
         }
-        int[] size = size(context, id);
         // A widget redraw reapplies to the same view, so drop the flat color a previous scheme left on the image.
         views.setInt(R.id.card_fill, "setColorFilter", Color.TRANSPARENT);
         if (schemes.dark == null) {
@@ -881,6 +962,49 @@ public abstract class Widgets extends AppWidgetProvider {
 
     static boolean isSmallChecklist(Context context, int id) {
         return isSmallChecklist(size(context, id));
+    }
+
+    /** Short or narrow Quick note placements switch to widget_note_small so text and actions stay unclipped. */
+    static boolean isSmallQuickNote(int[] size) {
+        return size[0] < 190 || size[1] < 220;
+    }
+
+    /** Compact widgets below 145dp hide the status strip so the front note still shows two full lines. */
+    static boolean quickNoteShowsStatus(int[] size, boolean small) {
+        return !small || size[1] >= 145;
+    }
+
+    /** Very short wide widgets (<170dp tall, >=200dp wide) place a compact Sort pill in the header. */
+    static boolean quickNoteUsesHeaderSort(int[] size, boolean small) {
+        return small && size[1] < 170 && size[0] >= 200;
+    }
+
+    /** Bottom Sort pill appears in the regular layout and in compact layouts tall enough to keep >=3 lines of text. */
+    static boolean quickNoteShowsBottomSort(int[] size, boolean small) {
+        return !small || size[1] >= 170;
+    }
+
+    /** How many earlier-note rows fit below the front note while reserving at least three full lines for it. */
+    static int quickNoteEarlierFit(int[] size, boolean small, boolean hasFront, boolean sort) {
+        if (small || !hasFront) return 0;
+        int chrome = 112 + (sort ? 40 : 0);
+        int available = size[1] - chrome - 70;
+        return Math.max(0, Math.min(QuickNote.TABS.length, available / 34));
+    }
+
+    /** Whole lines of front-note text that fit cleanly inside the note card after visible chrome and earlier rows. */
+    static int quickNoteMaxLines(int[] size, boolean small, boolean hasFront, boolean sort, int shownEarlier) {
+        if (small) {
+            int chrome = 62
+                    + (hasFront && quickNoteShowsStatus(size, true) ? 22 : 0)
+                    + (sort && quickNoteShowsBottomSort(size, true) ? 36 : 0);
+            return Math.max(1, Math.min(8, (size[1] - chrome) / 19));
+        }
+        int chrome = 84
+                + (hasFront ? 28 : 0)
+                + (sort ? 40 : 0)
+                + (shownEarlier > 0 ? 4 + shownEarlier * 34 : 0);
+        return Math.max(2, Math.min(12, (size[1] - chrome) / 21));
     }
 
     /** Stable positive item ID (>= 10) for a task row in RemoteCollectionItems. */
@@ -1384,6 +1508,24 @@ public abstract class Widgets extends AppWidgetProvider {
         Bundle options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id);
         return new int[] {options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250),
                 options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 250)};
+    }
+
+    /** Orientation-aware widget size in dp, falling back cleanly when a launcher omits either bound. */
+    static int[] currentSize(Context context, int id) {
+        Bundle options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id);
+        boolean landscape = context.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        return resolveSize(
+                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0),
+                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0),
+                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0),
+                options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0),
+                landscape);
+    }
+
+    static int[] resolveSize(int minWidth, int maxWidth, int minHeight, int maxHeight, boolean landscape) {
+        int width = landscape ? (maxWidth > 0 ? maxWidth : minWidth) : (minWidth > 0 ? minWidth : maxWidth);
+        int height = landscape ? (minHeight > 0 ? minHeight : maxHeight) : (maxHeight > 0 ? maxHeight : minHeight);
+        return new int[] {width > 0 ? width : 250, height > 0 ? height : 250};
     }
 
     private static void message(RemoteViews views, String text) {
