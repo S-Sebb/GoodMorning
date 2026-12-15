@@ -187,7 +187,7 @@
     <string name="preview_weather_then_rain">Then rain likely · up to 89%</string>
     <string name="preview_weather_aqi">AQI 23–27 through the day</string>
     <string name="widget_note_name">Quick note</string>
-    <string name="widget_note_description">Jot things down on a sticky note, then sort them with your secretary when you\'re ready</string>
+    <string name="widget_note_description">Jot things down quickly, then sort them with your secretary when you\'re ready</string>
     <string name="note_label">Quick note</string>
     <string name="note_empty">Tap to jot something down</string>
     <string name="note_hint">Jot something down…</string>
@@ -210,6 +210,10 @@
     <plurals name="note_sort">
         <item quantity="one">Sort 1 note with %2$s</item>
         <item quantity="other">Sort %1$d notes with %2$s</item>
+    </plurals>
+    <plurals name="note_sort_short">
+        <item quantity="one">Sort 1</item>
+        <item quantity="other">Sort %1$d</item>
     </plurals>
     <plurals name="note_sort_remaining">
         <item quantity="one">1 more note will go in the next sort.</item>
@@ -246,7 +250,6 @@
     <string name="preview_city">London</string>
     <string name="preview_note_when">Today · 09:41</string>
     <string name="preview_note_older_two">Gift ideas for Mia</string>
-    <string name="preview_note_older_three">Call the bank</string>
     <string name="preview_note_sort">Sort 3 notes with Aria</string>
     <string name="widget_checklist_name">Today</string>
     <!-- The widget list's name: "Today" alone sits beside "Today's schedule" and is easy to miss. -->
@@ -264,10 +267,15 @@
         <item quantity="one">1 story</item>
         <item quantity="other">%1$d stories</item>
     </plurals>
+    <plurals name="widget_count_notes">
+        <item quantity="one">1 note</item>
+        <item quantity="other">%1$d notes</item>
+    </plurals>
     <string name="preview_count_today">6 items</string>
     <string name="preview_count_week">14 items</string>
     <string name="preview_count_briefing">5 sections</string>
     <string name="preview_count_news">6 stories</string>
+    <string name="preview_count_notes">3 notes</string>
     <string name="checklist_progress">%1$d of %2$d done</string>
     <string name="checklist_progress_short">%1$d/%2$d</string>
     <string name="checklist_all_done">All done for today</string>

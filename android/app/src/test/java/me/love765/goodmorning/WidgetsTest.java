@@ -150,4 +150,77 @@ public class WidgetsTest {
         assertEquals("Please file my notes", Widgets.excerpt("Please file my notes"));
         assertEquals("Really", Widgets.excerpt("Really?! "));
     }
+
+    @Test
+    public void resolveSizeFollowsOrientationAndFallsBackCleanly() {
+        int[] portrait = Widgets.resolveSize(320, 500, 110, 210, false);
+        assertEquals(320, portrait[0]);
+        assertEquals(210, portrait[1]);
+
+        int[] landscape = Widgets.resolveSize(320, 500, 110, 210, true);
+        assertEquals(500, landscape[0]);
+        assertEquals(110, landscape[1]);
+
+        int[] fallback = Widgets.resolveSize(0, 0, 0, 0, false);
+        assertEquals(250, fallback[0]);
+        assertEquals(250, fallback[1]);
+    }
+
+    @Test
+    public void quickNoteAdaptsCleanlyAcrossShortCompactAndTallSizes() {
+        int[] shortWide = {320, 110};    // 4×1 at minResizeHeight
+        assertTrue(Widgets.isSmallQuickNote(shortWide));
+        assertFalse(Widgets.quickNoteShowsStatus(shortWide, true));
+        assertTrue(Widgets.quickNoteUsesHeaderSort(shortWide, true));
+        assertFalse(Widgets.quickNoteShowsBottomSort(shortWide, true));
+        assertEquals(0, Widgets.quickNoteEarlierFit(shortWide, true, true, true));
+        assertEquals(2, Widgets.quickNoteMaxLines(shortWide, true, true, true, 0));
+
+        int[] tinySquare = {110, 110};
+        assertTrue(Widgets.isSmallQuickNote(tinySquare));
+        assertFalse(Widgets.quickNoteUsesHeaderSort(tinySquare, true));
+        assertEquals(2, Widgets.quickNoteMaxLines(tinySquare, true, true, true, 0));
+
+        int[] twoByTwo = {150, 150};
+        assertTrue(Widgets.isSmallQuickNote(twoByTwo));
+        assertTrue(Widgets.quickNoteShowsStatus(twoByTwo, true));
+        assertFalse(Widgets.quickNoteShowsBottomSort(twoByTwo, true));
+        assertEquals(3, Widgets.quickNoteMaxLines(twoByTwo, true, true, true, 0));
+
+        int[] fourByTwoShort = {320, 180};
+        assertTrue(Widgets.isSmallQuickNote(fourByTwoShort));
+        assertTrue(Widgets.quickNoteShowsStatus(fourByTwoShort, true));
+        assertFalse(Widgets.quickNoteUsesHeaderSort(fourByTwoShort, true));
+        assertTrue(Widgets.quickNoteShowsBottomSort(fourByTwoShort, true));
+        assertEquals(3, Widgets.quickNoteMaxLines(fourByTwoShort, true, true, true, 0));
+
+        int[] medium = {250, 250};       // 3×3 / default 4×4 min
+        assertFalse(Widgets.isSmallQuickNote(medium));
+        assertEquals(0, Widgets.quickNoteEarlierFit(medium, false, true, true));
+        assertEquals(2, Widgets.quickNoteEarlierFit(medium, false, true, false));
+        assertEquals(4, Widgets.quickNoteMaxLines(medium, false, true, true, 0));
+
+        int[] tall = {340, 340};         // 4×4 tall
+        assertFalse(Widgets.isSmallQuickNote(tall));
+        assertEquals(3, Widgets.quickNoteEarlierFit(tall, false, true, true));
+        assertEquals(3, Widgets.quickNoteMaxLines(tall, false, true, true, 3));
+        // When only one note exists, the front note uses the space otherwise spent on earlier rows.
+        assertEquals(8, Widgets.quickNoteMaxLines(tall, false, true, true, 0));
+    }
+
+    @Test
+    public void quickNoteLayoutsUseSharedCardShellWithoutRotation() throws Exception {
+        for (String name : new String[] {"widget_note.xml", "widget_note_small.xml", "widget_preview_note.xml"}) {
+            File file = new File("src/main/res/layout", name);
+            org.w3c.dom.Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file);
+            NodeList all = doc.getElementsByTagName("*");
+            boolean hasRoundCard = false;
+            for (int i = 0; i < all.getLength(); i++) {
+                Element el = (Element) all.item(i);
+                assertEquals(name + " should not tilt views", "", el.getAttribute("android:rotation"));
+                if ("@drawable/round_card".equals(el.getAttribute("android:src"))) hasRoundCard = true;
+            }
+            assertTrue(name + " should use @drawable/round_card", hasRoundCard);
+        }
+    }
 }

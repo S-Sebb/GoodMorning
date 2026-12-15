@@ -28,7 +28,7 @@ final class Palette {
     final boolean dark;
     /** The accent for small text: the ink instead where the accent falls under 4.5:1 on the surface (Warm). */
     final int accentText;
-    /** A quick note's paper and the deeper shades of the notes stacked behind it, from the scheme's warm color. */
+    /** The note writing screen's warm paper shades and tape tint, derived from the scheme's warm color. */
     final int note, noteBehind, noteBack, tape;
     /** The website's background scene as a drawable (0 for flat schemes), and which height of it widgets show, 0 top to 1 bottom. */
     int scene;
