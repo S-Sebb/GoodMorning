@@ -184,7 +184,8 @@ def next_week(runtime, zone, sunday, lang):
                     [day["date"], None, event["title"]]
                 )  # Time not yet confirmed.
                 continue
-            begins = endpoints(event)[0].astimezone(ZoneInfo(zone))
+            tz = ZoneInfo(zone)
+            begins = endpoints(event, tz)[0].astimezone(tz)
             if (
                 begins.date().isoformat() == day["date"]
             ):  # Listed once, on the day it starts.

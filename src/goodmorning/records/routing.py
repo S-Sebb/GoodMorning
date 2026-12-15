@@ -955,7 +955,8 @@ def event_day(event, zone):
 
     from goodmorning.calendar.calendar_store import endpoints
 
-    return endpoints(event)[0].astimezone(ZoneInfo(zone)).date().isoformat()
+    tz = ZoneInfo(zone)
+    return endpoints(event, tz)[0].astimezone(tz).date().isoformat()
 
 
 def schedule(runtime, today, kind, store=None, offset=0, limit=7):
@@ -1092,9 +1093,10 @@ def schedule(runtime, today, kind, store=None, offset=0, limit=7):
                 or task["status"] in ("done", "cancelled")
             ):
                 continue
-            begin, finish = [p.astimezone(ZoneInfo(zone)) for p in endpoints(event)]
+            tz = ZoneInfo(zone)
+            begin, finish = [p.astimezone(tz) for p in endpoints(event, tz)]
             target = dt.datetime.combine(
-                dt.date.fromisoformat(task["planned_date"]), dt.time(), ZoneInfo(zone)
+                dt.date.fromisoformat(task["planned_date"]), dt.time(), tz
             )
             if begin < target + dt.timedelta(days=1) and finish > target:
                 linked = task_row(
@@ -1503,7 +1505,8 @@ def event_cells(event, timezone, place="morning"):
             event["location"],
             stored["detail"] if stored else event["detail"],
         ]
-    start, end = [p.astimezone(ZoneInfo(timezone)) for p in endpoints(event)]
+    tz = ZoneInfo(timezone)
+    start, end = [p.astimezone(tz) for p in endpoints(event, tz)]
     if event["all_day"]:
         clock = ui.text("All day")
         if (end.date() - start.date()).days > 1:

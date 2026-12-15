@@ -403,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         events = []
         for row in rows:
-            s, e = endpoints(row)
+            s, e = endpoints(row, tz)
             ev = Event(
                 subject=row["subject"],
                 start=s if row["all_day"] else s.astimezone(tz),

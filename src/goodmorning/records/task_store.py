@@ -838,7 +838,10 @@ class TaskStore:
                             and event["subject"].strip().casefold() == key[0].strip()
                         ):
                             days.add(
-                                endpoints(event)[0].astimezone(zone).date().isoformat()
+                                endpoints(event, zone)[0]
+                                .astimezone(zone)
+                                .date()
+                                .isoformat()
                             )
                 finally:
                     calendar.close()
