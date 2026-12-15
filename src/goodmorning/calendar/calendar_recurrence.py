@@ -196,8 +196,8 @@ def _rule(value, seed, stop, all_day):
             match_day = match_day and day.month == first.month
         if match_day:
             stamp = datetime.combine(day, seed.timetz())
-            # RFC 5545: nonexistent local times are ignored and not counted.
-            if stamp.astimezone(UTC).astimezone(seed.tzinfo).replace(
+            # RFC 5545: nonexistent local times are ignored and not counted; date-only all-day events are floating dates.
+            if all_day or stamp.astimezone(UTC).astimezone(seed.tzinfo).replace(
                 tzinfo=None
             ) == stamp.replace(tzinfo=None):
                 candidates.append(stamp)

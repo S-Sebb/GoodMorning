@@ -270,7 +270,7 @@ class CalendarStore:
             )
         original = date.fromisoformat(data["start"])
         target = date(year, original.month, original.day)
-        if target.isoformat() < data["repeat"]["start"]:
+        if target == date.max or target.isoformat() < data["repeat"]["start"]:
             return None
         if target == original:
             return {"id": row["id"], "approved": data}
@@ -375,8 +375,8 @@ class CalendarStore:
             data = normalize({k: v for k, v in item.items() if k in FIELDS})
             validated.append((key, occurrence, data))
         result = {"new": 0, "changed": 0, "unchanged": 0}
-        with self.con:
-            self.con.execute("BEGIN IMMEDIATE")
+
+        def apply_batch():
             for key, occurrence, data in validated:
                 raw = encode(data)
                 digest = hashlib.sha256(raw.encode()).hexdigest()
@@ -414,6 +414,13 @@ class CalendarStore:
                     result["new"] += 1
                 self._apply(event_id, data, approved)
                 self._audit(event_id, "import", actor)
+
+        if self.con.in_transaction:
+            apply_batch()
+        else:
+            with self.con:
+                self.con.execute("BEGIN IMMEDIATE")
+                apply_batch()
         return result
 
     def _apply(self, event_id: str, raw: dict, approved: dict | None):
@@ -575,6 +582,8 @@ class CalendarStore:
         start_date = start_local.date().isoformat()
         end_date = end_local.date().isoformat()
         end_op = "<" if end_local.time() == time(0) else "<="
+        # Stored all-day starts/ends use the event's saved timezone (up to 26h offset difference),
+        # so pad by 2 days to keep SQLite's events_window index active without dropping matches.
         pad = 2 * 86400
         clauses = [
             "starts < ?",

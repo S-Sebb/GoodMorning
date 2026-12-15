@@ -958,6 +958,25 @@ class StoreTests(unittest.TestCase):
                 {r["subject"] for r in rows}, {"London All Day", "Group meeting"}
             )
 
+        # Unbounded query with a Dec 31 annual series reaches year 9999 without OverflowError.
+        self.store.add(
+            {
+                "subject": "Year End",
+                "all_day": True,
+                "timezone": "Europe/London",
+                "start": "2026-12-31",
+                "end": "2027-01-01",
+                "repeat": {"yearly": True, "start": "2026-12-31"},
+            }
+        )
+        rows = self.store.query(
+            datetime(9997, 1, 1, tzinfo=UTC), datetime.max.replace(tzinfo=UTC), limit=-1
+        )
+        self.assertEqual(
+            [r["start"] for r in rows if r["subject"] == "Year End"],
+            ["9997-12-31", "9998-12-31"],
+        )
+
         # Verify SQLite uses the events_window index for the padded window query.
         plan = " ".join(
             row[3]

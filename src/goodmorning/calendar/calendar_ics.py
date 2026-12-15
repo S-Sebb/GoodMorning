@@ -237,75 +237,79 @@ def sync(store, source, feed, start, end, tz, tzname, actor):
     staged = batch(events(feed, start, end, tz), tzname)
     staged_by_key = {(e["external_id"], e["occurrence_id"]): e for e in staged}
     present = set(staged_by_key)
-    rows = store.con.execute(
-        "SELECT id,external_id,occurrence_id,raw_json FROM events WHERE source=?",
-        (source,),
-    ).fetchall()
-    existing_keys = {(r["external_id"], r["occurrence_id"]) for r in rows}
-    migrations = []
-    effective_rows = []
-    for row in rows:
-        if row["raw_json"] is None:
-            continue
-        occ_id = row["occurrence_id"]
-        raw = json.loads(row["raw_json"])
-        if (
-            raw.get("all_day")
-            and raw.get("timezone")
-            and re.fullmatch(r"-?\d+", occ_id)
-        ):
-            try:
-                legacy_day = (
-                    datetime.fromtimestamp(int(occ_id) / 1_000_000, UTC)
-                    .astimezone(ZoneInfo(raw["timezone"]))
-                    .date()
-                    .isoformat()
-                )
-            except (ValueError, OverflowError, OSError, KeyError):
-                legacy_day = None
+    with store.con:
+        store.con.execute("BEGIN IMMEDIATE")
+        rows = store.con.execute(
+            "SELECT id,external_id,occurrence_id,raw_json,approved_json FROM events WHERE source=?",
+            (source,),
+        ).fetchall()
+        existing_keys = {(r["external_id"], r["occurrence_id"]) for r in rows}
+        migrations = []
+        effective_rows = []
+        for row in rows:
+            if row["raw_json"] is None:
+                continue
+            occ_id = row["occurrence_id"]
+            raw = json.loads(row["raw_json"])
+            approved = json.loads(row["approved_json"]) if row["approved_json"] else {}
+            meta = raw if raw.get("all_day") and raw.get("timezone") else approved
             if (
-                legacy_day is not None
-                and (row["external_id"], legacy_day) in present
-                and (row["external_id"], legacy_day) not in existing_keys
+                meta.get("all_day")
+                and meta.get("timezone")
+                and re.fullmatch(r"-?\d+", occ_id)
             ):
-                migrations.append((legacy_day, row["id"]))
-                existing_keys.discard((row["external_id"], occ_id))
-                existing_keys.add((row["external_id"], legacy_day))
-                occ_id = legacy_day
-        effective_rows.append((row["external_id"], occ_id, raw))
-    if migrations:
-        with store.con:
-            store.con.execute("BEGIN IMMEDIATE")
+                try:
+                    legacy_day = (
+                        datetime.fromtimestamp(int(occ_id) / 1_000_000, UTC)
+                        .astimezone(ZoneInfo(meta["timezone"]))
+                        .date()
+                        .isoformat()
+                    )
+                except (ValueError, OverflowError, OSError, KeyError):
+                    legacy_day = None
+                if (
+                    legacy_day is not None
+                    and (row["external_id"], legacy_day) in present
+                    and (row["external_id"], legacy_day) not in existing_keys
+                ):
+                    migrations.append((legacy_day, row["id"]))
+                    existing_keys.discard((row["external_id"], occ_id))
+                    existing_keys.add((row["external_id"], legacy_day))
+                    occ_id = legacy_day
+            effective_rows.append((row["external_id"], occ_id, raw))
+        if migrations:
             store.con.executemany(
                 "UPDATE events SET occurrence_id=? WHERE id=?", migrations
             )
-    for ext_id, occ_id, raw in effective_rows:
-        item = staged_by_key.get((ext_id, occ_id))
-        if item is not None:
-            if (
-                item.get("all_day")
-                and raw.get("all_day")
-                and raw.get("status") != "cancelled"
-                and raw.get("timezone")
-            ):
-                normalized = normalize({k: v for k, v in item.items() if k in FIELDS})
-                if {k: v for k, v in normalized.items() if k != "timezone"} == {
-                    k: v for k, v in raw.items() if k != "timezone"
-                }:
-                    item["timezone"] = raw["timezone"]
-            continue
-        if raw.get("status") == "cancelled":
-            continue
-        begin, finish = endpoints(raw, tz)
-        if finish > start and begin < end:
-            staged.append(
-                {
-                    "external_id": ext_id,
-                    "occurrence_id": occ_id,
-                    "status": "cancelled",
-                }
-            )
-    result = store.import_events(source, staged, actor)
+        for ext_id, occ_id, raw in effective_rows:
+            item = staged_by_key.get((ext_id, occ_id))
+            if item is not None:
+                if (
+                    item.get("all_day")
+                    and raw.get("all_day")
+                    and raw.get("status") != "cancelled"
+                    and raw.get("timezone")
+                ):
+                    normalized = normalize(
+                        {k: v for k, v in item.items() if k in FIELDS}
+                    )
+                    if {k: v for k, v in normalized.items() if k != "timezone"} == {
+                        k: v for k, v in raw.items() if k != "timezone"
+                    }:
+                        item["timezone"] = raw["timezone"]
+                continue
+            if raw.get("status") == "cancelled":
+                continue
+            begin, finish = endpoints(raw, tz)
+            if finish > start and begin < end:
+                staged.append(
+                    {
+                        "external_id": ext_id,
+                        "occurrence_id": occ_id,
+                        "status": "cancelled",
+                    }
+                )
+        result = store.import_events(source, staged, actor)
     result["removed"] = len(staged) - len(present)
     return result
 

@@ -282,9 +282,9 @@ def main(argv: list[str] | None = None) -> int:
             args.timezone
             or os.environ.get("CALENDAR_TIMEZONE")
             or (
-                cfg.get("timezone") or profile_tz
+                (cfg.get("timezone") or profile_tz)
                 if args.config
-                else profile_tz or cfg.get("timezone")
+                else (profile_tz or cfg.get("timezone"))
             )
         )
         if args.limit is None:

@@ -653,6 +653,154 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(by_uid_west["dec15"]["status"], "cancelled")
         self.assertEqual(by_uid_west["jan14"]["status"], "confirmed")
 
+    def test_cancelled_legacy_occurrence_reappearing_and_atomic_sync_rollback(self):
+        shanghai = ZoneInfo("Asia/Shanghai")
+        santiago = ZoneInfo("America/Santiago")
+        series_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:reappear-series",
+                "SUMMARY:Weekly check",
+                "DTSTART;VALUE=DATE:20261214",
+                "DTEND;VALUE=DATE:20261215",
+                "RRULE:FREQ=WEEKLY;COUNT=2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        empty_feed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
+
+        # Import in London, convert occurrence_ids to legacy microsecond timestamps, then cancel via empty feed.
+        calendar_ics.sync(
+            self.store,
+            "outlook",
+            series_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        original = {
+            r["occurrence_id"]: r["id"]
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id FROM events WHERE source='outlook'"
+            )
+        }
+        self.store.change(
+            original["2026-12-14"], "update", 1, {"notice": {"morning": 1}}, "test"
+        )
+        legacy_by_day = {}
+        with self.store.con:
+            for day_str, eid in original.items():
+                legacy_occ = str(
+                    int(
+                        datetime.fromisoformat(day_str)
+                        .replace(tzinfo=LONDON)
+                        .astimezone(UTC)
+                        .timestamp()
+                        * 1_000_000
+                    )
+                )
+                legacy_by_day[day_str] = legacy_occ
+                self.store.con.execute(
+                    "UPDATE events SET occurrence_id=? WHERE id=?", (legacy_occ, eid)
+                )
+
+        # Cancel while still using legacy numeric IDs (raw_json becomes bare {"status":"cancelled"}).
+        cancelled = calendar_ics.sync(
+            self.store,
+            "outlook",
+            empty_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        self.assertEqual(cancelled["removed"], 2)
+
+        # If import_events fails, legacy occurrence_id migrations must roll back atomically.
+        with (
+            patch.object(self.store, "import_events", side_effect=ValueError("boom")),
+            self.assertRaisesRegex(ValueError, "boom"),
+        ):
+            calendar_ics.sync(
+                self.store,
+                "outlook",
+                series_feed,
+                datetime(2026, 12, 14, tzinfo=shanghai),
+                datetime(2027, 1, 13, tzinfo=shanghai),
+                shanghai,
+                "Asia/Shanghai",
+                "test",
+            )
+        still_legacy = {
+            r["id"]: r["occurrence_id"]
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(
+            still_legacy,
+            {original[d]: legacy_by_day[d] for d in original},
+        )
+
+        # Now re-sync in Shanghai: cancelled legacy rows reconcile back to their original event IDs and notice.
+        restored = calendar_ics.sync(
+            self.store,
+            "outlook",
+            series_feed,
+            datetime(2026, 12, 14, tzinfo=shanghai),
+            datetime(2027, 1, 13, tzinfo=shanghai),
+            shanghai,
+            "Asia/Shanghai",
+            "test",
+        )
+        self.assertEqual(
+            restored, {"new": 0, "changed": 2, "unchanged": 0, "removed": 0}
+        )
+        after = {
+            r["occurrence_id"]: r["id"]
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(after, original)
+        self.assertEqual(
+            self.store.get(original["2026-12-14"])["approved"]["notice"], {"morning": 1}
+        )
+
+        # Daily all-day series must not drop a day whose local midnight is skipped by DST (America/Santiago 2026-09-06).
+        dst_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:santiago-daily",
+                "SUMMARY:Daily",
+                "DTSTART;VALUE=DATE:20260905",
+                "DTEND;VALUE=DATE:20260906",
+                "RRULE:FREQ=DAILY;COUNT=3",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        found = calendar_ics.events(
+            dst_feed,
+            datetime(2026, 9, 5, tzinfo=santiago),
+            datetime(2026, 9, 10, tzinfo=santiago),
+            santiago,
+        )
+        self.assertEqual(
+            [item.occurrence_id for item in found],
+            ["2026-09-05", "2026-09-06", "2026-09-07"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
