@@ -6,7 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
@@ -288,18 +288,248 @@ class FeedTests(unittest.TestCase):
         finally:
             store.close()
 
-        # Falls back to calendar.config.json timezone when profile.md has no timezone.
-        (self.root / "profile.md").write_text("city: London, GB\n")
-        result = calendar_ics.refresh(self.root, "2026-12-15", "gn")
-        self.assertEqual(result, {"new": 0, "changed": 1, "unchanged": 0, "removed": 0})
+        # CLI --sync-ics without --timezone or --config agrees with refresh() and prefers profile.md.
+        cli_feed = all_day_feed.replace("UID:allday-tz", "UID:allday-cli")
+        cli_url = self.serve(cli_feed)
+        (self.root / "calendar.config.json").write_text(
+            json.dumps(
+                {
+                    "ics_url": cli_url,
+                    "ics_source": "cli-check",
+                    "timezone": "Europe/London",
+                }
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = calendar.main(
+                [
+                    "--secretary-dir",
+                    str(self.root),
+                    "--from",
+                    "2026-12-15",
+                    "--sync-ics",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["new"], 1)
         store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
         try:
             row = store.con.execute(
-                "SELECT raw_json FROM events WHERE external_id='allday-tz'"
+                "SELECT raw_json FROM events WHERE external_id='allday-cli'"
+            ).fetchone()
+            self.assertEqual(json.loads(row["raw_json"])["timezone"], "Asia/Shanghai")
+        finally:
+            store.close()
+
+        # Explicit --config still honors that config file's timezone ahead of profile.md.
+        explicit_cfg = self.root / "explicit.json"
+        explicit_url = self.serve(
+            all_day_feed.replace("UID:allday-tz", "UID:allday-explicit")
+        )
+        explicit_cfg.write_text(
+            json.dumps(
+                {
+                    "ics_url": explicit_url,
+                    "ics_source": "explicit-check",
+                    "timezone": "Europe/London",
+                }
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = calendar.main(
+                [
+                    "--secretary-dir",
+                    str(self.root),
+                    "--config",
+                    str(explicit_cfg),
+                    "--from",
+                    "2026-12-15",
+                    "--sync-ics",
+                ]
+            )
+        self.assertEqual(code, 0)
+        store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
+        try:
+            row = store.con.execute(
+                "SELECT raw_json FROM events WHERE external_id='allday-explicit'"
             ).fetchone()
             self.assertEqual(json.loads(row["raw_json"])["timezone"], "Europe/London")
         finally:
             store.close()
+
+        # Falls back to calendar.config.json timezone when profile.md has no timezone (for new events),
+        # while unchanged existing all-day events preserve their stored timezone with no churn.
+        (self.root / "profile.md").write_text("city: London, GB\n")
+        fallback_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:allday-tz",
+                "SUMMARY:Holiday",
+                "DTSTART;VALUE=DATE:20261215",
+                "DTEND;VALUE=DATE:20261216",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:allday-fallback",
+                "SUMMARY:Fallback Holiday",
+                "DTSTART;VALUE=DATE:20261216",
+                "DTEND;VALUE=DATE:20261217",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        (self.root / "calendar.config.json").write_text(
+            json.dumps(
+                {
+                    "ics_url": self.serve(fallback_feed),
+                    "ics_source": "outlook",
+                    "timezone": "Europe/London",
+                }
+            )
+        )
+        result = calendar_ics.refresh(self.root, "2026-12-15", "gn")
+        self.assertEqual(result, {"new": 1, "changed": 0, "unchanged": 1, "removed": 0})
+        store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
+        try:
+            rows = {
+                r["external_id"]: json.loads(r["raw_json"])["timezone"]
+                for r in store.con.execute(
+                    "SELECT external_id, raw_json FROM events WHERE source='outlook'"
+                )
+            }
+            self.assertEqual(rows["allday-tz"], "Asia/Shanghai")
+            self.assertEqual(rows["allday-fallback"], "Europe/London")
+        finally:
+            store.close()
+
+    def test_recurring_all_day_series_preserves_identities_across_timezones(self):
+        from goodmorning.records.display import wording
+
+        shanghai = ZoneInfo("Asia/Shanghai")
+        new_york = ZoneInfo("America/New_York")
+        series_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:allday-series",
+                "SUMMARY:Focus day",
+                "DTSTART;VALUE=DATE:20261214",
+                "DTEND;VALUE=DATE:20261215",
+                "RRULE:FREQ=WEEKLY;COUNT=3",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:allday-series",
+                "RECURRENCE-ID;VALUE=DATE:20261221",
+                "SUMMARY:Focus day (moved)",
+                "DTSTART;VALUE=DATE:20261222",
+                "DTEND;VALUE=DATE:20261223",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+
+        first = calendar_ics.sync(
+            self.store,
+            "outlook",
+            series_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        self.assertEqual(first, {"new": 3, "changed": 0, "unchanged": 0, "removed": 0})
+        initial_rows = {
+            r["occurrence_id"]: dict(r)
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id, revision FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(set(initial_rows), {"2026-12-14", "2026-12-21", "2026-12-28"})
+
+        # Save notice and custom display wording on an occurrence, and rewrite occurrence_ids
+        # to legacy London microsecond timestamps to test in-place migration.
+        target_id = initial_rows["2026-12-21"]["id"]
+        words = {
+            lang: {"morning": {"title": title, "detail": ""}, "schedule": title}
+            for lang, title in (("en", "Moved focus"), ("zh", "调整后的专注日"))
+        }
+        self.store.change(
+            target_id, "update", 1, {"notice": {"morning": 2}, "display": words}
+        )
+        with self.store.con:
+            for day_str, info in initial_rows.items():
+                legacy_occ = str(
+                    int(
+                        datetime.fromisoformat(day_str)
+                        .replace(tzinfo=LONDON)
+                        .astimezone(UTC)
+                        .timestamp()
+                        * 1_000_000
+                    )
+                )
+                self.store.con.execute(
+                    "UPDATE events SET occurrence_id=? WHERE id=?",
+                    (legacy_occ, info["id"]),
+                )
+
+        # Re-sync unchanged feed in Shanghai, then New York: legacy IDs migrate in place,
+        # no duplicates/cancellations/churn, and events.id + notice + display stay intact.
+        for tz, tzname in ((shanghai, "Asia/Shanghai"), (new_york, "America/New_York")):
+            res = calendar_ics.sync(
+                self.store,
+                "outlook",
+                series_feed,
+                datetime(2026, 12, 14, tzinfo=tz),
+                datetime(2027, 1, 13, tzinfo=tz),
+                tz,
+                tzname,
+                "test",
+            )
+            self.assertEqual(
+                res, {"new": 0, "changed": 0, "unchanged": 3, "removed": 0}
+            )
+            after_rows = {
+                r["occurrence_id"]: dict(r)
+                for r in self.store.con.execute(
+                    "SELECT id, occurrence_id, revision FROM events WHERE source='outlook'"
+                )
+            }
+            self.assertEqual(
+                {k: v["id"] for k, v in after_rows.items()},
+                {k: v["id"] for k, v in initial_rows.items()},
+            )
+            shown = self.store.get(target_id)
+            self.assertEqual(shown["revision"], 2)
+            self.assertEqual(shown["approved"]["notice"], {"morning": 2})
+            self.assertEqual(
+                wording(shown["approved"], "event", "morning", "en")["title"],
+                "Moved focus",
+            )
+
+        # A real field edit updates normally while preserving events.id and notice.
+        edited_feed = series_feed.replace("Focus day (moved)", "Focus day (updated)")
+        edited = calendar_ics.sync(
+            self.store,
+            "outlook",
+            edited_feed,
+            datetime(2026, 12, 14, tzinfo=new_york),
+            datetime(2027, 1, 13, tzinfo=new_york),
+            new_york,
+            "America/New_York",
+            "test",
+        )
+        self.assertEqual(edited, {"new": 0, "changed": 1, "unchanged": 2, "removed": 0})
+        shown = self.store.get(target_id)
+        self.assertEqual(shown["approved"]["subject"], "Focus day (updated)")
+        self.assertEqual(shown["approved"]["timezone"], "America/New_York")
+        self.assertEqual(shown["approved"]["notice"], {"morning": 2})
 
     def test_sync_reconciles_all_day_cancellations_across_timezones(self):
         shanghai = ZoneInfo("Asia/Shanghai")

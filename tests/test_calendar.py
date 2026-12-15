@@ -934,6 +934,52 @@ class StoreTests(unittest.TestCase):
         finally:
             inbox.close()
 
+    def test_query_with_datetime_max_and_events_window_index(self):
+        shanghai = ZoneInfo("Asia/Shanghai")
+        self.store.add(
+            {
+                "subject": "London All Day",
+                "all_day": True,
+                "timezone": "Europe/London",
+                "start": "2026-12-15",
+                "end": "2026-12-16",
+            }
+        )
+        self.store.add(event())
+
+        # datetime.max must not raise OverflowError for either UTC or non-UTC start tz.
+        for start in (
+            datetime(2026, 1, 1, tzinfo=UTC),
+            datetime(2026, 1, 1, tzinfo=shanghai),
+            datetime.min.replace(tzinfo=UTC),
+        ):
+            rows = self.store.query(start, datetime.max.replace(tzinfo=UTC), limit=-1)
+            self.assertEqual(
+                {r["subject"] for r in rows}, {"London All Day", "Group meeting"}
+            )
+
+        # Verify SQLite uses the events_window index for the padded window query.
+        plan = " ".join(
+            row[3]
+            for row in self.store.con.execute(
+                "EXPLAIN QUERY PLAN SELECT id,source,revision,review,approved_json FROM events "
+                "WHERE starts < ? AND ends > ? "
+                "AND ((json_extract(approved_json, '$.all_day') IS NOT 1 AND starts < ? AND ends > ?) "
+                "OR (json_extract(approved_json, '$.all_day') = 1 "
+                "AND json_extract(approved_json, '$.start') <= ? "
+                "AND json_extract(approved_json, '$.end') > ?))",
+                (
+                    1800000000.0,
+                    1700000000.0,
+                    1799827200.0,
+                    1700172800.0,
+                    "2026-12-15",
+                    "2026-12-14",
+                ),
+            )
+        )
+        self.assertIn("events_window", plan)
+
 
 class CommandTests(unittest.TestCase):
     def setUp(self):

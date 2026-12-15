@@ -558,20 +558,33 @@ class CalendarStore:
 
     def _query(self, start, end, source, no_custom, limit, offset, details):
         tz = start.tzinfo or datetime.now().astimezone().tzinfo
-        start_local = start.astimezone(tz)
-        end_local = end.astimezone(tz)
+        try:
+            start_local = start.astimezone(tz)
+        except OverflowError:
+            start_local = (datetime.min if start.year == 1 else datetime.max).replace(
+                tzinfo=tz
+            )
+        try:
+            end_local = end.astimezone(tz)
+        except OverflowError:
+            end_local = (datetime.max if end.year == 9999 else datetime.min).replace(
+                tzinfo=tz
+            )
+        start_ts = start.timestamp()
+        end_ts = end.timestamp()
         start_date = start_local.date().isoformat()
-        end_date = (
-            end_local.date()
-            if end_local.time() == time(0)
-            else end_local.date() + timedelta(days=1)
-        ).isoformat()
+        end_date = end_local.date().isoformat()
+        end_op = "<" if end_local.time() == time(0) else "<="
+        pad = 2 * 86400
         clauses = [
-            "((json_extract(approved_json, '$.all_day') IS NOT 1 AND starts < ? AND ends > ?) "
-            "OR (json_extract(approved_json, '$.all_day') = 1 AND starts IS NOT NULL "
-            "AND json_extract(approved_json, '$.start') < ? AND json_extract(approved_json, '$.end') > ?))"
+            "starts < ?",
+            "ends > ?",
+            f"((json_extract(approved_json, '$.all_day') IS NOT 1 AND starts < ? AND ends > ?) "
+            f"OR (json_extract(approved_json, '$.all_day') = 1 "
+            f"AND json_extract(approved_json, '$.start') {end_op} ? "
+            f"AND json_extract(approved_json, '$.end') > ?))",
         ]
-        params = [end.timestamp(), start.timestamp(), end_date, start_date]
+        params = [end_ts + pad, start_ts - pad, end_ts, start_ts, end_date, start_date]
         if source != "auto":
             clauses.append("source=?")
             params.append(source)

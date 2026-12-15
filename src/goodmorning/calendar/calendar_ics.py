@@ -13,7 +13,7 @@ from urllib.request import Request, build_opener
 from zoneinfo import ZoneInfo
 
 from .calendar_recurrence import expand, occurrence_id
-from .calendar_store import endpoints
+from .calendar_store import FIELDS, endpoints, normalize
 
 MAX_BYTES = 10_000_000
 FEED_DAYS = 30
@@ -148,11 +148,12 @@ def events(feed, start, end, tz):
             else "confirmed",
         )
         if "RECURRENCE-ID" in first:
-            original = stamp(first["RECURRENCE-ID"][1], first["RECURRENCE-ID"][0], tz)[
-                0
-            ]
-            overrides.setdefault(item.external_id, {})[occurrence_id(original)] = (
-                replace(item, occurrence_id=occurrence_id(original))
+            original, rec_all_day = stamp(
+                first["RECURRENCE-ID"][1], first["RECURRENCE-ID"][0], tz
+            )
+            rec_id = occurrence_id(original, rec_all_day)
+            overrides.setdefault(item.external_id, {})[rec_id] = replace(
+                item, occurrence_id=rec_id
             )
             continue
         rules = []
@@ -172,7 +173,7 @@ def events(feed, start, end, tz):
         length = master.end - master.start
         moved = overrides.pop(key, {})
         for begin, excluded in expand(rules, master.start, end, master.all_day):
-            identity = occurrence_id(begin)
+            identity = occurrence_id(begin, master.all_day)
             finish = (
                 begin + length
                 if master.all_day
@@ -234,24 +235,73 @@ def batch(items, tzname):
 def sync(store, source, feed, start, end, tz, tzname, actor):
     """Apply the feed's window; previously imported events missing from it become cancellations."""
     staged = batch(events(feed, start, end, tz), tzname)
-    present = {(e["external_id"], e["occurrence_id"]) for e in staged}
-    for row in store.con.execute(
-        "SELECT external_id,occurrence_id,raw_json FROM events "
-        "WHERE source=? AND raw_json IS NOT NULL",
+    staged_by_key = {(e["external_id"], e["occurrence_id"]): e for e in staged}
+    present = set(staged_by_key)
+    rows = store.con.execute(
+        "SELECT id,external_id,occurrence_id,raw_json FROM events WHERE source=?",
         (source,),
-    ):
+    ).fetchall()
+    existing_keys = {(r["external_id"], r["occurrence_id"]) for r in rows}
+    migrations = []
+    effective_rows = []
+    for row in rows:
+        if row["raw_json"] is None:
+            continue
+        occ_id = row["occurrence_id"]
         raw = json.loads(row["raw_json"])
         if (
-            raw.get("status") == "cancelled"
-            or (row["external_id"], row["occurrence_id"]) in present
+            raw.get("all_day")
+            and raw.get("timezone")
+            and re.fullmatch(r"-?\d+", occ_id)
         ):
+            try:
+                legacy_day = (
+                    datetime.fromtimestamp(int(occ_id) / 1_000_000, UTC)
+                    .astimezone(ZoneInfo(raw["timezone"]))
+                    .date()
+                    .isoformat()
+                )
+            except (ValueError, OverflowError, OSError, KeyError):
+                legacy_day = None
+            if (
+                legacy_day is not None
+                and (row["external_id"], legacy_day) in present
+                and (row["external_id"], legacy_day) not in existing_keys
+            ):
+                migrations.append((legacy_day, row["id"]))
+                existing_keys.discard((row["external_id"], occ_id))
+                existing_keys.add((row["external_id"], legacy_day))
+                occ_id = legacy_day
+        effective_rows.append((row["external_id"], occ_id, raw))
+    if migrations:
+        with store.con:
+            store.con.execute("BEGIN IMMEDIATE")
+            store.con.executemany(
+                "UPDATE events SET occurrence_id=? WHERE id=?", migrations
+            )
+    for ext_id, occ_id, raw in effective_rows:
+        item = staged_by_key.get((ext_id, occ_id))
+        if item is not None:
+            if (
+                item.get("all_day")
+                and raw.get("all_day")
+                and raw.get("status") != "cancelled"
+                and raw.get("timezone")
+            ):
+                normalized = normalize({k: v for k, v in item.items() if k in FIELDS})
+                if {k: v for k, v in normalized.items() if k != "timezone"} == {
+                    k: v for k, v in raw.items() if k != "timezone"
+                }:
+                    item["timezone"] = raw["timezone"]
+            continue
+        if raw.get("status") == "cancelled":
             continue
         begin, finish = endpoints(raw, tz)
         if finish > start and begin < end:
             staged.append(
                 {
-                    "external_id": row["external_id"],
-                    "occurrence_id": row["occurrence_id"],
+                    "external_id": ext_id,
+                    "occurrence_id": occ_id,
                     "status": "cancelled",
                 }
             )

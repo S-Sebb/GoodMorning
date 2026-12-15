@@ -277,11 +277,15 @@ def main(argv: list[str] | None = None) -> int:
         if not args.config:
             cfg = calendar_config(secretary_dir)
         db_path = str(calendar_path(secretary_dir, args.db, cfg))
+        profile_tz = profile_fields(secretary_dir).get("timezone")
         tzname = (
             args.timezone
             or os.environ.get("CALENDAR_TIMEZONE")
-            or cfg.get("timezone")
-            or profile_fields(secretary_dir).get("timezone")
+            or (
+                cfg.get("timezone") or profile_tz
+                if args.config
+                else profile_tz or cfg.get("timezone")
+            )
         )
         if args.limit is None:
             args.limit = 20 if args.history else 100
