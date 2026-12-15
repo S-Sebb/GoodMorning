@@ -109,7 +109,7 @@ def saved_week(runtime, zone, now, offset):
                 ]
                 converted = converted_draft_ids(store)
                 for event in events:
-                    begins, ends = endpoints(event)
+                    begins, ends = endpoints(event, local.tzinfo)
                     for day in days:
                         day_start = datetime.combine(
                             date.fromisoformat(day["date"]), time(), local.tzinfo
@@ -381,7 +381,8 @@ def event_card(event, day, zone):
             + html.escape(event["timezone"])
             + "</span></p></div></details>"
         )
-    begins, ends = (point.astimezone(ZoneInfo(zone)) for point in endpoints(event))
+    tz = ZoneInfo(zone)
+    begins, ends = (point.astimezone(tz) for point in endpoints(event, tz))
     label = (
         ui.ui("All day")
         if event["all_day"]
@@ -925,8 +926,9 @@ def day_event(event, day, zone, now):
         )
         title = event["title"]
     else:
-        begins, ends = (point.astimezone(ZoneInfo(zone)) for point in endpoints(event))
-        local = now.astimezone(ZoneInfo(zone))
+        tz = ZoneInfo(zone)
+        begins, ends = (point.astimezone(tz) for point in endpoints(event, tz))
+        local = now.astimezone(tz)
         if event["all_day"]:
             start, until, state, sort = ui.ui("All day"), "", "all-day", ""
         else:
@@ -1441,9 +1443,8 @@ def compact(app):
                     }
                 )
                 continue
-            begins, ends = (
-                point.astimezone(ZoneInfo(zone)) for point in endpoints(event)
-            )
+            tz = ZoneInfo(zone)
+            begins, ends = (point.astimezone(tz) for point in endpoints(event, tz))
             timed = not event["all_day"]
             events.append(
                 {

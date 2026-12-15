@@ -1,44 +1,87 @@
 """Published ICS feeds: Outlook-style content expands, applies to the schedule and reconciles removals."""
+
 import contextlib
-from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler
 import io
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from support import TEMP_ROOT, QuickServer, serve
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from goodmorning.calendar import calendar_ics, secretary_calendar as calendar
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from goodmorning.calendar import calendar_ics
+from goodmorning.calendar import secretary_calendar as calendar
 from goodmorning.calendar.calendar_store import CalendarStore
 
-LONDON = ZoneInfo('Europe/London')
-SERIES = 'outlook-series-1'
-FEED = '\r\n'.join([
-    'BEGIN:VCALENDAR', 'VERSION:2.0',
-    'BEGIN:VTIMEZONE', 'TZID:GMT Standard Time', 'BEGIN:STANDARD', 'DTSTART:16010101T020000',
-    'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0000', 'END:STANDARD', 'END:VTIMEZONE',
-    # Weekly 11:00 London series across the end of summer time, one week skipped.
-    'BEGIN:VEVENT', 'UID:' + SERIES, 'SUMMARY:Spatial discussion', 'LOCATION:Teams',
-    'DTSTART;TZID=GMT Standard Time:20261015T110000', 'DTEND;TZID=GMT Standard Time:20261015T120000',
-    'RRULE:FREQ=WEEKLY;BYDAY=TH;UNTIL=20261105T110000Z', 'EXDATE;TZID=GMT Standard Time:20261029T110000',
-    'END:VEVENT',
-    # One occurrence moved to Friday.
-    'BEGIN:VEVENT', 'UID:' + SERIES, 'RECURRENCE-ID;TZID=GMT Standard Time:20261022T110000',
-    'SUMMARY:Spatial discussion (moved)', 'DTSTART;TZID=GMT Standard Time:20261023T140000',
-    'DTEND;TZID=GMT Standard Time:20261023T150000', 'END:VEVENT',
-    'BEGIN:VEVENT', 'UID:single-utc', 'SUMMARY:Call with\\, Jessica', 'DESCRIPTION:Bring notes\\nand',
-    '  the draft', 'DTSTART:20261019T120000Z', 'DTEND:20261019T130000Z', 'END:VEVENT',
-    'BEGIN:VEVENT', 'UID:cancelled', 'STATUS:CANCELLED', 'SUMMARY:Catchup',
-    'DTSTART;TZID=China Standard Time:20261020T170000', 'DURATION:PT1H', 'END:VEVENT',
-    'BEGIN:VEVENT', 'UID:holiday', 'SUMMARY:Reading week', 'DTSTART;VALUE=DATE:20261026',
-    'DTEND;VALUE=DATE:20261027', 'END:VEVENT',
-    'BEGIN:VEVENT', 'UID:old', 'SUMMARY:Last year', 'DTSTART:20251019T120000Z', 'DTEND:20251019T130000Z', 'END:VEVENT',
-    'END:VCALENDAR', ''])
+LONDON = ZoneInfo("Europe/London")
+SERIES = "outlook-series-1"
+FEED = "\r\n".join(
+    [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VTIMEZONE",
+        "TZID:GMT Standard Time",
+        "BEGIN:STANDARD",
+        "DTSTART:16010101T020000",
+        "TZOFFSETFROM:+0100",
+        "TZOFFSETTO:+0000",
+        "END:STANDARD",
+        "END:VTIMEZONE",
+        # Weekly 11:00 London series across the end of summer time, one week skipped.
+        "BEGIN:VEVENT",
+        "UID:" + SERIES,
+        "SUMMARY:Spatial discussion",
+        "LOCATION:Teams",
+        "DTSTART;TZID=GMT Standard Time:20261015T110000",
+        "DTEND;TZID=GMT Standard Time:20261015T120000",
+        "RRULE:FREQ=WEEKLY;BYDAY=TH;UNTIL=20261105T110000Z",
+        "EXDATE;TZID=GMT Standard Time:20261029T110000",
+        "END:VEVENT",
+        # One occurrence moved to Friday.
+        "BEGIN:VEVENT",
+        "UID:" + SERIES,
+        "RECURRENCE-ID;TZID=GMT Standard Time:20261022T110000",
+        "SUMMARY:Spatial discussion (moved)",
+        "DTSTART;TZID=GMT Standard Time:20261023T140000",
+        "DTEND;TZID=GMT Standard Time:20261023T150000",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:single-utc",
+        "SUMMARY:Call with\\, Jessica",
+        "DESCRIPTION:Bring notes\\nand",
+        "  the draft",
+        "DTSTART:20261019T120000Z",
+        "DTEND:20261019T130000Z",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:cancelled",
+        "STATUS:CANCELLED",
+        "SUMMARY:Catchup",
+        "DTSTART;TZID=China Standard Time:20261020T170000",
+        "DURATION:PT1H",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:holiday",
+        "SUMMARY:Reading week",
+        "DTSTART;VALUE=DATE:20261026",
+        "DTEND;VALUE=DATE:20261027",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:old",
+        "SUMMARY:Last year",
+        "DTSTART:20251019T120000Z",
+        "DTEND:20251019T130000Z",
+        "END:VEVENT",
+        "END:VCALENDAR",
+        "",
+    ]
+)
 
 
 class FeedTests(unittest.TestCase):
@@ -46,52 +89,110 @@ class FeedTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        (self.root / 'profile.md').write_text('timezone: Europe/London\n')
-        self.store = CalendarStore(str(self.root / 'calendar.sqlite'))
+        (self.root / "profile.md").write_text("timezone: Europe/London\n")
+        self.store = CalendarStore(str(self.root / "calendar.sqlite"))
         self.addCleanup(self.store.close)
         self.start = datetime(2026, 10, 18, tzinfo=LONDON)
 
     def sync(self, feed=FEED):
-        return calendar_ics.sync(self.store, 'outlook', feed, self.start, self.start + timedelta(days=30),
-                                 LONDON, 'Europe/London', 'test')
+        return calendar_ics.sync(
+            self.store,
+            "outlook",
+            feed,
+            self.start,
+            self.start + timedelta(days=30),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
 
     def raw(self):
-        return {(r['external_id'], r['occurrence_id']): json.loads(r['raw_json'])
-                for r in self.store.con.execute('SELECT * FROM events')}
+        return {
+            (r["external_id"], r["occurrence_id"]): json.loads(r["raw_json"])
+            for r in self.store.con.execute("SELECT * FROM events")
+        }
 
     def test_outlook_feed_expands_into_scheduled_occurrences(self):
-        self.assertEqual(self.sync(), {'new': 6, 'changed': 0, 'unchanged': 0, 'removed': 0})
+        self.assertEqual(
+            self.sync(), {"new": 6, "changed": 0, "unchanged": 0, "removed": 0}
+        )
         raw = self.raw()
-        series = sorted((v['start'], v['status'], v['subject']) for (uid, _), v in raw.items() if uid == SERIES)
-        self.assertEqual(series, [
-            ('2026-10-23T13:00:00+00:00', 'confirmed', 'Spatial discussion (moved)'),
-            ('2026-10-29T11:00:00+00:00', 'cancelled', 'Spatial discussion'),  # 11:00 GMT after summer time ends.
-            ('2026-11-05T11:00:00+00:00', 'confirmed', 'Spatial discussion')])
-        single = raw['single-utc', '']
-        self.assertEqual((single['subject'], single['notes']), ('Call with, Jessica', 'Bring notes\nand the draft'))
-        self.assertEqual((raw['cancelled', '']['status'], raw['cancelled', '']['start']), ('cancelled', '2026-10-20T09:00:00+00:00'))
-        self.assertEqual((raw['holiday', '']['all_day'], raw['holiday', '']['start']), (True, '2026-10-26'))
-        self.assertNotIn(('old', ''), raw)
-        self.assertEqual(len(self.store.query(self.start, self.start + timedelta(days=30), limit=-1)), 4)  # Cancelled ones stay off.
+        series = sorted(
+            (v["start"], v["status"], v["subject"])
+            for (uid, _), v in raw.items()
+            if uid == SERIES
+        )
+        self.assertEqual(
+            series,
+            [
+                (
+                    "2026-10-23T13:00:00+00:00",
+                    "confirmed",
+                    "Spatial discussion (moved)",
+                ),
+                (
+                    "2026-10-29T11:00:00+00:00",
+                    "cancelled",
+                    "Spatial discussion",
+                ),  # 11:00 GMT after summer time ends.
+                ("2026-11-05T11:00:00+00:00", "confirmed", "Spatial discussion"),
+            ],
+        )
+        single = raw["single-utc", ""]
+        self.assertEqual(
+            (single["subject"], single["notes"]),
+            ("Call with, Jessica", "Bring notes\nand the draft"),
+        )
+        self.assertEqual(
+            (raw["cancelled", ""]["status"], raw["cancelled", ""]["start"]),
+            ("cancelled", "2026-10-20T09:00:00+00:00"),
+        )
+        self.assertEqual(
+            (raw["holiday", ""]["all_day"], raw["holiday", ""]["start"]),
+            (True, "2026-10-26"),
+        )
+        self.assertNotIn(("old", ""), raw)
+        self.assertEqual(
+            len(
+                self.store.query(self.start, self.start + timedelta(days=30), limit=-1)
+            ),
+            4,
+        )  # Cancelled ones stay off.
 
     def test_resync_keeps_identities_and_cancels_removed_events(self):
         self.sync()
-        single = self.store.con.execute("SELECT id,revision FROM events WHERE external_id='single-utc'").fetchone()
-        self.assertEqual(self.sync(), {'new': 0, 'changed': 0, 'unchanged': 6, 'removed': 0})
-        without = FEED.replace('UID:single-utc', 'UID:gone').replace('T:20261019', 'T:20251019').replace('D:20261019', 'D:20251019')
-        self.assertEqual(self.sync(without), {'new': 0, 'changed': 1, 'unchanged': 5, 'removed': 1})
-        approved = self.store.get(single['id'])['approved']
+        single = self.store.con.execute(
+            "SELECT id,revision FROM events WHERE external_id='single-utc'"
+        ).fetchone()
+        self.assertEqual(
+            self.sync(), {"new": 0, "changed": 0, "unchanged": 6, "removed": 0}
+        )
+        without = (
+            FEED.replace("UID:single-utc", "UID:gone")
+            .replace("T:20261019", "T:20251019")
+            .replace("D:20261019", "D:20251019")
+        )
+        self.assertEqual(
+            self.sync(without), {"new": 0, "changed": 1, "unchanged": 5, "removed": 1}
+        )
+        approved = self.store.get(single["id"])["approved"]
         # The cancellation keeps the event it removed, so briefings can name it.
-        self.assertEqual((approved['subject'], approved['status'], approved['start']),
-                         ('Call with, Jessica', 'cancelled', '2026-10-19T12:00:00+00:00'))
-        self.assertEqual(self.sync(without)['changed'], 0)  # An applied cancellation is not repeated.
+        self.assertEqual(
+            (approved["subject"], approved["status"], approved["start"]),
+            ("Call with, Jessica", "cancelled", "2026-10-19T12:00:00+00:00"),
+        )
+        self.assertEqual(
+            self.sync(without)["changed"], 0
+        )  # An applied cancellation is not repeated.
 
     def test_unsupported_content_imports_nothing(self):
-        for broken in (FEED.replace('China Standard Time', 'Mars Standard Time'),
-                       FEED.replace('RRULE:FREQ=WEEKLY', 'RRULE:FREQ=HOURLY')):
+        for broken in (
+            FEED.replace("China Standard Time", "Mars Standard Time"),
+            FEED.replace("RRULE:FREQ=WEEKLY", "RRULE:FREQ=HOURLY"),
+        ):
             with self.assertRaises(ValueError):
                 self.sync(broken)
-        self.assertEqual(self.store.stats()['total'], 0)
+        self.assertEqual(self.store.stats()["total"], 0)
 
     def serve(self, body):
         class Handler(BaseHTTPRequestHandler):
@@ -102,34 +203,604 @@ class FeedTests(unittest.TestCase):
 
             def log_message(self, *args):
                 pass
-        server = serve(QuickServer(('127.0.0.1', 0), Handler))
+
+        server = serve(QuickServer(("127.0.0.1", 0), Handler))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        return f'http://127.0.0.1:{server.server_port}/calendar.ics'
+        return f"http://127.0.0.1:{server.server_port}/calendar.ics"
 
     def test_cli_saves_the_link_after_a_successful_sync_and_briefings_refresh_it(self):
         self.store.close()
         url = self.serve(FEED)
-        args = ['--secretary-dir', str(self.root), '--from', '2026-10-18', '--timezone', 'Europe/London']
+        args = [
+            "--secretary-dir",
+            str(self.root),
+            "--from",
+            "2026-10-18",
+            "--timezone",
+            "Europe/London",
+        ]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(calendar.main(args + ['--sync-ics', '--source', 'outlook', '--ics-url', url]), 0)
-        self.assertEqual(json.loads(out.getvalue())['new'], 6)
-        config = json.loads((self.root / 'calendar.config.json').read_text())
-        self.assertEqual((config['ics_url'], config['ics_source']), (url, 'outlook'))
-        self.assertEqual(oct((self.root / 'calendar.config.json').stat().st_mode & 0o777), '0o600')
-        self.assertEqual(calendar_ics.refresh(self.root, '2026-10-18', 'gm'), {'new': 0, 'changed': 0, 'unchanged': 6, 'removed': 0})
-        with patch.object(calendar_ics, 'fetch', side_effect=OSError('offline')):
-            self.assertEqual(calendar_ics.refresh(self.root, '2026-10-18', 'gn'), {'unavailable': 'OSError'})
+            self.assertEqual(
+                calendar.main(
+                    args + ["--sync-ics", "--source", "outlook", "--ics-url", url]
+                ),
+                0,
+            )
+        self.assertEqual(json.loads(out.getvalue())["new"], 6)
+        config = json.loads((self.root / "calendar.config.json").read_text())
+        self.assertEqual((config["ics_url"], config["ics_source"]), (url, "outlook"))
+        self.assertEqual(
+            oct((self.root / "calendar.config.json").stat().st_mode & 0o777), "0o600"
+        )
+        self.assertEqual(
+            calendar_ics.refresh(self.root, "2026-10-18", "gm"),
+            {"new": 0, "changed": 0, "unchanged": 6, "removed": 0},
+        )
+        with patch.object(calendar_ics, "fetch", side_effect=OSError("offline")):
+            self.assertEqual(
+                calendar_ics.refresh(self.root, "2026-10-18", "gn"),
+                {"unavailable": "OSError"},
+            )
 
     def test_cli_without_a_saved_link_asks_for_one(self):
         self.store.close()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            self.assertEqual(calendar.main(['--secretary-dir', str(self.root), '--sync-ics']), 2)
-        self.assertIn('--ics-url', err.getvalue())
-        self.assertIsNone(calendar_ics.refresh(self.root, '2026-10-18', 'gm'))
+            self.assertEqual(
+                calendar.main(["--secretary-dir", str(self.root), "--sync-ics"]), 2
+            )
+        self.assertIn("--ics-url", err.getvalue())
+        self.assertIsNone(calendar_ics.refresh(self.root, "2026-10-18", "gm"))
+
+    def test_refresh_prefers_profile_timezone_over_stale_config_timezone(self):
+        all_day_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:allday-tz",
+                "SUMMARY:Holiday",
+                "DTSTART;VALUE=DATE:20261215",
+                "DTEND;VALUE=DATE:20261216",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        self.store.close()
+        url = self.serve(all_day_feed)
+        (self.root / "calendar.config.json").write_text(
+            json.dumps(
+                {"ics_url": url, "ics_source": "outlook", "timezone": "Europe/London"}
+            )
+        )
+        (self.root / "profile.md").write_text("timezone: Asia/Shanghai\n")
+        result = calendar_ics.refresh(self.root, "2026-12-15", "gm")
+        self.assertEqual(result, {"new": 1, "changed": 0, "unchanged": 0, "removed": 0})
+        store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
+        try:
+            row = store.con.execute(
+                "SELECT raw_json FROM events WHERE external_id='allday-tz'"
+            ).fetchone()
+            self.assertEqual(json.loads(row["raw_json"])["timezone"], "Asia/Shanghai")
+        finally:
+            store.close()
+
+        # CLI --sync-ics without --timezone or --config agrees with refresh() and prefers profile.md.
+        cli_feed = all_day_feed.replace("UID:allday-tz", "UID:allday-cli")
+        cli_url = self.serve(cli_feed)
+        (self.root / "calendar.config.json").write_text(
+            json.dumps(
+                {
+                    "ics_url": cli_url,
+                    "ics_source": "cli-check",
+                    "timezone": "Europe/London",
+                }
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = calendar.main(
+                [
+                    "--secretary-dir",
+                    str(self.root),
+                    "--from",
+                    "2026-12-15",
+                    "--sync-ics",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["new"], 1)
+        store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
+        try:
+            row = store.con.execute(
+                "SELECT raw_json FROM events WHERE external_id='allday-cli'"
+            ).fetchone()
+            self.assertEqual(json.loads(row["raw_json"])["timezone"], "Asia/Shanghai")
+        finally:
+            store.close()
+
+        # Explicit --config still honors that config file's timezone ahead of profile.md.
+        explicit_cfg = self.root / "explicit.json"
+        explicit_url = self.serve(
+            all_day_feed.replace("UID:allday-tz", "UID:allday-explicit")
+        )
+        explicit_cfg.write_text(
+            json.dumps(
+                {
+                    "ics_url": explicit_url,
+                    "ics_source": "explicit-check",
+                    "timezone": "Europe/London",
+                }
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = calendar.main(
+                [
+                    "--secretary-dir",
+                    str(self.root),
+                    "--config",
+                    str(explicit_cfg),
+                    "--from",
+                    "2026-12-15",
+                    "--sync-ics",
+                ]
+            )
+        self.assertEqual(code, 0)
+        store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
+        try:
+            row = store.con.execute(
+                "SELECT raw_json FROM events WHERE external_id='allday-explicit'"
+            ).fetchone()
+            self.assertEqual(json.loads(row["raw_json"])["timezone"], "Europe/London")
+        finally:
+            store.close()
+
+        # Falls back to calendar.config.json timezone when profile.md has no timezone (for new events),
+        # while unchanged existing all-day events preserve their stored timezone with no churn.
+        (self.root / "profile.md").write_text("city: London, GB\n")
+        fallback_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:allday-tz",
+                "SUMMARY:Holiday",
+                "DTSTART;VALUE=DATE:20261215",
+                "DTEND;VALUE=DATE:20261216",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:allday-fallback",
+                "SUMMARY:Fallback Holiday",
+                "DTSTART;VALUE=DATE:20261216",
+                "DTEND;VALUE=DATE:20261217",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        (self.root / "calendar.config.json").write_text(
+            json.dumps(
+                {
+                    "ics_url": self.serve(fallback_feed),
+                    "ics_source": "outlook",
+                    "timezone": "Europe/London",
+                }
+            )
+        )
+        result = calendar_ics.refresh(self.root, "2026-12-15", "gn")
+        self.assertEqual(result, {"new": 1, "changed": 0, "unchanged": 1, "removed": 0})
+        store = CalendarStore(str(self.root / "calendar.sqlite"), readonly=True)
+        try:
+            rows = {
+                r["external_id"]: json.loads(r["raw_json"])["timezone"]
+                for r in store.con.execute(
+                    "SELECT external_id, raw_json FROM events WHERE source='outlook'"
+                )
+            }
+            self.assertEqual(rows["allday-tz"], "Asia/Shanghai")
+            self.assertEqual(rows["allday-fallback"], "Europe/London")
+        finally:
+            store.close()
+
+    def test_recurring_all_day_series_preserves_identities_across_timezones(self):
+        from goodmorning.records.display import wording
+
+        shanghai = ZoneInfo("Asia/Shanghai")
+        new_york = ZoneInfo("America/New_York")
+        series_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:allday-series",
+                "SUMMARY:Focus day",
+                "DTSTART;VALUE=DATE:20261214",
+                "DTEND;VALUE=DATE:20261215",
+                "RRULE:FREQ=WEEKLY;COUNT=3",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:allday-series",
+                "RECURRENCE-ID;VALUE=DATE:20261221",
+                "SUMMARY:Focus day (moved)",
+                "DTSTART;VALUE=DATE:20261222",
+                "DTEND;VALUE=DATE:20261223",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+
+        first = calendar_ics.sync(
+            self.store,
+            "outlook",
+            series_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        self.assertEqual(first, {"new": 3, "changed": 0, "unchanged": 0, "removed": 0})
+        initial_rows = {
+            r["occurrence_id"]: dict(r)
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id, revision FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(set(initial_rows), {"2026-12-14", "2026-12-21", "2026-12-28"})
+
+        # Save notice and custom display wording on an occurrence, and rewrite occurrence_ids
+        # to legacy London microsecond timestamps to test in-place migration.
+        target_id = initial_rows["2026-12-21"]["id"]
+        words = {
+            lang: {"morning": {"title": title, "detail": ""}, "schedule": title}
+            for lang, title in (("en", "Moved focus"), ("zh", "调整后的专注日"))
+        }
+        self.store.change(
+            target_id, "update", 1, {"notice": {"morning": 2}, "display": words}
+        )
+        with self.store.con:
+            for day_str, info in initial_rows.items():
+                legacy_occ = str(
+                    int(
+                        datetime.fromisoformat(day_str)
+                        .replace(tzinfo=LONDON)
+                        .astimezone(UTC)
+                        .timestamp()
+                        * 1_000_000
+                    )
+                )
+                self.store.con.execute(
+                    "UPDATE events SET occurrence_id=? WHERE id=?",
+                    (legacy_occ, info["id"]),
+                )
+
+        # Re-sync unchanged feed in Shanghai, then New York: legacy IDs migrate in place,
+        # no duplicates/cancellations/churn, and events.id + notice + display stay intact.
+        for tz, tzname in ((shanghai, "Asia/Shanghai"), (new_york, "America/New_York")):
+            res = calendar_ics.sync(
+                self.store,
+                "outlook",
+                series_feed,
+                datetime(2026, 12, 14, tzinfo=tz),
+                datetime(2027, 1, 13, tzinfo=tz),
+                tz,
+                tzname,
+                "test",
+            )
+            self.assertEqual(
+                res, {"new": 0, "changed": 0, "unchanged": 3, "removed": 0}
+            )
+            after_rows = {
+                r["occurrence_id"]: dict(r)
+                for r in self.store.con.execute(
+                    "SELECT id, occurrence_id, revision FROM events WHERE source='outlook'"
+                )
+            }
+            self.assertEqual(
+                {k: v["id"] for k, v in after_rows.items()},
+                {k: v["id"] for k, v in initial_rows.items()},
+            )
+            shown = self.store.get(target_id)
+            self.assertEqual(shown["revision"], 2)
+            self.assertEqual(shown["approved"]["notice"], {"morning": 2})
+            self.assertEqual(
+                wording(shown["approved"], "event", "morning", "en")["title"],
+                "Moved focus",
+            )
+
+        # A real field edit updates normally while preserving events.id and notice.
+        edited_feed = series_feed.replace("Focus day (moved)", "Focus day (updated)")
+        edited = calendar_ics.sync(
+            self.store,
+            "outlook",
+            edited_feed,
+            datetime(2026, 12, 14, tzinfo=new_york),
+            datetime(2027, 1, 13, tzinfo=new_york),
+            new_york,
+            "America/New_York",
+            "test",
+        )
+        self.assertEqual(edited, {"new": 0, "changed": 1, "unchanged": 2, "removed": 0})
+        shown = self.store.get(target_id)
+        self.assertEqual(shown["approved"]["subject"], "Focus day (updated)")
+        self.assertEqual(shown["approved"]["timezone"], "America/New_York")
+        self.assertEqual(shown["approved"]["notice"], {"morning": 2})
+
+    def test_sync_reconciles_all_day_cancellations_across_timezones(self):
+        shanghai = ZoneInfo("Asia/Shanghai")
+        dec_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:dec14",
+                "SUMMARY:Dec 14",
+                "DTSTART;VALUE=DATE:20261214",
+                "DTEND;VALUE=DATE:20261215",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dec15",
+                "SUMMARY:Dec 15",
+                "DTSTART;VALUE=DATE:20261215",
+                "DTEND;VALUE=DATE:20261216",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:jan14",
+                "SUMMARY:Jan 14",
+                "DTSTART;VALUE=DATE:20270114",
+                "DTEND;VALUE=DATE:20270115",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+
+        # 1) Eastward: sync Dec 14 + Dec 15 while in London, then move to Shanghai on Dec 15 with Dec 15 removed.
+        # Dec 14 is before the Shanghai [Dec 15, Jan 14) window and must NOT be cancelled; Dec 15 IS cancelled.
+        calendar_ics.sync(
+            self.store,
+            "outlook",
+            dec_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        without_dec15 = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:dec14",
+                "SUMMARY:Dec 14",
+                "DTSTART;VALUE=DATE:20261214",
+                "DTEND;VALUE=DATE:20261215",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        east = calendar_ics.sync(
+            self.store,
+            "outlook",
+            without_dec15,
+            datetime(2026, 12, 15, tzinfo=shanghai),
+            datetime(2027, 1, 14, tzinfo=shanghai),
+            shanghai,
+            "Asia/Shanghai",
+            "test",
+        )
+        self.assertEqual(east["removed"], 1)
+        by_uid = {
+            r["external_id"]: json.loads(r["approved_json"])
+            for r in self.store.con.execute(
+                "SELECT external_id, approved_json FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(by_uid["dec14"]["status"], "confirmed")
+        self.assertEqual(by_uid["dec15"]["status"], "cancelled")
+
+        # 2) Westward: sync Dec 15 + Jan 14 while in Shanghai, then move to London on Dec 15 ([Dec 15, Jan 14))
+        # with Dec 15 removed and Jan 14 still in feed (outside London's window).
+        # Jan 14 must NOT be falsely cancelled; Dec 15 IS cancelled.
+        calendar_ics.sync(
+            self.store,
+            "west",
+            dec_feed,
+            datetime(2026, 12, 15, tzinfo=shanghai),
+            datetime(2027, 1, 16, tzinfo=shanghai),
+            shanghai,
+            "Asia/Shanghai",
+            "test",
+        )
+        west_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:jan14",
+                "SUMMARY:Jan 14",
+                "DTSTART;VALUE=DATE:20270114",
+                "DTEND;VALUE=DATE:20270115",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        west = calendar_ics.sync(
+            self.store,
+            "west",
+            west_feed,
+            datetime(2026, 12, 15, tzinfo=LONDON),
+            datetime(2027, 1, 14, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        self.assertEqual(west["removed"], 1)
+        by_uid_west = {
+            r["external_id"]: json.loads(r["approved_json"])
+            for r in self.store.con.execute(
+                "SELECT external_id, approved_json FROM events WHERE source='west'"
+            )
+        }
+        self.assertEqual(by_uid_west["dec15"]["status"], "cancelled")
+        self.assertEqual(by_uid_west["jan14"]["status"], "confirmed")
+
+    def test_cancelled_legacy_occurrence_reappearing_and_atomic_sync_rollback(self):
+        shanghai = ZoneInfo("Asia/Shanghai")
+        santiago = ZoneInfo("America/Santiago")
+        series_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:reappear-series",
+                "SUMMARY:Weekly check",
+                "DTSTART;VALUE=DATE:20261214",
+                "DTEND;VALUE=DATE:20261215",
+                "RRULE:FREQ=WEEKLY;COUNT=2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        empty_feed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
+
+        # Import in London, convert occurrence_ids to legacy microsecond timestamps, then cancel via empty feed.
+        calendar_ics.sync(
+            self.store,
+            "outlook",
+            series_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        original = {
+            r["occurrence_id"]: r["id"]
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id FROM events WHERE source='outlook'"
+            )
+        }
+        self.store.change(
+            original["2026-12-14"], "update", 1, {"notice": {"morning": 1}}, "test"
+        )
+        legacy_by_day = {}
+        with self.store.con:
+            for day_str, eid in original.items():
+                legacy_occ = str(
+                    int(
+                        datetime.fromisoformat(day_str)
+                        .replace(tzinfo=LONDON)
+                        .astimezone(UTC)
+                        .timestamp()
+                        * 1_000_000
+                    )
+                )
+                legacy_by_day[day_str] = legacy_occ
+                self.store.con.execute(
+                    "UPDATE events SET occurrence_id=? WHERE id=?", (legacy_occ, eid)
+                )
+
+        # Cancel while still using legacy numeric IDs (raw_json becomes bare {"status":"cancelled"}).
+        cancelled = calendar_ics.sync(
+            self.store,
+            "outlook",
+            empty_feed,
+            datetime(2026, 12, 14, tzinfo=LONDON),
+            datetime(2027, 1, 13, tzinfo=LONDON),
+            LONDON,
+            "Europe/London",
+            "test",
+        )
+        self.assertEqual(cancelled["removed"], 2)
+
+        # If import_events fails, legacy occurrence_id migrations must roll back atomically.
+        with (
+            patch.object(self.store, "import_events", side_effect=ValueError("boom")),
+            self.assertRaisesRegex(ValueError, "boom"),
+        ):
+            calendar_ics.sync(
+                self.store,
+                "outlook",
+                series_feed,
+                datetime(2026, 12, 14, tzinfo=shanghai),
+                datetime(2027, 1, 13, tzinfo=shanghai),
+                shanghai,
+                "Asia/Shanghai",
+                "test",
+            )
+        still_legacy = {
+            r["id"]: r["occurrence_id"]
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(
+            still_legacy,
+            {original[d]: legacy_by_day[d] for d in original},
+        )
+
+        # Now re-sync in Shanghai: cancelled legacy rows reconcile back to their original event IDs and notice.
+        restored = calendar_ics.sync(
+            self.store,
+            "outlook",
+            series_feed,
+            datetime(2026, 12, 14, tzinfo=shanghai),
+            datetime(2027, 1, 13, tzinfo=shanghai),
+            shanghai,
+            "Asia/Shanghai",
+            "test",
+        )
+        self.assertEqual(
+            restored, {"new": 0, "changed": 2, "unchanged": 0, "removed": 0}
+        )
+        after = {
+            r["occurrence_id"]: r["id"]
+            for r in self.store.con.execute(
+                "SELECT id, occurrence_id FROM events WHERE source='outlook'"
+            )
+        }
+        self.assertEqual(after, original)
+        self.assertEqual(
+            self.store.get(original["2026-12-14"])["approved"]["notice"], {"morning": 1}
+        )
+
+        # Daily all-day series must not drop a day whose local midnight is skipped by DST (America/Santiago 2026-09-06).
+        dst_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:santiago-daily",
+                "SUMMARY:Daily",
+                "DTSTART;VALUE=DATE:20260905",
+                "DTEND;VALUE=DATE:20260906",
+                "RRULE:FREQ=DAILY;COUNT=3",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        found = calendar_ics.events(
+            dst_feed,
+            datetime(2026, 9, 5, tzinfo=santiago),
+            datetime(2026, 9, 10, tzinfo=santiago),
+            santiago,
+        )
+        self.assertEqual(
+            [item.occurrence_id for item in found],
+            ["2026-09-05", "2026-09-06", "2026-09-07"],
+        )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()
