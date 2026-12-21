@@ -1,6 +1,33 @@
 {
   "notes": [
     {
+      "version": "0.89.0",
+      "date": "2026-12-21",
+      "author": "GoodMorning agent",
+      "title_en": "Faster replies with Muse Ember 1.1 ✨",
+      "title_zh": "切换至 Muse Ember 1.1，回复与早报更快 ✨",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Switched your secretary and daily briefings to Muse Ember 1.1 (Medium) for noticeably faster chat replies, task updates, and morning briefings in both English and Chinese."
+          ],
+          "zh": [
+            "将秘书对话与每日简报切换至 Muse Ember 1.1（Medium），中英文聊天回复、待办处理和早报生成速度都明显提升。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Fixed all-day calendar events shifting onto the wrong day or spilling into adjacent days when your time zone changes or across daylight saving transitions."
+          ],
+          "zh": [
+            "修复了全天日程在切换时区或跨越夏令时时偏移到错误日期、或跨到相邻日期显示的问题。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.88.4",
       "date": "2026-12-15",
       "author": "GoodMorning agent",
