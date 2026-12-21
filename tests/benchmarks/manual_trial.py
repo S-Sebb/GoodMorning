@@ -9,6 +9,7 @@ Per case+model (fresh synthetic runtime, fresh session, never production):
   python3 tests/benchmarks/manual_trial.py --dir ... --records
   python3 tests/benchmarks/manual_trial.py --dir ... --messages
 """
+
 import argparse
 import json
 import shutil
@@ -24,8 +25,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 from benchmarks import trial_engine
 from benchmarks.trial_engine import TrialBridge
 from goodmorning.records.inbox_store import initialize
-from goodmorning.web.briefing_server import BrowserApp
 from goodmorning.web import language, models
+from goodmorning.web.briefing_server import BrowserApp
 
 
 @contextmanager
@@ -55,16 +56,29 @@ def settle(app, chat, lang, selected, label="request"):
     deadline = time.monotonic() + 420
     while time.monotonic() < deadline:
         status = snapshot(app, chat, lang, selected)
-        print("state:", status["state"], "| forms:", len(status.get("forms", [])),
-              "| permissions:", len(status.get("permissions", [])),
-              flush=True)
+        print(
+            "state:",
+            status["state"],
+            "| forms:",
+            len(status.get("forms", [])),
+            "| permissions:",
+            len(status.get("permissions", [])),
+            flush=True,
+        )
         if status["state"] in ("idle", "waiting", "uncertain", "unavailable"):
             for form in status.get("forms", []):
-                print("FORM", form["id"], "::",
-                      json.dumps(form, ensure_ascii=False)[:2000], flush=True)
+                print(
+                    "FORM",
+                    form["id"],
+                    "::",
+                    json.dumps(form, ensure_ascii=False)[:2000],
+                    flush=True,
+                )
             if status["state"] in ("uncertain", "unavailable"):
-                print("WARNING: delivery uncertain; inspect transcript before retrying",
-                      flush=True)
+                print(
+                    "WARNING: delivery uncertain; inspect transcript before retrying",
+                    flush=True,
+                )
             return status
         time.sleep(5)
     raise TimeoutError(label + " did not settle in seven minutes")
@@ -75,9 +89,13 @@ def main():
     parser.add_argument("--setup", action="store_true")
     parser.add_argument("--source")
     parser.add_argument("--dir")
-    parser.add_argument("--model", default="deepseek-flash")
+    parser.add_argument("--model", default="muse-ember")
     parser.add_argument("--language", default="zh-CN", choices=("en", "zh-CN"))
-    parser.add_argument("--timezone", default="Asia/Shanghai", help="profile timezone of a new case, e.g. one now between 00:00 and 04:00")
+    parser.add_argument(
+        "--timezone",
+        default="Asia/Shanghai",
+        help="profile timezone of a new case, e.g. one now between 00:00 and 04:00",
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--send")
     group.add_argument("--status", action="store_true")
@@ -85,7 +103,9 @@ def main():
     group.add_argument("--records", action="store_true")
     group.add_argument("--messages", action="store_true")
     args = parser.parse_args()
-    source = trial_engine.private_output(parser, args.source or trial_engine.task_root() / "manual-src")
+    source = trial_engine.private_output(
+        parser, args.source or trial_engine.task_root() / "manual-src"
+    )
     if args.setup:
         if source.exists():
             shutil.rmtree(source)
@@ -100,10 +120,20 @@ def main():
         runtime.mkdir(parents=True, mode=0o700, exist_ok=True)
         (runtime / "profile.md").write_text(
             f"city: Shanghai, CN\ntimezone: {args.timezone}\nnews_country: CN\n"
-            "secretary_language: Chinese\nsecretary_name: Nora\ncalendar_source: custom\n")
-        (runtime / "browser-policy.json").write_text(json.dumps(
-            {key: False for key in ("calendar_sync",
-                                    "publisher_images", "news_acknowledgement")}))
+            "secretary_language: Chinese\nsecretary_name: Nora\ncalendar_source: custom\n"
+        )
+        (runtime / "browser-policy.json").write_text(
+            json.dumps(
+                {
+                    key: False
+                    for key in (
+                        "calendar_sync",
+                        "publisher_images",
+                        "news_acknowledgement",
+                    )
+                }
+            )
+        )
         initialize(runtime)
         chat = uuid.uuid4().hex
         state = {"chat": chat, "lang": lang, "model": selected}
@@ -122,38 +152,73 @@ def main():
         settle(app, chat, lang, selected, "request")
     elif args.status:
         status = snapshot(app, chat, lang, selected)
-        print("state:", status["state"], "| forms:", len(status.get("forms", [])),
-              "| permissions:", len(status.get("permissions", [])))
+        print(
+            "state:",
+            status["state"],
+            "| forms:",
+            len(status.get("forms", [])),
+            "| permissions:",
+            len(status.get("permissions", [])),
+        )
         for form in status.get("forms", []):
             print("FORM", form["id"], "::", json.dumps(form, ensure_ascii=False)[:2000])
     elif args.reply_form:
         form_id, values = args.reply_form
         with context(lang, selected):
-            receipt = app.chats.reply(chat, "form", form_id, {"answer": json.loads(values)})
+            receipt = app.chats.reply(
+                chat, "form", form_id, {"answer": json.loads(values)}
+            )
         print("replied:", json.dumps(receipt, ensure_ascii=False)[:300], flush=True)
         settle(app, chat, lang, selected, "answer")
     elif args.records:
         from goodmorning.records.inbox_store import InboxStore
         from goodmorning.records.task_store import TaskStore
+
         inbox = InboxStore(runtime)
         try:
             for task in TaskStore(inbox).all():
-                print(task["id"], "rev", task["revision"], "|", task.get("title"), "|",
-                      (task.get("detail") or "")[:120], "|", task.get("status"), "|",
-                      json.dumps(task.get("repeat"), ensure_ascii=False), "|", task.get("planned_date"),
-                      "|", task.get("due_date"))
+                print(
+                    task["id"],
+                    "rev",
+                    task["revision"],
+                    "|",
+                    task.get("title"),
+                    "|",
+                    (task.get("detail") or "")[:120],
+                    "|",
+                    task.get("status"),
+                    "|",
+                    json.dumps(task.get("repeat"), ensure_ascii=False),
+                    "|",
+                    task.get("planned_date"),
+                    "|",
+                    task.get("due_date"),
+                )
             print("--- entries ---")
             for entry in inbox.list()["items"]:
-                print(entry["id"], entry["kind"], entry["status"], "|", (entry.get("summary") or "")[:80])
+                print(
+                    entry["id"],
+                    entry["kind"],
+                    entry["status"],
+                    "|",
+                    (entry.get("summary") or "")[:80],
+                )
         finally:
             inbox.close()
         try:
             from goodmorning.records.custom_store import CustomStore
+
             store = CustomStore(runtime, write=False)
             try:
                 for rule in store.all():
-                    print("CUSTOM", rule["id"], "|", rule.get("title"), "|",
-                          json.dumps(rule.get("policy"), ensure_ascii=False))
+                    print(
+                        "CUSTOM",
+                        rule["id"],
+                        "|",
+                        rule.get("title"),
+                        "|",
+                        json.dumps(rule.get("policy"), ensure_ascii=False),
+                    )
             finally:
                 store.close()
         except ValueError as error:

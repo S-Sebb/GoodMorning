@@ -1,4 +1,5 @@
-// OpenCode 2.1.4–2.2.0 lowers interrupted reasoning into text in model history.
+// OpenCode 2.1.4–2.2.0 lowers interrupted reasoning into text in model history;
+// OpenCode 2.6+ preserves interrupted reasoning as `reasoning` parts.
 // Change only that outgoing projection; keep the native session unchanged.
 // DeepSeek declares reasoningField: retain same-model reasoning privately for
 // its tool loop. Muse/Responses has no such field: omit interrupted reasoning,
@@ -11,10 +12,21 @@ export function projectReasoning(messages, originals, model, retainReasoning) {
   return messages.flatMap(message => {
     const original = interrupted.get(message.id);
     if (message.role !== 'assistant' || !original) return [message];
-    const textParts = original.content.filter(part =>
-      (part.type === 'text' || part.type === 'reasoning') && part.text !== '');
     const retain = retainReasoning && original.model.providerID === model.providerID
       && original.model.id === model.id;
+    if (message.content.some(part => part.type === 'reasoning')) {
+      if (retain) return [message];
+      const content = message.content.filter(part => part.type !== 'reasoning');
+      return content.length ? [{...message, content}] : [];
+    }
+    const origTexts = original.content.filter(part => part.type === 'text' && part.text !== '');
+    const projTexts = message.content.filter(part => part.type === 'text');
+    if (projTexts.length === origTexts.length
+      && projTexts.every((part, i) => part.text === origTexts[i].text)) {
+      return [message];
+    }
+    const textParts = original.content.filter(part =>
+      (part.type === 'text' || part.type === 'reasoning') && part.text !== '');
     let index = 0;
     const content = message.content.flatMap(part => {
       if (part.type !== 'text') return [part];

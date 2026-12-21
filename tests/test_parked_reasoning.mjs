@@ -62,6 +62,19 @@ test('a changed projection fails before dispatch instead of guessing which text 
   assert.throws(() => projectReasoning([projected], [original], model, false), /does not match/);
 });
 
+test('OpenCode 2.6+ preserved reasoning parts stay when retained and drop when not retained', () => {
+  const {original} = fixture();
+  const preserved = {id: original.id, role: 'assistant', metadata: {kept: true}, content: [
+    {type: 'text', text: 'A real update.'},
+    {type: 'reasoning', text: 'Private synthetic reasoning.'}, call,
+  ]};
+  assert.equal(projectReasoning([preserved, result], [original], model, true)[0], preserved);
+  assert.deepEqual(projectReasoning([preserved, result], [original], model, false)[0].content,
+    [preserved.content[0], call]);
+  assert.deepEqual(projectReasoning([preserved, result], [original], {...model, id: 'other'}, true)[0].content,
+    [preserved.content[0], call]);
+});
+
 test('session hooks select private replay only for a declared reasoning field', async () => {
   for (const compatibility of [{reasoningField: 'reasoning_content'}, undefined]) {
     const {original, projected} = fixture();

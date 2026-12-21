@@ -290,7 +290,7 @@ class AdminTests(unittest.TestCase):
             patch("goodmorning.security.briefing_admin.os.geteuid", return_value=0),
             patch(
                 "goodmorning.security.briefing_admin.server_defaults",
-                return_value={"model": "deepseek-flash"},
+                return_value={"model": "muse-ember"},
             ),
             patch(
                 "goodmorning.security.briefing_admin.getpass.getpass",
@@ -304,7 +304,7 @@ class AdminTests(unittest.TestCase):
             identifier = db.execute(
                 "SELECT id FROM users WHERE name=?", ("new-user",)
             ).fetchone()[0]
-        self.assertEqual(self.store.website_model(identifier), "deepseek-flash")
+        self.assertEqual(self.store.website_model(identifier), "muse-ember")
 
     def test_create_without_server_defaults_does_not_create_login_or_request_password(
         self,
@@ -342,7 +342,7 @@ class AdminTests(unittest.TestCase):
 
         path = self.root / "server-defaults.json"
         value = {
-            "model": "deepseek-flash",
+            "model": "muse-ember",
             "providerID": "opencode-go",
             "credential": {"type": "key", "key": "synthetic-provider-secret"},
         }
@@ -353,8 +353,9 @@ class AdminTests(unittest.TestCase):
         )
         with patch("goodmorning.security.briefing_admin.os.fstat", return_value=info):
             self.assertEqual(server_defaults(self.store), value)
-            path.write_text(json.dumps(value | {"model": "muse-spark"}))
-            self.assertEqual(server_defaults(self.store), value)
+            for retired in ("muse-spark", "deepseek-flash"):
+                path.write_text(json.dumps(value | {"model": retired}))
+                self.assertEqual(server_defaults(self.store), value)
             value["providerID"] = "different-provider"
             path.write_text(json.dumps(value))
             with self.assertRaisesRegex(ValueError, "Invalid server defaults"):
