@@ -947,19 +947,23 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
 }
 
 #[test]
-fn desk_apng_pauses_when_scrolled_offscreen_on_inactive_route_or_hidden() {
+fn desk_apng_pauses_when_scrolled_offscreen_on_inactive_route_hidden_or_reduced_motion() {
     let mut state = GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
 
-    // Visible at top of Morning Briefing.
+    // Visible at top of Morning Briefing (even when partially scrolled on a short briefing!).
     assert!(state.should_play_desk_animation(false));
-    assert!(!state.should_play_desk_animation(true));
+    state.morning.set_reading_progress(0.25);
+    assert!(
+        state.should_play_desk_animation(false),
+        "short briefing scrolled slightly must NOT freeze APNG while hero still intersects viewport"
+    );
 
-    // Pauses as soon as the hero scrolls past threshold (`reading_progress > 0.08` or `y > 220`).
-    state.morning.set_scroll_position(260.0, 0.12, 1280.0);
+    // Pauses as soon as IntersectionObserver reports the hero left the viewport.
+    state.morning.set_desk_hero_visible(false);
     assert!(!state.should_play_desk_animation(false));
 
-    // Resumes smoothly when scrolled back to the top hero.
-    state.morning.set_scroll_position(0.0, 0.0, 1280.0);
+    // Resumes smoothly when scrolled back into view.
+    state.morning.set_desk_hero_visible(true);
     assert!(state.should_play_desk_animation(false));
 
     // Pauses when document is hidden (`document.hidden`).
@@ -972,29 +976,64 @@ fn desk_apng_pauses_when_scrolled_offscreen_on_inactive_route_or_hidden() {
     state.navigate(AppRoute::Schedule);
     assert!(!state.should_play_desk_animation(false));
 
-    // Pauses when an overlay modal covers Morning Briefing.
+    // Opening an empty Quick Chat drawer allows its empty-state desk illustration to animate!
+    state.open_quick_chat(None);
+    assert!(state.should_play_desk_animation(false));
+    state.close_quick_chat();
+    assert!(!state.should_play_desk_animation(false));
+
+    // Pauses when a modal overlay covers Morning Briefing.
     state.navigate(AppRoute::Morning);
     assert!(state.should_play_desk_animation(false));
     state.open_settings();
     assert!(!state.should_play_desk_animation(false));
+    state.close_overlay();
+    assert!(state.should_play_desk_animation(false));
+
+    // Reduced motion (`prefers_reduced_motion` OR `Cx::is_reduced_motion()` via
+    // `sync_system_reduced_motion`) keeps desk animation paused across route switches & polls!
+    state.sync_system_reduced_motion(true);
+    assert!(!state.should_play_desk_animation(false));
+    state.navigate(AppRoute::Evening);
+    assert!(!state.should_play_desk_animation(false));
+    state.sync_system_reduced_motion(false);
+    state.set_reduced_motion(true);
+    assert!(!state.should_play_desk_animation(false));
 }
 
 #[test]
-fn patch_notes_lazy_fetches_when_document_empty_and_caches_after_apply() {
+fn patch_notes_lazy_fetches_defers_mark_seen_until_loaded_and_caches_after_apply() {
     let mut state = GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
     state.patch_notes.document.notes.clear();
     state.patch_notes.selected_version = None;
+    state.patch_notes.release_status.latest = Some("0.89.0".to_string());
+    state.patch_notes.release_status.seen_enabled = true;
+    state.patch_notes.release_status.has_unseen = true;
     let _ = state.drain_commands();
 
+    // Opening empty patch notes queues FetchReleaseInfo and DEFERS MarkReleaseSeen so a failed
+    // fetch never erases the unread badge.
     state.open_patch_notes();
     assert!(state.patch_notes.loading);
+    assert!(state.patch_notes.release_status.has_unseen);
     let cmds = state.drain_commands();
     assert!(
         cmds.contains(&AppCommand::FetchReleaseInfo),
         "opening empty patch notes must emit AppCommand::FetchReleaseInfo: {cmds:?}"
     );
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, AppCommand::MarkReleaseSeen { .. })),
+        "MarkReleaseSeen must be deferred until /api/release succeeds: {cmds:?}"
+    );
 
-    // Apply live `/api/release` response -> caches notes and clears loading.
+    // A failed fetch preserves the unread badge.
+    state.apply_release_info_failed("offline");
+    assert!(!state.patch_notes.loading);
+    assert!(state.patch_notes.release_status.has_unseen);
+
+    // Successful `/api/release` response caches notes, clears loading, and emits MarkReleaseSeen!
     let resp = gm_core::secondary::ReleaseInfoResponse {
         version: "0.89.0".to_string(),
         release: Some("0.89.0".to_string()),
@@ -1011,10 +1050,18 @@ fn patch_notes_lazy_fetches_when_document_empty_and_caches_after_apply() {
     };
     state.apply_release_info(resp);
     assert!(!state.patch_notes.loading);
+    assert!(!state.patch_notes.release_status.has_unseen);
     assert_eq!(state.patch_notes.document.notes.len(), 1);
     assert_eq!(
         state.patch_notes.selected_version.as_deref(),
         Some("0.89.0")
+    );
+    let seen_cmds = state.drain_commands();
+    assert!(
+        seen_cmds.contains(&AppCommand::MarkReleaseSeen {
+            version: "0.89.0".to_string()
+        }),
+        "MarkReleaseSeen must fire once /api/release loads while modal is open: {seen_cmds:?}"
     );
 
     // Closing and reopening uses cached notes without re-fetching `/api/release`.

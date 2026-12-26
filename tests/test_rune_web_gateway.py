@@ -471,6 +471,51 @@ class RuneWebGatewayTests(GatewayFixture):
             self.assertEqual(status, 200, f"Failed to fetch {hashed_url}")
             self.assertIn("immutable", headers["Cache-Control"])
 
+    def test_stale_hashed_static_asset_falls_back_with_no_cache_across_deploys(self):
+        # A stale 64-hex hash for a known static asset serves the current bytes with `no-cache`
+        # (never `immutable` and never 404) on both briefing_gateway.py and briefing_server.py.
+        stale_hash = "0" * 64
+        stale_url = f"/assets/{stale_hash}/fonts/lora-italic.woff2"
+        current_url = self.gateway.icons.urls["fonts/lora-italic.woff2"]
+        self.assertNotEqual(stale_url, current_url)
+
+        status, headers, stale_body = self.request(stale_url)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/woff2")
+        self.assertEqual(headers["Cache-Control"], "public, no-cache")
+        self.assertNotIn("immutable", headers["Cache-Control"])
+
+        _, current_headers, current_body = self.request(current_url)
+        self.assertIn("immutable", current_headers["Cache-Control"])
+        self.assertEqual(stale_body, current_body)
+
+        # Unknown filenames under a 64-hex hash are rejected by gateway (403) and 404 on server.
+        self.permanent()
+        status, _, _ = self.request(f"/assets/{stale_hash}/does-not-exist.svg")
+        self.assertEqual(status, 403)
+
+        # Standalone briefing_server.py also serves stale hashes with `no-cache` and 404s unknown names.
+        from urllib.error import HTTPError
+
+        runtime = self.root / "stale-asset-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(base + stale_url) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+            self.assertEqual(resp.read(), current_body)
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(base + f"/assets/{stale_hash}/does-not-exist.svg")
+        self.assertEqual(ctx.exception.code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

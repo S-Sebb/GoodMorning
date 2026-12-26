@@ -32,8 +32,8 @@ use gm_ui::widgets::{
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, Cx, El, ScrollPos, ScrollSpec, Shape, SurfaceFit, canvas_with, col, el, row,
-    spacer, text,
+    Color, Cursor, Cx, El, IntersectionEntry, IntersectionSpec, ScrollPos, ScrollSpec, Shape,
+    SurfaceFit, canvas_with, col, el, row, spacer, text,
 };
 
 use crate::blocks::{render_commentary_note, render_section_blocks};
@@ -602,15 +602,10 @@ pub fn briefing_view_with_chrome<S: 'static>(
             let st = l_scroll(s);
             let bar_was_shown = st.reading_progress > 0.005;
             let bar_now_shown = frac > 0.005;
-            let hero_was_visible = st.is_desk_hero_visible();
-            let hero_now_visible = BriefingViewState::desk_hero_visible_at(offset_y, frac);
             let fab_was_shown = st.reading_progress > 0.08;
             let fab_now_shown = frac > 0.08;
-            if bar_was_shown != bar_now_shown
-                || hero_was_visible != hero_now_visible
-                || fab_was_shown != fab_now_shown
-            {
-                st.set_scroll_position(offset_y, frac, viewport_w);
+            if bar_was_shown != bar_now_shown || fab_was_shown != fab_now_shown {
+                st.set_scroll_progress(frac, viewport_w);
             } else {
                 let fill_w = (viewport_w * frac).clamp(0.0, viewport_w);
                 st.reading_progress_rect_live.set([0.0, 0.0, fill_w, 3.0]);
@@ -1057,13 +1052,16 @@ fn render_floating_day_tiles<S: 'static>(
 // ---------------------------------------------------------------------------
 
 /// Renders the frameless 54-frame desk secretary APNG with a soft diffused lamp/sky glow vignette
-/// directly on the open-air scene backdrop (matching `morning-mobile.png` and `evening.png`).
-fn render_open_air_desk_secretary(
+/// directly on the open-air scene backdrop (matching `morning-mobile.png` and `evening.png`),
+/// observing real viewport intersection via Rune's `on_intersection` so playback pauses as soon
+/// as the hero scrolls completely out of view.
+fn render_open_air_desk_secretary<S: 'static>(
     assets: Option<&AssetRegistry>,
     is_night: bool,
     size: f32,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
     let glow_canvas = canvas_with(move |[w, h], _| {
         if w <= 0.0 || h <= 0.0 {
@@ -1108,6 +1106,12 @@ fn render_open_air_desk_secretary(
 
     el().key("briefing-desk-scene")
         .size(size, size)
+        .on_intersection(
+            IntersectionSpec::new(),
+            move |s: &mut S, entry: IntersectionEntry, _tx: &mut rune::Tx| {
+                lens(s).set_desk_hero_visible(entry.is_intersecting);
+            },
+        )
         .child(glow_canvas)
         .child(inner)
 }
@@ -1225,7 +1229,8 @@ fn render_open_air_hero<S: 'static>(
         .gap(if is_desktop { 16.0 } else { 12.0 });
 
     if is_desktop {
-        let desk_el = render_open_air_desk_secretary(assets, is_night, 144.0, theme, ui_locale);
+        let desk_el =
+            render_open_air_desk_secretary(assets, is_night, 144.0, theme, ui_locale, lens.clone());
         let title_block = scenic_header_panel(
             "briefing-hero-backing",
             theme,
@@ -1259,7 +1264,8 @@ fn render_open_air_hero<S: 'static>(
         // Phone layout matching `assets/readme/morning-mobile.png`:
         // Top row: Secretary desk (left) + Eyebrow & Greeting (center) + petite Sky Emblem (top-right)
         // Below: full-width SpeechBubbleCard with upward pointer aligned under the secretary!
-        let desk_el = render_open_air_desk_secretary(assets, is_night, 96.0, theme, ui_locale);
+        let desk_el =
+            render_open_air_desk_secretary(assets, is_night, 96.0, theme, ui_locale, lens.clone());
         let emblem = HeroSkyEmblem::new(theme, is_night).size(66.0, 48.0).build();
         let top_right = scenic_header_panel(
             "briefing-hero-backing",

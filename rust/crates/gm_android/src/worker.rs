@@ -1198,6 +1198,7 @@ fn dispatch_command(
             }
             Err(err) => {
                 let msg = err.to_string();
+                report_global_error(handle, err);
                 handle.update_if(move |s, _| {
                     s.apply_release_info_failed(msg);
                     true

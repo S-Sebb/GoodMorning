@@ -849,9 +849,10 @@ pub struct BriefingViewState {
     pub failed_ideas: BTreeMap<String, String>,
     /// Scroll/reading progress in `0.0..=1.0` (0.0 when at top or non-scrollable).
     pub reading_progress: f32,
-    /// Vertical scroll offset (logical points) inside `briefing-scroll`, used to pause the desk
-    /// secretary APNG cleanly once scrolled off-screen.
-    pub scroll_offset_y: f32,
+    /// Real viewport visibility of the desk secretary hero (`briefing-desk-scene`), driven by
+    /// Rune's `on_intersection` observer so the APNG animates whenever any part of the hero is
+    /// visible on screen and pauses cleanly once scrolled fully out of view.
+    pub desk_hero_visible: bool,
     /// Live rect (`[x, y, width, height]`) driving the 3px hairline reading progress fill without
     /// rebuilding the full briefing view tree on every scroll wheel tick.
     pub reading_progress_rect_live: Live<[f32; 4]>,
@@ -911,7 +912,7 @@ impl BriefingViewState {
             closed_ideas: BTreeSet::new(),
             failed_ideas: BTreeMap::new(),
             reading_progress: 0.0,
-            scroll_offset_y: 0.0,
+            desk_hero_visible: true,
             reading_progress_rect_live: Live::new([0.0, 0.0, 0.0, 3.0]),
             reading_progress_pct_live: Live::new(0.0),
             current_section: 0,
@@ -1023,7 +1024,7 @@ impl BriefingViewState {
             self.closed_ideas.clear();
             self.failed_ideas.clear();
             self.reading_progress = 0.0;
-            self.scroll_offset_y = 0.0;
+            self.desk_hero_visible = true;
             self.reading_progress_rect_live.set([0.0, 0.0, 0.0, 3.0]);
             self.reading_progress_pct_live.set(0.0);
             self.current_section = 0;
@@ -1355,21 +1356,15 @@ impl BriefingViewState {
         self.expanded_days.insert(key, !current);
     }
 
-    /// Scroll offset threshold (logical points) past which the desk secretary hero is off-screen.
-    pub const DESK_HERO_OFFSCREEN_Y: f32 = 220.0;
-    /// Reading progress threshold (`0.0..=1.0`) past which the desk secretary hero is off-screen.
-    pub const DESK_HERO_OFFSCREEN_PROGRESS: f32 = 0.08;
-
-    /// Returns `true` when the desk secretary APNG hero is still visible in the viewport for the
-    /// given vertical scroll offset and reading progress.
-    pub fn desk_hero_visible_at(offset_y: f32, reading_progress: f32) -> bool {
-        offset_y <= Self::DESK_HERO_OFFSCREEN_Y
-            && reading_progress <= Self::DESK_HERO_OFFSCREEN_PROGRESS
+    /// Updates whether the desk secretary hero (`briefing-desk-scene`) currently intersects the
+    /// visible scroll viewport.
+    pub fn set_desk_hero_visible(&mut self, visible: bool) {
+        self.desk_hero_visible = visible;
     }
 
     /// Returns `true` when the desk secretary APNG hero is currently visible on screen.
     pub fn is_desk_hero_visible(&self) -> bool {
-        Self::desk_hero_visible_at(self.scroll_offset_y, self.reading_progress)
+        self.desk_hero_visible
     }
 
     pub fn set_reading_progress(&mut self, progress: f32) {
@@ -1383,14 +1378,8 @@ impl BriefingViewState {
             .set((clamped * 100.0).round());
     }
 
-    /// Updates both vertical scroll offset and normalized reading progress, keeping the live
-    /// hairline progress bar synchronized.
-    pub fn set_scroll_position(&mut self, offset_y: f32, progress: f32, viewport_w: f32) {
-        self.scroll_offset_y = if offset_y.is_finite() {
-            offset_y.max(0.0)
-        } else {
-            0.0
-        };
+    /// Updates normalized reading progress and synchronizes the live hairline progress bar rect.
+    pub fn set_scroll_progress(&mut self, progress: f32, viewport_w: f32) {
         self.set_reading_progress(progress);
         let fill_w = if viewport_w.is_finite() && viewport_w > 0.0 {
             (viewport_w * self.reading_progress).clamp(0.0, viewport_w)

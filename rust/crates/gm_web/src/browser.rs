@@ -212,6 +212,18 @@ pub fn is_document_hidden() -> bool {
         .is_some_and(|d| d.hidden())
 }
 
+/// Returns whether the user's browser/OS requests reduced motion
+/// (`window.matchMedia("(prefers-reduced-motion: reduce)").matches`).
+pub fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|mql| mql.matches())
+}
+
 /// Updates `document.title`, `<html lang="...">`, and `<html data-edition="...">`.
 pub fn sync_document_metadata(title: &str, locale: Locale, is_night: bool) {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {

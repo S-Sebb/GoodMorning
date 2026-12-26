@@ -60,6 +60,7 @@ mod wasm_entry {
             .init(move || {
                 let mut state =
                     GoodMorningAppState::new(initial_route, initial_appearance, initial_locale);
+                state.set_reduced_motion(browser::prefers_reduced_motion());
                 state.set_temperature_unit(initial_temp_unit, false);
                 if let Some(mode) = initial_loc.schedule_mode {
                     state.schedule.mode = mode;
