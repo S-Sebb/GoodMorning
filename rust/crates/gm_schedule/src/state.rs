@@ -17,6 +17,7 @@ use gm_core::schedule::{
     ScheduleMode, ScheduleResponse, ScheduleTask, ScheduleTickController, ScheduleTickRequest,
     ScheduleTickResponse, ScheduleTotals, TickActionError, TickFailureKind, UndoBanner,
 };
+use gm_ui::assets::SecretaryAvatar;
 use gm_ui::theme::{
     DayScheme as UiDayScheme, Locale as UiLocale, NightScheme as UiNightScheme,
     StyleKind as UiStyleKind, Theme,
@@ -247,6 +248,10 @@ pub struct ScheduleViewState {
     pub conflict_notice: Option<String>,
     pub clock_display: String,
     pub clock_theme: EditionKind,
+    /// Optional secretary display name shown on the floating Quick Chat pill (e.g. `"Aria"`).
+    pub secretary_name: Option<String>,
+    /// Secretary close-up portrait shown on the floating Quick Chat pill.
+    pub secretary_avatar: SecretaryAvatar,
     pub expanded_events: BTreeSet<String>,
     pub earlier_events_open: bool,
     pub done_section_open: bool,
@@ -307,6 +312,8 @@ impl ScheduleViewState {
             conflict_notice: None,
             clock_display,
             clock_theme,
+            secretary_name: None,
+            secretary_avatar: SecretaryAvatar::F1,
             expanded_events: BTreeSet::new(),
             earlier_events_open: false,
             done_section_open: false,
@@ -440,6 +447,13 @@ impl ScheduleViewState {
     /// Updates the GoodMorning appearance (Soft/Pixel + Day/Night schemes).
     pub fn set_appearance(&mut self, appearance: CoreAppearance) {
         self.appearance = appearance;
+    }
+
+    /// Configures the secretary's display name and portrait avatar for the floating Quick Chat
+    /// pill.
+    pub fn set_secretary(&mut self, name: Option<String>, avatar: SecretaryAvatar) {
+        self.secretary_name = name.filter(|n| !n.trim().is_empty());
+        self.secretary_avatar = avatar;
     }
 
     /// Sets initial skeleton loading state.
