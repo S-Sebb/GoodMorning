@@ -16,6 +16,9 @@ gm_core = { path = "../gm_core" }
 gm_ui = { path = "../gm_ui", default-features = false }
 rune = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
 gm_ui = { path = "../gm_ui", features = ["embedded-assets", "headless"] }
 serde_json = { workspace = true }

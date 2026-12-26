@@ -61,6 +61,7 @@ version = "0.1.0"
 dependencies = [
  "gm_core",
  "gm_ui",
+ "js-sys",
  "rune",
  "serde_json",
 ]

@@ -2,7 +2,8 @@
 
 use gm_core::appearance::{Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind};
 use gm_core::schedule::{
-    ScheduleHoliday, ScheduleMode, ScheduleResponse, ScheduleTickResponse, UnlistedHoliday,
+    ScheduleEvent, ScheduleHoliday, ScheduleMode, ScheduleResponse, ScheduleTickResponse,
+    UnlistedHoliday,
 };
 use gm_schedule::{ScheduleAction, ScheduleViewState, schedule_view};
 use gm_ui::assets::{self, AssetRegistry};
@@ -72,7 +73,6 @@ fn parse_tick_fixture() -> ScheduleTickResponse {
 #[test]
 fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_overflow() {
     let mut week = parse_week_fixture();
-    // Add a public holiday, make-up workday, warning, and unlisted holiday to cover all banners.
     week.days[0].holidays.push(ScheduleHoliday {
         kind: "holiday".to_string(),
         title: "Autumn Bank Holiday".to_string(),
@@ -92,13 +92,11 @@ fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_o
         let state = ScheduleViewState::new(Some(week.clone()), Locale::En, Appearance::default());
         let harness = make_harness(state, size, false, false);
 
-        // Header, clock pill, warnings, and unlisted holidays present
         assert!(harness.presented("schedule-header").is_some());
         assert!(harness.presented("schedule-clock-pill").is_some());
         assert!(harness.presented("schedule-warnings-banner").is_some());
         assert!(harness.presented("schedule-unlisted-holidays").is_some());
 
-        // All 7 days rendered
         let day_keys: Vec<String> = week
             .days
             .iter()
@@ -112,7 +110,6 @@ fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_o
             );
         }
 
-        // Events & tasks on Saturday Oct 10 (including morning reminder trigger task)
         assert!(
             harness
                 .presented("week-event-2026-10-10-bc6ca2de3f974a1d")
@@ -129,65 +126,90 @@ fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_o
                 .is_some()
         );
 
-        // Zero horizontal overflow across both Desktop and Phone viewports
         harness.assert_no_horizontal_overflow(&day_key_refs);
         harness.assert_a11y_no_horizontal_overflow();
     }
 }
 
 #[test]
-fn switching_week_and_day_via_segmented_control_emits_set_mode_and_updates_view() {
+fn switching_week_and_day_via_segmented_control_transitions_safely_and_updates_view() {
     let week = parse_week_fixture();
-    let state = ScheduleViewState::new(Some(week), Locale::En, Appearance::default());
+    let day = parse_day_fixture();
+    let state = ScheduleViewState::new(Some(week.clone()), Locale::En, Appearance::default());
     let mut harness = make_harness(state, (1280.0, 900.0), false, false);
 
     assert_eq!(harness.state().schedule.mode, ScheduleMode::Week);
     assert!(harness.presented("schedule-week-grid").is_some());
     assert!(harness.presented("day-events-panel").is_none());
 
-    // Switch Week -> Day via SegmentedControl
+    // 1. Switch Week -> Day via SegmentedControl: enters loading transition, disables Prev/Next
     harness.click_by_key("schedule-mode-1");
     harness.settle(12);
 
-    assert_eq!(harness.state().schedule.mode, ScheduleMode::Day);
+    assert_eq!(harness.state().schedule.requested_mode(), ScheduleMode::Day);
+    assert!(harness.state().schedule.is_mode_transitioning());
     assert_eq!(
         harness.state_mut().schedule.drain_actions(),
         vec![ScheduleAction::SetMode(ScheduleMode::Day)]
     );
+    assert!(harness.presented("schedule-loading").is_some());
+    assert!(harness.presented("day-events-panel").is_none());
+
+    // Clicking disabled Prev/Next during transition must emit zero NavigateOffset actions
+    harness.click_by_key("schedule-nav-prev");
+    harness.click_by_key("schedule-nav-next");
+    assert!(harness.state_mut().schedule.drain_actions().is_empty());
+
+    // Late stale Week payload is ignored
+    let stale_week = week.clone();
+    harness.update(move |s, _| s.schedule.set_schedule(stale_week));
+    harness.settle(6);
+    assert!(harness.state().schedule.is_mode_transitioning());
+
+    // 2. Deliver matching Day payload -> renders Day view cleanly
+    harness.update(move |s, _| s.schedule.set_schedule(day));
+    harness.settle(12);
+
+    assert!(!harness.state().schedule.is_mode_transitioning());
     assert!(harness.presented("day-events-panel").is_some());
     assert!(harness.presented("day-tasks-panel").is_some());
     harness.assert_a11y_no_horizontal_overflow();
 
-    // Switch Day -> Week via SegmentedControl
+    // 3. Switch Day -> Week and deliver matching Week payload
     harness.click_by_key("schedule-mode-0");
-    harness.settle(12);
-
-    assert_eq!(harness.state().schedule.mode, ScheduleMode::Week);
+    harness.settle(8);
     assert_eq!(
         harness.state_mut().schedule.drain_actions(),
         vec![ScheduleAction::SetMode(ScheduleMode::Week)]
     );
+    harness.update(move |s, _| s.schedule.set_schedule(week));
+    harness.settle(12);
     assert!(harness.presented("schedule-week-grid").is_some());
 }
 
 #[test]
-fn optimistic_tick_shows_undo_toast_and_undo_restores_partial_status() {
+fn optimistic_tick_holds_row_during_undo_and_undo_restores_partial_status() {
     let mut day = parse_day_fixture();
-    // Mark first task as "partial" so we prove Undo restores "partial" rather than resetting to "open".
     day.days[0].tasks[0].status = "partial".to_string();
 
     let state = ScheduleViewState::new(Some(day), Locale::En, Appearance::default());
     let mut harness = make_harness(state, (1280.0, 900.0), false, false);
 
-    let task_key = "day-task-2026-10-10-task_d933ddcb74764bfd";
+    let task0_key = "day-task-2026-10-10-task_d933ddcb74764bfd";
+    let task1_key = "day-task-2026-10-10-task_eb26e1a6bbfb4048";
+
     let cb_before = harness
         .find_by_role_and_name(Role::CheckBox, "Ship gm_core contract tests")
         .expect("task checkbox in a11y tree");
     assert_eq!(cb_before.toggled, Some(Toggled::False));
 
-    // 1. Click checkbox -> immediate optimistic toggle + SubmitTick action
-    harness.click_by_key(task_key);
-    harness.step_frames(2);
+    let y0_before = harness.presented(task0_key).unwrap().0[1];
+    let y1_before = harness.presented(task1_key).unwrap().0[1];
+    assert!(y0_before < y1_before, "task 0 starts above task 1");
+
+    // 1. Click checkbox -> immediate optimistic toggle + SubmitTick action, row HELD in place
+    harness.click_by_key(task0_key);
+    harness.settle(20);
 
     let actions = harness.state_mut().schedule.drain_actions();
     assert_eq!(actions.len(), 1);
@@ -201,17 +223,20 @@ fn optimistic_tick_shows_undo_toast_and_undo_restores_partial_status() {
         other => panic!("expected SubmitTick, got {other:?}"),
     }
 
-    let task_after_click = &harness.state().schedule.schedule.as_ref().unwrap().days[0].tasks[0];
-    assert!(task_after_click.done);
-    assert_eq!(task_after_click.status, "done");
-
-    harness.settle(30);
     let cb_checked = harness
         .find_by_role_and_name(Role::CheckBox, "Ship gm_core contract tests")
         .expect("checked task checkbox");
     assert_eq!(cb_checked.toggled, Some(Toggled::True));
 
-    // 2. Apply server confirmation (from real schedule_tick.json fixture) -> Undo ToastBanner appears
+    // Row does NOT jump beneath task 1 while in-flight
+    let y0_inflight = harness.presented(task0_key).unwrap().0[1];
+    let y1_inflight = harness.presented(task1_key).unwrap().0[1];
+    assert!(
+        y0_inflight < y1_inflight,
+        "ticked row must stay held above task 1 while in-flight"
+    );
+
+    // 2. Apply server confirmation (schedule_tick.json) -> Undo ToastBanner appears, row STILL held
     let tick_resp = parse_tick_fixture();
     harness.update(move |s, _| {
         s.schedule.apply_tick_confirmed(&tick_resp);
@@ -220,6 +245,12 @@ fn optimistic_tick_shows_undo_toast_and_undo_restores_partial_status() {
 
     assert!(harness.presented("schedule-undo-toast").is_some());
     assert!(harness.presented("schedule-undo-toast-action").is_some());
+    let y0_during_undo = harness.presented(task0_key).unwrap().0[1];
+    let y1_during_undo = harness.presented(task1_key).unwrap().0[1];
+    assert!(
+        y0_during_undo < y1_during_undo,
+        "ticked row must stay held in place while Undo toast is active"
+    );
 
     // 3. Click Undo -> restores original "partial" status & emits reverse SubmitTick with revision 2
     harness.click_by_key("schedule-undo-toast-action");
@@ -255,9 +286,216 @@ fn optimistic_tick_shows_undo_toast_and_undo_restores_partial_status() {
         });
     });
     harness.settle(20);
-
     assert!(harness.presented("schedule-undo-toast").is_none());
     assert!(harness.state().schedule.needs_refresh());
+
+    // 5. Tick again, confirm, and dismiss Undo -> row settles below task 1 under Done divider!
+    harness.click_by_key(task0_key);
+    let _ = harness.state_mut().schedule.drain_actions();
+    harness.update(|s, _| {
+        s.schedule.apply_tick_confirmed(&ScheduleTickResponse {
+            saved: true,
+            id: "task_d933ddcb74764bfd".to_string(),
+            date: "2026-10-10".to_string(),
+            done: true,
+            revision: 4,
+        });
+    });
+    harness.settle(16);
+    harness.click_by_key("schedule-undo-toast-dismiss");
+    harness.settle(36);
+
+    let y0_settled = harness.presented(task0_key).unwrap().0[1];
+    let y1_settled = harness.presented(task1_key).unwrap().0[1];
+    assert!(
+        y0_settled > y1_settled,
+        "after Undo is dismissed, ticked task 0 should settle below open task 1 (y0={y0_settled}, y1={y1_settled})"
+    );
+}
+
+#[test]
+fn day_view_preserves_server_event_order_separates_tbc_and_places_now_divider() {
+    let mut day = parse_day_fixture();
+    // Server UTC order:
+    // 1. 09:00-12:00 ongoing ("now") overlapping a shorter completed 10:00-10:15 ("past") event
+    // 2. 10:00-10:15 completed ("past")
+    // 3. 14:00-15:00 upcoming ("next")
+    // 4. TBC event (must sit in its own section, NOT above the Now divider!)
+    day.days[0].events = vec![
+        ScheduleEvent {
+            id: "ev-ongoing".to_string(),
+            title: "All-Morning Workshop".to_string(),
+            unknown_time: false,
+            all_day: false,
+            tbc: false,
+            start: "09:00".to_string(),
+            start_label: "09:00".to_string(),
+            end: "12:00".to_string(),
+            end_label: "12:00".to_string(),
+            starts_at: None,
+            ends_at: None,
+            continues: false,
+            state: "now".to_string(),
+            overlaps: vec!["Quick Standup".to_string()],
+            place: "Studio".to_string(),
+            notes: String::new(),
+            source: "custom".to_string(),
+            timezone: "Europe/London".to_string(),
+        },
+        ScheduleEvent {
+            id: "ev-past-overlap".to_string(),
+            title: "Quick Standup".to_string(),
+            unknown_time: false,
+            all_day: false,
+            tbc: false,
+            start: "10:00".to_string(),
+            start_label: "10:00".to_string(),
+            end: "10:15".to_string(),
+            end_label: "10:15".to_string(),
+            starts_at: None,
+            ends_at: None,
+            continues: false,
+            state: "past".to_string(),
+            overlaps: vec!["All-Morning Workshop".to_string()],
+            place: "Zoom".to_string(),
+            notes: String::new(),
+            source: "custom".to_string(),
+            timezone: "Europe/London".to_string(),
+        },
+        ScheduleEvent {
+            id: "ev-upcoming".to_string(),
+            title: "Afternoon Sync".to_string(),
+            unknown_time: false,
+            all_day: false,
+            tbc: false,
+            start: "14:00".to_string(),
+            start_label: "14:00".to_string(),
+            end: "15:00".to_string(),
+            end_label: "15:00".to_string(),
+            starts_at: None,
+            ends_at: None,
+            continues: false,
+            state: "next".to_string(),
+            overlaps: vec![],
+            place: "Room 2".to_string(),
+            notes: String::new(),
+            source: "custom".to_string(),
+            timezone: "Europe/London".to_string(),
+        },
+        ScheduleEvent {
+            id: "ev-tbc".to_string(),
+            title: "Dentist Follow-up".to_string(),
+            unknown_time: true,
+            all_day: false,
+            tbc: true,
+            start: String::new(),
+            start_label: "TBC".to_string(),
+            end: String::new(),
+            end_label: String::new(),
+            starts_at: None,
+            ends_at: None,
+            continues: false,
+            state: "tbc".to_string(),
+            overlaps: vec![],
+            place: "Clinic".to_string(),
+            notes: String::new(),
+            source: "draft".to_string(),
+            timezone: "Europe/London".to_string(),
+        },
+    ];
+
+    let state = ScheduleViewState::new(Some(day), Locale::En, Appearance::default());
+    let harness = make_harness(state, (1280.0, 900.0), false, true);
+
+    let y_ongoing = harness
+        .presented("day-event-2026-10-10-ev-ongoing")
+        .unwrap()
+        .0[1];
+    let y_past = harness
+        .presented("day-event-2026-10-10-ev-past-overlap")
+        .unwrap()
+        .0[1];
+    let y_now = harness.presented("day-now-line").unwrap().0[1];
+    let y_upcoming = harness
+        .presented("day-event-2026-10-10-ev-upcoming")
+        .unwrap()
+        .0[1];
+    let y_tbc = harness.presented("day-tbc-events").unwrap().0[1];
+
+    assert!(
+        y_ongoing < y_past,
+        "server chronological order must keep 09:00-12:00 above 10:00-10:15 (y_ongoing={y_ongoing}, y_past={y_past})"
+    );
+    assert!(
+        y_past < y_now && y_now < y_upcoming,
+        "Now divider must sit after started events and before the next upcoming event (y_past={y_past}, y_now={y_now}, y_upcoming={y_upcoming})"
+    );
+    assert!(
+        y_upcoming < y_tbc,
+        "TBC events must live in their own group outside the timed timeline (y_upcoming={y_upcoming}, y_tbc={y_tbc})"
+    );
+}
+
+#[test]
+fn long_all_day_title_and_multi_overlap_do_not_overflow_at_390pt() {
+    let mut day = parse_day_fixture();
+    // 74-character all-day event title + multi-event overlap on a 390pt phone viewport.
+    day.days[0].events[0].title =
+        "International Cross-Functional Annual Architecture & Design Systems Summit".to_string();
+    assert_eq!(day.days[0].events[0].title.len(), 74);
+    day.days[0].events[2].overlaps = vec![
+        "Design Review".to_string(),
+        "Quarterly Platform Roadmap Planning".to_string(),
+        "Mobile Accessibility Audit".to_string(),
+    ];
+
+    let state = ScheduleViewState::new(Some(day), Locale::En, Appearance::default());
+    let harness = make_harness(state, (390.0, 844.0), false, true);
+
+    harness.assert_no_horizontal_overflow(&[
+        "schedule-header",
+        "day-events-panel",
+        "day-allday-738b83faed884003",
+        "day-event-2026-10-10-bc6ca2de3f974a1d",
+        "day-tasks-panel",
+    ]);
+    harness.assert_a11y_no_horizontal_overflow();
+}
+
+#[test]
+fn readonly_tasks_expose_disabled_checkbox_semantics_to_a11y() {
+    let mut day = parse_day_fixture();
+    day.days[0].tasks[0].tickable = false;
+    day.days[0].tasks[0].status = "partial".to_string();
+    day.days[0].tasks[1].tickable = false;
+    day.days[0].tasks[1].done = true;
+    day.days[0].tasks[1].status = "done".to_string();
+
+    let state = ScheduleViewState::new(Some(day), Locale::En, Appearance::default());
+    let harness = make_harness(state, (1280.0, 900.0), false, true);
+
+    let checkboxes = harness.find_by_role(Role::CheckBox);
+    let ro_partial = checkboxes
+        .iter()
+        .find(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|l| l.contains("Ship gm_core contract tests") && l.contains("Partial"))
+        })
+        .expect("non-tickable partial task should expose disabled checkbox with status");
+    assert!(ro_partial.disabled);
+    assert_eq!(ro_partial.toggled, Some(Toggled::False));
+
+    let ro_done = checkboxes
+        .iter()
+        .find(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|l| l.contains("Take vitamins") && l.contains("Done"))
+        })
+        .expect("non-tickable done task should expose disabled checkbox with Done status");
+    assert!(ro_done.disabled);
+    assert_eq!(ro_done.toggled, Some(Toggled::True));
 }
 
 #[test]
@@ -271,7 +509,6 @@ fn conflict_409_rolls_back_task_and_shows_conflict_banner_with_refresh_action() 
     let _ = harness.state_mut().schedule.drain_actions();
     assert!(harness.state().schedule.schedule.as_ref().unwrap().days[0].tasks[0].done);
 
-    // Simulate HTTP 409 conflict from server
     harness.update(|s, _| {
         s.schedule
             .apply_tick_conflict("2026-10-10", "task_d933ddcb74764bfd");
@@ -284,7 +521,6 @@ fn conflict_409_rolls_back_task_and_shows_conflict_banner_with_refresh_action() 
     assert!(harness.presented("schedule-conflict-banner").is_some());
     assert!(harness.presented("schedule-conflict-refresh").is_some());
 
-    // Clicking Refresh inside conflict banner emits ScheduleAction::Refresh
     harness.click_by_key("schedule-conflict-refresh");
     assert_eq!(
         harness.state_mut().schedule.drain_actions(),
@@ -331,7 +567,6 @@ fn soft_pixel_day_night_and_zh_cn_themes_render_cleanly_with_navigation_actions(
         assert!(harness.presented("day-tasks-panel").is_some());
         harness.assert_a11y_no_horizontal_overflow();
 
-        // Exercise Prev / Today / Next navigation buttons
         harness.click_by_key("schedule-nav-prev");
         harness.click_by_key("schedule-nav-today");
         harness.click_by_key("schedule-nav-next");
