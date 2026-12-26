@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/gm_core",
     "crates/gm_spike",
 ]
 
@@ -10,6 +11,8 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Pinned Rune revision matching SebChat (`default-features = false` everywhere so `jspi` is never
 # unified into `wasm32-unknown-unknown` builds, preserving Safari/Firefox/older Chromium support).
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }

@@ -1,0 +1,88 @@
+{
+  "action_history_unavailable": false,
+  "chat": "abcdef0123456789abcdef0123456789",
+  "forms": [
+    {
+      "fields": [
+        {
+          "custom": true,
+          "key": "progress",
+          "maxItems": 1,
+          "minItems": 1,
+          "options": [
+            {
+              "label": "No completion report",
+              "value": "unreported"
+            }
+          ],
+          "required": true,
+          "title": "Reported progress",
+          "type": "multiselect"
+        }
+      ],
+      "id": "frm_test",
+      "sessionID": "ses_fixture",
+      "title": "How did today go?"
+    }
+  ],
+  "history_limited": false,
+  "label": "Your secretary needs your answer",
+  "language": "en",
+  "messages": [
+    {
+      "attachments": [
+        {
+          "id": "fedcba9876543210fedcba9876543210",
+          "name": "notes.txt",
+          "size": 11
+        }
+      ],
+      "id": "msg_1",
+      "role": "user",
+      "text": "Plan my Saturday",
+      "turn": "abcdef0123456789abcdef0123456789"
+    },
+    {
+      "attachments": [],
+      "id": "msg_2",
+      "role": "assistant",
+      "text": "Saved your task and added Architecture Sync!"
+    },
+    {
+      "action": {
+        "operation": "added",
+        "target": "task"
+      },
+      "at": "2026-10-10T09:05:00+01:00",
+      "id": "action:inbox:1",
+      "kind": "action",
+      "role": "assistant",
+      "text": "Review gm_core PR"
+    },
+    {
+      "action": {
+        "operation": "added",
+        "target": "event"
+      },
+      "at": "2026-12-26T13:12:58.827942+00:00",
+      "id": "action:calendar:1",
+      "kind": "action",
+      "role": "assistant",
+      "text": "Architecture Sync"
+    }
+  ],
+  "mode": "secretary",
+  "permissions": [
+    {
+      "action": "Read approved schedule",
+      "id": "per_fixture",
+      "resources": [
+        "calendar.sqlite"
+      ],
+      "sessionID": "ses_fixture"
+    }
+  ],
+  "reservation_required": false,
+  "secretary_name": null,
+  "state": "waiting"
+}

@@ -1,0 +1,305 @@
+{
+  "can_generate": false,
+  "can_regenerate": false,
+  "checkin": null,
+  "closing": "",
+  "date": "2026-10-09",
+  "document": {
+    "closing": "",
+    "date": "2026-10-09",
+    "greeting": "Steady Friday ahead",
+    "hash": "e645a660b54d",
+    "kind": "gm",
+    "lang": "en",
+    "opening": "Good morning, Sam.",
+    "schema_version": 1,
+    "sections": [
+      {
+        "blocks": [
+          {
+            "days": [
+              {
+                "date": "2026-10-09",
+                "items": [
+                  {
+                    "date": "2026-10-09",
+                    "event": "Demo",
+                    "place": "Lab",
+                    "preparation": "Slides",
+                    "time": "14:00"
+                  }
+                ],
+                "label": "Today"
+              }
+            ],
+            "labels": [
+              "Date",
+              "Time",
+              "Event",
+              "Place",
+              "Preparation"
+            ],
+            "type": "agenda"
+          },
+          {
+            "days": [
+              {
+                "date": "2026-10-09",
+                "items": [
+                  {
+                    "date": "2026-10-09",
+                    "detail": "Flexible · Optional",
+                    "done": false,
+                    "due_date": null,
+                    "due_soft": false,
+                    "flexible": true,
+                    "heads_up": false,
+                    "optional": true,
+                    "project": "",
+                    "status": "open",
+                    "title": "Read paper"
+                  }
+                ],
+                "label": "Today"
+              }
+            ],
+            "type": "flexible"
+          }
+        ],
+        "calm": false,
+        "icon": "schedule",
+        "id": "section-1",
+        "index": 0,
+        "layout_hint": "column",
+        "note": "",
+        "number": 1,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 2,
+        "title": "Schedule",
+        "title_base": "Schedule",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "schedule"
+      },
+      {
+        "blocks": [
+          {
+            "items": [
+              {
+                "detail": "Project: GoodMorning · Due: Mon, Oct 12",
+                "done": false,
+                "due_date": "2026-10-12",
+                "due_soft": false,
+                "flexible": false,
+                "heads_up": false,
+                "optional": true,
+                "project": "GoodMorning",
+                "status": "open",
+                "title": "Check build"
+              }
+            ],
+            "type": "tasks"
+          }
+        ],
+        "calm": false,
+        "icon": "habit",
+        "id": "section-2",
+        "index": 1,
+        "layout_hint": "column",
+        "note": "",
+        "number": 2,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 4,
+        "title": "Optional project steps",
+        "title_base": "Optional project steps",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "nice-to-do"
+      }
+    ],
+    "v": 1
+  },
+  "greeting": "Steady Friday ahead",
+  "hash": "e645a660b54d",
+  "initialized": true,
+  "job": null,
+  "kind": "gm",
+  "lang": "en",
+  "missing": false,
+  "opening": "Good morning, Sam.",
+  "prepared_at": "2026-12-26T13:12:38+00:00",
+  "prepared_time": "13:12",
+  "regeneration_request": null,
+  "schema_version": 1,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "days": [
+            {
+              "date": "2026-10-09",
+              "items": [
+                {
+                  "date": "2026-10-09",
+                  "event": "Demo",
+                  "place": "Lab",
+                  "preparation": "Slides",
+                  "time": "14:00"
+                }
+              ],
+              "label": "Today"
+            }
+          ],
+          "labels": [
+            "Date",
+            "Time",
+            "Event",
+            "Place",
+            "Preparation"
+          ],
+          "type": "agenda"
+        },
+        {
+          "days": [
+            {
+              "date": "2026-10-09",
+              "items": [
+                {
+                  "date": "2026-10-09",
+                  "detail": "Flexible · Optional",
+                  "done": false,
+                  "due_date": null,
+                  "due_soft": false,
+                  "flexible": true,
+                  "heads_up": false,
+                  "optional": true,
+                  "project": "",
+                  "status": "open",
+                  "title": "Read paper"
+                }
+              ],
+              "label": "Today"
+            }
+          ],
+          "type": "flexible"
+        }
+      ],
+      "calm": false,
+      "icon": "schedule",
+      "id": "section-1",
+      "index": 0,
+      "layout_hint": "column",
+      "note": "",
+      "number": 1,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 2,
+      "title": "Schedule",
+      "title_base": "Schedule",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "schedule"
+    },
+    {
+      "blocks": [
+        {
+          "items": [
+            {
+              "detail": "Project: GoodMorning · Due: Mon, Oct 12",
+              "done": false,
+              "due_date": "2026-10-12",
+              "due_soft": false,
+              "flexible": false,
+              "heads_up": false,
+              "optional": true,
+              "project": "GoodMorning",
+              "status": "open",
+              "title": "Check build"
+            }
+          ],
+          "type": "tasks"
+        }
+      ],
+      "calm": false,
+      "icon": "habit",
+      "id": "section-2",
+      "index": 1,
+      "layout_hint": "column",
+      "note": "",
+      "number": 2,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 4,
+      "title": "Optional project steps",
+      "title_base": "Optional project steps",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "nice-to-do"
+    }
+  ],
+  "state": "ready",
+  "status": null,
+  "timezone": "Europe/London",
+  "today": "2026-10-10",
+  "v": 1,
+  "week_days": [
+    {
+      "date": "2026-10-04",
+      "href": "/d/2026-10-04/gm",
+      "is_today": false,
+      "label": "Sun, Oct 4",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-05",
+      "href": "/d/2026-10-05/gm",
+      "is_today": false,
+      "label": "Mon, Oct 5",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-06",
+      "href": "/d/2026-10-06/gm",
+      "is_today": false,
+      "label": "Tue, Oct 6",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-07",
+      "href": "/d/2026-10-07/gm",
+      "is_today": false,
+      "label": "Wed, Oct 7",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-08",
+      "href": "/d/2026-10-08/gm",
+      "is_today": false,
+      "label": "Thu, Oct 8",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-09",
+      "href": "/d/2026-10-09/gm",
+      "is_today": false,
+      "label": "Fri, Oct 9",
+      "ready": true,
+      "selected": true
+    },
+    {
+      "date": "2026-10-10",
+      "href": "/gm",
+      "is_today": true,
+      "label": "Sat, Oct 10",
+      "ready": true,
+      "selected": false
+    }
+  ]
+}

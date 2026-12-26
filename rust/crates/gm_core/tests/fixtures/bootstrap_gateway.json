@@ -1,0 +1,311 @@
+{
+  "appearance": {
+    "day": "morning-sky",
+    "defaults": {
+      "day": "morning-sky",
+      "night": "starry",
+      "style": "soft"
+    },
+    "night": "starry",
+    "options": {
+      "day": [
+        {
+          "code": "classic",
+          "label": "Classic",
+          "localized_label": "Classic"
+        },
+        {
+          "code": "warm",
+          "label": "Warm",
+          "localized_label": "Warm"
+        },
+        {
+          "code": "morning-sky",
+          "label": "Morning Sky",
+          "localized_label": "Morning Sky"
+        },
+        {
+          "code": "first-light",
+          "label": "First Light",
+          "localized_label": "First Light"
+        },
+        {
+          "code": "grass-block",
+          "label": "Grass Block",
+          "localized_label": "Grass Block"
+        },
+        {
+          "code": "picnic",
+          "label": "Picnic",
+          "localized_label": "Picnic"
+        }
+      ],
+      "night": [
+        {
+          "code": "classic",
+          "label": "Classic",
+          "localized_label": "Classic"
+        },
+        {
+          "code": "starry",
+          "label": "Starry",
+          "localized_label": "Starry"
+        },
+        {
+          "code": "city-lights",
+          "label": "City Lights",
+          "localized_label": "City Lights"
+        },
+        {
+          "code": "midnight-violet",
+          "label": "Midnight Violet",
+          "localized_label": "Midnight Violet"
+        },
+        {
+          "code": "grass-block",
+          "label": "Grass Block",
+          "localized_label": "Grass Block"
+        },
+        {
+          "code": "picnic",
+          "label": "Picnic",
+          "localized_label": "Picnic"
+        }
+      ],
+      "style": [
+        {
+          "code": "soft",
+          "label": "Soft",
+          "localized_label": "Soft"
+        },
+        {
+          "code": "pixel",
+          "label": "Pixel",
+          "localized_label": "Pixel"
+        }
+      ]
+    },
+    "style": "soft"
+  },
+  "briefings": {
+    "editions": {
+      "gm": {
+        "can_generate": true,
+        "can_regenerate": false,
+        "date": "2026-10-10",
+        "job": "223344556677889900aabbccddeeff11",
+        "job_state": "complete",
+        "kind": "gm",
+        "missing": false,
+        "prepared_time": "13:12",
+        "regeneration_request": null,
+        "state": "ready"
+      },
+      "gn": {
+        "can_generate": true,
+        "can_regenerate": false,
+        "date": "2026-10-10",
+        "job": null,
+        "job_state": null,
+        "kind": "gn",
+        "missing": false,
+        "prepared_time": "13:12",
+        "regeneration_request": null,
+        "state": "ready"
+      }
+    },
+    "today": "2026-10-10"
+  },
+  "connected": true,
+  "csrf": "gw-csrf-token-abcdef",
+  "default_mode": "secretary",
+  "gateway": {
+    "app_link_id": "link_01",
+    "can_change_password": true,
+    "can_logout": true,
+    "hosted": true,
+    "hosts": [
+      "https://gm.example.test"
+    ],
+    "push": {
+      "enabled": true,
+      "public_key": "BPubKeyExample123"
+    }
+  },
+  "gen_icons": {
+    "activity-desk": "/assets/e635b41ecafb8977aca265777205babf790e58cec3f735150da0afd04ab3fab5/icons/gen-activity-desk.png",
+    "anime": "/assets/dee078d0dd1c43f6aa4804917af8d266d01f0a1092ef621b05a3337cc204c82f/icons/gen-anime.png",
+    "attention": "/assets/9bdd4616aa8ccdc8d6ff54443bb4a01345580709390cde103b6f31c295ae9bde/icons/gen-attention.png",
+    "desk-evening": "/assets/7342ff9b7a1fd6e1959e4f332bf948d7a633fd416ae530cbeb8da2c8b08d96e9/icons/gen-desk-evening.png",
+    "desk-morning": "/assets/3ba86815a56ae224eaa54ee73d6373fb26f12e8c4c7c1e5c3f03b8beb2843b58/icons/gen-desk-morning.png",
+    "games": "/assets/37b9bf8202f5c3dc06bfb510521f0a98e1c73085a5afe3c05b1d80d734948c4b/icons/gen-games.png",
+    "letter": "/assets/bb5b805d10afa2f90a53b0403d271bedb946d651b6286305ef64bb92642ceb30/icons/gen-letter.png",
+    "news": "/assets/4ae2e4384f5b77cb4a27b899da1068be7f471845c0dd6f24b86db17b5f407dd1/icons/gen-news.png",
+    "schedule": "/assets/ddce0428e9ae16255212c8efa15b94387a63435c163a4cee4164a3e5da830d18/icons/gen-schedule.png",
+    "stocks": "/assets/f88e535dd615a2bf9049f702610a0584cd765e144f988b6a62218f21810b51d9/icons/gen-stocks.png",
+    "tasks": "/assets/bbab02ee03e0e67d93e31a3c791779d2f21c8c22c46b989d9d3ad11710beda4e/icons/gen-tasks.png",
+    "today": "/assets/8e4b89665c6d7a532018f1cd2c1244ddcc37724ac28993edbb0e72d7162fb566/icons/gen-today.png",
+    "weather": "/assets/8ea7df7b9c997b7b47cdc5142940f88deaf59d77ab808649578f7ad2a216ba43/icons/gen-weather.png"
+  },
+  "initialized": true,
+  "language": "en",
+  "languages": [
+    {
+      "code": "en",
+      "label": "English"
+    },
+    {
+      "code": "zh-CN",
+      "label": "简体中文"
+    }
+  ],
+  "location": {
+    "city": "London, GB",
+    "initialized": true,
+    "offset": "UTC+01:00",
+    "region": "global",
+    "timezone": "Europe/London"
+  },
+  "max_avatar_bytes": 5242880,
+  "max_upload_bytes": 52428800,
+  "model": {
+    "id": "muse-ember-1.1",
+    "label": "Muse Ember 1.1 · Medium",
+    "providerID": "opencode-go",
+    "variant": "medium"
+  },
+  "owner": {
+    "account_mode": "hosted",
+    "authenticated": true,
+    "owner_tag": "fedcba9876543210fedcba9876543210",
+    "username": "sam"
+  },
+  "page": "gm",
+  "page_context": {
+    "edition": {
+      "can_generate": true,
+      "can_regenerate": false,
+      "date": "2026-10-10",
+      "job": "223344556677889900aabbccddeeff11",
+      "job_state": "complete",
+      "kind": "gm",
+      "missing": false,
+      "prepared_time": "13:12",
+      "regeneration_request": null,
+      "state": "ready"
+    },
+    "kind": "gm",
+    "week_days": [
+      {
+        "date": "2026-10-04",
+        "href": "/d/2026-10-04/gm",
+        "is_today": false,
+        "label": "Sun, Oct 4",
+        "ready": false,
+        "selected": false
+      },
+      {
+        "date": "2026-10-05",
+        "href": "/d/2026-10-05/gm",
+        "is_today": false,
+        "label": "Mon, Oct 5",
+        "ready": false,
+        "selected": false
+      },
+      {
+        "date": "2026-10-06",
+        "href": "/d/2026-10-06/gm",
+        "is_today": false,
+        "label": "Tue, Oct 6",
+        "ready": false,
+        "selected": false
+      },
+      {
+        "date": "2026-10-07",
+        "href": "/d/2026-10-07/gm",
+        "is_today": false,
+        "label": "Wed, Oct 7",
+        "ready": false,
+        "selected": false
+      },
+      {
+        "date": "2026-10-08",
+        "href": "/d/2026-10-08/gm",
+        "is_today": false,
+        "label": "Thu, Oct 8",
+        "ready": false,
+        "selected": false
+      },
+      {
+        "date": "2026-10-09",
+        "href": "/d/2026-10-09/gm",
+        "is_today": false,
+        "label": "Fri, Oct 9",
+        "ready": true,
+        "selected": false
+      },
+      {
+        "date": "2026-10-10",
+        "href": "/gm",
+        "is_today": true,
+        "label": "Sat, Oct 10",
+        "ready": true,
+        "selected": true
+      }
+    ]
+  },
+  "release": {
+    "has_unseen": false,
+    "latest": null,
+    "seen": "0.88.4",
+    "seen_enabled": true,
+    "version": "7af5b271b2cb15da171ace7fd19a49b12ef41e40c810e13e7b9d5840c1afa7c5"
+  },
+  "schema_version": 1,
+  "secretary": {
+    "avatar": "f1",
+    "avatars": [
+      {
+        "day": "/assets/efe6b67c2f9e3f7f5582b0600a44e8d9adde27a1f6d17957a7a8dcf9db973492/desk-secretary-day.png",
+        "dayAnimated": "/assets/d33831ac77286d31f1ec4c2f11672cf80511196932b7aec25af8aa75ecab794f/desk-secretary-day-animated.png",
+        "id": "f1",
+        "night": "/assets/d5acfc6a63f3502f483e11889e5490252ef636f3ee477d91c61d2de65af74d68/desk-secretary.png",
+        "nightAnimated": "/assets/19e11a3069b1c8dbfea21b098cd66a4c72c846ea2cf285bc0562f6ce36e94912/desk-secretary-animated.png",
+        "profile": "/assets/fd8b510d29442cf50a56e22d21d8c6ab7b76b9d22fddc05489bef609bdeaddc8/desk-secretary-profile.png"
+      },
+      {
+        "day": "/assets/6b44dd1093931ac5c72809b483b18bd765884abf47ce15827e56d8b6c860a42f/desk-secretary-f2-day.png",
+        "dayAnimated": "/assets/38f61e32f6573c892ab36027db193f40d069037867680fa5bca399b0e74f7f99/desk-secretary-f2-day-animated.png",
+        "id": "f2",
+        "night": "/assets/f59367eed1036d498d7b5764c1c537ec156b26ddad5ada5609c2b508c695afbd/desk-secretary-f2.png",
+        "nightAnimated": "/assets/3277f141e4c29ea450d4edb26a065291f45ecfda71191611ca01a1fc3b57976e/desk-secretary-f2-animated.png",
+        "profile": "/assets/606fed81784d5a065835c3edda8f7e46d06fdb68eaa7afddf377a2faf402e465/desk-secretary-f2-profile.png"
+      },
+      {
+        "day": "/assets/c553dd11a9ca8cf30669a7080eace66289ac83042d43557890f7c5218ca62710/desk-secretary-m1-day.png",
+        "dayAnimated": "/assets/a2dfabad4631e4271ece6ae24d02fd1567459ee85f27f9824eeac3f91aa0666a/desk-secretary-m1-day-animated.png",
+        "id": "m1",
+        "night": "/assets/6404829d04b7871fcecac4bac068964a5861c5c9ae7aeddfe78206589de12c28/desk-secretary-m1.png",
+        "nightAnimated": "/assets/b32363835e98c67d9fe9cd1fb26246af4748cfa9fa073ddefe63250e2025ffe6/desk-secretary-m1-animated.png",
+        "profile": "/assets/5023476cbae1d62e33dbf9fd1c1491f81bd0ddb0070a1f0492bb75eaacf4d788/desk-secretary-m1-profile.png"
+      },
+      {
+        "day": "/assets/313595880ea8595a116701e5a97d575a490d667effd4b52b92ea8a69537fafdd/desk-secretary-m2-day.png",
+        "dayAnimated": "/assets/3b3af0e794bd8583927ee25d4429aa8229e72dc505ef5858afd21d8ec16cedf8/desk-secretary-m2-day-animated.png",
+        "id": "m2",
+        "night": "/assets/83f21f803498c37ecaa2b244a67298d7a743b0d3489aa21d88d572f0ee8bc999/desk-secretary-m2.png",
+        "nightAnimated": "/assets/7f2ab1a2dbc512c0781e556a9c985ba74f0e43fa8213e47c5cb5c51b6e10cc69/desk-secretary-m2-animated.png",
+        "profile": "/assets/bbca6c362425c0c9197324d8536124d77b53c2741419d0785ab6a90154759fbd/desk-secretary-m2-profile.png"
+      }
+    ],
+    "gender": "",
+    "name": null,
+    "person_icon": "neutral",
+    "scene": "day",
+    "theme": "gm",
+    "tone": ""
+  },
+  "timezone": "Europe/London",
+  "today": "2026-10-10",
+  "workspace_scope": "c285de1e2b63deafed8c9e754b70183e8d8957546e0a74c515a4e3331c8a89ce"
+}

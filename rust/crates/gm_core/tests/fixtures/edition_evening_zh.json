@@ -1,0 +1,683 @@
+{
+  "can_generate": true,
+  "can_regenerate": false,
+  "checkin": null,
+  "closing": "",
+  "date": "2026-10-10",
+  "document": {
+    "closing": "",
+    "date": "2026-10-10",
+    "greeting": "Clear skies tomorrow",
+    "hash": "ec8aa80acd9b",
+    "kind": "gn",
+    "lang": "en",
+    "opening": "Good evening, Sam.",
+    "schema_version": 1,
+    "sections": [
+      {
+        "blocks": [
+          {
+            "air_summary": {
+              "aqi_label": "优",
+              "aqi_level": 0,
+              "sub": "全天 AQI 32–49",
+              "value": "优"
+            },
+            "alert": null,
+            "alert_text": "",
+            "bring": [
+              {
+                "code": "jacket",
+                "text": "外套或厚毛衣"
+              }
+            ],
+            "compare": "warmer",
+            "compare_text": "比今天暖和一点",
+            "high_c": 18,
+            "hourly": {
+              "air_now": {
+                "us": 38
+              },
+              "as_of": {
+                "air": {
+                  "stale": true,
+                  "time": "06:45"
+                },
+                "forecast": {
+                  "stale": false,
+                  "time": "07:00"
+                }
+              },
+              "links": {
+                "air": "https://aqicn.org/city/london/",
+                "forecast": "https://open-meteo.com/en/docs"
+              },
+              "night": [
+                {
+                  "end": 1.25,
+                  "start": 0.0
+                },
+                {
+                  "end": 18.0,
+                  "start": 12.5
+                }
+              ],
+              "past": 0,
+              "periods": [
+                "上午",
+                "下午",
+                "晚上"
+              ],
+              "points": [
+                {
+                  "aqi": 32,
+                  "index": 0,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 11.2,
+                  "temperature_rounded": 11,
+                  "time": "06:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 33,
+                  "index": 1,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 11.7,
+                  "temperature_rounded": 12,
+                  "time": "07:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 34,
+                  "index": 2,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 12.2,
+                  "temperature_rounded": 12,
+                  "time": "08:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 35,
+                  "index": 3,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 12.7,
+                  "temperature_rounded": 13,
+                  "time": "09:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 36,
+                  "index": 4,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 13.2,
+                  "temperature_rounded": 13,
+                  "time": "10:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 37,
+                  "index": 5,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 13.7,
+                  "temperature_rounded": 14,
+                  "time": "11:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 38,
+                  "index": 6,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 14.2,
+                  "temperature_rounded": 14,
+                  "time": "12:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 39,
+                  "index": 7,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 14.7,
+                  "temperature_rounded": 15,
+                  "time": "13:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 40,
+                  "index": 8,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 15.2,
+                  "temperature_rounded": 15,
+                  "time": "14:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 41,
+                  "index": 9,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 15.7,
+                  "temperature_rounded": 16,
+                  "time": "15:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 42,
+                  "index": 10,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 16.2,
+                  "temperature_rounded": 16,
+                  "time": "16:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 43,
+                  "index": 11,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 16.7,
+                  "temperature_rounded": 17,
+                  "time": "17:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 44,
+                  "index": 12,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 17.2,
+                  "temperature_rounded": 17,
+                  "time": "18:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 45,
+                  "index": 13,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 17.7,
+                  "temperature_rounded": 18,
+                  "time": "19:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 46,
+                  "index": 14,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 18.2,
+                  "temperature_rounded": 18,
+                  "time": "20:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 47,
+                  "index": 15,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 18.7,
+                  "temperature_rounded": 19,
+                  "time": "21:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 48,
+                  "index": 16,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 19.2,
+                  "temperature_rounded": 19,
+                  "time": "22:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 49,
+                  "index": 17,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 19.7,
+                  "temperature_rounded": 20,
+                  "time": "23:00",
+                  "wet": false
+                }
+              ],
+              "snow": false,
+              "start": "2026-10-11T06:00",
+              "sun": [
+                {
+                  "kind": "sunrise",
+                  "offset": 1.25,
+                  "time": "07:15"
+                },
+                {
+                  "kind": "sunset",
+                  "offset": 12.5,
+                  "time": "18:30"
+                }
+              ],
+              "units": {
+                "aqi": "US AQI",
+                "precipitation": "%",
+                "temperature": "°C"
+              },
+              "wet_threshold_pct": 50,
+              "y_scale": {
+                "max": 20,
+                "mid": 15,
+                "min": 10
+              }
+            },
+            "icon": "partly",
+            "low_c": 9,
+            "rain_summary": {
+              "sub": "之后可能下雨 · 最高 65%",
+              "value": "12:00 前无雨"
+            },
+            "sky": [
+              "dry"
+            ],
+            "sky_text": "全天无雨",
+            "tone": "warm",
+            "type": "outlook",
+            "unit": "°C"
+          }
+        ],
+        "calm": false,
+        "icon": "evening",
+        "id": "section-1",
+        "index": 0,
+        "layout_hint": "band",
+        "note": "",
+        "number": 1,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 1,
+        "title": "Weather",
+        "title_base": "Weather",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "weather"
+      }
+    ],
+    "v": 2
+  },
+  "greeting": "Clear skies tomorrow",
+  "hash": "ec8aa80acd9b",
+  "initialized": true,
+  "job": null,
+  "kind": "gn",
+  "lang": "en",
+  "missing": false,
+  "opening": "Good evening, Sam.",
+  "prepared_at": "2026-12-26T13:12:38+00:00",
+  "prepared_time": "13:12",
+  "regeneration_request": null,
+  "schema_version": 1,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "air_summary": {
+            "aqi_label": "优",
+            "aqi_level": 0,
+            "sub": "全天 AQI 32–49",
+            "value": "优"
+          },
+          "alert": null,
+          "alert_text": "",
+          "bring": [
+            {
+              "code": "jacket",
+              "text": "外套或厚毛衣"
+            }
+          ],
+          "compare": "warmer",
+          "compare_text": "比今天暖和一点",
+          "high_c": 18,
+          "hourly": {
+            "air_now": {
+              "us": 38
+            },
+            "as_of": {
+              "air": {
+                "stale": true,
+                "time": "06:45"
+              },
+              "forecast": {
+                "stale": false,
+                "time": "07:00"
+              }
+            },
+            "links": {
+              "air": "https://aqicn.org/city/london/",
+              "forecast": "https://open-meteo.com/en/docs"
+            },
+            "night": [
+              {
+                "end": 1.25,
+                "start": 0.0
+              },
+              {
+                "end": 18.0,
+                "start": 12.5
+              }
+            ],
+            "past": 0,
+            "periods": [
+              "上午",
+              "下午",
+              "晚上"
+            ],
+            "points": [
+              {
+                "aqi": 32,
+                "index": 0,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 11.2,
+                "temperature_rounded": 11,
+                "time": "06:00",
+                "wet": false
+              },
+              {
+                "aqi": 33,
+                "index": 1,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 11.7,
+                "temperature_rounded": 12,
+                "time": "07:00",
+                "wet": false
+              },
+              {
+                "aqi": 34,
+                "index": 2,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 12.2,
+                "temperature_rounded": 12,
+                "time": "08:00",
+                "wet": false
+              },
+              {
+                "aqi": 35,
+                "index": 3,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 12.7,
+                "temperature_rounded": 13,
+                "time": "09:00",
+                "wet": false
+              },
+              {
+                "aqi": 36,
+                "index": 4,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 13.2,
+                "temperature_rounded": 13,
+                "time": "10:00",
+                "wet": false
+              },
+              {
+                "aqi": 37,
+                "index": 5,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 13.7,
+                "temperature_rounded": 14,
+                "time": "11:00",
+                "wet": false
+              },
+              {
+                "aqi": 38,
+                "index": 6,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 14.2,
+                "temperature_rounded": 14,
+                "time": "12:00",
+                "wet": true
+              },
+              {
+                "aqi": 39,
+                "index": 7,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 14.7,
+                "temperature_rounded": 15,
+                "time": "13:00",
+                "wet": true
+              },
+              {
+                "aqi": 40,
+                "index": 8,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 15.2,
+                "temperature_rounded": 15,
+                "time": "14:00",
+                "wet": true
+              },
+              {
+                "aqi": 41,
+                "index": 9,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 15.7,
+                "temperature_rounded": 16,
+                "time": "15:00",
+                "wet": false
+              },
+              {
+                "aqi": 42,
+                "index": 10,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 16.2,
+                "temperature_rounded": 16,
+                "time": "16:00",
+                "wet": false
+              },
+              {
+                "aqi": 43,
+                "index": 11,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 16.7,
+                "temperature_rounded": 17,
+                "time": "17:00",
+                "wet": false
+              },
+              {
+                "aqi": 44,
+                "index": 12,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 17.2,
+                "temperature_rounded": 17,
+                "time": "18:00",
+                "wet": false
+              },
+              {
+                "aqi": 45,
+                "index": 13,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 17.7,
+                "temperature_rounded": 18,
+                "time": "19:00",
+                "wet": false
+              },
+              {
+                "aqi": 46,
+                "index": 14,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 18.2,
+                "temperature_rounded": 18,
+                "time": "20:00",
+                "wet": false
+              },
+              {
+                "aqi": 47,
+                "index": 15,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 18.7,
+                "temperature_rounded": 19,
+                "time": "21:00",
+                "wet": false
+              },
+              {
+                "aqi": 48,
+                "index": 16,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 19.2,
+                "temperature_rounded": 19,
+                "time": "22:00",
+                "wet": false
+              },
+              {
+                "aqi": 49,
+                "index": 17,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 19.7,
+                "temperature_rounded": 20,
+                "time": "23:00",
+                "wet": false
+              }
+            ],
+            "snow": false,
+            "start": "2026-10-11T06:00",
+            "sun": [
+              {
+                "kind": "sunrise",
+                "offset": 1.25,
+                "time": "07:15"
+              },
+              {
+                "kind": "sunset",
+                "offset": 12.5,
+                "time": "18:30"
+              }
+            ],
+            "units": {
+              "aqi": "US AQI",
+              "precipitation": "%",
+              "temperature": "°C"
+            },
+            "wet_threshold_pct": 50,
+            "y_scale": {
+              "max": 20,
+              "mid": 15,
+              "min": 10
+            }
+          },
+          "icon": "partly",
+          "low_c": 9,
+          "rain_summary": {
+            "sub": "之后可能下雨 · 最高 65%",
+            "value": "12:00 前无雨"
+          },
+          "sky": [
+            "dry"
+          ],
+          "sky_text": "全天无雨",
+          "tone": "warm",
+          "type": "outlook",
+          "unit": "°C"
+        }
+      ],
+      "calm": false,
+      "icon": "evening",
+      "id": "section-1",
+      "index": 0,
+      "layout_hint": "band",
+      "note": "",
+      "number": 1,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 1,
+      "title": "Weather",
+      "title_base": "Weather",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "weather"
+    }
+  ],
+  "state": "ready",
+  "status": null,
+  "timezone": "Europe/London",
+  "today": "2026-10-10",
+  "v": 2,
+  "week_days": [
+    {
+      "date": "2026-10-04",
+      "href": "/d/2026-10-04/gn",
+      "is_today": false,
+      "label": "10月4日 周日",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-05",
+      "href": "/d/2026-10-05/gn",
+      "is_today": false,
+      "label": "10月5日 周一",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-06",
+      "href": "/d/2026-10-06/gn",
+      "is_today": false,
+      "label": "10月6日 周二",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-07",
+      "href": "/d/2026-10-07/gn",
+      "is_today": false,
+      "label": "10月7日 周三",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-08",
+      "href": "/d/2026-10-08/gn",
+      "is_today": false,
+      "label": "10月8日 周四",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-09",
+      "href": "/d/2026-10-09/gn",
+      "is_today": false,
+      "label": "10月9日 周五",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-10",
+      "href": "/gn",
+      "is_today": true,
+      "label": "10月10日 周六",
+      "ready": true,
+      "selected": true
+    }
+  ]
+}
