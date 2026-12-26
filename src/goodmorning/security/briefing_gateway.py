@@ -2991,7 +2991,8 @@ def handler_for(gateway):
                     content_encoding = "gzip"
             self.send_response(status)
             self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(data)))
+            if status != 304:
+                self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
             self.send_header("Vary", vary or "Accept-Encoding")

@@ -2103,7 +2103,7 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
 
     daemon_threads = True
     request_queue_size = 64
-    request_wait_seconds = 20
+    request_wait_seconds = 2.0
 
     def __init__(self, *args, max_workers=24, **kwargs):
         self.slots = threading.BoundedSemaphore(max_workers)
@@ -2825,7 +2825,12 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         app.chats.uploads.receive(upload[1], name, self.rfile, length),
                         201,
                     )
-                length = int(self.headers.get("Content-Length", "0"))
+                if (
+                    self.headers.get("Transfer-Encoding")
+                    or len(self.headers.get_all("Content-Length", [])) != 1
+                ):
+                    raise ValueError("Invalid input")
+                length = int(self.headers["Content-Length"])
                 limit = (
                     DROPPED_BODY_BYTES
                     if gateway_key and DROPPED_ROUTE.fullmatch(path)
@@ -2836,6 +2841,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 ):
                     raise ValueError("Invalid input")
                 raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError("Incomplete request")
                 if form:
                     fields = parse_qs(
                         raw.decode(), keep_blank_values=True, strict_parsing=True

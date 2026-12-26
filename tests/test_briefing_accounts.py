@@ -62,11 +62,9 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Accounts(self.root, testing=True, n=1024)
 
-    def test_account_database_uses_wal_journal_mode_and_busy_timeout(self):
+    def test_account_database_sets_busy_timeout(self):
         with self.store.db() as db:
-            mode = db.execute("PRAGMA journal_mode").fetchone()[0].lower()
             busy = db.execute("PRAGMA busy_timeout").fetchone()[0]
-        self.assertEqual(mode, "wal")
         self.assertGreaterEqual(busy, 15000)
 
     def test_encrypted_mount_requires_an_exact_gocryptfs_mountpoint(self):

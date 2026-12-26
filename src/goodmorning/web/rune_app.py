@@ -13,6 +13,7 @@ import hashlib
 import html
 import os
 import re
+import stat as stat_mod
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -68,12 +69,22 @@ _MAX_ASSET_ENTRY_BYTES = 12 * 1024 * 1024
 _MAX_ASSET_CACHE_ENTRIES = 64
 _MAX_ETAG_CACHE_ENTRIES = 128
 
+
+class _InflightLoad:
+    __slots__ = ("event", "result", "waiters")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.result: tuple[bytes, str] | None = None
+        self.waiters = 0
+
+
 _STATIC_CACHE_LOCK = threading.Lock()
 _STATIC_ASSET_CACHE = ByteCache(_MAX_ASSET_CACHE_BYTES, _MAX_ASSET_CACHE_ENTRIES)
 _STATIC_ETAG_CACHE: OrderedDict[tuple[str, int, int, int, int, str | None], str] = (
     OrderedDict()
 )
-_STATIC_INFLIGHT: dict[tuple[str, int, int, int, int, str | None], threading.Event] = {}
+_STATIC_INFLIGHT: dict[tuple[str, int, int, int, int, str | None], _InflightLoad] = {}
 
 
 def clear_static_asset_cache() -> None:
@@ -245,28 +256,74 @@ def read_static_asset(
         encoding,
     )
 
-    while True:
-        with _STATIC_CACHE_LOCK:
-            cached = _STATIC_ASSET_CACHE.get(cache_key)
-            if cached is not None:
-                data, etag = cached
-                return data, mime, is_immutable, encoding, etag
-            inflight = _STATIC_INFLIGHT.get(cache_key)
-            if inflight is None:
-                event = threading.Event()
-                _STATIC_INFLIGHT[cache_key] = event
-                cached_etag = _STATIC_ETAG_CACHE.get(cache_key)
-                if cached_etag is not None:
-                    _STATIC_ETAG_CACHE.move_to_end(cache_key)
-                break
-        inflight.wait()
+    with _STATIC_CACHE_LOCK:
+        cached = _STATIC_ASSET_CACHE.get(cache_key)
+        if cached is not None:
+            data, etag = cached
+            return data, mime, is_immutable, encoding, etag
+        inflight = _STATIC_INFLIGHT.get(cache_key)
+        if inflight is None:
+            loader = _InflightLoad()
+            _STATIC_INFLIGHT[cache_key] = loader
+        else:
+            inflight.waiters += 1
+            loader = None
 
+    if inflight is not None:
+        inflight.event.wait()
+        if inflight.result is not None:
+            data, etag = inflight.result
+            return data, mime, is_immutable, encoding, etag
+        return None
+
+    assert loader is not None
     try:
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:
-            data = served_path.read_bytes()
+            fd = os.open(served_path, open_flags)
         except OSError:
             return None
-        if cached_etag is not None and len(data) == st.st_size:
+        try:
+            fst = os.fstat(fd)
+            if not stat_mod.S_ISREG(fst.st_mode):
+                return None
+            fd_key = (
+                str(served_path),
+                fst.st_ino,
+                fst.st_mtime_ns,
+                fst.st_ctime_ns,
+                fst.st_size,
+                encoding,
+            )
+            with _STATIC_CACHE_LOCK:
+                cached = _STATIC_ASSET_CACHE.get(fd_key)
+                if cached is not None:
+                    loader.result = cached
+                    data, etag = cached
+                    return data, mime, is_immutable, encoding, etag
+                cached_etag = _STATIC_ETAG_CACHE.get(fd_key)
+                if cached_etag is not None:
+                    _STATIC_ETAG_CACHE.move_to_end(fd_key)
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                data = fh.read()
+                post_st = os.fstat(fh.fileno())
+        except OSError:
+            return None
+        finally:
+            if fd >= 0:
+                os.close(fd)
+
+        post_key = (
+            str(served_path),
+            post_st.st_ino,
+            post_st.st_mtime_ns,
+            post_st.st_ctime_ns,
+            post_st.st_size,
+            encoding,
+        )
+        stable = post_key == fd_key and len(data) == post_st.st_size
+        if cached_etag is not None and stable:
             etag = cached_etag
         else:
             digest = hashlib.sha256(data).hexdigest()[:32]
@@ -278,7 +335,7 @@ def read_static_asset(
             for old_key in [
                 key
                 for key in list(_STATIC_ASSET_CACHE.items)
-                if key[0] == path_str and key != cache_key
+                if key[0] == path_str and key != post_key
             ]:
                 old = _STATIC_ASSET_CACHE.items.pop(old_key, None)
                 if old is not None:
@@ -286,20 +343,21 @@ def read_static_asset(
             for old_key in [
                 key
                 for key in list(_STATIC_ETAG_CACHE)
-                if key[0] == path_str and key != cache_key
+                if key[0] == path_str and key != post_key
             ]:
                 _STATIC_ETAG_CACHE.pop(old_key, None)
 
-            if len(data) == st.st_size:
-                _STATIC_ETAG_CACHE[cache_key] = etag
-                _STATIC_ETAG_CACHE.move_to_end(cache_key)
+            if stable:
+                _STATIC_ETAG_CACHE[post_key] = etag
+                _STATIC_ETAG_CACHE.move_to_end(post_key)
                 while len(_STATIC_ETAG_CACHE) > _MAX_ETAG_CACHE_ENTRIES:
                     _STATIC_ETAG_CACHE.popitem(last=False)
                 if len(data) <= _MAX_ASSET_ENTRY_BYTES:
-                    _STATIC_ASSET_CACHE.put(cache_key, (data, etag), len(data))
+                    _STATIC_ASSET_CACHE.put(post_key, (data, etag), len(data))
+            loader.result = (data, etag)
         return data, mime, is_immutable, encoding, etag
     finally:
         with _STATIC_CACHE_LOCK:
             done = _STATIC_INFLIGHT.pop(cache_key, None)
             if done is not None:
-                done.set()
+                done.event.set()

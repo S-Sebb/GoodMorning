@@ -120,12 +120,13 @@ class RuneWebGatewayTests(GatewayFixture):
         self.assertEqual(body, self.wasm_br)
         etag_br = headers["ETag"]
 
-        # 2. ETag conditional request returns 304 without body.
+        # 2. ETag conditional request returns 304 without body or Content-Length.
         status, headers, body = self.request(
             wasm_path,
             headers={"Accept-Encoding": "br", "If-None-Match": etag_br},
         )
         self.assertEqual((status, body), (304, b""))
+        self.assertIsNone(headers.get("Content-Length"))
 
         # 3. Gzip precompressed sidecar when client accepts gzip only.
         status, headers, body = self.request(
@@ -284,6 +285,57 @@ class RuneWebGatewayTests(GatewayFixture):
             self.assertEqual(fourth[0], updated)
             self.assertEqual(fourth[4], third[4])
             self.assertEqual(spy_hash.call_count, 3)
+
+    def test_rune_static_asset_coalesces_concurrent_reads_above_cache_limit(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        rel = f"{self.bundle_hash}/gm_web_bg.wasm"
+        rune_app.clear_static_asset_cache()
+        entered = threading.Event()
+        release = threading.Event()
+        orig_fdopen = rune_app.os.fdopen
+
+        def slow_fdopen(fd, *args, **kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            return orig_fdopen(fd, *args, **kwargs)
+
+        with (
+            patch.object(rune_app, "_MAX_ASSET_ENTRY_BYTES", 16),
+            patch.object(rune_app.os, "fdopen", side_effect=slow_fdopen) as spy_open,
+            patch.object(
+                rune_app.hashlib, "sha256", wraps=rune_app.hashlib.sha256
+            ) as spy_hash,
+            ThreadPoolExecutor(max_workers=4) as pool,
+        ):
+            first_fut = pool.submit(rune_app.read_static_asset, rel, "br")
+            self.assertTrue(entered.wait(timeout=5))
+            waiters = [
+                pool.submit(rune_app.read_static_asset, rel, "br") for _ in range(3)
+            ]
+            # Wait deterministically until all 3 peer threads join the in-flight holder.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                with rune_app._STATIC_CACHE_LOCK:
+                    holders = list(rune_app._STATIC_INFLIGHT.values())
+                    if len(holders) == 1 and holders[0].waiters == 3:
+                        break
+                time.sleep(0.005)
+            release.set()
+            results = [first_fut.result(timeout=5)] + [
+                f.result(timeout=5) for f in waiters
+            ]
+
+        self.assertEqual(spy_open.call_count, 1)
+        self.assertEqual(spy_hash.call_count, 1)
+        for item in results:
+            self.assertIsNotNone(item)
+            self.assertIs(item[0], results[0][0])
+            self.assertEqual(item[4], results[0][4])
+        # Oversized entry must NOT remain in the long-lived byte cache.
+        self.assertEqual(rune_app._STATIC_ASSET_CACHE.size, 0)
 
     def test_gateway_backends_json_cache_reuses_and_invalidates_on_change(self):
         backends_path = self.root / "backends.json"

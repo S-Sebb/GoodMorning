@@ -74,10 +74,6 @@ class Accounts:
         self.path = self.directory / "accounts.sqlite"
         self.check()
         with self.db() as db:
-            try:
-                db.execute("PRAGMA journal_mode=WAL")
-            except sqlite3.OperationalError:
-                pass
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, salt BLOB NOT NULL,
@@ -100,18 +96,13 @@ class Accounts:
                 "SELECT value FROM metadata WHERE key=?", ("rate_salt",)
             ).fetchone()[0]
         os.chmod(self.path, 0o600)
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(str(self.path) + suffix)
-            if sidecar.exists() and not sidecar.is_symlink():
-                os.chmod(sidecar, 0o600)
         self.dummy_salt = secrets.token_bytes(32)
 
     def check(self):
         if not self.testing:
             encrypted_mount(self.directory)
-        for suffix in ("", "-wal", "-shm"):
-            if Path(str(self.path) + suffix).is_symlink():
-                raise ValueError("Account database cannot be a symlink")
+        if self.path.is_symlink():
+            raise ValueError("Account database cannot be a symlink")
 
     @contextmanager
     def db(self):

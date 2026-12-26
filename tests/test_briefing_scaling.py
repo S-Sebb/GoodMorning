@@ -241,6 +241,23 @@ class TransportTests(HTTPFixture):
         self.assertEqual(headers["connection"].lower(), "close")
         self.assertTrue(gzip.decompress(body).startswith(b"<svg"))
 
+        # Reject Transfer-Encoding on JSON POST consistently with upload routes.
+        with socket.create_connection(
+            (parsed.hostname, parsed.port), timeout=5
+        ) as sock:
+            sock.sendall(
+                f"POST /api/language HTTP/1.1\r\n"
+                f"Host: {parsed.netloc}\r\n"
+                f"Origin: {self.address}\r\n"
+                f"X-Briefing-CSRF: {self.csrf}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Transfer-Encoding: chunked\r\n"
+                f"Content-Length: 17\r\n\r\n"
+                f'{{"language":"en"}}'.encode()
+            )
+            rejected = sock.recv(4096)
+        self.assertTrue(rejected.startswith(b"HTTP/1.1 400 "), rejected[:80])
+
         # Verify bounded concurrency returns 503 cleanly when all worker slots are busy.
         from http.server import BaseHTTPRequestHandler
 
