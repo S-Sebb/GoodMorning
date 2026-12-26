@@ -8,6 +8,10 @@
     "python_version": "3.14.4",
     "rustc_version": "1.100.0",
     "fixture": "tests/browser/readme_demo.py::fixture (day 2026-10-13)",
+    "scope_notes": [
+      "PC stays browser-only via gm_web (native desktop client intentionally skipped per product decision).",
+      "Headless Chromium measurements ran on CPU/SwiftShader fallback without a hardware GPU; hardware WebGPU timing/idle CPU was not measured on this headless server."
+    ],
     "reproduce_web_build": "uv run --no-project --with brotli --with 'Pillow>=10,<13' python rust/scripts/build_web_app.py",
     "reproduce_android_build": "python3 rust/scripts/build_android_lib.py --abi arm64-v8a && (cd android && ./gradlew testDebugUnitTest assembleLocalRelease --no-daemon)"
   },
@@ -56,7 +60,7 @@
       "file_count": 8,
       "source_1024px_raw_bytes": 8417792,
       "scaled_384px_raw_bytes": 1356652,
-      "saved_pct": 83.88,
+      "file_size_saved_pct": 83.88,
       "day_default_apng_source_raw": 936240,
       "day_default_apng_scaled_raw": 136123
     }
@@ -64,20 +68,23 @@
   "web_runtime_chromium": {
     "route": "/gm",
     "viewport": [1280, 820],
+    "renderer_mode": "headless-swiftshader-cpu-fallback",
     "default_cutover_verified": true,
     "legacy_query_escape_verified": true,
     "offline_html_default_verified": true,
     "console_errors": 0,
     "page_errors": 0,
     "http_errors": 0,
-    "before_legacy_gm": {
+    "before_legacy_gm_calculated_brotli11": {
+      "measurement_type": "calculated_brotli11_from_baseline_before_json",
       "cold_html_brotli_bytes": 9167,
       "cold_core_js_css_json_brotli_bytes": 105221,
       "cold_all_static_assets_brotli_bytes": 1746529,
       "cold_total_brotli_bytes": 1755696,
       "cold_static_file_count": 30
     },
-    "after_rune_gm_cold": {
+    "after_rune_gm_cold_live_wire": {
+      "measurement_type": "measured_live_wire_bytes",
       "request_count": 38,
       "total_wire_bytes": 5750153,
       "marks_ms": {
@@ -90,7 +97,8 @@
         "route_data_ready": 1925.4
       }
     },
-    "after_rune_gm_warm": {
+    "after_rune_gm_warm_live_wire": {
+      "measurement_type": "measured_live_wire_bytes",
       "request_count": 38,
       "sw_rune_cache_hits": 19,
       "http_immutable_asset_count": 15,
@@ -113,16 +121,19 @@
     },
     "service_worker": {
       "cache_name": "rune-app-v1",
+      "max_retained_hashes": 2,
       "cached_entries": 19,
       "stale_hash_pruned": true,
-      "current_hash_cached": true
+      "current_hash_cached": true,
+      "storage_error_fallback_verified": true,
+      "out_of_order_hash_preservation_verified": true
     },
     "resources": {
       "js_heap_mb": 12.42,
       "chromium_tree_rss_mib": 1454.76,
       "idle_5s_cpu_pct_reduced_motion": 0.8,
       "idle_5s_cpu_pct_animated_swiftshader": 80.37,
-      "note": "Headless SwiftShader software rendering without a hardware GPU; reduced-motion idle measures true static Rune idle CPU, while animated APNG exercises software rasterization at 5 FPS."
+      "note": "Headless SwiftShader software rendering without a hardware GPU; reduced-motion idle measures static Rune idle CPU, while animated APNG exercises software rasterization at 5 FPS. Hardware WebGPU was not measured on this headless server."
     }
   },
   "server_latency_and_rss": {
@@ -164,6 +175,7 @@
         "p95": 1.2601,
         "p99": 1.4054
       },
+      "initial_gm_shell_plus_bootstrap_plus_edition_p99_sum_ms": 2.3492,
       "api_schedule_week": {
         "output_bytes": 9718,
         "mean": 2.5034,
@@ -212,9 +224,10 @@
     }
   },
   "ui_test_speed": {
+    "comparison_caveat": "Different scopes and harnesses: Rust tests run unit/view/AccessKit assertions headlessly without a browser, whereas Playwright suites drive full Chromium end-to-end flows.",
     "before_playwright_subset": {
-      "suites_run": 4,
-      "total_suites_in_repo": 47,
+      "suite_files_run": 4,
+      "total_suite_files_in_repo": 47,
       "wall_s": 130.762,
       "max_single_process_rss_mib": 222.99
     },
@@ -230,8 +243,7 @@
         "gm_web"
       ],
       "tests_passed": 120,
-      "warm_wall_s": 19.189,
-      "speedup_vs_playwright_subset": 6.81
+      "warm_wall_s": 19.189
     }
   }
 }

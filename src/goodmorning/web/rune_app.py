@@ -21,6 +21,7 @@ import re
 import stat as stat_mod
 import threading
 from collections import OrderedDict
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -41,6 +42,9 @@ RUNE_PAGE_ROUTES = re.compile(
 # Internal backend->gateway marker header identifying a Rune WASM shell response so the gateway
 # never sniffs HTML response bodies; always stripped before writing client headers.
 RUNE_SHELL_HEADER = "X-GoodMorning-Rune-Shell"
+# Sticky UI preference cookie and internal gateway->backend forwarded header.
+UI_COOKIE_NAME = "GoodMorningUI"
+UI_PREF_HEADER = "X-GoodMorning-UI"
 
 # Strict CSP for the Rune WASM shell: zero `'unsafe-inline'` scripts, permits `'wasm-unsafe-eval'`
 # for WebAssembly instantiation and `style-src 'self' 'unsafe-inline'` for Rune's accessibility
@@ -133,41 +137,88 @@ def dist_available() -> bool:
     )
 
 
-is_available = dist_available
+def normalize_ui_mode(value: str | None) -> str | None:
+    """Normalizes a UI preference token to `'legacy'`, `'rune'`, or `None`."""
+    if not value:
+        return None
+    token = value.strip().lower()
+    if token in ("legacy", "html"):
+        return "legacy"
+    if token == "rune":
+        return "rune"
+    return None
+
+
+def parse_ui_query(query_string: str) -> str | None:
+    """Extracts an explicit `?ui=legacy|html|rune` preference from a query string."""
+    if not query_string:
+        return None
+    explicit = parse_qs(query_string, keep_blank_values=True).get("ui")
+    if not explicit:
+        return None
+    return normalize_ui_mode(explicit[0])
+
+
+def parse_ui_cookie(cookie_header: str) -> str | None:
+    """Reads and validates the sticky `GoodMorningUI` preference cookie."""
+    if not cookie_header or UI_COOKIE_NAME not in cookie_header:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(cookie_header[:4096])
+    except (ValueError, CookieError):
+        return None
+    morsel = jar.get(UI_COOKIE_NAME)
+    return normalize_ui_mode(morsel.value) if morsel is not None else None
+
+
+def ui_cookie_header(choice: str, *, secure: bool = False) -> str:
+    """Builds a `Set-Cookie` header value persisting `legacy` or clearing on `rune`."""
+    secure_attr = "; Secure" if secure else ""
+    if normalize_ui_mode(choice) == "legacy":
+        return (
+            f"{UI_COOKIE_NAME}=legacy; Path=/{secure_attr}; "
+            "HttpOnly; SameSite=Lax; Max-Age=31536000"
+        )
+    return f"{UI_COOKIE_NAME}=; Path=/{secure_attr}; HttpOnly; SameSite=Lax; Max-Age=0"
 
 
 def wants_rune_ui(
-    path: str, query_string: str = "", *, is_offline: bool = False
+    path: str,
+    query_string: str = "",
+    *,
+    is_offline: bool = False,
+    cookie_value: str | None = None,
 ) -> bool:
     """True when the request should render the Rune Web WASM shell instead of legacy HTML.
 
-    Whenever staged `gm_web` artifacts are available on disk (`dist_available()`), Rune WASM
-    is the default web UI for all `RUNE_PAGE_ROUTES` unless `GM_UI=legacy` (or `html`) or
-    `?ui=legacy` (or `?ui=html`) is explicitly requested.
-
-    Safety invariants:
-    - `/offline/gm` and `/offline/gn` continue serving self-contained offline HTML by default
-      (even when `dist_available()` is `True` or `GM_UI=rune`) unless `?ui=rune` is explicitly
-      requested in the query string.
-    - When `dist_available()` is `False` (e.g. bare checkout running Python unit tests without
-      pre-built WASM), requests gracefully fall back to legacy HTML.
+    Strict precedence order:
+    1. Explicit query `?ui=legacy|html|rune`
+    2. Offline safety invariant (`/offline/gm`, `/offline/gn` stay HTML unless `?ui=rune`)
+    3. `GM_UI` environment override (`legacy`/`html`/`rune`)
+    4. Sticky `GoodMorningUI` cookie (`legacy`/`rune`)
+    5. Default (`True` whenever `dist_available()` is `True`)
     """
     if not RUNE_PAGE_ROUTES.fullmatch(path):
         return False
     offline = is_offline or path.startswith("/offline/")
-    query = parse_qs(query_string, keep_blank_values=True)
-    explicit = query.get("ui")
-    if explicit:
-        choice = explicit[0].strip().lower()
-        if choice in ("legacy", "html"):
-            return False
-        if choice == "rune":
-            return dist_available()
+    explicit = parse_ui_query(query_string)
+    if explicit == "legacy":
+        return False
+    if explicit == "rune":
+        return dist_available()
     if offline:
         return False
-    env_mode = os.environ.get("GM_UI", "").strip().lower()
-    if env_mode in ("legacy", "html"):
+    env_mode = normalize_ui_mode(os.environ.get("GM_UI", ""))
+    if env_mode == "legacy":
         return False
+    if env_mode == "rune":
+        return dist_available()
+    cookie_mode = normalize_ui_mode(cookie_value)
+    if cookie_mode == "legacy":
+        return False
+    if cookie_mode == "rune":
+        return dist_available()
     return dist_available()
 
 

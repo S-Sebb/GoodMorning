@@ -212,6 +212,21 @@ class Supervisor:
             self.process.kill()
 
 
+ALLOWED_UI_MODES = frozenset({"rune", "legacy", "html"})
+
+
+def forwarded_ui_env(base_env):
+    """Returns validated UI override environment variables forwarded to the account viewer."""
+    forwarded = {}
+    mode = base_env.get("GM_UI", "").strip().lower()
+    if mode in ALLOWED_UI_MODES:
+        forwarded["GM_UI"] = mode
+    app_dir = base_env.get("GM_RUNE_APP_DIR", "").strip()
+    if app_dir:
+        forwarded["GM_RUNE_APP_DIR"] = app_dir
+    return forwarded
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--volume", type=Path, required=True)
@@ -231,6 +246,7 @@ def main():
     home = volume / "home"
     # Only named, server-wide provider identifiers pass the cleared environment.
     providers = {key: os.environ[key] for key in PROVIDER_KEYS if os.environ.get(key)}
+    ui_env = forwarded_ui_env(os.environ) if args.action == "viewer" else {}
     # Receipts tell agents to run `python ...`: resolve it to this server interpreter, which has
     # Pillow for publisher previews, not a host python that may lack it or be absent (#318).
     env = {
@@ -249,6 +265,7 @@ def main():
         "PYTHONDONTWRITEBYTECODE": "1",
         "OPENCODE_CONFIG": str(source / "integrations/opencode/opencode.json"),
         **providers,
+        **ui_env,
     }
     os.environ.clear()
     os.environ.update(env)

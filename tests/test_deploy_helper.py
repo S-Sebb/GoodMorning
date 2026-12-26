@@ -180,6 +180,38 @@ class DeployHelperTests(unittest.TestCase):
             self.assertIn(required, names)
         self.assertFalse(any(name.startswith("assets/readme/") for name in names))
 
+    def test_public_archive_can_package_built_rune_web_bundle_only(self):
+        if not (ROOT / ".git").exists():
+            self.skipTest("Deployment archives do not include Git metadata")
+        # Built static bundle under `rust/web-dist/app/` is allowed; Rust source files stay blocked.
+        helper.check_members([tarfile.TarInfo("rust/web-dist/app/index.html")])
+        for blocked in (
+            "rust/Cargo.toml",
+            "rust/crates/gm_core/src/lib.rs",
+            "rust/web-dist/other.wasm",
+        ):
+            with self.assertRaises(AssertionError):
+                helper.check_members([tarfile.TarInfo(blocked)])
+
+        release = load("release")
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            dist = Path(directory) / "dist"
+            (dist / "a1b2c3d4e5f60718").mkdir(parents=True)
+            (dist / "index.html").write_text("<!doctype html>", encoding="utf-8")
+            (dist / "manifest.json").write_text("{}", encoding="utf-8")
+            (dist / "a1b2c3d4e5f60718" / "gm_web_bg.wasm.br").write_bytes(b"br")
+            target = Path(directory) / "with-rune.tar.gz"
+            release.build_archive("HEAD", target, rune_app_dir=dist)
+            first = target.read_bytes()
+            release.build_archive("HEAD", target, rune_app_dir=dist)
+            self.assertEqual(target.read_bytes(), first)
+            with tarfile.open(target) as archive:
+                names = {item.name for item in archive.getmembers()}
+        self.assertIn("rust/web-dist/app/index.html", names)
+        self.assertIn("rust/web-dist/app/manifest.json", names)
+        self.assertIn("rust/web-dist/app/a1b2c3d4e5f60718/gm_web_bg.wasm.br", names)
+        self.assertFalse(any(name.startswith("rust/crates/") for name in names))
+
 
 if __name__ == "__main__":
     unittest.main()

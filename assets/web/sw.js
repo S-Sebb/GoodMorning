@@ -5,7 +5,9 @@ const COPIES = ['/offline/gm', '/offline/gn'];
 const PREFIX = 'offline-';
 const RUNE_CACHE = 'rune-app-v1';
 const RUNE_IMMUTABLE_RE = /^\/rune-app\/([0-9a-f]{16})\/.+$/;
-let activeRuneHash = null;
+const RUNE_MAX_HASHES = 2;
+const recentRuneHashes = [];
+let runePruneQueue = Promise.resolve();
 let refreshing = null;
 let again = false;
 let quiet = null;
@@ -46,27 +48,49 @@ self.addEventListener('fetch', event => {
 });
 
 // Cache-first immutable storage for content-hashed `/rune-app/<16-hex-hash>/*` assets.
-// Automatically prunes entries from superseded bundle hashes whenever a newer hash is observed.
-async function pruneRuneCache(cache, keepHash) {
-  for (const entry of await cache.keys()) {
-    const match = RUNE_IMMUTABLE_RE.exec(new URL(entry.url).pathname);
-    if (!match || match[1] !== keepHash) await cache.delete(entry);
-  }
+// Retains at most the 2 most recently observed hashes via a serialized prune queue so a late
+// response from an older open tab never evicts a newer active bundle, while all Cache Storage
+// failures gracefully fall through to live network fetches.
+function rememberRuneHash(hash) {
+  if (recentRuneHashes.includes(hash)) return false;
+  recentRuneHashes.push(hash);
+  while (recentRuneHashes.length > RUNE_MAX_HASHES) recentRuneHashes.shift();
+  return true;
+}
+
+function scheduleRunePrune(cache) {
+  const keep = new Set(recentRuneHashes);
+  runePruneQueue = runePruneQueue
+    .then(async () => {
+      try {
+        for (const entry of await cache.keys()) {
+          const match = RUNE_IMMUTABLE_RE.exec(new URL(entry.url).pathname);
+          if (!match || !keep.has(match[1])) await cache.delete(entry);
+        }
+      } catch {
+        // Cache Storage failure must never break asset loading or worker stability.
+      }
+    })
+    .catch(() => {});
+  return runePruneQueue;
 }
 
 async function runeAsset(request, hash, event) {
-  const cache = await caches.open(RUNE_CACHE);
-  const hit = await cache.match(request, {ignoreVary: true});
-  if (hit) {
-    if (activeRuneHash !== hash) {
-      activeRuneHash = hash;
-      event.waitUntil(pruneRuneCache(cache, hash).catch(() => {}));
+  let cache = null;
+  try {
+    cache = await caches.open(RUNE_CACHE);
+    const hit = await cache.match(request, {ignoreVary: true});
+    if (hit) {
+      if (rememberRuneHash(hash)) event.waitUntil(scheduleRunePrune(cache));
+      return hit;
     }
-    return hit;
+  } catch {
+    cache = null;
   }
   const response = await fetch(request);
   const finalPath = response.url ? new URL(response.url).pathname : '';
   if (
+    cache &&
     response.status === 200 &&
     response.type === 'basic' &&
     !response.redirected &&
@@ -75,12 +99,13 @@ async function runeAsset(request, hash, event) {
   ) {
     const copy = response.clone();
     event.waitUntil((async () => {
-      await cache.put(request, copy);
-      if (activeRuneHash !== hash) {
-        activeRuneHash = hash;
-        await pruneRuneCache(cache, hash);
+      try {
+        await cache.put(request, copy);
+        if (rememberRuneHash(hash)) await scheduleRunePrune(cache);
+      } catch {
+        // Ignore quota / private-mode / corrupt Cache Storage write errors.
       }
-    })().catch(() => {}));
+    })());
   }
   return response;
 }

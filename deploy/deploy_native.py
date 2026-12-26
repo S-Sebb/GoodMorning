@@ -57,6 +57,8 @@ ALLOWED = frozenset(
         "tests",
     }
 )
+# Built Rune Web WASM static bundle staged under `rust/web-dist/app/`; Rust source trees stay out.
+ALLOWED_PREFIXES = (("rust", "web-dist", "app"),)
 EXCLUDED = (("assets", "readme"),)
 UNITS = (
     "goodmorning-accounts.slice",
@@ -119,6 +121,12 @@ def marker_path(name):
     return ACCOUNTS / (name + "-staged.json")
 
 
+def is_allowed(path):
+    return path.parts[0] in ALLOWED or any(
+        path.parts[: len(prefix)] == prefix for prefix in ALLOWED_PREFIXES
+    )
+
+
 def is_excluded(path):
     return any(path.parts[: len(prefix)] == prefix for prefix in EXCLUDED)
 
@@ -133,7 +141,7 @@ def check_members(members):
             "Unsafe archive member"
         )
         assert (
-            path.parts[0] in ALLOWED
+            is_allowed(path)
             and "__pycache__" not in path.parts
             and not is_excluded(path)
         ), "Non-public archive member"

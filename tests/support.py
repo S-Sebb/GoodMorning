@@ -19,6 +19,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parent / "src"))
+# Legacy HTML unit tests expect classic HTML even when a local or release-staged
+# `rust/web-dist/app` WASM bundle exists on disk. Rune-specific tests clear or override `GM_UI`.
+os.environ.setdefault("GM_UI", "legacy")
 from goodmorning.security.briefing_accounts import (
     REMEMBER_SECONDS,
     SESSION_SECONDS,
@@ -527,6 +530,8 @@ class HTTPFixture(unittest.TestCase):
             "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n"
         )
         (self.root / "daily").mkdir()
+        env = dict(os.environ)
+        env.setdefault("GM_UI", "legacy")
         self.process = subprocess.Popen(
             [
                 sys.executable,
@@ -534,6 +539,7 @@ class HTTPFixture(unittest.TestCase):
                 "--serve-fixture",
                 str(self.root),
             ],
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
