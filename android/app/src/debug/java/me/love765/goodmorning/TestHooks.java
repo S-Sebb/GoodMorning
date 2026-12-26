@@ -20,6 +20,10 @@ public class TestHooks extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        String serverUrl = getIntent().getStringExtra("server_url");
+        if (serverUrl != null && !serverUrl.trim().isEmpty()) {
+            Server.set(this, serverUrl.trim());
+        }
         String pin = getIntent().getStringExtra("pin");
         if (pin != null) {
             getSystemService(AppWidgetManager.class).requestPinAppWidget(
