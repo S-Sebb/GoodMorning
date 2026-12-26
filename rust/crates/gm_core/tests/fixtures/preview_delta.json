@@ -1,0 +1,83 @@
+{
+  "changes": [
+    {
+      "index": 1,
+      "section": {
+        "blocks": [
+          {
+            "sources": [],
+            "text": "All tasks reviewed.",
+            "type": "p"
+          }
+        ],
+        "calm": true,
+        "icon": "done",
+        "id": "section-2",
+        "index": 1,
+        "layout_hint": "strip",
+        "note": "",
+        "number": 2,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 4,
+        "title": "Today",
+        "title_base": "Today",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "today"
+      },
+      "state": "ready",
+      "strip": true
+    }
+  ],
+  "checkin": null,
+  "closing": "Rest well tonight.",
+  "date": "2026-10-10",
+  "greeting": "Clear skies tomorrow",
+  "image_revision": "1798290758634234406:334",
+  "job": {
+    "date": "2026-10-10",
+    "elapsed": 6666758,
+    "forms": [],
+    "id": "11223344556677889900aabbccddeeff",
+    "image_revision": "1798290758634234406:334",
+    "kind": "gn",
+    "label": "2 of 2 sections resolved",
+    "language": "en",
+    "permissions": [],
+    "preview_revision": "86c4691b15eebe6af80eb86f",
+    "progress": 95.0,
+    "regeneratable": false,
+    "state": "running"
+  },
+  "kind": "gn",
+  "lang": "en",
+  "opening": "Good evening, Sam.",
+  "plan": [
+    {
+      "icon": "evening",
+      "id": "section-1",
+      "index": 0,
+      "number": 1,
+      "scene": "weather",
+      "state": "ready",
+      "tag": "weather",
+      "title": "Tomorrow’s weather"
+    },
+    {
+      "icon": "done",
+      "id": "section-2",
+      "index": 1,
+      "number": 2,
+      "scene": "today",
+      "state": "ready",
+      "tag": "today",
+      "title": "Today review"
+    }
+  ],
+  "planned": 2,
+  "resolved": 2,
+  "revision": "86c4691b15eebe6af80eb86f",
+  "schema_version": 1,
+  "v": 2
+}

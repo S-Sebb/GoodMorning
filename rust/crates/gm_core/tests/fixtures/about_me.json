@@ -1,0 +1,736 @@
+{
+  "calendar": {
+    "holiday_countries": {
+      "codes": [],
+      "declined": false,
+      "labels": [],
+      "raw": ""
+    },
+    "holiday_regions": [
+      {
+        "code": "CN",
+        "country": [
+          "China",
+          "中国"
+        ]
+      },
+      {
+        "code": "US",
+        "country": [
+          "United States",
+          "美国"
+        ]
+      },
+      {
+        "code": "GB-ENG",
+        "country": [
+          "United Kingdom",
+          "英国"
+        ],
+        "region": [
+          "England",
+          "英格兰"
+        ]
+      },
+      {
+        "code": "GB-WLS",
+        "country": [
+          "United Kingdom",
+          "英国"
+        ],
+        "region": [
+          "Wales",
+          "威尔士"
+        ]
+      },
+      {
+        "code": "GB-SCT",
+        "country": [
+          "United Kingdom",
+          "英国"
+        ],
+        "region": [
+          "Scotland",
+          "苏格兰"
+        ]
+      },
+      {
+        "code": "GB-NIR",
+        "country": [
+          "United Kingdom",
+          "英国"
+        ],
+        "region": [
+          "Northern Ireland",
+          "北爱尔兰"
+        ]
+      },
+      {
+        "code": "AU-ACT",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "Australian Capital Territory",
+          "澳大利亚首都领地"
+        ]
+      },
+      {
+        "code": "AU-NSW",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "New South Wales",
+          "新南威尔士州"
+        ]
+      },
+      {
+        "code": "AU-NT",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "Northern Territory",
+          "北领地"
+        ]
+      },
+      {
+        "code": "AU-QLD",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "Queensland",
+          "昆士兰州"
+        ]
+      },
+      {
+        "code": "AU-SA",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "South Australia",
+          "南澳大利亚州"
+        ]
+      },
+      {
+        "code": "AU-TAS",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "Tasmania",
+          "塔斯马尼亚州"
+        ]
+      },
+      {
+        "code": "AU-VIC",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "Victoria",
+          "维多利亚州"
+        ]
+      },
+      {
+        "code": "AU-WA",
+        "country": [
+          "Australia",
+          "澳大利亚"
+        ],
+        "region": [
+          "Western Australia",
+          "西澳大利亚州"
+        ]
+      },
+      {
+        "code": "CA-AB",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Alberta",
+          "艾伯塔省"
+        ]
+      },
+      {
+        "code": "CA-BC",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "British Columbia",
+          "不列颠哥伦比亚省"
+        ]
+      },
+      {
+        "code": "CA-MB",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Manitoba",
+          "曼尼托巴省"
+        ]
+      },
+      {
+        "code": "CA-NB",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "New Brunswick",
+          "新不伦瑞克省"
+        ]
+      },
+      {
+        "code": "CA-NL",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Newfoundland and Labrador",
+          "纽芬兰与拉布拉多省"
+        ]
+      },
+      {
+        "code": "CA-NS",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Nova Scotia",
+          "新斯科舍省"
+        ]
+      },
+      {
+        "code": "CA-NT",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Northwest Territories",
+          "西北地区"
+        ]
+      },
+      {
+        "code": "CA-NU",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Nunavut",
+          "努纳武特地区"
+        ]
+      },
+      {
+        "code": "CA-ON",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Ontario",
+          "安大略省"
+        ]
+      },
+      {
+        "code": "CA-PE",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Prince Edward Island",
+          "爱德华王子岛省"
+        ]
+      },
+      {
+        "code": "CA-QC",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Quebec",
+          "魁北克省"
+        ]
+      },
+      {
+        "code": "CA-SK",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Saskatchewan",
+          "萨斯喀彻温省"
+        ]
+      },
+      {
+        "code": "CA-YT",
+        "country": [
+          "Canada",
+          "加拿大"
+        ],
+        "region": [
+          "Yukon",
+          "育空地区"
+        ]
+      }
+    ],
+    "linked": false
+  },
+  "extras": {
+    "anime_updates": {
+      "configured": false,
+      "details": [],
+      "enabled": false,
+      "has_account": false,
+      "source": null,
+      "source_label": null,
+      "titles_count": 0
+    },
+    "game_sales": {
+      "configured": false,
+      "country": null,
+      "details": [],
+      "enabled": false,
+      "has_account": false,
+      "threshold": null,
+      "titles_count": 0
+    },
+    "stock_report": {
+      "configured": true,
+      "enabled": true,
+      "holdings": [
+        {
+          "code": "600519",
+          "cost": 1500,
+          "currency": "CNY",
+          "currency_symbol": "¥",
+          "name": "",
+          "shares": 10,
+          "symbol": "sh600519"
+        },
+        {
+          "code": "AAPL",
+          "cost": 190,
+          "currency": "USD",
+          "currency_symbol": "$",
+          "name": "",
+          "shares": 5,
+          "symbol": "usAAPL"
+        }
+      ],
+      "shown_limit": 5
+    },
+    "weekly_letter": {
+      "configured": true,
+      "details": [
+        "Written with Sunday’s evening briefing"
+      ],
+      "enabled": true
+    }
+  },
+  "fields": [
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "secretary_name",
+      "kind": "text",
+      "label": "Your secretary’s name",
+      "max_length": 30,
+      "requires_revision": false,
+      "section": "names",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "user_name",
+      "kind": "text",
+      "label": "What your secretary calls you",
+      "max_length": 30,
+      "requires_revision": false,
+      "section": "names",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "work_days",
+      "kind": "text",
+      "label": "Work days",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "day",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "work_hours",
+      "kind": "text",
+      "label": "Work hours",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "day",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "sleep_time",
+      "kind": "text",
+      "label": "Bedtime",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "day",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "secretary_tone",
+      "kind": "text",
+      "label": "Tone",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "talk",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "special_needs",
+      "kind": "text",
+      "label": "Things to keep in mind",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "talk",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "occupations",
+      "kind": "text",
+      "label": "Roles",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "work",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "expertise_fields",
+      "kind": "text",
+      "label": "Expertise",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "work",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "industry",
+      "kind": "text",
+      "label": "Industry",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "work",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "project_scope",
+      "kind": "text",
+      "label": "Project areas",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "work",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "knowledge_area",
+      "kind": "text",
+      "label": "Knowledge area",
+      "max_length": 300,
+      "requires_revision": false,
+      "section": "work",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "birthday",
+      "kind": "birthday",
+      "label": "Birthday",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "names",
+      "value": "07-15"
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "gender",
+      "kind": "gender",
+      "label": "Gender",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "names",
+      "value": "woman"
+    },
+    {
+      "chat_starter": "I’d like to change my location.",
+      "editable": false,
+      "field": "city",
+      "kind": "chat_only",
+      "label": "City",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "day",
+      "value": "London, GB"
+    },
+    {
+      "chat_starter": "I’d like to change my location.",
+      "editable": false,
+      "field": "timezone",
+      "kind": "chat_only",
+      "label": "Time zone",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "day",
+      "value": "Europe/London"
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "memory",
+      "kind": "switch",
+      "label": "Remember things about me",
+      "max_length": null,
+      "requires_revision": true,
+      "section": "memory",
+      "value": "true"
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "memory:life",
+      "kind": "multiline",
+      "label": "Your life",
+      "max_length": 4000,
+      "requires_revision": true,
+      "section": "memory",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "memory:likes",
+      "kind": "multiline",
+      "label": "How you like things",
+      "max_length": 4000,
+      "requires_revision": true,
+      "section": "memory",
+      "value": "Prefers concise morning briefings."
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "memory:lately",
+      "kind": "multiline",
+      "label": "Lately",
+      "max_length": 4000,
+      "requires_revision": true,
+      "section": "memory",
+      "value": ""
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "project:GoodMorning",
+      "forgettable": true,
+      "kind": "multiline",
+      "label": "Project: GoodMorning",
+      "max_length": 500,
+      "requires_revision": true,
+      "section": "memory",
+      "value": "Migrating UI to Rust + Rune."
+    },
+    {
+      "chat_starter": "I’d like to change my new-episode updates.",
+      "editable": false,
+      "field": "anime_updates",
+      "kind": "switch",
+      "label": "New episodes",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "extras",
+      "value": "false"
+    },
+    {
+      "chat_starter": "I’d like to change my game-sale updates.",
+      "editable": false,
+      "field": "game_sales",
+      "kind": "switch",
+      "label": "Game sales",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "extras",
+      "value": "false"
+    },
+    {
+      "chat_starter": "I’d like to update my stocks.",
+      "editable": true,
+      "field": "stock_report",
+      "kind": "switch",
+      "label": "Stocks",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "extras",
+      "value": "true"
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "weekly_letter",
+      "kind": "switch",
+      "label": "Weekly letter",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "extras",
+      "value": "true"
+    },
+    {
+      "chat_starter": null,
+      "editable": true,
+      "field": "holiday_countries",
+      "kind": "holidays",
+      "label": "Public holidays",
+      "max_length": null,
+      "requires_revision": false,
+      "section": "calendar",
+      "value": ""
+    }
+  ],
+  "memory": {
+    "enabled": true,
+    "max_note_length": 4000,
+    "max_project_length": 500,
+    "parts": [
+      {
+        "field": "memory:life",
+        "key": "life",
+        "label": "Your life",
+        "value": ""
+      },
+      {
+        "field": "memory:likes",
+        "key": "likes",
+        "label": "How you like things",
+        "value": "Prefers concise morning briefings."
+      },
+      {
+        "field": "memory:lately",
+        "key": "lately",
+        "label": "Lately",
+        "value": ""
+      }
+    ],
+    "projects": [
+      {
+        "field": "project:GoodMorning",
+        "name": "GoodMorning",
+        "note": "Migrating UI to Rust + Rune.",
+        "open_todos": 0,
+        "updated": "2026-12-26",
+        "updated_label": "Updated Sat, Dec 26"
+      }
+    ],
+    "revision": 1
+  },
+  "news": {
+    "countries": [
+      "GB",
+      "US"
+    ]
+  },
+  "profile": {
+    "birthday": {
+      "label": "July 15",
+      "raw": "07-15",
+      "value": "07-15"
+    },
+    "city": "London, GB",
+    "expertise_fields": "",
+    "gender": {
+      "label": "Woman",
+      "options": [
+        {
+          "label": "Woman",
+          "value": "woman"
+        },
+        {
+          "label": "Man",
+          "value": "man"
+        },
+        {
+          "label": "Prefer not to say",
+          "value": "unspecified"
+        }
+      ],
+      "person_icon": "woman",
+      "value": "woman"
+    },
+    "industry": "",
+    "knowledge_area": "",
+    "occupations": "",
+    "project_scope": "",
+    "secretary_name": "",
+    "secretary_tone": "",
+    "sleep_time": "",
+    "special_needs": "",
+    "timezone": "Europe/London",
+    "user_name": "",
+    "work_days": "",
+    "work_hours": ""
+  },
+  "readonly": false,
+  "ready": true,
+  "schema_version": 1,
+  "secretary": {
+    "greeting": "Hi! Change anything here, or just tell me.",
+    "heading": "Your secretary’s notes about you",
+    "name": "",
+    "portrait": "/assets/fd8b510d29442cf50a56e22d21d8c6ab7b76b9d22fddc05489bef609bdeaddc8/desk-secretary-profile.png",
+    "user_name": ""
+  },
+  "theme": "gm"
+}

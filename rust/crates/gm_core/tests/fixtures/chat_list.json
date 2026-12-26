@@ -1,0 +1,52 @@
+{
+  "avatar": "f1",
+  "avatars": [
+    {
+      "day": "/assets/efe6b67c2f9e3f7f5582b0600a44e8d9adde27a1f6d17957a7a8dcf9db973492/desk-secretary-day.png",
+      "dayAnimated": "/assets/d33831ac77286d31f1ec4c2f11672cf80511196932b7aec25af8aa75ecab794f/desk-secretary-day-animated.png",
+      "id": "f1",
+      "night": "/assets/d5acfc6a63f3502f483e11889e5490252ef636f3ee477d91c61d2de65af74d68/desk-secretary.png",
+      "nightAnimated": "/assets/19e11a3069b1c8dbfea21b098cd66a4c72c846ea2cf285bc0562f6ce36e94912/desk-secretary-animated.png",
+      "profile": "/assets/fd8b510d29442cf50a56e22d21d8c6ab7b76b9d22fddc05489bef609bdeaddc8/desk-secretary-profile.png"
+    },
+    {
+      "day": "/assets/6b44dd1093931ac5c72809b483b18bd765884abf47ce15827e56d8b6c860a42f/desk-secretary-f2-day.png",
+      "dayAnimated": "/assets/38f61e32f6573c892ab36027db193f40d069037867680fa5bca399b0e74f7f99/desk-secretary-f2-day-animated.png",
+      "id": "f2",
+      "night": "/assets/f59367eed1036d498d7b5764c1c537ec156b26ddad5ada5609c2b508c695afbd/desk-secretary-f2.png",
+      "nightAnimated": "/assets/3277f141e4c29ea450d4edb26a065291f45ecfda71191611ca01a1fc3b57976e/desk-secretary-f2-animated.png",
+      "profile": "/assets/606fed81784d5a065835c3edda8f7e46d06fdb68eaa7afddf377a2faf402e465/desk-secretary-f2-profile.png"
+    },
+    {
+      "day": "/assets/c553dd11a9ca8cf30669a7080eace66289ac83042d43557890f7c5218ca62710/desk-secretary-m1-day.png",
+      "dayAnimated": "/assets/a2dfabad4631e4271ece6ae24d02fd1567459ee85f27f9824eeac3f91aa0666a/desk-secretary-m1-day-animated.png",
+      "id": "m1",
+      "night": "/assets/6404829d04b7871fcecac4bac068964a5861c5c9ae7aeddfe78206589de12c28/desk-secretary-m1.png",
+      "nightAnimated": "/assets/b32363835e98c67d9fe9cd1fb26246af4748cfa9fa073ddefe63250e2025ffe6/desk-secretary-m1-animated.png",
+      "profile": "/assets/5023476cbae1d62e33dbf9fd1c1491f81bd0ddb0070a1f0492bb75eaacf4d788/desk-secretary-m1-profile.png"
+    },
+    {
+      "day": "/assets/313595880ea8595a116701e5a97d575a490d667effd4b52b92ea8a69537fafdd/desk-secretary-m2-day.png",
+      "dayAnimated": "/assets/3b3af0e794bd8583927ee25d4429aa8229e72dc505ef5858afd21d8ec16cedf8/desk-secretary-m2-day-animated.png",
+      "id": "m2",
+      "night": "/assets/83f21f803498c37ecaa2b244a67298d7a743b0d3489aa21d88d572f0ee8bc999/desk-secretary-m2.png",
+      "nightAnimated": "/assets/7f2ab1a2dbc512c0781e556a9c985ba74f0e43fa8213e47c5cb5c51b6e10cc69/desk-secretary-m2-animated.png",
+      "profile": "/assets/bbca6c362425c0c9197324d8536124d77b53c2741419d0785ab6a90154759fbd/desk-secretary-m2-profile.png"
+    }
+  ],
+  "chats": [
+    {
+      "active": 1791619200.0,
+      "created": 1791619200.0,
+      "id": "abcdef0123456789abcdef0123456789",
+      "mode": "secretary",
+      "title": "Secretary",
+      "title_pending": false
+    }
+  ],
+  "connected": true,
+  "defaultMode": "secretary",
+  "secretary_name": null,
+  "theme": "gm",
+  "timezone": "Europe/London"
+}

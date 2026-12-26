@@ -1,0 +1,28 @@
+[package]
+name = "gm_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Shared pure-Rust client core, typed GoodMorning JSON API models, i18n, and transport abstractions (host Linux, wasm32, Android)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.129"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "File",
+    "Headers",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Window",
+] }

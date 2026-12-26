@@ -1,0 +1,145 @@
+{
+  "enabled": true,
+  "latest_week": "2026-10-05",
+  "letter": {
+    "counts": {
+      "finished": 3,
+      "habits": 1,
+      "ideas": 1
+    },
+    "finished": [
+      {
+        "items": [
+          {
+            "count": 1,
+            "title": "Phase 1 JSON APIs"
+          },
+          {
+            "count": 1,
+            "title": "Benchmark baseline"
+          }
+        ],
+        "label": "GoodMorning",
+        "project": "GoodMorning"
+      },
+      {
+        "items": [
+          {
+            "count": 1,
+            "title": "Renew railcard"
+          }
+        ],
+        "label": "Other tasks",
+        "project": ""
+      }
+    ],
+    "habits": [
+      {
+        "streak_weeks": 3,
+        "times": 5,
+        "title": "Morning walk"
+      }
+    ],
+    "ideas": [
+      "Try Rune tactile themes"
+    ],
+    "lang": "en",
+    "name": "Second week of October",
+    "names": {
+      "en": "Second week of October",
+      "zh-CN": "10月第2周"
+    },
+    "next": {
+      "complete": true,
+      "items": [
+        {
+          "all_day": false,
+          "date": "2026-10-12",
+          "day": 12,
+          "day_text": "Mon, Oct 12",
+          "kind": "event",
+          "tbc": false,
+          "time": "09:30",
+          "time_label": "09:30",
+          "title": "Weekly standup",
+          "weekday": "Mon"
+        },
+        {
+          "all_day": true,
+          "date": "2026-10-13",
+          "day": 13,
+          "day_text": "Tue, Oct 13",
+          "kind": "event",
+          "tbc": false,
+          "time": null,
+          "time_label": "All day",
+          "title": "Autumn bank holiday",
+          "weekday": "Tue"
+        },
+        {
+          "all_day": false,
+          "date": "2026-10-14",
+          "day": 14,
+          "day_text": "Wed, Oct 14",
+          "kind": "event",
+          "tbc": true,
+          "time": null,
+          "time_label": "TBC",
+          "title": "Dentist checkup",
+          "weekday": "Wed"
+        },
+        {
+          "all_day": false,
+          "date": "2026-10-15",
+          "day": 15,
+          "day_text": "Thu, Oct 15",
+          "kind": "deadline",
+          "tbc": false,
+          "time": null,
+          "time_label": "Due",
+          "title": "Phase 2A PR ready",
+          "weekday": "Thu"
+        }
+      ],
+      "planned": 2
+    },
+    "number": 1,
+    "opening": "A productive week shipping Phase 1.",
+    "range": "Oct 5 – 11",
+    "ranges": {
+      "en": "Oct 5 – 11",
+      "zh-CN": "10月5日 – 11日"
+    },
+    "signature": {
+      "name": "",
+      "portrait": "/assets/fd8b510d29442cf50a56e22d21d8c6ab7b76b9d22fddc05489bef609bdeaddc8/desk-secretary-profile.png"
+    },
+    "signoff": "Rest well this Sunday.",
+    "week": "2026-10-05"
+  },
+  "schema_version": 1,
+  "signature": {
+    "name": "",
+    "portrait": "/assets/fd8b510d29442cf50a56e22d21d8c6ab7b76b9d22fddc05489bef609bdeaddc8/desk-secretary-profile.png"
+  },
+  "theme": "gm",
+  "timezone": "Europe/London",
+  "today": "2026-10-10",
+  "weeks": [
+    {
+      "latest": true,
+      "name": "Second week of October",
+      "names": {
+        "en": "Second week of October",
+        "zh-CN": "10月第2周"
+      },
+      "number": 1,
+      "range": "Oct 5 – 11",
+      "ranges": {
+        "en": "Oct 5 – 11",
+        "zh-CN": "10月5日 – 11日"
+      },
+      "week": "2026-10-05"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "results": [
+    {
+      "admin1": "Scotland",
+      "city": "Edinburgh, Scotland, GB",
+      "country": "United Kingdom",
+      "country_code": "GB",
+      "label": "Edinburgh, Scotland, United Kingdom",
+      "latitude": 55.9533,
+      "longitude": -3.1883,
+      "name": "Edinburgh",
+      "offset": "UTC+01:00",
+      "population": 506520,
+      "region": "global",
+      "timezone": "Europe/London"
+    }
+  ]
+}

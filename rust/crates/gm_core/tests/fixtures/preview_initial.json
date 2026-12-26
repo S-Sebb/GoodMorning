@@ -1,0 +1,648 @@
+{
+  "changes": [
+    {
+      "index": 0,
+      "section": {
+        "blocks": [
+          {
+            "air_summary": {
+              "aqi_label": "Good",
+              "aqi_level": 0,
+              "sub": "AQI 32–49 through the day",
+              "value": "Good"
+            },
+            "alert": null,
+            "alert_text": "",
+            "bring": [
+              {
+                "code": "jacket",
+                "text": "Jacket or warm sweater"
+              }
+            ],
+            "compare": "warmer",
+            "compare_text": "A bit warmer than today",
+            "high_c": 18,
+            "hourly": {
+              "air_now": {
+                "us": 38
+              },
+              "as_of": {
+                "air": {
+                  "stale": true,
+                  "time": "06:45"
+                },
+                "forecast": {
+                  "stale": false,
+                  "time": "07:00"
+                }
+              },
+              "links": {
+                "air": "https://aqicn.org/city/london/",
+                "forecast": "https://open-meteo.com/en/docs"
+              },
+              "night": [
+                {
+                  "end": 1.25,
+                  "start": 0.0
+                },
+                {
+                  "end": 18.0,
+                  "start": 12.5
+                }
+              ],
+              "past": 0,
+              "periods": [
+                "This morning",
+                "This afternoon",
+                "This evening"
+              ],
+              "points": [
+                {
+                  "aqi": 32,
+                  "index": 0,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 11.2,
+                  "temperature_rounded": 11,
+                  "time": "06:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 33,
+                  "index": 1,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 11.7,
+                  "temperature_rounded": 12,
+                  "time": "07:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 34,
+                  "index": 2,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 12.2,
+                  "temperature_rounded": 12,
+                  "time": "08:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 35,
+                  "index": 3,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 12.7,
+                  "temperature_rounded": 13,
+                  "time": "09:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 36,
+                  "index": 4,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 13.2,
+                  "temperature_rounded": 13,
+                  "time": "10:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 37,
+                  "index": 5,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 13.7,
+                  "temperature_rounded": 14,
+                  "time": "11:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 38,
+                  "index": 6,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 14.2,
+                  "temperature_rounded": 14,
+                  "time": "12:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 39,
+                  "index": 7,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 14.7,
+                  "temperature_rounded": 15,
+                  "time": "13:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 40,
+                  "index": 8,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 15.2,
+                  "temperature_rounded": 15,
+                  "time": "14:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 41,
+                  "index": 9,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 15.7,
+                  "temperature_rounded": 16,
+                  "time": "15:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 42,
+                  "index": 10,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 16.2,
+                  "temperature_rounded": 16,
+                  "time": "16:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 43,
+                  "index": 11,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 16.7,
+                  "temperature_rounded": 17,
+                  "time": "17:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 44,
+                  "index": 12,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 17.2,
+                  "temperature_rounded": 17,
+                  "time": "18:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 45,
+                  "index": 13,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 17.7,
+                  "temperature_rounded": 18,
+                  "time": "19:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 46,
+                  "index": 14,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 18.2,
+                  "temperature_rounded": 18,
+                  "time": "20:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 47,
+                  "index": 15,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 18.7,
+                  "temperature_rounded": 19,
+                  "time": "21:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 48,
+                  "index": 16,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 19.2,
+                  "temperature_rounded": 19,
+                  "time": "22:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 49,
+                  "index": 17,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 19.7,
+                  "temperature_rounded": 20,
+                  "time": "23:00",
+                  "wet": false
+                }
+              ],
+              "snow": false,
+              "start": "2026-10-11T06:00",
+              "sun": [
+                {
+                  "kind": "sunrise",
+                  "offset": 1.25,
+                  "time": "07:15"
+                },
+                {
+                  "kind": "sunset",
+                  "offset": 12.5,
+                  "time": "18:30"
+                }
+              ],
+              "units": {
+                "aqi": "US AQI",
+                "precipitation": "%",
+                "temperature": "°C"
+              },
+              "wet_threshold_pct": 50,
+              "y_scale": {
+                "max": 20,
+                "mid": 15,
+                "min": 10
+              }
+            },
+            "icon": "partly",
+            "low_c": 9,
+            "rain_summary": {
+              "sub": "Then rain likely · up to 65%",
+              "value": "Dry until 12:00"
+            },
+            "sky": [
+              "dry"
+            ],
+            "sky_text": "Dry all day",
+            "tone": "warm",
+            "type": "outlook",
+            "unit": "°C"
+          }
+        ],
+        "calm": false,
+        "icon": "evening",
+        "id": "section-1",
+        "index": 0,
+        "layout_hint": "band",
+        "note": "",
+        "number": 1,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 1,
+        "title": "Weather",
+        "title_base": "Weather",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "weather"
+      },
+      "state": "ready"
+    }
+  ],
+  "checkin": null,
+  "closing": "",
+  "date": "2026-10-10",
+  "greeting": "Preparing tonight’s briefing…",
+  "image_revision": "1798290758634234406:334",
+  "job": {
+    "date": "2026-10-10",
+    "elapsed": 6666758,
+    "forms": [],
+    "id": "11223344556677889900aabbccddeeff",
+    "image_revision": "1798290758634234406:334",
+    "kind": "gn",
+    "label": "Preparing Today review",
+    "language": "en",
+    "permissions": [],
+    "preview_revision": "88df5793f22609d989953cca",
+    "progress": 57.5,
+    "regeneratable": false,
+    "scene": "today",
+    "section": "today",
+    "state": "running"
+  },
+  "kind": "gn",
+  "lang": "en",
+  "opening": "",
+  "plan": [
+    {
+      "icon": "evening",
+      "id": "section-1",
+      "index": 0,
+      "number": 1,
+      "scene": "weather",
+      "state": "ready",
+      "tag": "weather",
+      "title": "Tomorrow’s weather"
+    },
+    {
+      "icon": "done",
+      "id": "section-2",
+      "index": 1,
+      "number": 2,
+      "scene": "today",
+      "state": "pending",
+      "tag": "today",
+      "title": "Today review"
+    }
+  ],
+  "planned": 2,
+  "resolved": 1,
+  "revision": "88df5793f22609d989953cca",
+  "schema_version": 1,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "air_summary": {
+            "aqi_label": "Good",
+            "aqi_level": 0,
+            "sub": "AQI 32–49 through the day",
+            "value": "Good"
+          },
+          "alert": null,
+          "alert_text": "",
+          "bring": [
+            {
+              "code": "jacket",
+              "text": "Jacket or warm sweater"
+            }
+          ],
+          "compare": "warmer",
+          "compare_text": "A bit warmer than today",
+          "high_c": 18,
+          "hourly": {
+            "air_now": {
+              "us": 38
+            },
+            "as_of": {
+              "air": {
+                "stale": true,
+                "time": "06:45"
+              },
+              "forecast": {
+                "stale": false,
+                "time": "07:00"
+              }
+            },
+            "links": {
+              "air": "https://aqicn.org/city/london/",
+              "forecast": "https://open-meteo.com/en/docs"
+            },
+            "night": [
+              {
+                "end": 1.25,
+                "start": 0.0
+              },
+              {
+                "end": 18.0,
+                "start": 12.5
+              }
+            ],
+            "past": 0,
+            "periods": [
+              "This morning",
+              "This afternoon",
+              "This evening"
+            ],
+            "points": [
+              {
+                "aqi": 32,
+                "index": 0,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 11.2,
+                "temperature_rounded": 11,
+                "time": "06:00",
+                "wet": false
+              },
+              {
+                "aqi": 33,
+                "index": 1,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 11.7,
+                "temperature_rounded": 12,
+                "time": "07:00",
+                "wet": false
+              },
+              {
+                "aqi": 34,
+                "index": 2,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 12.2,
+                "temperature_rounded": 12,
+                "time": "08:00",
+                "wet": false
+              },
+              {
+                "aqi": 35,
+                "index": 3,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 12.7,
+                "temperature_rounded": 13,
+                "time": "09:00",
+                "wet": false
+              },
+              {
+                "aqi": 36,
+                "index": 4,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 13.2,
+                "temperature_rounded": 13,
+                "time": "10:00",
+                "wet": false
+              },
+              {
+                "aqi": 37,
+                "index": 5,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 13.7,
+                "temperature_rounded": 14,
+                "time": "11:00",
+                "wet": false
+              },
+              {
+                "aqi": 38,
+                "index": 6,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 14.2,
+                "temperature_rounded": 14,
+                "time": "12:00",
+                "wet": true
+              },
+              {
+                "aqi": 39,
+                "index": 7,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 14.7,
+                "temperature_rounded": 15,
+                "time": "13:00",
+                "wet": true
+              },
+              {
+                "aqi": 40,
+                "index": 8,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 15.2,
+                "temperature_rounded": 15,
+                "time": "14:00",
+                "wet": true
+              },
+              {
+                "aqi": 41,
+                "index": 9,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 15.7,
+                "temperature_rounded": 16,
+                "time": "15:00",
+                "wet": false
+              },
+              {
+                "aqi": 42,
+                "index": 10,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 16.2,
+                "temperature_rounded": 16,
+                "time": "16:00",
+                "wet": false
+              },
+              {
+                "aqi": 43,
+                "index": 11,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 16.7,
+                "temperature_rounded": 17,
+                "time": "17:00",
+                "wet": false
+              },
+              {
+                "aqi": 44,
+                "index": 12,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 17.2,
+                "temperature_rounded": 17,
+                "time": "18:00",
+                "wet": false
+              },
+              {
+                "aqi": 45,
+                "index": 13,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 17.7,
+                "temperature_rounded": 18,
+                "time": "19:00",
+                "wet": false
+              },
+              {
+                "aqi": 46,
+                "index": 14,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 18.2,
+                "temperature_rounded": 18,
+                "time": "20:00",
+                "wet": false
+              },
+              {
+                "aqi": 47,
+                "index": 15,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 18.7,
+                "temperature_rounded": 19,
+                "time": "21:00",
+                "wet": false
+              },
+              {
+                "aqi": 48,
+                "index": 16,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 19.2,
+                "temperature_rounded": 19,
+                "time": "22:00",
+                "wet": false
+              },
+              {
+                "aqi": 49,
+                "index": 17,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 19.7,
+                "temperature_rounded": 20,
+                "time": "23:00",
+                "wet": false
+              }
+            ],
+            "snow": false,
+            "start": "2026-10-11T06:00",
+            "sun": [
+              {
+                "kind": "sunrise",
+                "offset": 1.25,
+                "time": "07:15"
+              },
+              {
+                "kind": "sunset",
+                "offset": 12.5,
+                "time": "18:30"
+              }
+            ],
+            "units": {
+              "aqi": "US AQI",
+              "precipitation": "%",
+              "temperature": "°C"
+            },
+            "wet_threshold_pct": 50,
+            "y_scale": {
+              "max": 20,
+              "mid": 15,
+              "min": 10
+            }
+          },
+          "icon": "partly",
+          "low_c": 9,
+          "rain_summary": {
+            "sub": "Then rain likely · up to 65%",
+            "value": "Dry until 12:00"
+          },
+          "sky": [
+            "dry"
+          ],
+          "sky_text": "Dry all day",
+          "tone": "warm",
+          "type": "outlook",
+          "unit": "°C"
+        }
+      ],
+      "calm": false,
+      "icon": "evening",
+      "id": "section-1",
+      "index": 0,
+      "layout_hint": "band",
+      "note": "",
+      "number": 1,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 1,
+      "title": "Weather",
+      "title_base": "Weather",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "weather"
+    }
+  ],
+  "v": 2
+}

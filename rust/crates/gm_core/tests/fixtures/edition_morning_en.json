@@ -1,0 +1,2101 @@
+{
+  "can_generate": true,
+  "can_regenerate": false,
+  "checkin": null,
+  "closing": "Have a steady day.",
+  "date": "2026-10-10",
+  "document": {
+    "closing": "Have a steady day.",
+    "date": "2026-10-10",
+    "greeting": "Rain after noon, two meetings",
+    "hash": "87f7070dfb23",
+    "kind": "gm",
+    "lang": "en",
+    "opening": "Good morning, Sam.",
+    "schema_version": 1,
+    "sections": [
+      {
+        "blocks": [
+          {
+            "items": [
+              {
+                "headline": "Happy birthday! 🎂",
+                "kind": "birthday",
+                "line": "",
+                "raw": [
+                  "birthday"
+                ]
+              },
+              {
+                "headline": "100 days of GoodMorning! 🌱",
+                "kind": "days",
+                "line": "Your very first briefing was on July 2, 2026, 100 days ago today.",
+                "raw": [
+                  "days",
+                  100,
+                  "2026-07-02"
+                ]
+              }
+            ],
+            "signer": "Ada",
+            "type": "celebration",
+            "wish": "Happy birthday, Sam!"
+          }
+        ],
+        "calm": false,
+        "icon": "gift",
+        "id": "section-1",
+        "index": 0,
+        "layout_hint": "band",
+        "note": "",
+        "number": 1,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 0,
+        "title": "Something to celebrate",
+        "title_base": "Something to celebrate",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "celebration"
+      },
+      {
+        "blocks": [
+          {
+            "cards": [
+              {
+                "aqi_label": null,
+                "aqi_level": null,
+                "aqi_now": null,
+                "detail": "Mild afternoon. Bring a light jacket.",
+                "icon": "thermometer",
+                "kind": "temperature",
+                "label": "Temperature",
+                "raw_value": "19°C",
+                "source": {
+                  "as_of": "07:00",
+                  "name": "Open-Meteo",
+                  "stale": false,
+                  "url": "https://open-meteo.com/en/docs"
+                },
+                "style": "temperature cool",
+                "sub": "Today's high · low 12°",
+                "value": "20°"
+              },
+              {
+                "aqi_label": null,
+                "aqi_level": null,
+                "aqi_now": null,
+                "detail": "Showers expected after lunch.",
+                "icon": "rain",
+                "kind": "precipitation",
+                "label": "Precipitation",
+                "raw_value": "65%",
+                "source": {
+                  "as_of": "07:00",
+                  "name": "Open-Meteo",
+                  "stale": false,
+                  "url": "https://open-meteo.com/en/docs"
+                },
+                "style": "precipitation",
+                "sub": "Then rain likely · up to 65%",
+                "value": "Dry until 12:00"
+              },
+              {
+                "aqi_label": null,
+                "aqi_level": null,
+                "aqi_now": null,
+                "detail": "Gusty winds near the coast.",
+                "icon": "warning",
+                "kind": "warning",
+                "label": "Extreme warning",
+                "raw_value": null,
+                "source": null,
+                "style": "other",
+                "sub": null,
+                "value": null
+              },
+              {
+                "aqi_label": "Good",
+                "aqi_level": 0,
+                "aqi_now": {
+                  "us": 38
+                },
+                "detail": "Good air quality.",
+                "icon": "leaf",
+                "kind": "air",
+                "label": "AQI",
+                "raw_value": "38",
+                "source": {
+                  "as_of": "06:45",
+                  "name": "WAQI",
+                  "stale": true,
+                  "url": "https://aqicn.org/city/london/"
+                },
+                "style": "air",
+                "sub": "AQI 34–49 through the day",
+                "value": "Good"
+              }
+            ],
+            "has_frame": true,
+            "hourly": {
+              "air_now": {
+                "us": 38
+              },
+              "as_of": {
+                "air": {
+                  "stale": true,
+                  "time": "06:45"
+                },
+                "forecast": {
+                  "stale": false,
+                  "time": "07:00"
+                }
+              },
+              "links": {
+                "air": "https://aqicn.org/city/london/",
+                "forecast": "https://open-meteo.com/en/docs"
+              },
+              "night": [
+                {
+                  "end": 1.25,
+                  "start": 0.0
+                },
+                {
+                  "end": 18.0,
+                  "start": 12.5
+                }
+              ],
+              "past": 2,
+              "periods": [
+                "This morning",
+                "This afternoon",
+                "This evening"
+              ],
+              "points": [
+                {
+                  "aqi": 32,
+                  "index": 0,
+                  "past": true,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 11.2,
+                  "temperature_rounded": 11,
+                  "time": "06:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 33,
+                  "index": 1,
+                  "past": true,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 11.7,
+                  "temperature_rounded": 12,
+                  "time": "07:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 34,
+                  "index": 2,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 12.2,
+                  "temperature_rounded": 12,
+                  "time": "08:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 35,
+                  "index": 3,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 12.7,
+                  "temperature_rounded": 13,
+                  "time": "09:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 36,
+                  "index": 4,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 13.2,
+                  "temperature_rounded": 13,
+                  "time": "10:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 37,
+                  "index": 5,
+                  "past": false,
+                  "precip_prob_pct": 10,
+                  "temperature_c": 13.7,
+                  "temperature_rounded": 14,
+                  "time": "11:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 38,
+                  "index": 6,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 14.2,
+                  "temperature_rounded": 14,
+                  "time": "12:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 39,
+                  "index": 7,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 14.7,
+                  "temperature_rounded": 15,
+                  "time": "13:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 40,
+                  "index": 8,
+                  "past": false,
+                  "precip_prob_pct": 65,
+                  "temperature_c": 15.2,
+                  "temperature_rounded": 15,
+                  "time": "14:00",
+                  "wet": true
+                },
+                {
+                  "aqi": 41,
+                  "index": 9,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 15.7,
+                  "temperature_rounded": 16,
+                  "time": "15:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 42,
+                  "index": 10,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 16.2,
+                  "temperature_rounded": 16,
+                  "time": "16:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 43,
+                  "index": 11,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 16.7,
+                  "temperature_rounded": 17,
+                  "time": "17:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 44,
+                  "index": 12,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 17.2,
+                  "temperature_rounded": 17,
+                  "time": "18:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 45,
+                  "index": 13,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 17.7,
+                  "temperature_rounded": 18,
+                  "time": "19:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 46,
+                  "index": 14,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 18.2,
+                  "temperature_rounded": 18,
+                  "time": "20:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 47,
+                  "index": 15,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 18.7,
+                  "temperature_rounded": 19,
+                  "time": "21:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 48,
+                  "index": 16,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 19.2,
+                  "temperature_rounded": 19,
+                  "time": "22:00",
+                  "wet": false
+                },
+                {
+                  "aqi": 49,
+                  "index": 17,
+                  "past": false,
+                  "precip_prob_pct": 15,
+                  "temperature_c": 19.7,
+                  "temperature_rounded": 20,
+                  "time": "23:00",
+                  "wet": false
+                }
+              ],
+              "snow": false,
+              "start": "2026-10-10T06:00",
+              "sun": [
+                {
+                  "kind": "sunrise",
+                  "offset": 1.25,
+                  "time": "07:15"
+                },
+                {
+                  "kind": "sunset",
+                  "offset": 12.5,
+                  "time": "18:30"
+                }
+              ],
+              "units": {
+                "aqi": "US AQI",
+                "precipitation": "%",
+                "temperature": "°C"
+              },
+              "wet_threshold_pct": 50,
+              "y_scale": {
+                "max": 20,
+                "mid": 15,
+                "min": 10
+              }
+            },
+            "tone": "warm",
+            "type": "weather",
+            "warning": "Gusty winds near the coast.",
+            "wear": "Bring a light jacket."
+          }
+        ],
+        "calm": false,
+        "icon": "morning",
+        "id": "section-2",
+        "index": 1,
+        "layout_hint": "band",
+        "note": "",
+        "number": 2,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 1,
+        "title": "Weather",
+        "title_base": "Weather",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "weather"
+      },
+      {
+        "blocks": [
+          {
+            "days": [
+              {
+                "date": "2026-10-10",
+                "events": [
+                  {
+                    "all_day": true,
+                    "date": "2026-10-10",
+                    "end": "",
+                    "id": "c3d4e5f60718293a",
+                    "overlaps": [],
+                    "place": "HQ",
+                    "preparation": "",
+                    "revision": 1,
+                    "start": "All day",
+                    "time": "All day",
+                    "timed": false,
+                    "title": "Team Summit",
+                    "unknown_time": false
+                  },
+                  {
+                    "all_day": false,
+                    "date": "2026-10-10",
+                    "end": "",
+                    "id": "draft_0123456789abcdef",
+                    "overlaps": [],
+                    "place": "Clinic",
+                    "preparation": "Call to confirm",
+                    "revision": 1,
+                    "start": "TBC",
+                    "time": "TBC",
+                    "timed": false,
+                    "title": "Dentist Follow-up",
+                    "unknown_time": true
+                  },
+                  {
+                    "all_day": false,
+                    "date": "2026-10-10",
+                    "end": "12:00",
+                    "id": "a1b2c3d4e5f60718",
+                    "overlaps": [
+                      "Design Review",
+                      "Quick Triage"
+                    ],
+                    "place": "Room 4B",
+                    "preparation": "Bring API notes",
+                    "revision": 1,
+                    "start": "09:00",
+                    "time": "09:00–12:00",
+                    "timed": true,
+                    "title": "Architecture Sync",
+                    "unknown_time": false
+                  },
+                  {
+                    "all_day": false,
+                    "date": "2026-10-10",
+                    "end": "11:00",
+                    "id": "b2c3d4e5f6071829",
+                    "overlaps": [
+                      "Architecture Sync",
+                      "Quick Triage"
+                    ],
+                    "place": "Zoom",
+                    "preparation": "",
+                    "revision": 1,
+                    "start": "10:00",
+                    "time": "10:00–11:00",
+                    "timed": true,
+                    "title": "Design Review",
+                    "unknown_time": false
+                  },
+                  {
+                    "all_day": false,
+                    "date": "2026-10-10",
+                    "end": "10:45",
+                    "id": "d4e5f60718293a4b",
+                    "overlaps": [
+                      "Architecture Sync",
+                      "Design Review"
+                    ],
+                    "place": "Desk",
+                    "preparation": "",
+                    "revision": 1,
+                    "start": "10:30",
+                    "time": "10:30–10:45",
+                    "timed": true,
+                    "title": "Quick Triage",
+                    "unknown_time": false
+                  }
+                ],
+                "label": "Today"
+              }
+            ],
+            "rain_marker": {
+              "date": "2026-10-10",
+              "time": "12:00"
+            },
+            "type": "events"
+          }
+        ],
+        "calm": false,
+        "icon": "schedule",
+        "id": "section-3",
+        "index": 2,
+        "layout_hint": "column",
+        "note": "",
+        "number": 3,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 2,
+        "title": "Schedule",
+        "title_base": "Schedule",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "schedule"
+      },
+      {
+        "blocks": [
+          {
+            "days": [
+              {
+                "collapsible": false,
+                "date": "2026-10-10",
+                "label": "Today",
+                "projects": [
+                  {
+                    "default_open": true,
+                    "items": [
+                      {
+                        "date": "2026-10-10",
+                        "detail": "",
+                        "done": false,
+                        "due_date": "2026-10-12",
+                        "due_soft": false,
+                        "flexible": false,
+                        "heads_up": false,
+                        "id": "task_0123456789abcdef",
+                        "occurrence_id": "oc_0123456789abcdef",
+                        "optional": false,
+                        "project": "GoodMorning",
+                        "raw_detail": "Project: GoodMorning · Due: 2026-10-12",
+                        "revision": 2,
+                        "status": "open",
+                        "title": "Ship JSON API"
+                      }
+                    ],
+                    "label": "GoodMorning",
+                    "project": "GoodMorning",
+                    "shared_due": "Due: Mon, Oct 12"
+                  }
+                ]
+              },
+              {
+                "collapsible": false,
+                "date": "",
+                "label": "To be scheduled",
+                "projects": [
+                  {
+                    "default_open": true,
+                    "items": [
+                      {
+                        "date": "",
+                        "detail": "Optional",
+                        "done": false,
+                        "due_date": "2026-10-20",
+                        "due_soft": true,
+                        "flexible": true,
+                        "heads_up": false,
+                        "id": "task_1123456789abcdef",
+                        "occurrence_id": "oc_1123456789abcdef",
+                        "optional": true,
+                        "project": "",
+                        "raw_detail": "Optional · Soft target: 2026-10-20",
+                        "revision": 1,
+                        "status": "partial",
+                        "title": "Tidy notes"
+                      }
+                    ],
+                    "label": "General",
+                    "project": "",
+                    "shared_due": "Soft target: Tue, Oct 20"
+                  }
+                ]
+              }
+            ],
+            "type": "actions"
+          },
+          {
+            "items": [
+              {
+                "finding": "Tickets dropped to £34.",
+                "id": "task_2123456789abcdef",
+                "revision": 1,
+                "sources": [
+                  {
+                    "label": "Rail",
+                    "url": "https://example.org/rail"
+                  }
+                ],
+                "title": "Train fare watch"
+              }
+            ],
+            "type": "errands"
+          }
+        ],
+        "calm": false,
+        "icon": "habit",
+        "id": "section-4",
+        "index": 3,
+        "layout_hint": "column",
+        "note": "",
+        "number": 4,
+        "open_count": 1,
+        "open_count_label": "1 open",
+        "rank": 4,
+        "title": "Tasks",
+        "title_base": "Tasks",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "tasks"
+      },
+      {
+        "blocks": [
+          {
+            "items": [
+              {
+                "detail": "Saved idea · Could speed up rendering significantly",
+                "id": "ib_0123456789abcdef",
+                "idea_entry_id": "ib_0123456789abcdef",
+                "kind": "idea",
+                "meta": [
+                  "Saved idea"
+                ],
+                "notes": [
+                  "Could speed up rendering significantly"
+                ],
+                "reviewable": true,
+                "revision": 3,
+                "title": "Try Rust Rune UI"
+              },
+              {
+                "detail": "Moved to 09:00",
+                "id": "0123456789abcdef",
+                "idea_entry_id": null,
+                "kind": "calendar_change",
+                "meta": [
+                  "Moved to 09:00"
+                ],
+                "notes": [],
+                "reviewable": false,
+                "revision": 1,
+                "title": "Sync moved"
+              }
+            ],
+            "type": "decisions"
+          }
+        ],
+        "calm": false,
+        "icon": "notifications",
+        "id": "section-5",
+        "index": 4,
+        "layout_hint": "column",
+        "note": "",
+        "number": 5,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 3,
+        "title": "Reminders",
+        "title_base": "Reminders",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "attention"
+      },
+      {
+        "blocks": [
+          {
+            "category": "UK",
+            "country_code": "GB",
+            "stories": [
+              {
+                "headline": "Grid battery rollout expands",
+                "image": {
+                  "alt": "Battery storage site in Kent",
+                  "height": 400,
+                  "small_src": "/media/thumb-v1/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                  "small_width": 320,
+                  "src": "/media/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                  "width": 600
+                },
+                "sources": [
+                  {
+                    "label": "BBC",
+                    "url": "https://example.org/bbc-grid"
+                  }
+                ],
+                "summary": "New storage sites go live across the UK."
+              }
+            ],
+            "story_count": 1,
+            "type": "news"
+          },
+          {
+            "category": "Technology",
+            "country_code": null,
+            "stories": [
+              {
+                "headline": "WASM component model reaches milestone",
+                "image": null,
+                "sources": [
+                  {
+                    "label": "TechNews",
+                    "url": "https://example.org/wasm"
+                  }
+                ],
+                "summary": "Smaller binaries and faster startup times."
+              }
+            ],
+            "story_count": 1,
+            "type": "news"
+          }
+        ],
+        "calm": false,
+        "icon": "letters",
+        "id": "section-6",
+        "index": 5,
+        "layout_hint": "column",
+        "note": "",
+        "number": 6,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 5,
+        "title": "News — 2026-10-09",
+        "title_base": "News",
+        "title_date": "2026-10-09",
+        "title_date_human": "Oct 9",
+        "type": "news"
+      },
+      {
+        "blocks": [
+          {
+            "markets": [
+              {
+                "closed": null,
+                "costed_count": 1,
+                "currency": "CNY",
+                "currency_symbol": "¥",
+                "day_change": 200.0,
+                "day_change_pct": 1.2658227848101267,
+                "holding_count": 1,
+                "holdings": [
+                  {
+                    "close": 1600.0,
+                    "code": "600519",
+                    "cost": 1500.0,
+                    "currency": "CNY",
+                    "currency_symbol": "¥",
+                    "day_change": 200.0,
+                    "day_change_pct": 1.2658227848101267,
+                    "dividend_today": 0.0,
+                    "dividends_counted": 25.0,
+                    "name": "Kweichow Moutai",
+                    "no_trading": false,
+                    "previous_close": 1580.0,
+                    "session_date": "2026-10-10",
+                    "shares": 10,
+                    "shares_may_have_changed": false,
+                    "symbol": "sh600519",
+                    "total_gain": 1250.0,
+                    "total_gain_pct": 8.333333333333332
+                  }
+                ],
+                "indices": [
+                  {
+                    "change": 20.5,
+                    "change_pct": 0.625,
+                    "close": 3300.5,
+                    "code": "sh000001",
+                    "name": "SSE Composite",
+                    "previous_close": 3280.0,
+                    "session_date": "2026-10-10"
+                  }
+                ],
+                "label": "A-shares",
+                "market_value": 16000.0,
+                "session_date": "2026-10-10",
+                "total_gain": 1250.0
+              },
+              {
+                "closed": {
+                  "closed_date": "2026-10-10",
+                  "closed_today": true,
+                  "next_trading_day": "2026-10-12"
+                },
+                "costed_count": 1,
+                "currency": "USD",
+                "currency_symbol": "$",
+                "day_change": 27.5,
+                "day_change_pct": 2.5,
+                "holding_count": 1,
+                "holdings": [
+                  {
+                    "close": 225.5,
+                    "code": "AAPL",
+                    "cost": 190.0,
+                    "currency": "USD",
+                    "currency_symbol": "$",
+                    "day_change": 27.5,
+                    "day_change_pct": 2.5,
+                    "dividend_today": 0.0,
+                    "dividends_counted": 0.0,
+                    "name": "Apple",
+                    "no_trading": false,
+                    "previous_close": 220.0,
+                    "session_date": "2026-10-10",
+                    "shares": 5,
+                    "shares_may_have_changed": false,
+                    "symbol": "usAAPL",
+                    "total_gain": 177.5,
+                    "total_gain_pct": 18.684210526315788
+                  }
+                ],
+                "indices": [],
+                "label": "US stocks",
+                "market_value": 1127.5,
+                "session_date": "2026-10-10",
+                "total_gain": 177.5
+              }
+            ],
+            "type": "holdings"
+          }
+        ],
+        "calm": false,
+        "icon": "stocks",
+        "id": "section-7",
+        "index": 6,
+        "layout_hint": "column",
+        "note": "",
+        "number": 7,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 6,
+        "title": "Stocks",
+        "title_base": "Stocks",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "stocks"
+      },
+      {
+        "blocks": [
+          {
+            "items": [
+              {
+                "aired": "2026-10-10T23:00",
+                "aired_date": "2026-10-10",
+                "aired_label": "Sat, Oct 10 23:00",
+                "aired_time": "23:00",
+                "cover_url": "https://example.org/frieren.jpg",
+                "episode": "12",
+                "episode_local_title": "真正的勇者",
+                "episode_title": "A Real Hero",
+                "id": "anilist:12345",
+                "image": {
+                  "alt": "Frieren cover",
+                  "height": 400,
+                  "small_src": "/media/thumb-v1/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                  "small_width": 320,
+                  "src": "/media/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                  "width": 600
+                },
+                "local_title": "葬送的芙莉莲",
+                "title": "Frieren"
+              }
+            ],
+            "type": "episodes"
+          }
+        ],
+        "calm": false,
+        "icon": "tv",
+        "id": "section-8",
+        "index": 7,
+        "layout_hint": "column",
+        "note": "",
+        "number": 8,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 6,
+        "title": "New episodes",
+        "title_base": "New episodes",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "anime"
+      },
+      {
+        "blocks": [
+          {
+            "items": [
+              {
+                "cover_url": "https://example.org/hk.jpg",
+                "discount_percent": 50,
+                "id": "steam:367520",
+                "image": null,
+                "name": "Hollow Knight",
+                "original_price": "£12.99",
+                "price": "£6.49",
+                "sale_ends": "2026-10-15T18:00",
+                "sale_ends_date": "2026-10-15",
+                "sale_ends_label": "Thu, Oct 15 18:00",
+                "sale_ends_time": "18:00"
+              }
+            ],
+            "type": "deals"
+          }
+        ],
+        "calm": false,
+        "icon": "tag",
+        "id": "section-9",
+        "index": 8,
+        "layout_hint": "column",
+        "note": "",
+        "number": 9,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 6,
+        "title": "Game sales",
+        "title_base": "Game sales",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "games"
+      },
+      {
+        "blocks": [
+          {
+            "available": true,
+            "counts": {
+              "finished": 4,
+              "habits": 2,
+              "ideas": 1
+            },
+            "href": "/letters/2026-10-05",
+            "is_previous_week": false,
+            "type": "letter",
+            "week": "2026-10-05"
+          }
+        ],
+        "calm": false,
+        "icon": "letters",
+        "id": "section-10",
+        "index": 9,
+        "layout_hint": "column",
+        "note": "",
+        "number": 10,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 6,
+        "title": "Weekly letter",
+        "title_base": "Weekly letter",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "letter"
+      },
+      {
+        "blocks": [
+          {
+            "sources": [
+              {
+                "label": "Guide",
+                "url": "https://example.org/guide"
+              }
+            ],
+            "text": "Steady focus today.",
+            "type": "p"
+          },
+          {
+            "items": [
+              "Pack umbrella",
+              "Review PR feedback"
+            ],
+            "type": "list"
+          },
+          {
+            "columns": [
+              "Metric",
+              "Target"
+            ],
+            "rows": [
+              [
+                "Latency",
+                "<16ms"
+              ],
+              [
+                "WASM",
+                "<2MB"
+              ]
+            ],
+            "type": "table"
+          }
+        ],
+        "calm": false,
+        "icon": "done",
+        "id": "section-11",
+        "index": 10,
+        "layout_hint": "column",
+        "note": "Desk note",
+        "number": 11,
+        "open_count": 0,
+        "open_count_label": "",
+        "rank": 4,
+        "title": "Today",
+        "title_base": "Today",
+        "title_date": null,
+        "title_date_human": null,
+        "type": "today"
+      }
+    ],
+    "v": 2
+  },
+  "greeting": "Rain after noon, two meetings",
+  "hash": "87f7070dfb23",
+  "initialized": true,
+  "job": null,
+  "kind": "gm",
+  "lang": "en",
+  "missing": false,
+  "opening": "Good morning, Sam.",
+  "prepared_at": "2026-12-26T13:13:58+00:00",
+  "prepared_time": "13:13",
+  "regeneration_request": null,
+  "schema_version": 1,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "items": [
+            {
+              "headline": "Happy birthday! 🎂",
+              "kind": "birthday",
+              "line": "",
+              "raw": [
+                "birthday"
+              ]
+            },
+            {
+              "headline": "100 days of GoodMorning! 🌱",
+              "kind": "days",
+              "line": "Your very first briefing was on July 2, 2026, 100 days ago today.",
+              "raw": [
+                "days",
+                100,
+                "2026-07-02"
+              ]
+            }
+          ],
+          "signer": "Ada",
+          "type": "celebration",
+          "wish": "Happy birthday, Sam!"
+        }
+      ],
+      "calm": false,
+      "icon": "gift",
+      "id": "section-1",
+      "index": 0,
+      "layout_hint": "band",
+      "note": "",
+      "number": 1,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 0,
+      "title": "Something to celebrate",
+      "title_base": "Something to celebrate",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "celebration"
+    },
+    {
+      "blocks": [
+        {
+          "cards": [
+            {
+              "aqi_label": null,
+              "aqi_level": null,
+              "aqi_now": null,
+              "detail": "Mild afternoon. Bring a light jacket.",
+              "icon": "thermometer",
+              "kind": "temperature",
+              "label": "Temperature",
+              "raw_value": "19°C",
+              "source": {
+                "as_of": "07:00",
+                "name": "Open-Meteo",
+                "stale": false,
+                "url": "https://open-meteo.com/en/docs"
+              },
+              "style": "temperature cool",
+              "sub": "Today's high · low 12°",
+              "value": "20°"
+            },
+            {
+              "aqi_label": null,
+              "aqi_level": null,
+              "aqi_now": null,
+              "detail": "Showers expected after lunch.",
+              "icon": "rain",
+              "kind": "precipitation",
+              "label": "Precipitation",
+              "raw_value": "65%",
+              "source": {
+                "as_of": "07:00",
+                "name": "Open-Meteo",
+                "stale": false,
+                "url": "https://open-meteo.com/en/docs"
+              },
+              "style": "precipitation",
+              "sub": "Then rain likely · up to 65%",
+              "value": "Dry until 12:00"
+            },
+            {
+              "aqi_label": null,
+              "aqi_level": null,
+              "aqi_now": null,
+              "detail": "Gusty winds near the coast.",
+              "icon": "warning",
+              "kind": "warning",
+              "label": "Extreme warning",
+              "raw_value": null,
+              "source": null,
+              "style": "other",
+              "sub": null,
+              "value": null
+            },
+            {
+              "aqi_label": "Good",
+              "aqi_level": 0,
+              "aqi_now": {
+                "us": 38
+              },
+              "detail": "Good air quality.",
+              "icon": "leaf",
+              "kind": "air",
+              "label": "AQI",
+              "raw_value": "38",
+              "source": {
+                "as_of": "06:45",
+                "name": "WAQI",
+                "stale": true,
+                "url": "https://aqicn.org/city/london/"
+              },
+              "style": "air",
+              "sub": "AQI 34–49 through the day",
+              "value": "Good"
+            }
+          ],
+          "has_frame": true,
+          "hourly": {
+            "air_now": {
+              "us": 38
+            },
+            "as_of": {
+              "air": {
+                "stale": true,
+                "time": "06:45"
+              },
+              "forecast": {
+                "stale": false,
+                "time": "07:00"
+              }
+            },
+            "links": {
+              "air": "https://aqicn.org/city/london/",
+              "forecast": "https://open-meteo.com/en/docs"
+            },
+            "night": [
+              {
+                "end": 1.25,
+                "start": 0.0
+              },
+              {
+                "end": 18.0,
+                "start": 12.5
+              }
+            ],
+            "past": 2,
+            "periods": [
+              "This morning",
+              "This afternoon",
+              "This evening"
+            ],
+            "points": [
+              {
+                "aqi": 32,
+                "index": 0,
+                "past": true,
+                "precip_prob_pct": 10,
+                "temperature_c": 11.2,
+                "temperature_rounded": 11,
+                "time": "06:00",
+                "wet": false
+              },
+              {
+                "aqi": 33,
+                "index": 1,
+                "past": true,
+                "precip_prob_pct": 10,
+                "temperature_c": 11.7,
+                "temperature_rounded": 12,
+                "time": "07:00",
+                "wet": false
+              },
+              {
+                "aqi": 34,
+                "index": 2,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 12.2,
+                "temperature_rounded": 12,
+                "time": "08:00",
+                "wet": false
+              },
+              {
+                "aqi": 35,
+                "index": 3,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 12.7,
+                "temperature_rounded": 13,
+                "time": "09:00",
+                "wet": false
+              },
+              {
+                "aqi": 36,
+                "index": 4,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 13.2,
+                "temperature_rounded": 13,
+                "time": "10:00",
+                "wet": false
+              },
+              {
+                "aqi": 37,
+                "index": 5,
+                "past": false,
+                "precip_prob_pct": 10,
+                "temperature_c": 13.7,
+                "temperature_rounded": 14,
+                "time": "11:00",
+                "wet": false
+              },
+              {
+                "aqi": 38,
+                "index": 6,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 14.2,
+                "temperature_rounded": 14,
+                "time": "12:00",
+                "wet": true
+              },
+              {
+                "aqi": 39,
+                "index": 7,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 14.7,
+                "temperature_rounded": 15,
+                "time": "13:00",
+                "wet": true
+              },
+              {
+                "aqi": 40,
+                "index": 8,
+                "past": false,
+                "precip_prob_pct": 65,
+                "temperature_c": 15.2,
+                "temperature_rounded": 15,
+                "time": "14:00",
+                "wet": true
+              },
+              {
+                "aqi": 41,
+                "index": 9,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 15.7,
+                "temperature_rounded": 16,
+                "time": "15:00",
+                "wet": false
+              },
+              {
+                "aqi": 42,
+                "index": 10,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 16.2,
+                "temperature_rounded": 16,
+                "time": "16:00",
+                "wet": false
+              },
+              {
+                "aqi": 43,
+                "index": 11,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 16.7,
+                "temperature_rounded": 17,
+                "time": "17:00",
+                "wet": false
+              },
+              {
+                "aqi": 44,
+                "index": 12,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 17.2,
+                "temperature_rounded": 17,
+                "time": "18:00",
+                "wet": false
+              },
+              {
+                "aqi": 45,
+                "index": 13,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 17.7,
+                "temperature_rounded": 18,
+                "time": "19:00",
+                "wet": false
+              },
+              {
+                "aqi": 46,
+                "index": 14,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 18.2,
+                "temperature_rounded": 18,
+                "time": "20:00",
+                "wet": false
+              },
+              {
+                "aqi": 47,
+                "index": 15,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 18.7,
+                "temperature_rounded": 19,
+                "time": "21:00",
+                "wet": false
+              },
+              {
+                "aqi": 48,
+                "index": 16,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 19.2,
+                "temperature_rounded": 19,
+                "time": "22:00",
+                "wet": false
+              },
+              {
+                "aqi": 49,
+                "index": 17,
+                "past": false,
+                "precip_prob_pct": 15,
+                "temperature_c": 19.7,
+                "temperature_rounded": 20,
+                "time": "23:00",
+                "wet": false
+              }
+            ],
+            "snow": false,
+            "start": "2026-10-10T06:00",
+            "sun": [
+              {
+                "kind": "sunrise",
+                "offset": 1.25,
+                "time": "07:15"
+              },
+              {
+                "kind": "sunset",
+                "offset": 12.5,
+                "time": "18:30"
+              }
+            ],
+            "units": {
+              "aqi": "US AQI",
+              "precipitation": "%",
+              "temperature": "°C"
+            },
+            "wet_threshold_pct": 50,
+            "y_scale": {
+              "max": 20,
+              "mid": 15,
+              "min": 10
+            }
+          },
+          "tone": "warm",
+          "type": "weather",
+          "warning": "Gusty winds near the coast.",
+          "wear": "Bring a light jacket."
+        }
+      ],
+      "calm": false,
+      "icon": "morning",
+      "id": "section-2",
+      "index": 1,
+      "layout_hint": "band",
+      "note": "",
+      "number": 2,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 1,
+      "title": "Weather",
+      "title_base": "Weather",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "weather"
+    },
+    {
+      "blocks": [
+        {
+          "days": [
+            {
+              "date": "2026-10-10",
+              "events": [
+                {
+                  "all_day": true,
+                  "date": "2026-10-10",
+                  "end": "",
+                  "id": "c3d4e5f60718293a",
+                  "overlaps": [],
+                  "place": "HQ",
+                  "preparation": "",
+                  "revision": 1,
+                  "start": "All day",
+                  "time": "All day",
+                  "timed": false,
+                  "title": "Team Summit",
+                  "unknown_time": false
+                },
+                {
+                  "all_day": false,
+                  "date": "2026-10-10",
+                  "end": "",
+                  "id": "draft_0123456789abcdef",
+                  "overlaps": [],
+                  "place": "Clinic",
+                  "preparation": "Call to confirm",
+                  "revision": 1,
+                  "start": "TBC",
+                  "time": "TBC",
+                  "timed": false,
+                  "title": "Dentist Follow-up",
+                  "unknown_time": true
+                },
+                {
+                  "all_day": false,
+                  "date": "2026-10-10",
+                  "end": "12:00",
+                  "id": "a1b2c3d4e5f60718",
+                  "overlaps": [
+                    "Design Review",
+                    "Quick Triage"
+                  ],
+                  "place": "Room 4B",
+                  "preparation": "Bring API notes",
+                  "revision": 1,
+                  "start": "09:00",
+                  "time": "09:00–12:00",
+                  "timed": true,
+                  "title": "Architecture Sync",
+                  "unknown_time": false
+                },
+                {
+                  "all_day": false,
+                  "date": "2026-10-10",
+                  "end": "11:00",
+                  "id": "b2c3d4e5f6071829",
+                  "overlaps": [
+                    "Architecture Sync",
+                    "Quick Triage"
+                  ],
+                  "place": "Zoom",
+                  "preparation": "",
+                  "revision": 1,
+                  "start": "10:00",
+                  "time": "10:00–11:00",
+                  "timed": true,
+                  "title": "Design Review",
+                  "unknown_time": false
+                },
+                {
+                  "all_day": false,
+                  "date": "2026-10-10",
+                  "end": "10:45",
+                  "id": "d4e5f60718293a4b",
+                  "overlaps": [
+                    "Architecture Sync",
+                    "Design Review"
+                  ],
+                  "place": "Desk",
+                  "preparation": "",
+                  "revision": 1,
+                  "start": "10:30",
+                  "time": "10:30–10:45",
+                  "timed": true,
+                  "title": "Quick Triage",
+                  "unknown_time": false
+                }
+              ],
+              "label": "Today"
+            }
+          ],
+          "rain_marker": {
+            "date": "2026-10-10",
+            "time": "12:00"
+          },
+          "type": "events"
+        }
+      ],
+      "calm": false,
+      "icon": "schedule",
+      "id": "section-3",
+      "index": 2,
+      "layout_hint": "column",
+      "note": "",
+      "number": 3,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 2,
+      "title": "Schedule",
+      "title_base": "Schedule",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "schedule"
+    },
+    {
+      "blocks": [
+        {
+          "days": [
+            {
+              "collapsible": false,
+              "date": "2026-10-10",
+              "label": "Today",
+              "projects": [
+                {
+                  "default_open": true,
+                  "items": [
+                    {
+                      "date": "2026-10-10",
+                      "detail": "",
+                      "done": false,
+                      "due_date": "2026-10-12",
+                      "due_soft": false,
+                      "flexible": false,
+                      "heads_up": false,
+                      "id": "task_0123456789abcdef",
+                      "occurrence_id": "oc_0123456789abcdef",
+                      "optional": false,
+                      "project": "GoodMorning",
+                      "raw_detail": "Project: GoodMorning · Due: 2026-10-12",
+                      "revision": 2,
+                      "status": "open",
+                      "title": "Ship JSON API"
+                    }
+                  ],
+                  "label": "GoodMorning",
+                  "project": "GoodMorning",
+                  "shared_due": "Due: Mon, Oct 12"
+                }
+              ]
+            },
+            {
+              "collapsible": false,
+              "date": "",
+              "label": "To be scheduled",
+              "projects": [
+                {
+                  "default_open": true,
+                  "items": [
+                    {
+                      "date": "",
+                      "detail": "Optional",
+                      "done": false,
+                      "due_date": "2026-10-20",
+                      "due_soft": true,
+                      "flexible": true,
+                      "heads_up": false,
+                      "id": "task_1123456789abcdef",
+                      "occurrence_id": "oc_1123456789abcdef",
+                      "optional": true,
+                      "project": "",
+                      "raw_detail": "Optional · Soft target: 2026-10-20",
+                      "revision": 1,
+                      "status": "partial",
+                      "title": "Tidy notes"
+                    }
+                  ],
+                  "label": "General",
+                  "project": "",
+                  "shared_due": "Soft target: Tue, Oct 20"
+                }
+              ]
+            }
+          ],
+          "type": "actions"
+        },
+        {
+          "items": [
+            {
+              "finding": "Tickets dropped to £34.",
+              "id": "task_2123456789abcdef",
+              "revision": 1,
+              "sources": [
+                {
+                  "label": "Rail",
+                  "url": "https://example.org/rail"
+                }
+              ],
+              "title": "Train fare watch"
+            }
+          ],
+          "type": "errands"
+        }
+      ],
+      "calm": false,
+      "icon": "habit",
+      "id": "section-4",
+      "index": 3,
+      "layout_hint": "column",
+      "note": "",
+      "number": 4,
+      "open_count": 1,
+      "open_count_label": "1 open",
+      "rank": 4,
+      "title": "Tasks",
+      "title_base": "Tasks",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "tasks"
+    },
+    {
+      "blocks": [
+        {
+          "items": [
+            {
+              "detail": "Saved idea · Could speed up rendering significantly",
+              "id": "ib_0123456789abcdef",
+              "idea_entry_id": "ib_0123456789abcdef",
+              "kind": "idea",
+              "meta": [
+                "Saved idea"
+              ],
+              "notes": [
+                "Could speed up rendering significantly"
+              ],
+              "reviewable": true,
+              "revision": 3,
+              "title": "Try Rust Rune UI"
+            },
+            {
+              "detail": "Moved to 09:00",
+              "id": "0123456789abcdef",
+              "idea_entry_id": null,
+              "kind": "calendar_change",
+              "meta": [
+                "Moved to 09:00"
+              ],
+              "notes": [],
+              "reviewable": false,
+              "revision": 1,
+              "title": "Sync moved"
+            }
+          ],
+          "type": "decisions"
+        }
+      ],
+      "calm": false,
+      "icon": "notifications",
+      "id": "section-5",
+      "index": 4,
+      "layout_hint": "column",
+      "note": "",
+      "number": 5,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 3,
+      "title": "Reminders",
+      "title_base": "Reminders",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "attention"
+    },
+    {
+      "blocks": [
+        {
+          "category": "UK",
+          "country_code": "GB",
+          "stories": [
+            {
+              "headline": "Grid battery rollout expands",
+              "image": {
+                "alt": "Battery storage site in Kent",
+                "height": 400,
+                "small_src": "/media/thumb-v1/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                "small_width": 320,
+                "src": "/media/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                "width": 600
+              },
+              "sources": [
+                {
+                  "label": "BBC",
+                  "url": "https://example.org/bbc-grid"
+                }
+              ],
+              "summary": "New storage sites go live across the UK."
+            }
+          ],
+          "story_count": 1,
+          "type": "news"
+        },
+        {
+          "category": "Technology",
+          "country_code": null,
+          "stories": [
+            {
+              "headline": "WASM component model reaches milestone",
+              "image": null,
+              "sources": [
+                {
+                  "label": "TechNews",
+                  "url": "https://example.org/wasm"
+                }
+              ],
+              "summary": "Smaller binaries and faster startup times."
+            }
+          ],
+          "story_count": 1,
+          "type": "news"
+        }
+      ],
+      "calm": false,
+      "icon": "letters",
+      "id": "section-6",
+      "index": 5,
+      "layout_hint": "column",
+      "note": "",
+      "number": 6,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 5,
+      "title": "News — 2026-10-09",
+      "title_base": "News",
+      "title_date": "2026-10-09",
+      "title_date_human": "Oct 9",
+      "type": "news"
+    },
+    {
+      "blocks": [
+        {
+          "markets": [
+            {
+              "closed": null,
+              "costed_count": 1,
+              "currency": "CNY",
+              "currency_symbol": "¥",
+              "day_change": 200.0,
+              "day_change_pct": 1.2658227848101267,
+              "holding_count": 1,
+              "holdings": [
+                {
+                  "close": 1600.0,
+                  "code": "600519",
+                  "cost": 1500.0,
+                  "currency": "CNY",
+                  "currency_symbol": "¥",
+                  "day_change": 200.0,
+                  "day_change_pct": 1.2658227848101267,
+                  "dividend_today": 0.0,
+                  "dividends_counted": 25.0,
+                  "name": "Kweichow Moutai",
+                  "no_trading": false,
+                  "previous_close": 1580.0,
+                  "session_date": "2026-10-10",
+                  "shares": 10,
+                  "shares_may_have_changed": false,
+                  "symbol": "sh600519",
+                  "total_gain": 1250.0,
+                  "total_gain_pct": 8.333333333333332
+                }
+              ],
+              "indices": [
+                {
+                  "change": 20.5,
+                  "change_pct": 0.625,
+                  "close": 3300.5,
+                  "code": "sh000001",
+                  "name": "SSE Composite",
+                  "previous_close": 3280.0,
+                  "session_date": "2026-10-10"
+                }
+              ],
+              "label": "A-shares",
+              "market_value": 16000.0,
+              "session_date": "2026-10-10",
+              "total_gain": 1250.0
+            },
+            {
+              "closed": {
+                "closed_date": "2026-10-10",
+                "closed_today": true,
+                "next_trading_day": "2026-10-12"
+              },
+              "costed_count": 1,
+              "currency": "USD",
+              "currency_symbol": "$",
+              "day_change": 27.5,
+              "day_change_pct": 2.5,
+              "holding_count": 1,
+              "holdings": [
+                {
+                  "close": 225.5,
+                  "code": "AAPL",
+                  "cost": 190.0,
+                  "currency": "USD",
+                  "currency_symbol": "$",
+                  "day_change": 27.5,
+                  "day_change_pct": 2.5,
+                  "dividend_today": 0.0,
+                  "dividends_counted": 0.0,
+                  "name": "Apple",
+                  "no_trading": false,
+                  "previous_close": 220.0,
+                  "session_date": "2026-10-10",
+                  "shares": 5,
+                  "shares_may_have_changed": false,
+                  "symbol": "usAAPL",
+                  "total_gain": 177.5,
+                  "total_gain_pct": 18.684210526315788
+                }
+              ],
+              "indices": [],
+              "label": "US stocks",
+              "market_value": 1127.5,
+              "session_date": "2026-10-10",
+              "total_gain": 177.5
+            }
+          ],
+          "type": "holdings"
+        }
+      ],
+      "calm": false,
+      "icon": "stocks",
+      "id": "section-7",
+      "index": 6,
+      "layout_hint": "column",
+      "note": "",
+      "number": 7,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 6,
+      "title": "Stocks",
+      "title_base": "Stocks",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "stocks"
+    },
+    {
+      "blocks": [
+        {
+          "items": [
+            {
+              "aired": "2026-10-10T23:00",
+              "aired_date": "2026-10-10",
+              "aired_label": "Sat, Oct 10 23:00",
+              "aired_time": "23:00",
+              "cover_url": "https://example.org/frieren.jpg",
+              "episode": "12",
+              "episode_local_title": "真正的勇者",
+              "episode_title": "A Real Hero",
+              "id": "anilist:12345",
+              "image": {
+                "alt": "Frieren cover",
+                "height": 400,
+                "small_src": "/media/thumb-v1/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                "small_width": 320,
+                "src": "/media/02bb330abe87bc637772a8c2c8b841b56581a811b671bc914692e8fc204827a2.webp",
+                "width": 600
+              },
+              "local_title": "葬送的芙莉莲",
+              "title": "Frieren"
+            }
+          ],
+          "type": "episodes"
+        }
+      ],
+      "calm": false,
+      "icon": "tv",
+      "id": "section-8",
+      "index": 7,
+      "layout_hint": "column",
+      "note": "",
+      "number": 8,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 6,
+      "title": "New episodes",
+      "title_base": "New episodes",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "anime"
+    },
+    {
+      "blocks": [
+        {
+          "items": [
+            {
+              "cover_url": "https://example.org/hk.jpg",
+              "discount_percent": 50,
+              "id": "steam:367520",
+              "image": null,
+              "name": "Hollow Knight",
+              "original_price": "£12.99",
+              "price": "£6.49",
+              "sale_ends": "2026-10-15T18:00",
+              "sale_ends_date": "2026-10-15",
+              "sale_ends_label": "Thu, Oct 15 18:00",
+              "sale_ends_time": "18:00"
+            }
+          ],
+          "type": "deals"
+        }
+      ],
+      "calm": false,
+      "icon": "tag",
+      "id": "section-9",
+      "index": 8,
+      "layout_hint": "column",
+      "note": "",
+      "number": 9,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 6,
+      "title": "Game sales",
+      "title_base": "Game sales",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "games"
+    },
+    {
+      "blocks": [
+        {
+          "available": true,
+          "counts": {
+            "finished": 4,
+            "habits": 2,
+            "ideas": 1
+          },
+          "href": "/letters/2026-10-05",
+          "is_previous_week": false,
+          "type": "letter",
+          "week": "2026-10-05"
+        }
+      ],
+      "calm": false,
+      "icon": "letters",
+      "id": "section-10",
+      "index": 9,
+      "layout_hint": "column",
+      "note": "",
+      "number": 10,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 6,
+      "title": "Weekly letter",
+      "title_base": "Weekly letter",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "letter"
+    },
+    {
+      "blocks": [
+        {
+          "sources": [
+            {
+              "label": "Guide",
+              "url": "https://example.org/guide"
+            }
+          ],
+          "text": "Steady focus today.",
+          "type": "p"
+        },
+        {
+          "items": [
+            "Pack umbrella",
+            "Review PR feedback"
+          ],
+          "type": "list"
+        },
+        {
+          "columns": [
+            "Metric",
+            "Target"
+          ],
+          "rows": [
+            [
+              "Latency",
+              "<16ms"
+            ],
+            [
+              "WASM",
+              "<2MB"
+            ]
+          ],
+          "type": "table"
+        }
+      ],
+      "calm": false,
+      "icon": "done",
+      "id": "section-11",
+      "index": 10,
+      "layout_hint": "column",
+      "note": "Desk note",
+      "number": 11,
+      "open_count": 0,
+      "open_count_label": "",
+      "rank": 4,
+      "title": "Today",
+      "title_base": "Today",
+      "title_date": null,
+      "title_date_human": null,
+      "type": "today"
+    }
+  ],
+  "state": "ready",
+  "status": null,
+  "timezone": "Europe/London",
+  "today": "2026-10-10",
+  "v": 2,
+  "week_days": [
+    {
+      "date": "2026-10-04",
+      "href": "/d/2026-10-04/gm",
+      "is_today": false,
+      "label": "Sun, Oct 4",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-05",
+      "href": "/d/2026-10-05/gm",
+      "is_today": false,
+      "label": "Mon, Oct 5",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-06",
+      "href": "/d/2026-10-06/gm",
+      "is_today": false,
+      "label": "Tue, Oct 6",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-07",
+      "href": "/d/2026-10-07/gm",
+      "is_today": false,
+      "label": "Wed, Oct 7",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-08",
+      "href": "/d/2026-10-08/gm",
+      "is_today": false,
+      "label": "Thu, Oct 8",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-09",
+      "href": "/d/2026-10-09/gm",
+      "is_today": false,
+      "label": "Fri, Oct 9",
+      "ready": false,
+      "selected": false
+    },
+    {
+      "date": "2026-10-10",
+      "href": "/gm",
+      "is_today": true,
+      "label": "Sat, Oct 10",
+      "ready": true,
+      "selected": true
+    }
+  ]
+}
