@@ -1,0 +1,26 @@
+[package]
+name = "gm_schedule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GoodMorning Schedule Week & Day Rune view with optimistic task ticks, spring reordering, and Undo"
+
+[features]
+default = []
+# Enable embedded assets and Rune headless tooling for offscreen 2x HiDPI preview renders.
+tooling = ["gm_ui/embedded-assets", "gm_ui/tooling", "rune/tooling"]
+
+[dependencies]
+gm_core = { path = "../gm_core" }
+gm_ui = { path = "../gm_ui", default-features = false }
+rune = { workspace = true }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dev-dependencies]
+gm_ui = { path = "../gm_ui", features = ["embedded-assets", "headless"] }
+serde_json = { workspace = true }
+
+[[example]]
+name = "schedule_preview"
+path = "examples/schedule_preview.rs"
+required-features = ["tooling"]
