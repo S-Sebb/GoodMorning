@@ -3,7 +3,7 @@
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_spike \
-//!     --features tooling --example preview -- /home/tony/t3-apps/GoodMorning/scratch/phase0-preview
+//!     --features tooling --example preview -- "$OUT_DIR"
 
 use std::path::{Path, PathBuf};
 

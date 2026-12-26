@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>GoodMorning — Phase 0 Rune Web WASM Spike</title>
-  <!-- Preload first-frame WOFF2 font in parallel with app_bg.wasm -->
+  <!-- Preload first-frame WOFF2 font in parallel with gm_spike_bg.wasm -->
   <link rel="preload" as="font" type="font/woff2" href="./fonts/pixelify-sans.woff2" crossorigin />
   <style>
     :root {
@@ -65,11 +65,12 @@
 <body>
   <div id="spike-banner" hidden role="alert"></div>
 
-  <!-- Minimal host-page bridge controls for file upload & clipboard image paste smoke testing -->
+  <!-- Minimal host-page bridge controls for binary upload & clipboard image paste smoke testing -->
   <div id="spike-hud" aria-label="Phase 0 Web Bridge Controls">
     <span id="spike-renderer">Renderer: WebGPU (auto CPU fallback)</span>
+    <span id="spike-upload-status"></span>
     <input id="spike-file-input" type="file" accept="image/*" hidden />
-    <button id="spike-upload-btn" type="button">Test File Bridge</button>
+    <button id="spike-upload-btn" type="button">Upload File</button>
   </div>
 
   <script type="module">
@@ -81,6 +82,7 @@
     }
 
     const banner = document.getElementById('spike-banner');
+    const uploadStatus = document.getElementById('spike-upload-status');
     const showBanner = (msg) => {
       banner.textContent = msg;
       banner.hidden = false;
@@ -97,13 +99,58 @@
       showBanner(`Rune panicked during ${phase || 'frame'}: ${message || 'unknown error'}`);
     });
 
-    // Boot wasm-bindgen output produced from:
-    //   cargo build --manifest-path rust/Cargo.toml -p gm_spike \
-    //     --target wasm32-unknown-unknown --profile wasm-size --no-default-features
-    //   wasm-bindgen --target web --out-dir dist target/wasm32-unknown-unknown/wasm-size/gm_spike.wasm
+    async function resolveCsrfToken() {
+      const meta = document.querySelector('meta[name="briefing-csrf"]');
+      if (meta && meta.content && meta.content.trim()) return meta.content.trim();
+      if (typeof window.__GM_CSRF__ === 'string' && window.__GM_CSRF__.trim()) {
+        return window.__GM_CSRF__.trim();
+      }
+      const res = await fetch('/api/ui/bootstrap', {
+        method: 'GET',
+        mode: 'same-origin',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error(`bootstrap HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || typeof data.csrf !== 'string' || !data.csrf) {
+        throw new Error('bootstrap response missing csrf');
+      }
+      window.__GM_CSRF__ = data.csrf;
+      return data.csrf;
+    }
+
+    function makeUploadId() {
+      if (crypto && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID().replaceAll('-', '').toLowerCase();
+      }
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    // Boot staged wasm-bindgen output produced by:
+    //   python3 rust/scripts/stage_web_spike.py --out rust/web-dist
     async function boot() {
       const mod = await import('./gm_spike.js');
       await mod.default();
+      window.__gmSpikeBridge = mod;
+
+      async function handleUpload(file) {
+        const meta = mod.gm_bridge_describe_file(file);
+        uploadStatus.textContent = `Uploading ${file.name}…`;
+        try {
+          const csrf = await resolveCsrfToken();
+          const uploadId = makeUploadId();
+          const body = await mod.gm_bridge_upload_file(uploadId, file.name, csrf, file);
+          uploadStatus.textContent = `Uploaded ${file.name} (${uploadId.slice(0, 8)}…)`;
+          console.info('[gm_spike] uploaded:', meta, body);
+        } catch (err) {
+          uploadStatus.textContent = `Upload failed: ${err}`;
+          console.error('[gm_spike] upload failed:', err);
+        }
+      }
 
       const fileInput = document.getElementById('spike-file-input');
       const uploadBtn = document.getElementById('spike-upload-btn');
@@ -112,20 +159,17 @@
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files && fileInput.files[0];
         if (!file) return;
-        const meta = mod.gm_bridge_describe_file(file);
-        console.info('[gm_spike] file selected:', meta);
-        // Same-origin multipart upload (credentials: "include" + X-Briefing-CSRF):
-        // await mod.gm_bridge_upload_file('/api/chat/upload', csrfToken, file.name, file);
+        await handleUpload(file);
       });
 
-      window.addEventListener('paste', (event) => {
+      window.addEventListener('paste', async (event) => {
         const items = event.clipboardData && event.clipboardData.items;
         if (!items) return;
         for (const item of items) {
           if (item.kind === 'file' && item.type.startsWith('image/')) {
             const file = item.getAsFile();
             if (file) {
-              console.info('[gm_spike] pasted image:', mod.gm_bridge_describe_file(file));
+              await handleUpload(file);
             }
           }
         }

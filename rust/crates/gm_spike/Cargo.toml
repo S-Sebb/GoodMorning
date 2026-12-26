@@ -43,13 +43,15 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Blob",
     "Document",
+    "Element",
     "File",
     "FileList",
-    "FormData",
     "Headers",
     "HtmlInputElement",
+    "RequestCache",
     "RequestCredentials",
     "RequestInit",
+    "RequestMode",
     "Response",
     "Window",
 ] }

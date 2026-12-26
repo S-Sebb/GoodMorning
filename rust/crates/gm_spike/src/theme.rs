@@ -189,6 +189,8 @@ impl Palette {
                 wash: rgb_hex(0xF1E4D4),
                 ink: rgb_hex(0x554032),
                 muted: rgb_hex(0x7D6858),
+                // Intentionally matches CSS `--accent-fill` (#8a6247) used for filled buttons
+                // in `assets/web/color-schemes.css` (whereas `--accent` for hairlines is #987052).
                 accent: rgb_hex(0x8A6247),
                 accent_ink: rgb_hex(0xFFFBF5),
                 line: rgb_hex(0xE0CBB8),
