@@ -1,10 +1,12 @@
 //! GoodMorning Rune UI Design System Gallery (`gm_ui`).
 //!
-//! Renders 2× HiDPI showcase PNGs covering the full GoodMorning design system (buttons, switches,
-//! segmented controls, filter pills, action chips, bento cards, collapsible sections, progress
-//! bars, toast banners, input boxes, loading skeletons, 54-frame APNG desk art, nearest-filtered
-//! pixel icons, SVGs, WebP clouds, and `rune-kit::Markdown`) into an output directory passed as
-//! CLI argument 1 (defaults to `$TMPDIR/gm-ui-gallery`).
+//! Renders 6 crisp 2× HiDPI showcase PNGs covering the full GoodMorning design system (buttons,
+//! switches, segmented controls, filter pills, action chips, bento cards, collapsible sections,
+//! progress bars, toast banners, input boxes, loading skeletons, 54-frame APNG desk art,
+//! nearest-filtered pixel icons, SVGs, WebP clouds, `rune-kit::Markdown`, Pixel Night contrast,
+//! and an interactive state matrix showing Default, Hover, Pressed, Keyboard Focus Ring, and
+//! Disabled states side-by-side) into an output directory passed as CLI argument 1 (defaults to
+//! `$TMPDIR/gm-ui-gallery`).
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_ui \
@@ -17,10 +19,12 @@ use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, SceneKind, StyleKind, Theme};
 use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, BentoCard, ButtonIcon, ButtonKind, CollapsibleSection,
-    FilterPill, LoadingSkeleton, ProgressBar, SegmentOption, SegmentedControl, TactileButton,
-    TactileSwitch, TextInputBox, ToastBanner,
+    FilterPill, LoadingSkeleton, ProgressBar, SegmentOption, SegmentedControl, SurfaceCard,
+    TactileButton, TactileSwitch, TextInputBox, ToastBanner,
 };
-use rune::{App, AppSpec, Cx, El, ImageFilter, SurfaceFit, TextEdit, col, el, row, spacer, text};
+use rune::{
+    App, AppSpec, Cx, El, ImageFilter, Key, SurfaceFit, TextEdit, col, el, row, spacer, text,
+};
 use rune_kit::Markdown;
 
 const MD_EN: &str = "\
@@ -144,9 +148,15 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
         } else {
             reg.svg_icon(SvgIcon::Morning)
         };
+        let mut icon = ButtonIcon::smooth(icon_img.pixels(), 16.0);
+        // On light primary buttons (e.g. Starry Night's soft lavender `#B8C9F4` key), tint the
+        // moon icon to `t.key_ink` so it has crisp dark contrast instead of blending in.
+        if s.is_night && gm_ui::theme::relative_luminance(t.key) > 0.35 {
+            icon = icon.tint(t.key_ink);
+        }
         TactileButton::new("gal-primary", l.pick("Primary", "主操作"), &t, l)
             .kind(ButtonKind::Primary)
-            .icon(ButtonIcon::smooth(icon_img.pixels(), 16.0))
+            .icon(icon)
             .build(|_: &mut GalleryState| {})
     } else {
         TactileButton::new("gal-primary", l.pick("Primary", "主操作"), &t, l)
@@ -403,10 +413,17 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
             )
             .radius(if t.is_pixel() { 0.0 } else { 10.0 })
             .clip_rounded(if t.is_pixel() { 0.0 } else { 10.0 })
-            .child(if s.is_night {
-                assets::smooth_image_el(reg.scene_starry.pixels(), SurfaceFit::Fill)
-            } else {
-                assets::smooth_image_el(reg.morning_clouds.pixels(), SurfaceFit::Fill)
+            .child(match t.scene {
+                SceneKind::GrassBlockNight => {
+                    assets::pixel_image_el(reg.scene_grass_block_night.pixels(), SurfaceFit::Fill)
+                }
+                SceneKind::GrassBlockDay => {
+                    assets::pixel_image_el(reg.scene_grass_block_day.pixels(), SurfaceFit::Fill)
+                }
+                _ if s.is_night => {
+                    assets::smooth_image_el(reg.scene_starry.pixels(), SurfaceFit::Fill)
+                }
+                _ => assets::smooth_image_el(reg.morning_clouds.pixels(), SurfaceFit::Fill),
             });
 
         row()
@@ -441,7 +458,12 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                             .gap(6.0)
                             .child(
                                 el().size(14.0, 14.0)
-                                    .fill(t.chart.temp_line)
+                                    .fill(t.chart.temp_warm)
+                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
+                            )
+                            .child(
+                                el().size(14.0, 14.0)
+                                    .fill(t.chart.temp_cool)
                                     .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
                             )
                             .child(
@@ -592,12 +614,14 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                 );
             }
             SceneKind::MorningSky => {
+                // Smooth bottom mask fade into `t.canvas` so there is zero hard horizontal seam.
                 root = root.child(
                     el().a11y_hidden()
                         .pin(Some(0.0), Some(0.0), Some(0.0), None)
                         .w_full()
-                        .h(260.0)
+                        .h(340.0)
                         .opacity(0.45)
+                        .mask_fade_y(0.0, 150.0)
                         .pixels_fit(reg.morning_clouds.pixels(), SurfaceFit::Fill)
                         .image_filter(ImageFilter::Linear),
                 );
@@ -607,6 +631,161 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
     }
 
     root.child(foreground)
+}
+
+// ---------------------------------------------------------------------------
+// Interaction States Matrix Showcase (`gallery-interaction-states.png`)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct StatesStripState;
+
+fn states_panel(title: &str, eyebrow: &str, t: Theme, key_prefix: &str) -> El {
+    let l = Locale::En;
+    let state_col = |heading: &str, child: El| {
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .child(text(heading).font(t.font_eyebrow(l)).color(t.muted))
+            .child(child)
+    };
+
+    let row_buttons = row()
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .child(state_col(
+            "DEFAULT",
+            TactileButton::new(&format!("{key_prefix}-default"), "Save", &t, l)
+                .kind(ButtonKind::Primary)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "HOVER",
+            TactileButton::new(&format!("{key_prefix}-hover"), "Save", &t, l)
+                .kind(ButtonKind::Primary)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "PRESSED",
+            TactileButton::new(&format!("{key_prefix}-pressed"), "Save", &t, l)
+                .kind(ButtonKind::Primary)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "FOCUS RING",
+            TactileButton::new(&format!("{key_prefix}-focus"), "Save", &t, l)
+                .kind(ButtonKind::Primary)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "DISABLED",
+            TactileButton::new(&format!("{key_prefix}-disabled"), "Save", &t, l)
+                .kind(ButtonKind::Primary)
+                .enabled(false)
+                .build(|_: &mut StatesStripState| {}),
+        ));
+
+    let row_secondary = row()
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .child(state_col(
+            "SECONDARY",
+            TactileButton::new(&format!("{key_prefix}-sec"), "Cancel", &t, l)
+                .kind(ButtonKind::Secondary)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "DANGER",
+            TactileButton::new(&format!("{key_prefix}-dan"), "Delete", &t, l)
+                .kind(ButtonKind::Danger)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "SWITCH ON",
+            TactileSwitch::new(&format!("{key_prefix}-sw-on"), "On", true, &t)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "SWITCH OFF",
+            TactileSwitch::new(&format!("{key_prefix}-sw-off"), "Off", false, &t)
+                .build(|_: &mut StatesStripState| {}),
+        ))
+        .child(state_col(
+            "DISABLED SEC",
+            TactileButton::new(&format!("{key_prefix}-sec-dis"), "Cancel", &t, l)
+                .kind(ButtonKind::Secondary)
+                .enabled(false)
+                .build(|_: &mut StatesStripState| {}),
+        ));
+
+    let inner = SurfaceCard::new(&t)
+        .padding(18.0)
+        .gap(16.0)
+        .build_with(
+            col()
+                .w_full()
+                .gap(14.0)
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text(eyebrow).font(t.font_eyebrow(l)).color(t.muted))
+                        .child(text(title).font(t.font_heading(l, 17.0)).color(t.ink)),
+                )
+                .child(row_buttons)
+                .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
+                .child(row_secondary),
+        )
+        .w_full();
+
+    col().w_full().padding(16.0).fill(t.canvas).child(inner)
+}
+
+fn states_view(_s: &StatesStripState, _cx: &mut Cx<StatesStripState>) -> El {
+    let soft = Theme::resolve(
+        StyleKind::Soft,
+        DayScheme::MorningSky,
+        NightScheme::Starry,
+        false,
+    );
+    let pixel = Theme::resolve(
+        StyleKind::Pixel,
+        DayScheme::Picnic,
+        NightScheme::Picnic,
+        false,
+    );
+    let pixel_night = Theme::resolve(
+        StyleKind::Pixel,
+        DayScheme::GrassBlock,
+        NightScheme::GrassBlock,
+        true,
+    );
+
+    col()
+        .w_full()
+        .h_full()
+        .fill(pixel_night.canvas)
+        .child(states_panel(
+            "Soft Chrome · Morning Sky Day",
+            "INTERACTION STATES (SOFT)",
+            soft,
+            "st-soft",
+        ))
+        .child(states_panel(
+            "Pixel Chrome · Picnic Day",
+            "INTERACTION STATES (PIXEL DAY)",
+            pixel,
+            "st-px",
+        ))
+        .child(states_panel(
+            "Pixel Chrome · Grass Block Night (Gold Focus Ring + Purple Keycap)",
+            "INTERACTION STATES (PIXEL NIGHT)",
+            pixel_night,
+            "st-pxn",
+        ))
 }
 
 fn render_gallery(
@@ -652,6 +831,107 @@ fn render_gallery(
     println!("rendered {} ({w}x{h}, {bytes} bytes)", out_path.display());
 }
 
+fn blit_key_region(
+    dst: &mut rune::tooling::RgbaFrame,
+    src: &rune::tooling::RgbaFrame,
+    rect: [f32; 4],
+    scale: f32,
+    pad_pt: f32,
+) {
+    let x0 = (((rect[0] - pad_pt).max(0.0)) * scale).floor() as u32;
+    let y0 = (((rect[1] - pad_pt).max(0.0)) * scale).floor() as u32;
+    let x1 = (((rect[0] + rect[2] + pad_pt) * scale).ceil() as u32).min(dst.width);
+    let y1 = (((rect[1] + rect[3] + pad_pt) * scale).ceil() as u32).min(dst.height);
+    let stride = dst.width as usize;
+    for y in y0.min(dst.height)..y1 {
+        let row_start = (y as usize * stride + x0.min(dst.width) as usize) * 4;
+        let row_end = (y as usize * stride + x1 as usize) * 4;
+        dst.bytes[row_start..row_end].copy_from_slice(&src.bytes[row_start..row_end]);
+    }
+}
+
+fn render_interaction_states(out_dir: &Path, filename: &str) {
+    // Capture a neutral baseline, then drive REAL Rune pointer hover, pointer-down press, and
+    // keyboard Tab focus on each theme's respective column and blit the live button regions so
+    // every column authentically displays its rendered Rune interaction state simultaneously.
+    let size = (1080.0, 822.0);
+    let scale = 2.0_f32;
+    let mut spec = AppSpec::new(
+        "GoodMorning Interaction States",
+        size,
+        StatesStripState::default,
+        states_view,
+    );
+    assets::apply_spec_fonts(&mut spec);
+    let app = App::new(spec);
+    let mut harness = UiTestHarness::new(
+        app,
+        HarnessConfig::default()
+            .size(size.0, size.1)
+            .scale(scale)
+            .dark(false),
+    )
+    .expect("create states harness");
+    harness.settle(12);
+
+    let mut composite = harness.capture_rgba().expect("capture neutral states RGBA");
+
+    for prefix in ["st-soft", "st-px", "st-pxn"] {
+        let hover_key = format!("{prefix}-hover");
+        let pressed_key = format!("{prefix}-pressed");
+        let focus_key = format!("{prefix}-focus");
+
+        // 1. Live Hover
+        harness.hover_by_key(&hover_key);
+        harness.step_ms(90.0);
+        if let Some((rect, _)) = harness.presented(&hover_key) {
+            let frame = harness.capture_rgba().expect("capture hover RGBA");
+            blit_key_region(&mut composite, &frame, rect, scale, 10.0);
+        }
+
+        // 2. Live Pressed (2pt downward travel + press brightness)
+        harness.pointer_down_on_key(&pressed_key);
+        harness.step_ms(90.0);
+        if let Some((rect, _)) = harness.presented(&pressed_key) {
+            let frame = harness.capture_rgba().expect("capture pressed RGBA");
+            blit_key_region(&mut composite, &frame, rect, scale, 12.0);
+        }
+        harness.runtime_mut().pointer_up(0.0, 0.0);
+        harness.runtime_mut().pointer_move(0.0, 0.0);
+        harness.step_ms(90.0);
+
+        // 3. Live Keyboard Focus Ring (Tab-driven so Rune displays `.focus_ring`)
+        for _ in 0..48 {
+            harness.press_key(Key::Tab);
+            let focused = harness
+                .runtime()
+                .elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some(focus_key.as_str()));
+            if focused {
+                break;
+            }
+        }
+        harness.step_ms(90.0);
+        if let Some((rect, _)) = harness.presented(&focus_key) {
+            let frame = harness.capture_rgba().expect("capture focus RGBA");
+            blit_key_region(&mut composite, &frame, rect, scale, 14.0);
+        }
+    }
+
+    let png = rune::encode_png_rgba8(composite.width, composite.height, &composite.bytes)
+        .expect("encode states PNG");
+    let out_path = out_dir.join(filename);
+    std::fs::write(&out_path, &png).expect("write states PNG");
+    println!(
+        "rendered {} ({}x{}, {} bytes)",
+        out_path.display(),
+        composite.width,
+        composite.height,
+        png.len()
+    );
+}
+
 fn main() {
     let out_dir = std::env::args()
         .nth(1)
@@ -695,4 +975,14 @@ fn main() {
         false,
         Locale::En,
     );
+    render_gallery(
+        &out_dir,
+        "gallery-pixel-grass-block-night-en.png",
+        StyleKind::Pixel,
+        DayScheme::GrassBlock,
+        NightScheme::GrassBlock,
+        true,
+        Locale::En,
+    );
+    render_interaction_states(&out_dir, "gallery-interaction-states.png");
 }

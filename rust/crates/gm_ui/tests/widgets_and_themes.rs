@@ -1,5 +1,5 @@
-//! Comprehensive headless UI, interaction, theme, asset, and reduced-motion test suite for
-//! `gm_ui` (Phase 2B).
+//! Comprehensive headless UI, interaction, modal trap, entrance animation, theme, asset, and
+//! reduced-motion test suite for `gm_ui` (Phase 2B).
 
 use gm_ui::assets::{self, AssetRegistry, PixelIcon, SvgIcon};
 use gm_ui::testing::{HarnessConfig, PixelRect, UiTestHarness, assert_region_pixels_differ};
@@ -104,7 +104,10 @@ fn kitchen_sink_view(s: &KitchenSinkState, cx: &mut Cx<KitchenSinkState>) -> El 
             TactileButton::new("ks-btn-primary", "Save", &theme, l)
                 .kind(ButtonKind::Primary)
                 .reduced_motion(reduced)
-                .build(|st: &mut KitchenSinkState| st.primary_clicks += 1),
+                .build(|st: &mut KitchenSinkState| {
+                    st.primary_clicks += 1;
+                    st.toast_visible = true;
+                }),
         )
         .child(
             TactileButton::new("ks-btn-danger", "Delete", &theme, l)
@@ -282,15 +285,30 @@ fn kitchen_sink_view(s: &KitchenSinkState, cx: &mut Cx<KitchenSinkState>) -> El 
             .child(el().grow(1.0).min_w(0.0).child(right_col))
     };
 
-    let mut page_content = col()
+    let page_content = col()
         .w_full()
         .padding(if narrow { 12.0 } else { 18.0 })
         .gap(12.0)
         .child(header)
         .child(body);
 
+    let mut root = el()
+        .key("ks-root")
+        .w_full()
+        .h_full()
+        .fill(theme.canvas)
+        .child(
+            ThemedScrollPane::new("ks-scroll", &theme)
+                .show_scrollbar(!narrow)
+                .build(page_content),
+        );
+
+    let mut toast_slot = el()
+        .key("ks-toast-slot")
+        .pin(Some(16.0), None, Some(16.0), Some(16.0))
+        .max_w(480.0);
     if s.toast_visible {
-        page_content = page_content.child(
+        toast_slot = toast_slot.child(
             ToastBanner::new("ks-toast", "Task completed: Morning stretch", &theme, l)
                 .tone(BadgeTone::Success)
                 .action("Undo")
@@ -304,17 +322,7 @@ fn kitchen_sink_view(s: &KitchenSinkState, cx: &mut Cx<KitchenSinkState>) -> El 
                 ),
         );
     }
-
-    let mut root = el()
-        .key("ks-root")
-        .w_full()
-        .h_full()
-        .fill(theme.canvas)
-        .child(
-            ThemedScrollPane::new("ks-scroll", &theme)
-                .show_scrollbar(!narrow)
-                .build(page_content),
-        );
+    root = root.child(toast_slot);
 
     if s.hover_hint_visible {
         root = root.child(
@@ -327,6 +335,7 @@ fn kitchen_sink_view(s: &KitchenSinkState, cx: &mut Cx<KitchenSinkState>) -> El 
     if s.drawer_open {
         root = root.child(
             DrawerSheet::new("ks-drawer", "Quick Chat", &theme, l)
+                .focus_return("ks-btn-drawer")
                 .reduced_motion(reduced)
                 .build(
                     |st: &mut KitchenSinkState| st.drawer_open = false,
@@ -398,7 +407,7 @@ fn all_12_themes_soft_and_pixel_render_without_overflow_or_panic() {
 }
 
 #[test]
-fn tactile_widgets_state_toggling_keyboard_and_a11y_semantics() {
+fn tactile_widgets_state_toggling_roving_focus_modal_trap_and_style_switch() {
     let mut h = UiTestHarness::layout_only(
         build_kitchen_sink(KitchenSinkState::default(), (1024.0, 720.0)),
         HarnessConfig::default().size(1024.0, 720.0),
@@ -426,7 +435,8 @@ fn tactile_widgets_state_toggling_keyboard_and_a11y_semantics() {
         .expect("switch node");
     assert_eq!(sw_after.toggled, Some(Toggled::True));
 
-    // 3. SegmentedControl: click + ArrowRight/ArrowLeft keyboard navigation
+    // 3. SegmentedControl true roving focus: Tab enters once at active segment, Left/Right rove
+    //    focus AND auto-activate selection cleanly.
     assert_eq!(h.state().style, StyleKind::Soft);
     h.click_by_key("ks-style-seg-1");
     assert_eq!(h.state().style, StyleKind::Pixel);
@@ -473,7 +483,9 @@ fn tactile_widgets_state_toggling_keyboard_and_a11y_semantics() {
     h.settle(20);
     assert!(h.presented("ks-toast").is_none());
 
-    // 7. DrawerSheet open, Escape close, reopen, and Close button
+    // 7. DrawerSheet true modal trap:
+    //    (a) Opening via button -> pressing Escape IMMEDIATELY (without clicking inside drawer!)
+    //        must close the drawer cleanly.
     h.click_by_key("ks-btn-drawer");
     h.settle(20);
     assert!(h.state().drawer_open);
@@ -482,12 +494,45 @@ fn tactile_widgets_state_toggling_keyboard_and_a11y_semantics() {
         h.find_by_role_and_name(Role::Dialog, "Quick Chat")
             .is_some()
     );
-    h.click_by_key("ks-drawer-close");
+
+    //    (b) Background button MUST be inert while drawer is open (pointer click at its coords
+    //        dismisses outside-click modal instead of firing background `Save`, and a11y click
+    //        cannot invoke the inert background button!).
+    let clicks_before_modal = h.state().primary_clicks;
+    assert!(
+        !h.a11y_click("ks-btn-primary"),
+        "inert background button must reject a11y actions while modal drawer is open"
+    );
+    assert_eq!(h.state().primary_clicks, clicks_before_modal);
+
+    //    (c) Immediate Escape closes the modal drawer without clicking inside first!
+    h.press_key(Key::Escape);
     h.settle(20);
-    assert!(!h.state().drawer_open);
+    assert!(
+        !h.state().drawer_open,
+        "Escape must close DrawerSheet immediately after opening"
+    );
     assert!(h.presented("ks-drawer").is_none());
 
-    // 8. TextInputBox CJK IME commit, submit, and Escape blur
+    //    (d) Reopen and verify clicking outside over a background button dismisses the modal
+    //        WITHOUT activating the background button!
+    let (save_x, save_y) = h.find_key("ks-btn-primary").expect("save button coords");
+    h.click_by_key("ks-btn-drawer");
+    h.settle(20);
+    assert!(h.state().drawer_open);
+    h.click_point(save_x, save_y);
+    h.settle(20);
+    assert!(
+        !h.state().drawer_open,
+        "outside click must dismiss modal drawer"
+    );
+    assert_eq!(
+        h.state().primary_clicks,
+        clicks_before_modal,
+        "clicking over background Save while modal is open must NOT fire Save"
+    );
+
+    // 8. TextInputBox CJK IME commit + live Soft <-> Pixel switch preserves focus & editor state!
     h.click_by_key("ks-input");
     assert!(h.has_focus());
     h.ime(Ime::Enabled);
@@ -495,12 +540,98 @@ fn tactile_widgets_state_toggling_keyboard_and_a11y_semantics() {
     assert!(h.state().composer.is_composing());
     h.ime(Ime::Commit("早安计划".into()));
     assert_eq!(h.state().composer.text, "早安计划");
+
+    // Flip Soft <-> Pixel while input is focused -> keyed card wrapper preserves focus & text!
+    h.update(|st, _| st.style = StyleKind::Soft);
+    h.step_frames(1);
+    assert!(
+        h.has_focus(),
+        "live Pixel -> Soft switch must preserve nested TextInputBox focus without remounting"
+    );
+    assert_eq!(h.state().composer.text, "早安计划");
+
     h.press_key(Key::Escape);
     assert!(!h.has_focus(), "Escape must blur TextInputBox");
     h.click_by_key("ks-send");
     assert_eq!(
         h.state().submitted.last().map(String::as_str),
         Some("早安计划")
+    );
+}
+
+#[test]
+fn entrance_animations_run_intermediate_frames_when_motion_enabled() {
+    // Start with toast hidden so we can mount CollapsibleSection, ToastBanner, and DrawerSheet
+    // dynamically with `reduced_motion = false` and verify entrance transitions actually animate!
+    let initial = KitchenSinkState {
+        toast_visible: false,
+        section_open: false,
+        drawer_open: false,
+        ..KitchenSinkState::default()
+    };
+    let mut h = UiTestHarness::layout_only(
+        build_kitchen_sink(initial, (1024.0, 720.0)),
+        HarnessConfig::default()
+            .size(1024.0, 720.0)
+            .reduced_motion(false),
+    );
+    h.settle(15);
+
+    // 1. CollapsibleSection (`inline_reveal`): slides upward across intermediate frames before settling.
+    assert!(h.a11y_click("ks-collapsible-toggle"));
+    let (col_f1, _) = h
+        .presented("ks-collapsible-body")
+        .expect("collapsible body mounted");
+    assert!(
+        h.is_animating(),
+        "CollapsibleSection inline_reveal must animate when reduced_motion is false"
+    );
+    let col_frames = h.settle(60);
+    let (col_settled, _) = h
+        .presented("ks-collapsible-body")
+        .expect("collapsible body settled");
+    assert!(
+        col_frames >= 2 && (col_f1[1] - col_settled[1]).abs() > 0.5,
+        "CollapsibleSection should travel vertically during inline_reveal (f1={}, settled={}, frames={col_frames})",
+        col_f1[1],
+        col_settled[1]
+    );
+
+    // 2. ToastBanner (`toast_pop`): triggered interactively by clicking Save, rises & scales at
+    //    solid 100% opacity across intermediate frames before settling.
+    assert!(h.a11y_click("ks-btn-primary"));
+    let (toast_f1, toast_op_f1) = h.presented("ks-toast").expect("toast mounted");
+    assert!(
+        (toast_op_f1 - 1.0).abs() < 1e-3,
+        "toast_pop must enter at solid 100% opacity (got {toast_op_f1})"
+    );
+    assert!(
+        h.is_animating(),
+        "ToastBanner toast_pop must animate when reduced_motion is false"
+    );
+    let toast_frames = h.settle(60);
+    let (toast_settled, _) = h.presented("ks-toast").expect("toast settled");
+    assert!(
+        toast_frames >= 2 && (toast_f1[1] - toast_settled[1]).abs() > 0.5,
+        "ToastBanner should travel upward during toast_pop (f1={}, settled={}, frames={toast_frames})",
+        toast_f1[1],
+        toast_settled[1]
+    );
+
+    // 3. DrawerSheet (`drawer_rise`): rises upward across intermediate frames before settling.
+    assert!(h.a11y_click("ks-btn-drawer"));
+    let (drawer_f1, _) = h.presented("ks-drawer").expect("drawer mounted");
+    assert!(
+        h.is_animating(),
+        "DrawerSheet drawer_rise must animate when reduced_motion is false"
+    );
+    let drawer_frames = h.settle(60);
+    let (drawer_settled, _) = h.presented("ks-drawer").expect("drawer settled");
+    assert!(
+        drawer_frames >= 2 && drawer_f1[1] > drawer_settled[1] + 0.5,
+        "DrawerSheet should rise upward during drawer_rise (f1={}, settled={}, frames={drawer_frames})",
+        drawer_f1[1],
+        drawer_settled[1]
     );
 }
 
@@ -626,7 +757,7 @@ fn narrow_390x844_phone_layout_stacks_with_zero_horizontal_overflow() {
 }
 
 #[test]
-fn tactile_button_press_offset_and_visual_feedback_render_distinct_pixels() {
+fn tactile_button_press_offset_shifts_presented_rect_and_pixels_from_hover_state() {
     let state = KitchenSinkState {
         style: StyleKind::Pixel,
         day: DayScheme::Picnic,
@@ -639,34 +770,48 @@ fn tactile_button_press_offset_and_visual_feedback_render_distinct_pixels() {
     .expect("create GPU/llvmpipe UiTestHarness");
     h.settle(12);
 
-    let (btn_rect, _) = h
+    // Hover the button FIRST and let hover settle so the "before" frame already includes hover
+    // brightening — ensuring the press diff isolates downward `press_offset(0, 2)` + press state.
+    h.hover_by_key("ks-btn-primary");
+    h.settle(15);
+    let (hovered_rect, _) = h
         .presented("ks-btn-primary")
-        .expect("primary button presented");
-    let before = h.capture_rgba().expect("capture resting frame");
+        .expect("hovered primary button presented");
+    let hovered_frame = h.capture_rgba().expect("capture hovered frame");
 
-    // Hold pointer down on the primary button and step 60ms so PRESS_DOWN travel (0, +2pt) &
-    // press_brightness(0.94) take visible effect.
+    // Hold pointer down and advance 60ms (`PRESS_DOWN` is 50ms ease-out).
     h.pointer_down_on_key("ks-btn-primary");
     h.step_ms(60.0);
-    let pressed = h.capture_rgba().expect("capture pressed frame");
+    let (pressed_rect, _) = h
+        .presented("ks-btn-primary")
+        .expect("pressed primary button presented");
+    let pressed_frame = h.capture_rgba().expect("capture pressed frame");
+
+    // Verify downward press travel (`press_offset(0.0, 2.0)`) shifted the presented Y coordinate!
+    assert!(
+        pressed_rect[1] >= hovered_rect[1] + 1.5,
+        "holding pointer down must shift button downward via press_offset (hovered_y={}, pressed_y={})",
+        hovered_rect[1],
+        pressed_rect[1]
+    );
 
     let region = PixelRect::from_logical(
         [
-            btn_rect[0] - 4.0,
-            btn_rect[1] - 4.0,
-            btn_rect[2] + 8.0,
-            btn_rect[3] + 8.0,
+            hovered_rect[0] - 4.0,
+            hovered_rect[1] - 4.0,
+            hovered_rect[2] + 8.0,
+            hovered_rect[3] + 10.0,
         ],
         1.0,
     );
-    assert_region_pixels_differ(&before, &pressed, region, 40);
+    assert_region_pixels_differ(&hovered_frame, &pressed_frame, region, 40);
 
     h.pointer_up_on_key("ks-btn-primary");
     assert_eq!(h.state().primary_clicks, 1);
 }
 
 #[test]
-fn asset_registry_decodes_54f_apng_webp_clouds_svg_and_nearest_icons() {
+fn asset_registry_decodes_54f_apng_webp_clouds_all_scenes_svg_and_nearest_icons() {
     let reg = AssetRegistry::load(std::sync::Arc::new(|| {}), "");
     reg.wait_ready();
 
@@ -693,6 +838,18 @@ fn asset_registry_decodes_54f_apng_webp_clouds_svg_and_nearest_icons() {
         .expect("SVG icon decoded");
     assert!(svg_sz[0] > 0 && svg_sz[1] > 0);
 
-    let starry_sz = reg.scene_starry.size().expect("starry-sky.svg decoded");
-    assert!(starry_sz[0] > 0 && starry_sz[1] > 0);
+    for (name, img) in [
+        ("first-light.svg", &reg.scene_first_light),
+        ("starry-sky.svg", &reg.scene_starry),
+        ("city-lights.svg", &reg.scene_city_lights),
+        ("grass-block-day.svg", &reg.scene_grass_block_day),
+        ("grass-block-night.svg", &reg.scene_grass_block_night),
+        ("picnic-day.svg", &reg.scene_picnic_day),
+        ("picnic-night.svg", &reg.scene_picnic_night),
+    ] {
+        let sz = img
+            .size()
+            .unwrap_or_else(|| panic!("{name} must decode cleanly"));
+        assert!(sz[0] > 0 && sz[1] > 0, "{name} has zero size: {sz:?}");
+    }
 }

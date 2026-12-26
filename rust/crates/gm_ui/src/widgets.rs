@@ -8,11 +8,12 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_4;
 use std::rc::Rc;
 
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, Drag, El, ImageFilter, Key, KeyEvent, Live, LiveRegion, Orientation, Phase,
+    Color, Cursor, Drag, El, FocusGroupAxis, ImageFilter, Live, LiveRegion, Orientation, Phase,
     Pixels, ScrollPos, ScrollSpec, SurfaceFit, TextEdit, Tx, child_path, col, el, row,
     runtime_slot, spacer, text, text_input,
 };
@@ -21,12 +22,12 @@ use crate::motion::{self, SlideDirection};
 use crate::theme::{Locale, StyleKind, Theme};
 
 // ---------------------------------------------------------------------------
-// Core Pixel Notched 3D-Bevel Frame Primitive (SebChat-caliber)
+// Core Pixel Notched Frame Primitives (SebChat-caliber)
 // ---------------------------------------------------------------------------
 
 /// Attaches true notched 3D-beveled pixel-frame layers (cutaway `pixel × pixel` corners,
 /// top-left `bevel_high` highlight, bottom-right `bevel_low` shadow, 4 notched `outline` bars,
-/// and an optional hard offset `drop_shadow`) as out-of-flow pinned decorators on `container`.
+/// and an optional hard offset `drop_shadow`) as out-of-flow keyed background decorators.
 #[allow(clippy::too_many_arguments)]
 pub fn attach_notched_frame(
     mut container: El,
@@ -139,6 +140,94 @@ pub fn attach_notched_frame(
         )
 }
 
+/// Attaches a flat (non-beveled, shadowless) notched pixel frame for static metadata chips such as
+/// [`Badge`], keeping cutaway pixel geometry while visually distinguishing non-clickable elements
+/// from 3D-beveled buttons and pills.
+pub fn attach_flat_notched_frame(container: El, fill: Color, outline: Color, pixel: f32) -> El {
+    let w = pixel.max(1.0);
+    container
+        .child(
+            el().key("px-flat-fill-h")
+                .a11y_hidden()
+                .pin(Some(w), Some(0.0), Some(w), Some(0.0))
+                .fill(fill),
+        )
+        .child(
+            el().key("px-flat-fill-v")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(w), Some(0.0), Some(w))
+                .fill(fill),
+        )
+        .child(
+            el().key("px-flat-out-t")
+                .a11y_hidden()
+                .pin(Some(w), Some(0.0), Some(w), None)
+                .h(w)
+                .fill(outline),
+        )
+        .child(
+            el().key("px-flat-out-b")
+                .a11y_hidden()
+                .pin(Some(w), None, Some(w), Some(0.0))
+                .h(w)
+                .fill(outline),
+        )
+        .child(
+            el().key("px-flat-out-l")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(w), None, Some(w))
+                .w(w)
+                .fill(outline),
+        )
+        .child(
+            el().key("px-flat-out-r")
+                .a11y_hidden()
+                .pin(None, Some(w), Some(0.0), Some(w))
+                .w(w)
+                .fill(outline),
+        )
+}
+
+/// Draws a crisp disclosure chevron without relying on font glyph approximations:
+/// a stepped 5-block pixel chevron in Pixel mode, or a clean 2px rotated geometric chevron in Soft.
+fn disclosure_chevron(open: bool, t: &Theme) -> El {
+    if t.is_pixel() {
+        let px = 2.0;
+        let c = t.accent;
+        // 10x10 pixel grid: 5 crisp 2x2 stepped blocks forming a clean V (open) or > (closed).
+        let coords: [(f32, f32); 5] = if open {
+            [(0.0, 2.0), (2.0, 4.0), (4.0, 6.0), (6.0, 4.0), (8.0, 2.0)]
+        } else {
+            [(2.0, 0.0), (4.0, 2.0), (6.0, 4.0), (4.0, 6.0), (2.0, 8.0)]
+        };
+        let mut grid = el().key("chev-px").a11y_hidden().size(10.0, 10.0);
+        for (i, (x, y)) in coords.into_iter().enumerate() {
+            grid = grid.child(
+                el().key(format!("p{i}"))
+                    .size(px, px)
+                    .fill(c)
+                    .absolute(x, y),
+            );
+        }
+        grid
+    } else {
+        // Right/bottom 2px corner rotated +45deg (down) or -45deg (right).
+        let angle = if open { FRAC_PI_4 } else { -FRAC_PI_4 };
+        let y_nudge = if open { -1.5 } else { 0.0 };
+        let x_nudge = if open { 0.0 } else { -1.5 };
+        el().key("chev-soft")
+            .a11y_hidden()
+            .size(12.0, 12.0)
+            .center()
+            .child(
+                el().size(7.0, 7.0)
+                    .border_sides([0.0, 2.0, 2.0, 0.0], t.accent)
+                    .rotate(angle)
+                    .offset(x_nudge, y_nudge),
+            )
+    }
+}
+
 // ---------------------------------------------------------------------------
 // TactileButton
 // ---------------------------------------------------------------------------
@@ -154,12 +243,14 @@ pub enum ButtonKind {
     Ghost,
 }
 
-/// Optional leading icon inside a [`TactileButton`], scaled uniformly with explicit filtering.
+/// Optional leading icon inside a [`TactileButton`], scaled uniformly with explicit filtering and
+/// optional color tinting (e.g. matching `theme.key_ink` on light primary buttons).
 #[derive(Clone, Copy)]
 pub struct ButtonIcon<'a> {
     pub pixels: &'a Pixels,
     pub size: f32,
     pub filter: ImageFilter,
+    pub tint: Option<Color>,
 }
 
 impl<'a> ButtonIcon<'a> {
@@ -168,6 +259,7 @@ impl<'a> ButtonIcon<'a> {
             pixels,
             size,
             filter: ImageFilter::Nearest,
+            tint: None,
         }
     }
 
@@ -176,7 +268,13 @@ impl<'a> ButtonIcon<'a> {
             pixels,
             size,
             filter: ImageFilter::Linear,
+            tint: None,
         }
+    }
+
+    pub const fn tint(mut self, color: Color) -> Self {
+        self.tint = Some(color);
+        self
     }
 }
 
@@ -258,13 +356,7 @@ impl<'a> TactileButton<'a> {
                 t.danger,
             )
         } else if is_primary {
-            (
-                t.accent,
-                t.accent_high,
-                t.accent_low,
-                t.accent_ink,
-                t.accent,
-            )
+            (t.key, t.key_high, t.key_low, t.key_ink, t.key)
         } else if is_ghost {
             let ghost_fill = if self.active {
                 t.wash
@@ -302,13 +394,22 @@ impl<'a> TactileButton<'a> {
         };
         let py = if is_compact { 6.0 } else { 9.0 };
 
-        let mut content = row().center().items_center().gap(7.0).px(px).py(py);
+        let mut content = row()
+            .key("btn-content")
+            .center()
+            .items_center()
+            .gap(7.0)
+            .px(px)
+            .py(py);
         if let Some(ic) = self.icon {
-            content = content.child(
-                el().size(ic.size, ic.size)
-                    .pixels_fit(ic.pixels, SurfaceFit::Fit)
-                    .image_filter(ic.filter),
-            );
+            let mut icon_el = el()
+                .size(ic.size, ic.size)
+                .pixels_fit(ic.pixels, SurfaceFit::Fit)
+                .image_filter(ic.filter);
+            if let Some(tint_color) = ic.tint {
+                icon_el = icon_el.pixels_tint(tint_color);
+            }
+            content = content.child(icon_el);
         }
         if !self.label.is_empty() {
             content = content.child(
@@ -330,7 +431,7 @@ impl<'a> TactileButton<'a> {
             .focusable(enabled)
             .disabled(!enabled)
             .min_h(min_h)
-            .opacity(if enabled { 1.0 } else { 0.55 })
+            .opacity(if enabled { 1.0 } else { 0.50 })
             .center()
             .hit()
             .cursor(if enabled {
@@ -466,18 +567,19 @@ impl<'a> TactileSwitch<'a> {
                 let knob_sz = h;
                 let dx = if self.on { w - knob_sz } else { 0.0 };
 
-                // Tiny pixel state cue in the exposed half of the track (SebChat Picnic parity):
                 let cue_el = if self.on {
                     let left_center_x = (px + (w - knob_sz)) * 0.5;
-                    el().a11y_hidden()
+                    el().key("sw-cue")
+                        .a11y_hidden()
                         .size(2.0, 6.0)
-                        .fill(t.accent_ink)
+                        .fill(t.key_ink)
                         .absolute((left_center_x - 1.0).round(), ((h - 6.0) * 0.5).round())
                 } else {
                     let right_center_x = (knob_sz + (w - px)) * 0.5;
-                    el().a11y_hidden()
+                    el().key("sw-cue")
+                        .a11y_hidden()
                         .size(4.0, 4.0)
-                        .border(1.0, t.muted.alpha(0.7))
+                        .border(1.0, t.switch_off_border)
                         .absolute((right_center_x - 2.0).round(), ((h - 4.0) * 0.5).round())
                 };
 
@@ -503,14 +605,19 @@ impl<'a> TactileSwitch<'a> {
                     false,
                 )
                 .child(
-                    el().a11y_hidden()
+                    el().key("sw-pip")
+                        .a11y_hidden()
                         .size(4.0, 4.0)
-                        .fill(if self.on { t.accent_high } else { t.line })
+                        .fill(if self.on {
+                            t.key_high
+                        } else {
+                            t.switch_off_border
+                        })
                         .absolute(pip_xy, pip_xy),
                 );
 
                 let (track_fill, track_top_shade, track_bottom_bevel) = if self.on {
-                    (t.accent, t.accent_low, t.accent_high.alpha(0.35))
+                    (t.key, t.key_low, t.key_high.alpha(0.35))
                 } else {
                     (t.wash, t.bevel_low, t.surface)
                 };
@@ -541,8 +648,19 @@ impl<'a> TactileSwitch<'a> {
                     .size(knob_sz, knob_sz)
                     .absolute(inset, inset)
                     .offset(dx, 0.0)
-                    .fill(t.surface_elevated)
-                    .border(1.0, if self.on { t.accent_low } else { t.line })
+                    .fill(if self.on {
+                        t.surface_elevated
+                    } else {
+                        t.switch_off_thumb
+                    })
+                    .border(
+                        1.0,
+                        if self.on {
+                            t.key_low
+                        } else {
+                            t.switch_off_border
+                        },
+                    )
                     .radius(999.0);
                 if self.reduced_motion {
                     knob = knob.instant_changes();
@@ -551,8 +669,8 @@ impl<'a> TactileSwitch<'a> {
                 }
 
                 el().size(w, h)
-                    .fill(if self.on { t.accent } else { t.wash })
-                    .border(1.0, if self.on { t.accent } else { t.line })
+                    .fill(if self.on { t.key } else { t.wash })
+                    .border(1.5, if self.on { t.key } else { t.switch_off_border })
                     .radius(999.0)
                     .child(knob)
             }
@@ -597,7 +715,7 @@ impl<'a> TactileSwitch<'a> {
 }
 
 // ---------------------------------------------------------------------------
-// SegmentedControl
+// SegmentedControl (true WAI-ARIA roving focus via Rune `focus_group`)
 // ---------------------------------------------------------------------------
 
 /// Option item inside a [`SegmentedControl`].
@@ -613,8 +731,9 @@ impl<'a, T: Copy + PartialEq> SegmentOption<'a, T> {
     }
 }
 
-/// Tactile segmented switcher (Soft/Pixel, Week/Day, Day/Night, Edition) supporting pointer
-/// clicks, AccessKit `tablist`/`tab` + `Action::Click`, and Left/Right keyboard arrow navigation.
+/// Tactile segmented switcher (Soft/Pixel, Week/Day, Day/Night, Edition) using Rune's native
+/// roving [`El::focus_group`] + [`El::focus_selected`] so `Tab` enters once at the selected tab
+/// and `Left`/`Right`/`Home`/`End` arrows rove focus and auto-activate cleanly.
 pub struct SegmentedControl<'a, T: Copy + PartialEq + 'static> {
     pub key_prefix: &'a str,
     pub a11y_label: &'a str,
@@ -652,14 +771,16 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
 
     pub fn build<S: 'static>(self, on_select: impl Fn(&mut S, T) + Clone + 'static) -> El {
         let t = self.theme;
-        let values: Vec<T> = self.options.iter().map(|o| o.value).collect();
-        let len = values.len();
+        let prefix = self.key_prefix;
 
         let mut bar = row()
-            .key(self.key_prefix)
+            .key(prefix)
             .role("tablist")
             .label(self.a11y_label.to_string())
             .orientation(Orientation::Horizontal)
+            .focus_group()
+            .focus_group_axis(FocusGroupAxis::Horizontal)
+            .focus_group_wrap(true)
             .items_center()
             .gap(if t.is_pixel() { 4.0 } else { 3.0 })
             .padding(if t.is_pixel() { 4.0 } else { 3.0 });
@@ -681,26 +802,21 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
             ),
         };
 
-        let selected_idx = values.iter().position(|v| *v == self.selected).unwrap_or(0);
-        let prefix = self.key_prefix.to_owned();
-
         for (idx, opt) in self.options.iter().enumerate() {
             let is_sel = opt.value == self.selected;
             let seg_key = format!("{prefix}-{idx}");
             let val = opt.value;
             let cb_press = on_select.clone();
             let cb_a11y = on_select.clone();
-            let cb_key = on_select.clone();
-            let nav_vals = values.clone();
-            let nav_prefix = prefix.clone();
 
-            let fg = if is_sel { t.accent_ink } else { t.ink };
+            let fg = if is_sel { t.key_ink } else { t.ink };
             let mut seg_base = el()
                 .key(seg_key)
                 .role("tab")
                 .label(opt.label.to_string())
                 .checked(is_sel)
                 .focusable(true)
+                .focus_selected(is_sel)
                 .min_h(30.0)
                 .px(12.0)
                 .py(5.0)
@@ -713,6 +829,7 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
 
             if self.reduced_motion {
                 seg_base = seg_base
+                    .instant_changes()
                     .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
                     .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
             } else {
@@ -723,7 +840,7 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
 
             let seg = match (t.style, is_sel) {
                 (StyleKind::Soft, true) => seg_base
-                    .fill(t.accent)
+                    .fill(t.key)
                     .radius(t.control_radius - 1.0)
                     .box_shadow(t.button_shadow(false)),
                 (StyleKind::Soft, false) => seg_base
@@ -731,9 +848,9 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
                     .radius(t.control_radius - 1.0),
                 (StyleKind::Pixel, true) => attach_notched_frame(
                     seg_base,
-                    t.accent,
-                    t.accent_high,
-                    t.accent_low,
+                    t.key,
+                    t.key_high,
+                    t.key_low,
                     t.outline,
                     t.drop_shadow,
                     t.pixel_unit,
@@ -752,38 +869,12 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
                         false
                     }
                 })
-                .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
-                    if len == 0 {
-                        return false;
-                    }
-                    match &ev.key {
-                        Key::Right => {
-                            let next = (selected_idx + 1) % len;
-                            cb_key(s, nav_vals[next]);
-                            tx.focus(format!("{nav_prefix}-{next}"), true);
-                            true
-                        }
-                        Key::Left => {
-                            let prev = (selected_idx + len - 1) % len;
-                            cb_key(s, nav_vals[prev]);
-                            tx.focus(format!("{nav_prefix}-{prev}"), true);
-                            true
-                        }
-                        Key::Enter => {
-                            cb_key(s, val);
-                            true
-                        }
-                        Key::Text(ch) if ch == " " => {
-                            cb_key(s, val);
-                            true
-                        }
-                        _ => false,
-                    }
-                })
                 .child(
-                    text(opt.label)
-                        .font(t.font_button(self.locale, true))
-                        .color(fg),
+                    el().key("seg-label").child(
+                        text(opt.label)
+                            .font(t.font_button(self.locale, true))
+                            .color(fg),
+                    ),
                 );
 
             bar = bar.child(seg);
@@ -839,13 +930,19 @@ impl<'a> FilterPill<'a> {
 
     pub fn build<S: 'static>(self, on_toggle: impl Fn(&mut S) + Clone + 'static) -> El {
         let t = self.theme;
-        let fg = if self.selected { t.accent_ink } else { t.ink };
-        let mut inner = row().items_center().gap(6.0).px(12.0).py(6.0);
+        let fg = if self.selected { t.key_ink } else { t.ink };
+        let mut inner = row()
+            .key("pill-content")
+            .items_center()
+            .gap(6.0)
+            .px(12.0)
+            .py(6.0);
         if self.selected {
             inner = inner.child(
-                el().a11y_hidden()
+                el().key("pill-dot")
+                    .a11y_hidden()
                     .size(6.0, 6.0)
-                    .fill(t.accent_ink)
+                    .fill(t.key_ink)
                     .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
             );
         }
@@ -855,13 +952,12 @@ impl<'a> FilterPill<'a> {
                 .color(fg),
         );
         if let Some(n) = self.count {
-            inner = inner.child(text(format!("{n}")).font(t.font_badge(self.locale)).color(
-                if self.selected {
-                    t.accent_ink.alpha(0.85)
-                } else {
-                    t.muted
-                },
-            ));
+            // Full 100% opacity so both selected and unselected counts exceed WCAG AA >= 4.5:1.
+            inner = inner.child(
+                text(format!("{n}"))
+                    .font(t.font_badge(self.locale))
+                    .color(if self.selected { t.key_ink } else { t.muted }),
+            );
         }
 
         let base = el()
@@ -880,23 +976,19 @@ impl<'a> FilterPill<'a> {
 
         let mut pill = match t.style {
             StyleKind::Soft => base
-                .fill(if self.selected { t.accent } else { t.surface })
-                .border(1.0, if self.selected { t.accent } else { t.line })
+                .fill(if self.selected { t.key } else { t.surface })
+                .border(1.0, if self.selected { t.key } else { t.line })
                 .radius(t.pill_radius),
             StyleKind::Pixel => attach_notched_frame(
                 base,
+                if self.selected { t.key } else { t.button_fill },
                 if self.selected {
-                    t.accent
-                } else {
-                    t.button_fill
-                },
-                if self.selected {
-                    t.accent_high
+                    t.key_high
                 } else {
                     t.button_high
                 },
                 if self.selected {
-                    t.accent_low
+                    t.key_low
                 } else {
                     t.button_low
                 },
@@ -909,6 +1001,7 @@ impl<'a> FilterPill<'a> {
 
         if self.reduced_motion {
             pill = pill
+                .instant_changes()
                 .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
                 .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
@@ -993,6 +1086,7 @@ impl<'a> ActionChip<'a> {
 
         if self.reduced_motion {
             chip = chip
+                .instant_changes()
                 .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
                 .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
@@ -1013,9 +1107,11 @@ impl<'a> ActionChip<'a> {
                 }
             })
             .child(
-                text(self.label)
-                    .font(t.font_button(self.locale, true))
-                    .color(t.ink),
+                el().key("chip-label").child(
+                    text(self.label)
+                        .font(t.font_button(self.locale, true))
+                        .color(t.ink),
+                ),
             )
     }
 }
@@ -1036,7 +1132,8 @@ pub enum BadgeTone {
     Rain,
 }
 
-/// Compact metadata badge adapting cleanly to Soft pill and Pixel chip chrome.
+/// Compact non-interactive metadata badge adapting between Soft pill and flat notched Pixel chip
+/// (cutaway corners with zero 3D bevel or shadow so badges read clearly non-clickable).
 pub struct Badge<'a> {
     pub label: &'a str,
     pub tone: BadgeTone,
@@ -1063,22 +1160,31 @@ impl<'a> Badge<'a> {
         let t = self.theme;
         let (bg, fg, border_c) = match self.tone {
             BadgeTone::Neutral => (t.wash, t.muted, t.line),
-            BadgeTone::Accent => (t.accent_wash, t.accent, t.accent),
+            BadgeTone::Accent => (t.accent_wash, t.accent_badge_ink, t.accent),
             BadgeTone::Success => (t.success.alpha(0.18), t.ink, t.success),
             BadgeTone::Warning => (t.warning.alpha(0.20), t.ink, t.warning),
             BadgeTone::Danger => (t.danger.alpha(0.20), t.ink, t.danger),
             BadgeTone::Rain => (t.rain.alpha(0.22), t.ink, t.rain),
         };
-        let (radius, border_w, stroke) = match t.style {
-            StyleKind::Soft => (t.pill_radius, 1.0, border_c),
-            StyleKind::Pixel => (0.0, t.pixel_unit, t.outline),
-        };
-        el().px(9.0)
-            .py(3.0)
-            .fill(bg)
-            .border(border_w, stroke)
-            .radius(radius)
-            .child(text(self.label).font(t.font_badge(self.locale)).color(fg))
+        let label_el = el()
+            .key("badge-label")
+            .child(text(self.label).font(t.font_badge(self.locale)).color(fg));
+        match t.style {
+            StyleKind::Soft => el()
+                .px(9.0)
+                .py(3.0)
+                .fill(bg)
+                .border(1.0, border_c)
+                .radius(t.pill_radius)
+                .child(label_el),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                el().px(9.0 + t.pixel_unit).py(3.0 + t.pixel_unit),
+                bg,
+                t.outline,
+                t.pixel_unit,
+            )
+            .child(label_el),
+        }
     }
 }
 
@@ -1087,7 +1193,7 @@ impl<'a> Badge<'a> {
 // ---------------------------------------------------------------------------
 
 /// Base surface container automatically switching between Soft rounded card and Pixel notched
-/// 3D-beveled frame.
+/// 3D-beveled frame while preserving sibling identity across live Soft ↔ Pixel switches.
 pub struct SurfaceCard<'a> {
     pub key: Option<&'a str>,
     pub theme: &'a Theme,
@@ -1141,6 +1247,8 @@ impl<'a> SurfaceCard<'a> {
         self
     }
 
+    /// Builds the empty card frame. When switching Soft ↔ Pixel live, prefer [`Self::build_with`]
+    /// or attach keyed children so sibling indices never shift behind Pixel decorators.
     pub fn build(self) -> El {
         let t = self.theme;
         let fill = if self.elevated {
@@ -1181,7 +1289,8 @@ impl<'a> SurfaceCard<'a> {
             let (left_inset, v_inset, bar_w, bar_r) = if t.is_pixel() {
                 (t.pixel_unit * 2.0, t.pixel_unit * 2.0, 4.0, 0.0)
             } else {
-                (1.0, t.card_radius.min(14.0), 3.0, 2.0)
+                // Clean inset accent pill sitting neatly inside Soft's rounded corner curvature.
+                (4.0, t.card_radius.max(14.0), 3.5, 999.0)
             };
             card = card.child(
                 el().key("card-accent-bar")
@@ -1194,6 +1303,21 @@ impl<'a> SurfaceCard<'a> {
         }
 
         card
+    }
+
+    /// Builds the card frame with `content` wrapped in a consistently keyed child (`"card-body"`)
+    /// across both Soft and Pixel styles so nested editors and scroll state never remount on a
+    /// live Soft ↔ Pixel toggle.
+    pub fn build_with(self, content: El) -> El {
+        let gap = self.gap;
+        self.build().child(
+            col()
+                .key("card-body")
+                .w_full()
+                .min_w(0.0)
+                .gap(gap)
+                .child(content),
+        )
     }
 }
 
@@ -1255,7 +1379,7 @@ impl<'a> BentoCard<'a> {
         self
     }
 
-    /// Builds the bento card with `header_trailing` (optional) and `body` content.
+    /// Builds the bento card with a consistently keyed content wrapper across Soft & Pixel styles.
     pub fn build(self, body: El) -> El {
         let t = self.theme;
         let mut sc = SurfaceCard::new(t).padding(self.padding).gap(self.gap);
@@ -1281,12 +1405,23 @@ impl<'a> BentoCard<'a> {
                 .wrap(),
         );
 
-        let mut header = row().w_full().items_center().gap(8.0).child(heading_col);
+        let mut header = row()
+            .key("bento-header")
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .child(heading_col);
         if let Some((badge_label, tone)) = self.badge {
             header = header.child(Badge::new(badge_label, t, self.locale).tone(tone).build());
         }
 
-        sc.build().child(header).child(body)
+        let content = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(self.gap)
+            .child(header)
+            .child(col().key("bento-body").w_full().min_w(0.0).child(body));
+        sc.build_with(content)
     }
 }
 
@@ -1295,7 +1430,7 @@ impl<'a> BentoCard<'a> {
 // ---------------------------------------------------------------------------
 
 /// Collapsible disclosure card for Briefing news stories & task project groups with AccessKit
-/// `expanded(open)` + `controls(...)`, chevron indicator, and `inline_reveal` body motion.
+/// `expanded(open)` + `controls(...)`, drawn chevron indicator, and `inline_reveal` body motion.
 pub struct CollapsibleSection<'a> {
     pub key: &'a str,
     pub title: &'a str,
@@ -1344,11 +1479,10 @@ impl<'a> CollapsibleSection<'a> {
         let t = self.theme;
         let toggle_key = format!("{}-toggle", self.key);
         let body_key = format!("{}-body", self.key);
-        let chevron = if self.open { "v" } else { ">" };
 
         let mut title_col = col().gap(2.0).grow(1.0).min_w(0.0).child(
             text(self.title)
-                .font(t.font_heading(self.locale, 15.5))
+                .font(t.font_heading(self.locale, 17.0))
                 .color(t.ink)
                 .wrap(),
         );
@@ -1357,16 +1491,17 @@ impl<'a> CollapsibleSection<'a> {
         }
 
         let chevron_box = el()
+            .key("chev-box")
             .a11y_hidden()
-            .size(22.0, 22.0)
+            .size(24.0, 24.0)
             .center()
             .fill(t.wash)
             .border(
                 if t.is_pixel() { t.pixel_unit } else { 1.0 },
                 if t.is_pixel() { t.outline } else { t.line },
             )
-            .radius(if t.is_pixel() { 0.0 } else { 6.0 })
-            .child(text(chevron).font(t.font_mono(12.0)).color(t.accent));
+            .radius(if t.is_pixel() { 0.0 } else { 7.0 })
+            .child(disclosure_chevron(self.open, t));
 
         let press_cb = on_toggle.clone();
         let a11y_cb = on_toggle;
@@ -1391,6 +1526,7 @@ impl<'a> CollapsibleSection<'a> {
             .cursor(Cursor::Pointer);
         if self.reduced_motion {
             header_btn = header_btn
+                .instant_changes()
                 .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
                 .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         }
@@ -1411,28 +1547,43 @@ impl<'a> CollapsibleSection<'a> {
             header_btn = header_btn.child(Badge::new(count, t, self.locale).build());
         }
 
-        let mut card = SurfaceCard::new(t)
+        let mut stack = col().w_full().gap(10.0).child(header_btn);
+
+        if self.open {
+            let inner = col()
+                .key("col-inner")
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .mount_whole()
+                .instant_changes()
+                .child(
+                    el().key("col-sep")
+                        .w_full()
+                        .h(1.0)
+                        .fill(t.line)
+                        .a11y_hidden(),
+                )
+                .child(body());
+            let mut body_wrap = col()
+                .key(body_key)
+                .w_full()
+                .min_w(0.0)
+                .pt(8.0)
+                .transition(motion::inline_reveal(self.reduced_motion))
+                .child(inner);
+            if !self.reduced_motion {
+                body_wrap = body_wrap.animated_changes();
+            }
+            stack = stack.child(body_wrap);
+        }
+
+        SurfaceCard::new(t)
             .key(self.key)
             .padding(14.0)
             .gap(10.0)
-            .build()
+            .build_with(stack)
             .w_full()
-            .child(header_btn);
-
-        if self.open {
-            let body_wrap = col()
-                .key(body_key)
-                .w_full()
-                .gap(8.0)
-                .pt(8.0)
-                .mount_whole()
-                .transition(motion::inline_reveal(self.reduced_motion))
-                .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
-                .child(body());
-            card = card.child(body_wrap);
-        }
-
-        card
     }
 }
 
@@ -1495,7 +1646,7 @@ impl<'a> ProgressBar<'a> {
         let t = self.theme;
         let clamped = self.fraction.clamp(0.0, 1.0);
         let pct = f64::from((clamped * 100.0).round());
-        let bar_fill = self.fill_color.unwrap_or(t.accent);
+        let bar_fill = self.fill_color.unwrap_or(t.key);
         let (border_w, border_c, radius, pad) = match t.style {
             StyleKind::Soft => (1.0, t.line, 999.0, 1.0),
             StyleKind::Pixel => (t.pixel_unit, t.outline, 0.0, t.pixel_unit),
@@ -1611,6 +1762,7 @@ impl<'a> ToastBanner<'a> {
         };
 
         let mut content = row()
+            .key("toast-content")
             .w_full()
             .items_center()
             .gap(10.0)
@@ -1653,26 +1805,25 @@ impl<'a> ToastBanner<'a> {
             );
         }
 
-        let base = row()
-            .key(self.key)
-            .role("status")
-            .live_region(LiveRegion::Polite)
-            .label(self.message.to_string())
-            .w_full()
-            .mount_whole()
-            .transition(motion::toast_pop(self.reduced_motion));
-
-        match t.style {
-            StyleKind::Soft => base
+        let frame = match t.style {
+            StyleKind::Soft => row()
+                .key("toast-frame")
+                .w_full()
                 .px(14.0)
                 .py(10.0)
                 .fill(t.surface_elevated)
                 .border(1.0, t.line)
                 .radius(t.card_radius - 4.0)
                 .box_shadow(t.card_shadow())
+                .mount_whole()
+                .instant_changes()
                 .child(content),
             StyleKind::Pixel => attach_notched_frame(
-                base.px(14.0 + t.pixel_unit).py(10.0 + t.pixel_unit),
+                row()
+                    .key("toast-frame")
+                    .w_full()
+                    .px(14.0 + t.pixel_unit)
+                    .py(10.0 + t.pixel_unit),
                 t.surface_elevated,
                 t.bevel_high,
                 t.bevel_low,
@@ -1681,21 +1832,42 @@ impl<'a> ToastBanner<'a> {
                 t.pixel_unit,
                 true,
             )
+            .mount_whole()
+            .instant_changes()
             .child(content),
+        };
+
+        let mut outer = row()
+            .key(self.key)
+            .role("status")
+            .live_region(LiveRegion::Polite)
+            .label(self.message.to_string())
+            .w_full()
+            .transition(motion::toast_pop(self.reduced_motion))
+            .child(frame);
+        if self.reduced_motion {
+            outer = outer.mount_whole().instant_changes();
+        } else {
+            outer = outer
+                .animated_changes()
+                .transition_motion(motion::POP, motion::EXIT_TWEEN);
         }
+        outer
     }
 }
 
 // ---------------------------------------------------------------------------
-// DrawerSheet
+// DrawerSheet (true Rune modal focus trap + Escape & outside-click dismiss)
 // ---------------------------------------------------------------------------
 
-/// Spring-rising sheet/overlay (`drawer_rise`) for Quick Chat, Activity drawer, and mobile pickers.
-/// Supports scrim click & `Escape` dismissal, `role("dialog")`, and `a11y_modal()`.
+/// Spring-rising modal sheet/overlay (`drawer_rise`) for Quick Chat, Activity drawer, and mobile
+/// pickers. Uses Rune's real [`El::modal`] focus trap so background controls stay inert, `Tab`
+/// stays trapped inside, and `Escape` or outside clicks dismiss immediately on open.
 pub struct DrawerSheet<'a> {
     pub key: &'a str,
     pub title: &'a str,
     pub close_label: Option<&'a str>,
+    pub focus_return_key: Option<&'a str>,
     pub max_w: f32,
     pub reduced_motion: bool,
     pub locale: Locale,
@@ -1708,6 +1880,7 @@ impl<'a> DrawerSheet<'a> {
             key,
             title,
             close_label: None,
+            focus_return_key: None,
             max_w: 480.0,
             reduced_motion: false,
             locale,
@@ -1725,6 +1898,12 @@ impl<'a> DrawerSheet<'a> {
         self
     }
 
+    /// Key of the trigger control that should regain keyboard focus when the drawer closes.
+    pub fn focus_return(mut self, trigger_key: &'a str) -> Self {
+        self.focus_return_key = Some(trigger_key);
+        self
+    }
+
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
         self
@@ -1737,8 +1916,7 @@ impl<'a> DrawerSheet<'a> {
             .unwrap_or_else(|| self.locale.pick("Close", "关闭"));
         let close_key = format!("{}-close", self.key);
         let scrim_key = format!("{}-scrim", self.key);
-        let scrim_cb = on_close.clone();
-        let esc_cb = on_close.clone();
+        let modal_cb = on_close.clone();
 
         let header = row()
             .w_full()
@@ -1760,29 +1938,28 @@ impl<'a> DrawerSheet<'a> {
             );
 
         let panel_inner = col()
+            .key("drawer-content")
             .w_full()
             .gap(12.0)
+            .mount_whole()
+            .instant_changes()
             .child(header)
             .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
             .child(body);
 
-        let panel_base = col()
+        let mut panel_base = col()
             .key(self.key)
             .role("dialog")
             .label(self.title.to_string())
-            .a11y_modal()
+            .modal(true, move |s: &mut S| modal_cb(s))
             .w_full()
-            .max_w(self.max_w)
-            .mount_whole()
-            .transition(motion::drawer_rise(self.reduced_motion))
-            .on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
-                if ev.key == Key::Escape {
-                    esc_cb(s);
-                    true
-                } else {
-                    false
-                }
-            });
+            .max_w(self.max_w);
+        if let Some(trigger) = self.focus_return_key {
+            panel_base = panel_base.focus_return(trigger);
+        }
+        if self.reduced_motion {
+            panel_base = panel_base.mount_whole().instant_changes();
+        }
 
         let panel = match t.style {
             StyleKind::Soft => panel_base
@@ -1805,16 +1982,26 @@ impl<'a> DrawerSheet<'a> {
             .child(panel_inner),
         };
 
-        el().key(format!("{}-overlay", self.key))
+        let mut overlay = el()
+            .key(format!("{}-overlay", self.key))
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .mount_whole()
-            .transition(rune::Transition::none())
+            .transition(motion::drawer_rise(self.reduced_motion));
+        if self.reduced_motion {
+            overlay = overlay.mount_whole().instant_changes();
+        } else {
+            overlay = overlay
+                .animated_changes()
+                .transition_motion(motion::POP, motion::EXIT_TWEEN);
+        }
+
+        overlay
             .child(
                 el().key(scrim_key)
+                    .a11y_hidden()
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(t.scrim)
-                    .hit()
-                    .on_press(move |s: &mut S| scrim_cb(s)),
+                    .mount_whole()
+                    .instant_changes(),
             )
             .child(
                 col()
@@ -1822,6 +2009,8 @@ impl<'a> DrawerSheet<'a> {
                     .h_full()
                     .padding(16.0)
                     .items_center()
+                    .mount_whole()
+                    .instant_changes()
                     .child(spacer())
                     .child(panel),
             )
@@ -1869,20 +2058,22 @@ impl<'a> HoverHint<'a> {
             .padding(10.0)
             .gap(4.0)
             .elevated(true)
-            .build()
-            .mount_whole()
-            .instant_changes()
-            .child(text(self.text).font(t.font_caption()).color(t.ink).wrap());
+            .build_with(text(self.text).font(t.font_caption()).color(t.ink).wrap())
+            .instant_changes();
 
-        el().key(self.key)
+        let mut wrap = el()
+            .key(self.key)
             .pin(None, None, Some(14.0), Some(self.bottom_offset))
             .max_w(280.0)
             .transition(motion::screen_enter(
                 SlideDirection::Up,
                 self.reduced_motion,
             ))
-            .transition_motion(enter_curve, exit_curve)
-            .child(card)
+            .transition_motion(enter_curve, exit_curve);
+        if self.reduced_motion {
+            wrap = wrap.mount_whole();
+        }
+        wrap.child(card)
     }
 }
 
@@ -1943,9 +2134,8 @@ impl<'a> EmptyState<'a> {
             .padding(18.0)
             .gap(8.0)
             .shadow(false)
-            .build()
+            .build_with(inner)
             .w_full()
-            .child(inner)
     }
 }
 
@@ -1971,7 +2161,7 @@ impl<'a> LoadingSkeleton<'a> {
             let bar_h = if i == 0 { 16.0 } else { 11.0 };
             let bar_row = row()
                 .w_full()
-                .child(el().w(0.0).h(bar_h).grow(frac).fill(t.wash).radius(r))
+                .child(el().w(0.0).h(bar_h).grow(frac).fill(t.skeleton).radius(r))
                 .child(el().w(0.0).h(bar_h).grow((1.0 - frac).max(0.01)));
             box_el = box_el.child(bar_row);
         }
@@ -1984,7 +2174,8 @@ impl<'a> LoadingSkeleton<'a> {
 // ---------------------------------------------------------------------------
 
 /// Framed text input wrapping Rune [`TextEdit`] with Soft rounded or Pixel recessed notched
-/// framing, focus ring, placeholder, optional Enter submit, and Escape blur semantics.
+/// framing, focus ring, WCAG AA placeholder (`>= 4.5:1`), consistent `40pt` height matching
+/// [`TactileButton`], optional Enter submit, and Escape blur semantics.
 pub struct TextInputBox<'a> {
     pub key: &'a str,
     pub field_label: Option<&'a str>,
@@ -2031,11 +2222,11 @@ impl<'a> TextInputBox<'a> {
         let mut input = text_input(self.edit, self.theme.font_body())
             .key(self.key)
             .label(self.a11y_label.to_string())
-            .placeholder(self.placeholder, self.theme.muted.alpha(0.75))
+            .placeholder(self.placeholder, self.theme.placeholder)
             .color(self.theme.ink)
             .no_focus_ring()
             .w_full()
-            .min_h(if self.single_line { 22.0 } else { 64.0 })
+            .min_h(if self.single_line { 20.0 } else { 64.0 })
             .on_edit(lens);
         if self.single_line {
             input = input.single_line();
@@ -2051,11 +2242,11 @@ impl<'a> TextInputBox<'a> {
         let mut input = text_input(self.edit, self.theme.font_body())
             .key(self.key)
             .label(self.a11y_label.to_string())
-            .placeholder(self.placeholder, self.theme.muted.alpha(0.75))
+            .placeholder(self.placeholder, self.theme.placeholder)
             .color(self.theme.ink)
             .no_focus_ring()
             .w_full()
-            .min_h(if self.single_line { 22.0 } else { 64.0 })
+            .min_h(if self.single_line { 20.0 } else { 64.0 })
             .on_edit(lens)
             .on_submit(on_submit);
         if self.single_line {
@@ -2066,20 +2257,31 @@ impl<'a> TextInputBox<'a> {
 
     fn wrap_frame(self, input: El) -> El {
         let t = self.theme;
+        let inner = row()
+            .key("input-content")
+            .w_full()
+            .items_center()
+            .child(input);
+        let min_h = if self.single_line { 40.0 } else { 84.0 };
         let frame = match t.style {
-            StyleKind::Soft => el()
+            StyleKind::Soft => row()
                 .w_full()
+                .min_h(min_h)
+                .items_center()
                 .px(12.0)
-                .py(10.0)
+                .py(8.0)
                 .fill(t.field)
                 .border(1.0, t.line)
                 .radius(t.control_radius)
                 .focus_within_ring(2.0, 1.0, t.focus_ring)
-                .child(input),
+                .child(inner),
             StyleKind::Pixel => attach_notched_frame(
-                el().w_full()
+                row()
+                    .w_full()
+                    .min_h(min_h)
+                    .items_center()
                     .px(12.0 + t.pixel_unit)
-                    .py(10.0 + t.pixel_unit),
+                    .py(7.0 + t.pixel_unit),
                 t.field,
                 t.bevel_low,
                 t.field,
@@ -2089,7 +2291,7 @@ impl<'a> TextInputBox<'a> {
                 false,
             )
             .focus_within_ring(2.0, 1.0, t.focus_ring)
-            .child(input),
+            .child(inner),
         };
 
         if let Some(lbl) = self.field_label {
@@ -2340,11 +2542,11 @@ impl<'a> ThemedScrollPane<'a> {
 
         let t = *self.theme;
         let rest_color = if t.is_pixel() {
-            t.accent_high
+            t.key_high
         } else {
             t.muted.alpha(0.45)
         };
-        let active_color = t.accent;
+        let active_color = t.key;
         let radius = if t.is_pixel() { 0.0 } else { 999.0 };
         let border_w = if t.is_pixel() { t.pixel_unit } else { 1.0 };
         let track_border = if t.is_pixel() {

@@ -12,7 +12,8 @@ default = ["embedded-assets", "headless"]
 # headless tests and gallery renders. Disabled on lean `wasm32` and `android` builds.
 embedded-assets = []
 # Enable the headless visual & AccessKit test harness (`gm_ui::testing`) on host platforms.
-headless = []
+# Excluded cleanly under `--no-default-features` for lean runtime builds.
+headless = ["rune/headless", "rune/devtools"]
 # Enable `rune/tooling` for `examples/design_gallery.rs` offscreen PNG showcase renders.
 tooling = ["headless", "rune/tooling"]
 
@@ -44,12 +45,6 @@ rune = { workspace = true, features = [
     "accessibility",
     "embedded-sans",
     "wgsl-compiler",
-] }
-
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
-rune = { workspace = true, features = [
-    "headless",
-    "devtools",
 ] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_arch = "wasm32"))))'.dependencies]

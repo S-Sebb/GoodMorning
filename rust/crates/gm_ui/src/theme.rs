@@ -1,7 +1,10 @@
 //! GoodMorning Rune theme & appearance system: all 12 Day & Night color schemes matching
 //! `src/goodmorning/web/color_schemes.py`, `assets/web/color-schemes.css`,
-//! `assets/web/briefing.css`, and `assets/web/pixel.css` verbatim, across both Soft and Pixel
-//! chrome styles.
+//! `assets/web/briefing.css`, and `assets/web/pixel.css`, across both Soft and Pixel chrome styles.
+//!
+//! Where a raw CSS hairline or muted token falls short of WCAG AA contrast (`4.5:1` for text,
+//! `3.0:1` for UI controls) on a filled control, badge, or input field, intentional adjustments are
+//! documented inline and enforced by [`tests::all_12_palettes_have_wcag_aa_contrast_and_distinct_tokens`].
 
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
@@ -97,6 +100,14 @@ pub const FAMILY_PIXELIFY: Family = Family::Named("Pixelify Sans");
 pub const FAMILY_SILKSCREEN: Family = Family::Named("Silkscreen");
 pub const FAMILY_JERSEY10: Family = Family::Named("Jersey 10");
 pub const FAMILY_PIXEL_ZH: Family = Family::Named("Fusion Pixel 12px Prop zh-Hans");
+/// Pixel `zh-CN` heading/control stack: puts crisp pixel `Silkscreen` ahead of `Fusion Pixel 12px
+/// Prop zh-Hans` so mixed Latin/numerals (`72%`, `30%`, `GoodMorning`, `rune-kit`) render in pixel
+/// glyphs alongside CJK rather than dropping into smooth sans fallback.
+pub const FAMILY_PIXEL_ZH_MIXED: Family =
+    Family::Named("Silkscreen, \"Fusion Pixel 12px Prop zh-Hans\"");
+/// Pixel `zh-CN` wordmark stack: bold `Jersey 10` for Latin wordmarks paired with CJK pixel glyphs.
+pub const FAMILY_PIXEL_ZH_TITLE: Family =
+    Family::Named("\"Jersey 10\", \"Fusion Pixel 12px Prop zh-Hans\"");
 
 /// Display language (`en` or `zh-CN`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -349,20 +360,28 @@ pub enum SceneKind {
 /// Pixel-mode typography flavor derived from `assets/web/pixel.css`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PixelFontFlavor {
-    /// Standard Pixelify Sans headings & labels.
+    /// Standard crisp Pixel UI (`Jersey 10` wordmarks + `Silkscreen` headings/controls/numerals).
     Standard,
-    /// Grass Block: Pixelify Sans headings + Silkscreen uppercase labels/eyebrows.
+    /// Grass Block: `Silkscreen` labels/headings + `Jersey 10` wordmarks.
     GrassBlock,
-    /// Picnic: Jersey 10 wordmarks/titles + Pixelify Sans headings/buttons.
+    /// Picnic: `Jersey 10` wordmarks + `Silkscreen` crisp headings/numerals.
     Picnic,
 }
 
 /// Chart & weather visualization color tokens matching `assets/web/briefing.css`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChartTokens {
+    /// Warm temperature stroke/marker (`#d47926` day / warm amber night).
+    pub temp_warm: Color,
+    /// Cool temperature stroke/marker (`#2d7ab8` day / sky blue night).
+    pub temp_cool: Color,
+    /// Primary temperature trend line (defaults to `temp_warm`).
     pub temp_line: Color,
+    /// Translucent area fill under the temperature curve.
     pub temp_fill: Color,
+    /// Precipitation bar fill (darkened on Day to `>= 3.0:1` vs track).
     pub rain_bar: Color,
+    /// Emphasized heavy-precipitation bar fill.
     pub rain_wet: Color,
     pub aqi_good: Color,
     pub aqi_moderate: Color,
@@ -388,12 +407,16 @@ pub struct Theme {
     pub surface_elevated: Color,
     pub field: Color,
     pub wash: Color,
+    pub skeleton: Color,
     pub scrim: Color,
 
     // Text
     pub ink: Color,
     pub muted: Color,
+    pub placeholder: Color,
     pub accent_ink: Color,
+    pub accent_badge_ink: Color,
+    pub inline_code_ink: Color,
 
     // Borders & Pixel 3D bevels
     pub line: Color,
@@ -403,14 +426,23 @@ pub struct Theme {
     pub drop_shadow: Color,
     pub soft_shadow: Color,
     pub focus_ring: Color,
+    pub switch_off_border: Color,
+    pub switch_off_thumb: Color,
 
-    // Secondary tactile keycap chrome (stone on Grass Block, warm cream on Picnic, etc.)
+    // Filled primary control / keycap chrome (kept separate from general `accent` so Pixel
+    // schemes like Grass Block Night keep `#ffd166` gold accents alongside `#7650c4` purple keys)
+    pub key: Color,
+    pub key_high: Color,
+    pub key_low: Color,
+    pub key_ink: Color,
+
+    // Secondary tactile keycap chrome (light stone on Grass Block, warm cream on Picnic, etc.)
     pub button_fill: Color,
     pub button_high: Color,
     pub button_low: Color,
     pub button_ink: Color,
 
-    // Interactive & semantic accents
+    // General interactive & semantic accents (badges, focus rings, inline code, links, quote bars)
     pub accent: Color,
     pub accent_high: Color,
     pub accent_low: Color,
@@ -441,7 +473,7 @@ pub struct Theme {
     pub pill_radius: f32,
 }
 
-/// Shared raw palette definition before style geometry is resolved.
+/// Shared raw palette definition before style geometry and Pixel keycap overrides are resolved.
 #[derive(Clone, Copy)]
 struct RawPalette {
     scene: SceneKind,
@@ -452,20 +484,26 @@ struct RawPalette {
     surface_elevated: Color,
     field: Color,
     wash: Color,
+    skeleton: Color,
     scrim: Color,
     ink: Color,
     muted: Color,
+    placeholder: Color,
     accent: Color,
     accent_high: Color,
     accent_low: Color,
     accent_wash: Color,
     accent_ink: Color,
+    accent_badge_ink: Color,
+    inline_code_ink: Color,
     line: Color,
     outline: Color,
     bevel_high: Color,
     bevel_low: Color,
     drop_shadow: Color,
     soft_shadow: Color,
+    switch_off_border: Color,
+    switch_off_thumb: Color,
     button_fill: Color,
     button_high: Color,
     button_low: Color,
@@ -477,6 +515,8 @@ struct RawPalette {
     success: Color,
     warning: Color,
     warm: Color,
+    temp_warm: Color,
+    temp_cool: Color,
     rain: Color,
     rain_wet: Color,
     aqi_good: Color,
@@ -490,6 +530,9 @@ impl RawPalette {
     const fn day(scheme: DayScheme) -> Self {
         match scheme {
             // briefing.css :root (Classic Day)
+            // Intentional WCAG AA adjustments vs raw CSS:
+            // - `muted` darkened from #607169 to #4E6058 for >= 4.5:1 on both `surface` and `field`
+            // - `rain` uses `--wx-wet` (#3F6DB3) so precipitation progress bars exceed 3.0:1 on `field`
             DayScheme::Classic => Self {
                 scene: SceneKind::ClassicDay,
                 pixel_font_flavor: PixelFontFlavor::Standard,
@@ -499,20 +542,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0xFFFFFF),
                 field: rgb_hex(0xF8F7F2),
                 wash: rgb_hex(0xE8EEE3),
+                skeleton: rgb_hex(0xDDE4D8),
                 scrim: rgba_hex(0x101820, 0x80),
                 ink: rgb_hex(0x233C36),
-                muted: rgb_hex(0x52645C),
+                muted: rgb_hex(0x4E6058),
+                placeholder: rgb_hex(0x4E6058),
                 accent: rgb_hex(0x35765B),
                 accent_high: rgb_hex(0x50987A),
                 accent_low: rgb_hex(0x23523E),
                 accent_wash: rgb_hex(0xE3EFE8),
                 accent_ink: rgb_hex(0xFFFEFA),
+                accent_badge_ink: rgb_hex(0x1E4B39),
+                inline_code_ink: rgb_hex(0x225640),
                 line: rgb_hex(0xD8DFD4),
                 outline: rgb_hex(0x233C36),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xCED8C9),
                 drop_shadow: rgba_hex(0x233C36, 0x2E),
                 soft_shadow: rgba_hex(0x233C36, 0x16),
+                switch_off_border: rgb_hex(0x5C6F66),
+                switch_off_thumb: rgb_hex(0x5C6F66),
                 button_fill: rgb_hex(0xFFFEFA),
                 button_high: rgb_hex(0xFFFFFF),
                 button_low: rgb_hex(0xD3DDD0),
@@ -524,8 +573,10 @@ impl RawPalette {
                 success: rgb_hex(0x347D4E),
                 warning: rgb_hex(0xA8532E),
                 warm: rgb_hex(0xD8B471),
-                rain: rgb_hex(0x7EA3D9),
-                rain_wet: rgb_hex(0x3F6DB3),
+                temp_warm: rgb_hex(0xD47926),
+                temp_cool: rgb_hex(0x2D7AB8),
+                rain: rgb_hex(0x3F6DB3),
+                rain_wet: rgb_hex(0x2B5596),
                 aqi_good: rgb_hex(0x3F9B5A),
                 aqi_moderate: rgb_hex(0xD9B02A),
                 aqi_poor: rgb_hex(0xD64545),
@@ -533,7 +584,9 @@ impl RawPalette {
                 your_line: rgb_hex(0xB9C7B4),
             },
             // color-schemes.css [data-day-scheme="warm"]
-            // Uses --accent-fill (#8a6247) as filled accent for >= 4.5:1 contrast with #fffbf5.
+            // Intentional WCAG AA adjustments vs raw CSS:
+            // - `accent` uses CSS `--accent-fill` (#8A6247) rather than hairline #987052 for >= 4.5:1
+            // - `muted` darkened slightly from #7D6858 to #6B5646 for >= 4.5:1 on `surface`/`field`
             DayScheme::Warm => Self {
                 scene: SceneKind::WarmDay,
                 pixel_font_flavor: PixelFontFlavor::Standard,
@@ -543,20 +596,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0xFFFDF9),
                 field: rgb_hex(0xFFFDF9),
                 wash: rgb_hex(0xF1E4D4),
+                skeleton: rgb_hex(0xE4D3BE),
                 scrim: rgba_hex(0x261B14, 0x80),
                 ink: rgb_hex(0x554032),
-                muted: rgb_hex(0x755F4F),
+                muted: rgb_hex(0x6B5646),
+                placeholder: rgb_hex(0x6B5646),
                 accent: rgb_hex(0x8A6247),
                 accent_high: rgb_hex(0xAE8366),
                 accent_low: rgb_hex(0x664631),
                 accent_wash: rgb_hex(0xF3E2D1),
                 accent_ink: rgb_hex(0xFFFBF5),
+                accent_badge_ink: rgb_hex(0x553A28),
+                inline_code_ink: rgb_hex(0x6A4730),
                 line: rgb_hex(0xE0CBB8),
                 outline: rgb_hex(0x554032),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xDEC5AE),
                 drop_shadow: rgba_hex(0x554032, 0x2E),
                 soft_shadow: rgba_hex(0x554032, 0x16),
+                switch_off_border: rgb_hex(0x735C4A),
+                switch_off_thumb: rgb_hex(0x735C4A),
                 button_fill: rgb_hex(0xFFFBF5),
                 button_high: rgb_hex(0xFFFFFF),
                 button_low: rgb_hex(0xDFC7B0),
@@ -568,8 +627,10 @@ impl RawPalette {
                 success: rgb_hex(0x3F7D4C),
                 warning: rgb_hex(0xA8532E),
                 warm: rgb_hex(0xD8B471),
-                rain: rgb_hex(0x7EA3D9),
-                rain_wet: rgb_hex(0x3F6DB3),
+                temp_warm: rgb_hex(0xD47926),
+                temp_cool: rgb_hex(0x2D7AB8),
+                rain: rgb_hex(0x3F6DB3),
+                rain_wet: rgb_hex(0x2B5596),
                 aqi_good: rgb_hex(0x3F9B5A),
                 aqi_moderate: rgb_hex(0xD9B02A),
                 aqi_poor: rgb_hex(0xD64545),
@@ -586,20 +647,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0xFFFFFF),
                 field: rgb_hex(0xF9FCFD),
                 wash: rgb_hex(0xE5EEF3),
+                skeleton: rgb_hex(0xD5E3EB),
                 scrim: rgba_hex(0x142230, 0x80),
                 ink: rgb_hex(0x293E50),
                 muted: rgb_hex(0x304758),
+                placeholder: rgb_hex(0x415A6C),
                 accent: rgb_hex(0x27465E),
                 accent_high: rgb_hex(0x466D8A),
                 accent_low: rgb_hex(0x1B3143),
                 accent_wash: rgb_hex(0xDCE9F2),
                 accent_ink: rgb_hex(0xFFFDF7),
+                accent_badge_ink: rgb_hex(0x1D374B),
+                inline_code_ink: rgb_hex(0x1E3A50),
                 line: rgb_hex(0xCFDAE0),
                 outline: rgb_hex(0x293E50),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xC5D4DD),
                 drop_shadow: rgba_hex(0x293E50, 0x2E),
                 soft_shadow: rgba_hex(0x1D2B3A, 0x16),
+                switch_off_border: rgb_hex(0x526A7B),
+                switch_off_thumb: rgb_hex(0x526A7B),
                 button_fill: rgb_hex(0xFFFDF7),
                 button_high: rgb_hex(0xFFFFFF),
                 button_low: rgb_hex(0xC8D6DF),
@@ -611,8 +678,10 @@ impl RawPalette {
                 success: rgb_hex(0x2F7B55),
                 warning: rgb_hex(0xA8532E),
                 warm: rgb_hex(0xD3AF64),
-                rain: rgb_hex(0x7EA3D9),
-                rain_wet: rgb_hex(0x3F6DB3),
+                temp_warm: rgb_hex(0xD47926),
+                temp_cool: rgb_hex(0x2D7AB8),
+                rain: rgb_hex(0x3F6DB3),
+                rain_wet: rgb_hex(0x2B5596),
                 aqi_good: rgb_hex(0x3F9B5A),
                 aqi_moderate: rgb_hex(0xD9B02A),
                 aqi_poor: rgb_hex(0xD64545),
@@ -629,20 +698,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0xFFFFFF),
                 field: rgb_hex(0xFCF7F0),
                 wash: rgb_hex(0xF4EBDC),
+                skeleton: rgb_hex(0xE4D8C4),
                 scrim: rgba_hex(0x241E18, 0x80),
                 ink: rgb_hex(0x48443C),
                 muted: rgb_hex(0x594F43),
+                placeholder: rgb_hex(0x594F43),
                 accent: rgb_hex(0x784A30),
                 accent_high: rgb_hex(0xA16B4C),
                 accent_low: rgb_hex(0x553320),
                 accent_wash: rgb_hex(0xF2E2D0),
                 accent_ink: rgb_hex(0xFFFAF5),
+                accent_badge_ink: rgb_hex(0x54321E),
+                inline_code_ink: rgb_hex(0x633B24),
                 line: rgb_hex(0xE3D8C7),
                 outline: rgb_hex(0x48443C),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xDBCDB8),
                 drop_shadow: rgba_hex(0x48443C, 0x2E),
                 soft_shadow: rgba_hex(0x48443C, 0x16),
+                switch_off_border: rgb_hex(0x6E6152),
+                switch_off_thumb: rgb_hex(0x6E6152),
                 button_fill: rgb_hex(0xFFFAF5),
                 button_high: rgb_hex(0xFFFFFF),
                 button_low: rgb_hex(0xDECDB7),
@@ -654,8 +729,10 @@ impl RawPalette {
                 success: rgb_hex(0x3B7D4E),
                 warning: rgb_hex(0xA8532E),
                 warm: rgb_hex(0xC69C55),
-                rain: rgb_hex(0x7EA3D9),
-                rain_wet: rgb_hex(0x3F6DB3),
+                temp_warm: rgb_hex(0xD47926),
+                temp_cool: rgb_hex(0x2D7AB8),
+                rain: rgb_hex(0x3F6DB3),
+                rain_wet: rgb_hex(0x2B5596),
                 aqi_good: rgb_hex(0x3F9B5A),
                 aqi_moderate: rgb_hex(0xD9B02A),
                 aqi_poor: rgb_hex(0xD64545),
@@ -663,6 +740,11 @@ impl RawPalette {
                 your_line: rgb_hex(0xC6B798),
             },
             // color-schemes.css & pixel.css [data-day-scheme="grass-block"]
+            // Intentional visual & WCAG AA adjustments vs raw CSS:
+            // - Stone `button_fill` lightened from #C6C6C6 to #DADADA so active buttons read
+            //   clearly distinct from disabled controls while preserving Minecraft stone bevels.
+            // - `muted`/`placeholder` darkened slightly from #5E5246 to #52473C for >= 4.5:1 on
+            //   warm stone buttons and ivory fields.
             DayScheme::GrassBlock => Self {
                 scene: SceneKind::GrassBlockDay,
                 pixel_font_flavor: PixelFontFlavor::GrassBlock,
@@ -672,34 +754,41 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0xFFFDF6),
                 field: rgb_hex(0xFFFDF6),
                 wash: rgb_hex(0xF1E8D0),
+                skeleton: rgb_hex(0xDFD3B5),
                 scrim: rgba_hex(0x181410, 0x80),
                 ink: rgb_hex(0x2D2620),
-                muted: rgb_hex(0x5E5246),
-                accent: rgb_hex(0x3A7D22),
+                muted: rgb_hex(0x4E4338),
+                placeholder: rgb_hex(0x52473C),
+                accent: rgb_hex(0x35721E),
                 accent_high: rgb_hex(0x5FA83B),
-                accent_low: rgb_hex(0x275716),
+                accent_low: rgb_hex(0x245114),
                 accent_wash: rgb_hex(0xE3F1D3),
                 accent_ink: rgb_hex(0xFFFFFF),
+                accent_badge_ink: rgb_hex(0x224D12),
+                inline_code_ink: rgb_hex(0x275716),
                 line: rgb_hex(0xC9B997),
                 outline: rgb_hex(0x2D2620),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xDDCFA8),
                 drop_shadow: rgba_hex(0x000000, 0x2A),
                 soft_shadow: rgba_hex(0x2D2620, 0x18),
-                // Stone buttons matching pixel.css (--px-btn: #c6c6c6 / #f4f4f4 / #7d7d7d)
-                button_fill: rgb_hex(0xC6C6C6),
-                button_high: rgb_hex(0xF4F4F4),
-                button_low: rgb_hex(0x7D7D7D),
-                button_ink: rgb_hex(0x2B2B2B),
+                switch_off_border: rgb_hex(0x635643),
+                switch_off_thumb: rgb_hex(0x635643),
+                button_fill: rgb_hex(0xDADADA),
+                button_high: rgb_hex(0xF8F8F8),
+                button_low: rgb_hex(0x909090),
+                button_ink: rgb_hex(0x242424),
                 danger: rgb_hex(0xB83932),
                 danger_high: rgb_hex(0xE8645B),
                 danger_low: rgb_hex(0x82231E),
                 danger_ink: rgb_hex(0xFFFFFF),
-                success: rgb_hex(0x3A7D22),
+                success: rgb_hex(0x35721E),
                 warning: rgb_hex(0xB56816),
                 warm: rgb_hex(0xE0A93A),
-                rain: rgb_hex(0x7EA3D9),
-                rain_wet: rgb_hex(0x3F6DB3),
+                temp_warm: rgb_hex(0xD47926),
+                temp_cool: rgb_hex(0x2D7AB8),
+                rain: rgb_hex(0x3F6DB3),
+                rain_wet: rgb_hex(0x2B5596),
                 aqi_good: rgb_hex(0x3F9B5A),
                 aqi_moderate: rgb_hex(0xD9B02A),
                 aqi_poor: rgb_hex(0xD64545),
@@ -707,6 +796,8 @@ impl RawPalette {
                 your_line: rgb_hex(0xB9D69F),
             },
             // color-schemes.css & pixel.css [data-day-scheme="picnic"] (SebChat Picnic warmth!)
+            // Intentional WCAG AA adjustment: `muted`/`placeholder` deepened from #73533F to
+            // #684936 so placeholders and unselected pill counts exceed 4.5:1 on warm cream.
             DayScheme::Picnic => Self {
                 scene: SceneKind::PicnicDay,
                 pixel_font_flavor: PixelFontFlavor::Picnic,
@@ -716,20 +807,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0xFFFBF2),
                 field: rgb_hex(0xFFFBF2),
                 wash: rgb_hex(0xFDEEDB),
+                skeleton: rgb_hex(0xEED8BE),
                 scrim: rgba_hex(0x2E1A0E, 0x73),
                 ink: rgb_hex(0x4A2F22),
-                muted: rgb_hex(0x73533F),
+                muted: rgb_hex(0x684936),
+                placeholder: rgb_hex(0x684936),
                 accent: rgb_hex(0xB8445F),
                 accent_high: rgb_hex(0xE8778F),
                 accent_low: rgb_hex(0x92384E),
                 accent_wash: rgb_hex(0xFDE0E6),
                 accent_ink: rgb_hex(0xFFFFFF),
+                accent_badge_ink: rgb_hex(0x7D263C),
+                inline_code_ink: rgb_hex(0x96324A),
                 line: rgb_hex(0xECD0AE),
                 outline: rgb_hex(0x5B331C),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xE7C9A4),
                 drop_shadow: rgba_hex(0x5B331C, 0x30),
                 soft_shadow: rgba_hex(0x5B331C, 0x18),
+                switch_off_border: rgb_hex(0x7A563E),
+                switch_off_thumb: rgb_hex(0x7A563E),
                 button_fill: rgb_hex(0xFFF7E8),
                 button_high: rgb_hex(0xFFFFFF),
                 button_low: rgb_hex(0xE7C9A4),
@@ -741,8 +838,10 @@ impl RawPalette {
                 success: rgb_hex(0x4F8F5A),
                 warning: rgb_hex(0xB86A1E),
                 warm: rgb_hex(0xF0B443),
-                rain: rgb_hex(0x7EA3D9),
-                rain_wet: rgb_hex(0x3F6DB3),
+                temp_warm: rgb_hex(0xD47926),
+                temp_cool: rgb_hex(0x2D7AB8),
+                rain: rgb_hex(0x3F6DB3),
+                rain_wet: rgb_hex(0x2B5596),
                 aqi_good: rgb_hex(0x4F8F5A),
                 aqi_moderate: rgb_hex(0xD9B02A),
                 aqi_poor: rgb_hex(0xD64545),
@@ -764,20 +863,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0x203047),
                 field: rgb_hex(0x142030),
                 wash: rgb_hex(0x223248),
+                skeleton: rgb_hex(0x2C3F59),
                 scrim: rgba_hex(0x040810, 0x99),
                 ink: rgb_hex(0xEDECE7),
-                muted: rgb_hex(0xB1BAC8),
+                muted: rgb_hex(0xB5C0CF),
+                placeholder: rgb_hex(0xA7B4C6),
                 accent: rgb_hex(0xD8BD8B),
                 accent_high: rgb_hex(0xEBDAAD),
                 accent_low: rgb_hex(0x9C8357),
                 accent_wash: rgb_hex(0x2C3542),
                 accent_ink: rgb_hex(0x111C2A),
+                accent_badge_ink: rgb_hex(0xF2E2BE),
+                inline_code_ink: rgb_hex(0xEBDAAD),
                 line: rgb_hex(0x334156),
                 outline: rgb_hex(0x6D82A1),
                 bevel_high: rgb_hex(0x2F4461),
                 bevel_low: rgb_hex(0x0E1622),
                 drop_shadow: rgba_hex(0x040810, 0x7A),
                 soft_shadow: rgba_hex(0x040810, 0x52),
+                switch_off_border: rgb_hex(0x7B90AC),
+                switch_off_thumb: rgb_hex(0xD4DFED),
                 button_fill: rgb_hex(0x223248),
                 button_high: rgb_hex(0x344B6A),
                 button_low: rgb_hex(0x111C2A),
@@ -789,7 +894,9 @@ impl RawPalette {
                 success: rgb_hex(0x7CC47F),
                 warning: rgb_hex(0xF2B08A),
                 warm: rgb_hex(0xD8BD8B),
-                rain: rgb_hex(0x6F8FC4),
+                temp_warm: rgb_hex(0xF2B066),
+                temp_cool: rgb_hex(0x7EC4F2),
+                rain: rgb_hex(0x7CA3DC),
                 rain_wet: rgb_hex(0xA9C4F2),
                 aqi_good: rgb_hex(0x7CC47F),
                 aqi_moderate: rgb_hex(0xE8C75A),
@@ -807,20 +914,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0x172542),
                 field: rgb_hex(0x0D1629),
                 wash: rgb_hex(0x1B2A44),
+                skeleton: rgb_hex(0x243759),
                 scrim: rgba_hex(0x02050D, 0x9E),
                 ink: rgb_hex(0xEEF2FB),
-                muted: rgb_hex(0xB0BED6),
+                muted: rgb_hex(0xB4C2DB),
+                placeholder: rgb_hex(0xA4B5D2),
                 accent: rgb_hex(0xB8C9F4),
                 accent_high: rgb_hex(0xD6E1FC),
                 accent_low: rgb_hex(0x7A90C4),
                 accent_wash: rgb_hex(0x1E2F50),
                 accent_ink: rgb_hex(0x080F20),
+                accent_badge_ink: rgb_hex(0xDCE6FF),
+                inline_code_ink: rgb_hex(0xD2DFFD),
                 line: rgb_hex(0x2D3D59),
                 outline: rgb_hex(0x6880AA),
                 bevel_high: rgb_hex(0x26385C),
                 bevel_low: rgb_hex(0x080F1E),
                 drop_shadow: rgba_hex(0x02050D, 0x80),
                 soft_shadow: rgba_hex(0x02050D, 0x58),
+                switch_off_border: rgb_hex(0x798FB5),
+                switch_off_thumb: rgb_hex(0xD5E0F5),
                 button_fill: rgb_hex(0x1B2A44),
                 button_high: rgb_hex(0x2C4269),
                 button_low: rgb_hex(0x0B1324),
@@ -832,7 +945,9 @@ impl RawPalette {
                 success: rgb_hex(0x7CC47F),
                 warning: rgb_hex(0xF2B08A),
                 warm: rgb_hex(0xD8C493),
-                rain: rgb_hex(0x6F8FC4),
+                temp_warm: rgb_hex(0xF2B066),
+                temp_cool: rgb_hex(0x7EC4F2),
+                rain: rgb_hex(0x7CA3DC),
                 rain_wet: rgb_hex(0xA9C4F2),
                 aqi_good: rgb_hex(0x7CC47F),
                 aqi_moderate: rgb_hex(0xE8C75A),
@@ -850,20 +965,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0x1C2440),
                 field: rgb_hex(0x101528),
                 wash: rgb_hex(0x1D2442),
+                skeleton: rgb_hex(0x283157),
                 scrim: rgba_hex(0x03050C, 0x9E),
                 ink: rgb_hex(0xF2EFE8),
                 muted: rgb_hex(0xBDB9CB),
+                placeholder: rgb_hex(0xABA7BD),
                 accent: rgb_hex(0xF2C27B),
                 accent_high: rgb_hex(0xFAD8A5),
                 accent_low: rgb_hex(0xB48746),
                 accent_wash: rgb_hex(0x2C283B),
                 accent_ink: rgb_hex(0x0B1020),
+                accent_badge_ink: rgb_hex(0xFCE0B3),
+                inline_code_ink: rgb_hex(0xF7D29A),
                 line: rgb_hex(0x2E3452),
                 outline: rgb_hex(0x7078A2),
                 bevel_high: rgb_hex(0x2B3357),
                 bevel_low: rgb_hex(0x0B0F1F),
                 drop_shadow: rgba_hex(0x03050C, 0x80),
                 soft_shadow: rgba_hex(0x03050C, 0x58),
+                switch_off_border: rgb_hex(0x7B83AD),
+                switch_off_thumb: rgb_hex(0xDBD8E6),
                 button_fill: rgb_hex(0x1D2442),
                 button_high: rgb_hex(0x313C66),
                 button_low: rgb_hex(0x0D1224),
@@ -875,7 +996,9 @@ impl RawPalette {
                 success: rgb_hex(0x7CC47F),
                 warning: rgb_hex(0xF2B08A),
                 warm: rgb_hex(0xF2C27B),
-                rain: rgb_hex(0x6F8FC4),
+                temp_warm: rgb_hex(0xF2B066),
+                temp_cool: rgb_hex(0x7EC4F2),
+                rain: rgb_hex(0x7CA3DC),
                 rain_wet: rgb_hex(0xA9C4F2),
                 aqi_good: rgb_hex(0x7CC47F),
                 aqi_moderate: rgb_hex(0xE8C75A),
@@ -893,20 +1016,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0x323444),
                 field: rgb_hex(0x232430),
                 wash: rgb_hex(0x33354A),
+                skeleton: rgb_hex(0x3E4159),
                 scrim: rgba_hex(0x0A0A10, 0x9E),
                 ink: rgb_hex(0xF8F8F2),
-                muted: rgb_hex(0xB6BBD6),
+                muted: rgb_hex(0xBDC2DB),
+                placeholder: rgb_hex(0xB2B7D2),
                 accent: rgb_hex(0xFF79C6),
                 accent_high: rgb_hex(0xFFA6DA),
                 accent_low: rgb_hex(0xB54788),
                 accent_wash: rgb_hex(0x45304A),
                 accent_ink: rgb_hex(0x1F2029),
+                accent_badge_ink: rgb_hex(0xFFD6EE),
+                inline_code_ink: rgb_hex(0xFF9ED5),
                 line: rgb_hex(0x3D4052),
                 outline: rgb_hex(0x7C81A6),
                 bevel_high: rgb_hex(0x41445B),
                 bevel_low: rgb_hex(0x191A24),
                 drop_shadow: rgba_hex(0x0A0A10, 0x80),
                 soft_shadow: rgba_hex(0x0A0A10, 0x58),
+                switch_off_border: rgb_hex(0x8D92B6),
+                switch_off_thumb: rgb_hex(0xE2E4F0),
                 button_fill: rgb_hex(0x33354A),
                 button_high: rgb_hex(0x494C69),
                 button_low: rgb_hex(0x1E1F2B),
@@ -918,6 +1047,8 @@ impl RawPalette {
                 success: rgb_hex(0x50FA7B),
                 warning: rgb_hex(0xFFB86C),
                 warm: rgb_hex(0xFFB86C),
+                temp_warm: rgb_hex(0xFFB86C),
+                temp_cool: rgb_hex(0x8BE9FD),
                 rain: rgb_hex(0xBD93F9),
                 rain_wet: rgb_hex(0x8BE9FD),
                 aqi_good: rgb_hex(0x50FA7B),
@@ -927,6 +1058,8 @@ impl RawPalette {
                 your_line: rgb_hex(0x6D6A9C),
             },
             // color-schemes.css & pixel.css [data-night-scheme="grass-block"]
+            // Preserves `#FFD166` gold as general `accent` (badges, focus ring, inline code,
+            // quote rule) even in Pixel mode, while `key` uses amethyst `#7650C4` on filled keys.
             NightScheme::GrassBlock => Self {
                 scene: SceneKind::GrassBlockNight,
                 pixel_font_flavor: PixelFontFlavor::GrassBlock,
@@ -936,20 +1069,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0x2C3150),
                 field: rgb_hex(0x1E233C),
                 wash: rgb_hex(0x30365A),
+                skeleton: rgb_hex(0x3A416B),
                 scrim: rgba_hex(0x060916, 0x9E),
                 ink: rgb_hex(0xEEF0F8),
-                muted: rgb_hex(0xB9BFD9),
+                muted: rgb_hex(0xC2C8E0),
+                placeholder: rgb_hex(0xB4BBD8),
                 accent: rgb_hex(0xFFD166),
                 accent_high: rgb_hex(0xFFE39E),
                 accent_low: rgb_hex(0xB88C28),
                 accent_wash: rgb_hex(0x3B3266),
                 accent_ink: rgb_hex(0x141A38),
+                accent_badge_ink: rgb_hex(0xFFE59E),
+                inline_code_ink: rgb_hex(0xFFD97D),
                 line: rgb_hex(0x444B70),
                 outline: rgb_hex(0x07091A),
-                bevel_high: rgb_hex(0x3D4468),
-                bevel_low: rgb_hex(0x1A1E33),
+                bevel_high: rgb_hex(0x474F7A),
+                bevel_low: rgb_hex(0x171B2E),
                 drop_shadow: rgba_hex(0x060916, 0x80),
                 soft_shadow: rgba_hex(0x060916, 0x58),
+                switch_off_border: rgb_hex(0x8D95BF),
+                switch_off_thumb: rgb_hex(0xE1E5F5),
                 button_fill: rgb_hex(0x3A3F5C),
                 button_high: rgb_hex(0x565C82),
                 button_low: rgb_hex(0x22263A),
@@ -961,7 +1100,9 @@ impl RawPalette {
                 success: rgb_hex(0x9BE59B),
                 warning: rgb_hex(0xFFD166),
                 warm: rgb_hex(0xFFD166),
-                rain: rgb_hex(0x7B9ED4),
+                temp_warm: rgb_hex(0xFFD166),
+                temp_cool: rgb_hex(0xA2CDE9),
+                rain: rgb_hex(0x84A9E0),
                 rain_wet: rgb_hex(0xA2CDE9),
                 aqi_good: rgb_hex(0x9BE59B),
                 aqi_moderate: rgb_hex(0xFFD166),
@@ -979,20 +1120,26 @@ impl RawPalette {
                 surface_elevated: rgb_hex(0x3D3055),
                 field: rgb_hex(0x2E2242),
                 wash: rgb_hex(0x403257),
+                skeleton: rgb_hex(0x4C3C66),
                 scrim: rgba_hex(0x0F091A, 0x9E),
                 ink: rgb_hex(0xF8EEFF),
-                muted: rgb_hex(0xD2C3E4),
+                muted: rgb_hex(0xD6C8E8),
+                placeholder: rgb_hex(0xC8B7DF),
                 accent: rgb_hex(0xFFB3C7),
                 accent_high: rgb_hex(0xFFD3E0),
                 accent_low: rgb_hex(0xB86A80),
-                accent_wash: rgb_hex(0x5A3A62),
+                accent_wash: rgb_hex(0x52345A),
                 accent_ink: rgb_hex(0x271D3A),
+                accent_badge_ink: rgb_hex(0xFFE0EA),
+                inline_code_ink: rgb_hex(0xFFC7D6),
                 line: rgb_hex(0x54446E),
                 outline: rgb_hex(0x140B1F),
                 bevel_high: rgb_hex(0x5A4878),
                 bevel_low: rgb_hex(0x231934),
                 drop_shadow: rgba_hex(0x000000, 0x55),
                 soft_shadow: rgba_hex(0x0F091A, 0x58),
+                switch_off_border: rgb_hex(0xA492C2),
+                switch_off_thumb: rgb_hex(0xEFE3FA),
                 button_fill: rgb_hex(0x403257),
                 button_high: rgb_hex(0x5B4A78),
                 button_low: rgb_hex(0x2A1F3C),
@@ -1004,8 +1151,10 @@ impl RawPalette {
                 success: rgb_hex(0x9BE59B),
                 warning: rgb_hex(0xFFD38A),
                 warm: rgb_hex(0xFFD38A),
-                rain: rgb_hex(0x88AEE0),
-                rain_wet: rgb_hex(0xA2CDE9),
+                temp_warm: rgb_hex(0xFFD38A),
+                temp_cool: rgb_hex(0xA2CDE9),
+                rain: rgb_hex(0x90B5E8),
+                rain_wet: rgb_hex(0xB2D6F5),
                 aqi_good: rgb_hex(0x9BE59B),
                 aqi_moderate: rgb_hex(0xFFD38A),
                 aqi_poor: rgb_hex(0xFF8A8A),
@@ -1017,7 +1166,7 @@ impl RawPalette {
 }
 
 impl Theme {
-    /// Resolves complete semantic, chart, border/bevel, and geometry tokens for the given
+    /// Resolves complete semantic, chart, border/bevel, keycap, and geometry tokens for the given
     /// style, Day/Night schemes, and edition polarity (`is_night`).
     pub const fn resolve(
         style: StyleKind,
@@ -1025,38 +1174,52 @@ impl Theme {
         night: NightScheme,
         is_night: bool,
     ) -> Self {
-        let mut raw = if is_night {
+        let raw = if is_night {
             RawPalette::night(night)
         } else {
             RawPalette::day(day)
         };
 
-        // In Pixel mode, honor `pixel.css`'s dedicated keycap colors for Grass Block Night
-        // (amethyst `#7650c4`) and Picnic Day/Night (berry `#c2506a` / lavender `#b796ec`).
-        if matches!(style, StyleKind::Pixel) {
+        // Dedicated filled-keycap tokens (`key`, `key_high`, `key_low`, `key_ink`) default to the
+        // scheme's accent, and honor `assets/web/pixel.css`'s `--px-key` overrides in Pixel mode
+        // without mutating general `accent` (badges, focus rings, inline code, quote rules).
+        let (key, key_high, key_low, key_ink) = if matches!(style, StyleKind::Pixel) {
             if is_night {
                 match night {
-                    NightScheme::GrassBlock => {
-                        raw.accent = rgb_hex(0x7650C4);
-                        raw.accent_high = rgb_hex(0x9D7EE0);
-                        raw.accent_low = rgb_hex(0x4E3290);
-                        raw.accent_ink = rgb_hex(0xFFFFFF);
-                    }
-                    NightScheme::Picnic => {
-                        raw.accent = rgb_hex(0xB796EC);
-                        raw.accent_high = rgb_hex(0xD6C2F7);
-                        raw.accent_low = rgb_hex(0x7D5CB8);
-                        raw.accent_ink = rgb_hex(0x23183A);
-                    }
-                    _ => {}
+                    NightScheme::GrassBlock => (
+                        rgb_hex(0x7650C4),
+                        rgb_hex(0x9D7EE0),
+                        rgb_hex(0x4E3290),
+                        rgb_hex(0xFFFFFF),
+                    ),
+                    NightScheme::Picnic => (
+                        rgb_hex(0xB796EC),
+                        rgb_hex(0xD6C2F7),
+                        rgb_hex(0x7D5CB8),
+                        rgb_hex(0x23183A),
+                    ),
+                    _ => (raw.accent, raw.accent_high, raw.accent_low, raw.accent_ink),
                 }
-            } else if matches!(day, DayScheme::Picnic) {
-                raw.accent = rgb_hex(0xC2506A);
-                raw.accent_high = rgb_hex(0xE8778F);
-                raw.accent_low = rgb_hex(0x92384E);
-                raw.accent_ink = rgb_hex(0xFFFFFF);
+            } else {
+                match day {
+                    DayScheme::GrassBlock => (
+                        rgb_hex(0x3A7D22),
+                        rgb_hex(0x5FA83B),
+                        rgb_hex(0x275716),
+                        rgb_hex(0xFFFFFF),
+                    ),
+                    DayScheme::Picnic => (
+                        rgb_hex(0xC2506A),
+                        rgb_hex(0xE8778F),
+                        rgb_hex(0x92384E),
+                        rgb_hex(0xFFFFFF),
+                    ),
+                    _ => (raw.accent, raw.accent_high, raw.accent_low, raw.accent_ink),
+                }
             }
-        }
+        } else {
+            (raw.accent, raw.accent_high, raw.accent_low, raw.accent_ink)
+        };
 
         let (pixel_unit, card_radius, control_radius, pill_radius) = match style {
             StyleKind::Soft => (0.0, 16.0, 10.0, 999.0),
@@ -1064,11 +1227,13 @@ impl Theme {
         };
 
         let chart = ChartTokens {
-            temp_line: raw.accent,
+            temp_warm: raw.temp_warm,
+            temp_cool: raw.temp_cool,
+            temp_line: raw.temp_warm,
             temp_fill: Color {
-                r: raw.accent.r,
-                g: raw.accent.g,
-                b: raw.accent.b,
+                r: raw.temp_warm.r,
+                g: raw.temp_warm.g,
+                b: raw.temp_warm.b,
                 a: if is_night { 0.22 } else { 0.16 },
             },
             rain_bar: raw.rain,
@@ -1093,10 +1258,14 @@ impl Theme {
             surface_elevated: raw.surface_elevated,
             field: raw.field,
             wash: raw.wash,
+            skeleton: raw.skeleton,
             scrim: raw.scrim,
             ink: raw.ink,
             muted: raw.muted,
+            placeholder: raw.placeholder,
             accent_ink: raw.accent_ink,
+            accent_badge_ink: raw.accent_badge_ink,
+            inline_code_ink: raw.inline_code_ink,
             line: raw.line,
             outline: raw.outline,
             bevel_high: raw.bevel_high,
@@ -1104,6 +1273,12 @@ impl Theme {
             drop_shadow: raw.drop_shadow,
             soft_shadow: raw.soft_shadow,
             focus_ring: raw.accent,
+            switch_off_border: raw.switch_off_border,
+            switch_off_thumb: raw.switch_off_thumb,
+            key,
+            key_high,
+            key_low,
+            key_ink,
             button_fill: raw.button_fill,
             button_high: raw.button_high,
             button_low: raw.button_low,
@@ -1181,7 +1356,8 @@ impl Theme {
         }
     }
 
-    /// Returns a `rune_kit::MarkdownStyle` tuned to this resolved theme and chrome style.
+    /// Returns a `rune_kit::MarkdownStyle` tuned to this resolved theme and chrome style, with
+    /// high-contrast inline code (`>= 4.5:1`) and crisp accent quote rules.
     pub fn markdown_style(&self) -> MarkdownStyle {
         let radius = match self.style {
             StyleKind::Soft => 10.0,
@@ -1191,85 +1367,96 @@ impl Theme {
             .text(self.ink)
             .muted(self.muted)
             .link_underline(self.accent)
+            .quote_rule(self.accent)
+            .rule(self.line)
             .inline_code_bg(self.wash)
-            .inline_code_text(self.accent)
+            .inline_code_text(self.inline_code_ink)
             .code_block(self.wash, self.line)
             .code_block_radius(radius)
     }
 
-    /// App wordmark typography (Jersey 10 on Picnic Pixel, Pixelify Sans on other Pixel EN,
-    /// snapped 24px Fusion Pixel on Pixel zh-CN, bold Sans on Soft).
+    /// App wordmark typography: bold `Jersey 10` on Pixel EN (paired with `Fusion Pixel 12px` for
+    /// Pixel `zh-CN` so `"早安 · GoodMorning"` stays cohesive), bold Sans on Soft.
     pub const fn font_wordmark(&self, locale: Locale) -> TextStyle {
         match (self.style, locale, self.pixel_font_flavor) {
             (StyleKind::Pixel, Locale::En, PixelFontFlavor::Picnic) => {
                 TextStyle::new(36.0, 400.0).family(FAMILY_JERSEY10)
             }
             (StyleKind::Pixel, Locale::En, _) => {
-                TextStyle::new(28.0, 600.0).family(FAMILY_PIXELIFY)
+                TextStyle::new(34.0, 400.0).family(FAMILY_JERSEY10)
             }
             (StyleKind::Pixel, Locale::Zh, _) => {
-                TextStyle::new(24.0, 400.0).family(FAMILY_PIXEL_ZH)
+                TextStyle::new(24.0, 400.0).family(FAMILY_PIXEL_ZH_TITLE)
             }
             (StyleKind::Soft, _, _) => TextStyle::new(25.0, 700.0).family(FAMILY_SANS),
         }
     }
 
-    /// Section / card heading typography.
+    /// Section / card heading typography: uses `Silkscreen` in Pixel EN so `Briefing` and numerals
+    /// read unmistakably cleanly (avoiding `Pixelify Sans`'s `B`→`G` / `5`→`S` ambiguity), and
+    /// `Silkscreen` + `Fusion Pixel 12px` in Pixel `zh-CN` snapped to `12`/`24`px steps.
     pub const fn font_heading(&self, locale: Locale, size: f32) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(size, 600.0).family(FAMILY_PIXELIFY),
-            // Fusion Pixel 12px Prop snaps cleanly to 12/24px steps without synthetic bold
-            // (matching `assets/web/pixel.css`: h2 = 24px, h3/labels = 12px).
+            (StyleKind::Pixel, Locale::En) => {
+                let px = if size >= 17.0 {
+                    15.0
+                } else if size >= 15.0 {
+                    13.5
+                } else {
+                    12.0
+                };
+                TextStyle::new(px, 400.0).family(FAMILY_SILKSCREEN)
+            }
             (StyleKind::Pixel, Locale::Zh) => {
                 let snapped = if size >= 16.5 { 24.0 } else { 12.0 };
-                TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH)
+                TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
             (StyleKind::Soft, _) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
         }
     }
 
-    /// Small uppercase eyebrow / weather tile label typography (Silkscreen on Grass Block Pixel).
+    /// Small uppercase eyebrow / weather tile label typography.
     pub const fn font_eyebrow(&self, locale: Locale) -> TextStyle {
-        match (self.style, locale, self.pixel_font_flavor) {
-            (StyleKind::Pixel, Locale::En, PixelFontFlavor::GrassBlock) => {
-                TextStyle::new(11.0, 400.0).family(FAMILY_SILKSCREEN)
+        match (self.style, locale) {
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN),
+            (StyleKind::Pixel, Locale::Zh) => {
+                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Pixel, Locale::En, _) => {
-                TextStyle::new(12.0, 600.0).family(FAMILY_PIXELIFY)
-            }
-            (StyleKind::Pixel, Locale::Zh, _) => {
-                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH)
-            }
-            (StyleKind::Soft, _, _) => TextStyle::new(11.5, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(11.5, 600.0).family(FAMILY_SANS),
         }
     }
 
-    /// Editorial subtitle typography (Lora italic on Soft EN, crisp Sans/Pixel otherwise).
+    /// Editorial subtitle typography (`Lora` italic on Soft EN, crisp Pixel/Sans otherwise).
     pub const fn font_subtitle(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Soft, Locale::En) => {
                 TextStyle::new(15.0, 400.0).italic().family(FAMILY_LORA)
             }
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(14.0, 400.0).family(FAMILY_PIXELIFY),
-            (StyleKind::Pixel, Locale::Zh) => TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH),
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(11.5, 400.0).family(FAMILY_SILKSCREEN),
+            (StyleKind::Pixel, Locale::Zh) => {
+                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+            }
             (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.0, 400.0).family(FAMILY_SANS),
         }
     }
 
-    /// Interactive button / segmented tab label typography.
+    /// Interactive button / segmented tab label typography (`Silkscreen` in Pixel EN and mixed
+    /// `Silkscreen + Fusion Pixel` in Pixel `zh-CN`).
     pub const fn font_button(&self, locale: Locale, compact: bool) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Pixel, Locale::En) => {
-                TextStyle::new(if compact { 13.0 } else { 15.0 }, 600.0).family(FAMILY_PIXELIFY)
+                TextStyle::new(if compact { 10.5 } else { 11.5 }, 400.0).family(FAMILY_SILKSCREEN)
             }
-            (StyleKind::Pixel, Locale::Zh) => TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH),
+            (StyleKind::Pixel, Locale::Zh) => {
+                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+            }
             (StyleKind::Soft, _) => {
                 TextStyle::new(if compact { 13.0 } else { 14.0 }, 600.0).family(FAMILY_SANS)
             }
         }
     }
 
-    /// Readable body copy (always system/sans for sustained reading comfort).
+    /// Readable body copy (always smooth sans for sustained reading comfort).
     pub const fn font_body(&self) -> TextStyle {
         TextStyle::new(14.5, 400.0).family(FAMILY_SANS)
     }
@@ -1284,19 +1471,15 @@ impl Theme {
         TextStyle::new(12.5, 500.0).family(FAMILY_SANS)
     }
 
-    /// Compact pill / badge text.
+    /// Compact pill / badge / numeric count text (`Silkscreen` in Pixel EN & mixed `Silkscreen +
+    /// Fusion Pixel` in Pixel `zh-CN` for crystal-clear `0123456789` numerals).
     pub const fn font_badge(&self, locale: Locale) -> TextStyle {
-        match (self.style, locale, self.pixel_font_flavor) {
-            (StyleKind::Pixel, Locale::En, PixelFontFlavor::GrassBlock) => {
-                TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN)
+        match (self.style, locale) {
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN),
+            (StyleKind::Pixel, Locale::Zh) => {
+                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Pixel, Locale::En, _) => {
-                TextStyle::new(12.0, 600.0).family(FAMILY_PIXELIFY)
-            }
-            (StyleKind::Pixel, Locale::Zh, _) => {
-                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH)
-            }
-            (StyleKind::Soft, _, _) => TextStyle::new(11.5, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(11.5, 600.0).family(FAMILY_SANS),
         }
     }
 
@@ -1312,6 +1495,62 @@ mod tests {
 
     use super::*;
 
+    fn assert_theme_wcag(label: &str, t: Theme) {
+        let checks_45 = [
+            ("ink on surface", t.ink, t.surface),
+            ("ink on field", t.ink, t.field),
+            ("muted on surface", t.muted, t.surface),
+            ("key_ink on key", t.key_ink, t.key),
+            ("danger_ink on danger", t.danger_ink, t.danger),
+            ("button_ink on button_fill", t.button_ink, t.button_fill),
+            (
+                "accent_badge_ink on accent_wash",
+                t.accent_badge_ink,
+                t.accent_wash,
+            ),
+            ("inline_code_ink on wash", t.inline_code_ink, t.wash),
+            ("selected pill count (key_ink on key)", t.key_ink, t.key),
+            (
+                "unselected pill count (muted on button/surface)",
+                t.muted,
+                if t.is_pixel() {
+                    t.button_fill
+                } else {
+                    t.surface
+                },
+            ),
+            ("placeholder on field", t.placeholder, t.field),
+        ];
+        for (pair, fg, bg) in checks_45 {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{label}: {pair} contrast {ratio:.2} < 4.5:1");
+        }
+
+        let checks_30 = [
+            (
+                "off-switch border on track (wash)",
+                t.switch_off_border,
+                t.wash,
+            ),
+            (
+                "off-switch thumb on track (wash)",
+                t.switch_off_thumb,
+                t.wash,
+            ),
+            (
+                "precipitation bar on track (field)",
+                t.chart.rain_bar,
+                t.field,
+            ),
+            ("focus_ring on surface", t.focus_ring, t.surface),
+            ("accent on surface", t.accent, t.surface),
+        ];
+        for (pair, fg, bg) in checks_30 {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(ratio >= 3.0, "{label}: {pair} contrast {ratio:.2} < 3.0:1");
+        }
+    }
+
     #[test]
     fn all_12_palettes_have_wcag_aa_contrast_and_distinct_tokens() {
         let mut day_surfaces = HashSet::new();
@@ -1321,26 +1560,7 @@ mod tests {
             for day in DayScheme::ALL {
                 let t = Theme::resolve(style, day, NightScheme::Starry, false);
                 assert!(!t.is_night);
-                let ink_ratio = contrast_ratio(t.ink, t.surface);
-                let accent_ratio = contrast_ratio(t.accent_ink, t.accent);
-                let btn_ratio = contrast_ratio(t.button_ink, t.button_fill);
-                let danger_ratio = contrast_ratio(t.danger_ink, t.danger);
-                assert!(
-                    ink_ratio >= 4.5,
-                    "day {day:?} ({style:?}) ink vs surface contrast too low: {ink_ratio:.2}"
-                );
-                assert!(
-                    accent_ratio >= 4.5,
-                    "day {day:?} ({style:?}) accent_ink vs accent contrast too low: {accent_ratio:.2}"
-                );
-                assert!(
-                    btn_ratio >= 4.5,
-                    "day {day:?} ({style:?}) button_ink vs button_fill contrast too low: {btn_ratio:.2}"
-                );
-                assert!(
-                    danger_ratio >= 4.5,
-                    "day {day:?} ({style:?}) danger_ink vs danger contrast too low: {danger_ratio:.2}"
-                );
+                assert_theme_wcag(&format!("day {day:?} ({style:?})"), t);
                 if style == StyleKind::Soft {
                     day_surfaces.insert((
                         t.canvas.r.to_bits(),
@@ -1353,26 +1573,7 @@ mod tests {
             for night in NightScheme::ALL {
                 let t = Theme::resolve(style, DayScheme::MorningSky, night, true);
                 assert!(t.is_night);
-                let ink_ratio = contrast_ratio(t.ink, t.surface);
-                let accent_ratio = contrast_ratio(t.accent_ink, t.accent);
-                let btn_ratio = contrast_ratio(t.button_ink, t.button_fill);
-                let danger_ratio = contrast_ratio(t.danger_ink, t.danger);
-                assert!(
-                    ink_ratio >= 4.5,
-                    "night {night:?} ({style:?}) ink vs surface contrast too low: {ink_ratio:.2}"
-                );
-                assert!(
-                    accent_ratio >= 4.5,
-                    "night {night:?} ({style:?}) accent_ink vs accent contrast too low: {accent_ratio:.2}"
-                );
-                assert!(
-                    btn_ratio >= 4.5,
-                    "night {night:?} ({style:?}) button_ink vs button_fill contrast too low: {btn_ratio:.2}"
-                );
-                assert!(
-                    danger_ratio >= 4.5,
-                    "night {night:?} ({style:?}) danger_ink vs danger contrast too low: {danger_ratio:.2}"
-                );
+                assert_theme_wcag(&format!("night {night:?} ({style:?})"), t);
                 if style == StyleKind::Soft {
                     night_surfaces.insert((
                         t.canvas.r.to_bits(),
@@ -1389,6 +1590,18 @@ mod tests {
             6,
             "all 6 Night schemes must be distinct"
         );
+
+        // Verify Pixel Grass Block Night separates amethyst keycap (`#7650C4`) from gold accent
+        // (`#FFD166`) so badges, focus rings, and inline code never drop to purple-on-navy!
+        let gbn = Theme::resolve(
+            StyleKind::Pixel,
+            DayScheme::GrassBlock,
+            NightScheme::GrassBlock,
+            true,
+        );
+        assert_eq!(gbn.key, rgb_hex(0x7650C4));
+        assert_eq!(gbn.accent, rgb_hex(0xFFD166));
+        assert_eq!(gbn.focus_ring, rgb_hex(0xFFD166));
     }
 
     #[test]

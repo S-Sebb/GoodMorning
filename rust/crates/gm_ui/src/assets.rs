@@ -7,7 +7,9 @@
 //! - 54-frame APNG desk scenes using native `StreamMotion` (`16 MiB` streaming threshold) and
 //!   pure-Rust `load_scaled_with_limits` (`256 MiB` eager budget) on `wasm32`,
 //! - WebP atmospheric backgrounds (`morning-clouds.webp`, `morning-clouds-continuation.webp`),
-//! - `rune-svg` scene & desk icon rasterization,
+//! - `rune-svg` scene & desk icon rasterization (including `first-light.svg`, `city-lights.svg`,
+//!   `grass-block-day.svg`, `grass-block-night.svg`, `starry-sky.svg`, `picnic-day.svg`, and
+//!   `picnic-night.svg`),
 //! - Explicit `ImageFilter::Nearest` (pixel art & icons) vs `ImageFilter::Linear` (user avatars
 //!   & smooth cloud backdrops).
 
@@ -42,8 +44,8 @@ pub mod font_paths {
     pub const FUSION_PIXEL_ZH: &str = "fonts/fusion-pixel-zh.woff2";
 }
 
-/// Embedded WOFF2 fonts and representative GoodMorning visual assets for hermetic headless tests
-/// and gallery builds (`embedded-assets` feature).
+/// Embedded WOFF2 fonts and GoodMorning visual assets for hermetic headless tests and gallery
+/// builds (`embedded-assets` feature).
 #[cfg(feature = "embedded-assets")]
 pub mod bundled {
     pub const FONT_LORA_ITALIC: &[u8] =
@@ -95,7 +97,13 @@ pub mod bundled {
     pub const SVG_DESK_APPEARANCE: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-appearance.svg");
 
+    pub const SVG_FIRST_LIGHT: &[u8] = include_bytes!("../../../../assets/web/first-light.svg");
     pub const SVG_STARRY_SKY: &[u8] = include_bytes!("../../../../assets/web/starry-sky.svg");
+    pub const SVG_CITY_LIGHTS: &[u8] = include_bytes!("../../../../assets/web/city-lights.svg");
+    pub const SVG_GRASS_BLOCK_DAY: &[u8] =
+        include_bytes!("../../../../assets/web/grass-block-day.svg");
+    pub const SVG_GRASS_BLOCK_NIGHT: &[u8] =
+        include_bytes!("../../../../assets/web/grass-block-night.svg");
     pub const SVG_PICNIC_DAY: &[u8] = include_bytes!("../../../../assets/web/picnic-day.svg");
     pub const SVG_PICNIC_NIGHT: &[u8] = include_bytes!("../../../../assets/web/picnic-night.svg");
 }
@@ -108,6 +116,9 @@ pub fn apply_spec_fonts<S>(spec: &mut AppSpec<S>) {
     {
         spec.fonts = bundled::FONTS;
     }
+    // Phase 4 (Android non-embedded APK): register WOFF2 fonts packaged under Android APK
+    // `assets/fonts/` via `rune::android` asset extraction / `AppSpec::fonts` so `--no-default-features`
+    // Android builds avoid duplicating font bytes inside `libgoodmorning_android.so`.
 }
 
 /// Registers lazy web WOFF2 font URLs on `wasm32` (when `embedded-assets` is disabled) so pure
@@ -124,11 +135,11 @@ pub fn configure_app_fonts<S: 'static>(app: App<S>, base_prefix: &str) -> App<S>
                 format!("{prefix}/{rel}")
             }
         };
-        app.font_url(join(font_paths::PIXELIFY_SANS))
-            .font_url_later(join(font_paths::LORA_ITALIC))
-            .font_url_later(join(font_paths::SILKSCREEN))
-            .font_url_later(join(font_paths::JERSEY_10))
-            .font_url_for(join(font_paths::FUSION_PIXEL_ZH), CJK_FONT_RANGES)
+        app.font_url(&join(font_paths::SILKSCREEN))
+            .font_url_later(&join(font_paths::JERSEY_10))
+            .font_url_later(&join(font_paths::PIXELIFY_SANS))
+            .font_url_later(&join(font_paths::LORA_ITALIC))
+            .font_url_for(&join(font_paths::FUSION_PIXEL_ZH), CJK_FONT_RANGES)
     }
     #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
     {
@@ -218,12 +229,16 @@ impl SvgIcon {
     }
 }
 
-/// Atmospheric scene & backdrop assets (WebP + SVG).
+/// Atmospheric scene & backdrop assets (WebP + SVG) across all GoodMorning themes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SceneArt {
     MorningCloudsWebp,
     MorningCloudsContinuationWebp,
+    FirstLightSvg,
     StarrySkySvg,
+    CityLightsSvg,
+    GrassBlockDaySvg,
+    GrassBlockNightSvg,
     PicnicDaySvg,
     PicnicNightSvg,
 }
@@ -233,7 +248,11 @@ impl SceneArt {
         match self {
             Self::MorningCloudsWebp => "morning-clouds.webp",
             Self::MorningCloudsContinuationWebp => "morning-clouds-continuation.webp",
+            Self::FirstLightSvg => "first-light.svg",
             Self::StarrySkySvg => "starry-sky.svg",
+            Self::CityLightsSvg => "city-lights.svg",
+            Self::GrassBlockDaySvg => "grass-block-day.svg",
+            Self::GrassBlockNightSvg => "grass-block-night.svg",
             Self::PicnicDaySvg => "picnic-day.svg",
             Self::PicnicNightSvg => "picnic-night.svg",
         }
@@ -241,7 +260,13 @@ impl SceneArt {
 
     /// Whether this scene artwork is pixel art that should use `ImageFilter::Nearest`.
     pub const fn is_pixel_art(self) -> bool {
-        matches!(self, Self::PicnicDaySvg | Self::PicnicNightSvg)
+        matches!(
+            self,
+            Self::GrassBlockDaySvg
+                | Self::GrassBlockNightSvg
+                | Self::PicnicDaySvg
+                | Self::PicnicNightSvg
+        )
     }
 }
 
@@ -273,7 +298,11 @@ pub struct AssetRegistry {
     pub icon_letters: Image,
     pub icon_secretary: Image,
     pub icon_appearance: Image,
+    pub scene_first_light: Image,
     pub scene_starry: Image,
+    pub scene_city_lights: Image,
+    pub scene_grass_block_day: Image,
+    pub scene_grass_block_night: Image,
     pub scene_picnic_day: Image,
     pub scene_picnic_night: Image,
 }
@@ -304,7 +333,11 @@ impl AssetRegistry {
                 icon_letters: cache.svg(bundled::SVG_DESK_LETTERS, 32.0, 2.0),
                 icon_secretary: cache.svg(bundled::SVG_DESK_SECRETARY, 32.0, 2.0),
                 icon_appearance: cache.svg(bundled::SVG_DESK_APPEARANCE, 32.0, 2.0),
+                scene_first_light: cache.svg(bundled::SVG_FIRST_LIGHT, 240.0, 2.0),
                 scene_starry: cache.svg(bundled::SVG_STARRY_SKY, 240.0, 2.0),
+                scene_city_lights: cache.svg(bundled::SVG_CITY_LIGHTS, 240.0, 2.0),
+                scene_grass_block_day: cache.svg(bundled::SVG_GRASS_BLOCK_DAY, 240.0, 2.0),
+                scene_grass_block_night: cache.svg(bundled::SVG_GRASS_BLOCK_NIGHT, 240.0, 2.0),
                 scene_picnic_day: cache.svg(bundled::SVG_PICNIC_DAY, 64.0, 2.0),
                 scene_picnic_night: cache.svg(bundled::SVG_PICNIC_NIGHT, 64.0, 2.0),
                 cache,
@@ -360,7 +393,19 @@ impl AssetRegistry {
                 icon_letters: cache.file(path(SvgIcon::Letters.path()), 32.0, 2.0),
                 icon_secretary: cache.file(path(SvgIcon::Secretary.path()), 32.0, 2.0),
                 icon_appearance: cache.file(path(SvgIcon::Appearance.path()), 32.0, 2.0),
+                scene_first_light: cache.file(path(SceneArt::FirstLightSvg.path()), 240.0, 2.0),
                 scene_starry: cache.file(path(SceneArt::StarrySkySvg.path()), 240.0, 2.0),
+                scene_city_lights: cache.file(path(SceneArt::CityLightsSvg.path()), 240.0, 2.0),
+                scene_grass_block_day: cache.file(
+                    path(SceneArt::GrassBlockDaySvg.path()),
+                    240.0,
+                    2.0,
+                ),
+                scene_grass_block_night: cache.file(
+                    path(SceneArt::GrassBlockNightSvg.path()),
+                    240.0,
+                    2.0,
+                ),
                 scene_picnic_day: cache.file(path(SceneArt::PicnicDaySvg.path()), 64.0, 2.0),
                 scene_picnic_night: cache.file(path(SceneArt::PicnicNightSvg.path()), 64.0, 2.0),
                 cache,
@@ -440,7 +485,11 @@ impl AssetRegistry {
         let _ = self.icon_letters.wait();
         let _ = self.icon_secretary.wait();
         let _ = self.icon_appearance.wait();
+        let _ = self.scene_first_light.wait();
         let _ = self.scene_starry.wait();
+        let _ = self.scene_city_lights.wait();
+        let _ = self.scene_grass_block_day.wait();
+        let _ = self.scene_grass_block_night.wait();
         let _ = self.scene_picnic_day.wait();
         let _ = self.scene_picnic_night.wait();
     }
