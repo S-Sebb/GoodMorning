@@ -23,7 +23,7 @@ use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton, ProgressBar,
     QuickChatPill, SceneBackdrop, SectionHeaderIcon, SegmentOption, SegmentedControl, SurfaceCard,
     TactileButton, TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, ToastBanner,
-    attach_flat_notched_frame, attach_notched_frame,
+    attach_flat_notched_frame, attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Color, Cursor, Cx, El, LiveRegion, col, el, row, text};
@@ -91,6 +91,18 @@ pub fn schedule_view<S: 'static>(
     assets: Option<&AssetRegistry>,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
+    schedule_view_with_chrome(state, cx, assets, !state.hide_floating_controls, lens)
+}
+
+/// Like [`schedule_view`], but lets a host shell hide floating chrome (such as the bottom-right
+/// Quick Chat launcher) whenever an overlay or Quick Chat drawer is open.
+pub fn schedule_view_with_chrome<S: 'static>(
+    state: &ScheduleViewState,
+    cx: &mut Cx<S>,
+    assets: Option<&AssetRegistry>,
+    show_floating_controls: bool,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
+) -> El {
     let t = state.theme();
     let core_locale = state.locale;
     let ui_locale = to_ui_locale(core_locale);
@@ -98,29 +110,29 @@ pub fn schedule_view<S: 'static>(
     let reduced_motion = cx.is_reduced_motion();
     let viewport_w = cx.window_size().0;
     let is_phone = viewport_w < PHONE_BREAKPOINT;
-    let show_quick_chat_pill = assets.is_some();
+    let show_quick_chat_pill = show_floating_controls && assets.is_some();
 
-    let pad_left = if is_phone { 12.0 } else { 24.0 };
+    let pad_left = if is_phone { 12.0 } else { 28.0 };
     let pad_right = pad_left + SCROLLBAR_GUTTER;
     let pad_top = if is_phone { 14.0 } else { 24.0 };
     let has_toast = state.undo_banner().is_some();
     let stack_toast_above_pill =
         has_toast && show_quick_chat_pill && viewport_w < TOAST_CLEAR_PILL_BREAKPOINT;
     let pad_bottom = if stack_toast_above_pill {
-        164.0
+        172.0
     } else if has_toast {
-        100.0
+        112.0
     } else if show_quick_chat_pill {
-        84.0
+        108.0
     } else {
-        36.0
+        48.0
     };
-    let content_inner_w = (viewport_w.min(1280.0) - pad_left - pad_right).max(200.0);
+    let content_inner_w = (viewport_w.min(1180.0) - pad_left - pad_right).max(200.0);
 
     let mut page_col = col()
         .key("schedule-page-content")
         .w_full()
-        .max_w(1280.0)
+        .max_w(1180.0)
         .min_w(0.0)
         .pl(pad_left)
         .pr(pad_right)
@@ -277,13 +289,13 @@ pub fn schedule_view<S: 'static>(
     root = root.child(scroll);
 
     // 6. Floating signature bottom-right portrait Quick Chat pill ("Ask Aria" / "问问小雅")
-    if let Some(reg) = assets {
-        let qc_label = match state.secretary_name.as_deref() {
-            Some(name) => match core_locale {
+    if show_floating_controls && let Some(reg) = assets {
+        let qc_label = match state.secretary_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => match core_locale {
                 CoreLocale::En => format!("Ask {name}"),
                 CoreLocale::ZhCn => format!("问问{name}"),
             },
-            None => ui_locale.pick("Ask secretary", "问问秘书").to_string(),
+            _ => ui_locale.pick("Ask secretary", "问问秘书").to_string(),
         };
         let l_qc = lens.clone();
         let pill = QuickChatPill::new(
@@ -294,12 +306,14 @@ pub fn schedule_view<S: 'static>(
             &t,
             ui_locale,
         )
+        .compact_orb(viewport_w < 840.0)
         .reduced_motion(reduced_motion)
         .build(move |s: &mut S| l_qc(s).on_open_quick_chat(None));
 
         let pill_pin = el()
             .key("schedule-quick-chat-pin")
             .pin(None, None, Some(pad_right), Some(16.0))
+            .transition(rune::Transition::none())
             .child(pill);
         root = root.child(pill_pin);
     }
@@ -450,12 +464,8 @@ fn build_header<S: 'static>(
         .key("schedule-title-group")
         .items_center()
         .gap(if is_phone { 10.0 } else { 14.0 })
+        .grow(1.0)
         .min_w(0.0);
-    if !is_phone {
-        title_group = title_group.grow(1.0);
-    } else {
-        title_group = title_group.w_full();
-    }
     if let Some(reg) = assets {
         let icon_sz = if is_phone { 32.0 } else { 42.0 };
         title_group = title_group.child(
@@ -465,6 +475,7 @@ fn build_header<S: 'static>(
         );
     }
     title_group = title_group.child(title_stack);
+    let title_group = scenic_header_panel("schedule-header-backing", t, 10.0, title_group);
 
     // Mode SegmentedControl (Week | Day)
     let week_lbl = tr.t(core_locale, "Week");
@@ -549,10 +560,8 @@ fn build_header<S: 'static>(
         .a11y_label(&refresh_a11y)
         .kind(if is_phone {
             ButtonKind::Secondary
-        } else if t.is_pixel() {
-            ButtonKind::Compact
         } else {
-            ButtonKind::Ghost
+            ButtonKind::Compact
         })
         .enabled(!state.refreshing)
         .reduced_motion(reduced_motion)
@@ -579,14 +588,13 @@ fn build_header<S: 'static>(
             .w_full()
             .min_w(0.0)
             .gap(10.0)
-            .child(title_group)
             .child(
                 row()
                     .w_full()
-                    .items_center()
-                    .flex_wrap()
+                    .min_w(0.0)
+                    .items_start()
                     .gap(8.0)
-                    .child(mode_control)
+                    .child(title_group)
                     .child(clock_pill),
             )
             .child(
@@ -595,6 +603,7 @@ fn build_header<S: 'static>(
                     .items_center()
                     .flex_wrap()
                     .gap(6.0)
+                    .child(mode_control)
                     .child(nav_group)
                     .child(refresh_btn),
             )
@@ -1713,12 +1722,22 @@ fn build_week_event_card<S: 'static>(
 
     if !ev.overlaps.is_empty() {
         let overlap_str = format_overlap_label(&ev.overlaps, core_locale, tr, compact);
-        content = content.child(build_full_width_chip(
-            &overlap_str,
-            BadgeTone::Warning,
-            t,
-            ui_locale,
-        ));
+        if compact {
+            content = content.child(
+                row().w_full().child(
+                    Badge::new(&overlap_str, t, ui_locale)
+                        .tone(BadgeTone::Warning)
+                        .build(),
+                ),
+            );
+        } else {
+            content = content.child(build_full_width_chip(
+                &overlap_str,
+                BadgeTone::Warning,
+                t,
+                ui_locale,
+            ));
+        }
     }
 
     let has_details =
@@ -1883,11 +1902,12 @@ fn build_week_task_row<S: 'static>(
             has_tags = true;
         }
         if !task.project.is_empty() {
-            tags = tags.child(
-                Badge::new(&task.project, t, ui_locale)
-                    .tone(BadgeTone::Neutral)
-                    .build(),
-            );
+            tags = tags.child(build_user_label_chip(
+                &task.project,
+                BadgeTone::Neutral,
+                t,
+                ui_locale,
+            ));
             has_tags = true;
         }
         if task.optional {
@@ -1944,7 +1964,6 @@ fn build_week_task_row<S: 'static>(
         .gap(7.0)
         .px(5.0)
         .py(4.0)
-        .opacity(if task.done { 0.62 } else { 1.0 })
         .radius(if t.is_pixel() { 0.0 } else { 8.0 })
         .child(el().pt(1.0).child(marker))
         .child(meta_col);
@@ -2556,7 +2575,7 @@ fn build_day_event_card(
             bg,
             if is_now { t.accent_high } else { t.bevel_high },
             t.bevel_low,
-            t.outline,
+            if is_now { t.outline } else { t.line },
             t.drop_shadow,
             t.pixel_unit,
             is_now,
@@ -2884,11 +2903,12 @@ fn build_day_task_row<S: 'static>(
         has_meta = true;
     }
     if !task.project.is_empty() {
-        meta_row = meta_row.child(
-            Badge::new(&task.project, t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
+        meta_row = meta_row.child(build_user_label_chip(
+            &task.project,
+            BadgeTone::Neutral,
+            t,
+            ui_locale,
+        ));
         has_meta = true;
     }
     if !task.cadence.is_empty() {
@@ -3029,10 +3049,10 @@ fn build_day_task_row<S: 'static>(
             bg,
             t.bevel_high,
             t.bevel_low,
-            t.outline,
+            t.line,
             t.drop_shadow,
             t.pixel_unit,
-            !task.done,
+            false,
         )
         .child(inner),
     };
@@ -3158,11 +3178,32 @@ fn chip_colors(tone: BadgeTone, t: &Theme) -> (Color, Color, Color) {
     }
 }
 
+/// Compact badge for user-authored labels (such as project names) that preserves original mixed
+/// case in Pixel mode instead of forcing Silkscreen ALL-CAPS.
+fn build_user_label_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiLocale) -> El {
+    if !t.is_pixel() {
+        return Badge::new(label, t, ui_locale).tone(tone).build();
+    }
+    let (bg, fg, _border_c) = chip_colors(tone, t);
+    attach_flat_notched_frame(
+        el().px(7.0 + t.pixel_unit).py(2.5 + t.pixel_unit),
+        bg,
+        t.line,
+        t.pixel_unit,
+    )
+    .child(text(label).font(t.font_caption()).color(fg))
+}
+
 /// Full-width wrapping chip for narrow columns & event cards (zero horizontal overflow).
 fn build_full_width_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiLocale) -> El {
     let (bg, fg, border_c) = chip_colors(tone, t);
+    let chip_font = if t.is_pixel() {
+        t.font_caption()
+    } else {
+        t.font_badge(ui_locale)
+    };
     let chip_text = text(label)
-        .font(t.font_badge(ui_locale))
+        .font(chip_font)
         .color(fg)
         .w_full()
         .min_w(0.0)
@@ -3184,7 +3225,7 @@ fn build_full_width_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiL
                 .px(8.0 + t.pixel_unit)
                 .py(3.0 + t.pixel_unit),
             bg,
-            t.outline,
+            t.line,
             t.pixel_unit,
         )
         .child(chip_text),
@@ -3203,8 +3244,13 @@ fn build_wrapping_chip(
 ) -> El {
     let (bg, fg, border_c) = chip_colors(tone, t);
     let inner_max = (max_w - 22.0).max(80.0);
+    let chip_font = if t.is_pixel() {
+        t.font_caption()
+    } else {
+        t.font_badge(ui_locale)
+    };
     let chip_text = text(label)
-        .font(t.font_badge(ui_locale))
+        .font(chip_font)
         .color(fg)
         .max_w(inner_max)
         .min_w(0.0)
@@ -3228,7 +3274,7 @@ fn build_wrapping_chip(
                 .px(9.0 + t.pixel_unit)
                 .py(4.0 + t.pixel_unit),
             bg,
-            t.outline,
+            t.line,
             t.pixel_unit,
         )
         .child(chip_text),
@@ -3297,20 +3343,19 @@ fn format_overlap_label(
     tr: &Translator,
     compact: bool,
 ) -> String {
+    if compact {
+        return match core_locale {
+            CoreLocale::En => "Overlaps".to_string(),
+            CoreLocale::ZhCn => "时间冲突".to_string(),
+        };
+    }
     let sep = if core_locale == CoreLocale::ZhCn {
         "、"
     } else {
         ", "
     };
     let joined = overlaps.join(sep);
-    if compact {
-        match core_locale {
-            CoreLocale::En => format!("Overlaps: {joined}"),
-            CoreLocale::ZhCn => format!("与“{joined}”重叠"),
-        }
-    } else {
-        tr.t_args(core_locale, "Overlaps {events}", &[("events", &joined)])
-    }
+    tr.t_args(core_locale, "Overlaps {events}", &[("events", &joined)])
 }
 
 fn task_readonly_status_label(

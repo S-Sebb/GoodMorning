@@ -739,11 +739,17 @@ fn render_pastel_weather_card<S: 'static>(
 
     let mut body = col().w_full().min_w(0.0).grow(1.0).gap(10.0);
 
-    // 1. Top row: drawn vector icon + UPPERCASE label + Open-Meteo ↗ / WAQI ↗ pill
+    // 1. Top row: drawn vector icon + localized UPPERCASE label + Open-Meteo ↗ / WAQI ↗ pill
+    let canonical_label = match card.kind.as_str() {
+        "temperature" => tr_or(locale, "Temperature", "气温"),
+        "precipitation" => tr_or(locale, "Precipitation", "降水"),
+        "air" => tr_or(locale, "Air quality", "空气质量"),
+        _ => tr(locale, &card.label),
+    };
     let label_upper = if locale == Locale::En {
-        tr(locale, &card.label).to_uppercase()
+        canonical_label.to_uppercase()
     } else {
-        tr(locale, &card.label)
+        canonical_label
     };
     let mut top = row()
         .w_full()
@@ -780,7 +786,7 @@ fn render_pastel_weather_card<S: 'static>(
         let display_val = if is_temp {
             convert_degree_copy(val, unit)
         } else {
-            val.clone()
+            localize_weather_ui_token(val, locale)
         };
         let char_len = display_val.chars().count();
         let display_sz = if char_len <= 5 {
@@ -804,7 +810,7 @@ fn render_pastel_weather_card<S: 'static>(
         let display_sub = if is_temp {
             convert_degree_copy(sub, unit)
         } else {
-            sub.clone()
+            localize_weather_ui_token(sub, locale)
         };
         headline_group = headline_group.child(
             text(&display_sub)
@@ -939,7 +945,8 @@ fn render_temp_mini_chart(
         } else {
             format!("{}°", rounded_temps[i])
         };
-        let col_fg = if is_past { accent.alpha(0.55) } else { accent };
+        // Keep >= 4.5:1 opaque ink on all historical & future temp labels (dashed curve signals past).
+        let col_fg = if is_past { theme.muted } else { accent };
         top_labels = top_labels.child(positioned_tick_label(
             &format!("{key_prefix}-t-{i}"),
             &lbl,
@@ -1194,10 +1201,11 @@ fn render_precip_mini_chart(
         }
         let cx_frac = (i as f32 + 0.5) / n as f32;
         let lbl = format!("{pct}%");
+        // Keep >= 4.5:1 opaque ink on all precipitation % labels (lighter bars signal non-peak/past).
         let fg = if is_peak || is_wet {
             accent
         } else {
-            accent.alpha(0.58)
+            theme.muted
         };
         pct_row = pct_row.child(positioned_tick_label(
             &format!("{key_prefix}-p-{i}"),
@@ -1285,7 +1293,8 @@ fn render_aqi_mini_chart(
             let cx_frac = (i as f32 + 0.5) / n as f32;
             let is_past = hourly.points[i].past;
             let lbl = format!("{}", v.round() as i32);
-            let fg = if is_past { accent.alpha(0.55) } else { accent };
+            // Keep >= 4.5:1 opaque ink on past & future AQI labels (dashed line signals past).
+            let fg = if is_past { theme.muted } else { accent };
             top_labels = top_labels.child(positioned_tick_label(
                 &format!("{key_prefix}-a-{i}"),
                 &lbl,
@@ -1474,8 +1483,76 @@ fn positioned_tick_label(
         .child(text(label).font(font).color(color))
 }
 
-/// Renders the shared sunrise / key-hour / sunset X-axis strip (`☀ 07:18 · 12 · 15 · ☾ 18:12 · 21`)
-/// with non-overlapping placement along exact hourly x-fractions.
+/// Localizes common server-side weather UI tokens (AQI category words & period labels) when the
+/// user switches `Locale` live without refetching cached briefings.
+fn localize_weather_ui_token(raw: &str, locale: Locale) -> String {
+    let trimmed = raw.trim();
+    match (trimmed, locale) {
+        ("优", Locale::En) | ("Good", Locale::En) => "Good".to_string(),
+        ("优", Locale::ZhCn) | ("Good", Locale::ZhCn) => "优".to_string(),
+        ("良", Locale::En) | ("Moderate", Locale::En) => "Moderate".to_string(),
+        ("良", Locale::ZhCn) | ("Moderate", Locale::ZhCn) => "良".to_string(),
+        ("轻度污染", Locale::En) => "Sensitive".to_string(),
+        ("Unhealthy for Sensitive Groups", Locale::ZhCn) => "轻度污染".to_string(),
+        ("中度污染", Locale::En) => "Unhealthy".to_string(),
+        ("Unhealthy", Locale::ZhCn) => "中度污染".to_string(),
+        ("Dry all day", Locale::ZhCn) => "全天无雨".to_string(),
+        ("全天无雨", Locale::En) => "Dry all day".to_string(),
+        ("今天上午", Locale::En) | ("This morning", Locale::En) => "This morning".to_string(),
+        ("今天上午", Locale::ZhCn) | ("This morning", Locale::ZhCn) => "今天上午".to_string(),
+        ("今天下午", Locale::En) | ("This afternoon", Locale::En) => {
+            "This afternoon".to_string()
+        }
+        ("今天下午", Locale::ZhCn) | ("This afternoon", Locale::ZhCn) => "今天下午".to_string(),
+        ("今天傍晚", Locale::En) | ("This evening", Locale::En) => "This evening".to_string(),
+        ("今天傍晚", Locale::ZhCn) | ("This evening", Locale::ZhCn) => "今天傍晚".to_string(),
+        ("明天上午", Locale::En) | ("Tomorrow morning", Locale::En) => {
+            "Tomorrow morning".to_string()
+        }
+        ("明天上午", Locale::ZhCn) | ("Tomorrow morning", Locale::ZhCn) => {
+            "明天上午".to_string()
+        }
+        ("明天下午", Locale::En) | ("Tomorrow afternoon", Locale::En) => {
+            "Tomorrow afternoon".to_string()
+        }
+        ("明天下午", Locale::ZhCn) | ("Tomorrow afternoon", Locale::ZhCn) => {
+            "明天下午".to_string()
+        }
+        ("明天傍晚", Locale::En) | ("Tomorrow evening", Locale::En) => {
+            "Tomorrow evening".to_string()
+        }
+        ("明天傍晚", Locale::ZhCn) | ("Tomorrow evening", Locale::ZhCn) => {
+            "明天傍晚".to_string()
+        }
+        _ => tr(locale, trimmed),
+    }
+}
+
+/// Drawn tiny sun or crescent-moon icon for the weather X-axis (zero missing-glyph boxes in Pixel).
+fn sun_marker_icon(is_sunrise: bool, color: Color) -> El {
+    canvas_with(move |_, _| {
+        let mut s = Shape::with_capacity(6).view_box(12.0, 12.0);
+        if is_sunrise {
+            s = s
+                .rounded_rect([3.5, 3.5, 5.0, 5.0], 2.5, color)
+                .segment([6.0, 0.8], [6.0, 2.3], 1.2, LineCap::Round, color)
+                .segment([6.0, 9.7], [6.0, 11.2], 1.2, LineCap::Round, color)
+                .segment([0.8, 6.0], [2.3, 6.0], 1.2, LineCap::Round, color)
+                .segment([9.7, 6.0], [11.2, 6.0], 1.2, LineCap::Round, color);
+        } else {
+            s = s.fill_svg(
+                "M7.4 1.6a4.4 4.4 0 1 0 3.4 7.1 3.7 3.7 0 0 1-3.4-7.1Z",
+                color,
+            );
+        }
+        s
+    })
+    .a11y_hidden()
+    .size(10.0, 10.0)
+}
+
+/// Renders the shared sunrise / key-hour / sunset X-axis strip (`07:18 · 12 · 15 · 18:12 · 21`)
+/// with non-overlapping placement along exact hourly x-fractions and >= 4.5:1 opaque labels.
 fn render_sun_hour_axis(
     key_prefix: &str,
     hourly: &WeatherHourly,
@@ -1484,20 +1561,18 @@ fn render_sun_hour_axis(
     ui_locale: UiLocale,
 ) -> El {
     let n = hourly.points.len().max(1);
-    let mut placed: Vec<(f32, String, Color)> = Vec::new();
+    let mut placed: Vec<(f32, Option<bool>, String, Color)> = Vec::new();
 
-    // 1. Priority markers: sunrise & sunset
+    // 1. Priority markers: sunrise & sunset (drawn vector icon + time so Pixel never shows tofu)
     for sun in &hourly.sun {
         let frac = (sun.offset as f32 / n as f32).clamp(0.04, 0.96);
         let is_sunrise = sun.kind == "sunrise";
-        let sym = if is_sunrise { "☀" } else { "☾" };
-        let lbl = format!("{sym} {}", sun.time);
         let col_c = if is_sunrise && (sun.offset as usize) < hourly.past {
-            theme.muted.alpha(0.75)
+            theme.muted
         } else {
             accent
         };
-        placed.push((frac, lbl, col_c));
+        placed.push((frac, Some(is_sunrise), sun.time.clone(), col_c));
     }
 
     // 2. Key evenly-spaced hour ticks that don't collide with sun markers
@@ -1506,27 +1581,38 @@ fn render_sun_hour_axis(
             continue;
         }
         let frac = (idx as f32 + 0.5) / n as f32;
-        if placed.iter().any(|(pf, _, _)| (pf - frac).abs() < 0.14) {
+        if placed.iter().any(|(pf, _, _, _)| (pf - frac).abs() < 0.14) {
             continue;
         }
         let lbl = compact_hour_label(&hourly.points[idx].time);
-        let col_c = if hourly.points[idx].past {
-            theme.muted.alpha(0.65)
-        } else {
-            theme.muted
-        };
-        placed.push((frac, lbl, col_c));
+        placed.push((frac, None, lbl, theme.muted));
     }
 
     let mut strip = el().w_full().h(18.0);
-    for (idx, (frac, lbl, col_c)) in placed.into_iter().enumerate() {
-        strip = strip.child(positioned_tick_label(
-            &format!("{key_prefix}-x-{idx}"),
-            &lbl,
-            frac,
-            theme.font_badge(ui_locale),
-            col_c,
-        ));
+    for (idx, (frac, sun_icon, lbl, col_c)) in placed.into_iter().enumerate() {
+        let box_w = 56.0_f32;
+        let half = box_w * 0.5;
+        let (left_frac, dx) = if frac < 0.09 {
+            (0.0, 0.0)
+        } else if frac > 0.91 {
+            (1.0, -box_w)
+        } else {
+            (frac, -half)
+        };
+        let mut inner = row().items_center().gap(3.0);
+        if let Some(is_sunrise) = sun_icon {
+            inner = inner.child(sun_marker_icon(is_sunrise, col_c));
+        }
+        inner = inner.child(text(&lbl).font(theme.font_badge(ui_locale)).color(col_c));
+        strip = strip.child(
+            el().key(format!("{key_prefix}-x-{idx}"))
+                .w(box_w)
+                .center()
+                .pin(None, Some(0.0), None, None)
+                .left_frac(left_frac)
+                .offset(dx, 0.0)
+                .child(inner),
+        );
     }
     strip
 }
@@ -1548,19 +1634,19 @@ fn render_period_footer(
         .periods
         .first()
         .filter(|s| !s.trim().is_empty())
-        .map(|s| tr(locale, s))
+        .map(|s| localize_weather_ui_token(s, locale))
         .unwrap_or_else(|| defaults[0].clone());
     let p1 = hourly
         .periods
         .get(1)
         .filter(|s| !s.trim().is_empty())
-        .map(|s| tr(locale, s))
+        .map(|s| localize_weather_ui_token(s, locale))
         .unwrap_or_else(|| defaults[1].clone());
     let p2 = hourly
         .periods
         .get(2)
         .filter(|s| !s.trim().is_empty())
-        .map(|s| tr(locale, s))
+        .map(|s| localize_weather_ui_token(s, locale))
         .unwrap_or_else(|| defaults[2].clone());
 
     let divider = || el().a11y_hidden().w(1.0).h(12.0).fill(accent.alpha(0.24));

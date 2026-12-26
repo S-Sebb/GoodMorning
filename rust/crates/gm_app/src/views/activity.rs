@@ -41,7 +41,7 @@ pub fn activity_drawer(
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
-                    text(tr_or(locale, "Your secretary’s desk", "秘书书桌动态"))
+                    text(tr_or(locale, "Your secretary's desk", "秘书书桌动态"))
                         .font(theme.font_body_strong())
                         .color(theme.ink),
                 )
@@ -218,6 +218,7 @@ pub fn activity_drawer(
 
     DrawerSheet::new("activity-drawer", &title, theme, ui_locale)
         .max_w(max_w)
+        .centered(viewport.0 >= 840.0)
         .focus_return("top-activity-btn")
         .reduced_motion(reduced_motion)
         .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)

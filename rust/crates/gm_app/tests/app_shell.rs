@@ -207,8 +207,18 @@ fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding
     assert_eq!(harness.state().route, AppRoute::AboutMe);
     let _ = harness.state_mut().drain_commands();
 
-    // Live EN -> zh-CN switch via top quick toggle (pending until confirmed)
-    harness.click_by_key("top-lang-toggle");
+    // Duplicate EN / 中文 pill is removed from top header; Language lives cleanly in Settings!
+    assert!(harness.presented("top-lang-toggle").is_none());
+
+    // Open Settings modal: in local standalone mode (hosted=false), Change password & Sign out MUST stay hidden!
+    harness.click_by_key("top-settings-btn");
+    assert_eq!(harness.state().overlay, ActiveOverlay::Settings);
+    assert!(harness.presented("settings-change-password-btn").is_none());
+    assert!(harness.presented("settings-sign-out-btn").is_none());
+    harness.assert_a11y_no_horizontal_overflow();
+
+    // Live EN -> zh-CN switch via Settings language segmented control (pending until confirmed)
+    harness.click_by_key("settings-lang-control-1");
     assert_eq!(harness.state().locale, Locale::ZhCn);
     assert!(harness.state().settings.language_pending);
     assert_eq!(harness.state().morning.locale, Locale::ZhCn);
@@ -217,13 +227,6 @@ fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding
     assert_eq!(cmds, vec![AppCommand::SaveLanguage(Locale::ZhCn)]);
     harness.update(|s, _| s.apply_language_saved(Locale::ZhCn));
     assert!(!harness.state().settings.language_pending);
-
-    // Open Settings modal: in local standalone mode (hosted=false), Change password & Sign out MUST stay hidden!
-    harness.click_by_key("top-settings-btn");
-    assert_eq!(harness.state().overlay, ActiveOverlay::Settings);
-    assert!(harness.presented("settings-change-password-btn").is_none());
-    assert!(harness.presented("settings-sign-out-btn").is_none());
-    harness.assert_a11y_no_horizontal_overflow();
 
     harness.click_by_key("settings-style-control-1");
     assert_eq!(harness.state().appearance.style, StyleKind::Pixel);
@@ -839,4 +842,84 @@ fn single_command_emission_initialize_lifecycle_offline_editions_and_modal_block
     );
 
     let _ = app_view as fn(&GoodMorningAppState, &mut rune::Cx<GoodMorningAppState>) -> rune::El;
+}
+
+#[test]
+fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_chat() {
+    // 1. Weekly Letters intro quote wraps vertically without mid-word clipping on PC and phone
+    for (w, h) in [(1280.0_f32, 900.0_f32), (390.0_f32, 844.0_f32)] {
+        let mut harness = make_harness((w, h));
+        harness.update(|s, _| {
+            if let Some(letter) = s
+                .letters
+                .data
+                .as_mut()
+                .and_then(|d| d.letter.as_mut())
+            {
+                letter.opening = "A remarkably calm week with quiet pockets of sunlight, steady coding progress across three milestones, and plenty of room to rest before Monday arrives.".to_string();
+            }
+            s.navigate(AppRoute::Letters);
+        });
+        harness.step_frames(3);
+        let ([nx, _ny, nw, nh], _alpha) = harness
+            .presented("letter-opening-note")
+            .expect("letter-opening-note should be presented");
+        assert!(
+            nh > 44.0,
+            "letter-opening-note at {w}x{h} must wrap onto multiple lines (got height={nh})"
+        );
+        assert!(
+            nx + nw <= w + 1.0,
+            "letter-opening-note at {w}x{h} must not clip past right edge"
+        );
+        harness.assert_a11y_no_horizontal_overflow();
+    }
+
+    // 2. Phone Quick Chat orb is accessible as Role::Button("Ask Aria"), and opening Quick Chat
+    // hides all floating Briefing/Schedule pills; Phone "More" tab reaches Letters/AboutMe/Activity.
+    let mut phone = make_harness((390.0, 844.0));
+    phone.update(|s, _| {
+        s.morning.set_reading_progress(0.25);
+    });
+    phone.step_frames(2);
+    assert!(phone.presented("top-lang-toggle").is_none());
+    assert!(
+        phone.presented("briefing-quick-chat-btn").is_some(),
+        "Phone Briefing should render compact Quick Chat orb"
+    );
+    assert!(
+        phone
+            .runtime()
+            .accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == rune::a11y::Role::Button && n.label() == Some("Ask Aria")),
+        "Phone Quick Chat orb must be exposed as interactive Button labelled 'Ask Aria'"
+    );
+
+    // Opening Quick Chat hides all floating Briefing pills (no pale sliver peeking behind drawer)
+    phone.click_by_key("briefing-quick-chat-btn");
+    phone.step_frames(2);
+    assert!(phone.state().is_quick_chat_open());
+    assert!(
+        phone.presented("briefing-quick-chat-btn").is_none(),
+        "floating Quick Chat orb must hide cleanly when Quick Chat drawer opens"
+    );
+    assert!(phone.presented("briefing-mobile-sections-fab").is_none());
+    phone.press_key(Key::Escape);
+    phone.step_frames(2);
+    assert!(!phone.state().is_quick_chat_open());
+
+    // Phone "More" tab opens drawer with 1-tap access to Weekly letters, About me, and Activity
+    phone.click_by_key("nav-more");
+    phone.step_frames(2);
+    assert!(phone.state().phone_more_open);
+    assert!(phone.presented("phone-more-letters").is_some());
+    assert!(phone.presented("phone-more-about-me").is_some());
+    assert!(phone.presented("phone-more-activity").is_some());
+    phone.click_by_key("phone-more-letters");
+    phone.step_frames(2);
+    assert_eq!(phone.state().route, AppRoute::Letters);
+    assert!(!phone.state().phone_more_open);
+    phone.assert_a11y_no_horizontal_overflow();
 }

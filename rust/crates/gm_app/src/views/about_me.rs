@@ -16,10 +16,13 @@ use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton,
-    PortraitAvatar, SectionHeaderIcon, SpeechBubbleCard, SurfaceCard, TactileButton, TactileSwitch,
-    ThemedScrollPane, attach_notched_frame,
+    PortraitAvatar, SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, SurfaceCard,
+    TactileButton, TactileSwitch, ThemedScrollPane, attach_notched_frame, scenic_header_panel,
 };
-use rune::{El, col, row, spacer, text, text_input};
+use rune::a11y::Action as A11yAction;
+use rune::{
+    Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text, text_input,
+};
 
 use crate::shell::DESKTOP_NAV_BREAKPOINT;
 use crate::state::{AboutMeFieldStatus, AppCommand, GoodMorningAppState};
@@ -36,17 +39,18 @@ pub fn about_me_view(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
+    let is_wide = viewport.0 >= 840.0;
     let pad_x = if is_desktop { 28.0 } else { 14.0 };
 
     let mut page = col()
         .key("about-me-page")
         .w_full()
-        .max_w(1140.0)
+        .max_w(1180.0)
         .min_w(0.0)
         .pl(pad_x)
         .pr(pad_x + 14.0)
         .pt(if is_desktop { 14.0 } else { 10.0 })
-        .pb(96.0)
+        .pb(108.0)
         .gap(if is_desktop { 20.0 } else { 14.0 });
 
     if state.about_me.loading && state.about_me.data.is_none() {
@@ -59,7 +63,7 @@ pub fn about_me_view(
     } else if let Some(data) = state.about_me.data.as_ref() {
         // 0. Open-air secretary greeting banner
         page = page.child(render_greeting_hero(
-            data, state, theme, locale, ui_locale, assets, is_desktop,
+            data, state, theme, locale, ui_locale, assets, is_wide,
         ));
 
         if data.readonly {
@@ -178,7 +182,7 @@ fn render_greeting_hero(
     locale: Locale,
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
-    is_desktop: bool,
+    is_wide: bool,
 ) -> El {
     let heading = if !data.secretary.heading.trim().is_empty() {
         tr(locale, &data.secretary.heading)
@@ -199,51 +203,232 @@ fn render_greeting_hero(
         )
     };
 
-    let mut hero = row()
-        .key("about-me-hero")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(if is_desktop { 18.0 } else { 12.0 });
+    let heading_el = scenic_header_panel(
+        "about-me-heading-backing",
+        theme,
+        10.0,
+        text(heading)
+            .font(theme.font_display(ui_locale, if is_wide { 26.0 } else { 21.0 }))
+            .color(theme.ink)
+            .wrap(),
+    );
 
-    if let Some(reg) = assets {
-        hero = hero.child(
-            PortraitAvatar::new(
-                reg,
-                state.secretary_avatar(),
-                if is_desktop { 64.0 } else { 52.0 },
-                theme,
-            )
-            .ring(theme.line)
-            .build(),
-        );
-    }
-
-    let text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .child(
-            text(heading)
-                .font(theme.font_display(ui_locale, if is_desktop { 26.0 } else { 21.0 }))
-                .color(theme.ink)
-                .wrap(),
-        )
-        .child(
+    if is_wide {
+        // Desktop (`>= 840pt`): avatar sits to the LEFT of the greeting bubble with a left-pointing
+        // speech-bubble tail directed cleanly toward the secretary.
+        let mut speech_row = row().w_full().min_w(0.0).items_start().gap(12.0);
+        if let Some(reg) = assets {
+            speech_row = speech_row.child(
+                PortraitAvatar::new(reg, state.secretary_avatar(), 60.0, theme)
+                    .ring(theme.line)
+                    .build(),
+            );
+        }
+        speech_row = speech_row.child(
             SpeechBubbleCard::new(theme)
                 .key("about-me-greeting-bubble")
-                .pointer_x(28.0)
+                .tail_side(SpeechTailSide::Left)
+                .pointer_y(16.0)
                 .padding(14.0)
                 .build(
                     text(greeting)
                         .font(theme.font_commentary(ui_locale))
                         .color(theme.ink)
+                        .w_full()
+                        .min_w(0.0)
                         .wrap(),
                 )
-                .w_full(),
+                .grow(1.0)
+                .min_w(0.0),
         );
+        col()
+            .key("about-me-hero")
+            .w_full()
+            .min_w(0.0)
+            .gap(10.0)
+            .child(heading_el)
+            .child(speech_row)
+    } else {
+        // Phone (`< 840pt`): avatar + heading sit above the bubble with an upward-pointing tail.
+        let mut top_row = row().w_full().min_w(0.0).items_center().gap(12.0);
+        if let Some(reg) = assets {
+            top_row = top_row.child(
+                PortraitAvatar::new(reg, state.secretary_avatar(), 48.0, theme)
+                    .ring(theme.line)
+                    .build(),
+            );
+        }
+        top_row = top_row.child(el().grow(1.0).min_w(0.0).child(heading_el));
 
-    hero.child(text_col)
+        col()
+            .key("about-me-hero")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(top_row)
+            .child(
+                SpeechBubbleCard::new(theme)
+                    .key("about-me-greeting-bubble")
+                    .tail_side(SpeechTailSide::Top)
+                    .pointer_x(24.0)
+                    .padding(14.0)
+                    .build(
+                        text(greeting)
+                            .font(theme.font_commentary(ui_locale))
+                            .color(theme.ink)
+                            .w_full()
+                            .min_w(0.0)
+                            .wrap(),
+                    )
+                    .w_full(),
+            )
+    }
+}
+
+fn format_friendly_birthday(raw: &str, label: &str, locale: Locale) -> String {
+    let trimmed_lbl = label.trim();
+    let trimmed_raw = raw.trim();
+    let candidate = if !trimmed_lbl.is_empty() && trimmed_lbl != trimmed_raw {
+        return trimmed_lbl.to_string();
+    } else if !trimmed_raw.is_empty() {
+        trimmed_raw
+    } else {
+        trimmed_lbl
+    };
+    if let Some((m_str, d_str)) = candidate.split_once('-')
+        && let (Ok(month), Ok(day)) = (m_str.parse::<u32>(), d_str.parse::<u32>())
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+    {
+        return match locale {
+            Locale::En => {
+                const MONTHS: [&str; 12] = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                format!("{} {day}", MONTHS[(month - 1) as usize])
+            }
+            Locale::ZhCn => format!("{month}月{day}日"),
+        };
+    }
+    candidate.to_string()
+}
+
+fn format_friendly_gender(raw: &str, label: &str, locale: Locale) -> String {
+    let raw_lc = raw.trim().to_ascii_lowercase();
+    let lbl_lc = label.trim().to_ascii_lowercase();
+    let key = if !raw_lc.is_empty() {
+        raw_lc.as_str()
+    } else {
+        lbl_lc.as_str()
+    };
+    match key {
+        "unspecified" | "neutral" | "prefer not to say" => tr_or(locale, "Neutral", "暂不填写"),
+        "woman" | "female" => tr_or(locale, "Woman", "女性"),
+        "man" | "male" => tr_or(locale, "Man", "男性"),
+        "" => String::new(),
+        _ if !label.trim().is_empty() => tr(locale, label),
+        _ => raw.trim().to_string(),
+    }
+}
+
+fn edit_pencil_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(8)
+                .view_box(16.0, 16.0)
+                .rect([10.0, 2.0, 3.0, 3.0], color)
+                .rect([8.0, 4.0, 3.0, 3.0], color)
+                .rect([6.0, 6.0, 3.0, 3.0], color)
+                .rect([4.0, 8.0, 3.0, 3.0], color)
+                .rect([3.0, 11.0, 2.0, 2.0], color)
+        } else {
+            Shape::with_capacity(3).view_box(16.0, 16.0).stroke_svg(
+                "M11.4 2.6 L13.4 4.6 L5.2 12.8 L2.6 13.4 L3.2 10.8 Z",
+                1.45,
+                LineCap::Round,
+                color,
+            )
+        }
+    })
+    .a11y_hidden()
+    .size(13.0, 13.0)
+}
+
+fn compact_edit_button(
+    key: &str,
+    label: &str,
+    theme: &Theme,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+    on_click: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
+) -> El {
+    let cb_p = on_click.clone();
+    let content = row()
+        .items_center()
+        .gap(5.0)
+        .child(edit_pencil_icon(theme.muted, theme.is_pixel()))
+        .child(
+            text(label)
+                .font(theme.font_button(ui_locale, true))
+                .color(theme.ink),
+        );
+    let mut base = el()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .min_h(32.0)
+        .px(10.0)
+        .py(5.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+    if reduced_motion {
+        base = base.instant_changes();
+    }
+    let styled = match theme.style {
+        StyleKind::Soft => base
+            .fill(theme.wash.alpha(0.65))
+            .border(1.0, theme.line)
+            .radius(theme.control_radius),
+        StyleKind::Pixel => attach_notched_frame(
+            base.px(9.0 + theme.pixel_unit).py(4.0 + theme.pixel_unit),
+            theme.button_fill,
+            theme.button_high,
+            theme.button_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            false,
+        ),
+    };
+    styled
+        .on_press(move |s: &mut GoodMorningAppState| cb_p(s))
+        .on_a11y_action(
+            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    on_click(s);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        .child(content)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,6 +451,12 @@ fn render_profile_card(
     });
 
     let p = &data.profile;
+    let location_combined = match (p.city.trim().is_empty(), p.timezone.trim().is_empty()) {
+        (false, false) => format!("{} · {}", p.city.trim(), p.timezone.trim()),
+        (false, true) => p.city.trim().to_string(),
+        (true, false) => p.timezone.trim().to_string(),
+        (true, true) => String::new(),
+    };
     let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "secretary_name",
@@ -282,28 +473,19 @@ fn render_profile_card(
         (
             "birthday",
             tr_or(locale, "Birthday", "生日"),
-            if !p.birthday.label.is_empty() {
-                p.birthday.label.clone()
-            } else {
-                p.birthday.value.clone()
-            },
+            format_friendly_birthday(&p.birthday.value, &p.birthday.label, locale),
             false,
         ),
         (
             "gender",
             tr_or(locale, "Gender", "性别"),
-            if !p.gender.label.is_empty() {
-                tr(locale, &p.gender.label)
-            } else {
-                p.gender.value.clone()
-            },
+            format_friendly_gender(&p.gender.value, &p.gender.label, locale),
             false,
         ),
-        ("city", tr_or(locale, "City", "城市"), p.city.clone(), false),
         (
-            "timezone",
-            tr_or(locale, "Time zone", "时区"),
-            p.timezone.clone(),
+            "location",
+            tr_or(locale, "Location", "位置与时区"),
+            location_combined,
             false,
         ),
         (
@@ -350,7 +532,7 @@ fn render_profile_card(
         ),
     ];
 
-    let mut content = col().w_full().min_w(0.0).gap(14.0).child(
+    let mut content = col().w_full().min_w(0.0).gap(12.0).child(
         EditorialSectionHeader::new(
             "01",
             &tr_or(locale, "Profile", "个人资料"),
@@ -362,10 +544,12 @@ fn render_profile_card(
         .build(),
     );
 
-    let mut list = col().w_full().min_w(0.0).gap(8.0);
-    for (field_id, label, value, multiline) in rows {
+    let total_rows = rows.len();
+    let mut list = col().w_full().min_w(0.0);
+    for (idx, (field_id, label, value, multiline)) in rows.into_iter().enumerate() {
+        let is_location = field_id == "location";
         let field_def = data.fields.iter().find(|f| f.field == field_id);
-        let editable = !data.readonly && field_def.is_none_or(|f| f.editable);
+        let editable = !is_location && !data.readonly && field_def.is_none_or(|f| f.editable);
         let max_len = field_def.and_then(|f| f.max_length);
         let raw_val = match field_id {
             "birthday" => p.birthday.value.clone(),
@@ -381,6 +565,7 @@ fn render_profile_card(
             multiline,
             max_len,
             false,
+            idx + 1 < total_rows,
             data,
             state,
             theme,
@@ -411,6 +596,7 @@ fn render_editable_field_row(
     multiline: bool,
     max_length: Option<usize>,
     requires_revision: bool,
+    show_divider: bool,
     data: &AboutMeResponse,
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -430,12 +616,17 @@ fn render_editable_field_row(
         .key(format!("about-row-{field_id}"))
         .w_full()
         .min_w(0.0)
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0)
-        .fill(theme.field)
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+        .px(if is_editing { 12.0 } else { 4.0 })
+        .py(if is_editing { 12.0 } else { 11.0 })
+        .gap(8.0);
+    if is_editing {
+        container = container
+            .fill(theme.wash.alpha(0.55))
+            .border(1.0, theme.line)
+            .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+    } else if show_divider {
+        container = container.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
+    }
 
     if is_editing && let Some(edit) = state.about_me.active_edit.as_ref() {
         let pending = matches!(edit.status, AboutMeFieldStatus::Pending);
@@ -594,21 +785,18 @@ fn render_editable_field_row(
         let action_btn = if editable {
             let f_id = field_id.to_string();
             let raw = raw_value.to_string();
-            Some(
-                TactileButton::new(
-                    &format!("about-edit-{field_id}"),
-                    &tr(locale, "Edit"),
-                    theme,
-                    ui_locale,
-                )
-                .kind(ButtonKind::Compact)
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut GoodMorningAppState| {
+            Some(compact_edit_button(
+                &format!("about-edit-{field_id}"),
+                &tr(locale, "Edit"),
+                theme,
+                ui_locale,
+                reduced_motion,
+                move |s: &mut GoodMorningAppState| {
                     s.about_me
                         .begin_edit(&f_id, &raw, multiline, max_length, requires_revision);
-                }),
-            )
-        } else if field_id == "city" || field_id == "timezone" {
+                },
+            ))
+        } else if field_id == "location" || field_id == "city" || field_id == "timezone" {
             Some(
                 TactileButton::new(
                     &format!("about-loc-{field_id}"),
@@ -771,8 +959,9 @@ fn render_memory_card(
     );
 
     if !data.memory.parts.is_empty() {
-        let mut parts_col = col().w_full().min_w(0.0).gap(8.0);
-        for part in &data.memory.parts {
+        let total_parts = data.memory.parts.len();
+        let mut parts_col = col().w_full().min_w(0.0);
+        for (idx, part) in data.memory.parts.iter().enumerate() {
             parts_col = parts_col.child(render_editable_field_row(
                 &part.field,
                 &tr(locale, &part.label),
@@ -782,6 +971,7 @@ fn render_memory_card(
                 true,
                 Some(data.memory.max_note_length),
                 true,
+                idx + 1 < total_parts,
                 data,
                 state,
                 theme,
@@ -1022,19 +1212,20 @@ fn render_news_and_extras_card(
         ),
     ];
 
-    let mut toggles_col = col().w_full().min_w(0.0).gap(8.0);
-    for (field, title, sub, enabled, ic) in extra_rows {
+    let mut toggles_col = col().w_full().min_w(0.0);
+    let total_extras = extra_rows.len();
+    for (idx, (field, title, sub, enabled, ic)) in extra_rows.into_iter().enumerate() {
         let mut r = row()
             .key(format!("about-extra-{field}"))
             .w_full()
             .min_w(0.0)
             .items_center()
             .gap(10.0)
-            .px(12.0)
-            .py(10.0)
-            .fill(theme.field)
-            .border(1.0, theme.line)
-            .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+            .px(4.0)
+            .py(11.0);
+        if idx + 1 < total_extras {
+            r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
+        }
         if let Some(icon_el) = ic {
             r = r.child(icon_el);
         }

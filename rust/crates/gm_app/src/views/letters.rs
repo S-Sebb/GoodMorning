@@ -17,7 +17,7 @@ use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, CommentaryNote, EditorialSectionHeader, EmptyState,
     LoadingSkeleton, PortraitAvatar, SectionHeaderIcon, SurfaceCard, TactileButton,
     TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_flat_notched_frame,
-    attach_notched_frame,
+    attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Color, Cursor, El, col, el, row, spacer, text};
@@ -50,15 +50,18 @@ pub fn letters_view(
     let mut page = col()
         .key("letters-page")
         .w_full()
-        .max_w(1160.0)
+        .max_w(1180.0)
         .min_w(0.0)
         .pl(pad_x)
         .pr(pad_x + 14.0)
         .pt(if is_desktop { 14.0 } else { 10.0 })
-        .pb(92.0)
+        .pb(108.0)
         .gap(if is_desktop { 18.0 } else { 14.0 });
 
-    page = page.child(
+    page = page.child(scenic_header_panel(
+        "letters-header-backing",
+        theme,
+        12.0,
         EditorialSectionHeader::new(
             "01",
             &tr_or(locale, "Weekly letters", "每周来信"),
@@ -73,7 +76,7 @@ pub fn letters_view(
         ))
         .tint(theme.section_tints.other)
         .build(),
-    );
+    ));
 
     if let Some(err) = state.letters.error.as_deref() {
         page = page.child(
@@ -208,11 +211,14 @@ pub fn letters_view(
                                 .w(250.0)
                                 .min_w(220.0)
                                 .gap(10.0)
-                                .child(
+                                .child(scenic_header_panel(
+                                    "letters-archive-heading-backing",
+                                    theme,
+                                    8.0,
                                     text(tr_or(locale, "ARCHIVE", "往期来信"))
                                         .font(theme.font_eyebrow(ui_locale))
                                         .color(theme.muted),
-                                )
+                                ))
                                 .child(selector),
                         )
                         .child(

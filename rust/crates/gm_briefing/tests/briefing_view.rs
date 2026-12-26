@@ -453,12 +453,35 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
         "section picker FAB must be hidden when < 2 sections"
     );
 
-    // Morning fixture has 11 sections -> FAB appears, opens DrawerSheet, closes on Escape
+    // Morning fixture has 11 sections -> at top of page (reading_progress == 0.0), the single-row
+    // chip strip is visible so the duplicate floating FAB stays hidden. Once scrolled past the
+    // chips (reading_progress > 0.08), the FAB appears, opens DrawerSheet, and closes on Escape.
     let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
-    let state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
+    let mut state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
+    state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
     let mut h = build_harness(state, (390.0, 844.0));
 
     assert!(!h.state().briefing.section_picker_open);
+    assert!(
+        h.presented("briefing-mobile-sections-fab").is_none(),
+        "duplicate floating Sections pill must stay hidden while top chip strip is visible"
+    );
+    // Phone Quick Chat orb is accessible as a Button labelled "Ask Aria"
+    assert!(
+        h.runtime()
+            .accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.role() == Role::Button && n.label() == Some("Ask Aria") }),
+        "Phone Quick Chat orb must be exposed in AccessKit as Role::Button with 'Ask Aria' label"
+    );
+
+    // Scroll past top chips -> floating Sections pill appears cleanly
+    h.update(|_, tx| {
+        tx.instant();
+        tx.scroll_into_view("briefing-section-4");
+    });
+    h.step_frames(3);
     assert!(h.presented("briefing-mobile-sections-fab").is_some());
 
     h.click_by_key("briefing-mobile-sections-fab");
@@ -486,6 +509,13 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
             .contains(&BriefingAction::ScrollToSection(1)),
         "expected ScrollToSection(1) action"
     );
+    // When parent shell hides floating controls (e.g. Quick Chat drawer open), both pills hide
+    h.update(|s, _| s.briefing.hide_floating_controls = true);
+    h.step_frames(1);
+    assert!(h.presented("briefing-mobile-sections-fab").is_none());
+    assert!(h.presented("briefing-quick-chat-btn").is_none());
+    h.update(|s, _| s.briefing.hide_floating_controls = false);
+    h.step_frames(1);
     assert!(
         h.presented("briefing-reading-progress").is_some(),
         "reading progress hairline should appear once reading_progress > 0"

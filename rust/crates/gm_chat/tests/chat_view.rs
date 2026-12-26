@@ -452,7 +452,26 @@ fn interactive_form_permission_lock_and_chat_settings_contract() {
         }]
     );
 
-    // 2. QuestionForm validation + submit + failure recovery
+    // 2. QuestionForm validation + capped "Pick 1–2" range + submit + failure recovery
+    let has_text = |needle: &str| {
+        h.runtime().elements().iter().any(|e| {
+            !e.exiting
+                && (e.text.as_deref().is_some_and(|t| t.contains(needle))
+                    || e.label.as_deref().is_some_and(|l| l.contains(needle))
+                    || e.accessible_name
+                        .as_deref()
+                        .is_some_and(|n| n.contains(needle)))
+        })
+    };
+    assert!(
+        has_text("Pick 1–2"),
+        "QuestionForm with 2 options and max_items=3 must display capped 'Pick 1–2'"
+    );
+    assert!(
+        !has_text("Pick 1–3"),
+        "QuestionForm with only 2 options must never display 'Pick 1–3'"
+    );
+
     assert!(h.a11y_click("chat-q-frm_evening-submit"));
     assert!(h.state().chat.pending_actions.is_empty());
 

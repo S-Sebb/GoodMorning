@@ -882,6 +882,8 @@ pub struct GoodMorningAppState {
     pub patch_notes: PatchNotesModalState,
     pub settings: SettingsModalState,
     pub overlay: ActiveOverlay,
+    /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Activity`, `Location`).
+    pub phone_more_open: bool,
     pub maintenance: Option<MaintenanceOverlay>,
     pub auth_required: Option<AuthPromptKind>,
     pub assets: Option<AssetRegistry>,
@@ -989,6 +991,7 @@ impl GoodMorningAppState {
             patch_notes: PatchNotesModalState::default(),
             settings: SettingsModalState::default(),
             overlay: ActiveOverlay::None,
+            phone_more_open: false,
             maintenance: None,
             auth_required: None,
             assets: None,
@@ -1096,6 +1099,7 @@ impl GoodMorningAppState {
             return;
         }
         self.overlay = ActiveOverlay::None;
+        self.phone_more_open = false;
         self.chat.quick_chat_open = true;
         self.chat.quick_chat_unread = false;
         if let Some(p) = prompt.filter(|s| !s.trim().is_empty()) {
@@ -1429,6 +1433,7 @@ impl GoodMorningAppState {
             self.route = route;
         }
         self.overlay = ActiveOverlay::None;
+        self.phone_more_open = false;
         if matches!(route, AppRoute::Chat | AppRoute::Offline(_)) {
             self.chat.quick_chat_open = false;
         }
@@ -1443,6 +1448,7 @@ impl GoodMorningAppState {
     pub fn navigate(&mut self, route: AppRoute) {
         if self.route == route {
             self.overlay = ActiveOverlay::None;
+            self.phone_more_open = false;
             return;
         }
         self.set_route_internal(route);
@@ -1635,7 +1641,17 @@ impl GoodMorningAppState {
             return;
         }
         self.chat.quick_chat_open = false;
+        self.phone_more_open = false;
         self.overlay = ActiveOverlay::Settings;
+    }
+
+    pub fn open_phone_more(&mut self) {
+        if self.is_offline_route() || self.has_blocking_overlay() {
+            return;
+        }
+        self.chat.quick_chat_open = false;
+        self.overlay = ActiveOverlay::None;
+        self.phone_more_open = true;
     }
 
     pub fn open_activity(&mut self) {
@@ -1643,6 +1659,7 @@ impl GoodMorningAppState {
             return;
         }
         self.chat.quick_chat_open = false;
+        self.phone_more_open = false;
         self.overlay = ActiveOverlay::Activity;
         self.pending_commands.push(AppCommand::FetchActivity);
         self.pending_commands.push(AppCommand::FetchQueue);
@@ -1653,6 +1670,7 @@ impl GoodMorningAppState {
             return;
         }
         self.chat.quick_chat_open = false;
+        self.phone_more_open = false;
         self.location.notice = None;
         self.overlay = ActiveOverlay::Location;
     }
@@ -1662,6 +1680,7 @@ impl GoodMorningAppState {
             return;
         }
         self.chat.quick_chat_open = false;
+        self.phone_more_open = false;
         if let Some(latest) = self.patch_notes.latest_version().map(str::to_string) {
             self.patch_notes.selected_version = Some(latest.clone());
             if self.patch_notes.release_status.has_unseen
@@ -1678,6 +1697,7 @@ impl GoodMorningAppState {
 
     pub fn close_overlay(&mut self) {
         self.overlay = ActiveOverlay::None;
+        self.phone_more_open = false;
     }
 
     /// Advances the Location search debounce timer by `elapsed_ms`, emitting
@@ -1848,6 +1868,14 @@ impl GoodMorningAppState {
         let avatar = secretary_avatar_from_id(&resp.secretary.avatar);
         self.schedule
             .set_secretary(resp.secretary.name.clone(), avatar);
+        self.morning
+            .set_secretary(resp.secretary.name.clone(), avatar);
+        self.evening
+            .set_secretary(resp.secretary.name.clone(), avatar);
+        self.offline_morning
+            .set_secretary(resp.secretary.name.clone(), avatar);
+        self.offline_evening
+            .set_secretary(resp.secretary.name.clone(), avatar);
         self.chat.list.secretary_name = resp.secretary.name.clone();
         self.chat.list.avatar = resp.secretary.avatar.clone();
         self.chat.list.avatars = resp.secretary.avatars.clone();
@@ -1924,10 +1952,18 @@ impl GoodMorningAppState {
         next.set_temperature_unit(self.temp_unit);
         next.reduced_motion_override = Some(self.prefers_reduced_motion);
         next.render_backdrop = false;
+        let avatar = self.secretary_avatar();
+        let sec_name = self
+            .bootstrap
+            .as_ref()
+            .and_then(|b| b.secretary.name.clone())
+            .or_else(|| self.chat.list.secretary_name.clone());
+        next.set_secretary(sec_name, avatar);
         *self.offline_for_mut(kind) = next;
         self.requested_offline_edition = Some(kind);
         self.route = AppRoute::Offline(kind);
         self.overlay = ActiveOverlay::None;
+        self.phone_more_open = false;
         self.chat.quick_chat_open = false;
     }
 
@@ -1982,7 +2018,12 @@ impl GoodMorningAppState {
                 bs.secretary.name = opt.clone();
             }
             self.chat.list.secretary_name = opt.clone();
-            self.schedule.set_secretary(opt, self.secretary_avatar());
+            let avatar = self.secretary_avatar();
+            self.schedule.set_secretary(opt.clone(), avatar);
+            self.morning.set_secretary(opt.clone(), avatar);
+            self.evening.set_secretary(opt.clone(), avatar);
+            self.offline_morning.set_secretary(opt.clone(), avatar);
+            self.offline_evening.set_secretary(opt, avatar);
         }
         self.about_me.apply_saved(&resp, self.locale);
     }
@@ -2087,11 +2128,13 @@ impl GoodMorningAppState {
         match err {
             ApiError::Unauthorized => {
                 self.overlay = ActiveOverlay::None;
+                self.phone_more_open = false;
                 self.chat.quick_chat_open = false;
                 self.auth_required = Some(AuthPromptKind::Unauthorized);
             }
             ApiError::PasswordChangeRequired => {
                 self.overlay = ActiveOverlay::None;
+                self.phone_more_open = false;
                 self.chat.quick_chat_open = false;
                 self.auth_required = Some(AuthPromptKind::PasswordChangeRequired);
             }
@@ -2100,6 +2143,7 @@ impl GoodMorningAppState {
                 message,
             } => {
                 self.overlay = ActiveOverlay::None;
+                self.phone_more_open = false;
                 self.chat.quick_chat_open = false;
                 self.maintenance = Some(MaintenanceOverlay {
                     message: message.clone(),

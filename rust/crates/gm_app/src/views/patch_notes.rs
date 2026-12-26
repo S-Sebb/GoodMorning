@@ -27,18 +27,18 @@ pub fn patch_notes_modal(
     let max_w = (viewport.0 - 24.0).clamp(280.0, 580.0);
     let body_max_h = (viewport.1 * 0.56).clamp(180.0, 440.0);
 
-    let title = tr_or(locale, "What’s new", "更新日志");
+    let title = tr_or(locale, "What's new", "更新日志");
     let notes = &state.patch_notes.document.notes;
     let selected = state.patch_notes.selected_note();
 
     let mut content = col().w_full().min_w(0.0).gap(12.0);
 
-    // Version picker pills (top 8 releases for quick browsing)
+    // Clean horizontally scrollable single-row version picker strip (no orphan wrapped button)
     if !notes.is_empty() {
         let mut versions_row = row()
             .key("patch-notes-versions")
-            .w_full()
-            .flex_wrap()
+            .items_center()
+            .py(2.0)
             .gap(6.0);
         for note in notes.iter().take(8) {
             let active = selected.is_some_and(|sel| sel.version == note.version);
@@ -63,7 +63,14 @@ pub fn patch_notes_modal(
                 }),
             );
         }
-        content = content.child(versions_row);
+        content = content.child(
+            el().key("patch-notes-versions-scroll")
+                .w_full()
+                .min_w(0.0)
+                .scroll_x()
+                .scroll_edge_fade(16.0)
+                .child(versions_row),
+        );
     }
 
     // Selected version card
@@ -79,11 +86,6 @@ pub fn patch_notes_modal(
                     .w_full()
                     .items_center()
                     .gap(8.0)
-                    .child(
-                        Badge::new(&format!("v{}", note.version), theme, ui_locale)
-                            .tone(BadgeTone::Accent)
-                            .build(),
-                    )
                     .child(
                         text(&note.date)
                             .font(theme.font_caption())
@@ -116,6 +118,7 @@ pub fn patch_notes_modal(
             let mut g_card = col()
                 .w_full()
                 .min_w(0.0)
+                .items_start()
                 .padding(12.0)
                 .gap(8.0)
                 .fill(theme.field)
@@ -166,7 +169,7 @@ pub fn patch_notes_modal(
     // Status footer
     let latest_ver = state.patch_notes.latest_version().unwrap_or("—");
     let status_text = match locale {
-        Locale::En => format!("You’re up to date · v{latest_ver}"),
+        Locale::En => format!("You're up to date · v{latest_ver}"),
         Locale::ZhCn => format!("已是最新版本 · v{latest_ver}"),
     };
     content = content
@@ -198,6 +201,7 @@ pub fn patch_notes_modal(
 
     DrawerSheet::new("patch-notes-modal", &title, theme, ui_locale)
         .max_w(max_w)
+        .centered(viewport.0 >= 840.0)
         .focus_return("top-whats-new-btn")
         .reduced_motion(reduced_motion)
         .build(|s: &mut GoodMorningAppState| s.close_overlay(), content)

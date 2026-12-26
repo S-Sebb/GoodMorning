@@ -8,7 +8,6 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::f32::consts::FRAC_PI_4;
 use std::rc::Rc;
 
 use rune::a11y::Action as A11yAction;
@@ -189,12 +188,12 @@ pub fn attach_flat_notched_frame(container: El, fill: Color, outline: Color, pix
         )
 }
 
-/// Draws a crisp disclosure chevron without relying on font glyph approximations:
-/// a stepped 5-block pixel chevron in Pixel mode, or a clean 2px rotated geometric chevron in Soft.
-fn disclosure_chevron(open: bool, t: &Theme) -> El {
+/// Draws a crisp disclosure chevron without relying on font glyph approximations or rotated borders:
+/// a stepped 5-block pixel chevron in Pixel mode, or a crisp vector SVG chevron in Soft mode.
+pub fn disclosure_chevron(open: bool, t: &Theme) -> El {
+    let c = t.accent;
     if t.is_pixel() {
         let px = 2.0;
-        let c = t.accent;
         // 10x10 pixel grid: 5 crisp 2x2 stepped blocks forming a clean V (open) or > (closed).
         let coords: [(f32, f32); 5] = if open {
             [(0.0, 2.0), (2.0, 4.0), (4.0, 6.0), (6.0, 4.0), (8.0, 2.0)]
@@ -212,20 +211,51 @@ fn disclosure_chevron(open: bool, t: &Theme) -> El {
         }
         grid
     } else {
-        // Right/bottom 2px corner rotated +45deg (down) or -45deg (right).
-        let angle = if open { FRAC_PI_4 } else { -FRAC_PI_4 };
-        let y_nudge = if open { -1.5 } else { 0.0 };
-        let x_nudge = if open { 0.0 } else { -1.5 };
-        el().key("chev-soft")
-            .a11y_hidden()
-            .size(12.0, 12.0)
-            .center()
-            .child(
-                el().size(7.0, 7.0)
-                    .border_sides([0.0, 2.0, 2.0, 0.0], t.accent)
-                    .rotate(angle)
-                    .offset(x_nudge, y_nudge),
-            )
+        let path = if open {
+            "M3.5 5.5 L8.0 10.2 L12.5 5.5"
+        } else {
+            "M5.8 3.5 L10.5 8.0 L5.8 12.5"
+        };
+        canvas_with(move |_, _| {
+            Shape::with_capacity(2)
+                .view_box(16.0, 16.0)
+                .stroke_svg(path, 2.0, LineCap::Round, c)
+        })
+        .key("chev-soft")
+        .a11y_hidden()
+        .size(14.0, 14.0)
+    }
+}
+
+/// Wraps open-air header or hero copy in a warm cream pixel-framed backing panel whenever the
+/// active scene requires high-contrast backing (e.g. Grass Block Day over brown dirt), while
+/// leaving other scenes completely open-air.
+pub fn scenic_header_panel(key: &str, theme: &Theme, padding: f32, content: El) -> El {
+    if !theme.needs_scenic_text_backing() {
+        return content;
+    }
+    let py = (padding * 0.72).max(6.0);
+    match theme.style {
+        StyleKind::Pixel => attach_flat_notched_frame(
+            col()
+                .key(key)
+                .min_w(0.0)
+                .px(padding + theme.pixel_unit)
+                .py(py + theme.pixel_unit),
+            theme.surface,
+            theme.outline,
+            theme.pixel_unit,
+        )
+        .child(content),
+        StyleKind::Soft => col()
+            .key(key)
+            .min_w(0.0)
+            .px(padding)
+            .py(py)
+            .fill(theme.surface.alpha(0.95))
+            .border(1.0, theme.line)
+            .radius(14.0)
+            .child(content),
     }
 }
 
@@ -782,6 +812,7 @@ impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
             .focus_group()
             .focus_group_axis(FocusGroupAxis::Horizontal)
             .focus_group_wrap(true)
+            .self_start()
             .items_center()
             .gap(if t.is_pixel() { 4.0 } else { 3.0 })
             .padding(if t.is_pixel() { 4.0 } else { 3.0 });
@@ -1870,6 +1901,7 @@ pub struct DrawerSheet<'a> {
     pub close_label: Option<&'a str>,
     pub focus_return_key: Option<&'a str>,
     pub max_w: f32,
+    pub centered: bool,
     pub reduced_motion: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
@@ -1883,6 +1915,7 @@ impl<'a> DrawerSheet<'a> {
             close_label: None,
             focus_return_key: None,
             max_w: 480.0,
+            centered: false,
             reduced_motion: false,
             locale,
             theme,
@@ -1891,6 +1924,12 @@ impl<'a> DrawerSheet<'a> {
 
     pub fn max_w(mut self, max_w: f32) -> Self {
         self.max_w = max_w;
+        self
+    }
+
+    /// Vertically centers the sheet on desktop viewports when `true`; keeps a bottom sheet when `false`.
+    pub fn centered(mut self, centered: bool) -> Self {
+        self.centered = centered;
         self
     }
 
@@ -1995,6 +2034,19 @@ impl<'a> DrawerSheet<'a> {
                 .transition_motion(motion::POP, motion::EXIT_TWEEN);
         }
 
+        let mut sheet_host = col()
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .items_center()
+            .mount_whole()
+            .instant_changes()
+            .child(spacer())
+            .child(panel);
+        if self.centered {
+            sheet_host = sheet_host.child(spacer());
+        }
+
         overlay
             .child(
                 el().key(scrim_key)
@@ -2004,17 +2056,7 @@ impl<'a> DrawerSheet<'a> {
                     .mount_whole()
                     .instant_changes(),
             )
-            .child(
-                col()
-                    .w_full()
-                    .h_full()
-                    .padding(16.0)
-                    .items_center()
-                    .mount_whole()
-                    .instant_changes()
-                    .child(spacer())
-                    .child(panel),
-            )
+            .child(sheet_host)
     }
 }
 
@@ -2498,6 +2540,7 @@ pub struct ThemedScrollPane<'a> {
     pub show_scrollbar: bool,
     pub max_h: Option<f32>,
     pub stick_bottom: bool,
+    pub edge_fade: f32,
     pub theme: &'a Theme,
 }
 
@@ -2508,6 +2551,7 @@ impl<'a> ThemedScrollPane<'a> {
             show_scrollbar: true,
             max_h: None,
             stick_bottom: false,
+            edge_fade: 0.0,
             theme,
         }
     }
@@ -2527,12 +2571,21 @@ impl<'a> ThemedScrollPane<'a> {
         self
     }
 
+    /// Adds a gentle top/bottom scroll edge fade cue (in logical points) when content overflows.
+    pub fn edge_fade(mut self, width: f32) -> Self {
+        self.edge_fade = width.max(0.0);
+        self
+    }
+
     pub fn build(self, content: El) -> El {
         let spec = ScrollSpec {
             stick_bottom: self.stick_bottom,
         };
         if !self.show_scrollbar {
             let mut vp = col().key(self.key).w_full().scroll(spec).child(content);
+            if self.edge_fade > 0.0 {
+                vp = vp.scroll_edge_fade(self.edge_fade);
+            }
             if let Some(mh) = self.max_h {
                 vp = vp.max_h(mh).shrink().min_h(0.0);
             } else {
@@ -2573,15 +2626,17 @@ impl<'a> ThemedScrollPane<'a> {
         } else {
             viewport.grow(1.0).shrink().min_h(0.0)
         };
-        let viewport =
-            viewport
-                .scroll(spec)
-                .child(content)
-                .bind_path(move |viewport_path, patch| {
-                    let area_path = viewport_path.rsplit_once('/').map_or("", |(p, _)| p);
-                    let bar = kept_themed_bar(area_path, rest_color, active_color);
-                    patch.on_scroll_offset(move |pos| bar.update_scroll(pos));
-                });
+        let mut viewport = viewport.scroll(spec);
+        if self.edge_fade > 0.0 {
+            viewport = viewport.scroll_edge_fade(self.edge_fade);
+        }
+        let viewport = viewport
+            .child(content)
+            .bind_path(move |viewport_path, patch| {
+                let area_path = viewport_path.rsplit_once('/').map_or("", |(p, _)| p);
+                let bar = kept_themed_bar(area_path, rest_color, active_color);
+                patch.on_scroll_offset(move |pos| bar.update_scroll(pos));
+            });
 
         let mut outer = col().key(area_key).w_full();
         if let Some(mh) = self.max_h {
@@ -2682,17 +2737,20 @@ impl<'a> SceneBackdrop<'a> {
                     el().key("scene-sky-wash")
                         .pin(Some(0.0), Some(0.0), Some(0.0), None)
                         .w_full()
-                        .h(360.0)
+                        .h(380.0)
                         .fill(rgb_hex(0xCFE4F3))
                         .opacity(0.62)
-                        .mask_fade_y(0.0, 240.0),
+                        .mask_fade_y(0.0, 260.0),
                 );
                 if let Some(reg) = self.assets {
+                    // Cross-fade upper clouds smoothly into the lower continuation layer across
+                    // y = 220..480pt so there is never an abrupt horizontal cutoff seam.
                     layer = layer
                         .child(
                             el().key("scene-clouds-cont")
-                                .pin(Some(0.0), Some(320.0), Some(0.0), Some(0.0))
-                                .opacity(0.55)
+                                .pin(Some(0.0), Some(220.0), Some(0.0), Some(0.0))
+                                .opacity(0.42)
+                                .mask_fade_y(180.0, 0.0)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::MorningCloudsContinuationWebp)
                                         .pixels(),
@@ -2704,33 +2762,59 @@ impl<'a> SceneBackdrop<'a> {
                             el().key("scene-clouds-top")
                                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                                 .w_full()
-                                .h(420.0)
-                                .opacity(0.82)
-                                .mask_fade_y(0.0, 140.0)
+                                .h(480.0)
+                                .opacity(0.84)
+                                .mask_fade_y(0.0, 220.0)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::MorningCloudsWebp).pixels(),
                                     SurfaceFit::Fill,
                                 )
                                 .image_filter(ImageFilter::Linear),
-                        )
-                        .child(
-                            el().key("scene-sky-birds")
-                                .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                                .w_full()
-                                .h(380.0)
-                                .opacity(0.85)
-                                .pixels_fit(
-                                    reg.scene_art(if self.briefing_sky {
-                                        SceneArt::MorningSkyBriefingSvg
-                                    } else {
-                                        SceneArt::MorningSkySvg
-                                    })
-                                    .pixels(),
-                                    SurfaceFit::Fill,
-                                )
-                                .image_filter(ImageFilter::Linear),
                         );
                 }
+                // Soft decorative bird flock tucked in open upper-center sky space, clear of
+                // top-left brand, top-right nav pills, and schedule controls.
+                let bird_color = rgb_hex(0x8FAFC2).alpha(0.46);
+                let birds_y_base = if self.briefing_sky { 24.0 } else { 20.0 };
+                layer = layer.child(
+                    canvas_with(move |[w, _h], _| {
+                        if w < 520.0 {
+                            return Shape::new();
+                        }
+                        let ox = w * 0.43;
+                        let oy = birds_y_base;
+                        let mut s = Shape::with_capacity(8);
+                        // Gentle 4-bird flock drifting in open sky
+                        for &(dx, dy, sc) in &[
+                            (0.0_f32, 6.0_f32, 0.92_f32),
+                            (44.0, 14.0, 0.72),
+                            (82.0, 4.0, 0.62),
+                            (114.0, 12.0, 0.50),
+                        ] {
+                            let x0 = ox + dx;
+                            let y0 = oy + dy;
+                            let d = format!(
+                                "M {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1}",
+                                x0 - 15.0 * sc,
+                                y0 + 2.0 * sc,
+                                x0 - 7.0 * sc,
+                                y0 - 6.0 * sc,
+                                x0,
+                                y0 + 1.5 * sc,
+                                x0 + 7.5 * sc,
+                                y0 - 7.5 * sc,
+                                x0 + 16.0 * sc,
+                                y0 - 4.0 * sc
+                            );
+                            s = s.stroke_svg(&d, 2.0 * sc.max(0.65), LineCap::Round, bird_color);
+                        }
+                        s
+                    })
+                    .key("scene-sky-birds")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                    .w_full()
+                    .h(120.0),
+                );
             }
             SceneKind::FirstLight => {
                 layer = layer.child(
@@ -3311,11 +3395,23 @@ pub fn editorial_section_header(
     EditorialSectionHeader::new(number, title, icon, theme, locale).build()
 }
 
-/// Cozy speech-bubble card with an upward pointer notch pointing toward the animated desk
-/// secretary (matching `morning-mobile.png` & `evening.png`), supporting both Soft and Pixel.
+/// Direction of the speech-bubble tail on [`SpeechBubbleCard`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpeechTailSide {
+    /// Upward-pointing tail for phone/stacked layouts where the secretary sits above the bubble.
+    #[default]
+    Top,
+    /// Left-pointing tail for desktop layouts where the secretary illustration/avatar sits to the left.
+    Left,
+}
+
+/// Cozy speech-bubble card with either an upward pointer notch (phone) or a left-pointing
+/// speech-bubble tail (desktop) directed toward the secretary, supporting both Soft and Pixel.
 pub struct SpeechBubbleCard<'a> {
     pub key: Option<&'a str>,
+    pub tail_side: SpeechTailSide,
     pub pointer_x: f32,
+    pub pointer_y: f32,
     pub padding: f32,
     pub theme: &'a Theme,
 }
@@ -3324,7 +3420,9 @@ impl<'a> SpeechBubbleCard<'a> {
     pub fn new(theme: &'a Theme) -> Self {
         Self {
             key: None,
+            tail_side: SpeechTailSide::Top,
             pointer_x: 44.0,
+            pointer_y: 16.0,
             padding: 14.0,
             theme,
         }
@@ -3335,9 +3433,21 @@ impl<'a> SpeechBubbleCard<'a> {
         self
     }
 
+    /// Chooses whether the speech-bubble tail points `Top` (phone) or `Left` (desktop).
+    pub fn tail_side(mut self, side: SpeechTailSide) -> Self {
+        self.tail_side = side;
+        self
+    }
+
     /// Horizontal offset (in pt from left edge) of the upward speech pointer tip.
     pub fn pointer_x(mut self, x: f32) -> Self {
         self.pointer_x = x;
+        self
+    }
+
+    /// Vertical offset (in pt from top edge) of the left-pointing speech tail.
+    pub fn pointer_y(mut self, y: f32) -> Self {
+        self.pointer_y = y;
         self
     }
 
@@ -3348,11 +3458,124 @@ impl<'a> SpeechBubbleCard<'a> {
 
     pub fn build(self, content: El) -> El {
         let t = *self.theme;
-        let ptr_x = self.pointer_x.max(16.0);
         let fill = t.surface;
         let line_c = if t.is_pixel() { t.outline } else { t.line };
         let px = t.pixel_unit.max(2.0);
 
+        if matches!(self.tail_side, SpeechTailSide::Left) {
+            return match t.style {
+                StyleKind::Soft => {
+                    let tail_w: f32 = 8.0;
+                    let bw: f32 = 1.0;
+                    let tail_top = self.pointer_y.max(10.0);
+                    let body_card = el()
+                        .key("speech-body")
+                        .w_full()
+                        .min_w(0.0)
+                        .padding(self.padding)
+                        .fill(fill)
+                        .border(bw, line_c)
+                        .corners([12.0, 16.0, 16.0, 14.0])
+                        .box_shadow(t.card_shadow())
+                        .child(content);
+
+                    let canvas_w = tail_w + bw + 3.5;
+                    let tail = canvas_with(move |_, _| {
+                        let x_line = tail_w + bw * 0.5;
+                        let x_inner = tail_w + bw + 2.0;
+                        let c1x = tail_w * 0.66;
+                        let c2x = tail_w * 0.62;
+                        let stroke_d = format!(
+                            "M {x_line:.2} 2.0 Q {c1x:.2} 5.2 1.20 6.8 Q 0.35 7.35 1.30 8.0 Q {c2x:.2} 10.6 {x_line:.2} 13.5"
+                        );
+                        let fill_d = format!(
+                            "M {x_inner:.2} 2.0 L {x_line:.2} 2.0 Q {c1x:.2} 5.2 1.20 6.8 Q 0.35 7.35 1.30 8.0 Q {c2x:.2} 10.6 {x_line:.2} 13.5 L {x_inner:.2} 13.5 Z"
+                        );
+                        Shape::with_capacity(4)
+                            .fill_svg(&fill_d, fill)
+                            .stroke_svg(&stroke_d, bw, LineCap::Round, line_c)
+                    })
+                    .key("speech-pointer")
+                    .a11y_hidden()
+                    .pin(Some(0.0), Some(tail_top), None, None)
+                    .size(canvas_w, 16.0);
+
+                    let mut wrap = el()
+                        .w_full()
+                        .min_w(0.0)
+                        .pl(tail_w)
+                        .child(body_card)
+                        .child(tail);
+                    if let Some(k) = self.key {
+                        wrap = wrap.key(k);
+                    }
+                    wrap
+                }
+                StyleKind::Pixel => {
+                    let steps: f32 = 4.0;
+                    let tail_w = steps * px;
+                    let tail_top = self.pointer_y.max(5.0 * px);
+                    let body_card = attach_notched_frame(
+                        el().key("speech-body")
+                            .w_full()
+                            .min_w(0.0)
+                            .padding(self.padding + t.pixel_unit),
+                        fill,
+                        t.bevel_high,
+                        t.bevel_low,
+                        t.outline,
+                        t.drop_shadow,
+                        t.pixel_unit,
+                        true,
+                    )
+                    .child(content);
+
+                    let canvas_w = (steps + 3.0) * px;
+                    let canvas_h = (steps * 2.0 + 1.0) * px;
+                    let tail = canvas_with(move |_, _| {
+                        let mouth_h = (steps * 2.0 - 1.0) * px;
+                        let mut s = Shape::with_capacity(14)
+                            .rect([steps * px, px, 2.5 * px, mouth_h], fill);
+                        let step_count = steps as i32;
+                        for i in 1..step_count {
+                            let f = i as f32;
+                            let col_x = (steps - f) * px;
+                            let row_y = (f + 1.0) * px;
+                            let col_h = ((step_count - i) * 2 - 1) as f32 * px;
+                            s = s.rect([col_x, row_y, px, col_h], fill);
+                        }
+                        for i in 0..step_count {
+                            let f = i as f32;
+                            let col_x = f * px;
+                            let top_y = (steps - f) * px;
+                            let bot_y = (steps + f) * px;
+                            s = s.rect([col_x, top_y, px, px], line_c);
+                            if i > 0 {
+                                s = s.rect([col_x, bot_y, px, px], line_c);
+                            }
+                        }
+                        s
+                    })
+                    .key("speech-pointer")
+                    .a11y_hidden()
+                    .pin(Some(0.0), Some(tail_top), None, None)
+                    .size(canvas_w, canvas_h);
+
+                    let mut wrap = el()
+                        .w_full()
+                        .min_w(0.0)
+                        .pl(tail_w)
+                        .child(body_card)
+                        .child(tail);
+                    if let Some(k) = self.key {
+                        wrap = wrap.key(k);
+                    }
+                    wrap
+                }
+            };
+        }
+
+        let ptr_x = self.pointer_x.max(16.0);
         let body_card = match t.style {
             StyleKind::Soft => el()
                 .key("speech-body")
@@ -3462,14 +3685,19 @@ impl<'a> CommentaryNote<'a> {
     pub fn build(self) -> El {
         let t = self.theme;
         let bar_color = self.accent.unwrap_or(t.accent);
-        let txt = text(self.note)
-            .font(t.font_commentary(self.locale))
-            .color(t.ink)
-            .wrap();
+        let txt_col = col().w_full().min_w(0.0).child(
+            text(self.note)
+                .w_full()
+                .min_w(0.0)
+                .font(t.font_commentary(self.locale))
+                .color(t.ink)
+                .wrap(),
+        );
 
         let mut card = match t.style {
-            StyleKind::Soft => el()
+            StyleKind::Soft => col()
                 .w_full()
+                .min_w(0.0)
                 .pl(18.0)
                 .pr(16.0)
                 .py(13.0)
@@ -3484,9 +3712,11 @@ impl<'a> CommentaryNote<'a> {
                         .fill(bar_color),
                 )
                 .clip_rounded(12.0)
-                .child(txt),
+                .child(txt_col),
             StyleKind::Pixel => attach_flat_notched_frame(
-                el().w_full()
+                col()
+                    .w_full()
+                    .min_w(0.0)
                     .pl(18.0 + t.pixel_unit)
                     .pr(14.0 + t.pixel_unit)
                     .py(12.0 + t.pixel_unit),
@@ -3506,7 +3736,7 @@ impl<'a> CommentaryNote<'a> {
                     .w(4.0)
                     .fill(bar_color),
             )
-            .child(txt),
+            .child(txt_col),
         };
         if let Some(k) = self.key {
             card = card.key(k);
@@ -3520,8 +3750,9 @@ pub fn commentary_note(theme: &Theme, locale: Locale, note: &str) -> El {
     CommentaryNote::new(note, theme, locale).build()
 }
 
-/// Smiling close-up secretary portrait (`desk-secretary-profile.png` etc.) rendered with crisp
-/// `ImageFilter::Nearest` in a circular Soft frame or notched square Pixel frame.
+/// Smiling close-up secretary portrait (`desk-secretary-profile.png` etc.) rendered with smooth
+/// pre-scaled downscaling (`ImageFilter::Linear`) so the cheerful smile stays crisp and clear at
+/// 28–44 px as well as larger sizes, in a circular Soft frame or notched square Pixel frame.
 pub struct PortraitAvatar<'a> {
     pub assets: &'a AssetRegistry,
     pub avatar: SecretaryAvatar,
@@ -3553,8 +3784,10 @@ impl<'a> PortraitAvatar<'a> {
 
     pub fn build(self) -> El {
         let t = self.theme;
-        let img = self.assets.secretary_avatar(self.avatar);
-        let photo = assets::pixel_image_el(img.pixels(), SurfaceFit::Fill);
+        let img = self
+            .assets
+            .secretary_avatar_for_size(self.avatar, self.size);
+        let photo = assets::smooth_image_el(img.pixels(), SurfaceFit::Fill);
 
         match t.style {
             StyleKind::Soft => {
@@ -3587,13 +3820,14 @@ pub fn portrait_avatar(
     PortraitAvatar::new(assets, avatar, size, theme).build()
 }
 
-/// GoodMorning's signature floating bottom-right `"Ask Aria"` pill (matching `weekly-schedule.png`
-/// and `evening.png`) featuring the cute smiling circular portrait + warm pill elevation.
+/// GoodMorning's signature floating bottom-right `"Ask Aria"` pill (or compact circular orb on
+/// phone/narrow widths) featuring the cute smiling circular portrait + warm elevation.
 pub struct QuickChatPill<'a> {
     pub key: &'a str,
     pub assets: &'a AssetRegistry,
     pub avatar: SecretaryAvatar,
     pub label: &'a str,
+    pub compact_orb: bool,
     pub unread: bool,
     pub reduced_motion: bool,
     pub locale: Locale,
@@ -3614,11 +3848,19 @@ impl<'a> QuickChatPill<'a> {
             assets,
             avatar,
             label,
+            compact_orb: false,
             unread: false,
             reduced_motion: false,
             locale,
             theme,
         }
+    }
+
+    /// Renders as a compact circular avatar-only orb (ideal for `< 840pt` phones) while keeping
+    /// the full accessible `label` in Rune's `[data-rune-a11y]` tree.
+    pub fn compact_orb(mut self, compact: bool) -> Self {
+        self.compact_orb = compact;
+        self
     }
 
     pub fn unread(mut self, unread: bool) -> Self {
@@ -3633,47 +3875,74 @@ impl<'a> QuickChatPill<'a> {
 
     pub fn build<S: 'static>(self, on_click: impl Fn(&mut S) + Clone + 'static) -> El {
         let t = self.theme;
-        let avatar_el = portrait_avatar(self.assets, self.avatar, 34.0, t);
-        let mut content = row()
-            .key("qc-pill-inner")
-            .items_center()
-            .gap(9.0)
-            .pl(6.0)
-            .pr(16.0)
-            .py(6.0)
-            .child(avatar_el)
-            .child(
-                text(self.label)
-                    .font(t.font_button(self.locale, true))
-                    .color(t.ink),
-            );
-        if self.unread {
-            content = content.child(
-                el().key("qc-unread-dot")
-                    .a11y_hidden()
-                    .size(8.0, 8.0)
-                    .fill(t.warm)
-                    .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
-            );
-        }
+        let avatar_sz = if self.compact_orb { 42.0 } else { 34.0 };
+        let avatar_el = portrait_avatar(self.assets, self.avatar, avatar_sz, t).a11y_hidden();
 
-        let base = el()
+        let content = if self.compact_orb {
+            let mut slot = el()
+                .key("qc-pill-inner")
+                .size(avatar_sz, avatar_sz)
+                .center()
+                .child(avatar_el);
+            if self.unread {
+                slot = slot.child(
+                    el().key("qc-unread-dot")
+                        .a11y_hidden()
+                        .size(10.0, 10.0)
+                        .fill(t.warm)
+                        .border(2.0, t.surface_elevated)
+                        .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+                        .pin(None, Some(-1.0), Some(-1.0), None),
+                );
+            }
+            slot
+        } else {
+            let mut r = row()
+                .key("qc-pill-inner")
+                .items_center()
+                .gap(9.0)
+                .pl(6.0)
+                .pr(16.0)
+                .py(6.0)
+                .child(avatar_el)
+                .child(
+                    text(self.label)
+                        .font(t.font_button(self.locale, true))
+                        .color(t.ink),
+                );
+            if self.unread {
+                r = r.child(
+                    el().key("qc-unread-dot")
+                        .a11y_hidden()
+                        .size(8.0, 8.0)
+                        .fill(t.warm)
+                        .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
+                );
+            }
+            r
+        };
+
+        let mut base = el()
             .key(self.key)
             .role("button")
             .label(self.label.to_string())
             .focusable(true)
-            .min_h(46.0)
             .center()
             .hit()
             .cursor(Cursor::Pointer)
             .hover_brightness(1.04)
             .press_brightness(0.95)
             .focus_ring(2.0, 2.0, t.focus_ring);
+        base = if self.compact_orb {
+            base.size(52.0, 52.0)
+        } else {
+            base.min_h(46.0)
+        };
 
         let mut pill = match t.style {
             StyleKind::Soft => base
                 .fill(t.surface_elevated)
-                .border(1.0, if self.unread { t.warm } else { t.line })
+                .border(1.5, if self.unread { t.warm } else { t.line })
                 .radius(999.0)
                 .box_shadow(t.card_shadow()),
             StyleKind::Pixel => attach_notched_frame(

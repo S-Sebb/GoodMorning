@@ -255,6 +255,9 @@ pub struct ScheduleViewState {
     /// Whether `schedule_view` paints its own full-bleed `SceneBackdrop` (default `true` for
     /// standalone use; set to `false` when embedded inside `gm_app`'s shared backdrop).
     pub render_backdrop: bool,
+    /// When `true`, suppresses floating chrome controls (e.g. the bottom-right Quick Chat pill)
+    /// while a parent shell modal or Quick Chat drawer is open.
+    pub hide_floating_controls: bool,
     pub expanded_events: BTreeSet<String>,
     pub earlier_events_open: bool,
     pub done_section_open: bool,
@@ -318,6 +321,7 @@ impl ScheduleViewState {
             secretary_name: None,
             secretary_avatar: SecretaryAvatar::F1,
             render_backdrop: true,
+            hide_floating_controls: false,
             expanded_events: BTreeSet::new(),
             earlier_events_open: false,
             done_section_open: false,

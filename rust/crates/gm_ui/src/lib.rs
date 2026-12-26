@@ -35,7 +35,7 @@ pub use theme::{
 };
 pub use widgets::{
     CommentaryNote, EditorialSectionHeader, HeroSkyEmblem, PortraitAvatar, QuickChatPill,
-    SceneBackdrop, SectionHeaderIcon, SpeechBubbleCard, TaskCheckMarker, TaskMarkerStatus,
-    commentary_note, editorial_section_header, hero_sky_emblem, portrait_avatar, quick_chat_pill,
-    scene_backdrop, speech_bubble_card, task_check_marker,
+    SceneBackdrop, SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, TaskCheckMarker,
+    TaskMarkerStatus, commentary_note, editorial_section_header, hero_sky_emblem, portrait_avatar,
+    quick_chat_pill, scene_backdrop, scenic_header_panel, speech_bubble_card, task_check_marker,
 };

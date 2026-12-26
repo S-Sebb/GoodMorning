@@ -417,20 +417,14 @@ pub(crate) fn file_extension_tag(name: &str, mime: Option<&str>) -> String {
 }
 
 fn paperclip_icon(color: Color, is_pixel: bool) -> El {
+    let icon_sz = if is_pixel { 16.0 } else { 19.0 };
     canvas_with(move |_, _| {
         if is_pixel {
-            let mut s = Shape::with_capacity(14).view_box(16.0, 16.0);
-            for (x, y, w, h) in [
-                (6.0, 2.0, 6.0, 2.0),
-                (4.0, 4.0, 2.0, 8.0),
-                (12.0, 4.0, 2.0, 6.0),
-                (6.0, 12.0, 4.0, 2.0),
-                (8.0, 5.0, 2.0, 5.0),
-                (6.0, 10.0, 4.0, 2.0),
-            ] {
-                s = s.rect([x, y, w, h], color);
-            }
-            s
+            // Crisp pixel-grid "+" attachment icon — stays razor-sharp at 16×16 without blobbing.
+            Shape::with_capacity(4)
+                .view_box(16.0, 16.0)
+                .rect([7.0, 3.0, 2.0, 10.0], color)
+                .rect([3.0, 7.0, 10.0, 2.0], color)
         } else {
             Shape::with_capacity(2)
                 .view_box(24.0, 24.0)
@@ -443,7 +437,7 @@ fn paperclip_icon(color: Color, is_pixel: bool) -> El {
         }
     })
     .a11y_hidden()
-    .size(19.0, 19.0)
+    .size(icon_sz, icon_sz)
 }
 
 fn send_plane_icon(color: Color, is_pixel: bool) -> El {
@@ -567,6 +561,7 @@ fn send_pill_button<S: 'static>(
 ) -> El {
     let min_h = if touch_friendly { 44.0 } else { 40.0 };
     let min_w = if show_label { 76.0 } else { min_h };
+    let fg = if enabled { t.key_ink } else { t.muted };
 
     let mut content = row()
         .key("send-content")
@@ -575,9 +570,9 @@ fn send_pill_button<S: 'static>(
         .gap(6.0)
         .px(if show_label { 14.0 } else { 10.0 })
         .py(8.0)
-        .child(send_plane_icon(t.key_ink, t.is_pixel()));
+        .child(send_plane_icon(fg, t.is_pixel()));
     if show_label && !label.is_empty() {
-        content = content.child(text(label).font(t.font_button(l, true)).color(t.key_ink));
+        content = content.child(text(label).font(t.font_button(l, true)).color(fg));
     }
 
     let base = el()
@@ -589,7 +584,6 @@ fn send_pill_button<S: 'static>(
         .min_w(min_w)
         .min_h(min_h)
         .center()
-        .opacity(if enabled { 1.0 } else { 0.48 })
         .hit()
         .cursor(if enabled {
             Cursor::Pointer
@@ -598,17 +592,22 @@ fn send_pill_button<S: 'static>(
         });
 
     let mut btn = match t.style {
-        StyleKind::Soft => base
-            .fill(t.key)
-            .border(1.0, t.key)
-            .radius(14.0)
-            .box_shadow(t.button_shadow(false)),
+        StyleKind::Soft => {
+            if enabled {
+                base.fill(t.key)
+                    .border(1.0, t.key)
+                    .radius(14.0)
+                    .box_shadow(t.button_shadow(false))
+            } else {
+                base.fill(t.wash).border(1.0, t.line).radius(14.0)
+            }
+        }
         StyleKind::Pixel => attach_notched_frame(
             base,
-            t.key,
-            t.key_high,
-            t.key_low,
-            t.outline,
+            if enabled { t.key } else { t.wash },
+            if enabled { t.key_high } else { t.bevel_high },
+            if enabled { t.key_low } else { t.bevel_low },
+            if enabled { t.outline } else { t.line },
             t.drop_shadow,
             t.pixel_unit,
             enabled,

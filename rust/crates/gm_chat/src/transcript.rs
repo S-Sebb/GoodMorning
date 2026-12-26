@@ -91,6 +91,7 @@ pub(crate) struct SpeechBubbleStyle {
     pub border_width: f32,
     pub padding: f32,
     pub compact: bool,
+    pub fill_width: bool,
 }
 
 /// Renders a secretary speech bubble (text message or interactive card) with a crisp left-pointing
@@ -114,15 +115,17 @@ pub(crate) fn speech_bubble_frame(key: &str, style: SpeechBubbleStyle, t: &Theme
                 [12.0, 18.0, 18.0, 14.0]
             };
 
-            let body_card = el()
+            let mut body_card = el()
                 .key("speech-body")
-                .w_full()
                 .min_w(0.0)
                 .padding(style.padding)
                 .fill(fill)
                 .border(bw, border)
                 .corners(corners)
                 .child(body);
+            if style.fill_width {
+                body_card = body_card.w_full();
+            }
 
             let canvas_w = tail_w + bw + 3.5;
             let tail = canvas_with(move |_, _| {
@@ -153,12 +156,16 @@ pub(crate) fn speech_bubble_frame(key: &str, style: SpeechBubbleStyle, t: &Theme
             .pin(Some(0.0), Some(tail_top), None, None)
             .size(canvas_w, 16.0);
 
-            el().key(key)
-                .w_full()
+            let mut wrap = el()
+                .key(key)
                 .min_w(0.0)
                 .pl(tail_w)
                 .child(body_card)
-                .child(tail)
+                .child(tail);
+            if style.fill_width {
+                wrap = wrap.w_full();
+            }
+            wrap
         }
         StyleKind::Pixel => {
             let px = t.pixel_unit.max(1.0);
@@ -167,11 +174,15 @@ pub(crate) fn speech_bubble_frame(key: &str, style: SpeechBubbleStyle, t: &Theme
             let tail_top = 5.0 * px;
             let outline = t.outline;
 
+            let mut body_base = el()
+                .key("speech-body")
+                .min_w(0.0)
+                .padding(style.padding + px);
+            if style.fill_width {
+                body_base = body_base.w_full();
+            }
             let body_card = attach_notched_frame(
-                el().key("speech-body")
-                    .w_full()
-                    .min_w(0.0)
-                    .padding(style.padding + px),
+                body_base,
                 fill,
                 t.bevel_high,
                 t.bevel_low,
@@ -216,12 +227,16 @@ pub(crate) fn speech_bubble_frame(key: &str, style: SpeechBubbleStyle, t: &Theme
             .pin(Some(0.0), Some(tail_top), None, None)
             .size(canvas_w, canvas_h);
 
-            el().key(key)
-                .w_full()
+            let mut wrap = el()
+                .key(key)
                 .min_w(0.0)
                 .pl(tail_w)
                 .child(body_card)
-                .child(tail)
+                .child(tail);
+            if style.fill_width {
+                wrap = wrap.w_full();
+            }
+            wrap
         }
     }
 }
@@ -233,6 +248,7 @@ fn secretary_speech_row(
     props: TranscriptProps<'_>,
     row_key: String,
     max_w: f32,
+    fill_width: bool,
     bubble: El,
 ) -> El {
     let t = props.theme;
@@ -245,6 +261,12 @@ fn secretary_speech_row(
     } else {
         3.0
     };
+    let mut bubble_slot = el().min_w(0.0).max_w(max_w).child(bubble);
+    if fill_width {
+        bubble_slot = bubble_slot.grow(1.0);
+    } else {
+        bubble_slot = bubble_slot.shrink();
+    }
     row()
         .key(row_key)
         .w_full()
@@ -254,7 +276,7 @@ fn secretary_speech_row(
             el().pt(2.0)
                 .child(secretary_avatar(chat, t, l, props.assets, avatar_sz)),
         )
-        .child(el().grow(1.0).min_w(0.0).max_w(max_w).child(bubble))
+        .child(bubble_slot)
 }
 
 /// Renders the secretary's cropped smiling close-up portrait (`desk-secretary-profile.png` /
@@ -489,6 +511,7 @@ where
                 props,
                 format!("{prefix}-form-row-{}", form.id),
                 card_max_w,
+                true,
                 card,
             ));
         }
@@ -508,6 +531,7 @@ where
                 props,
                 format!("{prefix}-perm-row-{}", perm.id),
                 card_max_w,
+                true,
                 card,
             ));
         }
@@ -808,6 +832,7 @@ where
                     border_width: 1.25,
                     padding: if props.compact { 10.0 } else { 12.0 },
                     compact: props.compact,
+                    fill_width: true,
                 },
                 t,
                 render_action_receipt(receipt, title, props.assets, t, l),
@@ -818,11 +843,28 @@ where
             props,
             format!("{prefix}-msg-{}", msg.id),
             if props.compact { 330.0 } else { 460.0 },
+            true,
             card,
         );
     }
 
-    let mut content = col().key("msg-content").w_full().min_w(0.0).gap(8.0);
+    // Short ordinary single-part text messages shrink to hug their copy cleanly on desktop up to
+    // `max_w`, while compact viewports, multi-part messages, headings, lists, code blocks, and
+    // longer replies fill the column so narrow phone viewports wrap with zero overflow.
+    let is_short_plain_text = !props.compact
+        && msg.kind.is_none()
+        && matches!(parts.as_slice(), [ChatMessagePart::MarkdownText(src)]
+            if src.chars().count() <= 32
+                && !src.contains('\n')
+                && !src.contains("```")
+                && !src.starts_with('#')
+                && !src.starts_with("- ")
+                && !src.starts_with("* "));
+
+    let mut content = col().key("msg-content").min_w(0.0).gap(8.0);
+    if !is_short_plain_text {
+        content = content.w_full();
+    }
     let special_accent = msg.kind.as_ref().and_then(|k| match k {
         ChatMessageKind::Outreach => Some(t.chat.special_outreach),
         ChatMessageKind::Question => Some(t.chat.special_question),
@@ -901,21 +943,20 @@ where
         } else {
             [20.0, 20.0, 6.0, 20.0]
         };
+        let fill_user = props.compact || !is_short_plain_text;
+        let mut base_bubble = el().key("msg-bubble").min_w(0.0);
+        if fill_user {
+            base_bubble = base_bubble.w_full();
+        }
         let bubble = match t.style {
-            StyleKind::Soft => el()
-                .key("msg-bubble")
-                .w_full()
-                .min_w(0.0)
+            StyleKind::Soft => base_bubble
                 .padding(bubble_pad)
                 .fill(bg)
                 .border(1.0, border_c)
                 .corners(user_corners)
                 .child(content),
             StyleKind::Pixel => attach_notched_frame(
-                el().key("msg-bubble")
-                    .w_full()
-                    .min_w(0.0)
-                    .padding(bubble_pad + t.pixel_unit),
+                base_bubble.padding(bubble_pad + t.pixel_unit),
                 bg,
                 t.bevel_high,
                 t.bevel_low,
@@ -932,12 +973,13 @@ where
             .min_w(0.0)
             .child(spacer())
             .child(
-                el().max_w(if props.compact { 290.0 } else { 540.0 })
+                el().max_w(if props.compact { 272.0 } else { 540.0 })
                     .min_w(0.0)
                     .shrink()
                     .child(bubble),
             )
     } else {
+        let fill_w = props.compact || !is_short_plain_text;
         let bubble = speech_bubble_frame(
             "msg-bubble",
             SpeechBubbleStyle {
@@ -946,6 +988,7 @@ where
                 border_width: if special_accent.is_some() { 1.25 } else { 1.0 },
                 padding: bubble_pad,
                 compact: props.compact,
+                fill_width: fill_w,
             },
             t,
             content,
@@ -955,6 +998,7 @@ where
             props,
             format!("{prefix}-msg-{}", msg.id),
             if props.compact { 330.0 } else { 640.0 },
+            fill_w,
             bubble,
         )
     }

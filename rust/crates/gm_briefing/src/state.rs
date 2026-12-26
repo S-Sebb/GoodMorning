@@ -13,6 +13,7 @@ use gm_core::briefing::{
 use gm_core::chat::{PermissionDecision, QuestionField, QuestionForm, QuestionOption};
 use gm_core::format::TemperatureUnit;
 use gm_core::i18n::Translator;
+use gm_ui::assets::SecretaryAvatar;
 use gm_ui::theme::{
     Appearance as UiAppearance, DayScheme as UiDayScheme, Locale as UiLocale,
     NightScheme as UiNightScheme, StyleKind as UiStyleKind, Theme,
@@ -879,6 +880,12 @@ pub struct BriefingViewState {
     /// Whether `briefing_view` paints its own full-bleed `SceneBackdrop` (default `true` for
     /// standalone use; set to `false` when embedded inside `gm_app`'s shared backdrop).
     pub render_backdrop: bool,
+    /// Optional secretary display name shown on the floating Quick Chat control (e.g. `"Aria"`).
+    pub secretary_name: Option<String>,
+    /// Secretary portrait variant shown on the floating Quick Chat control and Evening Check-in.
+    pub secretary_avatar: SecretaryAvatar,
+    /// Suppresses floating Quick Chat / Sections pills (e.g. while an overlay drawer is open).
+    pub hide_floating_controls: bool,
 }
 
 impl BriefingViewState {
@@ -911,6 +918,9 @@ impl BriefingViewState {
             toast: None,
             reduced_motion_override: None,
             render_backdrop: true,
+            secretary_name: None,
+            secretary_avatar: SecretaryAvatar::F1,
+            hide_floating_controls: false,
         };
         state.sync_checkin_draft();
         state.sync_job_forms();
@@ -1267,6 +1277,13 @@ impl BriefingViewState {
 
     pub fn set_temperature_unit(&mut self, unit: TemperatureUnit) {
         self.temperature_unit = unit;
+    }
+
+    /// Configures the secretary display name and portrait avatar for the floating Quick Chat
+    /// control and Evening Check-in prompt.
+    pub fn set_secretary(&mut self, name: Option<String>, avatar: SecretaryAvatar) {
+        self.secretary_name = name.filter(|n| !n.trim().is_empty());
+        self.secretary_avatar = avatar;
     }
 
     pub fn active_news_category(&self, section_scope: &str) -> Option<&str> {

@@ -413,22 +413,46 @@ impl<S: 'static> UiTestHarness<S> {
     }
 
     /// Asserts that every visible named or interactive element fits inside `[0.0, viewport_w]`.
+    /// Descendants inside an explicit horizontal scroll container (`scroll_axes[0]`) are checked
+    /// by their clipped `visible` rect while the scroll container itself is checked by `rect`.
     pub fn assert_a11y_no_horizontal_overflow(&self) {
         let vw = self.config.size.0;
-        for elem in self.runtime().elements() {
+        let elements = self.runtime().elements();
+        for elem in &elements {
             if elem.exiting || elem.rect[2] <= 0.0 || elem.rect[3] <= 0.0 {
                 continue;
             }
             if elem.accessible_name.is_none() && !elem.focusable {
                 continue;
             }
+            let mut in_h_scroll = false;
+            let mut cur = elem.parent;
+            while let Some(idx) = cur {
+                if let Some(anc) = elements.get(idx) {
+                    if anc.scroll_axes[0] {
+                        in_h_scroll = true;
+                        break;
+                    }
+                    cur = anc.parent;
+                } else {
+                    break;
+                }
+            }
+            let check_rect = if in_h_scroll {
+                if elem.visible[2] <= 0.0 || elem.visible[3] <= 0.0 {
+                    continue;
+                }
+                elem.visible
+            } else {
+                elem.rect
+            };
             assert!(
-                elem.rect[0] >= -2.0 && elem.rect[0] + elem.rect[2] <= vw + 2.0,
+                check_rect[0] >= -2.0 && check_rect[0] + check_rect[2] <= vw + 2.0,
                 "element role={:?} name={:?} key={:?} overflows horizontal viewport {vw}pt: rect={:?}",
                 elem.role,
                 elem.accessible_name,
                 elem.key,
-                elem.rect,
+                check_rect,
             );
         }
     }

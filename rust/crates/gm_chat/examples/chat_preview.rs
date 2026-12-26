@@ -1,7 +1,7 @@
 //! GoodMorning Secretary Chat & Floating Quick Chat 2x HiDPI Cute Preview Renderer (`gm_chat`).
 //!
 //! Renders 4 crisp 2x HiDPI showcase PNGs into an output directory passed as CLI argument 1
-//! (defaults to `/home/tony/t3-apps/GoodMorning/scratch/phase3-cute-previews`):
+//! (defaults to `<temp_dir>/gm-chat-previews`):
 //!   1. `chat-cute-desktop-soft-warm-en.png` (`1280x900`, Full Chat in Soft Warm Day, EN —
 //!      smiling portrait + warm peach user bubbles + colorful Question & Permission cards +
 //!      `(? What can I ask?)`)
@@ -721,9 +721,7 @@ fn main() {
     let out_dir = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from("/home/tony/t3-apps/GoodMorning/scratch/phase3-cute-previews")
-        });
+        .unwrap_or_else(|| std::env::temp_dir().join("gm-chat-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
 
     render_preview(

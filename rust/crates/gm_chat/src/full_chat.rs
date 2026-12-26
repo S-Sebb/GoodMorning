@@ -12,7 +12,7 @@ use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, ThemedScrollPane,
-    attach_notched_frame, scene_backdrop,
+    attach_notched_frame, scene_backdrop, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Cursor, El, TextEdit, col, el, row, spacer, text};
@@ -205,7 +205,7 @@ where
     let l = props.locale;
     let sec_name = chat.secretary_display_name(l);
 
-    row()
+    let bar = row()
         .key("chat-phone-identity")
         .w_full()
         .min_w(0.0)
@@ -230,7 +230,8 @@ where
                     lens(s).mobile_sidebar_open = true;
                 })
                 .min_h(44.0),
-        )
+        );
+    scenic_header_panel("chat-phone-identity-backing", t, 8.0, bar)
 }
 
 fn render_desktop_sidebar<S, L, E>(
@@ -391,7 +392,9 @@ where
             ),
         );
     } else {
-        for summary in &chat.list.chats {
+        let mut ordered: Vec<&ChatSummary> = chat.list.chats.iter().collect();
+        ordered.sort_by(|a, b| b.active.total_cmp(&a.active));
+        for summary in ordered {
             let is_active = chat.active_chat_id.as_deref() == Some(summary.id.as_str());
             list_items = list_items.child(render_chat_summary_row(
                 chat,

@@ -14,15 +14,15 @@ use gm_ui::assets::AssetRegistry;
 use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, ButtonKind, QuickChatPill, TactileButton, attach_notched_frame,
+    Badge, BadgeTone, ButtonKind, QuickChatPill, TactileButton, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, TextEdit, col, el, row, spacer, text};
+use rune::{Cursor, El, col, el, row, spacer, text};
 
 use crate::composer::{ComposerProps, composer_bar};
 use crate::state::{ChatAction, ChatViewState, secretary_avatar_from_id};
+use crate::tr_args;
 use crate::transcript::{TranscriptProps, secretary_avatar, transcript_view};
-use crate::{tr, tr_args};
 
 /// Configuration for rendering the Floating Quick Chat launcher and modal drawer.
 #[derive(Clone, Copy)]
@@ -74,17 +74,18 @@ where
 {
     let t = props.theme;
     let l = props.locale;
-    let narrow = props.viewport.0 < 520.0;
+    let narrow = props.viewport.0 < 840.0;
 
     let ask_label = match chat
         .detail
         .as_ref()
         .and_then(|d| d.secretary_name.as_deref())
         .or(chat.list.secretary_name.as_deref())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
         Some(name) => tr_args(l, "Ask {name}", &[("name", name)]),
-        None => tr(l, "Ask your secretary"),
+        None => l.pick("Ask secretary", "问问秘书").to_owned(),
     };
 
     let dot_color = if chat.turn_status.is_waiting() {
@@ -97,16 +98,15 @@ where
         None
     };
 
-    // On wide screens with bundled portrait assets (and no custom avatar override), use
-    // `gm_ui::widgets::QuickChatPill` directly so the floating "Ask Aria" pill matches
-    // `assets/readme/weekly-schedule.png` & `evening.png` verbatim.
-    let button = if !narrow
-        && chat.custom_avatar_image.is_none()
+    // Use `gm_ui::widgets::QuickChatPill` on both desktop (avatar + "Ask {name}") and phone
+    // (`compact_orb(true)` circular avatar orb) when bundled portrait assets are active.
+    let button = if chat.custom_avatar_image.is_none()
         && let Some(reg) = props.assets
     {
         let avatar = secretary_avatar_from_id(&chat.list.avatar);
         let lens_p = lens.clone();
         let mut pill = QuickChatPill::new("quick-chat-launcher", reg, avatar, &ask_label, t, l)
+            .compact_orb(narrow)
             .unread(false)
             .reduced_motion(props.reduced_motion)
             .build(move |s: &mut S| {
@@ -122,7 +122,7 @@ where
                     .fill(dot_c)
                     .border(2.0, t.surface_elevated)
                     .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-                    .pin(Some(32.0), Some(5.0), None, None),
+                    .pin(None, Some(4.0), Some(4.0), None),
             );
         }
         pill
@@ -253,13 +253,9 @@ where
     let drawer_max_w = (vw - outer_pad * 2.0).clamp(260.0, 460.0);
     let drawer_max_h = (vh - outer_pad * 2.0).max(200.0);
 
-    let has_messages = chat.detail.as_ref().is_some_and(|d| {
-        !d.messages.is_empty() || !d.forms.is_empty() || !d.permissions.is_empty()
-    });
-    let show_quick_chips = has_messages && !is_short;
-
-    // Reserve exact vertical space for merged header + composer (+ optional chips + attachments)
-    // so the composer NEVER overflows below the viewport even on 844x390 or 390x480 screens.
+    // Reserve exact vertical space for merged header + composer (+ optional attachments) so the
+    // composer NEVER overflows below the viewport even on 844x390 or 390x480 screens. Starter
+    // suggestion chips live inside the empty transcript and stay collapsed once messages exist.
     let header_h = if is_phone { 48.0 } else { 40.0 };
     let composer_h = if is_phone { 62.0 } else { 58.0 }
         + if chat.pending_attachments.is_empty() {
@@ -267,10 +263,8 @@ where
         } else {
             54.0
         };
-    let chips_h = if show_quick_chips { 54.0 } else { 0.0 };
-    let chrome_overhead =
-        outer_pad * 2.0 + panel_pad * 2.0 + header_h + composer_h + chips_h + 44.0;
-    let transcript_max_h = (vh - chrome_overhead).clamp(64.0, 360.0);
+    let chrome_overhead = outer_pad * 2.0 + panel_pad * 2.0 + header_h + composer_h + 44.0;
+    let transcript_max_h = (vh - chrome_overhead).clamp(64.0, 380.0);
 
     let sec_name = chat.secretary_display_name(l);
     let title = chat.active_title(l);
@@ -388,7 +382,7 @@ where
         .child(qc_transcript),
     };
 
-    let mut panel_inner = col()
+    let panel_inner = col()
         .key("drawer-content")
         .w_full()
         .min_w(0.0)
@@ -398,48 +392,20 @@ where
         .instant_changes()
         .child(header)
         .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
-        .child(transcript_well);
-
-    // Compact horizontal suggestion chips when vertical height permits
-    if show_quick_chips {
-        let starters = chat.effective_starters(l);
-        if !starters.is_empty() {
-            let mut chip_row = row()
-                .key("qc-quick-chips")
-                .w_full()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(6.0);
-            for (idx, prompt) in starters.iter().take(2).enumerate() {
-                let chip_key = format!("qc-chip-{idx}");
-                let prompt_owned = prompt.clone();
-                let lens_chip = lens.clone();
-                let chip = ActionChip::new(&chip_key, prompt, t, l)
-                    .reduced_motion(props.reduced_motion)
-                    .build(move |s: &mut S| {
-                        let st = lens_chip(s);
-                        st.composer = TextEdit::new(prompt_owned.clone());
-                        st.error_banner = None;
-                    });
-                chip_row = chip_row.child(if is_phone { chip.min_h(44.0) } else { chip });
-            }
-            panel_inner = panel_inner.child(chip_row);
-        }
-    }
-
-    panel_inner = panel_inner.child(composer_bar(
-        chat,
-        ComposerProps {
-            key_prefix: "qc",
-            compact: true,
-            touch_friendly: is_phone,
-            reduced_motion: props.reduced_motion,
-            locale: l,
-            theme: t,
-        },
-        lens.clone(),
-        emit.clone(),
-    ));
+        .child(transcript_well)
+        .child(composer_bar(
+            chat,
+            ComposerProps {
+                key_prefix: "qc",
+                compact: true,
+                touch_friendly: is_phone,
+                reduced_motion: props.reduced_motion,
+                locale: l,
+                theme: t,
+            },
+            lens.clone(),
+            emit.clone(),
+        ));
 
     let lens_modal = lens;
     let emit_modal = emit;
