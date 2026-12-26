@@ -64,7 +64,7 @@ pub fn render_checkin_card<S: 'static>(
         .key("briefing-checkin-card-body")
         .w_full()
         .min_w(0.0)
-        .gap(16.0);
+        .gap(11.0);
 
     // Cozy opening speech bubble paired with the smiling secretary avatar
     if !matches!(draft.status, SubmissionStatus::Succeeded) {
@@ -82,7 +82,7 @@ pub fn render_checkin_card<S: 'static>(
             })
             .pointer_x(26.0)
             .pointer_y(14.0)
-            .padding(12.0)
+            .padding(10.0)
             .build(
                 col().w_full().min_w(0.0).child(
                     text(prompt_copy)
@@ -142,7 +142,7 @@ pub fn render_checkin_card<S: 'static>(
         let translated_btn = tr(locale, rec_label);
         stack = stack.child(
             SurfaceCard::new(theme)
-                .padding(10.0)
+                .padding(8.0)
                 .shadow(false)
                 .build_with(
                     row()
@@ -581,7 +581,7 @@ fn render_structured_evening_body<S: 'static>(
                 })
                 .build(),
             );
-        let mut due_col = col().w_full().min_w(0.0).gap(10.0).child(due_head);
+        let mut due_col = col().w_full().min_w(0.0).gap(8.0).child(due_head);
 
         for (idx, opt) in due_items.iter().enumerate() {
             let verdict = draft.verdicts.get(&opt.value).copied();
@@ -653,7 +653,7 @@ fn render_structured_evening_body<S: 'static>(
                     .items_center()
                     .gap(10.0)
                     .px(14.0)
-                    .py(12.0)
+                    .py(9.0)
                     .fill(theme.field)
                     .border(1.0, theme.line)
                     .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
@@ -844,7 +844,7 @@ fn render_structured_evening_body<S: 'static>(
             tidy_col = tidy_col.child(
                 SurfaceCard::new(theme)
                     .key(&format!("checkin-tidy-card-{t_idx}"))
-                    .padding(10.0)
+                    .padding(8.0)
                     .shadow(false)
                     .build_with(item_box)
                     .w_full(),

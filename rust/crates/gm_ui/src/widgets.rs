@@ -2732,44 +2732,38 @@ impl<'a> SceneBackdrop<'a> {
 
         match t.scene {
             SceneKind::MorningSky => {
-                // Soft sky-blue atmospheric canopy fading seamlessly into `#F3F8F9`
+                // Soft sky-blue atmospheric canopy fading smoothly via linear gradient (supported
+                // identically on both live Web WASM CpuPainter and GPU renderers — zero hard seam).
                 layer = layer.child(
                     el().key("scene-sky-wash")
                         .pin(Some(0.0), Some(0.0), Some(0.0), None)
                         .w_full()
-                        .h(380.0)
-                        .fill(rgb_hex(0xCFE4F3))
-                        .opacity(0.62)
-                        .mask_fade_y(0.0, 260.0),
+                        .h(400.0)
+                        .gradient(rgb_hex(0xCFE4F3).alpha(0.62), rgb_hex(0xCFE4F3).alpha(0.0)),
                 );
                 if let Some(reg) = self.assets {
-                    // Cross-fade upper clouds smoothly into the lower continuation layer across
-                    // y = 220..480pt so there is never an abrupt horizontal cutoff seam.
+                    // Paint the upper Morning Sky cloud artwork and dissolve its lower 260pt
+                    // directly into exact `t.canvas` with a real linear gradient scrim so there
+                    // is never a horizontal cutoff seam at y = 480pt in live Chromium CpuPainter.
                     layer = layer
-                        .child(
-                            el().key("scene-clouds-cont")
-                                .pin(Some(0.0), Some(220.0), Some(0.0), Some(0.0))
-                                .opacity(0.42)
-                                .mask_fade_y(180.0, 0.0)
-                                .pixels_fit(
-                                    reg.scene_art(SceneArt::MorningCloudsContinuationWebp)
-                                        .pixels(),
-                                    SurfaceFit::Fill,
-                                )
-                                .image_filter(ImageFilter::Linear),
-                        )
                         .child(
                             el().key("scene-clouds-top")
                                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                                 .w_full()
                                 .h(480.0)
                                 .opacity(0.84)
-                                .mask_fade_y(0.0, 220.0)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::MorningCloudsWebp).pixels(),
                                     SurfaceFit::Fill,
                                 )
                                 .image_filter(ImageFilter::Linear),
+                        )
+                        .child(
+                            el().key("scene-clouds-fade")
+                                .pin(Some(0.0), Some(220.0), Some(0.0), None)
+                                .w_full()
+                                .h(262.0)
+                                .gradient(t.canvas.alpha(0.0), t.canvas),
                         );
                 }
                 // Soft decorative bird flock tucked in open upper-center sky space, clear of
@@ -3132,20 +3126,30 @@ impl<'a> HeroSkyEmblem<'a> {
                         .rect([49.0, 39.0, 10.0, 4.0], warm_spark)
                         .rect([156.0, 56.0, 4.0, 4.0], warm_spark);
                 } else {
-                    // Stepped pixel crescent moon + twinkling golden pixel stars
-                    let moon_hi = rgb_hex(0xF4F0DF);
-                    let moon_lo = rgb_hex(0xC5D3E3);
+                    // Solid connected stepped pixel crescent moon + twinkling golden pixel stars
+                    let moon_hi = rgb_hex(0xFFF6D6);
+                    let moon_mid = rgb_hex(0xF2DC9B);
+                    let moon_lo = rgb_hex(0xCBB57C);
                     for (x, y, w, h, c) in [
-                        (96.0, 24.0, 22.0, 8.0, moon_hi),
-                        (84.0, 32.0, 20.0, 8.0, moon_hi),
-                        (76.0, 40.0, 18.0, 10.0, moon_hi),
-                        (72.0, 50.0, 16.0, 16.0, moon_hi),
-                        (74.0, 66.0, 18.0, 14.0, moon_hi),
-                        (80.0, 80.0, 22.0, 12.0, moon_lo),
-                        (90.0, 92.0, 34.0, 10.0, moon_lo),
-                        (104.0, 102.0, 34.0, 8.0, moon_lo),
-                        (126.0, 94.0, 22.0, 10.0, moon_lo),
-                        (140.0, 84.0, 14.0, 10.0, moon_hi),
+                        // Outer warm body (every adjacent row overlaps cleanly — zero loose bricks)
+                        (96.0, 26.0, 24.0, 6.0, moon_hi),
+                        (84.0, 32.0, 22.0, 6.0, moon_hi),
+                        (78.0, 38.0, 20.0, 6.0, moon_mid),
+                        (72.0, 44.0, 20.0, 8.0, moon_mid),
+                        (68.0, 52.0, 20.0, 16.0, moon_mid),
+                        (70.0, 68.0, 22.0, 12.0, moon_mid),
+                        (74.0, 80.0, 26.0, 8.0, moon_mid),
+                        (80.0, 88.0, 34.0, 8.0, moon_lo),
+                        (88.0, 96.0, 40.0, 8.0, moon_lo),
+                        (100.0, 104.0, 24.0, 6.0, moon_lo),
+                        // Smoothly connected lower-right crescent horn
+                        (118.0, 90.0, 16.0, 6.0, moon_mid),
+                        (124.0, 84.0, 12.0, 6.0, moon_hi),
+                        // Crisp sunlit rim along upper-left spine
+                        (78.0, 38.0, 8.0, 6.0, moon_hi),
+                        (72.0, 44.0, 8.0, 8.0, moon_hi),
+                        (68.0, 52.0, 6.0, 16.0, moon_hi),
+                        (70.0, 68.0, 6.0, 10.0, moon_hi),
                     ] {
                         s = s.rect([x, y, w, h], c);
                     }
@@ -3968,18 +3972,9 @@ impl<'a> QuickChatPill<'a> {
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
 
-        let press_cb = on_click.clone();
-        let a11y_cb = on_click;
-        pill.on_press(move |s: &mut S| press_cb(s))
-            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    a11y_cb(s);
-                    true
-                } else {
-                    false
-                }
-            })
-            .child(content)
+        // Omit `.on_a11y_action` so Rune's web a11y mirror emits a native `<button>` wired directly
+        // to `on_press` in `[data-rune-a11y]`.
+        pill.on_press(move |s: &mut S| on_click(s)).child(content)
     }
 }
 

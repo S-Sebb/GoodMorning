@@ -286,38 +286,52 @@ fn render_greeting_hero(
 }
 
 fn format_friendly_birthday(raw: &str, label: &str, locale: Locale) -> String {
+    const MONTHS_EN: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
     let trimmed_lbl = label.trim();
     let trimmed_raw = raw.trim();
     let candidate = if !trimmed_lbl.is_empty() && trimmed_lbl != trimmed_raw {
-        return trimmed_lbl.to_string();
+        trimmed_lbl
     } else if !trimmed_raw.is_empty() {
         trimmed_raw
     } else {
         trimmed_lbl
     };
-    if let Some((m_str, d_str)) = candidate.split_once('-')
-        && let (Ok(month), Ok(day)) = (m_str.parse::<u32>(), d_str.parse::<u32>())
+    let parts: Vec<&str> = candidate.split('-').collect();
+    if parts.len() == 3
+        && parts[0].len() == 4
+        && let (Ok(year), Ok(month), Ok(day)) = (
+            parts[0].parse::<u32>(),
+            parts[1].parse::<u32>(),
+            parts[2].parse::<u32>(),
+        )
         && (1..=12).contains(&month)
         && (1..=31).contains(&day)
     {
         return match locale {
-            Locale::En => {
-                const MONTHS: [&str; 12] = [
-                    "January",
-                    "February",
-                    "March",
-                    "April",
-                    "May",
-                    "June",
-                    "July",
-                    "August",
-                    "September",
-                    "October",
-                    "November",
-                    "December",
-                ];
-                format!("{} {day}", MONTHS[(month - 1) as usize])
-            }
+            Locale::En => format!("{} {day}, {year}", MONTHS_EN[(month - 1) as usize]),
+            Locale::ZhCn => format!("{year}年{month}月{day}日"),
+        };
+    }
+    if parts.len() == 2
+        && let (Ok(month), Ok(day)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+    {
+        return match locale {
+            Locale::En => format!("{} {day}", MONTHS_EN[(month - 1) as usize]),
             Locale::ZhCn => format!("{month}月{day}日"),
         };
     }
@@ -1519,5 +1533,28 @@ fn format_holiday_region(region: &HolidayRegionChoice, locale: Locale) -> String
     match &region.region {
         Some(sub) => format!("{} — {}", region.country[idx], sub[idx]),
         None => region.country[idx].clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_friendly_birthday;
+    use gm_core::appearance::Locale;
+
+    #[test]
+    fn birthday_formats_both_full_iso_and_month_day() {
+        assert_eq!(
+            format_friendly_birthday("1996-05-14", "", Locale::En),
+            "May 14, 1996"
+        );
+        assert_eq!(
+            format_friendly_birthday("1996-05-14", "1996-05-14", Locale::ZhCn),
+            "1996年5月14日"
+        );
+        assert_eq!(format_friendly_birthday("05-14", "", Locale::En), "May 14");
+        assert_eq!(
+            format_friendly_birthday("05-14", "05-14", Locale::ZhCn),
+            "5月14日"
+        );
     }
 }

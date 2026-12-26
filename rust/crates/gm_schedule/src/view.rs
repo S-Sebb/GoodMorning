@@ -26,7 +26,7 @@ use gm_ui::widgets::{
     attach_flat_notched_frame, attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, Cx, El, LiveRegion, col, el, row, text};
+use rune::{Color, Cursor, Cx, El, LineCap, LiveRegion, Shape, canvas_with, col, el, row, text};
 
 use crate::state::{ScheduleViewState, canonical_task_id, is_weekend_iso, to_ui_locale};
 
@@ -556,16 +556,24 @@ fn build_header<S: 'static>(
     let clock_pill = build_clock_pill(state, t, core_locale, ui_locale, assets, is_phone);
 
     let l_refresh = lens;
-    let refresh_btn = TactileButton::new("schedule-refresh", refresh_lbl, t, ui_locale)
-        .a11y_label(&refresh_a11y)
-        .kind(if is_phone {
-            ButtonKind::Secondary
-        } else {
-            ButtonKind::Compact
-        })
-        .enabled(!state.refreshing)
-        .reduced_motion(reduced_motion)
-        .build(move |s: &mut S| l_refresh(s).on_refresh_clicked());
+    let refresh_btn = if is_phone {
+        build_phone_refresh_icon_button(
+            &refresh_a11y,
+            !state.refreshing,
+            t,
+            reduced_motion,
+            move |s: &mut S| {
+                l_refresh(s).on_refresh_clicked();
+            },
+        )
+    } else {
+        TactileButton::new("schedule-refresh", refresh_lbl, t, ui_locale)
+            .a11y_label(&refresh_a11y)
+            .kind(ButtonKind::Compact)
+            .enabled(!state.refreshing)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| l_refresh(s).on_refresh_clicked())
+    };
 
     let nav_group = row()
         .key("schedule-nav-controls")
@@ -583,6 +591,14 @@ fn build_header<S: 'static>(
     };
 
     if is_phone {
+        // Two tidy rows on phone:
+        // Row 1: Title + subtitle on left, clock pill + compact icon-only Refresh on right.
+        // Row 2: Week|Day segmented switch + < Today > date arrows.
+        let phone_right_tools = row()
+            .items_center()
+            .gap(6.0)
+            .child(clock_pill)
+            .child(refresh_btn);
         col()
             .key("schedule-header")
             .w_full()
@@ -592,10 +608,10 @@ fn build_header<S: 'static>(
                 row()
                     .w_full()
                     .min_w(0.0)
-                    .items_start()
+                    .items_center()
                     .gap(8.0)
                     .child(title_group)
-                    .child(clock_pill),
+                    .child(phone_right_tools),
             )
             .child(
                 row()
@@ -604,8 +620,7 @@ fn build_header<S: 'static>(
                     .flex_wrap()
                     .gap(6.0)
                     .child(mode_control)
-                    .child(nav_group)
-                    .child(refresh_btn),
+                    .child(nav_group),
             )
             .child(totals_strip)
     } else {
@@ -652,6 +667,92 @@ fn schedule_title_icon(reg: &AssetRegistry, t: &Theme, size: f32) -> El {
         gen_icon_el(reg, GenIcon::Schedule, size)
     } else {
         desk_icon_el(reg, DeskIcon::Schedule, size)
+    }
+}
+
+/// Compact labelled icon-only Refresh button for phone Schedule viewports so the header stays
+/// cleanly within two tidy rows without wrapping Refresh onto a third row.
+fn build_phone_refresh_icon_button<S: 'static>(
+    a11y_label: &str,
+    enabled: bool,
+    t: &Theme,
+    reduced_motion: bool,
+    on_click: impl Fn(&mut S) + 'static,
+) -> El {
+    let icon_col = if enabled { t.ink } else { t.muted.alpha(0.55) };
+    let is_pixel = t.is_pixel();
+    let icon = canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(10)
+                .view_box(16.0, 16.0)
+                .rect([5.0, 3.0, 6.0, 2.0], icon_col)
+                .rect([11.0, 3.0, 2.0, 5.0], icon_col)
+                .rect([9.0, 6.0, 4.0, 2.0], icon_col)
+                .rect([3.0, 5.0, 2.0, 6.0], icon_col)
+                .rect([5.0, 11.0, 6.0, 2.0], icon_col)
+                .rect([11.0, 9.0, 2.0, 2.0], icon_col)
+        } else {
+            Shape::with_capacity(3)
+                .view_box(16.0, 16.0)
+                .stroke_svg(
+                    "M13.2 8a5.2 5.2 0 1 1-1.35-3.5L13.5 6",
+                    1.6,
+                    LineCap::Round,
+                    icon_col,
+                )
+                .stroke_svg("M13.5 2.8v3.3h-3.3", 1.6, LineCap::Round, icon_col)
+        }
+    })
+    .a11y_hidden()
+    .size(16.0, 16.0);
+
+    let mut base = el()
+        .key("schedule-refresh")
+        .role("button")
+        .label(a11y_label.to_string())
+        .focusable(enabled)
+        .size(36.0, 36.0)
+        .center()
+        .focus_ring(2.0, 2.0, t.focus_ring);
+    if enabled {
+        base = base
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.94);
+        if reduced_motion {
+            base = base.instant_changes();
+        } else {
+            base = base
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+    } else {
+        base = base.opacity(0.6);
+    }
+
+    let styled = match t.style {
+        StyleKind::Soft => base
+            .fill(t.surface.alpha(0.88))
+            .border(1.0, t.line)
+            .radius(t.pill_radius)
+            .box_shadow(t.button_shadow(false)),
+        StyleKind::Pixel => attach_notched_frame(
+            base,
+            t.button_fill,
+            t.button_high,
+            t.button_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            true,
+        ),
+    };
+
+    if enabled {
+        styled.on_press(move |s: &mut S| on_click(s)).child(icon)
+    } else {
+        styled.child(icon)
     }
 }
 
@@ -1378,14 +1479,12 @@ fn build_stacked_week_day_cell<S: 'static>(
         .child(day_num_box)
         .child(
             col().grow(1.0).min_w(0.0).gap(2.0).child(
-                text(if day.labels.weekday_date.is_empty() {
-                    weekday_lbl
-                } else {
-                    day.labels.weekday_date.as_str()
-                })
-                .font(t.font_display(ui_locale, if t.is_pixel() { 16.0 } else { 19.0 }))
-                .color(t.ink)
-                .wrap(),
+                // `day_num_box` already shows the date number, so display the weekday name here
+                // without repeating `"Oct 12"` next to `"12"`.
+                text(weekday_lbl)
+                    .font(t.font_display(ui_locale, if t.is_pixel() { 16.0 } else { 19.0 }))
+                    .color(t.ink)
+                    .wrap(),
             ),
         );
     if day.is_today {
@@ -1722,22 +1821,13 @@ fn build_week_event_card<S: 'static>(
 
     if !ev.overlaps.is_empty() {
         let overlap_str = format_overlap_label(&ev.overlaps, core_locale, tr, compact);
-        if compact {
-            content = content.child(
-                row().w_full().child(
-                    Badge::new(&overlap_str, t, ui_locale)
-                        .tone(BadgeTone::Warning)
-                        .build(),
-                ),
-            );
-        } else {
-            content = content.child(build_full_width_chip(
-                &overlap_str,
-                BadgeTone::Warning,
-                t,
-                ui_locale,
-            ));
-        }
+        content = content.child(
+            row().w_full().items_start().child(
+                Badge::new(&overlap_str, t, ui_locale)
+                    .tone(BadgeTone::Warning)
+                    .build(),
+            ),
+        );
     }
 
     let has_details =

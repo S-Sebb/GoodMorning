@@ -380,15 +380,17 @@ where
         && min_n > 0
         && field.field_type.as_deref() == Some("multiselect")
     {
-        let opt_count = field.options.as_ref().map_or(usize::MAX, Vec::len);
-        let eff_max = field
-            .max_items
-            .map(|m| if opt_count > 0 { m.min(opt_count) } else { m });
-        let eff_min = if opt_count > 0 {
-            min_n.min(opt_count).max(1)
-        } else {
-            min_n
-        };
+        // Include custom text entry (+1 capacity) when capping `max_items`, and always preserve
+        // validation's real `min_items` floor instead of silently displaying a smaller minimum.
+        let max_capacity = field
+            .options
+            .as_ref()
+            .map(|opts| opts.len().saturating_add(usize::from(field.custom)));
+        let eff_max = field.max_items.map(|m| match max_capacity {
+            Some(cap) if cap > 0 => m.min(cap),
+            _ => m,
+        });
+        let eff_min = min_n;
         let hint = match eff_max {
             Some(max_n) if max_n <= eff_min => {
                 if l == Locale::Zh {

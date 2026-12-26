@@ -771,13 +771,17 @@ where
         .child(desk_art)
         .child(
             text(welcome)
+                .w_full()
+                .min_w(0.0)
                 .font(t.font_display(l, if props.compact { 20.0 } else { 26.0 }))
                 .color(t.ink)
                 .wrap(),
         )
         .child(
-            el().max_w(420.0).child(
+            el().w_full().min_w(0.0).max_w(420.0).child(
                 text(subtitle)
+                    .w_full()
+                    .min_w(0.0)
                     .font(t.font_subtitle(l))
                     .color(t.muted)
                     .wrap(),

@@ -117,6 +117,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     //   `AboutMe`, and `Initialize` (never double-rendering two overlapping pills!).
     // - Whenever Quick Chat is opened from ANY non-Chat/non-Offline route, `gm_app` mounts the
     //   single shared `quick_chat_drawer` modal above the shell.
+    let phone_more_active = !is_desktop && state.phone_more_open;
     if !is_offline && state.route != AppRoute::Chat {
         let qc_props = QuickChatView::new(&theme, ui_locale, viewport)
             .assets(assets)
@@ -128,7 +129,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         if !route_owns_launcher
             && !state.is_quick_chat_open()
             && state.overlay == ActiveOverlay::None
-            && !state.phone_more_open
+            && !phone_more_active
         {
             root = root.child(
                 quick_chat_launcher(&state.chat, qc_props, |s: &mut GoodMorningAppState| {
@@ -150,7 +151,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`, Phone `More`)
     // Suppressed whenever a blocking global overlay (Maintenance 503 or Auth 401/403) is active.
     if !state.has_blocking_overlay() {
-        if state.phone_more_open && !is_desktop {
+        if phone_more_active {
             root = root.child(render_phone_more_drawer(
                 state,
                 &theme,
@@ -249,9 +250,10 @@ fn render_active_route(
     viewport: (f32, f32),
     reduced_motion: bool,
 ) -> El {
+    let phone_more_active = viewport.0 < DESKTOP_NAV_BREAKPOINT && state.phone_more_open;
     let show_floating_controls = !state.is_quick_chat_open()
         && state.overlay == ActiveOverlay::None
-        && !state.phone_more_open
+        && !phone_more_active
         && !state.has_blocking_overlay();
 
     match state.route {
@@ -534,11 +536,8 @@ fn utility_pill_frame(
     min_h: f32,
     reduced_motion: bool,
     content: El,
-    on_click: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
+    on_click: impl Fn(&mut GoodMorningAppState) + 'static,
 ) -> El {
-    let cb_press = on_click.clone();
-    let cb_a11y = on_click;
-
     let mut base = el()
         .key(key)
         .role("button")
@@ -587,18 +586,10 @@ fn utility_pill_frame(
         ),
     };
 
+    // Omit `.on_a11y_action` so Rune's web a11y mirror emits a native `<button>` wired directly
+    // to `on_press` in `[data-rune-a11y]`.
     framed
-        .on_press(move |s: &mut GoodMorningAppState| cb_press(s))
-        .on_a11y_action(
-            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    cb_a11y(s);
-                    true
-                } else {
-                    false
-                }
-            },
-        )
+        .on_press(move |s: &mut GoodMorningAppState| on_click(s))
         .child(content)
 }
 
@@ -807,16 +798,12 @@ fn nav_item_icon(
             }
         }
         AppRoute::Chat | AppRoute::Initialize => {
-            if pixel {
-                assets::gen_icon_el(reg, GenIcon::Tasks, size)
-            } else {
-                // Distinct smiling secretary avatar in Soft mode so Secretary never shares
-                // the notebook icon with Activity.
-                PortraitAvatar::new(reg, state.secretary_avatar(), size, theme)
-                    .ring(theme.line)
-                    .build()
-                    .a11y_hidden()
-            }
+            // Distinct smiling secretary portrait in BOTH Soft and Pixel modes so Secretary
+            // never shares the notebook/tasks clipboard icon with Activity or Tasks.
+            PortraitAvatar::new(reg, state.secretary_avatar(), size, theme)
+                .ring(theme.line)
+                .build()
+                .a11y_hidden()
         }
         AppRoute::Letters => {
             if pixel {
@@ -1204,17 +1191,10 @@ fn render_phone_nav_bar(
         (StyleKind::Pixel, false) => more_base.px(3.0).py(5.0),
     };
 
+    // Omit `.on_a11y_action` so Rune emits a native `<button>` for More in `[data-rune-a11y]`.
     bar.child(
         more_styled
             .on_press(|s: &mut GoodMorningAppState| s.open_phone_more())
-            .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    s.open_phone_more();
-                    true
-                } else {
-                    false
-                }
-            })
             .child(more_stack),
     )
 }
@@ -1350,7 +1330,7 @@ fn render_phone_more_drawer(
                     assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)
                 }
             }),
-            |s| s.open_activity(),
+            |s| s.open_activity_from("nav-more"),
         ))
         .child(make_row(
             "phone-more-location",

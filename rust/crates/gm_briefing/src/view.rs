@@ -166,9 +166,15 @@ fn render_anchor_pill_icon(
 }
 
 /// Localizes standard briefing section headings and anchor chip labels to the active `Locale`
-/// (`en` vs `zh-CN`), while stripping trailing timestamps (like `"News — as of 07:12"`) when
-/// `for_chip` is true so section chips stay concise.
-fn localize_section_title(section: &BriefingSection, locale: Locale, for_chip: bool) -> String {
+/// (`en` vs `zh-CN`), keeping short chips (`"Weather"` / `"天气"`, `"News"` / `"新闻"`) while
+/// preserving `"Tomorrow's weather"` / `"明日天气"` on evening forecast card headings and
+/// `"Reminders"` / `"提醒"` for reminder sections.
+fn localize_section_title(
+    section: &BriefingSection,
+    edition_kind: EditionKind,
+    locale: Locale,
+    for_chip: bool,
+) -> String {
     let raw_full = section.title.trim();
     let raw_base = if !section.title_base.trim().is_empty() {
         section.title_base.trim()
@@ -178,11 +184,19 @@ fn localize_section_title(section: &BriefingSection, locale: Locale, for_chip: b
             .or_else(|| raw_full.split_once("—"))
             .map_or(raw_full, |(head, _)| head.trim())
     };
+    let raw_base_lc = raw_base.to_ascii_lowercase();
 
     let standard_base: Option<&str> = match section.section_type.as_str() {
-        "weather" => Some(match locale {
-            Locale::En => "Weather",
-            Locale::ZhCn => "天气",
+        "weather" => Some(if !for_chip && edition_kind.is_night() {
+            match locale {
+                Locale::En => "Tomorrow's weather",
+                Locale::ZhCn => "明日天气",
+            }
+        } else {
+            match locale {
+                Locale::En => "Weather",
+                Locale::ZhCn => "天气",
+            }
         }),
         "news" => Some(match locale {
             Locale::En => "News",
@@ -220,10 +234,19 @@ fn localize_section_title(section: &BriefingSection, locale: Locale, for_chip: b
             Locale::En => "Game deals",
             Locale::ZhCn => "游戏折扣",
         }),
-        "attention" => Some(match locale {
-            Locale::En => "Attention",
-            Locale::ZhCn => "留意",
-        }),
+        "attention" => {
+            if raw_base_lc == "reminders" || raw_base == "提醒" {
+                Some(match locale {
+                    Locale::En => "Reminders",
+                    Locale::ZhCn => "提醒",
+                })
+            } else {
+                Some(match locale {
+                    Locale::En => "Attention",
+                    Locale::ZhCn => "留意",
+                })
+            }
+        }
         "decisions" => Some(match locale {
             Locale::En => "Decisions",
             Locale::ZhCn => "待定事项",
@@ -564,6 +587,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_margin(16.0)
         .on_scroll_offset_state(move |s: &mut S, pos: ScrollPos, _tx: &mut rune::Tx| {
             let max_y = pos.max[1];
             let frac = if max_y > 1.0 {
@@ -1254,7 +1278,7 @@ fn render_open_air_hero<S: 'static>(
 
     for (pos, sec) in sections.iter().enumerate() {
         let is_active = state.current_section == sec.index;
-        let pill_lbl = localize_section_title(sec, locale, true);
+        let pill_lbl = localize_section_title(sec, kind, locale, true);
         let sec_idx = sec.index;
         let sec_key = format!("briefing-section-{sec_idx}");
         let total = sections.len().max(1);
@@ -1788,7 +1812,7 @@ fn render_single_section_card<S: 'static>(
     }
     let sub_joined = sub_parts.join(" · ");
 
-    let display_title = localize_section_title(section, locale, false);
+    let display_title = localize_section_title(section, state.edition_kind(), locale, false);
     let mut header_builder =
         EditorialSectionHeader::new(&num_str, &display_title, header_icon, theme, ui_locale)
             .tint(tint);
@@ -1998,7 +2022,7 @@ fn render_section_picker_drawer<S: 'static>(
             pos as f32 / (total - 1) as f32
         };
 
-        let sec_title = localize_section_title(sec, locale, true);
+        let sec_title = localize_section_title(sec, state.edition_kind(), locale, true);
         let btn = TactileButton::new(
             &format!("section-picker-item-{sec_idx}"),
             &sec_title,

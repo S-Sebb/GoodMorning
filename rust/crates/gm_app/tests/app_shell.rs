@@ -922,4 +922,26 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
     assert_eq!(phone.state().route, AppRoute::Letters);
     assert!(!phone.state().phone_more_open);
     phone.assert_a11y_no_horizontal_overflow();
+
+    // Opening Activity from Phone "More" returns focus to "nav-more" (not absent "top-activity-btn").
+    phone.click_by_key("nav-more");
+    phone.step_frames(2);
+    phone.click_by_key("phone-more-activity");
+    phone.step_frames(2);
+    assert_eq!(phone.state().overlay, ActiveOverlay::Activity);
+    assert_eq!(phone.state().activity_return_focus, "nav-more");
+    phone.press_key(Key::Escape);
+    phone.step_frames(2);
+    assert_eq!(phone.state().overlay, ActiveOverlay::None);
+
+    // Desktop (`>= 760pt`) never suppresses floating Quick Chat even if `phone_more_open` was left true.
+    let mut desktop = make_harness((1280.0, 900.0));
+    desktop.update(|s, _| {
+        s.phone_more_open = true;
+    });
+    desktop.step_frames(2);
+    assert!(
+        desktop.presented("briefing-quick-chat-btn").is_some(),
+        "stale phone_more_open must never suppress Quick Chat at desktop viewport widths"
+    );
 }

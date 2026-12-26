@@ -884,6 +884,9 @@ pub struct GoodMorningAppState {
     pub overlay: ActiveOverlay,
     /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Activity`, `Location`).
     pub phone_more_open: bool,
+    /// Element key to restore focus to when closing the Activity drawer (`"top-activity-btn"`,
+    /// `"nav-more"`, or `"top-settings-btn"`).
+    pub activity_return_focus: &'static str,
     pub maintenance: Option<MaintenanceOverlay>,
     pub auth_required: Option<AuthPromptKind>,
     pub assets: Option<AssetRegistry>,
@@ -992,6 +995,7 @@ impl GoodMorningAppState {
             settings: SettingsModalState::default(),
             overlay: ActiveOverlay::None,
             phone_more_open: false,
+            activity_return_focus: "top-activity-btn",
             maintenance: None,
             auth_required: None,
             assets: None,
@@ -1655,11 +1659,16 @@ impl GoodMorningAppState {
     }
 
     pub fn open_activity(&mut self) {
+        self.open_activity_from("top-activity-btn");
+    }
+
+    pub fn open_activity_from(&mut self, return_focus: &'static str) {
         if self.is_offline_route() || self.has_blocking_overlay() {
             return;
         }
         self.chat.quick_chat_open = false;
         self.phone_more_open = false;
+        self.activity_return_focus = return_focus;
         self.overlay = ActiveOverlay::Activity;
         self.pending_commands.push(AppCommand::FetchActivity);
         self.pending_commands.push(AppCommand::FetchQueue);

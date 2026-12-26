@@ -16,7 +16,6 @@ use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, QuickChatPill, TactileButton, attach_notched_frame,
 };
-use rune::a11y::Action as A11yAction;
 use rune::{Cursor, El, col, el, row, spacer, text};
 
 use crate::composer::{ComposerProps, composer_bar};
@@ -203,22 +202,12 @@ where
             ),
         };
 
-        let lens_p = lens.clone();
+        // Omit `.on_a11y_action` so Rune emits a native `<button>` in `[data-rune-a11y]`.
         framed
             .on_press(move |s: &mut S| {
-                let st = lens_p(s);
+                let st = lens(s);
                 st.quick_chat_open = true;
                 st.quick_chat_unread = false;
-            })
-            .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    let st = lens(s);
-                    st.quick_chat_open = true;
-                    st.quick_chat_unread = false;
-                    true
-                } else {
-                    false
-                }
             })
             .child(content)
     };

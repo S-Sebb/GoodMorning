@@ -21,7 +21,7 @@ use gm_ui::widgets::{
     TactileSwitch, ThemedScrollPane, attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, text};
 
 use crate::state::GoodMorningAppState;
 use crate::{resolve_theme, to_ui_day_scheme, to_ui_night_scheme, tr_or};
@@ -102,6 +102,8 @@ pub fn settings_modal(
                         "Used across morning & evening weather",
                         "用于早报与晚报的天气显示",
                     ))
+                    .w_full()
+                    .min_w(0.0)
                     .font(theme.font_caption())
                     .color(theme.muted)
                     .wrap(),
@@ -161,7 +163,7 @@ pub fn settings_modal(
         }),
         theme,
         reduced_motion,
-        |s| s.open_activity(),
+        |s| s.open_activity_from("top-settings-btn"),
     );
     let location_row = quick_link_row(
         "settings-link-location",
@@ -232,6 +234,8 @@ pub fn settings_modal(
                         "Notify when briefings or replies finish",
                         "简报生成完成或秘书回复时提醒",
                     ))
+                    .w_full()
+                    .min_w(0.0)
                     .font(theme.font_caption())
                     .color(theme.muted)
                     .wrap(),
@@ -909,15 +913,23 @@ fn quick_link_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(title).font(theme.font_body_strong()).color(theme.ink))
+                .child(
+                    text(title)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.font_body_strong())
+                        .color(theme.ink)
+                        .wrap(),
+                )
                 .child(
                     text(subtitle)
+                        .w_full()
+                        .min_w(0.0)
                         .font(theme.font_caption())
                         .color(theme.muted)
                         .wrap(),
                 ),
         )
-        .child(spacer())
         .child(settings_arrow_icon(theme.muted, theme.is_pixel()));
 
     let mut base = el()

@@ -63,14 +63,45 @@ pub fn patch_notes_modal(
                 }),
             );
         }
-        content = content.child(
-            el().key("patch-notes-versions-scroll")
-                .w_full()
-                .min_w(0.0)
-                .scroll_x()
-                .scroll_edge_fade(16.0)
-                .child(versions_row),
-        );
+        let version_scroll = el()
+            .key("patch-notes-versions-scroll")
+            .w_full()
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_edge_fade(16.0)
+            .child(versions_row.pr(if notes.len() > 4 { 26.0 } else { 0.0 }));
+
+        if notes.len() > 4 {
+            // Subtle right-edge gradient scrim + chevron cue so older versions remain clearly
+            // discoverable on both GPU and CpuPainter renderers.
+            let fade_hint = el()
+                .key("patch-notes-versions-fade")
+                .a11y_hidden()
+                .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                .w(30.0)
+                .linear_gradient(
+                    std::f32::consts::FRAC_PI_2,
+                    [(0.0, theme.surface.alpha(0.0)), (1.0, theme.surface)],
+                )
+                .child(
+                    el().pin(None, Some(0.0), Some(3.0), Some(0.0))
+                        .center()
+                        .child(
+                            text(if theme.is_pixel() { ">" } else { "›" })
+                                .font(theme.font_caption())
+                                .color(theme.muted),
+                        ),
+                );
+            content = content.child(
+                el().key("patch-notes-versions-wrap")
+                    .w_full()
+                    .min_w(0.0)
+                    .child(version_scroll)
+                    .child(fade_hint),
+            );
+        } else {
+            content = content.child(version_scroll);
+        }
     }
 
     // Selected version card

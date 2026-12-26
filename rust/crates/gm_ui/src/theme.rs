@@ -1767,7 +1767,9 @@ impl Theme {
                 if size >= 28.0 {
                     TextStyle::new(size.min(38.0), 400.0).family(FAMILY_JERSEY10)
                 } else {
-                    TextStyle::new(size.clamp(14.0, 24.0), 400.0).family(FAMILY_PIXELIFY)
+                    TextStyle::new(size.clamp(14.0, 24.0), 400.0)
+                        .family(FAMILY_PIXELIFY)
+                        .features("'liga' 0, 'clig' 0, 'dlig' 0")
                 }
             }
             (StyleKind::Pixel, Locale::Zh) => {
@@ -1821,7 +1823,9 @@ impl Theme {
                 TextStyle::new(15.5, 400.0).italic().family(FAMILY_LORA)
             }
             (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.5, 400.0).family(FAMILY_SANS),
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0).family(FAMILY_PIXELIFY),
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0)
+                .family(FAMILY_PIXELIFY)
+                .features("'liga' 0, 'clig' 0, 'dlig' 0"),
             (StyleKind::Pixel, Locale::Zh) => TextStyle::new(14.0, 400.0).family(FAMILY_SANS),
         }
     }

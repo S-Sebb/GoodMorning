@@ -904,17 +904,24 @@ where
         emit,
     );
 
+    let has_messages = chat.detail.as_ref().is_some_and(|d| {
+        !d.messages.is_empty() || !d.forms.is_empty() || !d.permissions.is_empty()
+    });
+    let show_intro_chrome = is_desktop || !has_messages;
+
     let mut panel_body = col()
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .gap(if is_desktop { 10.0 } else { 8.0 })
-        .child(header)
-        .child(topic_hint)
-        .child(help_row);
+        .child(header);
 
-    if chat.help_guide_open {
+    if show_intro_chrome {
+        panel_body = panel_body.child(topic_hint).child(help_row);
+    }
+
+    if chat.help_guide_open && show_intro_chrome {
         panel_body = panel_body.child(render_help_guide_card(chat, props, lens));
     }
 

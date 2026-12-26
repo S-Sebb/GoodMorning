@@ -293,9 +293,8 @@ fn render_week_selector(
     } else {
         row()
             .key("letters-week-list")
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
+            .items_stretch()
+            .py(2.0)
             .gap(8.0)
     };
 
@@ -355,6 +354,9 @@ fn render_week_selector(
 
         if vertical {
             base = base.w_full();
+        } else {
+            // Equal-width cards in a clean horizontal strip on phone (zero ragged wrapped rows).
+            base = base.w(188.0);
         }
         if reduced_motion {
             base = base.instant_changes();
@@ -417,7 +419,16 @@ fn render_week_selector(
         container = container.child(pill);
     }
 
-    container
+    if vertical {
+        container
+    } else {
+        el().key("letters-week-scroll")
+            .w_full()
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_edge_fade(16.0)
+            .child(container)
+    }
 }
 
 fn render_letter_sheet(

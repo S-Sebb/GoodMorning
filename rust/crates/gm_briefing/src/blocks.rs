@@ -55,42 +55,93 @@ fn text_already_mentions_date(haystack: &str, due_date: &str) -> bool {
     if text.is_empty() || due.is_empty() {
         return false;
     }
-    if text.contains(due) {
+    if contains_bounded_token(text, due) {
         return true;
     }
-    // Compare month+day when ISO date is YYYY-MM-DD and text contains English or Chinese month/day
+    // Compare complete bounded month+day tokens when ISO date is YYYY-MM-DD so unrelated numbers
+    // (like "Meeting Oct 12" for due date "2026-10-01") never suppress the deadline badge.
     let parts: Vec<&str> = due.split('-').collect();
     if parts.len() == 3 {
-        let month_num = parts[1].trim_start_matches('0');
-        let day_num = parts[2].trim_start_matches('0');
-        let month_abbr = match parts[1] {
-            "01" => "Jan",
-            "02" => "Feb",
-            "03" => "Mar",
-            "04" => "Apr",
-            "05" => "May",
-            "06" => "Jun",
-            "07" => "Jul",
-            "08" => "Aug",
-            "09" => "Sep",
-            "10" => "Oct",
-            "11" => "Nov",
-            "12" => "Dec",
-            _ => "",
+        let month_padded = parts[1];
+        let day_padded = parts[2];
+        let month_num = month_padded.trim_start_matches('0');
+        let day_num = day_padded.trim_start_matches('0');
+        let (month_abbr, month_full) = match month_padded {
+            "01" => ("Jan", "January"),
+            "02" => ("Feb", "February"),
+            "03" => ("Mar", "March"),
+            "04" => ("Apr", "April"),
+            "05" => ("May", "May"),
+            "06" => ("Jun", "June"),
+            "07" => ("Jul", "July"),
+            "08" => ("Aug", "August"),
+            "09" => ("Sep", "September"),
+            "10" => ("Oct", "October"),
+            "11" => ("Nov", "November"),
+            "12" => ("Dec", "December"),
+            _ => ("", ""),
         };
-        if !month_abbr.is_empty()
-            && !day_num.is_empty()
-            && text.contains(month_abbr)
-            && text.contains(day_num)
-        {
+        if !month_abbr.is_empty() && !day_num.is_empty() {
+            let candidates = [
+                format!("{month_abbr} {day_num}"),
+                format!("{month_abbr} {day_padded}"),
+                format!("{month_abbr}. {day_num}"),
+                format!("{month_abbr}. {day_padded}"),
+                format!("{month_full} {day_num}"),
+                format!("{month_full} {day_padded}"),
+                format!("{day_num} {month_abbr}"),
+                format!("{day_padded} {month_abbr}"),
+                format!("{day_num} {month_full}"),
+                format!("{day_padded} {month_full}"),
+                format!("{month_num}/{day_num}"),
+                format!("{month_padded}/{day_padded}"),
+            ];
+            if candidates
+                .iter()
+                .any(|tok| contains_bounded_token(text, tok))
+            {
+                return true;
+            }
+        }
+        if !month_num.is_empty() && !day_num.is_empty() {
+            let zh_tokens = [
+                format!("{month_num}月{day_num}日"),
+                format!("{month_padded}月{day_padded}日"),
+                format!("{month_num}月{day_num}号"),
+                format!("{month_padded}月{day_padded}号"),
+            ];
+            if zh_tokens.iter().any(|tok| text.contains(tok)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Case-insensitive whole-token substring search ensuring neither boundary joins another ASCII
+/// alphanumeric character (so `"Oct 1"` does NOT match `"Oct 12"`).
+fn contains_bounded_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let hay_lc = haystack.to_ascii_lowercase();
+    let ndl_lc = needle.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(rel) = hay_lc[start..].find(&ndl_lc) {
+        let idx = start + rel;
+        let end = idx + ndl_lc.len();
+        let before_ok = hay_lc[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = hay_lc[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
             return true;
         }
-        if !month_num.is_empty()
-            && !day_num.is_empty()
-            && text.contains(&format!("{month_num}月{day_num}日"))
-        {
-            return true;
-        }
+        start = idx + 1;
     }
     false
 }
@@ -2298,4 +2349,38 @@ fn render_unknown_block(
                 ),
         )
         .w_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_already_mentions_date;
+
+    #[test]
+    fn date_mention_uses_complete_date_tokens_not_substring_fragments() {
+        // Task due Oct 1 whose detail mentions "Meeting Oct 12" must NOT lose its Oct 1 badge!
+        assert!(!text_already_mentions_date("Meeting Oct 12", "2026-10-01"));
+        assert!(!text_already_mentions_date(
+            "Prepare slides for Oct 14",
+            "2026-10-01"
+        ));
+        assert!(!text_already_mentions_date(
+            "Oct review — 1 item left",
+            "2026-10-01"
+        ));
+
+        // Exact English, ISO, numeric, and Chinese date mentions SHOULD match.
+        assert!(text_already_mentions_date("Due: Thu, Oct 1", "2026-10-01"));
+        assert!(text_already_mentions_date(
+            "Submit on Oct 01 before noon",
+            "2026-10-01"
+        ));
+        assert!(text_already_mentions_date(
+            "October 1 deadline",
+            "2026-10-01"
+        ));
+        assert!(text_already_mentions_date("1 Oct target", "2026-10-01"));
+        assert!(text_already_mentions_date("2026-10-01", "2026-10-01"));
+        assert!(text_already_mentions_date("10月1日截止", "2026-10-01"));
+        assert!(!text_already_mentions_date("10月12日开会", "2026-10-01"));
+    }
 }
