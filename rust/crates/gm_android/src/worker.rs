@@ -1,31 +1,49 @@
 //! Dedicated blocking HTTP worker thread driving [`GoodMorningClient`] and updating
 //! [`GoodMorningAppState`] on Rune's UI thread via [`rune::AppHandle::update_if`].
+//!
+//! Key guarantees:
+//! - At most ONE chat poll and ONE briefing preview/queue poll in flight at a time,
+//! - Incremental `/api/jobs/<id>/preview` polling merged via `PreviewResponse::apply_preview_update`
+//!   with stale `(job_id, kind, date)` guards until terminal state, followed by final edition fetch,
+//! - HTTP 202 queued run polling via `/api/queue` + `/api/edition/...`,
+//! - Visible offline startup error + exponential backoff auto-retry (and immediate retry on resume),
+//! - Real `POST /api/auth/logout` with `Origin` + `X-Briefing-CSRF` (surfacing errors on failure
+//!   instead of faking sign-out),
+//! - Full success callbacks (`on_checkin_succeeded`, `on_job_form_succeeded`,
+//!   `on_permission_succeeded`, `on_close_idea_succeeded`),
+//! - Raw binary chat attachment upload (`POST /api/chat-uploads/<32-hex>?name=...`),
+//! - Deep-link routing that preserves unrelated queued commands (including `StartInitializeChat`),
+//! - Java `Sync` widget refresh + `Sync.departed(chatId)` notifications over JNI.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use gm_app::{AppCommand, GoodMorningAppState};
+use gm_app::{AppCommand, GoodMorningAppState, MaintenanceOverlay};
 use gm_briefing::{BriefingAction, BriefingSource};
 use gm_chat::ChatAction;
-use gm_core::appearance::{AppRoute, Appearance, EditionKind, Locale};
-use gm_core::briefing::BriefingRegenerateRequest;
+use gm_core::appearance::{AppRoute, EditionKind};
+use gm_core::briefing::{BriefingRegenerateRequest, PreviewResponse};
 use gm_core::chat::{
     ChatMode, ChatSendRequest, ChatSettingClaimRequest, ChatStartRequest, FormReplyRequest,
 };
 use gm_core::client::{ApiError, GoodMorningClient};
-use gm_core::format::TemperatureUnit;
 use gm_core::schedule::ScheduleMode;
 use gm_core::secondary::IdeaCloseRequest;
 use rune::AppHandle;
 
 use crate::config::{
-    AuthConfig, DeepLinkTarget, LaunchConfig, app_files_dir, clear_auth_cookie,
-    save_temperature_unit,
+    AuthConfig, DeepLinkTarget, LaunchConfig, app_files_dir, save_temperature_unit,
 };
+use crate::jni_bridge;
 use crate::transport::{AndroidHttpTransport, block_on_immediate};
-use crate::widgets::{WidgetSnapshot, publish_widget_snapshot};
+use crate::widgets::{notify_chat_departed, refresh_widgets_via_sync};
 
-/// Messages sent from Rune's UI thread to the background HTTP worker thread.
+const OFFLINE_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
+
+/// Messages sent from Rune's UI thread / JNI hooks to the background HTTP worker thread.
 #[derive(Debug)]
 pub enum WorkerMsg {
     BootstrapInitial {
@@ -40,26 +58,54 @@ pub enum WorkerMsg {
     RefreshChat {
         chat_id: String,
     },
+    PollBriefing,
+    AuthComplete {
+        session_cookie: String,
+    },
+    RetryBootstrapIfOffline,
+    UploadAttachment {
+        origin_chat_id: Option<String>,
+        upload_id: String,
+        filename: String,
+        bytes: Vec<u8>,
+    },
 }
 
-/// Snapshot of lightweight UI metadata mirrored into the worker so it can resolve implicit dates
-/// (`today`) and publish widget snapshots without locking the UI thread.
+/// Active briefing generation / queue tracking for incremental preview & queue polling.
+#[derive(Debug, Clone)]
+enum ActiveBriefingPoll {
+    Preview {
+        job_id: String,
+        kind: EditionKind,
+        date: String,
+        held: Option<Box<PreviewResponse>>,
+    },
+    Queued {
+        date: String,
+    },
+}
+
+/// Shared worker metadata & in-flight polling gates readable from `android_poll` without blocking.
 #[derive(Debug, Default)]
-struct WorkerMeta {
+pub struct WorkerShared {
     today: Option<String>,
-    appearance: Appearance,
-    locale: Locale,
-    temp_unit: TemperatureUnit,
-    secretary_name: Option<String>,
     chat_page_token: String,
     active_chat_id: Option<String>,
     loaded_chats: bool,
+    briefing_polls: HashMap<EditionKind, ActiveBriefingPoll>,
+    offline_failures: u32,
+    next_offline_retry_at: Option<Instant>,
+    bootstrap_succeeded: bool,
+    last_route: Option<AppRoute>,
 }
 
 /// Handle to the single background HTTP worker owned by the Android runtime.
 pub struct AndroidWorker {
     tx: Sender<WorkerMsg>,
     transport: AndroidHttpTransport,
+    shared: Arc<Mutex<WorkerShared>>,
+    chat_poll_in_flight: Arc<AtomicBool>,
+    briefing_poll_in_flight: Arc<AtomicBool>,
 }
 
 impl AndroidWorker {
@@ -67,27 +113,42 @@ impl AndroidWorker {
     pub fn spawn(
         launch: LaunchConfig,
         auth: AuthConfig,
-        initial_temp_unit: TemperatureUnit,
         handle: AppHandle<GoodMorningAppState>,
     ) -> Self {
         let base_url = launch.normalized_server_url();
         let ua = launch.user_agent();
-        let transport = AndroidHttpTransport::new(&base_url, ua, auth.app_token, auth.cookie);
+        let transport =
+            AndroidHttpTransport::new(&base_url, ua, auth.app_token, auth.cookie, auth.signed_out);
         let worker_transport = transport.clone();
 
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
-        let meta = Arc::new(Mutex::new(WorkerMeta {
-            temp_unit: initial_temp_unit,
-            ..WorkerMeta::default()
-        }));
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let shared_worker = shared.clone();
+        let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
+        let briefing_poll_in_flight = Arc::new(AtomicBool::new(false));
+        let chat_flag = chat_poll_in_flight.clone();
+        let briefing_flag = briefing_poll_in_flight.clone();
 
         let _ = std::thread::Builder::new()
             .name("gm-android-http".to_string())
             .spawn(move || {
-                run_worker_loop(rx, worker_transport, handle, meta);
+                run_worker_loop(
+                    rx,
+                    worker_transport,
+                    handle,
+                    shared_worker,
+                    chat_flag,
+                    briefing_flag,
+                );
             });
 
-        Self { tx, transport }
+        Self {
+            tx,
+            transport,
+            shared,
+            chat_poll_in_flight,
+            briefing_poll_in_flight,
+        }
     }
 
     pub fn send(&self, msg: WorkerMsg) {
@@ -97,13 +158,127 @@ impl AndroidWorker {
     pub fn base_url(&self) -> String {
         self.transport.base_url()
     }
+
+    /// Attempts to schedule ONE in-flight chat refresh; returns `false` if one is already running.
+    pub fn try_request_chat_poll(&self, chat_id: String) -> bool {
+        if self
+            .chat_poll_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            if self.tx.send(WorkerMsg::RefreshChat { chat_id }).is_err() {
+                self.chat_poll_in_flight.store(false, Ordering::Release);
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Returns `true` when any briefing preview or queued generation is actively being polled.
+    pub fn has_active_briefing_poll(&self) -> bool {
+        !self
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .briefing_polls
+            .is_empty()
+    }
+
+    /// Attempts to schedule ONE in-flight briefing preview/queue poll; returns `false` if busy.
+    pub fn try_request_briefing_poll(&self) -> bool {
+        if !self.has_active_briefing_poll() {
+            return false;
+        }
+        if self
+            .briefing_poll_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            if self.tx.send(WorkerMsg::PollBriefing).is_err() {
+                self.briefing_poll_in_flight.store(false, Ordering::Release);
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Returns the remaining duration until the next automatic offline bootstrap retry, if active.
+    pub fn next_offline_retry_in(&self) -> Option<Duration> {
+        let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let retry_at = shared.next_offline_retry_at?;
+        Some(retry_at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Triggers an offline bootstrap retry if the backoff deadline has elapsed.
+    pub fn check_offline_retry_due(&self) -> bool {
+        let due = {
+            let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(retry_at) = shared.next_offline_retry_at
+                && Instant::now() >= retry_at
+            {
+                shared.next_offline_retry_at = None;
+                true
+            } else {
+                false
+            }
+        };
+        if due {
+            self.send(WorkerMsg::RetryBootstrapIfOffline);
+        }
+        due
+    }
+}
+
+/// Applies a warm deep-link target onto [`GoodMorningAppState`] WITHOUT dropping unrelated queued
+/// commands (preserving `StartInitializeChat` and any prior pending mutations).
+pub fn apply_deep_link_to_state(state: &mut GoodMorningAppState, target: &DeepLinkTarget) {
+    match target {
+        DeepLinkTarget::Route(route) => {
+            state.navigate(*route);
+        }
+        DeepLinkTarget::Edition { date, kind } => {
+            let route = match kind {
+                EditionKind::Gm => AppRoute::Morning,
+                EditionKind::Gn => AppRoute::Evening,
+            };
+            if state.route != route {
+                state.navigate(route);
+            } else {
+                state.close_overlay();
+            }
+            if date.is_some() {
+                state.push_command(AppCommand::FetchEdition {
+                    date: date.clone(),
+                    kind: *kind,
+                });
+            }
+        }
+        DeepLinkTarget::Chat { chat_id } => {
+            if state.route != AppRoute::Chat {
+                state.navigate(AppRoute::Chat);
+            } else {
+                state.close_overlay();
+            }
+            state.chat.select_chat(chat_id);
+            state.push_command(AppCommand::OpenChat {
+                chat_id: chat_id.clone(),
+            });
+        }
+        DeepLinkTarget::Initialize => {
+            state.start_initialize_chat();
+        }
+    }
 }
 
 fn run_worker_loop(
     rx: Receiver<WorkerMsg>,
     transport: AndroidHttpTransport,
     handle: AppHandle<GoodMorningAppState>,
-    meta: Arc<Mutex<WorkerMeta>>,
+    shared: Arc<Mutex<WorkerShared>>,
+    chat_poll_in_flight: Arc<AtomicBool>,
+    briefing_poll_in_flight: Arc<AtomicBool>,
 ) {
     let mut client = GoodMorningClient::new(transport);
     while let Ok(msg) = rx.recv() {
@@ -112,22 +287,34 @@ fn run_worker_loop(
                 route,
                 initial_target,
             } => {
-                handle_bootstrap(&mut client, &handle, &meta, route.bootstrap_page(), true);
+                {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.last_route = Some(route);
+                }
+                let ok = handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page());
+                if !ok {
+                    continue;
+                }
                 match initial_target {
                     Some(DeepLinkTarget::Edition { date, kind }) => {
-                        fetch_edition(&client, &handle, &meta, date, kind);
+                        fetch_edition(&client, &handle, &shared, date, kind);
                     }
                     Some(DeepLinkTarget::Chat { chat_id }) => {
-                        fetch_chat_list(&client, &handle, &meta, Some(&chat_id));
+                        fetch_chat_list(&client, &handle, &shared, Some(&chat_id));
                     }
                     Some(DeepLinkTarget::Initialize) => {
-                        fetch_chat_list(&client, &handle, &meta, None);
+                        // Trigger setup conversation immediately on cold-start `/initialize` or
+                        // `/chat?mode=initialize` links.
+                        handle.update_if(|s, _| {
+                            s.start_initialize_chat();
+                            true
+                        });
                     }
                     Some(DeepLinkTarget::Route(r)) => {
-                        fetch_route_data(&client, &handle, &meta, r);
+                        fetch_route_data(&client, &handle, &shared, r);
                     }
                     None => {
-                        fetch_route_data(&client, &handle, &meta, route);
+                        fetch_route_data(&client, &handle, &shared, route);
                     }
                 }
             }
@@ -135,60 +322,96 @@ fn run_worker_loop(
                 server_override,
                 target,
             } => {
-                if let Some(origin) = server_override {
-                    client.transport().set_base_url(&origin);
-                    handle_bootstrap(&mut client, &handle, &meta, None, false);
+                if let Some(origin) = server_override
+                    && client.transport().set_base_url(&origin)
+                {
+                    client.set_csrf(None);
+                    {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.loaded_chats = false;
+                        s.active_chat_id = None;
+                        s.briefing_polls.clear();
+                    }
+                    let _ = handle_bootstrap(&mut client, &handle, &shared, None);
                 }
-                match target {
-                    DeepLinkTarget::Route(route) => {
-                        handle.update_if(move |s, _| {
-                            s.navigate(route);
-                            // Drain commands generated by navigate so we don't double-fetch.
-                            let _ = s.drain_commands();
-                            true
-                        });
-                        fetch_route_data(&client, &handle, &meta, route);
-                    }
-                    DeepLinkTarget::Edition { date, kind } => {
-                        let route = match kind {
-                            EditionKind::Gm => AppRoute::Morning,
-                            EditionKind::Gn => AppRoute::Evening,
-                        };
-                        handle.update_if(move |s, _| {
-                            s.navigate(route);
-                            let _ = s.drain_commands();
-                            true
-                        });
-                        fetch_edition(&client, &handle, &meta, date, kind);
-                    }
-                    DeepLinkTarget::Chat { chat_id } => {
-                        let cid = chat_id.clone();
-                        handle.update_if(move |s, _| {
-                            s.navigate(AppRoute::Chat);
-                            s.chat.select_chat(&cid);
-                            let _ = s.drain_commands();
-                            true
-                        });
-                        fetch_chat_list(&client, &handle, &meta, Some(&chat_id));
-                    }
-                    DeepLinkTarget::Initialize => {
-                        handle.update_if(move |s, _| {
-                            s.start_initialize_chat();
-                            let _ = s.drain_commands();
-                            true
-                        });
-                        fetch_chat_list(&client, &handle, &meta, None);
-                    }
-                }
+                let target_for_ui = target.clone();
+                handle.update_if(move |s, _| {
+                    apply_deep_link_to_state(s, &target_for_ui);
+                    true
+                });
             }
             WorkerMsg::RefreshChat { chat_id } => {
-                fetch_chat_detail(&client, &handle, &meta, &chat_id, None);
+                fetch_chat_detail(&client, &handle, &shared, &chat_id, None);
+                chat_poll_in_flight.store(false, Ordering::Release);
+            }
+            WorkerMsg::PollBriefing => {
+                poll_active_briefings(&client, &handle, &shared);
+                briefing_poll_in_flight.store(false, Ordering::Release);
+            }
+            WorkerMsg::AuthComplete { session_cookie } => {
+                client.transport().install_session_cookie(&session_cookie);
+                let route = shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .last_route
+                    .unwrap_or(AppRoute::Morning);
+                if handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page()) {
+                    fetch_route_data(&client, &handle, &shared, route);
+                }
+            }
+            WorkerMsg::RetryBootstrapIfOffline => {
+                let (needs_retry, route) = {
+                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (
+                        !s.bootstrap_succeeded || s.offline_failures > 0,
+                        s.last_route.unwrap_or(AppRoute::Morning),
+                    )
+                };
+                if needs_retry
+                    && handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page())
+                {
+                    fetch_route_data(&client, &handle, &shared, route);
+                }
+            }
+            WorkerMsg::UploadAttachment {
+                origin_chat_id,
+                upload_id,
+                filename,
+                bytes,
+            } => {
+                match block_on_immediate(
+                    client.upload_chat_attachment(&upload_id, &filename, bytes),
+                ) {
+                    Ok(uploaded) => {
+                        handle.update_if(move |s, _| {
+                            s.chat
+                                .on_upload_completed(origin_chat_id.as_deref(), &uploaded);
+                            true
+                        });
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        report_global_error(&handle, err);
+                        handle.update_if(move |s, _| {
+                            s.chat.remove_pending_attachment(&upload_id);
+                            s.chat.on_send_failed(msg);
+                            true
+                        });
+                    }
+                }
             }
             WorkerMsg::Command(cmd) => {
-                dispatch_command(&mut client, &handle, &meta, cmd);
+                dispatch_command(&mut client, &handle, &shared, cmd);
             }
         }
     }
+}
+
+fn is_terminal_job_state(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "complete" | "completed" | "ready" | "done" | "failed" | "error" | "cancelled" | "canceled"
+    )
 }
 
 fn report_global_error(handle: &AppHandle<GoodMorningAppState>, err: ApiError) {
@@ -203,51 +426,112 @@ fn report_global_error(handle: &AppHandle<GoodMorningAppState>, err: ApiError) {
     }
 }
 
-fn push_widget_snapshot_from_meta(meta: &Arc<Mutex<WorkerMeta>>) {
-    let snap = {
-        let m = meta.lock().unwrap_or_else(|p| p.into_inner());
-        WidgetSnapshot::new(
-            m.appearance,
-            m.locale,
-            m.temp_unit,
-            m.today.clone(),
-            m.secretary_name.clone(),
-        )
+fn record_offline_bootstrap_error(
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    message: String,
+) {
+    let retry_secs = {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let idx = (s.offline_failures as usize).min(OFFLINE_BACKOFF_SECS.len() - 1);
+        let secs = OFFLINE_BACKOFF_SECS[idx];
+        s.offline_failures = s.offline_failures.saturating_add(1);
+        s.next_offline_retry_at = Some(Instant::now() + Duration::from_secs(secs));
+        secs
     };
-    let _ = publish_widget_snapshot(&snap);
+    handle.update_if(move |s, _| {
+        if s.bootstrap.is_none() {
+            s.maintenance = Some(MaintenanceOverlay {
+                message: Some(format!("Unable to reach GoodMorning server: {message}")),
+                retry_after: Some(retry_secs),
+            });
+            s.morning.set_source(BriefingSource::Error {
+                kind: EditionKind::Gm,
+                date: None,
+                message: message.clone(),
+            });
+            s.evening.set_source(BriefingSource::Error {
+                kind: EditionKind::Gn,
+                date: None,
+                message,
+            });
+        }
+        true
+    });
 }
 
 fn handle_bootstrap(
     client: &mut GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     page: Option<&str>,
-    notify_widgets: bool,
-) {
+) -> bool {
     match block_on_immediate(client.bootstrap(page)) {
         Ok(resp) => {
             if !resp.csrf.trim().is_empty() {
                 client.set_csrf(Some(resp.csrf.clone()));
             }
+            let active_jobs: Vec<(EditionKind, String, String)> = resp
+                .briefings
+                .editions
+                .values()
+                .filter_map(|ed| {
+                    let job_id = ed.job.as_deref()?.trim();
+                    let jstate = ed.job_state.as_deref().unwrap_or("");
+                    if !job_id.is_empty() && !is_terminal_job_state(jstate) {
+                        Some((ed.kind, ed.date.clone(), job_id.to_string()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
             {
-                let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                m.today = resp.briefings.today.clone().or_else(|| resp.today.clone());
-                m.appearance = resp.appearance.current();
-                m.locale = resp.language;
-                m.secretary_name = resp.secretary.name.clone();
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                s.today = resp.briefings.today.clone().or_else(|| resp.today.clone());
+                s.offline_failures = 0;
+                s.next_offline_retry_at = None;
+                s.bootstrap_succeeded = true;
+                for (kind, date, job_id) in active_jobs {
+                    s.briefing_polls
+                        .entry(kind)
+                        .or_insert(ActiveBriefingPoll::Preview {
+                            job_id,
+                            kind,
+                            date,
+                            held: None,
+                        });
+                }
             }
             let resp_clone = resp.clone();
             handle.update_if(move |s, _| {
                 s.apply_bootstrap(resp_clone);
+                // Keep Android's real OS notification toggle synchronized after bootstrap.
+                let os_notifs = jni_bridge::are_notifications_enabled();
+                s.settings.push_enabled = os_notifs;
+                s.settings.confirmed_push_enabled = os_notifs;
+                s.settings.push_pending = false;
                 true
             });
-            if notify_widgets {
-                push_widget_snapshot_from_meta(meta);
-            }
+            true
         }
         Err(err) => {
             eprintln!("gm_android: bootstrap failed: {err}");
-            report_global_error(handle, err);
+            if matches!(
+                err,
+                ApiError::Unauthorized
+                    | ApiError::PasswordChangeRequired
+                    | ApiError::Maintenance { .. }
+            ) {
+                {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.next_offline_retry_at = None;
+                }
+                report_global_error(handle, err);
+            } else {
+                record_offline_bootstrap_error(handle, shared, err.to_string());
+            }
+            false
         }
     }
 }
@@ -255,55 +539,80 @@ fn handle_bootstrap(
 fn fetch_route_data(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     route: AppRoute,
 ) {
     match route {
-        AppRoute::Morning => fetch_edition(client, handle, meta, None, EditionKind::Gm),
-        AppRoute::Evening => fetch_edition(client, handle, meta, None, EditionKind::Gn),
+        AppRoute::Morning => fetch_edition(client, handle, shared, None, EditionKind::Gm),
+        AppRoute::Evening => fetch_edition(client, handle, shared, None, EditionKind::Gn),
         AppRoute::Offline(kind) => fetch_offline(client, handle, kind),
         AppRoute::Schedule => fetch_schedule(client, handle, ScheduleMode::Week, 0),
-        AppRoute::Chat => fetch_chat_list(client, handle, meta, None),
+        AppRoute::Chat => fetch_chat_list(client, handle, shared, None),
         AppRoute::Letters => fetch_letters(client, handle, None),
         AppRoute::AboutMe => fetch_about_me(client, handle),
         AppRoute::Initialize => {}
     }
 }
 
-fn resolve_date(meta: &Arc<Mutex<WorkerMeta>>, explicit: Option<String>) -> Option<String> {
+fn resolve_date(shared: &Arc<Mutex<WorkerShared>>, explicit: Option<String>) -> Option<String> {
     if let Some(d) = explicit.filter(|s| !s.trim().is_empty()) {
         return Some(d);
     }
-    meta.lock().unwrap_or_else(|p| p.into_inner()).today.clone()
+    shared
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .today
+        .clone()
 }
 
 fn fetch_edition(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     date: Option<String>,
     kind: EditionKind,
 ) {
-    let Some(date_str) = resolve_date(meta, date) else {
+    let Some(date_str) = resolve_date(shared, date) else {
         return;
     };
     match block_on_immediate(client.edition(&date_str, kind)) {
         Ok(ed) => {
+            if let Some(job_id) = ed.job.as_deref().filter(|id| !id.is_empty())
+                && ed
+                    .status
+                    .as_ref()
+                    .map_or(!is_terminal_job_state(&ed.state), |st| {
+                        !is_terminal_job_state(&st.state)
+                    })
+            {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                s.briefing_polls.insert(
+                    kind,
+                    ActiveBriefingPoll::Preview {
+                        job_id: job_id.to_string(),
+                        kind,
+                        date: ed.date.clone(),
+                        held: None,
+                    },
+                );
+            } else if !ed.missing {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                s.briefing_polls.remove(&kind);
+            }
             handle.update_if(move |s, _| {
                 s.apply_edition(ed);
                 true
             });
         }
         Err(err) => {
-            eprintln!("gm_android: edition({date_str}, {:?}) failed: {err}", kind);
+            eprintln!("gm_android: edition({date_str}, {kind:?}) failed: {err}");
             let msg = err.to_string();
-            let is_global = matches!(
+            if matches!(
                 err,
                 ApiError::Unauthorized
                     | ApiError::PasswordChangeRequired
                     | ApiError::Maintenance { .. }
-            );
-            if is_global {
+            ) {
                 report_global_error(handle, err);
             } else {
                 handle.update_if(move |s, _| {
@@ -318,6 +627,137 @@ fn fetch_edition(
                     });
                     true
                 });
+            }
+        }
+    }
+}
+
+fn poll_active_briefings(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+) {
+    let snapshot: Vec<(EditionKind, ActiveBriefingPoll)> = shared
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .briefing_polls
+        .iter()
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
+
+    for (kind, poll) in snapshot {
+        match poll {
+            ActiveBriefingPoll::Preview {
+                job_id, date, held, ..
+            } => {
+                let after = held.as_ref().map_or(-1, |h| h.resolved as i32);
+                match block_on_immediate(client.preview(&job_id, after)) {
+                    Ok(update) => {
+                        let finished = is_terminal_job_state(&update.job.state);
+                        let merged = {
+                            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            // Stale guard: ensure the active poll still matches (job_id, kind, date).
+                            let Some(ActiveBriefingPoll::Preview {
+                                job_id: cur_id,
+                                kind: cur_kind,
+                                date: cur_date,
+                                held: cur_held,
+                            }) = s.briefing_polls.get_mut(&kind)
+                            else {
+                                continue;
+                            };
+                            if *cur_id != job_id || *cur_kind != update.kind || *cur_date != date {
+                                continue;
+                            }
+                            if let Some(existing) = cur_held.as_deref_mut() {
+                                existing.apply_preview_update(update);
+                            } else {
+                                *cur_held = Some(Box::new(update));
+                            }
+                            let snapshot_merged = cur_held.as_deref().cloned();
+                            if finished {
+                                s.briefing_polls.remove(&kind);
+                            }
+                            snapshot_merged
+                        };
+                        if let Some(prev) = merged {
+                            handle.update_if(move |s, _| {
+                                s.apply_preview(prev);
+                                true
+                            });
+                        }
+                        if finished {
+                            fetch_edition(client, handle, shared, Some(date), kind);
+                            refresh_widgets_via_sync();
+                        }
+                    }
+                    Err(err) => {
+                        report_global_error(handle, err);
+                    }
+                }
+            }
+            ActiveBriefingPoll::Queued { date, .. } => {
+                if let Ok(q) = block_on_immediate(client.get_queue()) {
+                    let queued_match = q
+                        .queue
+                        .iter()
+                        .find(|item| item.edition == Some(kind))
+                        .cloned();
+                    let depth = q.depth;
+                    handle.update_if(move |s, _| {
+                        s.apply_queue(q);
+                        true
+                    });
+                    if let Some(item) = queued_match {
+                        let pos = item.position;
+                        let d_clone = date.clone();
+                        handle.update_if(move |s, _| {
+                            let target = match kind {
+                                EditionKind::Gm => &mut s.morning,
+                                EditionKind::Gn => &mut s.evening,
+                            };
+                            target.set_source(BriefingSource::WaitingRoom {
+                                kind,
+                                date: d_clone,
+                                job: None,
+                                queued_position: Some(pos),
+                                queued_depth: Some(depth),
+                                can_generate: false,
+                            });
+                            true
+                        });
+                    }
+                }
+                // Check edition endpoint to see if a job started or the edition is now ready.
+                if let Ok(ed) = block_on_immediate(client.edition(&date, kind)) {
+                    if let Some(job_id) = ed.job.as_deref().filter(|id| !id.is_empty())
+                        && ed
+                            .status
+                            .as_ref()
+                            .map_or(!is_terminal_job_state(&ed.state), |st| {
+                                !is_terminal_job_state(&st.state)
+                            })
+                    {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.briefing_polls.insert(
+                            kind,
+                            ActiveBriefingPoll::Preview {
+                                job_id: job_id.to_string(),
+                                kind,
+                                date: ed.date.clone(),
+                                held: None,
+                            },
+                        );
+                    } else if !ed.missing {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.briefing_polls.remove(&kind);
+                        handle.update_if(move |s, _| {
+                            s.apply_edition(ed);
+                            true
+                        });
+                        refresh_widgets_via_sync();
+                    }
+                }
             }
         }
     }
@@ -366,10 +806,22 @@ fn fetch_schedule(
     }
 }
 
+fn update_active_chat_with_departure(shared: &Arc<Mutex<WorkerShared>>, next_chat: Option<String>) {
+    let departed = {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let prev = s.active_chat_id.clone();
+        s.active_chat_id = next_chat.clone();
+        prev.filter(|p| next_chat.as_deref() != Some(p.as_str()))
+    };
+    if let Some(prev_id) = departed {
+        notify_chat_departed(&prev_id);
+    }
+}
+
 fn fetch_chat_list(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     select_chat_id: Option<&str>,
 ) {
     match block_on_immediate(client.list_chats()) {
@@ -377,7 +829,8 @@ fn fetch_chat_list(
             let preferred_id = select_chat_id
                 .map(str::to_string)
                 .or_else(|| {
-                    meta.lock()
+                    shared
+                        .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .active_chat_id
                         .clone()
@@ -385,11 +838,11 @@ fn fetch_chat_list(
                 .or_else(|| list.chats.first().map(|c| c.id.clone()));
 
             {
-                let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                m.loaded_chats = true;
-                if preferred_id.is_some() {
-                    m.active_chat_id = preferred_id.clone();
-                }
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                s.loaded_chats = true;
+            }
+            if let Some(cid) = preferred_id.as_ref() {
+                update_active_chat_with_departure(shared, Some(cid.clone()));
             }
 
             handle.update_if(move |s, _| {
@@ -398,7 +851,7 @@ fn fetch_chat_list(
             });
 
             if let Some(cid) = preferred_id {
-                fetch_chat_detail(client, handle, meta, &cid, None);
+                fetch_chat_detail(client, handle, shared, &cid, None);
             }
         }
         Err(err) => {
@@ -411,17 +864,14 @@ fn fetch_chat_list(
 fn fetch_chat_detail(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     chat_id: &str,
     limit: Option<u32>,
 ) {
     match block_on_immediate(client.get_chat(chat_id, limit)) {
         Ok(detail) => {
-            {
-                let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                m.active_chat_id = Some(detail.chat.clone());
-            }
             let cid = detail.chat.clone();
+            update_active_chat_with_departure(shared, Some(cid.clone()));
             handle.update_if(move |s, _| {
                 s.apply_chat_detail(detail);
                 true
@@ -486,15 +936,31 @@ fn fetch_about_me(
 fn dispatch_command(
     client: &mut GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     cmd: AppCommand,
 ) {
     match cmd {
         AppCommand::Navigate(route) => {
+            let departed = {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let prev_route = s.last_route;
+                s.last_route = Some(route);
+                if prev_route == Some(AppRoute::Chat) && route != AppRoute::Chat {
+                    s.active_chat_id.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(chat_id) = departed {
+                notify_chat_departed(&chat_id);
+            }
             if route == AppRoute::Chat {
-                let already_loaded = meta.lock().unwrap_or_else(|p| p.into_inner()).loaded_chats;
+                let already_loaded = shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .loaded_chats;
                 if !already_loaded {
-                    fetch_chat_list(client, handle, meta, None);
+                    fetch_chat_list(client, handle, shared, None);
                 }
             }
         }
@@ -514,29 +980,59 @@ fn dispatch_command(
                         true
                     });
                     if !chat_id.is_empty() {
-                        fetch_chat_detail(client, handle, meta, &chat_id, None);
+                        fetch_chat_detail(client, handle, shared, &chat_id, None);
                     }
                 }
                 Err(err) => report_global_error(handle, err),
             }
         }
         AppCommand::OpenChat { chat_id } => {
-            fetch_chat_list(client, handle, meta, Some(&chat_id));
+            fetch_chat_list(client, handle, shared, Some(&chat_id));
         }
         AppCommand::FetchBootstrap { page } => {
-            handle_bootstrap(client, handle, meta, page.as_deref(), true);
+            let route = shared
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .last_route
+                .unwrap_or(AppRoute::Morning);
+            if handle_bootstrap(client, handle, shared, page.as_deref()) {
+                fetch_route_data(client, handle, shared, route);
+            }
         }
         AppCommand::FetchEdition { date, kind } => {
-            fetch_edition(client, handle, meta, date, kind);
+            fetch_edition(client, handle, shared, date, kind);
         }
         AppCommand::FetchPreview { job_id, after } => {
             let after_i32 = after.map_or(-1, |n| n as i32);
             match block_on_immediate(client.preview(&job_id, after_i32)) {
                 Ok(resp) => {
+                    let kind = resp.kind;
+                    let date = resp.date.clone();
+                    let finished = is_terminal_job_state(&resp.job.state);
+                    {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        if finished {
+                            s.briefing_polls.remove(&kind);
+                        } else {
+                            s.briefing_polls.insert(
+                                kind,
+                                ActiveBriefingPoll::Preview {
+                                    job_id,
+                                    kind,
+                                    date: date.clone(),
+                                    held: Some(Box::new(resp.clone())),
+                                },
+                            );
+                        }
+                    }
                     handle.update_if(move |s, _| {
                         s.apply_preview(resp);
                         true
                     });
+                    if finished {
+                        fetch_edition(client, handle, shared, Some(date), kind);
+                        refresh_widgets_via_sync();
+                    }
                 }
                 Err(err) => report_global_error(handle, err),
             }
@@ -556,7 +1052,7 @@ fn dispatch_command(
                         s.apply_schedule_tick_confirmed(&resp);
                         true
                     });
-                    push_widget_snapshot_from_meta(meta);
+                    refresh_widgets_via_sync();
                 }
                 Err(ApiError::Conflict { .. }) => {
                     handle.update_if(move |s, _| {
@@ -581,16 +1077,11 @@ fn dispatch_command(
             let field = req.field.clone();
             match block_on_immediate(client.patch_about_me(&req)) {
                 Ok(resp) => {
-                    if resp.field == "secretary_name" {
-                        let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                        let trimmed = resp.value.trim();
-                        m.secretary_name = (!trimmed.is_empty()).then(|| trimmed.to_string());
-                    }
                     handle.update_if(move |s, _| {
                         s.apply_about_me_saved(resp);
                         true
                     });
-                    push_widget_snapshot_from_meta(meta);
+                    refresh_widgets_via_sync();
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -641,14 +1132,14 @@ fn dispatch_command(
         AppCommand::SaveLocation(req) => match block_on_immediate(client.set_location(&req)) {
             Ok(resp) => {
                 {
-                    let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                    m.today = Some(resp.date.clone());
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.today = Some(resp.date.clone());
                 }
                 handle.update_if(move |s, _| {
                     s.apply_location_saved(resp);
                     true
                 });
-                push_widget_snapshot_from_meta(meta);
+                refresh_widgets_via_sync();
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -662,15 +1153,11 @@ fn dispatch_command(
         AppCommand::SaveAppearance(appearance) => {
             match block_on_immediate(client.set_color_schemes(&appearance)) {
                 Ok(saved) => {
-                    {
-                        let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                        m.appearance = saved;
-                    }
                     handle.update_if(move |s, _| {
                         s.apply_appearance_saved(saved);
                         true
                     });
-                    push_widget_snapshot_from_meta(meta);
+                    refresh_widgets_via_sync();
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -684,15 +1171,11 @@ fn dispatch_command(
         }
         AppCommand::SaveLanguage(locale) => match block_on_immediate(client.set_language(locale)) {
             Ok(saved) => {
-                {
-                    let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                    m.locale = saved.language;
-                }
                 handle.update_if(move |s, _| {
                     s.apply_language_saved(saved.language);
                     true
                 });
-                push_widget_snapshot_from_meta(meta);
+                refresh_widgets_via_sync();
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -704,12 +1187,7 @@ fn dispatch_command(
             }
         },
         AppCommand::SaveTemperatureUnit(unit) => {
-            {
-                let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                m.temp_unit = unit;
-            }
             save_temperature_unit(app_files_dir().as_deref(), unit);
-            push_widget_snapshot_from_meta(meta);
         }
         AppCommand::MarkReleaseSeen { version } => {
             if let Ok(resp) = block_on_immediate(client.acknowledge_release(&version)) {
@@ -720,47 +1198,165 @@ fn dispatch_command(
             }
         }
         AppCommand::SignOut => {
-            client.transport().clear_cookies();
-            clear_auth_cookie(app_files_dir().as_deref());
-            handle.update_if(|s, _| {
-                s.apply_api_error(&ApiError::Unauthorized);
-                true
-            });
+            let csrf = client.csrf().map(str::to_string);
+            match client.transport().logout(csrf.as_deref()) {
+                Ok(()) => {
+                    client.set_csrf(None);
+                    let base = client.transport().base_url();
+                    jni_bridge::on_signed_out(&base);
+                    {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.briefing_polls.clear();
+                        s.loaded_chats = false;
+                        s.active_chat_id = None;
+                    }
+                    handle.update_if(|s, _| {
+                        s.apply_api_error(&ApiError::Unauthorized);
+                        true
+                    });
+                }
+                Err(err) => {
+                    eprintln!("gm_android: logout failed: {err}");
+                    let msg = format!("Sign out failed: {err}");
+                    handle.update_if(move |s, _| {
+                        s.maintenance = Some(MaintenanceOverlay {
+                            message: Some(msg),
+                            retry_after: None,
+                        });
+                        true
+                    });
+                }
+            }
         }
-        AppCommand::TogglePushNotifications(enabled) => {
-            // Native Android notifications are delivered via Java `SyncJob` / `Reminders`.
+        AppCommand::TogglePushNotifications(_) => {
+            // Honest native notification control: open Android system notification settings and
+            // reflect the real OS permission state instead of faking success in Rust.
+            jni_bridge::open_notification_settings();
+            let actual = jni_bridge::are_notifications_enabled();
             handle.update_if(move |s, _| {
-                s.apply_push_saved(enabled);
+                s.settings.push_enabled = actual;
+                s.settings.confirmed_push_enabled = actual;
+                s.settings.push_pending = false;
+                s.settings.push_feedback = Some((
+                    "Manage GoodMorning notifications in Android system settings.".to_string(),
+                    false,
+                ));
                 true
             });
         }
-        AppCommand::Briefing(action) => dispatch_briefing_action(client, handle, meta, action),
-        AppCommand::Chat(action) => dispatch_chat_action(client, handle, meta, action),
+        AppCommand::Briefing(action) => dispatch_briefing_action(client, handle, shared, action),
+        AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, action),
         AppCommand::OpenExternalUrl(_) | AppCommand::OpenAuthRoute(_) => {}
+    }
+}
+
+struct BriefingTrackRequest {
+    date: String,
+    kind: EditionKind,
+    job_id: Option<String>,
+    queued: bool,
+    position: Option<u32>,
+    depth: Option<u32>,
+}
+
+fn start_briefing_tracking(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    req: BriefingTrackRequest,
+) {
+    let BriefingTrackRequest {
+        date,
+        kind,
+        job_id,
+        queued,
+        position,
+        depth,
+    } = req;
+    if let Some(jid) = job_id.filter(|id| !id.trim().is_empty()) {
+        {
+            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+            s.briefing_polls.insert(
+                kind,
+                ActiveBriefingPoll::Preview {
+                    job_id: jid.clone(),
+                    kind,
+                    date: date.clone(),
+                    held: None,
+                },
+            );
+        }
+        if let Ok(prev) = block_on_immediate(client.preview(&jid, -1)) {
+            let finished = is_terminal_job_state(&prev.job.state);
+            {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                if finished {
+                    s.briefing_polls.remove(&kind);
+                } else if let Some(ActiveBriefingPoll::Preview { held, .. }) =
+                    s.briefing_polls.get_mut(&kind)
+                {
+                    *held = Some(Box::new(prev.clone()));
+                }
+            }
+            handle.update_if(move |s, _| {
+                s.apply_preview(prev);
+                true
+            });
+            if finished {
+                fetch_edition(client, handle, shared, Some(date), kind);
+                refresh_widgets_via_sync();
+            }
+        }
+    } else if queued {
+        {
+            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+            s.briefing_polls
+                .insert(kind, ActiveBriefingPoll::Queued { date: date.clone() });
+        }
+        handle.update_if(move |s, _| {
+            let target = match kind {
+                EditionKind::Gm => &mut s.morning,
+                EditionKind::Gn => &mut s.evening,
+            };
+            target.set_source(BriefingSource::WaitingRoom {
+                kind,
+                date,
+                job: None,
+                queued_position: position,
+                queued_depth: depth,
+                can_generate: false,
+            });
+            true
+        });
+    } else {
+        fetch_edition(client, handle, shared, Some(date), kind);
     }
 }
 
 fn dispatch_briefing_action(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     action: BriefingAction,
 ) {
     match action {
         BriefingAction::Generate { kind } => {
-            if let Some(date) = resolve_date(meta, None) {
+            if let Some(date) = resolve_date(shared, None) {
                 match block_on_immediate(client.generate_briefing(&date, kind)) {
                     Ok(resp) => {
-                        if let Some(job_id) = resp.job {
-                            if let Ok(prev) = block_on_immediate(client.preview(&job_id, -1)) {
-                                handle.update_if(move |s, _| {
-                                    s.apply_preview(prev);
-                                    true
-                                });
-                            }
-                        } else {
-                            fetch_edition(client, handle, meta, Some(date), kind);
-                        }
+                        start_briefing_tracking(
+                            client,
+                            handle,
+                            shared,
+                            BriefingTrackRequest {
+                                date,
+                                kind,
+                                job_id: resp.job,
+                                queued: resp.queued,
+                                position: resp.position,
+                                depth: resp.depth,
+                            },
+                        );
                     }
                     Err(err) => report_global_error(handle, err),
                 }
@@ -775,22 +1371,47 @@ fn dispatch_briefing_action(
             };
             match block_on_immediate(client.regenerate_briefing(&req)) {
                 Ok(resp) => {
-                    if let Some(job_id) = resp.job
-                        && let Ok(prev) = block_on_immediate(client.preview(&job_id, -1))
-                    {
-                        handle.update_if(move |s, _| {
-                            s.apply_preview(prev);
-                            true
-                        });
-                    }
+                    start_briefing_tracking(
+                        client,
+                        handle,
+                        shared,
+                        BriefingTrackRequest {
+                            date,
+                            kind,
+                            job_id: resp.job,
+                            queued: resp.queued,
+                            position: resp.position,
+                            depth: resp.depth,
+                        },
+                    );
                 }
                 Err(err) => report_global_error(handle, err),
             }
         }
         BriefingAction::Recover { job_id } => {
             let req_id = gm_chat::state::generate_page_token();
-            if let Err(err) = block_on_immediate(client.recover_job(&job_id, &req_id)) {
-                report_global_error(handle, err);
+            match block_on_immediate(client.recover_job(&job_id, &req_id)) {
+                Ok(resp) => {
+                    let kind = resp.edition.unwrap_or(EditionKind::Gm);
+                    let date = resp
+                        .date
+                        .or_else(|| resolve_date(shared, None))
+                        .unwrap_or_default();
+                    start_briefing_tracking(
+                        client,
+                        handle,
+                        shared,
+                        BriefingTrackRequest {
+                            date,
+                            kind,
+                            job_id: resp.job.or(Some(job_id)),
+                            queued: resp.queued,
+                            position: resp.position,
+                            depth: resp.depth,
+                        },
+                    );
+                }
+                Err(err) => report_global_error(handle, err),
             }
         }
         BriefingAction::SubmitCheckin {
@@ -802,14 +1423,21 @@ fn dispatch_briefing_action(
                 answer: answers,
                 page: None,
             };
-            if let Err(err) = block_on_immediate(client.reply_job_form(&job_id, &request_id, &req))
-            {
-                let msg = err.to_string();
-                report_global_error(handle, err);
-                handle.update_if(move |s, _| {
-                    s.evening.on_checkin_failed(msg);
-                    true
-                });
+            match block_on_immediate(client.reply_job_form(&job_id, &request_id, &req)) {
+                Ok(_) => {
+                    handle.update_if(|s, _| {
+                        s.evening.on_checkin_succeeded();
+                        true
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.evening.on_checkin_failed(msg);
+                        true
+                    });
+                }
             }
         }
         BriefingAction::SubmitForm {
@@ -821,15 +1449,23 @@ fn dispatch_briefing_action(
                 answer: answers,
                 page: None,
             };
-            if let Err(err) = block_on_immediate(client.reply_job_form(&job_id, &request_id, &req))
-            {
-                let msg = err.to_string();
-                report_global_error(handle, err);
-                handle.update_if(move |s, _| {
-                    s.morning.on_job_form_failed(&request_id, msg.clone());
-                    s.evening.on_job_form_failed(&request_id, msg);
-                    true
-                });
+            match block_on_immediate(client.reply_job_form(&job_id, &request_id, &req)) {
+                Ok(_) => {
+                    handle.update_if(move |s, _| {
+                        s.morning.on_job_form_succeeded(&request_id);
+                        s.evening.on_job_form_succeeded(&request_id);
+                        true
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.morning.on_job_form_failed(&request_id, msg.clone());
+                        s.evening.on_job_form_failed(&request_id, msg);
+                        true
+                    });
+                }
             }
         }
         BriefingAction::SubmitPermissionReply {
@@ -837,16 +1473,23 @@ fn dispatch_briefing_action(
             request_id,
             decision,
         } => {
-            if let Err(err) =
-                block_on_immediate(client.reply_job_permission(&job_id, &request_id, decision))
-            {
-                let msg = err.to_string();
-                report_global_error(handle, err);
-                handle.update_if(move |s, _| {
-                    s.morning.on_permission_failed(&request_id, msg.clone());
-                    s.evening.on_permission_failed(&request_id, msg);
-                    true
-                });
+            match block_on_immediate(client.reply_job_permission(&job_id, &request_id, decision)) {
+                Ok(_) => {
+                    handle.update_if(move |s, _| {
+                        s.morning.on_permission_succeeded(&request_id);
+                        s.evening.on_permission_succeeded(&request_id);
+                        true
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.morning.on_permission_failed(&request_id, msg.clone());
+                        s.evening.on_permission_failed(&request_id, msg);
+                        true
+                    });
+                }
             }
         }
         BriefingAction::CloseIdea { entry_id, revision } => {
@@ -856,14 +1499,24 @@ fn dispatch_briefing_action(
                 closed: true,
                 key: gm_chat::state::generate_page_token(),
             };
-            if let Err(err) = block_on_immediate(client.close_idea(&req)) {
-                let msg = err.to_string();
-                report_global_error(handle, err);
-                handle.update_if(move |s, _| {
-                    s.morning.on_close_idea_failed(&entry_id, msg.clone());
-                    s.evening.on_close_idea_failed(&entry_id, msg);
-                    true
-                });
+            match block_on_immediate(client.close_idea(&req)) {
+                Ok(_) => {
+                    handle.update_if(move |s, _| {
+                        s.morning.on_close_idea_succeeded(&entry_id);
+                        s.evening.on_close_idea_succeeded(&entry_id);
+                        true
+                    });
+                    refresh_widgets_via_sync();
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.morning.on_close_idea_failed(&entry_id, msg.clone());
+                        s.evening.on_close_idea_failed(&entry_id, msg);
+                        true
+                    });
+                }
             }
         }
         BriefingAction::SelectWeekDay { .. }
@@ -878,16 +1531,15 @@ fn dispatch_briefing_action(
 fn dispatch_chat_action(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
-    meta: &Arc<Mutex<WorkerMeta>>,
+    shared: &Arc<Mutex<WorkerShared>>,
     action: ChatAction,
 ) {
     match action {
         ChatAction::SelectChat(chat_id) => {
-            fetch_chat_detail(client, handle, meta, &chat_id, None);
+            fetch_chat_detail(client, handle, shared, &chat_id, None);
         }
         ChatAction::StartNewChat => {
-            let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-            m.active_chat_id = None;
+            update_active_chat_with_departure(shared, None);
         }
         ChatAction::LoadOlderMessages { chat_id, limit } => {
             match block_on_immediate(client.get_chat(&chat_id, Some(limit))) {
@@ -913,11 +1565,11 @@ fn dispatch_chat_action(
             attachment_ids,
         } => {
             let page_token = {
-                let mut m = meta.lock().unwrap_or_else(|p| p.into_inner());
-                if m.chat_page_token.is_empty() {
-                    m.chat_page_token = gm_chat::state::generate_page_token();
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                if s.chat_page_token.is_empty() {
+                    s.chat_page_token = gm_chat::state::generate_page_token();
                 }
-                m.chat_page_token.clone()
+                s.chat_page_token.clone()
             };
             let msg_id = gm_chat::state::generate_page_token();
             let result = match chat_id {
@@ -949,9 +1601,9 @@ fn dispatch_chat_action(
                         true
                     });
                     if !cid.is_empty() {
-                        fetch_chat_detail(client, handle, meta, &cid, None);
+                        fetch_chat_detail(client, handle, shared, &cid, None);
                     }
-                    push_widget_snapshot_from_meta(meta);
+                    refresh_widgets_via_sync();
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -973,7 +1625,7 @@ fn dispatch_chat_action(
                 page: None,
             };
             match block_on_immediate(client.reply_chat_form(&chat_id, &request_id, &req)) {
-                Ok(_) => fetch_chat_detail(client, handle, meta, &chat_id, None),
+                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, err);
@@ -991,7 +1643,7 @@ fn dispatch_chat_action(
         } => {
             match block_on_immediate(client.reply_chat_permission(&chat_id, &request_id, decision))
             {
-                Ok(_) => fetch_chat_detail(client, handle, meta, &chat_id, None),
+                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, err);
@@ -1012,8 +1664,8 @@ fn dispatch_chat_action(
             let req = ChatSettingClaimRequest { setting, page, tap };
             match block_on_immediate(client.claim_chat_setting(&chat_id, seq, &req)) {
                 Ok(_) => {
-                    fetch_chat_detail(client, handle, meta, &chat_id, None);
-                    push_widget_snapshot_from_meta(meta);
+                    fetch_chat_detail(client, handle, shared, &chat_id, None);
+                    refresh_widgets_via_sync();
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -1025,9 +1677,52 @@ fn dispatch_chat_action(
                 }
             }
         }
-        ChatAction::RequestFilePicker
-        | ChatAction::RemoveAttachment(_)
+        ChatAction::RequestFilePicker => {
+            jni_bridge::open_file_picker();
+        }
+        ChatAction::RemoveAttachment(_)
         | ChatAction::OpenExternalUrl(_)
         | ChatAction::CloseQuickChat => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_core::appearance::{Appearance, Locale};
+
+    #[test]
+    fn deep_link_initialize_preserves_prior_and_setup_commands() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+        state.push_command(AppCommand::FetchActivity);
+
+        apply_deep_link_to_state(&mut state, &DeepLinkTarget::Initialize);
+
+        assert_eq!(state.route, AppRoute::Chat);
+        assert!(state.initialize_chat_active);
+        let cmds = state.drain_commands();
+        assert!(
+            cmds.contains(&AppCommand::FetchActivity),
+            "prior queued commands must not be dropped: {cmds:?}"
+        );
+        assert!(
+            cmds.contains(&AppCommand::StartInitializeChat),
+            "Initialize deep link must emit StartInitializeChat: {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn deep_link_route_preserves_unrelated_queued_commands() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+        state.push_command(AppCommand::FetchQueue);
+
+        apply_deep_link_to_state(&mut state, &DeepLinkTarget::Route(AppRoute::Schedule));
+
+        assert_eq!(state.route, AppRoute::Schedule);
+        let cmds = state.drain_commands();
+        assert!(cmds.contains(&AppCommand::FetchQueue));
+        assert!(cmds.contains(&AppCommand::Navigate(AppRoute::Schedule)));
     }
 }

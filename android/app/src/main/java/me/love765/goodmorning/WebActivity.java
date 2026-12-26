@@ -1,18 +1,18 @@
 package me.love765.goodmorning;
 
+import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.webkit.CookieManager;
+import android.provider.OpenableColumns;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
+import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -25,12 +25,15 @@ import dev.rune.RuneActivity;
 
 /**
  * Native Rune activity hosting GoodMorning's Rust UI (`libgoodmorning_android.so`) while
- * preserving Android deep links, linked-phone auth bridging, widget sync on pause/stop, and
+ * preserving Android deep links, encrypted Keystore auth bridging over in-memory JNI, dedicated
+ * in-app {@link AuthWebActivity} sign-in, document picker uploads, widget sync on stop, and
  * OEM file-chooser URI helpers shared with {@link AskActivity}.
  */
 public class WebActivity extends RuneActivity {
-    private static final String LAUNCH_CONFIG_FILE = "gm_android_launch.json";
-    private static final String AUTH_CONFIG_FILE = "gm_android_auth.json";
+    private static final int REQ_AUTH = 0x4701;
+    private static final int REQ_ATTACHMENT = 0x4702;
+    private static final int MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+    private static final String LEGACY_AUTH_FILE = "gm_android_auth.json";
 
     /** The conversation the activity was opened to, so leaving it starts its away timer. */
     private String shownChat;
@@ -42,17 +45,52 @@ public class WebActivity extends RuneActivity {
 
     @Override
     protected void onCreate(Bundle state) {
+        // Delete any legacy plaintext auth file from earlier builds immediately.
+        new File(getFilesDir(), LEGACY_AUTH_FILE).delete();
+
         Intent launchIntent = getIntent();
-        writeLaunchConfigs(launchIntent);
-        shownChat = chatOf(resolveInitialUrl(launchIntent));
+        String server = resolveServerOrigin(launchIntent);
+        String initialUrl = resolveInitialUrl(launchIntent);
+        shownChat = chatOf(initialUrl);
+
+        String deviceId = Sync.cached(this).optString("device", "");
+        if (!deviceId.matches("[a-f0-9]{16}")) {
+            deviceId = "";
+        }
+        boolean signedOut = Api.isSignedOut(this);
+        String appToken = Api.token(this);
+        String sessionCookie = signedOut ? null : Api.sessionCookie(this, server);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        boolean notificationsEnabled = nm != null && nm.areNotificationsEnabled();
+
+        // Pass all launch & auth state strictly in memory over JNI before Rune boots.
+        GmBridge.setLaunchState(
+                this,
+                server,
+                initialUrl,
+                deviceId,
+                BuildConfig.VERSION_CODE,
+                BuildConfig.VERSION_NAME,
+                appToken,
+                sessionCookie,
+                signedOut,
+                notificationsEnabled);
+
         super.onCreate(state);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        GmBridge.attach(this);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        GmBridge.onResumed(nm != null && nm.areNotificationsEnabled());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        writeLaunchConfigs(intent);
         String url = resolveInitialUrl(intent);
         String nextChat = chatOf(url);
         if (shownChat != null && !shownChat.equals(nextChat)) {
@@ -76,17 +114,107 @@ public class WebActivity extends RuneActivity {
         super.onStop();
     }
 
+    @Override
+    protected void onDestroy() {
+        GmBridge.detach(this);
+        super.onDestroy();
+    }
+
+    void launchAuthWeb(String serverUrl, String path) {
+        Intent intent = new Intent(this, AuthWebActivity.class)
+                .putExtra(AuthWebActivity.EXTRA_SERVER_URL, serverUrl)
+                .putExtra(AuthWebActivity.EXTRA_AUTH_PATH, path);
+        try {
+            startActivityForResult(intent, REQ_AUTH);
+        } catch (ActivityNotFoundException ignored) {
+            // Activity declared in manifest.
+        }
+    }
+
+    void launchAttachmentPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_ATTACHMENT);
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            // Ignore when no document picker exists on the device.
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_AUTH) {
+            if (resultCode == RESULT_OK && data != null) {
+                String cookie = data.getStringExtra(AuthWebActivity.RESULT_SESSION_COOKIE);
+                if (cookie != null && !cookie.isEmpty()) {
+                    GmBridge.onAuthComplete(cookie);
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_ATTACHMENT) {
+            if (resultCode == RESULT_OK && data != null) {
+                List<Uri> picked = extractUris(data, false);
+                if (!picked.isEmpty()) {
+                    Uri uri = picked.get(0);
+                    new Thread(() -> readAndDeliverAttachment(uri), "gm-attachment-read").start();
+                }
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void readAndDeliverAttachment(Uri uri) {
+        String name = queryDisplayName(uri);
+        String mime = getContentResolver().getType(uri);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int total = 0;
+            for (int n; (n = in.read(buf)) != -1; ) {
+                total += n;
+                if (total > MAX_ATTACHMENT_BYTES) return;
+                out.write(buf, 0, n);
+            }
+            GmBridge.onAttachmentPicked(name, mime, out.toByteArray());
+        } catch (IOException | SecurityException ignored) {
+            // Best-effort attachment read.
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String val = cursor.getString(0);
+                if (val != null && !val.trim().isEmpty()) {
+                    return val.trim();
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fallback below.
+        }
+        String last = uri.getLastPathSegment();
+        return last == null || last.trim().isEmpty() ? "attachment" : last.trim();
+    }
+
     private String resolveServerOrigin(Intent intent) {
         if (BuildConfig.DEBUG && intent != null) {
             String override = intent.getStringExtra("server_url");
-            if (override != null && !override.trim().isEmpty()) {
+            if (isLoopbackOrigin(override)) {
                 return trimTrailingSlash(override.trim());
             }
             Uri data = intent.getData();
-            if (data != null && ("http".equalsIgnoreCase(data.getScheme())
-                    || "https".equalsIgnoreCase(data.getScheme()))
-                    && data.getAuthority() != null) {
-                return data.getScheme().toLowerCase(Locale.ROOT) + "://" + data.getAuthority();
+            if (data != null && data.getScheme() != null && data.getAuthority() != null) {
+                String candidate = data.getScheme().toLowerCase(Locale.ROOT) + "://" + data.getAuthority();
+                if (isLoopbackOrigin(candidate)) {
+                    return candidate;
+                }
             }
         }
         String saved = Server.get(this);
@@ -120,64 +248,21 @@ public class WebActivity extends RuneActivity {
         return server + "/gm";
     }
 
-    private void writeLaunchConfigs(Intent intent) {
-        String server = resolveServerOrigin(intent);
-        String initialUrl = resolveInitialUrl(intent);
-        String deviceId = Sync.cached(this).optString("device", "");
-
-        JSONObject launch = new JSONObject();
-        try {
-            launch.put("server_url", server);
-            launch.put("initial_url", initialUrl);
-            if (deviceId.matches("[a-f0-9]{16}")) {
-                launch.put("device_id", deviceId);
-            }
-            launch.put("app_version_code", BuildConfig.VERSION_CODE);
-            launch.put("app_version_name", BuildConfig.VERSION_NAME);
-        } catch (JSONException ignored) {
-            // Fixed keys only.
-        }
-        writePrivateFileAtomic(LAUNCH_CONFIG_FILE, launch.toString());
-
-        String token = Api.token(this);
-        String cookie = null;
-        try {
-            cookie = CookieManager.getInstance().getCookie(server);
-        } catch (Throwable ignored) {
-            // WebView provider may be absent on minimal emulator images; Rust handles token signin.
-        }
-        JSONObject auth = new JSONObject();
-        try {
-            if (token != null && !token.isEmpty()) {
-                auth.put("app_token", token);
-            }
-            if (cookie != null && !cookie.isEmpty()) {
-                auth.put("cookie", cookie);
-            }
-        } catch (JSONException ignored) {
-            // Fixed keys only.
-        }
-        if (auth.length() > 0) {
-            writePrivateFileAtomic(AUTH_CONFIG_FILE, auth.toString());
-        } else {
-            new File(getFilesDir(), AUTH_CONFIG_FILE).delete();
-        }
-    }
-
-    private void writePrivateFileAtomic(String name, String contents) {
-        File dir = getFilesDir();
-        File tmp = new File(dir, "." + name + ".tmp");
-        File dst = new File(dir, name);
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(contents.getBytes(StandardCharsets.UTF_8));
-            out.getFD().sync();
-        } catch (IOException ignored) {
-            tmp.delete();
-            return;
-        }
-        if (!tmp.renameTo(dst)) {
-            tmp.delete();
-        }
+    /** True only for loopback/emulator origins (`127.0.0.1`, `localhost`, `10.0.2.2`). */
+    static boolean isLoopbackOrigin(String raw) {
+        if (raw == null) return false;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return false;
+        Uri uri = Uri.parse(trimmed);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null) return false;
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        if (uri.getUserInfo() != null) return false;
+        String lowerHost = host.toLowerCase(Locale.ROOT);
+        return "127.0.0.1".equals(lowerHost)
+                || "localhost".equals(lowerHost)
+                || "10.0.2.2".equals(lowerHost);
     }
 
     private static String trimTrailingSlash(String origin) {

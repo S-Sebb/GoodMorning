@@ -72,4 +72,13 @@ public class WebActivityTest {
         assertArrayEquals(new String[0], WebActivity.normalizeAcceptTypes(new String[] {".unknown"}, extMap::get));
         assertArrayEquals(new String[0], WebActivity.normalizeAcceptTypes(new String[] {"image/png", "*/*"}, extMap::get));
     }
+
+    @Test
+    public void extractsOnlyHostSessionCookieForAuthWebActivity() {
+        assertEquals("__Host-GoodMorning=abc123",
+                AuthWebActivity.extractSessionCookie("GoodMorningLanguage=en; __Host-GoodMorning=abc123; GoodMorningColor=soft"));
+        assertEquals(null, AuthWebActivity.extractSessionCookie("GoodMorningLanguage=en; GoodMorningColor=soft"));
+        assertEquals(null, AuthWebActivity.extractSessionCookie("__Host-GoodMorning=; GoodMorningLanguage=en"));
+        assertEquals(null, AuthWebActivity.extractSessionCookie(null));
+    }
 }

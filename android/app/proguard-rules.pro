@@ -2,8 +2,10 @@
 -keep class dev.rune.** { *; }
 -dontwarn org.jetbrains.annotations.**
 
-# GoodMorning Android entry points, widgets, services, and receivers.
+# GoodMorning Android JNI bridge, entry points, widgets, services, and receivers.
+-keep class me.love765.goodmorning.GmBridge { *; }
 -keep class me.love765.goodmorning.WebActivity { *; }
+-keep class me.love765.goodmorning.AuthWebActivity { *; }
 -keep class me.love765.goodmorning.Launcher { *; }
 -keep class me.love765.goodmorning.Widgets { *; }
 -keep class me.love765.goodmorning.Widgets$* { *; }

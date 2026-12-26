@@ -16,7 +16,7 @@ public class Launcher extends Activity {
         getSystemService(ShortcutManager.class).removeAllDynamicShortcuts();
         if (BuildConfig.DEBUG) {
             String serverOverride = getIntent().getStringExtra("server_url");
-            if (serverOverride != null && !serverOverride.trim().isEmpty()) {
+            if (WebActivity.isLoopbackOrigin(serverOverride)) {
                 Server.set(this, serverOverride.trim());
             }
         }

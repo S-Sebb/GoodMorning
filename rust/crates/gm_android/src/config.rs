@@ -1,4 +1,9 @@
-//! Launch configuration, persisted user preferences, and deep-link URL parsing for `gm_android`.
+//! Launch configuration, persisted non-sensitive UI preferences, and deep-link URL parsing
+//! for `gm_android`.
+//!
+//! Credentials (`app_token`, `session_cookie`) are NEVER read from or written to plaintext disk
+//! files; they are passed strictly in memory over JNI (`jni_bridge.rs`) and persisted only in
+//! Android Keystore-encrypted storage on the Java side.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,13 +15,10 @@ use serde::{Deserialize, Serialize};
 /// Default hosted GoodMorning origin matching `android/.../Server.java`.
 pub const DEFAULT_SERVER_URL: &str = "https://gm.love765.me";
 
-/// Private file inside `Context.getFilesDir()` written by `WebActivity` on launch.
-pub const LAUNCH_CONFIG_FILE: &str = "gm_android_launch.json";
+/// Legacy plaintext file name from early builds; proactively deleted on startup if present.
+pub const LEGACY_AUTH_FILE: &str = "gm_android_auth.json";
 
-/// Private file inside `Context.getFilesDir()` holding optional auth token/cookie (`MODE_PRIVATE`).
-pub const AUTH_CONFIG_FILE: &str = "gm_android_auth.json";
-
-/// Private file inside `Context.getFilesDir()` persisting local Android UI preferences.
+/// Private file inside `Context.getFilesDir()` persisting local non-sensitive UI preferences.
 pub const PREFS_FILE: &str = "gm_android_prefs.json";
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -36,13 +38,12 @@ pub struct LaunchConfig {
     pub app_version_name: Option<String>,
 }
 
-/// Optional Android session credentials passed privately from `WebActivity` (`MODE_PRIVATE`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// In-memory Android session credentials passed privately from `WebActivity` over JNI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuthConfig {
-    #[serde(default)]
     pub app_token: Option<String>,
-    #[serde(default)]
     pub cookie: Option<String>,
+    pub signed_out: bool,
 }
 
 /// Persisted local preferences stored inside `files_dir()/gm_android_prefs.json`.
@@ -93,8 +94,9 @@ pub enum DeepLinkTarget {
     Initialize,
 }
 
-/// Normalizes an `http://` or `https://` origin string, stripping any path/query/fragment and
-/// rejecting embedded credentials or malformed schemes.
+/// Normalizes an `http://` or `https://` origin string, stripping any path/query/fragment,
+/// stripping default ports (`:80` for `http`, `:443` for `https`), lowercasing host/scheme,
+/// and rejecting embedded credentials or malformed schemes.
 pub fn normalize_origin(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
@@ -110,7 +112,37 @@ pub fn normalize_origin(raw: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{scheme}://{authority}"))
+    let lowered = authority.to_ascii_lowercase();
+    let canonical_authority = match (scheme, lowered.rsplit_once(':')) {
+        ("https", Some((host, "443"))) if !host.is_empty() => host.to_string(),
+        ("http", Some((host, "80"))) if !host.is_empty() => host.to_string(),
+        _ => lowered,
+    };
+    Some(format!("{scheme}://{canonical_authority}"))
+}
+
+/// Returns `true` strictly when `raw` is a local loopback/emulator HTTP(S) origin
+/// (`127.0.0.1`, `localhost`, or `10.0.2.2`, with optional port).
+pub fn is_loopback_origin(raw: &str) -> bool {
+    let Some(norm) = normalize_origin(raw) else {
+        return false;
+    };
+    let authority = norm
+        .strip_prefix("https://")
+        .or_else(|| norm.strip_prefix("http://"))
+        .unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost" | "10.0.2.2")
+}
+
+/// Maps `gm_app` auth routes (`/login`, `/change-password`, `/password`) to GoodMorning's real
+/// gateway paths (`/login`, `/password`).
+pub fn canonical_auth_path(route: &str) -> Option<&'static str> {
+    match route.trim() {
+        "/login" => Some("/login"),
+        "/change-password" | "/password" => Some("/password"),
+        _ => None,
+    }
 }
 
 /// Parses a GoodMorning deep-link URL (`https://.../gm`, `http://10.0.2.2:18792/app?next=/chat?id=...`,
@@ -280,42 +312,10 @@ pub fn app_files_dir() -> Option<PathBuf> {
     }
 }
 
-/// Reads [`LaunchConfig`] from `dir/gm_android_launch.json`, falling back to defaults.
-pub fn load_launch_config(dir: Option<&Path>) -> LaunchConfig {
-    let Some(dir) = dir else {
-        return LaunchConfig::default();
-    };
-    let path = dir.join(LAUNCH_CONFIG_FILE);
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<LaunchConfig>(&s).ok())
-        .unwrap_or_default()
-}
-
-/// Reads [`AuthConfig`] from `dir/gm_android_auth.json`, falling back to empty credentials.
-pub fn load_auth_config(dir: Option<&Path>) -> AuthConfig {
-    let Some(dir) = dir else {
-        return AuthConfig::default();
-    };
-    let path = dir.join(AUTH_CONFIG_FILE);
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<AuthConfig>(&s).ok())
-        .unwrap_or_default()
-}
-
-/// Clears any locally cached Android session cookie on sign-out.
-pub fn clear_auth_cookie(dir: Option<&Path>) {
-    let Some(dir) = dir else {
-        return;
-    };
-    let path = dir.join(AUTH_CONFIG_FILE);
-    let mut auth = load_auth_config(Some(dir));
-    auth.cookie = None;
-    if auth.app_token.is_none() {
-        let _ = std::fs::remove_file(&path);
-    } else if let Ok(json) = serde_json::to_string(&auth) {
-        let _ = write_file_atomic(dir, AUTH_CONFIG_FILE, json.as_bytes());
+/// Proactively removes any legacy plaintext `gm_android_auth.json` file if present on disk.
+pub fn remove_legacy_auth_file(dir: Option<&Path>) {
+    if let Some(dir) = dir {
+        let _ = std::fs::remove_file(dir.join(LEGACY_AUTH_FILE));
     }
 }
 
@@ -407,9 +407,9 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_origins_and_rejects_credentials() {
+    fn normalizes_origins_checks_loopback_and_maps_auth_paths() {
         assert_eq!(
-            normalize_origin("https://gm.love765.me/gm"),
+            normalize_origin("https://GM.Love765.me:443/gm"),
             Some("https://gm.love765.me".to_string())
         );
         assert_eq!(
@@ -418,13 +418,28 @@ mod tests {
         );
         assert_eq!(normalize_origin("https://user:pw@gm.love765.me"), None);
         assert_eq!(normalize_origin("javascript:alert(1)"), None);
+
+        assert!(is_loopback_origin("http://127.0.0.1:18792"));
+        assert!(is_loopback_origin("http://localhost:8080"));
+        assert!(is_loopback_origin("http://10.0.2.2:18792"));
+        assert!(!is_loopback_origin("https://gm.love765.me"));
+        assert!(!is_loopback_origin("http://evil.example:8080"));
+
+        assert_eq!(canonical_auth_path("/login"), Some("/login"));
+        assert_eq!(canonical_auth_path("/change-password"), Some("/password"));
+        assert_eq!(canonical_auth_path("/password"), Some("/password"));
+        assert_eq!(canonical_auth_path("/logout"), None);
     }
 
     #[test]
-    fn temperature_unit_persists_atomically() {
+    fn temperature_unit_persists_atomically_and_legacy_auth_removed() {
         let dir = std::env::temp_dir().join(format!("gm_android_prefs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(LEGACY_AUTH_FILE), b"{}").unwrap();
+        remove_legacy_auth_file(Some(&dir));
+        assert!(!dir.join(LEGACY_AUTH_FILE).exists());
+
         assert_eq!(load_temperature_unit(Some(&dir)), TemperatureUnit::Celsius);
         save_temperature_unit(Some(&dir), TemperatureUnit::Fahrenheit);
         assert_eq!(
