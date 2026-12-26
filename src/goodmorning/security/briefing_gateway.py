@@ -27,6 +27,7 @@ from goodmorning.paths import WEB_ASSETS
 from goodmorning.web import color_schemes as site_colors
 from goodmorning.web import language as ui
 from goodmorning.web import models as site_models
+from goodmorning.web import ui_json
 from goodmorning.web.activity import ACTIVITY_PATH
 from goodmorning.web.activity import panel as activity_panel
 from goodmorning.web.avatar_images import AVATAR_UPLOAD_ROUTE, MAX_AVATAR_BYTES
@@ -69,7 +70,7 @@ ASSET_LINKS = (ASSETS / "assetlinks.json").read_bytes()
 # Desk icons arrive as data: URIs inside the stylesheets (briefing_resources.py); scripts and styles stay 'self'.
 POLICY = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 GET_ROUTES = re.compile(
-    r"(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/chat|/schedule|/about-me|/api/schedule|/letters(?:/\d{4}-\d{2}-\d{2})?|/api/avatar(?:/image/[a-f0-9]{64}\.png)?|/api/location(?:/search)?|/api/chats(?:/[a-f0-9]{32}(?:/status)?)?|/api/day|/api/ideas|/api/reminders|/api/app-schedule|/api/app-briefings|/api/app-weather|/api/app-profile|/api/notes(?:/batch)?|/api/edition/\d{4}-\d{2}-\d{2}/(?:gm|gn)|/api/jobs/[a-f0-9]{32}(?:/preview)?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn)(?:\.json)?|/media/(?:thumb-v1/)?[a-f0-9]{64}\.webp|/d/\d{4}-\d{2}-\d{2}/media/[a-f0-9]+\.webp|/(?:assets/[a-f0-9]{64}/)?desk-secretary(?:-f2|-m1|-m2)?(?:-profile|(?:-day)?(?:-animated)?)\.png|/(?:assets/[a-f0-9]{64}/)?(?:briefing\.css|briefing\.js|browser\.js|schedule\.js|schedule\.css|questions\.js|chat\.js|chat\.css|avatar\.js|avatar\.css|location\.js|fonts/(?:lora-italic\.woff2|OFL\.txt)))"
+    r"(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/chat|/schedule|/about-me|/api/schedule|/api/ui/bootstrap|/api/about-me|/api/letters(?:/\d{4}-\d{2}-\d{2})?|/api/offline/(?:gm|gn)|/letters(?:/\d{4}-\d{2}-\d{2})?|/api/avatar(?:/image/[a-f0-9]{64}\.png)?|/api/location(?:/search)?|/api/chats(?:/[a-f0-9]{32}(?:/status)?)?|/api/day|/api/ideas|/api/reminders|/api/app-schedule|/api/app-briefings|/api/app-weather|/api/app-profile|/api/notes(?:/batch)?|/api/edition/\d{4}-\d{2}-\d{2}/(?:gm|gn)|/api/jobs/[a-f0-9]{32}(?:/preview)?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn)(?:\.json)?|/media/(?:thumb-v1/)?[a-f0-9]{64}\.webp|/d/\d{4}-\d{2}-\d{2}/media/[a-f0-9]+\.webp|/(?:assets/[a-f0-9]{64}/)?desk-secretary(?:-f2|-m1|-m2)?(?:-profile|(?:-day)?(?:-animated)?)\.png|/(?:assets/[a-f0-9]{64}/)?(?:briefing\.css|briefing\.js|browser\.js|schedule\.js|schedule\.css|questions\.js|chat\.js|chat\.css|avatar\.js|avatar\.css|location\.js|fonts/(?:lora-italic\.woff2|OFL\.txt)))"
 )
 POST_ROUTES = re.compile(
     r"(?:/api/notes(?:/sorted)?|/api/schedule/tick|/api/ideas/close|/api/about-me|/api/avatar(?:/upload/(?:day|night|profile))?|/api/location|/api/(?:generate|regenerate)|/api/chat-uploads/[a-f0-9]{32}|/api/chats|/api/chats/[a-f0-9]{32}/(?:messages|seen|settings/[0-9]{1,9}/claim|(?:form|permission)/[A-Za-z0-9_]+/reply)|/api/jobs/[a-f0-9]{32}/(?:recover|(?:form|permission)/[A-Za-z0-9_]+/reply))"
@@ -316,6 +317,8 @@ class Gateway:
         # Never forward cookies, user-provided proxy headers or credentials.
         if headers.get("If-None-Match"):
             forwarded["If-None-Match"] = headers["If-None-Match"][:256]
+        if method in ("GET", "HEAD") and headers.get("Accept"):
+            forwarded["Accept"] = headers["Accept"][:256]
         # A backend refuses an oversized body from its headers and closes the connection, which
         # the sender sees as a broken pipe instead of the refusal, so refuse it here.
         if (
@@ -2916,6 +2919,7 @@ def handler_for(gateway):
             retry_after=None,
             owner=None,
             attachment=None,
+            vary=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict) and isinstance(data.get("error"), str):
@@ -2934,7 +2938,7 @@ def handler_for(gateway):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
-            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Vary", vary or "Accept-Encoding")
             policy = (
                 POLICY.replace("img-src 'self'", "img-src 'self' blob:")
                 if mime.startswith("text/html")
@@ -3304,6 +3308,17 @@ def handler_for(gateway):
                 retry_after=deploy_pause.RETRY_AFTER_SECONDS,
             )
 
+        def wants_json_request(self):
+            try:
+                return ui_json.wants_json(urlsplit(self.path).query, self.headers)
+            except ValueError:
+                return False
+
+        def is_json_request(self, path):
+            return path.startswith("/api/") or bool(
+                re.fullmatch(r"/offline/(?:gm|gn)", path) and self.wants_json_request()
+            )
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -3377,7 +3392,7 @@ def handler_for(gateway):
                         location=clean_page(path + ("?" + query if query else "")),
                     )
                 if gateway.paused():
-                    if path.startswith("/api/"):
+                    if self.is_json_request(path):
                         return self.maintenance_json()
                     return self.maintenance_html()
                 if path == "/api/app/pair":
@@ -3459,7 +3474,7 @@ def handler_for(gateway):
                     if path != "/login":
                         return (
                             self.respond({"error": "Login required"}, 401)
-                            if path.startswith("/api/")
+                            if self.is_json_request(path)
                             else self.respond(b"", 302, location="/login")
                         )
                     gateway.accounts.limit([("prelogin-ip:" + self.address(), 60)])
@@ -3497,14 +3512,14 @@ def handler_for(gateway):
                 if not session["user_id"]:
                     return (
                         self.respond({"error": "Login required"}, 401)
-                        if path.startswith("/api/")
+                        if self.is_json_request(path)
                         else self.respond(b"", 302, location="/login")
                     )
                 if path == "/password" or session["temporary"]:
                     if path != "/password":
                         return (
                             self.respond({"error": "Password change required"}, 403)
-                            if path.startswith("/api/")
+                            if self.is_json_request(path)
                             else self.respond(b"", 302, location="/password")
                         )
                     return self.respond(
@@ -3573,26 +3588,74 @@ def handler_for(gateway):
                             ),
                         }
                     )
-                if re.fullmatch(r"/offline/(?:gm|gn)", path):
+                if path == "/api/ui/bootstrap":
+                    status, headers, data = gateway.proxy(
+                        session["user_id"], host, self.path, "GET", None, self.headers
+                    )
+                    owner = hashlib.sha256(
+                        ("offline-owner:" + session["user_id"]).encode()
+                    ).hexdigest()[:32]
+                    if status != 200:
+                        return self.respond(
+                            data,
+                            status,
+                            headers.get("Content-Type", "application/json"),
+                            owner=owner,
+                        )
+                    try:
+                        vapid_key = web_push.public_key(gateway.accounts)
+                    except Exception:  # noqa: BLE001
+                        vapid_key = None
+                    payload = ui_json.enrich_bootstrap_for_gateway(
+                        json.loads(data),
+                        session=session,
+                        owner_tag=owner,
+                        hosts=gateway.hosts,
+                        vapid_public_key=vapid_key,
+                        app_link_id=self.this_link(session["user_id"]),
+                        release_seen=gateway.accounts.release_seen(session["user_id"]),
+                        version=VERSION,
+                    )
+                    return self.respond(payload, 200, owner=owner)
+                if re.fullmatch(r"/(?:api/)?offline/(?:gm|gn)", path):
                     # The read-only copy sw.js keeps for reading offline gets no session token or account controls.
                     # Its owner tag lets the device drop it when another account signs in here.
+                    proxy_headers = (
+                        {"Accept": self.headers["Accept"]}
+                        if self.headers.get("Accept")
+                        else {}
+                    )
                     status, headers, data = gateway.proxy(
-                        session["user_id"], host, self.path, "GET", None, {}
+                        session["user_id"], host, self.path, "GET", None, proxy_headers
                     )
                     owner = hashlib.sha256(
                         ("offline-owner:" + session["user_id"]).encode()
                     ).hexdigest()[:32]
                     if status != 200:
                         return self.respond(data, status, owner=owner)
-                    data = gateway.icons.rewrite(data.decode()).encode()
+                    mime = headers.get("Content-Type", "application/json")
+                    if mime.startswith("text/html"):
+                        data = gateway.icons.rewrite(data.decode()).encode()
                     tag = '"' + hashlib.sha256(owner.encode() + data).hexdigest() + '"'
-                    unchanged = self.headers.get("If-None-Match") == tag
+                    if (
+                        bool(data)
+                        and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                        and mime.startswith(("text/", "application/json"))
+                        and not mime.startswith("text/html")
+                    ):
+                        tag = tag[:-1] + '-gzip"'
+                    unchanged = any(
+                        value.strip().removeprefix("W/")
+                        in (tag.removeprefix("W/"), "*")
+                        for value in self.headers.get("If-None-Match", "").split(",")
+                    )
                     return self.respond(
                         b"" if unchanged else data,
                         304 if unchanged else 200,
-                        headers["Content-Type"],
+                        mime,
                         etag=tag,
                         owner=owner,
+                        vary="Accept, Accept-Encoding",
                     )
                 status, headers, data = gateway.proxy(
                     session["user_id"], host, self.path, "GET", None, self.headers
@@ -3662,6 +3725,7 @@ def handler_for(gateway):
                     if static
                     else "no-store",
                     etag=headers.get("ETag") if static else None,
+                    vary=headers.get("Vary"),
                 )
             except Limited as error:
                 return self.respond({"error": str(error)}, 429)
@@ -3671,7 +3735,7 @@ def handler_for(gateway):
                 return self.unavailable(session, host, pending=True)
             except deploy_pause.MaintenancePaused:
                 path = urlsplit(self.path).path
-                if path.startswith("/api/"):
+                if self.is_json_request(path):
                     return self.maintenance_json()
                 return self.maintenance_html()
             except Exception as error:  # noqa: BLE001
