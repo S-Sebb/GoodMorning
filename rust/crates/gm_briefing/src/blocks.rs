@@ -8,16 +8,86 @@ use gm_core::briefing::{
     NewsStory, ParagraphBlock, SourceLink, StockHolding, StockMarket, TableBlock, TaskBlockItem,
     TasksBlock,
 };
+use gm_ui::assets;
 use gm_ui::theme::{Locale as UiLocale, Theme};
-use gm_ui::widgets::{ActionChip, Badge, BadgeTone, CollapsibleSection, FilterPill, SurfaceCard};
-use rune::{Color, El, col, el, row, spacer, text};
+use gm_ui::widgets::{
+    ActionChip, Badge, BadgeTone, ButtonKind, CollapsibleSection, FilterPill, SurfaceCard,
+    TactileButton,
+};
+use rune::{Color, El, SurfaceFit, col, el, row, spacer, text};
 use rune_kit::Markdown;
 
-use crate::state::{BriefingAction, BriefingViewState, tr, tr_args, tr_or};
+use crate::state::{
+    BriefingAction, BriefingViewState, is_safe_external_url, section_scope_key, tr, tr_args, tr_or,
+};
 use crate::weather_chart::{render_outlook_block, render_weather_block};
 
+/// Localizes common server-emitted day headers (`"Today"`, `"Tomorrow"`, `"To be scheduled"`).
+fn localize_day_label(locale: Locale, raw: &str) -> String {
+    match raw.trim() {
+        "Today" => tr_or(locale, "Today", "今天"),
+        "Tomorrow" => tr_or(locale, "Tomorrow", "明天"),
+        "To be scheduled" => tr_or(locale, "To be scheduled", "待安排"),
+        "Upcoming" => tr_or(locale, "Upcoming", "即将到来"),
+        other => tr(locale, other),
+    }
+}
+
+/// Localizes group `shared_due` labels like `"Due: Mon, Oct 12"` in `zh-CN`.
+fn localize_due_label(locale: Locale, raw: &str) -> String {
+    if locale == Locale::En {
+        return raw.to_string();
+    }
+    if let Some(rest) = raw.strip_prefix("Due: ") {
+        tr_args(locale, "Due: {date}", &[("date", rest)])
+    } else if let Some(rest) = raw.strip_prefix("Soft target: ") {
+        tr_args(locale, "Soft target: {date}", &[("date", rest)])
+    } else {
+        tr(locale, raw)
+    }
+}
+
+/// Returns true if `shared_due` (e.g. `"Due: Mon, Oct 12"`) already describes `due_date` (`"2026-10-12"`).
+fn shared_due_matches_date(shared_due: &str, due_date: &str) -> bool {
+    let shared = shared_due.trim();
+    if shared.is_empty() || due_date.trim().is_empty() {
+        return false;
+    }
+    if shared.contains(due_date) {
+        return true;
+    }
+    // Compare month+day when ISO date is YYYY-MM-DD and shared_due contains English month/day
+    let parts: Vec<&str> = due_date.split('-').collect();
+    if parts.len() == 3 {
+        let month_abbr = match parts[1] {
+            "01" => "Jan",
+            "02" => "Feb",
+            "03" => "Mar",
+            "04" => "Apr",
+            "05" => "May",
+            "06" => "Jun",
+            "07" => "Jul",
+            "08" => "Aug",
+            "09" => "Sep",
+            "10" => "Oct",
+            "11" => "Nov",
+            "12" => "Dec",
+            _ => "",
+        };
+        let day_num = parts[2].trim_start_matches('0');
+        if !month_abbr.is_empty()
+            && !day_num.is_empty()
+            && shared.contains(month_abbr)
+            && shared.contains(day_num)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Renders all blocks of a [`BriefingSection`], grouping consecutive [`BriefingBlock::News`]
-/// blocks together so category filter pills operate across every news topic in the section.
+/// blocks together so section-scoped category filter pills operate across every news topic.
 #[allow(clippy::too_many_arguments)]
 pub fn render_section_blocks<S: 'static>(
     section: &BriefingSection,
@@ -31,9 +101,10 @@ pub fn render_section_blocks<S: 'static>(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let is_offline = state.is_offline();
+    let scope = section_scope_key(section);
 
     let mut stack = col()
-        .key(format!("sec-{}-blocks", section.index))
+        .key(format!("sec-{scope}-blocks"))
         .w_full()
         .min_w(0.0)
         .gap(12.0);
@@ -59,13 +130,13 @@ pub fn render_section_blocks<S: 'static>(
     let mut rendered_news = false;
 
     for (b_idx, block) in section.blocks.iter().enumerate() {
-        let block_key = format!("sec-{}-blk-{b_idx}", section.index);
+        let block_key = format!("sec-{scope}-blk-{b_idx}");
         match block {
             BriefingBlock::News(_) => {
                 if !rendered_news {
                     rendered_news = true;
                     stack = stack.child(render_news_blocks(
-                        &format!("sec-{}-news", section.index),
+                        &scope,
                         &news_blocks,
                         state,
                         theme,
@@ -162,7 +233,7 @@ pub fn render_section_blocks<S: 'static>(
             }
             BriefingBlock::Episodes(eps) => {
                 stack = stack.child(render_episodes_block(
-                    &block_key, eps, theme, locale, ui_locale,
+                    &block_key, eps, state, theme, locale, ui_locale,
                 ));
             }
             BriefingBlock::Deals(deals) => {
@@ -212,7 +283,7 @@ pub fn render_section_blocks<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// News (category filter pills + collapsible story cards + cached image frame)
+// News (section-scoped category filter pills + collapsible story cards + images)
 // ---------------------------------------------------------------------------
 
 fn country_flag(code: &str) -> String {
@@ -228,7 +299,7 @@ fn country_flag(code: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn render_news_blocks<S: 'static>(
-    key_prefix: &str,
+    section_scope: &str,
     news_blocks: &[&NewsBlock],
     state: &BriefingViewState,
     theme: &Theme,
@@ -240,29 +311,40 @@ fn render_news_blocks<S: 'static>(
     let ui_locale = state.ui_locale();
     let total_stories: usize = news_blocks.iter().map(|b| b.stories.len()).sum();
 
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    // Ignore any active filter that matches no category in this section so we never strand the user
+    // on an un-resettable empty list.
+    let active_cat: Option<&str> = state
+        .active_news_category(section_scope)
+        .filter(|cat| news_blocks.iter().any(|b| b.category == *cat));
 
-    // Category filter pills (always shown when >= 1 category exists)
+    let mut stack = col()
+        .key(format!("news-{section_scope}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0);
+
+    // Category filter pills (shown when >= 2 categories exist)
     if news_blocks.len() > 1 {
         let mut pills = row().w_full().flex_wrap().items_center().gap(6.0);
-        let all_selected = state.active_news_category.is_none();
+        let all_selected = active_cat.is_none();
         let l_all = lens.clone();
+        let scope_all = section_scope.to_string();
         pills = pills.child(
             FilterPill::new(
-                "news-filter-all",
-                &tr(locale, "All"),
+                &format!("news-filter-{section_scope}-all"),
+                &tr_or(locale, "All", "全部"),
                 all_selected,
                 theme,
                 ui_locale,
             )
             .count(total_stories)
             .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| l_all(s).set_news_category(None)),
+            .build(move |s: &mut S| l_all(s).set_news_category(scope_all.clone(), None)),
         );
 
         for (c_idx, block) in news_blocks.iter().enumerate() {
             let cat = block.category.clone();
-            let is_sel = state.active_news_category.as_deref() == Some(cat.as_str());
+            let is_sel = active_cat == Some(cat.as_str());
             let pill_label = match &block.country_code {
                 Some(code) if !code.is_empty() => {
                     format!("{} {}", country_flag(code), block.category)
@@ -271,9 +353,10 @@ fn render_news_blocks<S: 'static>(
             };
             let l_cat = lens.clone();
             let cat_clone = cat.clone();
+            let scope_cat = section_scope.to_string();
             pills = pills.child(
                 FilterPill::new(
-                    &format!("news-filter-{c_idx}"),
+                    &format!("news-filter-{section_scope}-{c_idx}"),
                     &pill_label,
                     is_sel,
                     theme,
@@ -283,10 +366,10 @@ fn render_news_blocks<S: 'static>(
                 .reduced_motion(reduced_motion)
                 .build(move |s: &mut S| {
                     let st = l_cat(s);
-                    if st.active_news_category.as_deref() == Some(cat_clone.as_str()) {
-                        st.set_news_category(None);
+                    if st.active_news_category(&scope_cat) == Some(cat_clone.as_str()) {
+                        st.set_news_category(scope_cat.clone(), None);
                     } else {
-                        st.set_news_category(Some(cat_clone.clone()));
+                        st.set_news_category(scope_cat.clone(), Some(cat_clone.clone()));
                     }
                 }),
             );
@@ -298,7 +381,7 @@ fn render_news_blocks<S: 'static>(
     let mut visible_idx = 0usize;
     let mut stories_col = col().w_full().min_w(0.0).gap(8.0);
     for (c_idx, block) in news_blocks.iter().enumerate() {
-        if let Some(active) = state.active_news_category.as_deref()
+        if let Some(active) = active_cat
             && active != block.category
         {
             continue;
@@ -309,7 +392,7 @@ fn render_news_blocks<S: 'static>(
         };
 
         for (s_idx, story) in block.stories.iter().enumerate() {
-            let story_key = format!("news-story-{c_idx}-{s_idx}");
+            let story_key = format!("news-story-{section_scope}-{c_idx}-{s_idx}");
             let default_open = visible_idx < 3;
             let open = state.is_news_story_expanded(&story_key, default_open);
             visible_idx += 1;
@@ -320,6 +403,7 @@ fn render_news_blocks<S: 'static>(
                 &cat_badge,
                 open,
                 default_open,
+                state,
                 theme,
                 ui_locale,
                 reduced_motion,
@@ -331,10 +415,14 @@ fn render_news_blocks<S: 'static>(
 
     if visible_idx == 0 {
         stories_col = stories_col.child(
-            text(tr(locale, "No stories match this filter."))
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
+            text(tr_or(
+                locale,
+                "No stories match this filter.",
+                "暂无符合筛选的新闻。",
+            ))
+            .font(theme.font_caption())
+            .color(theme.muted)
+            .wrap(),
         );
     }
 
@@ -348,6 +436,7 @@ fn render_news_story<S: 'static>(
     cat_badge: &str,
     open: bool,
     default_open: bool,
+    state: &BriefingViewState,
     theme: &Theme,
     ui_locale: UiLocale,
     reduced_motion: bool,
@@ -358,6 +447,13 @@ fn render_news_story<S: 'static>(
     let story_summary = story.summary.clone();
     let story_sources = story.sources.clone();
     let story_image = story.image.clone();
+    let loaded_img = story_image.as_ref().and_then(|img| {
+        img.small_src
+            .as_deref()
+            .and_then(|s| state.loaded_media.get(s))
+            .or_else(|| state.loaded_media.get(&img.src))
+            .cloned()
+    });
     let theme_copy = *theme;
 
     CollapsibleSection::new(story_key, &story.headline, open, theme, ui_locale)
@@ -368,7 +464,7 @@ fn render_news_story<S: 'static>(
             move || {
                 let mut body = col().w_full().min_w(0.0).gap(8.0);
                 if let Some(img) = &story_image {
-                    body = body.child(render_cached_image_placeholder(img, &theme_copy, ui_locale));
+                    body = body.child(render_cached_image(img, loaded_img.as_ref(), &theme_copy));
                 }
                 if !story_summary.trim().is_empty() {
                     body = body.child(
@@ -393,22 +489,44 @@ fn render_news_story<S: 'static>(
         )
 }
 
-fn render_cached_image_placeholder(img: &CachedImage, theme: &Theme, ui_locale: UiLocale) -> El {
-    let display_src = img.small_src.as_deref().unwrap_or(&img.src);
-    let caption = img
-        .alt
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(display_src);
+/// Renders a cached image using its decoded Rune [`Image`] when loaded, or a clean subtle frame
+/// showing only human-readable `alt` text (never printing raw internal file paths).
+fn render_cached_image(img: &CachedImage, loaded: Option<&rune::Image>, theme: &Theme) -> El {
     let ratio = match (img.width, img.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / h as f32).clamp(1.2, 2.4),
         _ => 16.0 / 9.0,
     };
-    let h = (140.0 / (ratio / 1.6)).clamp(72.0, 128.0);
-    el().w_full()
-        .h(h)
+    let h = (140.0 / (ratio / 1.6)).clamp(76.0, 132.0);
+    let r = if theme.is_pixel() { 0.0 } else { 10.0 };
+
+    if let Some(handle) = loaded {
+        return el()
+            .w_full()
+            .h(h)
+            .fill(theme.wash)
+            .border(
+                if theme.is_pixel() {
+                    theme.pixel_unit
+                } else {
+                    1.0
+                },
+                if theme.is_pixel() {
+                    theme.outline
+                } else {
+                    theme.line
+                },
+            )
+            .radius(r)
+            .clip_rounded(r)
+            .child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill));
+    }
+
+    let alt_caption = img.alt.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut placeholder = el()
+        .w_full()
+        .h(if alt_caption.is_some() { 58.0 } else { 44.0 })
         .px(12.0)
-        .py(10.0)
+        .py(8.0)
         .fill(theme.wash)
         .border(
             if theme.is_pixel() {
@@ -422,24 +540,17 @@ fn render_cached_image_placeholder(img: &CachedImage, theme: &Theme, ui_locale: 
                 theme.line
             },
         )
-        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-        .center()
-        .child(
-            col()
-                .items_center()
-                .gap(4.0)
-                .child(
-                    Badge::new("IMG", theme, ui_locale)
-                        .tone(BadgeTone::Neutral)
-                        .build(),
-                )
-                .child(
-                    text(caption)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .wrap(),
-                ),
-        )
+        .radius(r)
+        .center();
+    if let Some(caption) = alt_caption {
+        placeholder = placeholder.child(
+            text(caption)
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
+        );
+    }
+    placeholder
 }
 
 fn render_source_links<S: 'static>(
@@ -452,13 +563,17 @@ fn render_source_links<S: 'static>(
 ) -> El {
     let mut wrap = row().w_full().flex_wrap().items_center().gap(6.0);
     for (idx, src) in sources.iter().enumerate() {
-        let url = src.url.clone();
-        let cb = on_action.clone();
-        wrap = wrap.child(
-            ActionChip::new(&format!("{key_prefix}-{idx}"), &src.label, theme, ui_locale)
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| cb(s, BriefingAction::OpenExternalUrl(url.clone()))),
-        );
+        if is_safe_external_url(&src.url) {
+            let url = src.url.clone();
+            let cb = on_action.clone();
+            wrap = wrap.child(
+                ActionChip::new(&format!("{key_prefix}-{idx}"), &src.label, theme, ui_locale)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut S| cb(s, BriefingAction::OpenExternalUrl(url.clone()))),
+            );
+        } else if !src.label.trim().is_empty() {
+            wrap = wrap.child(Badge::new(&src.label, theme, ui_locale).build());
+        }
     }
     wrap
 }
@@ -507,13 +622,9 @@ fn render_action_day<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
+    let locale = state.locale;
     let ui_locale = state.ui_locale();
-    let render_projects =
-        |state: &BriefingViewState,
-         lens: &dyn Fn() -> Box<dyn Fn(&mut S) -> &mut BriefingViewState>| {
-            let _ = (state, lens);
-        };
-    let _ = render_projects;
+    let day_title = localize_day_label(locale, &day.label);
 
     let build_projects_col = || {
         let mut projects_col = col().w_full().min_w(0.0).gap(8.0);
@@ -533,11 +644,16 @@ fn render_action_day<S: 'static>(
     if day.collapsible {
         let day_key = format!("{key_prefix}-collapsible");
         let open = state.is_day_open(&day_key, false);
-        let item_count: usize = day.projects.iter().map(|p| p.items.len()).sum();
+        let item_count = day
+            .projects
+            .iter()
+            .map(|p| p.items.len())
+            .sum::<usize>()
+            .to_string();
         let key_owned = day_key.clone();
         let l = lens.clone();
-        CollapsibleSection::new(&day_key, &day.label, open, theme, ui_locale)
-            .count_badge(&item_count.to_string())
+        CollapsibleSection::new(&day_key, &day_title, open, theme, ui_locale)
+            .count_badge(&item_count)
             .reduced_motion(reduced_motion)
             .build(
                 move |s: &mut S| l(s).toggle_day(key_owned.clone(), false),
@@ -550,7 +666,7 @@ fn render_action_day<S: 'static>(
             .min_w(0.0)
             .gap(8.0)
             .child(
-                text(&day.label)
+                text(&day_title)
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             )
@@ -571,12 +687,14 @@ fn render_action_project<S: 'static>(
     let default_open = proj.default_open;
     let open = state.is_project_open(proj_key, default_open);
     let heading = if proj.label.trim().is_empty() {
-        tr(locale, "General")
+        tr_or(locale, "General", "通用")
     } else {
         proj.label.clone()
     };
 
     let items = proj.items.clone();
+    let shared_due_raw = proj.shared_due.clone();
+    let shared_due_loc = localize_due_label(locale, &proj.shared_due);
     let theme_copy = *theme;
     let key_owned = proj_key.to_string();
 
@@ -584,8 +702,8 @@ fn render_action_project<S: 'static>(
     let mut sec = CollapsibleSection::new(proj_key, &heading, open, theme, ui_locale)
         .count_badge(&count_str)
         .reduced_motion(reduced_motion);
-    if !proj.shared_due.trim().is_empty() {
-        sec = sec.subtitle(&proj.shared_due);
+    if !shared_due_loc.trim().is_empty() {
+        sec = sec.subtitle(&shared_due_loc);
     }
 
     sec.build(
@@ -596,6 +714,7 @@ fn render_action_project<S: 'static>(
                 list = list.child(render_action_item_row(
                     &format!("{proj_key}-item-{idx}"),
                     item,
+                    &shared_due_raw,
                     &theme_copy,
                     locale,
                     ui_locale,
@@ -609,17 +728,23 @@ fn render_action_project<S: 'static>(
 fn render_action_item_row(
     key: &str,
     item: &ActionItem,
+    group_shared_due: &str,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
+    // Omit duplicate per-item due badge when the enclosing project group already displays the same due date
+    let show_due = item
+        .due_date
+        .as_deref()
+        .filter(|d| !shared_due_matches_date(group_shared_due, d));
     render_task_like_row(
         key,
         &item.status,
         item.done,
         &item.title,
         &item.detail,
-        item.due_date.as_deref(),
+        show_due,
         item.due_soft,
         item.optional,
         item.flexible,
@@ -666,7 +791,7 @@ fn render_task_like_row(
 
     if !detail.trim().is_empty() {
         text_col = text_col.child(
-            text(detail)
+            text(tr(locale, detail))
                 .font(theme.font_caption())
                 .color(theme.muted)
                 .wrap(),
@@ -698,16 +823,18 @@ fn render_task_like_row(
     }
     if optional {
         has_badges = true;
-        badges = badges.child(Badge::new(&tr(locale, "Optional"), theme, ui_locale).build());
+        badges =
+            badges.child(Badge::new(&tr_or(locale, "Optional", "可选"), theme, ui_locale).build());
     }
     if flexible {
         has_badges = true;
-        badges = badges.child(Badge::new(&tr(locale, "Flexible"), theme, ui_locale).build());
+        badges =
+            badges.child(Badge::new(&tr_or(locale, "Flexible", "灵活"), theme, ui_locale).build());
     }
     if heads_up {
         has_badges = true;
         badges = badges.child(
-            Badge::new(&tr(locale, "Heads-up"), theme, ui_locale)
+            Badge::new(&tr_or(locale, "Heads-up", "提前提醒"), theme, ui_locale)
                 .tone(BadgeTone::Warning)
                 .build(),
         );
@@ -783,7 +910,7 @@ fn render_flexible_block(
         let mut day_col = col().w_full().min_w(0.0).gap(6.0);
         if !day.label.trim().is_empty() {
             day_col = day_col.child(
-                text(&day.label)
+                text(localize_day_label(locale, &day.label))
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             );
@@ -843,7 +970,7 @@ fn render_events_block(
         let mut day_col = col().w_full().min_w(0.0).gap(6.0);
         if !day.label.trim().is_empty() {
             day_col = day_col.child(
-                text(&day.label)
+                text(localize_day_label(locale, &day.label))
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             );
@@ -871,7 +998,11 @@ fn render_events_block(
             }
 
             if !ev.overlaps.is_empty() {
-                let overlap_lbl = format!("{}: {}", tr(locale, "Overlaps"), ev.overlaps.join(", "));
+                let overlap_lbl = format!(
+                    "{}: {}",
+                    tr_or(locale, "Overlaps", "时间冲突"),
+                    ev.overlaps.join(", ")
+                );
                 badges = badges.child(
                     Badge::new(&overlap_lbl, theme, ui_locale)
                         .tone(BadgeTone::Warning)
@@ -941,7 +1072,7 @@ fn render_agenda_block(
     key_prefix: &str,
     block: &AgendaBlock,
     theme: &Theme,
-    _locale: Locale,
+    locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
@@ -949,7 +1080,7 @@ fn render_agenda_block(
         let mut day_col = col().w_full().min_w(0.0).gap(6.0);
         if !day.label.trim().is_empty() {
             day_col = day_col.child(
-                text(&day.label)
+                text(localize_day_label(locale, &day.label))
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             );
@@ -957,7 +1088,11 @@ fn render_agenda_block(
         for (i_idx, item) in day.items.iter().enumerate() {
             let mut body = col().grow(1.0).min_w(0.0).gap(3.0);
             if !item.time.trim().is_empty() {
-                body = body.child(Badge::new(&item.time, theme, ui_locale).build());
+                body = body.child(
+                    row()
+                        .w_full()
+                        .child(Badge::new(&item.time, theme, ui_locale).build()),
+                );
             }
             body = body.child(
                 text(&item.event)
@@ -999,7 +1134,7 @@ fn render_agenda_block(
 }
 
 // ---------------------------------------------------------------------------
-// Decisions & Errands
+// Decisions & Errands (with pending/succeeded/failed CloseIdea lifecycle)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
@@ -1032,7 +1167,7 @@ fn render_decisions_block<S: 'static>(
         for tag in &item.meta {
             if !tag.trim().is_empty() {
                 head = head.child(
-                    Badge::new(tag, theme, ui_locale)
+                    Badge::new(&tr(locale, tag), theme, ui_locale)
                         .tone(BadgeTone::Accent)
                         .build(),
                 );
@@ -1057,35 +1192,56 @@ fn render_decisions_block<S: 'static>(
             if state.closed_ideas.contains(entry_id) {
                 inner = inner.child(
                     row().w_full().child(
-                        Badge::new(&tr_or(locale, "Closed", "已关闭"), theme, ui_locale)
+                        Badge::new(&tr_or(locale, "Closed", "已处理"), theme, ui_locale)
                             .tone(BadgeTone::Success)
                             .build(),
                     ),
                 );
             } else if !is_offline {
+                let is_pending = state.pending_ideas.contains(entry_id);
                 let eid = entry_id.clone();
+                let rev = item.revision;
                 let l = lens.clone();
                 let cb = on_action.clone();
+                let btn_label = if is_pending {
+                    tr_or(locale, "Saving...", "保存中...")
+                } else {
+                    tr_or(locale, "Mark resolved", "标记已处理")
+                };
                 inner = inner.child(
-                    row().w_full().child(
-                        ActionChip::new(
+                    row().w_full().flex_wrap().items_center().gap(6.0).child(
+                        TactileButton::new(
                             &format!("{key_prefix}-close-{idx}"),
-                            &tr_or(locale, "Mark resolved", "标记已处理"),
+                            &btn_label,
                             theme,
                             ui_locale,
                         )
+                        .kind(ButtonKind::Compact)
+                        .enabled(!is_pending)
                         .reduced_motion(reduced_motion)
                         .build(move |s: &mut S| {
-                            l(s).closed_ideas.insert(eid.clone());
+                            let st = l(s);
+                            st.failed_ideas.remove(&eid);
+                            st.pending_ideas.insert(eid.clone());
                             cb(
                                 s,
                                 BriefingAction::CloseIdea {
                                     entry_id: eid.clone(),
+                                    revision: rev,
                                 },
                             );
                         }),
                     ),
                 );
+                if let Some(err) = state.failed_ideas.get(entry_id) {
+                    inner = inner.child(
+                        row().w_full().child(
+                            Badge::new(err, theme, ui_locale)
+                                .tone(BadgeTone::Danger)
+                                .build(),
+                        ),
+                    );
+                }
             }
         }
 
@@ -1213,7 +1369,6 @@ fn render_stock_market(
 ) -> El {
     let mut inner = col().w_full().min_w(0.0).gap(8.0);
 
-    // Market header: label + session date + total value + day change
     let day_str = format!(
         "{} ({})",
         format_signed(market.day_change, &market.currency_symbol),
@@ -1250,7 +1405,6 @@ fn render_stock_market(
         );
     inner = inner.child(head);
 
-    // MarketClosedInfo banner (handles next_trading_day: None cleanly!)
     if let Some(closed) = &market.closed {
         let closed_lbl = match closed.next_trading_day.as_deref().filter(|s| !s.is_empty()) {
             Some(next) => format!(
@@ -1274,7 +1428,6 @@ fn render_stock_market(
         );
     }
 
-    // Indices row
     if !market.indices.is_empty() {
         let mut idx_row = row().w_full().flex_wrap().items_center().gap(6.0);
         for index in &market.indices {
@@ -1297,7 +1450,6 @@ fn render_stock_market(
         inner = inner.child(idx_row);
     }
 
-    // Individual stock holdings
     for (h_idx, holding) in market.holdings.iter().enumerate() {
         inner = inner.child(render_stock_holding(
             &format!("{key}-h-{h_idx}"),
@@ -1347,7 +1499,8 @@ fn render_stock_holding(
     let mut has_flags = false;
     if h.no_trading {
         has_flags = true;
-        flags = flags.child(Badge::new(&tr(locale, "No trading"), theme, ui_locale).build());
+        flags =
+            flags.child(Badge::new(&tr_or(locale, "No trading", "停牌"), theme, ui_locale).build());
     }
     if h.dividend_today > 0.0 {
         has_flags = true;
@@ -1364,9 +1517,13 @@ fn render_stock_holding(
     if h.shares_may_have_changed {
         has_flags = true;
         flags = flags.child(
-            Badge::new(&tr(locale, "Check shares"), theme, ui_locale)
-                .tone(BadgeTone::Warning)
-                .build(),
+            Badge::new(
+                &tr_or(locale, "Check shares", "请核对持股"),
+                theme,
+                ui_locale,
+            )
+            .tone(BadgeTone::Warning)
+            .build(),
         );
     }
     if has_flags {
@@ -1386,7 +1543,7 @@ fn render_stock_holding(
         right = right.child(
             text(format!(
                 "{} {} ({})",
-                tr(locale, "Total"),
+                tr_or(locale, "Total", "累计"),
                 format_signed(gain, &h.currency_symbol),
                 format_pct(gain_pct)
             ))
@@ -1417,6 +1574,7 @@ fn render_stock_holding(
 fn render_episodes_block(
     key_prefix: &str,
     block: &EpisodesBlock,
+    state: &BriefingViewState,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
@@ -1428,7 +1586,7 @@ fn render_episodes_block(
         } else {
             ep.title.clone()
         };
-        let ep_badge = format!("{} {}", tr(locale, "Ep"), ep.episode);
+        let ep_badge = format!("{} {}", tr_or(locale, "Ep", "第"), ep.episode);
         let aired = if !ep.aired_label.is_empty() {
             ep.aired_label.as_str()
         } else {
@@ -1469,6 +1627,33 @@ fn render_episodes_block(
             info = info.child(text(aired).font(theme.font_caption()).color(theme.muted));
         }
 
+        let loaded_cover = ep.image.as_ref().and_then(|img| {
+            img.small_src
+                .as_deref()
+                .and_then(|s| state.loaded_media.get(s))
+                .or_else(|| state.loaded_media.get(&img.src))
+        });
+        let r = if theme.is_pixel() { 0.0 } else { 6.0 };
+        let cover = if let Some(handle) = loaded_cover {
+            el().size(44.0, 56.0)
+                .fill(theme.wash)
+                .border(1.0, theme.line)
+                .radius(r)
+                .clip_rounded(r)
+                .child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill))
+        } else {
+            el().size(44.0, 56.0)
+                .fill(theme.wash)
+                .border(1.0, theme.line)
+                .radius(r)
+                .center()
+                .child(
+                    text(ep.title.chars().next().unwrap_or('★').to_string())
+                        .font(theme.font_heading(ui_locale, 16.0))
+                        .color(theme.accent),
+                )
+        };
+
         stack = stack.child(
             row()
                 .key(format!("{key_prefix}-{idx}"))
@@ -1481,18 +1666,7 @@ fn render_episodes_block(
                 .fill(theme.field)
                 .border(1.0, theme.line)
                 .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-                .child(
-                    el().size(44.0, 56.0)
-                        .fill(theme.wash)
-                        .border(1.0, theme.line)
-                        .radius(if theme.is_pixel() { 0.0 } else { 6.0 })
-                        .center()
-                        .child(
-                            text(ep.title.chars().next().unwrap_or('★').to_string())
-                                .font(theme.font_heading(ui_locale, 16.0))
-                                .color(theme.accent),
-                        ),
-                )
+                .child(cover)
                 .child(info),
         );
     }
@@ -1522,9 +1696,13 @@ fn render_deals_block(
         );
         if !deal.original_price.is_empty() {
             price_row = price_row.child(
-                text(format!("({} {})", tr(locale, "was"), deal.original_price))
-                    .font(theme.font_caption())
-                    .color(theme.muted),
+                text(format!(
+                    "({} {})",
+                    tr_or(locale, "was", "原价"),
+                    deal.original_price
+                ))
+                .font(theme.font_caption())
+                .color(theme.muted),
             );
         }
 
@@ -1555,7 +1733,7 @@ fn render_deals_block(
             .child(price_row);
         if !ends.is_empty() {
             col_el = col_el.child(
-                text(format!("{}: {ends}", tr(locale, "Ends")))
+                text(format!("{}: {ends}", tr_or(locale, "Ends", "截止")))
                     .font(theme.font_caption())
                     .color(theme.muted),
             );
@@ -1633,9 +1811,17 @@ fn render_letter_block<S: 'static>(
 ) -> El {
     let mut inner = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
     let heading = if block.is_previous_week {
-        format!("{} · {}", tr(locale, "Last week's letter"), block.week)
+        format!(
+            "{} · {}",
+            tr_or(locale, "Last week's letter", "上周来信"),
+            block.week
+        )
     } else {
-        format!("{} · {}", tr(locale, "Weekly letter"), block.week)
+        format!(
+            "{} · {}",
+            tr_or(locale, "Weekly letter", "每周来信"),
+            block.week
+        )
     };
     inner = inner.child(
         text(&heading)
@@ -1649,7 +1835,11 @@ fn render_letter_block<S: 'static>(
         counts_row = counts_row
             .child(
                 Badge::new(
-                    &format!("{} {}", counts.finished, tr(locale, "finished")),
+                    &format!(
+                        "{} {}",
+                        counts.finished,
+                        tr_or(locale, "finished", "项完成")
+                    ),
                     theme,
                     ui_locale,
                 )
@@ -1658,7 +1848,7 @@ fn render_letter_block<S: 'static>(
             )
             .child(
                 Badge::new(
-                    &format!("{} {}", counts.habits, tr(locale, "habits")),
+                    &format!("{} {}", counts.habits, tr_or(locale, "habits", "个习惯")),
                     theme,
                     ui_locale,
                 )
@@ -1667,7 +1857,7 @@ fn render_letter_block<S: 'static>(
             )
             .child(
                 Badge::new(
-                    &format!("{} {}", counts.ideas, tr(locale, "ideas")),
+                    &format!("{} {}", counts.ideas, tr_or(locale, "ideas", "条想法")),
                     theme,
                     ui_locale,
                 )
@@ -1840,7 +2030,7 @@ fn render_unknown_block(
 ) -> El {
     let msg = format!(
         "{} ({})",
-        tr(locale, "Unsupported briefing block"),
+        tr_or(locale, "Unsupported briefing block", "暂不支持的简报模块"),
         if block_type.is_empty() {
             "unknown"
         } else {

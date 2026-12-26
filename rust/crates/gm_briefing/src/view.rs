@@ -2,14 +2,17 @@
 //!
 //! Includes:
 //! - Atmospheric GoodMorning scene backdrops (`MorningSky` clouds, `Starry`, `GrassBlock`, `Picnic`, etc.),
-//! - Sticky reading progress bar (`ProgressBar`),
-//! - Desk scene 54-frame APNG hero + greeting/opening + 7-day `week_days` switcher + Generate/Regenerate/Recover controls,
+//! - Scroll-driven hairline reading progress bar (hidden when at top / non-scrollable),
+//! - Desk scene 54-frame APNG hero (paused under `prefers_reduced_motion`), compact 1-row 7-col
+//!   phone week strip, uniform header controls,
 //! - Read-only Offline snapshot banner (`saved_day_label` + `saved_time`, zero mutating controls),
-//! - Waiting Room & Live Progressive Preview (queued position pill + `resolved`/`planned` progress + section plan chips + `inline_reveal`),
+//! - Waiting Room & Live Progressive Preview (queued position pill, scaled `0..100` `job.progress`,
+//!   section plan chips, `inline_reveal`, plus generation-time `job.forms` & `job.permissions`),
 //! - Balanced Equal-Height Bento Grid (`>= 840pt` 2-column paired bands, `< 840pt` 1-column mobile),
-//! - Floating/Header Mobile Section Picker (`DrawerSheet` with `modal(true, ...)` + `Escape` dismiss).
+//! - Floating/Header Section Picker (`DrawerSheet` with `modal(true, ...)` + `Escape` dismiss,
+//!   hidden when `< 2` sections, with generous bottom clearance on phones).
 
-use gm_core::appearance::EditionKind;
+use gm_core::appearance::{EditionKind, Locale};
 use gm_core::briefing::{
     BriefingJob, BriefingSection, PreviewPlanItem, SectionLayoutHint, WeekDayChip,
 };
@@ -17,18 +20,55 @@ use gm_ui::assets::{self, AssetRegistry};
 use gm_ui::motion;
 use gm_ui::theme::{SceneKind, Theme};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, BentoCard, ButtonKind, DrawerSheet, EmptyState, FilterPill,
-    LoadingSkeleton, ProgressBar, SurfaceCard, TactileButton, TextInputBox, ThemedScrollPane,
-    ToastBanner,
+    Badge, BadgeTone, BentoCard, ButtonKind, DrawerSheet, EmptyState, FilterPill, LoadingSkeleton,
+    ProgressBar, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
 };
-use rune::{Color, Cx, El, ImageFilter, SurfaceFit, col, el, row, spacer, text};
+use rune::{
+    Color, Cursor, Cx, El, ImageFilter, ScrollPos, ScrollSpec, SurfaceFit, col, el, row, text,
+};
 
 use crate::blocks::render_section_blocks;
-use crate::checkin::render_checkin_card;
+use crate::checkin::{render_checkin_card, render_job_form_card, render_permission_card};
 use crate::state::{BriefingAction, BriefingSource, BriefingViewState, tr, tr_args, tr_or};
 
 /// Breakpoint (logical points) separating 2-column desktop bento bands from 1-column mobile layout.
 pub const DESKTOP_BREAKPOINT: f32 = 840.0;
+
+/// Localizes section `open_count_label` (e.g. `"1 open"` -> `"1 项待办"` in `zh-CN`).
+fn localize_open_count(locale: Locale, open_count: usize, raw_label: &str) -> String {
+    if raw_label.trim().is_empty() {
+        return String::new();
+    }
+    if locale == Locale::En {
+        return raw_label.to_string();
+    }
+    if open_count > 0 {
+        format!("{open_count} 项待办")
+    } else {
+        tr(locale, raw_label)
+    }
+}
+
+/// Splits a week-day chip label like `"Sun, Oct 4"` or `"10月4日 周日"` into compact `(top, bottom)`
+/// lines for the 1-row 7-column phone week strip.
+fn compact_day_parts(chip: &WeekDayChip) -> (String, String) {
+    let day_num = chip
+        .date
+        .rsplit('-')
+        .next()
+        .map(|d| d.trim_start_matches('0').to_string())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| chip.label.clone());
+    // English: "Sun, Oct 4" -> ("Sun", "4")
+    if let Some((weekday, _)) = chip.label.split_once(',') {
+        return (weekday.trim().to_string(), day_num);
+    }
+    // Chinese: "10月4日 周日" -> ("周日", "4")
+    if let Some((_, weekday)) = chip.label.rsplit_once(' ') {
+        return (weekday.trim().to_string(), day_num);
+    }
+    (chip.label.clone(), day_num)
+}
 
 /// Renders the complete Morning, Evening, Live Preview, Waiting Room, or Offline Briefing view.
 pub fn briefing_view<S: 'static>(
@@ -47,6 +87,11 @@ pub fn briefing_view<S: 'static>(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let sections = state.sections();
+    let show_section_picker = sections.len() >= 2;
+
+    if reduced_motion && let Some(reg) = assets {
+        reg.desk_anim.pause();
+    }
 
     cx.foreground(theme.ink);
     cx.focus_ring(2.0, 2.0, theme.focus_ring);
@@ -91,37 +136,38 @@ pub fn briefing_view<S: 'static>(
     }
 
     // 3. Header & Desk Scene Hero + Week-day Switcher + Action Bar
+    let waiting_room_shown = matches!(
+        &state.source,
+        BriefingSource::WaitingRoom { .. } | BriefingSource::LivePreview(_)
+    ) || matches!(&state.source, BriefingSource::Edition(ed) if ed.missing && sections.is_empty());
+
     doc = doc.child(render_hero_card(
         state,
         assets,
         &theme,
         is_desktop,
+        show_section_picker,
+        waiting_room_shown,
         reduced_motion,
         lens.clone(),
         on_action.clone(),
     ));
 
-    // 4. Optional Regenerate-with-note inline panel (only when online & open)
-    if state.regenerate_panel_open && !state.is_offline() {
-        doc = doc.child(render_regenerate_panel(
-            state,
-            &theme,
-            reduced_motion,
-            lens.clone(),
-            on_action.clone(),
-        ));
-    }
-
-    // 5. Waiting Room / Live Preview Status Strip / Error Banner
+    // 4. Waiting Room / Live Preview Status Strip / Error Banner
     match &state.source {
-        BriefingSource::Error(err_msg) => {
+        BriefingSource::Error {
+            kind,
+            date,
+            message,
+        } => {
             doc = doc.child(render_error_state(
-                err_msg,
+                message,
+                *kind,
+                date.clone(),
                 &theme,
                 locale,
                 ui_locale,
                 reduced_motion,
-                state.edition_kind(),
                 on_action.clone(),
             ));
         }
@@ -186,7 +232,7 @@ pub fn briefing_view<S: 'static>(
         _ => {}
     }
 
-    // 6. Active Evening Check-in Form (when online & active)
+    // 5. Active Evening Check-in Form (when online & active)
     if let Some(checkin) = state.active_checkin() {
         doc = doc.child(render_checkin_card(
             checkin,
@@ -196,6 +242,33 @@ pub fn briefing_view<S: 'static>(
             lens.clone(),
             on_action.clone(),
         ));
+    }
+
+    // 6. Generation-time `job.forms` and `job.permissions` (when online)
+    if let Some(job) = state.active_job() {
+        let job_id = job.id.as_deref().unwrap_or("");
+        for perm in &job.permissions {
+            doc = doc.child(render_permission_card(
+                job_id,
+                perm,
+                state,
+                &theme,
+                reduced_motion,
+                lens.clone(),
+                on_action.clone(),
+            ));
+        }
+        for form in state.pending_job_forms() {
+            doc = doc.child(render_job_form_card(
+                job_id,
+                form,
+                state,
+                &theme,
+                reduced_motion,
+                lens.clone(),
+                on_action.clone(),
+            ));
+        }
     }
 
     // 7. Balanced Equal-Height Bento Sections Grid
@@ -230,40 +303,66 @@ pub fn briefing_view<S: 'static>(
         );
     }
 
-    // Add bottom padding on narrow viewports so floating jump button never obscures closing copy
-    if !is_desktop && !sections.is_empty() {
-        doc = doc.child(el().h(52.0).w_full().a11y_hidden());
+    // Generous bottom clearance on mobile when the floating section FAB is shown so it never
+    // obscures the last card, weather legend, or AQI pill.
+    if !is_desktop && show_section_picker {
+        doc = doc.child(el().h(72.0).w_full().a11y_hidden());
     }
 
-    // Wrap centered document inside ThemedScrollPane
+    // Scrollable viewport bound directly to `state.reading_progress` via `on_scroll_offset_state`
+    let l_scroll = lens.clone();
     let centered_doc = col().w_full().min_w(0.0).items_center().child(doc);
 
-    let scroll_pane = ThemedScrollPane::new("briefing-scroll", &theme).build(centered_doc);
-
-    // Top sticky reading progress bar
-    let progress_strip = el()
-        .key("briefing-progress-strip")
+    let scroll_pane = col()
+        .key("briefing-scroll")
         .w_full()
-        .px(if is_desktop { 12.0 } else { 6.0 })
-        .py(4.0)
-        .fill(theme.surface.alpha(0.92))
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line)
-        .child(
-            ProgressBar::flex(state.reading_progress, &theme)
-                .key("briefing-reading-progress")
-                .label(&tr(locale, "Reading progress"))
-                .height(6.0)
-                .build(),
-        );
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_scroll_offset_state(move |s: &mut S, pos: ScrollPos, _tx: &mut rune::Tx| {
+            let max_y = pos.max[1];
+            let frac = if max_y > 1.0 {
+                (pos.offset[1] / max_y).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let st = l_scroll(s);
+            if (st.reading_progress - frac).abs() > 0.005 {
+                st.set_reading_progress(frac);
+            }
+        })
+        .child(centered_doc);
 
-    let main_shell = col()
+    // Sleek borderless hairline reading progress bar — hidden when at top (0.0) / non-scrollable
+    let mut main_shell = col()
         .key("briefing-shell")
         .w_full()
         .h_full()
         .min_w(0.0)
-        .min_h(0.0)
-        .child(progress_strip)
-        .child(scroll_pane);
+        .min_h(0.0);
+
+    if state.reading_progress > 0.005 {
+        let pct = f64::from((state.reading_progress * 100.0).round());
+        main_shell = main_shell.child(
+            el().key("briefing-reading-progress")
+                .role("progressbar")
+                .label(tr_or(locale, "Reading progress", "阅读进度"))
+                .range_value(pct, 0.0, 100.0)
+                .w_full()
+                .h(3.0)
+                .fill(theme.line.alpha(0.35))
+                .child(
+                    el().w_frac(state.reading_progress.clamp(0.0, 1.0))
+                        .h_full()
+                        .fill(theme.accent),
+                ),
+        );
+    }
+
+    main_shell = main_shell.child(scroll_pane);
 
     let mut root = el()
         .key("briefing-root")
@@ -278,8 +377,8 @@ pub fn briefing_view<S: 'static>(
 
     root = root.child(main_shell);
 
-    // Floating Mobile Section Picker trigger (when sections exist and drawer is closed)
-    if !sections.is_empty() && !state.section_picker_open && !is_desktop {
+    // Floating Mobile Section Picker trigger (only when >= 2 sections and drawer is closed)
+    if show_section_picker && !state.section_picker_open && !is_desktop {
         let l_open = lens.clone();
         let jump_lbl = format!("{} ({})", tr(locale, "Sections"), sections.len());
         root = root.child(
@@ -293,7 +392,7 @@ pub fn briefing_view<S: 'static>(
                         ui_locale,
                     )
                     .kind(ButtonKind::Primary)
-                    .a11y_label(&tr(locale, "Open section picker"))
+                    .a11y_label(&tr_or(locale, "Open section picker", "打开章节目录"))
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| {
                         l_open(s).section_picker_open = true;
@@ -303,11 +402,12 @@ pub fn briefing_view<S: 'static>(
     }
 
     // Section Picker DrawerSheet (`modal(true, ...)` + `drawer_rise` + `Escape` dismiss!)
-    if state.section_picker_open && !sections.is_empty() {
+    if state.section_picker_open && show_section_picker {
         root = root.child(render_section_picker_drawer(
             sections,
             state,
             &theme,
+            is_desktop,
             reduced_motion,
             lens,
             on_action,
@@ -422,7 +522,7 @@ fn attach_scene_backdrop(mut root: El, t: &Theme, reg: &AssetRegistry) -> El {
 fn render_offline_banner(
     snap: &gm_core::briefing::OfflineSnapshotResponse,
     theme: &Theme,
-    locale: gm_core::appearance::Locale,
+    locale: Locale,
     ui_locale: gm_ui::theme::Locale,
 ) -> El {
     let saved_info = format!(
@@ -470,6 +570,8 @@ fn render_hero_card<S: 'static>(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    show_section_picker: bool,
+    waiting_room_shown: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -480,8 +582,8 @@ fn render_hero_card<S: 'static>(
     let is_night = kind.is_night();
     let is_offline = state.is_offline();
 
-    // Desk scene APNG box
-    let desk_sz = if is_desktop { 96.0 } else { 76.0 };
+    // Desk scene APNG box — generously framed on desktop and phone
+    let desk_sz = if is_desktop { 104.0 } else { 84.0 };
     let desk_box = {
         let frame = el()
             .key("briefing-desk-scene")
@@ -566,14 +668,15 @@ fn render_hero_card<S: 'static>(
         );
     }
 
-    // Action controls row (mutating controls strictly omitted when offline!)
+    // Uniform-height compact action controls row (mutating controls strictly omitted offline,
+    // and Generate/Recover avoided here when already rendered in the Waiting Room card!)
     let mut actions_row = row().w_full().flex_wrap().items_center().gap(8.0);
-    let show_header_sections_btn = is_desktop && !state.sections().is_empty();
+    let show_header_sections_btn = is_desktop && show_section_picker;
     let has_actions = !is_offline || show_header_sections_btn;
 
     if !is_offline {
         if let BriefingSource::Edition(ed) = &state.source {
-            if ed.missing && ed.can_generate {
+            if !waiting_room_shown && ed.missing && ed.can_generate {
                 let cb = on_action.clone();
                 actions_row = actions_row.child(
                     TactileButton::new(
@@ -582,13 +685,15 @@ fn render_hero_card<S: 'static>(
                         theme,
                         ui_locale,
                     )
-                    .kind(ButtonKind::Primary)
+                    .kind(ButtonKind::Compact)
+                    .active(true)
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
                 );
             }
             if ed.can_regenerate {
-                let l_reg = lens.clone();
+                let date_owned = ed.date.clone();
+                let cb = on_action.clone();
                 actions_row = actions_row.child(
                     TactileButton::new(
                         "briefing-regenerate-btn",
@@ -596,57 +701,57 @@ fn render_hero_card<S: 'static>(
                         theme,
                         ui_locale,
                     )
-                    .kind(ButtonKind::Secondary)
-                    .reduced_motion(reduced_motion)
-                    .build(move |s: &mut S| {
-                        let st = l_reg(s);
-                        st.regenerate_panel_open = !st.regenerate_panel_open;
-                    }),
-                );
-            }
-            if let Some(job) = &ed.status
-                && job.recovery.is_some()
-                && let Some(job_id) = job.id.clone()
-            {
-                let cb = on_action.clone();
-                actions_row = actions_row.child(
-                    TactileButton::new(
-                        "briefing-recover-btn",
-                        &tr_or(locale, "Recover", "恢复"),
-                        theme,
-                        ui_locale,
-                    )
-                    .kind(ButtonKind::Secondary)
+                    .kind(ButtonKind::Compact)
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| {
                         cb(
                             s,
-                            BriefingAction::Recover {
-                                job_id: job_id.clone(),
+                            BriefingAction::Regenerate {
+                                date: date_owned.clone(),
+                                kind,
                             },
                         );
                     }),
                 );
             }
+            if !waiting_room_shown
+                && let Some(job) = &ed.status
+                && let Some(rec) = job.recovery.as_deref().filter(|s| !s.trim().is_empty())
+                && let Some(job_id) = job.id.clone()
+            {
+                let cb = on_action.clone();
+                actions_row = actions_row.child(
+                    TactileButton::new("briefing-recover-btn", &tr(locale, rec), theme, ui_locale)
+                        .kind(ButtonKind::Compact)
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut S| {
+                            cb(
+                                s,
+                                BriefingAction::Recover {
+                                    job_id: job_id.clone(),
+                                },
+                            );
+                        }),
+                );
+            }
         }
 
-        // Quick chat shortcut chip
         let cb_chat = on_action.clone();
         actions_row = actions_row.child(
-            ActionChip::new(
+            TactileButton::new(
                 "briefing-quick-chat-btn",
                 &tr_or(locale, "Ask secretary", "问问秘书"),
                 theme,
                 ui_locale,
             )
+            .kind(ButtonKind::Compact)
             .reduced_motion(reduced_motion)
             .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None })),
         );
     }
 
-    // Section picker button on desktop (mobile uses the floating FAB at bottom-right)
     if show_header_sections_btn {
-        let l_pick = lens.clone();
+        let l_pick = lens;
         let sec_lbl = format!("{} ({})", tr(locale, "Sections"), state.sections().len());
         actions_row = actions_row.child(
             TactileButton::new("briefing-section-picker-btn", &sec_lbl, theme, ui_locale)
@@ -673,12 +778,13 @@ fn render_hero_card<S: 'static>(
 
     let mut hero_stack = col().w_full().min_w(0.0).gap(12.0).child(hero_top);
 
-    // 7-day switcher chips (online editions only)
+    // 7-day switcher strip (online editions only; compact 1-row 7-col strip on phones!)
     let week_days = state.week_days();
     if !week_days.is_empty() && !is_offline {
         hero_stack = hero_stack.child(render_week_days_bar(
             week_days,
             kind,
+            is_desktop,
             theme,
             ui_locale,
             reduced_motion,
@@ -698,35 +804,111 @@ fn render_hero_card<S: 'static>(
 fn render_week_days_bar<S: 'static>(
     days: &[WeekDayChip],
     kind: EditionKind,
+    is_desktop: bool,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let mut bar = row()
+    if is_desktop {
+        let mut bar = row()
+            .key("briefing-week-days")
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(6.0);
+        for (idx, chip) in days.iter().enumerate() {
+            let date = chip.date.clone();
+            let cb = on_action.clone();
+            let label = if chip.ready && !chip.selected {
+                format!("{} •", chip.label)
+            } else {
+                chip.label.clone()
+            };
+            bar = bar.child(
+                FilterPill::new(
+                    &format!("week-day-{idx}"),
+                    &label,
+                    chip.selected,
+                    theme,
+                    ui_locale,
+                )
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut S| {
+                    cb(
+                        s,
+                        BriefingAction::SelectWeekDay {
+                            date: date.clone(),
+                            kind,
+                        },
+                    );
+                }),
+            );
+        }
+        return bar;
+    }
+
+    // Compact 1-row N-column phone week strip (weekday stacked over day number)
+    let cols = days.len().clamp(1, 7);
+    let mut strip = el()
         .key("briefing-week-days")
         .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(6.0);
+        .equal_columns(cols)
+        .gap(4.0);
     for (idx, chip) in days.iter().enumerate() {
+        let (weekday, day_num) = compact_day_parts(chip);
         let date = chip.date.clone();
         let cb = on_action.clone();
-        let label = if chip.ready && !chip.selected {
-            format!("{} •", chip.label)
+        let fg = if chip.selected {
+            theme.key_ink
         } else {
-            chip.label.clone()
+            theme.ink
         };
-        bar = bar.child(
-            FilterPill::new(
-                &format!("week-day-{idx}"),
-                &label,
-                chip.selected,
-                theme,
-                ui_locale,
+        let sub_fg = if chip.selected {
+            theme.key_ink.alpha(0.85)
+        } else {
+            theme.muted
+        };
+        let bg = if chip.selected {
+            theme.key
+        } else {
+            theme.field
+        };
+        let border_c = if chip.selected {
+            theme.key
+        } else if theme.is_pixel() {
+            theme.outline
+        } else {
+            theme.line
+        };
+        let r = if theme.is_pixel() { 0.0 } else { 10.0 };
+
+        let mut cell = col()
+            .key(format!("week-day-{idx}"))
+            .role("button")
+            .label(chip.label.clone())
+            .checked(chip.selected)
+            .focusable(true)
+            .w_full()
+            .min_w(0.0)
+            .py(6.0)
+            .px(2.0)
+            .gap(1.0)
+            .items_center()
+            .fill(bg)
+            .border(
+                if theme.is_pixel() {
+                    theme.pixel_unit
+                } else {
+                    1.0
+                },
+                border_c,
             )
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| {
+            .radius(r)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 1.0, theme.focus_ring)
+            .on_press(move |s: &mut S| {
                 cb(
                     s,
                     BriefingAction::SelectWeekDay {
@@ -734,92 +916,25 @@ fn render_week_days_bar<S: 'static>(
                         kind,
                     },
                 );
-            }),
-        );
+            })
+            .child(
+                text(&weekday)
+                    .font(theme.font_badge(ui_locale))
+                    .color(sub_fg),
+            )
+            .child(text(&day_num).font(theme.font_body_strong()).color(fg));
+
+        if chip.ready && !chip.selected {
+            cell = cell.child(
+                el().a11y_hidden()
+                    .size(4.0, 4.0)
+                    .fill(theme.accent)
+                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
+            );
+        }
+        strip = strip.child(cell);
     }
-    bar
-}
-
-fn render_regenerate_panel<S: 'static>(
-    state: &BriefingViewState,
-    theme: &Theme,
-    reduced_motion: bool,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
-    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
-) -> El {
-    let locale = state.locale;
-    let ui_locale = state.ui_locale();
-    let date = state.date().to_string();
-    let kind = state.edition_kind();
-
-    let l_input = lens.clone();
-    let l_cancel = lens.clone();
-    let l_submit = lens;
-    let cb = on_action;
-
-    SurfaceCard::new(theme)
-        .key("briefing-regenerate-panel")
-        .padding(14.0)
-        .accent_bar(theme.accent)
-        .build_with(
-            col()
-                .w_full()
-                .gap(10.0)
-                .child(
-                    TextInputBox::new(
-                        "briefing-regenerate-note",
-                        &tr(locale, "Regeneration note"),
-                        &tr(locale, "Optional note for your secretary..."),
-                        &state.regenerate_note,
-                        theme,
-                    )
-                    .field_label(&tr(locale, "Regenerate briefing"))
-                    .build(move |s: &mut S| &mut l_input(s).regenerate_note),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(8.0)
-                        .child(spacer())
-                        .child(
-                            TactileButton::new(
-                                "briefing-regenerate-cancel",
-                                &tr(locale, "Cancel"),
-                                theme,
-                                ui_locale,
-                            )
-                            .kind(ButtonKind::Secondary)
-                            .reduced_motion(reduced_motion)
-                            .build(move |s: &mut S| l_cancel(s).regenerate_panel_open = false),
-                        )
-                        .child(
-                            TactileButton::new(
-                                "briefing-regenerate-confirm",
-                                &tr(locale, "Regenerate"),
-                                theme,
-                                ui_locale,
-                            )
-                            .kind(ButtonKind::Primary)
-                            .reduced_motion(reduced_motion)
-                            .build(move |s: &mut S| {
-                                let st = l_submit(s);
-                                let note = st.regenerate_note.text.trim().to_string();
-                                st.regenerate_panel_open = false;
-                                cb(
-                                    s,
-                                    BriefingAction::Regenerate {
-                                        date: date.clone(),
-                                        kind,
-                                        note,
-                                    },
-                                );
-                            }),
-                        ),
-                ),
-        )
-        .w_full()
+    strip
 }
 
 // ---------------------------------------------------------------------------
@@ -837,27 +952,30 @@ fn render_waiting_room<S: 'static>(
     resolved: usize,
     planned: usize,
     theme: &Theme,
-    locale: gm_core::appearance::Locale,
+    locale: Locale,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let mut body = col().w_full().min_w(0.0).gap(10.0);
 
-    // Status heading & queued pill
     let status_text = job
         .and_then(|j| j.step_label.as_deref().or(j.label.as_deref()))
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| {
             if queued_position.is_some() {
-                tr(locale, "Waiting in queue...")
+                tr_or(locale, "Waiting in queue...", "正在排队等待生成...")
             } else if planned > 0 {
-                tr(locale, "Writing your briefing...")
+                tr_or(locale, "Writing your briefing...", "正在撰写你的简报...")
             } else if can_generate {
-                tr(locale, "No briefing prepared for this day yet.")
+                tr_or(
+                    locale,
+                    "No briefing prepared for this day yet.",
+                    "这一天还没有生成简报。",
+                )
             } else {
-                tr(locale, "Preparing your briefing...")
+                tr_or(locale, "Preparing your briefing...", "正在准备你的简报...")
             }
         });
 
@@ -898,11 +1016,11 @@ fn render_waiting_room<S: 'static>(
     }
     body = body.child(head);
 
-    // Live progress bar
+    // Live progress bar: `job.progress` arrives as a 0..100 percentage from the server!
     let frac = if planned > 0 {
         (resolved as f32 / planned as f32).clamp(0.05, 1.0)
     } else if let Some(p) = job.and_then(|j| j.progress) {
-        (p as f32).clamp(0.0, 1.0)
+        ((p as f32) / 100.0).clamp(0.0, 1.0)
     } else if queued_position.is_some() {
         0.12
     } else {
@@ -912,7 +1030,11 @@ fn render_waiting_room<S: 'static>(
         body = body.child(
             ProgressBar::flex(frac, theme)
                 .key("briefing-gen-progress")
-                .label(&tr(locale, "Briefing generation progress"))
+                .label(&tr_or(
+                    locale,
+                    "Briefing generation progress",
+                    "简报生成进度",
+                ))
                 .height(10.0)
                 .build(),
         );
@@ -934,42 +1056,41 @@ fn render_waiting_room<S: 'static>(
         body = body.child(plan_row);
     }
 
-    // Generate / Recover CTA or calm skeleton
+    // Single Generate / Recover CTA or calm skeleton
     if let Some(j) = job
-        && j.recovery.is_some()
+        && let Some(rec) = j.recovery.as_deref().filter(|s| !s.trim().is_empty())
         && let Some(job_id) = j.id.clone()
     {
         let cb = on_action;
         body = body.child(
-            TactileButton::new(
-                "waiting-recover-btn",
-                &tr(locale, "Recover"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Primary)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| {
-                cb(
-                    s,
-                    BriefingAction::Recover {
-                        job_id: job_id.clone(),
-                    },
-                );
-            }),
+            row().w_full().child(
+                TactileButton::new("waiting-recover-btn", &tr(locale, rec), theme, ui_locale)
+                    .kind(ButtonKind::Primary)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut S| {
+                        cb(
+                            s,
+                            BriefingAction::Recover {
+                                job_id: job_id.clone(),
+                            },
+                        );
+                    }),
+            ),
         );
     } else if can_generate && job.is_none() && queued_position.is_none() {
         let cb = on_action;
         body = body.child(
-            TactileButton::new(
-                "waiting-generate-btn",
-                &tr(locale, "Generate briefing"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Primary)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
+            row().w_full().child(
+                TactileButton::new(
+                    "waiting-generate-btn",
+                    &tr_or(locale, "Generate briefing", "生成简报"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Primary)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
+            ),
         );
     } else if resolved == 0 && planned > 0 {
         body = body.child(LoadingSkeleton::new("waiting-skeleton", 3, theme).build());
@@ -984,19 +1105,21 @@ fn render_waiting_room<S: 'static>(
         .w_full()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_error_state<S: 'static>(
     message: &str,
+    kind: EditionKind,
+    date: Option<String>,
     theme: &Theme,
-    locale: gm_core::appearance::Locale,
+    locale: Locale,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
-    kind: EditionKind,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let cb = on_action;
     EmptyState::new(
         "briefing-error-state",
-        &tr(locale, "Could not load briefing"),
+        &tr_or(locale, "Could not load briefing", "无法加载简报"),
         message,
         theme,
         ui_locale,
@@ -1006,13 +1129,21 @@ fn render_error_state<S: 'static>(
         Some(
             TactileButton::new(
                 "briefing-retry-btn",
-                &tr(locale, "Try again"),
+                &tr_or(locale, "Try again", "重试"),
                 theme,
                 ui_locale,
             )
             .kind(ButtonKind::Primary)
             .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
+            .build(move |s: &mut S| {
+                cb(
+                    s,
+                    BriefingAction::Reload {
+                        kind,
+                        date: date.clone(),
+                    },
+                );
+            }),
         ),
     )
 }
@@ -1053,13 +1184,9 @@ fn render_single_section_card<S: 'static>(
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
+    let locale = state.locale;
     let ui_locale = state.ui_locale();
     let sec_key = format!("briefing-section-{}", section.index);
-
-    let eyebrow = match section.title_date_human.as_deref() {
-        Some(d) if !d.trim().is_empty() => format!("{:02} · {d}", section.number),
-        _ => format!("{:02}", section.number),
-    };
 
     let body = render_section_blocks(
         section,
@@ -1073,12 +1200,20 @@ fn render_single_section_card<S: 'static>(
 
     let mut card_builder = BentoCard::new(&section.title, theme, ui_locale)
         .key(&sec_key)
-        .eyebrow(&eyebrow)
         .accent_bar(section_accent_color(section, theme))
         .padding(if is_desktop { 16.0 } else { 12.0 });
 
-    if !section.open_count_label.trim().is_empty() {
-        card_builder = card_builder.badge(&section.open_count_label, BadgeTone::Accent);
+    if let Some(date_human) = section
+        .title_date_human
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+    {
+        card_builder = card_builder.eyebrow(date_human);
+    }
+
+    let badge_lbl = localize_open_count(locale, section.open_count, &section.open_count_label);
+    if !badge_lbl.is_empty() {
+        card_builder = card_builder.badge(&badge_lbl, BadgeTone::Accent);
     }
 
     let mut card = card_builder.build(body).w_full();
@@ -1125,8 +1260,6 @@ fn render_bento_sections<S: 'static>(
         return grid;
     }
 
-    // Desktop (>= 840pt): Full-width bands for wide sections; paired equal-height 2-col rows
-    // for companion column sections using CSS Grid `equal_columns(2)`.
     let mut pending_col: Option<&BriefingSection> = None;
     let mut band_idx = 0usize;
 
@@ -1208,10 +1341,12 @@ fn render_bento_sections<S: 'static>(
 // Section Picker DrawerSheet
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn render_section_picker_drawer<S: 'static>(
     sections: &[BriefingSection],
     state: &BriefingViewState,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -1225,7 +1360,6 @@ fn render_section_picker_drawer<S: 'static>(
         let is_current = state.current_section == sec.index;
         let sec_idx = sec.index;
         let sec_key = format!("briefing-section-{sec_idx}");
-        let label = format!("{:02} · {}", sec.number, sec.title);
         let l_jump = lens.clone();
         let cb_jump = on_action.clone();
         let frac = if total <= 1 {
@@ -1236,7 +1370,7 @@ fn render_section_picker_drawer<S: 'static>(
 
         let btn = TactileButton::new(
             &format!("section-picker-item-{sec_idx}"),
-            &label,
+            &sec.title,
             theme,
             ui_locale,
         )
@@ -1262,6 +1396,12 @@ fn render_section_picker_drawer<S: 'static>(
         .max_h(360.0)
         .build(list);
 
+    let return_key = if is_desktop {
+        "briefing-section-picker-btn"
+    } else {
+        "briefing-mobile-sections-fab"
+    };
+
     let l_close = lens;
     DrawerSheet::new(
         "briefing-section-picker-drawer",
@@ -1269,7 +1409,7 @@ fn render_section_picker_drawer<S: 'static>(
         theme,
         ui_locale,
     )
-    .focus_return("briefing-section-picker-btn")
+    .focus_return(return_key)
     .max_w(440.0)
     .reduced_motion(reduced_motion)
     .build(
