@@ -1,35 +1,18 @@
 package me.love765.goodmorning;
 
-import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.graphics.Bitmap;
-import android.graphics.Insets;
+import android.database.Cursor;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.view.View;
-import android.view.WindowInsets;
-import android.webkit.CookieManager;
-import android.webkit.MimeTypeMap;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.FrameLayout;
-import android.window.OnBackInvokedDispatcher;
+import android.provider.OpenableColumns;
 
-import org.json.JSONException;
-
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -38,260 +21,265 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 
-/** GoodMorning in the app's own WebView. Pages of the chosen server stay here; other links open in the phone's browser. */
-public class WebActivity extends Activity {
-    private static final int FILES = 1;
-    private WebView web;
-    private ValueCallback<Uri[]> chooser;
-    private boolean chooserMultiple;
-    private String agent;
-    /** Covers the WebView's own error page while the server can't be reached. */
-    private View offline;
-    private Button retry;
-    private String failed;
-    private boolean broken;
-    private final Handler later = new Handler(Looper.getMainLooper());
-    private final Runnable again = this::retry;
-    /** The conversation the page shows, so leaving it starts its time away; see Sync.current. */
+import dev.rune.RuneActivity;
+
+/**
+ * Native Rune activity hosting GoodMorning's Rust UI (`libgoodmorning_android.so`) while
+ * preserving Android deep links, encrypted Keystore auth bridging over in-memory JNI, dedicated
+ * in-app {@link AuthWebActivity} sign-in, document picker uploads, widget sync on stop, and
+ * OEM file-chooser URI helpers shared with {@link AskActivity}.
+ */
+public class WebActivity extends RuneActivity {
+    private static final int REQ_AUTH = 0x4701;
+    private static final int REQ_ATTACHMENT = 0x4702;
+    private static final int MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+    private static final String LEGACY_AUTH_FILE = "gm_android_auth.json";
+
+    /** The conversation the activity was opened to, so leaving it starts its away timer. */
     private String shownChat;
 
     @Override
+    protected String nativeLibraryName() {
+        return "goodmorning_android";
+    }
+
+    @Override
     protected void onCreate(Bundle state) {
+        // Delete any legacy plaintext auth file from earlier builds immediately.
+        new File(getFilesDir(), LEGACY_AUTH_FILE).delete();
+
+        Intent launchIntent = getIntent();
+        String server = resolveServerOrigin(launchIntent);
+        String initialUrl = resolveInitialUrl(launchIntent);
+        shownChat = chatOf(initialUrl);
+
+        String deviceId = Sync.cached(this).optString("device", "");
+        if (!deviceId.matches("[a-f0-9]{16}")) {
+            deviceId = "";
+        }
+        boolean signedOut = Api.isSignedOut(this);
+        String appToken = Api.token(this);
+        String sessionCookie = signedOut ? null : Api.sessionCookie(this, server);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        boolean notificationsEnabled = nm != null && nm.areNotificationsEnabled();
+
+        // Pass all launch & auth state strictly in memory over JNI before Rune boots.
+        GmBridge.setLaunchState(
+                this,
+                server,
+                initialUrl,
+                deviceId,
+                BuildConfig.VERSION_CODE,
+                BuildConfig.VERSION_NAME,
+                appToken,
+                sessionCookie,
+                signedOut,
+                notificationsEnabled);
+
         super.onCreate(state);
-        web = new WebView(this);
-        // A WebView ignores its own padding, so system bars and the keyboard pad a container instead.
-        FrameLayout frame = new FrameLayout(this);
-        frame.addView(web);
-        offline = getLayoutInflater().inflate(R.layout.offline, frame, false);
-        frame.addView(offline);
-        retry = offline.findViewById(R.id.retry);
-        retry.setOnClickListener(view -> retry());
-        setContentView(frame);
-        if (Build.VERSION.SDK_INT >= 30) {
-            frame.setOnApplyWindowInsetsListener((view, insets) -> {
-                int handled = WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.ime()
-                        | WindowInsets.Type.displayCutout();
-                Insets bars = insets.getInsets(handled);
-                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return new WindowInsets.Builder(insets)
-                        .setInsets(handled, Insets.NONE)
-                        .build();
-            });
-        }
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        agent = settings.getUserAgentString() + " GoodMorningApp/" + BuildConfig.VERSION_NAME;
-        name();
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (own(request.getUrl())) return false;
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, request.getUrl()));
-                } catch (ActivityNotFoundException ignored) {
-                    // Nothing can open this link; stay on the current page.
-                }
-                return true;
-            }
-
-            // Also called for the chat page's own history changes, as when it opens another conversation.
-            @Override
-            public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
-                String chat = chatOf(url);
-                if (shownChat != null && !shownChat.equals(chat)) Sync.departed(WebActivity.this, shownChat);
-                shownChat = chat;
-            }
-
-            @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                broken = false;
-            }
-
-            @Override
-            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (!request.isForMainFrame()) return;
-                broken = true;
-                failed = request.getUrl().toString();
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                if (broken) offline();
-                else {
-                    later.removeCallbacks(again);
-                    offline.setVisibility(View.GONE);
-                }
-            }
-        });
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (chooser != null) chooser.onReceiveValue(null);
-                chooser = callback;
-                chooserMultiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
-                String[] accept = params == null ? null : params.getAcceptTypes();
-                if (launchChooser(buildChooserIntent(Intent.ACTION_GET_CONTENT, chooserMultiple, accept))
-                        || launchChooser(buildChooserIntent(Intent.ACTION_OPEN_DOCUMENT, chooserMultiple, accept))
-                        || (params != null && launchChooser(params.createIntent()))) {
-                    return true;
-                }
-                chooser = null;
-                return false;
-            }
-        });
-        if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
-        }
-        if (state != null) web.restoreState(state);
-        else load(target(getIntent()));
     }
 
-    /**
-     * Versions before 0.8 showed the site in Chrome where they could, so the sign-in stayed in Chrome.
-     * A linked phone signs in here once instead; an unlinked one signs in by hand.
-     */
-    private void load(String url) {
-        SharedPreferences app = getSharedPreferences("app", MODE_PRIVATE);
-        String token = Api.token(this);
-        if (!app.getBoolean("verified", false) || token == null) {
-            app.edit().remove("verified").apply();
-            web.loadUrl(url);
-            return;
-        }
-        new Thread(() -> {
-            String cookie = null;
-            try {
-                cookie = Api.signin(this, token).getString("cookie");
-                app.edit().remove("verified").apply();
-            } catch (IOException | JSONException failed) {
-                // Offline, busy or under maintenance: tries again at the next launch.
-                if (failed instanceof Api.Failure && ((Api.Failure) failed).status < 500 && ((Api.Failure) failed).status != 429) {
-                    app.edit().remove("verified").apply();
-                }
-            }
-            String found = cookie;
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                String server = Server.get(this), had = CookieManager.getInstance().getCookie(server);
-                // A sign-in made here earlier, for example while Chrome could not verify the site, stays.
-                if (found != null && (had == null || !("; " + had).contains("; " + found.substring(0, found.indexOf('=') + 1)))) {
-                    CookieManager.getInstance().setCookie(server, found);
-                }
-                web.loadUrl(url);
-            });
-        }).start();
-    }
-
-    /**
-     * Lets the website recognize the app, for example to reopen the last page, and, once linked,
-     * which linked phone this is, so its Settings show this phone's notification choices.
-     */
-    private void name() {
-        String link = Sync.cached(this).optString("device");
-        web.getSettings().setUserAgentString(agent + (link.matches("[a-f0-9]{16}") ? " GoodMorningLink/" + link : ""));
-    }
-
-    private boolean own(Uri uri) {
-        Uri server = Uri.parse(Server.get(this));
-        // The saved server is always https (Server.origin); only a debug test server is plain http.
-        return uri != null && server.getScheme().equals(uri.getScheme()) && server.getAuthority().equals(uri.getAuthority());
-    }
-
-    private String target(Intent intent) {
-        Uri data = intent.getData();
-        return own(data) ? data.toString() : Server.get(this) + "/app";
-    }
-
-    private void offline() {
-        offline.setVisibility(View.VISIBLE);
-        retry.setEnabled(true);
-        retry.setText(R.string.offline_retry);
-        later.removeCallbacks(again);
-        later.postDelayed(again, 30_000);
-    }
-
-    private void retry() {
-        later.removeCallbacks(again);
-        retry.setEnabled(false);
-        retry.setText(R.string.offline_retrying);
-        web.loadUrl(failed);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        GmBridge.attach(this);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        GmBridge.onResumed(nm != null && nm.areNotificationsEnabled());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.getData() == null) return;
-        String next = target(intent);
-        // A conversation opened from a widget never replaces a chat page holding unsent input; the browser keeps it
-        // too (chat.js).
-        String page = web.getUrl();
-        String opening = Uri.parse(next).getQueryParameter("next");
-        if (opening != null && "/chat".equals(Uri.parse(opening).getPath()) && page != null
-                && "/chat".equals(Uri.parse(page).getPath())) {
-            web.evaluateJavascript("typeof hasUnsentInput === 'function' && hasUnsentInput()", unsent -> {
-                if (!"true".equals(unsent)) web.loadUrl(next);
-            });
-            return;
+        setIntent(intent);
+        String url = resolveInitialUrl(intent);
+        String nextChat = chatOf(url);
+        if (shownChat != null && !shownChat.equals(nextChat)) {
+            Sync.departed(this, shownChat);
         }
-        web.loadUrl(next);
+        shownChat = nextChat;
+        if (url != null && !url.isEmpty()) {
+            getRuneView().handleOpenUrl(url);
+        }
     }
 
-    private void back() {
-        if (web.canGoBack()) web.goBack();
-        else finish();
+    /** Colors and ticks chosen in the app reach the widgets as soon as the app leaves the screen. */
+    @Override
+    protected void onStop() {
+        if (shownChat != null) {
+            Sync.departed(this, shownChat);
+        }
+        if (!isChangingConfigurations() && Sync.linked(this)) {
+            Sync.inBackground(this);
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        GmBridge.detach(this);
+        super.onDestroy();
+    }
+
+    void launchAuthWeb(String serverUrl, String path) {
+        Intent intent = new Intent(this, AuthWebActivity.class)
+                .putExtra(AuthWebActivity.EXTRA_SERVER_URL, serverUrl)
+                .putExtra(AuthWebActivity.EXTRA_AUTH_PATH, path);
+        try {
+            startActivityForResult(intent, REQ_AUTH);
+        } catch (ActivityNotFoundException ignored) {
+            // Activity declared in manifest.
+        }
+    }
+
+    void launchAttachmentPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_ATTACHMENT);
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            // Ignore when no document picker exists on the device.
+        }
     }
 
     @Override
     @SuppressWarnings("deprecation")
-    @android.annotation.SuppressLint("GestureBackNavigation") // Only Android 12 and older; newer use back().
-    public void onBackPressed() {
-        back();
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_AUTH) {
+            if (resultCode == RESULT_OK && data != null) {
+                String cookie = data.getStringExtra(AuthWebActivity.RESULT_SESSION_COOKIE);
+                if (cookie != null && !cookie.isEmpty()) {
+                    GmBridge.onAuthComplete(cookie);
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_ATTACHMENT) {
+            if (resultCode == RESULT_OK && data != null) {
+                List<Uri> picked = extractUris(data, false);
+                if (!picked.isEmpty()) {
+                    Uri uri = picked.get(0);
+                    new Thread(() -> readAndDeliverAttachment(uri), "gm-attachment-read").start();
+                }
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
-    @Override
-    protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request == FILES && chooser != null) {
-            chooser.onReceiveValue(parseChooserResult(result, data, chooserMultiple));
-            chooser = null;
+    private void readAndDeliverAttachment(Uri uri) {
+        String name = queryDisplayName(uri);
+        String mime = getContentResolver().getType(uri);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int total = 0;
+            for (int n; (n = in.read(buf)) != -1; ) {
+                total += n;
+                if (total > MAX_ATTACHMENT_BYTES) return;
+                out.write(buf, 0, n);
+            }
+            GmBridge.onAttachmentPicked(name, mime, out.toByteArray());
+        } catch (IOException | SecurityException ignored) {
+            // Best-effort attachment read.
         }
     }
 
-    private boolean launchChooser(Intent intent) {
-        if (intent == null) return false;
-        try {
-            startActivityForResult(intent, FILES);
-            return true;
-        } catch (ActivityNotFoundException | SecurityException unavailable) {
-            return false;
+    private String queryDisplayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String val = cursor.getString(0);
+                if (val != null && !val.trim().isEmpty()) {
+                    return val.trim();
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fallback below.
         }
+        String last = uri.getLastPathSegment();
+        return last == null || last.trim().isEmpty() ? "attachment" : last.trim();
     }
 
-    private static Intent buildChooserIntent(String action, boolean multiple, String[] acceptTypes) {
-        String[] mimes = normalizeAcceptTypes(acceptTypes,
-                ext -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext));
-        Intent intent = new Intent(action)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(primaryMimeType(mimes))
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        if (mimes.length > 1) intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
-        if (multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        return intent;
+    private String resolveServerOrigin(Intent intent) {
+        if (BuildConfig.DEBUG && intent != null) {
+            String override = intent.getStringExtra("server_url");
+            if (isLoopbackOrigin(override)) {
+                return trimTrailingSlash(override.trim());
+            }
+            Uri data = intent.getData();
+            if (data != null && data.getScheme() != null && data.getAuthority() != null) {
+                String candidate = data.getScheme().toLowerCase(Locale.ROOT) + "://" + data.getAuthority();
+                if (isLoopbackOrigin(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        String saved = Server.get(this);
+        if (saved != null && !saved.trim().isEmpty()) {
+            return trimTrailingSlash(saved.trim());
+        }
+        return Server.DEFAULT;
     }
 
-    /**
-     * Parses file-picker results across Android OEM pickers, including Xiaomi MIUI / HyperOS gallery pickers
-     * that return selected media in ClipData (even for single selection) or getDataString() instead of getData().
-     */
-    static Uri[] parseChooserResult(int result, Intent data, boolean multiple) {
-        if (result != RESULT_OK || data == null) return null;
-        List<Uri> picked = extractUris(data, multiple);
-        if (!picked.isEmpty()) return picked.toArray(new Uri[0]);
-        return WebChromeClient.FileChooserParams.parseResult(result, data);
+    private String resolveInitialUrl(Intent intent) {
+        String server = resolveServerOrigin(intent);
+        if (intent == null) {
+            return server + "/gm";
+        }
+        if (BuildConfig.DEBUG) {
+            String route = intent.getStringExtra("route");
+            if (route != null && !route.trim().isEmpty()) {
+                String clean = route.trim();
+                return clean.startsWith("/") ? server + clean : clean;
+            }
+        }
+        Uri data = intent.getData();
+        if (data != null) {
+            if (own(data, server)) {
+                return data.toString();
+            }
+            if ("goodmorning".equalsIgnoreCase(data.getScheme())) {
+                return data.toString();
+            }
+        }
+        return server + "/gm";
+    }
+
+    /** True only for loopback/emulator origins (`127.0.0.1`, `localhost`, `10.0.2.2`). */
+    static boolean isLoopbackOrigin(String raw) {
+        if (raw == null) return false;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return false;
+        Uri uri = Uri.parse(trimmed);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null) return false;
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+        if (uri.getUserInfo() != null) return false;
+        String lowerHost = host.toLowerCase(Locale.ROOT);
+        return "127.0.0.1".equals(lowerHost)
+                || "localhost".equals(lowerHost)
+                || "10.0.2.2".equals(lowerHost);
+    }
+
+    private static String trimTrailingSlash(String origin) {
+        int end = origin.length();
+        while (end > 0 && origin.charAt(end - 1) == '/') {
+            end--;
+        }
+        return origin.substring(0, end);
+    }
+
+    private static boolean own(Uri uri, String serverOrigin) {
+        if (uri == null || serverOrigin == null) return false;
+        Uri server = Uri.parse(serverOrigin);
+        return server.getScheme() != null
+                && server.getScheme().equalsIgnoreCase(uri.getScheme())
+                && server.getAuthority() != null
+                && server.getAuthority().equalsIgnoreCase(uri.getAuthority());
     }
 
     /** Extracts unique non-null URIs from ClipData, falling back to getData() or getDataString(). */
@@ -324,7 +312,7 @@ public class WebActivity extends Activity {
     }
 
     /**
-     * Normalizes WebView acceptTypes into MIME types for Intent.setType / EXTRA_MIME_TYPES.
+     * Normalizes acceptTypes into MIME types for Intent.setType / EXTRA_MIME_TYPES.
      * Returns an empty array when unrestricted (wildcard) or when any token cannot be mapped safely.
      */
     static String[] normalizeAcceptTypes(String[] acceptTypes, Function<String, String> extensionToMime) {
@@ -360,50 +348,22 @@ public class WebActivity extends Activity {
         return major + "/*";
     }
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        name();  // Linking may have finished since; the next page load names this phone.
-        if (offline.getVisibility() == View.VISIBLE) retry();  // The connection may be back.
-    }
-
-    /** WebView writes cookies to disk only now and then; closing the app soon after signing in would lose them. */
-    @Override
-    protected void onPause() {
-        CookieManager.getInstance().flush();
-        later.removeCallbacks(again);
-        super.onPause();
-    }
-
-    /** Colors chosen in the app reach the widgets as soon as the app leaves the screen. */
-    @Override
-    protected void onStop() {
-        if (shownChat != null) Sync.departed(this, shownChat);
-        if (!isChangingConfigurations() && Sync.linked(this)) Sync.inBackground(this);
-        super.onStop();
-    }
-
     /** The conversation a /chat?id= address shows, or null. */
     static String chatOf(String url) {
+        if (url == null || url.isEmpty()) return null;
         Uri page = Uri.parse(url);
         String id = page.getQueryParameter("id");
-        return "/chat".equals(page.getPath()) && id != null && id.matches("[a-f0-9]{32}") ? id : null;
-    }
-
-    @Override
-    protected void onSaveInstanceState(Bundle out) {
-        super.onSaveInstanceState(out);
-        web.saveState(out);
-    }
-
-    @Override
-    protected void onDestroy() {
-        later.removeCallbacks(again);
-        if (chooser != null) {
-            chooser.onReceiveValue(null);
-            chooser = null;
+        if ("/chat".equals(page.getPath()) && id != null && id.matches("[a-f0-9]{32}")) {
+            return id;
         }
-        web.destroy();
-        super.onDestroy();
+        String next = page.getQueryParameter("next");
+        if (next != null && !next.isEmpty()) {
+            Uri nested = Uri.parse(next);
+            String nestedId = nested.getQueryParameter("id");
+            if ("/chat".equals(nested.getPath()) && nestedId != null && nestedId.matches("[a-f0-9]{32}")) {
+                return nestedId;
+            }
+        }
+        return null;
     }
 }

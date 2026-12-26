@@ -44,12 +44,40 @@
             android:label="@string/change_server"
             android:windowSoftInputMode="adjustResize" />
 
+        <uses-library
+            android:name="androidx.window.extensions"
+            android:required="false" />
+
+        <provider
+            android:name="dev.rune.RuneClipboardProvider"
+            android:authorities="${applicationId}.rune.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
+            android:name="dev.rune.RuneShareProvider"
+            android:authorities="${applicationId}.rune.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <activity
             android:name=".WebActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
             android:enableOnBackInvokedCallback="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"
+            android:hardwareAccelerated="false"
             android:launchMode="singleTask"
+            android:theme="@style/Screen"
+            android:windowSoftInputMode="adjustNothing">
+            <meta-data
+                android:name="dev.rune.lib_name"
+                android:value="goodmorning_android" />
+        </activity>
+
+        <activity
+            android:name=".AuthWebActivity"
+            android:exported="false"
+            android:label="@string/app_name"
             android:windowSoftInputMode="adjustResize" />
 
         <activity

@@ -86,6 +86,58 @@ final class Api {
         prefs(context).edit().clear().apply();
     }
 
+    private static SharedPreferences sessionPrefs(Context context) {
+        return context.getSharedPreferences("auth_session", Context.MODE_PRIVATE);
+    }
+
+    /** Encrypts and stores the native Rust session cookie under AndroidKeyStore for {@code origin}. */
+    static void saveSessionCookie(Context context, String origin, String cookie) {
+        if (origin == null || origin.isEmpty() || cookie == null || cookie.isEmpty()) return;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key());
+            String sealed = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":"
+                    + Base64.encodeToString(cipher.doFinal(cookie.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
+            sessionPrefs(context).edit()
+                    .putString("cookie", sealed)
+                    .putString("server", origin)
+                    .putBoolean("signed_out", false)
+                    .apply();
+        } catch (GeneralSecurityException | IOException ignored) {
+            // Best-effort persistence; the in-memory session remains active.
+        }
+    }
+
+    /** Returns the decrypted session cookie for {@code origin}, or null when absent or mismatched. */
+    static String sessionCookie(Context context, String origin) {
+        SharedPreferences prefs = sessionPrefs(context);
+        if (prefs.getBoolean("signed_out", false)) return null;
+        String sealed = prefs.getString("cookie", null);
+        if (sealed == null || !sealed.contains(":") || !String.valueOf(origin).equals(prefs.getString("server", null))) {
+            return null;
+        }
+        try {
+            String[] parts = sealed.split(":");
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
+            return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException | IOException | IllegalArgumentException error) {
+            return null;
+        }
+    }
+
+    static void clearSessionCookie(Context context) {
+        sessionPrefs(context).edit().remove("cookie").remove("server").apply();
+    }
+
+    static boolean isSignedOut(Context context) {
+        return sessionPrefs(context).getBoolean("signed_out", false);
+    }
+
+    static void setSignedOut(Context context, boolean signedOut) {
+        sessionPrefs(context).edit().putBoolean("signed_out", signedOut).apply();
+    }
+
     private static HttpURLConnection connect(Context context, String method, String path, int readTimeout, String... headers)
             throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(Server.get(context) + path).openConnection();

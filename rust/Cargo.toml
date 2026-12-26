@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/gm_android",
     "crates/gm_app",
     "crates/gm_briefing",
     "crates/gm_chat",
@@ -30,6 +31,14 @@ lto = "thin"
 strip = true
 
 [profile.wasm-size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.android-release]
 inherits = "release"
 opt-level = "z"
 lto = "fat"

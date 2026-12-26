@@ -2,8 +2,15 @@ plugins {
     id 'com.android.application'
 }
 
-// The release key and its password live outside the repository.
+// The release key and its password live outside the repository (or via env vars in CI).
 def keyDir = new File(System.getProperty('user.home'), '.local/share/goodmorning-android')
+def releaseKeystoreFile = System.getenv('GOODMORNING_KEYSTORE_FILE')
+        ? new File(System.getenv('GOODMORNING_KEYSTORE_FILE'))
+        : new File(keyDir, 'release.keystore')
+def releasePasswordFile = new File(keyDir, 'keystore-password.txt')
+def releasePassword = System.getenv('GOODMORNING_KEYSTORE_PASSWORD')?.trim()
+        ?: (releasePasswordFile.exists() ? releasePasswordFile.text.trim() : null)
+def releaseKeyAlias = System.getenv('GOODMORNING_KEY_ALIAS')?.trim() ?: 'goodmorning'
 
 android {
     namespace 'me.love765.goodmorning'
@@ -29,13 +36,19 @@ android {
 
     signingConfigs {
         release {
-            storeFile new File(keyDir, 'release.keystore')
-            keyAlias 'goodmorning'
-            def password = new File(keyDir, 'keystore-password.txt')
-            if (password.exists()) {
-                storePassword password.text.trim()
-                keyPassword password.text.trim()
+            storeFile releaseKeystoreFile
+            keyAlias releaseKeyAlias
+            if (releasePassword != null && !releasePassword.isEmpty()) {
+                storePassword releasePassword
+                keyPassword releasePassword
             }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Store 16 KiB-aligned native libraries uncompressed for Android 15+ direct mmap.
+            useLegacyPackaging = false
         }
     }
 
@@ -43,14 +56,67 @@ android {
         release {
             minifyEnabled true
             shrinkResources true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            ndk {
+                abiFilters 'arm64-v8a'
+            }
+            // Fail closed: release builds NEVER silently fall back to the debug signing key.
             signingConfig signingConfigs.release
+        }
+        // Optional local minified build signed with debug key for testing R8 without production keys.
+        localRelease {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
         }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+def jniLibsDir = file('src/main/jniLibs')
+
+tasks.register('verifyNativeLibs') {
+    group = 'verification'
+    description = 'Fails closed if arm64-v8a/libgoodmorning_android.so has not been built and staged.'
+    doLast {
+        def arm64So = new File(jniLibsDir, 'arm64-v8a/libgoodmorning_android.so')
+        if (!arm64So.isFile() || arm64So.length() == 0L) {
+            throw new GradleException(
+                    "Missing native Rust library: ${arm64So.path}. " +
+                    "Build and stage it first with `python3 rust/scripts/build_android_lib.py` " +
+                    "or `./android/build-rust.sh`.")
+        }
+    }
+}
+
+tasks.register('verifyReleaseSigning') {
+    group = 'verification'
+    description = 'Fails closed if the production release keystore or password is missing.'
+    doLast {
+        if (!releaseKeystoreFile.isFile()) {
+            throw new GradleException(
+                    "Missing release keystore at ${releaseKeystoreFile.path}. " +
+                    "Provide GOODMORNING_KEYSTORE_FILE / GOODMORNING_KEYSTORE_PASSWORD " +
+                    "(or use assembleLocalRelease for debug-signed local R8 builds).")
+        }
+        if (releasePassword == null || releasePassword.isEmpty()) {
+            throw new GradleException(
+                    "Missing release keystore password (GOODMORNING_KEYSTORE_PASSWORD or " +
+                    "${releasePasswordFile.path}).")
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name in ['mergeDebugJniLibFolders', 'mergeReleaseJniLibFolders', 'mergeLocalReleaseJniLibFolders']) {
+        task.dependsOn(tasks.named('verifyNativeLibs'))
+    }
+    if (task.name in ['validateSigningRelease', 'packageRelease']) {
+        task.dependsOn(tasks.named('verifyReleaseSigning'))
     }
 }
 

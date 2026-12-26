@@ -14,6 +14,12 @@ public class Launcher extends Activity {
         super.onCreate(state);
         // Versions that used Chrome added a "Site Settings" shortcut that no longer works.
         getSystemService(ShortcutManager.class).removeAllDynamicShortcuts();
+        if (BuildConfig.DEBUG) {
+            String serverOverride = getIntent().getStringExtra("server_url");
+            if (WebActivity.isLoopbackOrigin(serverOverride)) {
+                Server.set(this, serverOverride.trim());
+            }
+        }
         if (Server.get(this) == null) open(new Intent(this, ServerActivity.class));
         else if (Updates.pending(this, false) != null) open(new Intent(this, UpdateActivity.class));
         else {
@@ -23,7 +29,14 @@ public class Launcher extends Activity {
                 Sync.schedule(this);
                 Sync.inBackground(this);
             }
-            open(new Intent(this, WebActivity.class).setData(launchingUrl()));
+            Intent web = new Intent(this, WebActivity.class).setData(launchingUrl());
+            if (BuildConfig.DEBUG) {
+                String route = getIntent().getStringExtra("route");
+                if (route != null && !route.trim().isEmpty()) {
+                    web.putExtra("route", route.trim());
+                }
+            }
+            open(web);
         }
     }
 
