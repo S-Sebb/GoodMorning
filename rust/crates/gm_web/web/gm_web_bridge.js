@@ -16,6 +16,51 @@ if (params.get('cpu') === '1') {
   window.RUNE_CPU_FIRST = 'only';
 }
 
+function readMeta(name) {
+  const el = document.querySelector(`meta[name="${name}"]`);
+  return el && el.content ? el.content.trim() : '';
+}
+
+function resolveBootstrapPage() {
+  const rawPath = window.location.pathname.replace(/\.html$/, '');
+  const defaultRoute = readMeta('gm-default-route');
+  const effectivePath = (rawPath === '/' || rawPath === '/index') && defaultRoute ? defaultRoute : rawPath;
+  if (effectivePath.startsWith('/offline/')) return null;
+  if (effectivePath === '/gn' || (effectivePath.startsWith('/d/') && effectivePath.endsWith('/gn'))) return 'gn';
+  if (effectivePath === '/schedule') return 'schedule';
+  if (effectivePath === '/letters' || effectivePath.startsWith('/letters/')) return 'letters';
+  if (effectivePath === '/about-me') return 'about-me';
+  if (effectivePath === '/initialize') return 'initialize';
+  if (effectivePath === '/chat') {
+    return params.get('mode') === 'initialize' ? 'initialize' : 'chat';
+  }
+  return 'gm';
+}
+
+// Kick off `GET /api/ui/bootstrap?page=...` IN PARALLEL with WASM download & instantiation so
+// initial bootstrap JSON is already ready as soon as Rune starts.
+const initialBootstrapPage = resolveBootstrapPage();
+if (initialBootstrapPage) {
+  const url = `/api/ui/bootstrap?page=${encodeURIComponent(initialBootstrapPage)}`;
+  window.__gmBootstrapPrefetch = {
+    page: initialBootstrapPage,
+    promise: fetch(url, {
+      method: 'GET',
+      mode: 'same-origin',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    })
+      .then(async (res) => ({
+        status: res.status,
+        contentType: res.headers.get('content-type') || '',
+        retryAfter: res.headers.get('retry-after') || '',
+        body: await res.text(),
+      }))
+      .catch((err) => ({ error: String(err) })),
+  };
+}
+
 // Register GoodMorning's offline + Web Push Service Worker (graceful no-op if unsupported).
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -38,11 +83,6 @@ window.addEventListener('runepanic', (event) => {
   const msg = detail.message || 'Unexpected rendering error';
   showFatalBanner(`GoodMorning encountered a rendering error: ${msg}`);
 });
-
-function readMeta(name) {
-  const el = document.querySelector(`meta[name="${name}"]`);
-  return el && el.content ? el.content.trim() : '';
-}
 
 function decodeVapidKey(base64Url) {
   const normalized = base64Url.replace(/-/g, '+').replace(/_/g, '/');
@@ -76,7 +116,19 @@ function browserLabel() {
   return os ? `${browser} on ${os}` : browser;
 }
 
-async function postPushJson(path, csrf, payload) {
+function forgetCheckins() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('goodmorningCheckin:')) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+async function postJsonWithCsrf(path, csrf, payload) {
   const res = await fetch(path, {
     method: 'POST',
     mode: 'same-origin',
@@ -115,6 +167,14 @@ const bridge = {
     }
   },
 
+  takePrefetchedBootstrap(expectedPage) {
+    const entry = window.__gmBootstrapPrefetch;
+    window.__gmBootstrapPrefetch = null;
+    if (!entry) return null;
+    if (expectedPage && entry.page !== expectedPage) return null;
+    return entry.promise;
+  },
+
   triggerFilePicker() {
     const input = document.getElementById('gm-file-input');
     if (input) {
@@ -132,6 +192,15 @@ const bridge = {
         }
       })
       .catch(() => {});
+  },
+
+  async isPushSubscribed() {
+    try {
+      const sub = await currentPushSubscription();
+      return Boolean(sub);
+    } catch {
+      return false;
+    }
   },
 
   async togglePush(enable, publicKey, csrf) {
@@ -156,7 +225,7 @@ const bridge = {
         applicationServerKey: decodeVapidKey(publicKey),
       });
       try {
-        await postPushJson('/api/push/subscribe', csrf, {
+        await postJsonWithCsrf('/api/push/subscribe', csrf, {
           subscription: sub.toJSON(),
           label: browserLabel(),
         });
@@ -168,29 +237,40 @@ const bridge = {
     }
     const existing = await currentPushSubscription();
     if (existing) {
-      await postPushJson('/api/push/unsubscribe', csrf, { endpoint: existing.endpoint });
+      await postJsonWithCsrf('/api/push/unsubscribe', csrf, { endpoint: existing.endpoint });
       await existing.unsubscribe();
     }
     return false;
   },
 
   async signOut(csrf) {
+    if (!csrf) {
+      throw new Error('Sign-out requires an active session token. Reload and try again.');
+    }
+    // Best-effort push unsubscribe before ending session (matches assets/web/auth.js).
     try {
       const existing = await currentPushSubscription();
-      if (existing && csrf) {
-        await postPushJson('/api/push/unsubscribe', csrf, { endpoint: existing.endpoint }).catch(() => {});
+      if (existing) {
+        await postJsonWithCsrf('/api/push/unsubscribe', csrf, { endpoint: existing.endpoint }).catch(() => {});
         await existing.unsubscribe().catch(() => {});
       }
-      if ('caches' in window) {
+    } catch {
+      // Signing out must still work when PushManager is unavailable.
+    }
+    forgetCheckins();
+    await postJsonWithCsrf('/api/auth/logout', csrf, {});
+    if ('caches' in window) {
+      try {
         for (const name of await caches.keys()) {
           if (name.startsWith('offline-')) {
             await caches.delete(name);
           }
         }
+      } catch {
+        // Ignore cache storage errors.
       }
-    } finally {
-      window.location.assign('/logout');
     }
+    window.location.replace('/login');
   },
 };
 

@@ -86,11 +86,18 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
 }
 
 /// Default sans/mono family mapping for `AppSpec::families`.
-/// Includes OS CJK fallbacks plus `Fusion Pixel 12px Prop zh-Hans` so Simplified Chinese renders
-/// crisply across Windows, macOS, Android, and minimal headless Linux containers.
+/// On native targets, includes `Fusion Pixel 12px Prop zh-Hans` fallback for minimal headless
+/// Linux containers; on `wasm32`, keeps Soft sans/mono on browser system CJK fonts so English
+/// Soft sessions transfer 0 bytes of `fusion-pixel-zh.woff2` (Pixel stacks still request it).
+#[cfg(not(target_arch = "wasm32"))]
 pub const FONT_FAMILIES: (&str, &str) = (
     "Inter, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", \"Fusion Pixel 12px Prop zh-Hans\"",
     "ui-monospace, \"Fusion Pixel 12px Prop zh-Hans\"",
+);
+#[cfg(target_arch = "wasm32")]
+pub const FONT_FAMILIES: (&str, &str) = (
+    "Inter, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", system-ui, sans-serif",
+    "ui-monospace, SFMono-Regular, Menlo, monospace",
 );
 
 pub const FAMILY_SANS: Family = Family::Sans;
@@ -104,8 +111,13 @@ pub const FAMILY_SERIF: Family =
     Family::Named("Georgia, \"EB Garamond\", \"Liberation Serif\", \"DejaVu Serif\", serif");
 /// Simplified Chinese editorial display stack pairing `Georgia` for Latin/numerals with crisp
 /// CJK serif/sans fallbacks.
+#[cfg(not(target_arch = "wasm32"))]
 pub const FAMILY_SERIF_ZH: Family = Family::Named(
     "Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", \"Fusion Pixel 12px Prop zh-Hans\", serif",
+);
+#[cfg(target_arch = "wasm32")]
+pub const FAMILY_SERIF_ZH: Family = Family::Named(
+    "Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", serif",
 );
 /// Returns the warm editorial serif font family stack for Soft display titles & numerals.
 pub const fn serif_font_stack(locale: Locale) -> Family {

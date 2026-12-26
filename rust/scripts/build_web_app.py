@@ -3,9 +3,12 @@
 
 Builds `gm_web` for `wasm32-unknown-unknown` (`--profile wasm-size --no-default-features`),
 verifies ZERO `jspi` and ZERO `wgsl-compiler` in `cargo tree`, runs `wasm-bindgen --target web`,
-enforces ZERO `WebAssembly.Suspending` in generated JS glue, emits content-hashed immutable
-assets alongside unhashed copies + `index.html` + `manifest.json`, and prints exact
-raw / gzip-9 / brotli-11 sizes.
+enforces ZERO `WebAssembly.Suspending` in generated JS glue, stages the entire bundle under a
+single content-hashed immutable directory `<out>/<bundle_hash>/` (so `gm_web_bg.wasm`,
+`gm_web.js`, `gm_web_bridge.js`, `gm_web_shell.css`, AND `snippets/...` are all content-addressed),
+emits build-time precompressed `.br` (brotli-11) and `.gz` (gzip-9) sidecars for zero-latency
+serving in `briefing_server.py` and `briefing_gateway.py`, and prints exact raw / gzip-9 /
+brotli-11 sizes.
 
 Usage:
   python3 rust/scripts/build_web_app.py
@@ -28,6 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RUST_DIR = ROOT / "rust"
 WEB_SRC_DIR = RUST_DIR / "crates" / "gm_web" / "web"
 
+COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css"}
+
 
 def run(
     cmd: list[str], cwd: Path = ROOT, capture: bool = False
@@ -42,15 +47,11 @@ def run(
     )
 
 
-def sha256_16(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()[:16]
-
-
-def brotli_size_11(data: bytes) -> int | None:
+def compress_brotli_11(data: bytes) -> bytes | None:
     try:
         import brotli  # type: ignore[import-not-found]
 
-        return len(brotli.compress(data, quality=11))
+        return brotli.compress(data, quality=11)
     except ImportError:
         pass
     brotli_bin = shutil.which("brotli")
@@ -61,19 +62,35 @@ def brotli_size_11(data: bytes) -> int | None:
             capture_output=True,
             check=True,
         )
-        return len(proc.stdout)
+        return proc.stdout
     return None
 
 
-def measure_sizes(path: Path) -> dict[str, int | None]:
+def write_sidecars_and_measure(path: Path) -> dict[str, int | None]:
     raw = path.read_bytes()
     gz = gzip.compress(raw, compresslevel=9, mtime=0)
-    br = brotli_size_11(raw)
+    br = compress_brotli_11(raw)
+    if path.suffix.lower() in COMPRESSIBLE_SUFFIXES:
+        if len(gz) < len(raw):
+            path.with_name(path.name + ".gz").write_bytes(gz)
+        if br is not None and len(br) < len(raw):
+            path.with_name(path.name + ".br").write_bytes(br)
     return {
         "raw": len(raw),
         "gzip9": len(gz),
-        "brotli11": br,
+        "brotli11": len(br) if br is not None else None,
     }
+
+
+def compute_directory_hash(bundle_dir: Path) -> str:
+    hasher = hashlib.sha256()
+    for path in sorted(p for p in bundle_dir.rglob("*") if p.is_file()):
+        rel = path.relative_to(bundle_dir).as_posix()
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:16]
 
 
 def check_no_jspi_or_wgsl() -> None:
@@ -151,7 +168,8 @@ def main() -> int:
     stage_tmp = out_dir.parent / f".{out_dir.name}.next"
     if stage_tmp.exists():
         shutil.rmtree(stage_tmp)
-    stage_tmp.mkdir(parents=True, exist_ok=True)
+    raw_bundle = stage_tmp / "_bundle"
+    raw_bundle.mkdir(parents=True, exist_ok=True)
 
     run(
         [
@@ -159,13 +177,13 @@ def main() -> int:
             "--target",
             "web",
             "--out-dir",
-            str(stage_tmp),
+            str(raw_bundle),
             str(wasm_path),
         ]
     )
 
     # Guard strictly against WebAssembly.Suspending (JSPI) in all generated JS glue.
-    for js_file in stage_tmp.rglob("*.js"):
+    for js_file in raw_bundle.rglob("*.js"):
         if "Suspending" in js_file.read_text(encoding="utf-8", errors="replace"):
             print(
                 f"ERROR: WebAssembly.Suspending (JSPI) detected in {js_file}",
@@ -174,40 +192,59 @@ def main() -> int:
             shutil.rmtree(stage_tmp, ignore_errors=True)
             return 1
 
-    shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", stage_tmp / "gm_web_bridge.js")
-    shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", stage_tmp / "gm_web_shell.css")
+    shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
+    shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
 
-    # Emit content-hashed immutable copies (`<stem>.<sha256-16>.<ext>`) alongside unhashed names.
-    hashed_names: dict[str, str] = {}
+    # Content-address the entire bundle (including wasm-bindgen `snippets/...`) under one
+    # immutable directory `<bundle_hash>/` so every file can safely carry `immutable` caching.
+    bundle_hash = compute_directory_hash(raw_bundle)
+    bundle_dir = stage_tmp / bundle_hash
+    raw_bundle.rename(bundle_dir)
+
+    # Emit build-time precompressed `.br` and `.gz` sidecars for all `.wasm`, `.js`, and `.css`.
     asset_metrics: dict[str, dict[str, int | None]] = {}
-    for filename in (
-        "gm_web_bg.wasm",
-        "gm_web.js",
-        "gm_web_bridge.js",
-        "gm_web_shell.css",
-    ):
-        src = stage_tmp / filename
-        digest = sha256_16(src.read_bytes())
-        stem, suffix = filename.rsplit(".", 1)
-        hashed = f"{stem}.{digest}.{suffix}"
-        shutil.copy2(src, stage_tmp / hashed)
-        hashed_names[filename] = hashed
-        asset_metrics[filename] = measure_sizes(src)
+    sidecar_count = 0
+    for asset_file in sorted(p for p in bundle_dir.rglob("*") if p.is_file()):
+        if asset_file.suffix.lower() not in COMPRESSIBLE_SUFFIXES:
+            continue
+        metrics = write_sidecars_and_measure(asset_file)
+        rel = asset_file.relative_to(bundle_dir).as_posix()
+        if rel in (
+            "gm_web_bg.wasm",
+            "gm_web.js",
+            "gm_web_bridge.js",
+            "gm_web_shell.css",
+        ):
+            asset_metrics[rel] = metrics
+        if asset_file.with_name(asset_file.name + ".gz").is_file():
+            sidecar_count += 1
+        if asset_file.with_name(asset_file.name + ".br").is_file():
+            sidecar_count += 1
 
     html_template = (WEB_SRC_DIR / "index.html").read_text(encoding="utf-8")
     rendered_html = (
-        html_template.replace("__GM_WASM_JS__", hashed_names["gm_web.js"])
-        .replace("__GM_WASM_BIN__", hashed_names["gm_web_bg.wasm"])
-        .replace("__GM_BRIDGE_JS__", hashed_names["gm_web_bridge.js"])
-        .replace("__GM_SHELL_CSS__", hashed_names["gm_web_shell.css"])
+        html_template.replace("__GM_WASM_JS__", f"{bundle_hash}/gm_web.js")
+        .replace("__GM_WASM_BIN__", f"{bundle_hash}/gm_web_bg.wasm")
+        .replace("__GM_BRIDGE_JS__", f"{bundle_hash}/gm_web_bridge.js")
+        .replace("__GM_SHELL_CSS__", f"{bundle_hash}/gm_web_shell.css")
     )
     (stage_tmp / "index.html").write_text(rendered_html, encoding="utf-8")
 
     manifest = {
         "profile": args.profile,
+        "bundle_hash": bundle_hash,
         "jspi_suspending_count": 0,
-        "assets": hashed_names,
+        "assets": {
+            name: f"{bundle_hash}/{name}"
+            for name in (
+                "gm_web_bg.wasm",
+                "gm_web.js",
+                "gm_web_bridge.js",
+                "gm_web_shell.css",
+            )
+        },
         "sizes": asset_metrics,
+        "precompressed_sidecars": sidecar_count,
     }
     (stage_tmp / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -224,10 +261,11 @@ def main() -> int:
         )
 
     print(
-        f"Staged live GoodMorning Web WASM app in {out_dir}\n"
-        f"  gm_web_bg.wasm ({hashed_names['gm_web_bg.wasm']}): {fmt(asset_metrics['gm_web_bg.wasm'])}\n"
-        f"  gm_web.js      ({hashed_names['gm_web.js']}): {fmt(asset_metrics['gm_web.js'])}\n"
-        f"  gm_web_bridge  ({hashed_names['gm_web_bridge.js']}): {fmt(asset_metrics['gm_web_bridge.js'])}\n"
+        f"Staged live GoodMorning Web WASM app in {out_dir} (bundle {bundle_hash})\n"
+        f"  gm_web_bg.wasm:   {fmt(asset_metrics['gm_web_bg.wasm'])}\n"
+        f"  gm_web.js:        {fmt(asset_metrics['gm_web.js'])}\n"
+        f"  gm_web_bridge.js: {fmt(asset_metrics['gm_web_bridge.js'])}\n"
+        f"  precompressed:    {sidecar_count} .br/.gz sidecars written\n"
         f"  cargo tree guard: OK (0 jspi, 0 wgsl-compiler)\n"
         f"  JSPI glue guard:  OK (0 WebAssembly.Suspending)"
     )

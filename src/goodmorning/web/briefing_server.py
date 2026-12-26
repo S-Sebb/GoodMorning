@@ -2191,6 +2191,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             owner=None,
             etag=None,
             csp=None,
+            precompressed_encoding=None,
+            extra_headers=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict):
@@ -2208,16 +2210,21 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             previews = content_type.startswith("text/html") and (
                 urlsplit(self.path).path == "/chat" or b'id="quick-chat"' in data
             )
-            compressed = (
-                resource.compressed
-                if resource
-                else gzip.compress(data, compresslevel=6, mtime=0)
-                if compress
-                else data
-            )
-            encoded = len(compressed) < len(data) and accepts_gzip(
-                self.headers.get("Accept-Encoding", "")
-            )
+            if precompressed_encoding:
+                encoded = False
+                content_encoding = precompressed_encoding
+            else:
+                compressed = (
+                    resource.compressed
+                    if resource
+                    else gzip.compress(data, compresslevel=6, mtime=0)
+                    if compress
+                    else data
+                )
+                encoded = len(compressed) < len(data) and accepts_gzip(
+                    self.headers.get("Accept-Encoding", "")
+                )
+                content_encoding = "gzip" if encoded else None
             tag = (
                 etag
                 if etag is not None
@@ -2236,7 +2243,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 for value in self.headers.get("If-None-Match", "").split(",")
             ):
                 status = 304
-            data = compressed if encoded else data
+            if not precompressed_encoding:
+                data = compressed if encoded else data
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             if status != 304:
@@ -2247,14 +2255,17 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 self.send_header("Location", location)
             if vary:
                 self.send_header("Vary", vary)
-            elif resource or compress:
+            elif resource or compress or precompressed_encoding:
                 self.send_header("Vary", "Accept-Encoding")
-            if encoded and status != 304:
-                self.send_header("Content-Encoding", "gzip")
+            if content_encoding and status != 304:
+                self.send_header("Content-Encoding", content_encoding)
             if tag:
                 self.send_header("ETag", tag)
             if owner:
                 self.send_header("X-GoodMorning-Owner", owner)
+            if extra_headers:
+                for header_name, header_val in extra_headers.items():
+                    self.send_header(header_name, header_val)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Referrer-Policy",
@@ -2307,36 +2318,46 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 self.select_color_schemes()
                 rune_asset = rune_app.RUNE_APP_ROUTE.fullmatch(path)
                 if rune_asset:
-                    found = rune_app.read_static_asset(rune_asset[1])
+                    found = rune_app.read_static_asset(
+                        rune_asset[1], self.headers.get("Accept-Encoding", "")
+                    )
                     if found is None:
                         return self.respond({"error": "Not found"}, 404)
-                    data, mime, is_immutable = found
+                    data, mime, is_immutable, pre_enc, asset_etag = found
                     return self.respond(
                         data,
                         content_type=mime,
-                        compress=True,
+                        compress=pre_enc is None,
+                        precompressed_encoding=pre_enc,
+                        vary="Accept-Encoding",
+                        etag=asset_etag,
                         cache="public, max-age=31536000, immutable"
                         if is_immutable
                         else "no-cache",
                     )
+                is_offline = path.startswith("/offline/")
                 if (
                     rune_app.RUNE_PAGE_ROUTES.fullmatch(path)
-                    and rune_app.wants_rune_ui(parsed.query)
+                    and rune_app.wants_rune_ui(parsed.query, is_offline=is_offline)
                     and not (
-                        path.startswith("/offline/")
-                        and ui_json.wants_json(parsed.query, self.headers)
+                        is_offline and ui_json.wants_json(parsed.query, self.headers)
                     )
                 ):
-                    is_offline = path.startswith("/offline/")
                     return self.respond(
                         rune_app.render_shell(
                             app.csrf,
                             ui.current(),
                             appearance=site_colors.current(),
+                            default_route=path
+                            if path not in ("/", "/index.html")
+                            else None,
                             is_offline=is_offline,
                         ),
                         content_type="text/html; charset=utf-8",
                         csp=rune_app.RUNE_SHELL_CSP,
+                        extra_headers=(
+                            {rune_app.RUNE_SHELL_HEADER: "1"} if gateway_key else None
+                        ),
                     )
                 if path == "/api/language":
                     return self.respond({"language": ui.current()})

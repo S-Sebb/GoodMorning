@@ -194,24 +194,34 @@ pub fn join_asset_prefix(base_prefix: &str, rel: &str) -> String {
     }
 }
 
-/// Registers lazy web WOFF2 font URLs on `wasm32` (when `embedded-assets` is disabled) so pure
-/// English sessions fetch zero CJK bytes until Simplified Chinese glyphs appear on screen.
+/// Registers first-frame WOFF2 font URLs on `wasm32` (when `embedded-assets` is disabled).
+/// Only `lora-italic.woff2` loads at startup; Pixel display faces and `fusion-pixel-zh.woff2`
+/// are fetched strictly on demand via [`ensure_web_style_fonts`] when Pixel style is active so
+/// Soft English sessions transfer 0 bytes of pixel/CJK fonts.
 #[allow(unused_variables)]
 pub fn configure_app_fonts<S: 'static>(app: App<S>, base_prefix: &str) -> App<S> {
     #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
     {
         app.font_url(&join_asset_prefix(base_prefix, font_paths::LORA_ITALIC))
-            .font_url(&join_asset_prefix(base_prefix, font_paths::SILKSCREEN))
-            .font_url_later(&join_asset_prefix(base_prefix, font_paths::JERSEY_10))
-            .font_url_later(&join_asset_prefix(base_prefix, font_paths::PIXELIFY_SANS))
-            .font_url_for(
-                &join_asset_prefix(base_prefix, font_paths::FUSION_PIXEL_ZH),
-                CJK_FONT_RANGES,
-            )
     }
     #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
     {
         app
+    }
+}
+
+/// Fetches Pixel WOFF2 fonts (and `fusion-pixel-zh.woff2` for Pixel `zh-CN`) on demand on
+/// `wasm32`. Safe no-op on native or when `is_pixel == false`.
+#[allow(unused_variables)]
+pub fn ensure_web_style_fonts(is_pixel: bool, is_zh: bool, base_prefix: &str) {
+    #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+    if is_pixel {
+        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::SILKSCREEN));
+        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::JERSEY_10));
+        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::PIXELIFY_SANS));
+        if is_zh {
+            rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::FUSION_PIXEL_ZH));
+        }
     }
 }
 

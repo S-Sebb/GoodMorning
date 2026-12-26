@@ -2,13 +2,18 @@
 //!
 //! Coordinates `gm_app::GoodMorningAppState` with `gm_core::client::GoodMorningClient<BrowserTransport>`
 //! over standard browser `fetch` (`js_sys::futures::spawn_local` + `AppHandle::update_if`, ZERO JSPI):
+//! - Consumes `gm_web_bridge.js`'s parallel bootstrap prefetch immediately at WASM start,
+//! - Resets account state cleanly (`location.reload()`) if `workspace_scope` ever changes,
 //! - Executes every `AppCommand`, `BriefingAction`, and `ChatAction` against GoodMorning's Python API,
+//! - Merges incremental live previews via `PreviewResponse::apply_preview_update` with stale job/date
+//!   guards and transient-error retry,
+//! - Polls queued briefing generation (`/api/queue` + `/api/edition/...`) until dispatch or expiry,
+//! - Invalidates stale chat polls immediately on chat switch / New Chat while preserving expanded
+//!   history limits and retrying transient errors,
 //! - Synchronizes `history.pushState` and browser Back/Forward (`popstate` via `App::on_url_change`),
-//! - Drives the 350ms Location search debounce timer, active job preview polling (`after` cursor),
-//!   and active chat turn polling (all paused automatically when `document.hidden`),
-//! - Lazily fetches ONLY the active desk secretary APNG variant when displayed and decodes it in
-//!   pure Rust (`ImageCache::load_scaled_with_limits`) for Chromium/Firefox/Safari parity,
-//! - Manages `sessionStorage` tab workspace state and `beforeunload` unsent-draft protection.
+//! - Lazily loads ONLY the active style's WOFF2 fonts, single-size media thumbnails, and active desk
+//!   secretary APNG variant (decoded in pure Rust via `load_scaled_with_limits`),
+//! - Pauses background polling and desk APNG animation when `document.hidden`.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -20,7 +25,7 @@ use gm_app::{ActiveOverlay, AppCommand, GoodMorningAppState};
 use gm_briefing::{BriefingAction, BriefingSource};
 use gm_chat::state::{desk_variant_from_avatar_id, generate_page_token};
 use gm_chat::{ChatAction, ChatTurnStatus};
-use gm_core::appearance::{AppRoute, EditionKind};
+use gm_core::appearance::{AppRoute, EditionKind, Locale, StyleKind};
 use gm_core::briefing::{BriefingBlock, BriefingRegenerateRequest, OfflineSnapshotResponse};
 use gm_core::chat::{
     ChatMode, ChatSendRequest, ChatSettingClaimRequest, ChatStartRequest, DEFAULT_CHAT_LIMIT,
@@ -29,39 +34,62 @@ use gm_core::chat::{
 use gm_core::client::{ApiError, GoodMorningClient};
 use gm_core::secondary::IdeaCloseRequest;
 use gm_core::wasm_transport::BrowserTransport;
-use gm_ui::assets::{AssetRegistry, DeskVariant};
+use gm_ui::assets::{self, AssetRegistry, DeskVariant};
 use js_sys::futures::spawn_local;
 use rune::{AppHandle, Tx};
 
 use crate::browser::{self, OfflineFetchResult, TabWorkspaceState};
 use crate::routing::{
-    ParsedWebLocation, format_web_url, is_allowed_web_auth_route, parse_web_location,
+    ParsedWebLocation, format_web_url, normalize_web_auth_route, parse_web_location_with_default,
     split_url_path_and_query,
 };
 
 const PREVIEW_POLL_MS: i32 = 2000;
+const QUEUE_POLL_MS: i32 = 2500;
 const CHAT_POLL_MS: i32 = 1800;
+
+#[derive(Debug, Clone)]
+struct PreviewPollState {
+    job_id: String,
+    kind: EditionKind,
+    date: String,
+    after: usize,
+    epoch: u64,
+}
+
+#[derive(Debug, Clone)]
+struct QueuedBriefingPoll {
+    date: String,
+    kind: EditionKind,
+    epoch: u64,
+}
 
 struct WebHost {
     handle: Option<AppHandle<GoodMorningAppState>>,
     csrf: Option<String>,
     workspace_scope: String,
-    initial_loc: ParsedWebLocation,
+    default_route_hint: Option<String>,
     preserve_ui_rune: bool,
     preserve_cpu: bool,
     visible: bool,
     bootstrap_loaded: bool,
-    morning_loaded: bool,
-    evening_loaded: bool,
+    startup_bootstrap_started: bool,
     chats_loaded: bool,
     quick_chat_was_open: bool,
     last_confirm_leave: bool,
     last_pushed_url: String,
     last_title: String,
+    last_font_key: Option<(StyleKind, Locale)>,
     location_debounce_armed: bool,
-    preview_poll_job: Option<(String, EditionKind, usize)>,
+    preview_poll_gen: u64,
+    preview_poll_job: Option<PreviewPollState>,
     preview_poll_scheduled: bool,
+    queue_poll_gen: u64,
+    queued_briefing: Option<QueuedBriefingPoll>,
+    queue_poll_scheduled: bool,
+    chat_poll_gen: u64,
     chat_poll_id: Option<String>,
+    chat_poll_limit: u32,
     chat_poll_scheduled: bool,
     edition_seq: u64,
     schedule_seq: u64,
@@ -82,22 +110,28 @@ impl Default for WebHost {
             handle: None,
             csrf: BrowserTransport::read_page_csrf_token(),
             workspace_scope: String::new(),
-            initial_loc: ParsedWebLocation::default(),
+            default_route_hint: browser::read_default_route_hint(),
             preserve_ui_rune: false,
             preserve_cpu: false,
             visible: !browser::is_document_hidden(),
             bootstrap_loaded: false,
-            morning_loaded: false,
-            evening_loaded: false,
+            startup_bootstrap_started: false,
             chats_loaded: false,
             quick_chat_was_open: false,
             last_confirm_leave: false,
             last_pushed_url: String::new(),
             last_title: String::new(),
+            last_font_key: None,
             location_debounce_armed: false,
+            preview_poll_gen: 0,
             preview_poll_job: None,
             preview_poll_scheduled: false,
+            queue_poll_gen: 0,
+            queued_briefing: None,
+            queue_poll_scheduled: false,
+            chat_poll_gen: 0,
             chat_poll_id: None,
+            chat_poll_limit: DEFAULT_CHAT_LIMIT,
             chat_poll_scheduled: false,
             edition_seq: 0,
             schedule_seq: 0,
@@ -139,22 +173,82 @@ fn current_handle() -> Option<AppHandle<GoodMorningAppState>> {
     with_host(|h| h.handle.clone())
 }
 
-/// Initializes thread-local web host state before `App::run()` starts.
+fn current_web_location() -> ParsedWebLocation {
+    let (pathname, search) = browser::current_pathname_and_search();
+    let hint = with_host(|h| h.default_route_hint.clone());
+    parse_web_location_with_default(&pathname, &search, hint.as_deref())
+}
+
+fn is_terminal_poll_error(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::Unauthorized
+            | ApiError::PasswordChangeRequired
+            | ApiError::HttpStatus { status: 404, .. }
+    )
+}
+
+fn cancel_chat_polling() {
+    with_host(|h| {
+        h.chat_detail_seq = h.chat_detail_seq.wrapping_add(1);
+        h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+        h.chat_poll_id = None;
+        h.chat_poll_scheduled = false;
+    });
+}
+
+fn cancel_preview_polling_for(kind: EditionKind) {
+    with_host(|h| {
+        if h.preview_poll_job.as_ref().is_some_and(|p| p.kind == kind) {
+            h.preview_poll_gen = h.preview_poll_gen.wrapping_add(1);
+            h.preview_poll_job = None;
+            h.preview_poll_scheduled = false;
+        }
+    });
+}
+
+fn cancel_queue_polling_for(kind: EditionKind) {
+    with_host(|h| {
+        if h.queued_briefing.as_ref().is_some_and(|q| q.kind == kind) {
+            h.queue_poll_gen = h.queue_poll_gen.wrapping_add(1);
+            h.queued_briefing = None;
+            h.queue_poll_scheduled = false;
+        }
+    });
+}
+
+/// Initializes thread-local web host state before `App::run()` starts and kicks off immediate
+/// parallel bootstrap consumption so API data arrives alongside first-frame rendering.
 pub fn configure_host(handle: AppHandle<GoodMorningAppState>, initial_loc: ParsedWebLocation) {
+    let route = initial_loc.route;
     with_host(|h| {
         h.handle = Some(handle);
         h.preserve_ui_rune = initial_loc.preserve_ui_rune;
         h.preserve_cpu = initial_loc.preserve_cpu;
-        h.initial_loc = initial_loc;
         h.visible = !browser::is_document_hidden();
         h.csrf = BrowserTransport::read_page_csrf_token();
+        h.startup_bootstrap_started = true;
     });
+    if let AppRoute::Offline(kind) = route {
+        spawn_fetch_offline(kind);
+    } else {
+        let page = route.bootstrap_page().map(str::to_string);
+        spawn_fetch_bootstrap(page, true);
+    }
 }
 
-/// Called once when Rune's first frame is ready; starts initial `GET /api/ui/bootstrap?page=...`
-/// (or direct `/api/offline/<gm|gn>` on offline routes).
+/// Called once when Rune's first frame is ready; records telemetry and starts startup fetch if
+/// not already started.
 pub fn on_app_ready() {
     browser::record_metric_mark("first_frame");
+    let already_started = with_host(|h| {
+        let prev = h.startup_bootstrap_started;
+        h.startup_bootstrap_started = true;
+        prev
+    });
+    if already_started {
+        return;
+    }
     let Some(handle) = current_handle() else {
         return;
     };
@@ -170,10 +264,35 @@ pub fn on_app_ready() {
     });
 }
 
+fn edition_needs_fetch(
+    state: &GoodMorningAppState,
+    kind: EditionKind,
+    target_date: Option<&str>,
+) -> bool {
+    let view = match kind {
+        EditionKind::Gm => &state.morning,
+        EditionKind::Gn => &state.evening,
+    };
+    if matches!(
+        view.source,
+        BriefingSource::WaitingRoom { .. } | BriefingSource::Error { .. }
+    ) {
+        return true;
+    }
+    let expected = target_date
+        .filter(|d| !d.is_empty())
+        .or_else(|| state.bootstrap.as_ref().and_then(|b| b.today.as_deref()));
+    match expected {
+        Some(exp) => view.date() != exp,
+        None => true,
+    }
+}
+
 /// Called on browser `popstate` / `hashchange` via `App::on_url_change`.
 pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx: &mut Tx) {
     let (pathname, search) = split_url_path_and_query(raw_url);
-    let parsed = parse_web_location(pathname, search);
+    let hint = with_host(|h| h.default_route_hint.clone());
+    let parsed = parse_web_location_with_default(pathname, search, hint.as_deref());
     with_host(|h| {
         h.last_pushed_url = raw_url.to_string();
         if parsed.preserve_ui_rune {
@@ -188,8 +307,7 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
     let prev_route = state.route;
     if prev_route != parsed.route {
         state.navigate(parsed.route);
-        // Drop the `Navigate` command emitted by `state.navigate` so popstate never calls pushState
-        // back onto the history stack, while still running any data fetches it queued!
+        // Drop `Navigate` so popstate never pushes back onto browser history, while running data fetches.
         let cmds = state.drain_commands();
         for cmd in cmds {
             if !matches!(cmd, AppCommand::Navigate(_)) {
@@ -200,17 +318,13 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
 
     match parsed.route {
         AppRoute::Morning => {
-            if let Some(date) = parsed.edition_date {
-                spawn_fetch_edition(Some(date), EditionKind::Gm, state);
-            } else if matches!(state.morning.source, BriefingSource::WaitingRoom { .. }) {
-                spawn_fetch_edition(None, EditionKind::Gm, state);
+            if edition_needs_fetch(state, EditionKind::Gm, parsed.edition_date.as_deref()) {
+                spawn_fetch_edition(parsed.edition_date, EditionKind::Gm, state);
             }
         }
         AppRoute::Evening => {
-            if let Some(date) = parsed.edition_date {
-                spawn_fetch_edition(Some(date), EditionKind::Gn, state);
-            } else if matches!(state.evening.source, BriefingSource::WaitingRoom { .. }) {
-                spawn_fetch_edition(None, EditionKind::Gn, state);
+            if edition_needs_fetch(state, EditionKind::Gn, parsed.edition_date.as_deref()) {
+                spawn_fetch_edition(parsed.edition_date, EditionKind::Gn, state);
             }
         }
         AppRoute::Schedule => {
@@ -223,10 +337,14 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
         }
         AppRoute::Chat => {
             if let Some(cid) = parsed.chat_id {
+                cancel_chat_polling();
                 state.chat.select_chat(&cid);
                 spawn_fetch_chat_detail(cid, state.chat.history_limit);
-            } else if !with_host(|h| h.chats_loaded) {
-                spawn_fetch_chats(None);
+            } else {
+                cancel_chat_polling();
+                if !with_host(|h| h.chats_loaded) {
+                    spawn_fetch_chats(None);
+                }
             }
         }
         AppRoute::Letters => {
@@ -261,6 +379,7 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
 
     if became_visible {
         maybe_schedule_preview_poll();
+        maybe_schedule_queue_poll();
         maybe_schedule_chat_poll();
     }
 }
@@ -271,8 +390,8 @@ pub fn on_app_quit(state: &mut GoodMorningAppState, _tx: &mut Tx) {
 }
 
 /// Main Rune `AppSpec::poll` hook: drains `GoodMorningAppState` commands, runs location debounce
-/// arming, updates `beforeunload` unsent-draft protection, lazily triggers active desk APNG load,
-/// and syncs document title/metadata.
+/// arming, updates `beforeunload` unsent-draft protection, lazily triggers Pixel/CJK fonts and
+/// active desk APNG load, and syncs document title/metadata.
 pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
@@ -327,13 +446,35 @@ pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool
         tx.set_confirm_leave(dirty);
     }
 
-    // 6. Lazily load ONLY the active desk secretary APNG when a desk scene is visible.
+    // 6. Lazily load Pixel display fonts (and `fusion-pixel-zh.woff2` ONLY for Pixel + zh-CN).
+    ensure_active_style_fonts(state);
+
+    // 7. Lazily load ONLY the active desk secretary APNG when a desk scene is visible.
     maybe_load_active_desk_apng(state);
 
-    // 7. Keep `document.title` and `<html lang data-edition>` synchronized.
+    // 8. Keep `document.title` and `<html lang data-edition>` synchronized.
     sync_document_title_and_meta(state);
 
     changed
+}
+
+fn ensure_active_style_fonts(state: &GoodMorningAppState) {
+    let key = (state.appearance.style, state.locale);
+    let needs_check = with_host(|h| {
+        if h.last_font_key == Some(key) {
+            false
+        } else {
+            h.last_font_key = Some(key);
+            true
+        }
+    });
+    if needs_check {
+        assets::ensure_web_style_fonts(
+            state.appearance.style == StyleKind::Pixel,
+            state.locale == Locale::ZhCn,
+            "/",
+        );
+    }
 }
 
 /// Returns `true` when the user has unsent chat composer text, staged attachments, or an open
@@ -395,8 +536,6 @@ pub async fn handle_browser_file_upload(file: web_sys::File) -> Result<String, S
     let name_stage = filename.clone();
     let mime_stage = mime.clone();
     handle.update_if(move |state, _tx| {
-        // If the user dropped/pasted a file while not on Chat and Quick Chat is closed,
-        // open Quick Chat automatically so the staged attachment pill is immediately visible!
         if state.route != AppRoute::Chat && !state.is_offline_route() && !state.is_quick_chat_open()
         {
             state.open_quick_chat(None);
@@ -487,21 +626,39 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
                 state.letters.selected_week.as_deref(),
             );
             flush_workspace_to_session_storage(state);
-            if route == AppRoute::Chat {
-                if !with_host(|h| h.chats_loaded) {
-                    spawn_fetch_chats(state.chat.active_chat_id.clone());
-                } else if let Some(cid) = state.chat.active_chat_id.clone()
-                    && state.chat.detail.as_ref().map(|d| d.chat.as_str()) != Some(cid.as_str())
-                {
-                    spawn_fetch_chat_detail(cid, state.chat.history_limit);
+            match route {
+                AppRoute::Morning => {
+                    // If user previously viewed an archive date `/d/<past>/gm`, clicking Morning
+                    // returns to today's edition!
+                    if edition_needs_fetch(state, EditionKind::Gm, None) {
+                        spawn_fetch_edition(None, EditionKind::Gm, state);
+                    }
                 }
+                AppRoute::Evening => {
+                    if edition_needs_fetch(state, EditionKind::Gn, None) {
+                        spawn_fetch_edition(None, EditionKind::Gn, state);
+                    }
+                }
+                AppRoute::Chat => {
+                    if !with_host(|h| h.chats_loaded) {
+                        spawn_fetch_chats(state.chat.active_chat_id.clone());
+                    } else if let Some(cid) = state.chat.active_chat_id.clone()
+                        && state.chat.detail.as_ref().map(|d| d.chat.as_str()) != Some(cid.as_str())
+                    {
+                        cancel_chat_polling();
+                        spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                    }
+                }
+                _ => {}
             }
         }
         AppCommand::StartInitializeChat => {
+            cancel_chat_polling();
             push_route_url(tx, AppRoute::Initialize, None, None, None);
             spawn_fetch_chats(None);
         }
         AppCommand::OpenChat { chat_id } => {
+            cancel_chat_polling();
             push_route_url(tx, AppRoute::Chat, None, Some(&chat_id), None);
             spawn_fetch_chat_detail(chat_id, state.chat.history_limit);
         }
@@ -524,7 +681,8 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
                 AppRoute::Evening => EditionKind::Gn,
                 _ => EditionKind::Gm,
             };
-            spawn_fetch_preview(job_id, kind, after.map_or(-1, |n| n as i32));
+            let date = current_briefing_date(state, kind).unwrap_or_default();
+            start_preview_polling(job_id, kind, date, after.map_or(-1, |n| n as i32));
         }
         AppCommand::FetchOffline(kind) => {
             push_route_url(tx, AppRoute::Offline(kind), None, None, None);
@@ -579,15 +737,16 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
             }
         }
         AppCommand::OpenAuthRoute(route) => {
-            if is_allowed_web_auth_route(&route) {
-                browser::navigate_same_origin_top(&route);
+            if let Some(normalized) = normalize_web_auth_route(&route) {
+                if normalized == "/logout" {
+                    spawn_sign_out();
+                } else {
+                    browser::navigate_same_origin_top(normalized);
+                }
             }
         }
         AppCommand::SignOut => {
-            let csrf = with_host(|h| h.csrf.clone());
-            spawn_local(async move {
-                browser::perform_sign_out(csrf.as_deref()).await;
-            });
+            spawn_sign_out();
         }
         AppCommand::TogglePushNotifications(enable) => {
             let public_key = state
@@ -605,6 +764,43 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
         }
         AppCommand::Briefing(action) => execute_briefing_action(action, state),
         AppCommand::Chat(action) => execute_chat_action(action, state, tx),
+    }
+}
+
+fn spawn_sign_out() {
+    let csrf = with_host(|h| h.csrf.clone());
+    let handle = current_handle();
+    spawn_local(async move {
+        if let Err(err) = browser::perform_sign_out(csrf.as_deref()).await
+            && let Some(h) = handle
+        {
+            h.update_if(move |state, _tx| {
+                let target = match state.route {
+                    AppRoute::Evening => &mut state.evening,
+                    _ => &mut state.morning,
+                };
+                target.toast = Some((err.clone(), gm_ui::widgets::BadgeTone::Danger));
+                state.chat.error_banner = Some(err);
+                true
+            });
+        }
+    });
+}
+
+fn current_briefing_date(state: &GoodMorningAppState, kind: EditionKind) -> Option<String> {
+    let view = match kind {
+        EditionKind::Gm => &state.morning,
+        EditionKind::Gn => &state.evening,
+    };
+    let d = view.date().trim();
+    if !d.is_empty() {
+        Some(d.to_string())
+    } else {
+        state
+            .bootstrap
+            .as_ref()
+            .and_then(|b| b.today.clone())
+            .filter(|s| !s.trim().is_empty())
     }
 }
 
@@ -635,7 +831,8 @@ fn execute_briefing_action(action: BriefingAction, state: &mut GoodMorningAppSta
                 AppRoute::Evening => EditionKind::Gn,
                 _ => EditionKind::Gm,
             };
-            spawn_recover_job(job_id, kind);
+            let date = current_briefing_date(state, kind).unwrap_or_default();
+            spawn_recover_job(job_id, kind, date);
         }
         BriefingAction::SubmitCheckin {
             job_id,
@@ -646,7 +843,8 @@ fn execute_briefing_action(action: BriefingAction, state: &mut GoodMorningAppSta
                 AppRoute::Evening => EditionKind::Gn,
                 _ => EditionKind::Gm,
             };
-            spawn_reply_job_form(job_id, request_id, answers, kind, true);
+            let date = current_briefing_date(state, kind).unwrap_or_default();
+            spawn_reply_job_form(job_id, request_id, answers, kind, date, true);
         }
         BriefingAction::SubmitForm {
             job_id,
@@ -657,7 +855,8 @@ fn execute_briefing_action(action: BriefingAction, state: &mut GoodMorningAppSta
                 AppRoute::Evening => EditionKind::Gn,
                 _ => EditionKind::Gm,
             };
-            spawn_reply_job_form(job_id, request_id, answers, kind, false);
+            let date = current_briefing_date(state, kind).unwrap_or_default();
+            spawn_reply_job_form(job_id, request_id, answers, kind, date, false);
         }
         BriefingAction::SubmitPermissionReply {
             job_id,
@@ -668,7 +867,8 @@ fn execute_briefing_action(action: BriefingAction, state: &mut GoodMorningAppSta
                 AppRoute::Evening => EditionKind::Gn,
                 _ => EditionKind::Gm,
             };
-            spawn_reply_job_permission(job_id, request_id, decision, kind);
+            let date = current_briefing_date(state, kind).unwrap_or_default();
+            spawn_reply_job_permission(job_id, request_id, decision, kind, date);
         }
         BriefingAction::CloseIdea { entry_id, revision } => {
             let kind = match state.route {
@@ -701,18 +901,24 @@ fn execute_briefing_action(action: BriefingAction, state: &mut GoodMorningAppSta
 fn execute_chat_action(action: ChatAction, state: &mut GoodMorningAppState, tx: &mut Tx) {
     match action {
         ChatAction::SelectChat(chat_id) => {
+            cancel_chat_polling();
             if state.route == AppRoute::Chat {
                 push_route_url(tx, AppRoute::Chat, None, Some(&chat_id), None);
             }
             spawn_fetch_chat_detail(chat_id, state.chat.history_limit);
         }
         ChatAction::StartNewChat => {
+            cancel_chat_polling();
             if state.route == AppRoute::Chat {
                 push_route_url(tx, AppRoute::Chat, None, None, None);
             }
-            with_host(|h| h.chat_poll_id = None);
         }
         ChatAction::LoadOlderMessages { chat_id, limit } => {
+            with_host(|h| {
+                if h.chat_poll_id.as_deref() == Some(chat_id.as_str()) {
+                    h.chat_poll_limit = limit;
+                }
+            });
             spawn_fetch_chat_detail(chat_id, limit);
         }
         ChatAction::SendMessage {
@@ -728,7 +934,16 @@ fn execute_chat_action(action: ChatAction, state: &mut GoodMorningAppState, tx: 
                 ChatMode::Secretary
             };
             let page_token = state.chat.page_token.clone();
-            spawn_send_chat_message(chat_id, turn_id, mode, text, attachment_ids, page_token);
+            let limit = state.chat.history_limit;
+            spawn_send_chat_message(
+                chat_id,
+                turn_id,
+                mode,
+                text,
+                attachment_ids,
+                page_token,
+                limit,
+            );
         }
         ChatAction::SubmitFormReply {
             chat_id,
@@ -781,36 +996,70 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
     };
     let client = build_client();
     spawn_local(async move {
-        match client.bootstrap(page.as_deref()).await {
+        let fetched = match browser::take_prefetched_bootstrap(page.as_deref()).await {
+            Some(prefetched) => prefetched,
+            None => client.bootstrap(page.as_deref()).await,
+        };
+        match fetched {
             Ok(resp) => {
                 let csrf = (!resp.csrf.trim().is_empty()).then(|| resp.csrf.clone());
-                let scope = resp.workspace_scope.clone();
-                with_host(|h| {
+                let new_scope = resp.workspace_scope.clone();
+
+                // Account-isolation guard: if a bootstrap retry/refresh ever returns a different
+                // `workspace_scope` than the previously loaded account, reload the page cleanly
+                // BEFORE applying or writing storage so Account A's drafts/chat/briefings never
+                // leak into Account B!
+                let account_changed = with_host(|h| {
+                    let changed = h.bootstrap_loaded
+                        && !h.workspace_scope.is_empty()
+                        && !new_scope.is_empty()
+                        && h.workspace_scope != new_scope;
+                    if changed {
+                        h.offline_cache.clear();
+                        h.preview_poll_job = None;
+                        h.queued_briefing = None;
+                        h.chat_poll_id = None;
+                        return true;
+                    }
                     if let Some(token) = csrf {
                         h.csrf = Some(token);
                     }
-                    h.workspace_scope = scope.clone();
+                    h.workspace_scope = new_scope.clone();
                     h.bootstrap_loaded = true;
+                    false
                 });
-                let saved_ws = browser::load_workspace_state(&scope);
-                let initial_loc = with_host(|h| h.initial_loc.clone());
+                if account_changed {
+                    browser::reload_page();
+                    return;
+                }
+
+                let saved_ws = browser::load_workspace_state(&new_scope);
+                let live_loc = current_web_location();
+                let hosted_push_capable = resp.gateway.hosted && resp.gateway.push.enabled;
 
                 handle.update_if(move |state, tx| {
                     state.apply_bootstrap(resp);
+                    // Reflect actual per-browser push subscription state rather than server-wide
+                    // VAPID availability (`sync_actual_push_subscription` resolves real state).
+                    state.settings.push_enabled = false;
+                    state.settings.confirmed_push_enabled = false;
+                    ensure_active_style_fonts(state);
                     if let Some(ws) = saved_ws {
                         if state.chat.composer.text.is_empty() && !ws.composer_draft.is_empty() {
                             state.chat.composer = rune::TextEdit::new(ws.composer_draft);
                         }
-                        if state.chat.active_chat_id.is_none() && initial_loc.chat_id.is_none() {
+                        if state.chat.active_chat_id.is_none() && live_loc.chat_id.is_none() {
                             state.chat.active_chat_id = ws.active_chat_id;
                         }
                     }
 
                     if load_active_route {
-                        load_route_data_after_bootstrap(state, &initial_loc);
+                        load_route_data_after_bootstrap(state, &live_loc);
                     }
-                    // Also check background activity badge once without polling when idle.
                     spawn_fetch_activity();
+                    if hosted_push_capable {
+                        spawn_sync_push_subscription();
+                    }
                     browser::record_metric_mark("bootstrap_ready");
                     tx.instant();
                     true
@@ -826,35 +1075,48 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
     });
 }
 
-fn load_route_data_after_bootstrap(
-    state: &mut GoodMorningAppState,
-    initial_loc: &ParsedWebLocation,
-) {
+fn spawn_sync_push_subscription() {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    spawn_local(async move {
+        let subscribed = browser::is_push_subscribed().await;
+        handle.update_if(move |state, _tx| {
+            if !state.settings.push_pending {
+                state.settings.push_enabled = subscribed;
+                state.settings.confirmed_push_enabled = subscribed;
+            }
+            true
+        });
+    });
+}
+
+fn load_route_data_after_bootstrap(state: &mut GoodMorningAppState, live_loc: &ParsedWebLocation) {
     match state.route {
         AppRoute::Morning => {
-            spawn_fetch_edition(initial_loc.edition_date.clone(), EditionKind::Gm, state);
+            spawn_fetch_edition(live_loc.edition_date.clone(), EditionKind::Gm, state);
         }
         AppRoute::Evening => {
-            spawn_fetch_edition(initial_loc.edition_date.clone(), EditionKind::Gn, state);
+            spawn_fetch_edition(live_loc.edition_date.clone(), EditionKind::Gn, state);
         }
         AppRoute::Offline(kind) => spawn_fetch_offline(kind),
         AppRoute::Schedule => {
-            let mode = initial_loc
+            let mode = live_loc
                 .schedule_mode
                 .unwrap_or_else(|| state.schedule.requested_mode());
-            let offset = initial_loc.schedule_offset.unwrap_or(0);
+            let offset = live_loc.schedule_offset.unwrap_or(0);
             state.schedule.mode = mode;
             spawn_fetch_schedule(mode, offset, state);
         }
         AppRoute::Chat => {
-            let target_chat = initial_loc
+            let target_chat = live_loc
                 .chat_id
                 .clone()
                 .or_else(|| state.chat.active_chat_id.clone());
             spawn_fetch_chats(target_chat);
         }
         AppRoute::Letters => {
-            spawn_fetch_letters(initial_loc.letter_week.clone());
+            spawn_fetch_letters(live_loc.letter_week.clone());
         }
         AppRoute::AboutMe => {
             spawn_fetch_about_me();
@@ -883,6 +1145,7 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
     let Some(handle) = current_handle() else {
         return;
     };
+    cancel_preview_polling_for(kind);
     let seq = with_host(|h| {
         h.edition_seq = h.edition_seq.wrapping_add(1);
         h.edition_seq
@@ -901,28 +1164,18 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
                         )
                     })
                     .and_then(|j| j.id.clone());
+                let resp_date = resp.date.clone();
                 handle.update_if(move |state, tx| {
                     if with_host(|h| h.edition_seq != seq) {
                         return false;
                     }
                     state.apply_edition(resp);
-                    with_host(|h| match kind {
-                        EditionKind::Gm => h.morning_loaded = true,
-                        EditionKind::Gn => h.evening_loaded = true,
-                    });
                     sync_briefing_media(state, kind);
                     if let Some(job_id) = active_job_id {
-                        with_host(|h| h.preview_poll_job = Some((job_id.clone(), kind, 0)));
-                        spawn_fetch_preview(job_id, kind, -1);
+                        cancel_queue_polling_for(kind);
+                        start_preview_polling(job_id, kind, resp_date, -1);
                     } else {
-                        with_host(|h| {
-                            if h.preview_poll_job
-                                .as_ref()
-                                .is_some_and(|(_, k, _)| *k == kind)
-                            {
-                                h.preview_poll_job = None;
-                            }
-                        });
+                        cancel_preview_polling_for(kind);
                     }
                     browser::record_metric_mark("route_data_ready");
                     tx.instant();
@@ -953,7 +1206,30 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
     });
 }
 
-fn spawn_fetch_preview(job_id: String, kind: EditionKind, after: i32) {
+fn start_preview_polling(job_id: String, kind: EditionKind, date: String, after: i32) {
+    let epoch = with_host(|h| {
+        h.preview_poll_gen = h.preview_poll_gen.wrapping_add(1);
+        let epoch = h.preview_poll_gen;
+        h.preview_poll_job = Some(PreviewPollState {
+            job_id: job_id.clone(),
+            kind,
+            date: date.clone(),
+            after: after.max(0) as usize,
+            epoch,
+        });
+        h.preview_poll_scheduled = false;
+        epoch
+    });
+    spawn_fetch_preview(job_id, kind, date, after, epoch);
+}
+
+fn spawn_fetch_preview(
+    job_id: String,
+    kind: EditionKind,
+    target_date: String,
+    after: i32,
+    epoch: u64,
+) {
     let Some(handle) = current_handle() else {
         return;
     };
@@ -962,6 +1238,30 @@ fn spawn_fetch_preview(job_id: String, kind: EditionKind, after: i32) {
         let preview_res = client.preview(&job_id, after).await;
         let status_res = client.job_status(&job_id).await;
         handle.update_if(move |state, _tx| {
+            // Stale guard: drop response if another job, date, or poll generation superseded this one.
+            let still_current = with_host(|h| {
+                h.preview_poll_job.as_ref().is_some_and(|p| {
+                    p.epoch == epoch
+                        && p.job_id == job_id
+                        && p.kind == kind
+                        && p.date == target_date
+                })
+            });
+            if !still_current {
+                return false;
+            }
+            let current_view_date = match kind {
+                EditionKind::Gm => state.morning.date().to_string(),
+                EditionKind::Gn => state.evening.date().to_string(),
+            };
+            if !target_date.is_empty()
+                && !current_view_date.is_empty()
+                && current_view_date != target_date
+            {
+                cancel_preview_polling_for(kind);
+                return false;
+            }
+
             let mut still_active = false;
             let mut finished_ready = false;
             let mut next_after = after.max(0) as usize;
@@ -974,38 +1274,71 @@ fn spawn_fetch_preview(job_id: String, kind: EditionKind, after: i32) {
                 let st = preview.job.state.as_str();
                 still_active = matches!(st, "starting" | "running" | "preflight" | "waiting");
                 finished_ready = st == "ready" || st == "complete";
-                state.apply_preview(preview);
+
+                let target = match kind {
+                    EditionKind::Gm => &mut state.morning,
+                    EditionKind::Gn => &mut state.evening,
+                };
+                // Merge incremental (`after >= 0`) deltas into the existing LivePreview instead of
+                // overwriting full sections with `sections: None`.
+                if after >= 0
+                    && preview.sections.is_none()
+                    && let BriefingSource::LivePreview(existing) = &mut target.source
+                    && existing.job.id.as_deref() == Some(job_id.as_str())
+                {
+                    existing.apply_preview_update(preview);
+                    target.sync_checkin_draft();
+                    target.sync_job_forms();
+                } else {
+                    state.apply_preview(preview);
+                }
                 sync_briefing_media(state, kind);
             } else if let Ok(job) = status_res {
                 let st = job.state.as_str();
                 still_active = matches!(st, "starting" | "running" | "preflight" | "waiting");
                 finished_ready = st == "ready" || st == "complete";
-                let date = job.date.clone().unwrap_or_default();
+                let date = job.date.clone().unwrap_or_else(|| target_date.clone());
                 let target = match kind {
                     EditionKind::Gm => &mut state.morning,
                     EditionKind::Gn => &mut state.evening,
                 };
-                target.set_source(BriefingSource::WaitingRoom {
-                    kind,
-                    date,
-                    job: Some(Box::new(job)),
-                    queued_position: None,
-                    queued_depth: None,
-                    can_generate: false,
-                });
+                if !matches!(target.source, BriefingSource::LivePreview(_)) {
+                    target.set_source(BriefingSource::WaitingRoom {
+                        kind,
+                        date,
+                        job: Some(Box::new(job)),
+                        queued_position: None,
+                        queued_depth: None,
+                        can_generate: false,
+                    });
+                }
             } else if let Err(err) = preview_res {
                 state.apply_api_error(&err);
+                if !is_terminal_poll_error(&err) {
+                    // Transient network/5xx failure: keep polling this job after backoff.
+                    maybe_schedule_preview_poll();
+                    return true;
+                }
+                cancel_preview_polling_for(kind);
+                return true;
             }
 
             if finished_ready {
-                with_host(|h| h.preview_poll_job = None);
+                cancel_preview_polling_for(kind);
                 browser::notify_service_worker_refresh_offline();
-                spawn_fetch_edition(None, kind, state);
+                let refresh_date = (!target_date.is_empty()).then_some(target_date);
+                spawn_fetch_edition(refresh_date, kind, state);
             } else if still_active {
-                with_host(|h| h.preview_poll_job = Some((job_id, kind, next_after)));
+                with_host(|h| {
+                    if let Some(p) = h.preview_poll_job.as_mut()
+                        && p.epoch == epoch
+                    {
+                        p.after = next_after;
+                    }
+                });
                 maybe_schedule_preview_poll();
             } else {
-                with_host(|h| h.preview_poll_job = None);
+                cancel_preview_polling_for(kind);
             }
             true
         });
@@ -1031,9 +1364,154 @@ fn maybe_schedule_preview_poll() {
             }
             h.preview_poll_job.clone()
         });
-        if let Some((job_id, kind, after)) = next {
-            spawn_fetch_preview(job_id, kind, after as i32);
+        if let Some(poll) = next {
+            spawn_fetch_preview(
+                poll.job_id,
+                poll.kind,
+                poll.date,
+                poll.after as i32,
+                poll.epoch,
+            );
         }
+    });
+}
+
+fn start_queued_briefing_polling(date: String, kind: EditionKind) {
+    with_host(|h| {
+        h.queue_poll_gen = h.queue_poll_gen.wrapping_add(1);
+        let epoch = h.queue_poll_gen;
+        h.queued_briefing = Some(QueuedBriefingPoll {
+            date: date.clone(),
+            kind,
+            epoch,
+        });
+        h.queue_poll_scheduled = false;
+    });
+    maybe_schedule_queue_poll();
+}
+
+fn maybe_schedule_queue_poll() {
+    let should_schedule = with_host(|h| {
+        if !h.visible || h.queue_poll_scheduled || h.queued_briefing.is_none() {
+            return false;
+        }
+        h.queue_poll_scheduled = true;
+        true
+    });
+    if !should_schedule {
+        return;
+    }
+    browser::set_timeout(QUEUE_POLL_MS, || {
+        let next = with_host(|h| {
+            h.queue_poll_scheduled = false;
+            if !h.visible {
+                return None;
+            }
+            h.queued_briefing.clone()
+        });
+        if let Some(poll) = next {
+            spawn_poll_queued_briefing(poll);
+        }
+    });
+}
+
+fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        let queue_res = client.get_queue().await;
+        let edition_res = client.edition(&poll.date, poll.kind).await;
+        handle.update_if(move |state, _tx| {
+            let still_current = with_host(|h| {
+                h.queued_briefing
+                    .as_ref()
+                    .is_some_and(|q| q.epoch == poll.epoch && q.kind == poll.kind)
+            });
+            if !still_current {
+                return false;
+            }
+
+            // First check whether the edition already started a job or completed.
+            if let Ok(resp) = edition_res {
+                let active_job_id = resp
+                    .status
+                    .as_ref()
+                    .filter(|j| {
+                        matches!(
+                            j.state.as_str(),
+                            "starting" | "running" | "preflight" | "waiting"
+                        )
+                    })
+                    .and_then(|j| j.id.clone());
+                if let Some(job_id) = active_job_id {
+                    cancel_queue_polling_for(poll.kind);
+                    let resp_date = resp.date.clone();
+                    state.apply_edition(resp);
+                    start_preview_polling(job_id, poll.kind, resp_date, -1);
+                    return true;
+                }
+                if !resp.missing {
+                    cancel_queue_polling_for(poll.kind);
+                    state.apply_edition(resp);
+                    sync_briefing_media(state, poll.kind);
+                    return true;
+                }
+            }
+
+            match queue_res {
+                Ok(queue_resp) => {
+                    let mine = queue_resp.queue.iter().find(|item| {
+                        item.work == "generate"
+                            && item.date.as_deref() == Some(poll.date.as_str())
+                            && item.edition == Some(poll.kind)
+                    });
+                    if let Some(entry) = mine {
+                        let target = match poll.kind {
+                            EditionKind::Gm => &mut state.morning,
+                            EditionKind::Gn => &mut state.evening,
+                        };
+                        target.set_source(BriefingSource::WaitingRoom {
+                            kind: poll.kind,
+                            date: poll.date.clone(),
+                            job: None,
+                            queued_position: Some(entry.position),
+                            queued_depth: Some(queue_resp.depth),
+                            can_generate: false,
+                        });
+                        maybe_schedule_queue_poll();
+                    } else {
+                        cancel_queue_polling_for(poll.kind);
+                        let target = match poll.kind {
+                            EditionKind::Gm => &mut state.morning,
+                            EditionKind::Gn => &mut state.evening,
+                        };
+                        target.set_source(BriefingSource::WaitingRoom {
+                            kind: poll.kind,
+                            date: poll.date.clone(),
+                            job: None,
+                            queued_position: None,
+                            queued_depth: None,
+                            can_generate: true,
+                        });
+                        target.toast = Some((
+                            "Your queued request expired. Please try again.".to_string(),
+                            gm_ui::widgets::BadgeTone::Warning,
+                        ));
+                    }
+                }
+                Err(err) => {
+                    state.apply_api_error(&err);
+                    if !is_terminal_poll_error(&err) {
+                        maybe_schedule_queue_poll();
+                    } else {
+                        cancel_queue_polling_for(poll.kind);
+                    }
+                }
+            }
+            true
+        });
     });
 }
 
@@ -1047,8 +1525,8 @@ fn spawn_generate_briefing(date: String, kind: EditionKind) {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
                     if let Some(job_id) = resp.job {
-                        with_host(|h| h.preview_poll_job = Some((job_id.clone(), kind, 0)));
-                        spawn_fetch_preview(job_id, kind, -1);
+                        cancel_queue_polling_for(kind);
+                        start_preview_polling(job_id, kind, date, -1);
                     } else if resp.queued {
                         let target = match kind {
                             EditionKind::Gm => &mut state.morning,
@@ -1056,12 +1534,13 @@ fn spawn_generate_briefing(date: String, kind: EditionKind) {
                         };
                         target.set_source(BriefingSource::WaitingRoom {
                             kind,
-                            date,
+                            date: date.clone(),
                             job: None,
                             queued_position: resp.position,
                             queued_depth: resp.depth,
                             can_generate: false,
                         });
+                        start_queued_briefing_polling(date, kind);
                     } else {
                         spawn_fetch_edition(Some(date), kind, state);
                     }
@@ -1088,16 +1567,31 @@ fn spawn_regenerate_briefing(req: BriefingRegenerateRequest) {
         return;
     };
     let kind = req.kind;
+    let date = req.date.clone();
     let client = build_client();
     spawn_local(async move {
         match client.regenerate_briefing(&req).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
                     if let Some(job_id) = resp.job {
-                        with_host(|h| h.preview_poll_job = Some((job_id.clone(), kind, 0)));
-                        spawn_fetch_preview(job_id, kind, -1);
+                        cancel_queue_polling_for(kind);
+                        start_preview_polling(job_id, kind, date, -1);
+                    } else if resp.queued {
+                        let target = match kind {
+                            EditionKind::Gm => &mut state.morning,
+                            EditionKind::Gn => &mut state.evening,
+                        };
+                        target.set_source(BriefingSource::WaitingRoom {
+                            kind,
+                            date: date.clone(),
+                            job: None,
+                            queued_position: resp.position,
+                            queued_depth: resp.depth,
+                            can_generate: false,
+                        });
+                        start_queued_briefing_polling(date, kind);
                     } else {
-                        spawn_fetch_edition(Some(req.date), kind, state);
+                        spawn_fetch_edition(Some(date), kind, state);
                     }
                     true
                 });
@@ -1117,7 +1611,7 @@ fn spawn_regenerate_briefing(req: BriefingRegenerateRequest) {
     });
 }
 
-fn spawn_recover_job(job_id: String, kind: EditionKind) {
+fn spawn_recover_job(job_id: String, kind: EditionKind, date: String) {
     let Some(handle) = current_handle() else {
         return;
     };
@@ -1126,8 +1620,7 @@ fn spawn_recover_job(job_id: String, kind: EditionKind) {
     spawn_local(async move {
         match client.recover_job(&job_id, &req_id).await {
             Ok(_) => {
-                with_host(|h| h.preview_poll_job = Some((job_id.clone(), kind, 0)));
-                spawn_fetch_preview(job_id, kind, -1);
+                start_preview_polling(job_id, kind, date, -1);
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
@@ -1149,6 +1642,7 @@ fn spawn_reply_job_form(
     request_id: String,
     answers: std::collections::BTreeMap<String, serde_json::Value>,
     kind: EditionKind,
+    date: String,
     is_checkin: bool,
 ) {
     let Some(handle) = current_handle() else {
@@ -1174,7 +1668,7 @@ fn spawn_reply_job_form(
                     }
                     true
                 });
-                spawn_fetch_preview(job_id, kind, -1);
+                start_preview_polling(job_id, kind, date, -1);
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
@@ -1200,6 +1694,7 @@ fn spawn_reply_job_permission(
     request_id: String,
     decision: gm_core::chat::PermissionDecision,
     kind: EditionKind,
+    date: String,
 ) {
     let Some(handle) = current_handle() else {
         return;
@@ -1219,7 +1714,7 @@ fn spawn_reply_job_permission(
                     target.on_permission_succeeded(&request_id);
                     true
                 });
-                spawn_fetch_preview(job_id, kind, -1);
+                start_preview_polling(job_id, kind, date, -1);
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
@@ -1291,6 +1786,7 @@ fn spawn_fetch_offline(kind: EditionKind) {
                 {
                     handle.update_if(move |state, tx| {
                         state.apply_offline(snapshot);
+                        ensure_active_style_fonts(state);
                         tx.instant();
                         true
                     });
@@ -1302,6 +1798,7 @@ fn spawn_fetch_offline(kind: EditionKind) {
                 });
                 handle.update_if(move |state, tx| {
                     state.apply_offline(snapshot);
+                    ensure_active_style_fonts(state);
                     browser::record_metric_mark("route_data_ready");
                     tx.instant();
                     true
@@ -1453,9 +1950,9 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
     let Some(handle) = current_handle() else {
         return;
     };
-    let seq = with_host(|h| {
+    let (seq, poll_gen) = with_host(|h| {
         h.chat_detail_seq = h.chat_detail_seq.wrapping_add(1);
-        h.chat_detail_seq
+        (h.chat_detail_seq, h.chat_poll_gen)
     });
     let client = build_client();
     spawn_local(async move {
@@ -1464,22 +1961,36 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                 let unread = detail.unread;
                 let detail_id = detail.chat.clone();
                 handle.update_if(move |state, tx| {
-                    if with_host(|h| h.chat_detail_seq != seq) {
+                    if with_host(|h| h.chat_detail_seq != seq || h.chat_poll_gen != poll_gen) {
                         return false;
                     }
-                    let applied = state.chat.apply_detail(detail);
+                    // Reject late response if user switched to another chat or started a new empty chat.
+                    if state.chat.active_chat_id.as_deref() != Some(detail_id.as_str()) {
+                        return false;
+                    }
+                    let applied = state.chat.set_detail(detail);
                     if applied {
                         sync_chat_thumbnails(state);
                         if unread {
                             spawn_mark_chat_seen(detail_id.clone());
                         }
+                        let active_limit = state.chat.history_limit;
                         if state.chat.turn_status.is_busy()
                             || matches!(state.chat.turn_status, ChatTurnStatus::Waiting { .. })
                         {
-                            with_host(|h| h.chat_poll_id = Some(detail_id));
+                            with_host(|h| {
+                                if h.chat_poll_gen == poll_gen {
+                                    h.chat_poll_id = Some(detail_id);
+                                    h.chat_poll_limit = active_limit;
+                                }
+                            });
                             maybe_schedule_chat_poll();
                         } else {
-                            with_host(|h| h.chat_poll_id = None);
+                            with_host(|h| {
+                                if h.chat_poll_gen == poll_gen {
+                                    h.chat_poll_id = None;
+                                }
+                            });
                         }
                     }
                     browser::record_metric_mark("route_data_ready");
@@ -1489,11 +2000,24 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
-                    if with_host(|h| h.chat_detail_seq != seq) {
+                    if with_host(|h| h.chat_detail_seq != seq || h.chat_poll_gen != poll_gen) {
                         return false;
                     }
                     state.apply_api_error(&err);
-                    state.chat.on_load_older_failed(err.to_string());
+                    if !is_terminal_poll_error(&err)
+                        && with_host(|h| {
+                            h.chat_poll_gen == poll_gen
+                                && h.chat_poll_id.as_deref() == Some(chat_id.as_str())
+                        })
+                    {
+                        // Transient network/5xx error during active turn polling: retry after delay.
+                        maybe_schedule_chat_poll();
+                    } else {
+                        state.chat.on_load_older_failed(err.to_string());
+                        if is_terminal_poll_error(&err) {
+                            cancel_chat_polling();
+                        }
+                    }
                     true
                 });
             }
@@ -1502,26 +2026,26 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
 }
 
 fn maybe_schedule_chat_poll() {
-    let should_schedule = with_host(|h| {
+    let scheduled = with_host(|h| {
         if !h.visible || h.chat_poll_scheduled || h.chat_poll_id.is_none() {
-            return false;
+            return None;
         }
         h.chat_poll_scheduled = true;
-        true
+        Some((h.chat_poll_gen, h.chat_poll_id.clone(), h.chat_poll_limit))
     });
-    if !should_schedule {
+    let Some((epoch, Some(_), _)) = scheduled else {
         return;
-    }
-    browser::set_timeout(CHAT_POLL_MS, || {
+    };
+    browser::set_timeout(CHAT_POLL_MS, move || {
         let next = with_host(|h| {
             h.chat_poll_scheduled = false;
-            if !h.visible {
+            if !h.visible || h.chat_poll_gen != epoch {
                 return None;
             }
-            h.chat_poll_id.clone()
+            h.chat_poll_id.clone().map(|cid| (cid, h.chat_poll_limit))
         });
-        if let Some(cid) = next {
-            spawn_fetch_chat_detail(cid, DEFAULT_CHAT_LIMIT);
+        if let Some((cid, limit)) = next {
+            spawn_fetch_chat_detail(cid, limit);
         }
     });
 }
@@ -1540,6 +2064,7 @@ fn spawn_send_chat_message(
     text: String,
     attachment_ids: Vec<String>,
     page_token: String,
+    limit: u32,
 ) {
     let Some(handle) = current_handle() else {
         return;
@@ -1577,7 +2102,12 @@ fn spawn_send_chat_message(
                     };
                     state.chat.on_send_succeeded(&receipt);
                     if let Some(cid) = target_chat {
-                        with_host(|h| h.chat_poll_id = Some(cid.clone()));
+                        with_host(|h| {
+                            h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+                            h.chat_poll_id = Some(cid.clone());
+                            h.chat_poll_limit = limit;
+                            h.chat_poll_scheduled = false;
+                        });
                         spawn_fetch_chats(Some(cid));
                         maybe_schedule_chat_poll();
                     }
@@ -1682,7 +2212,6 @@ fn spawn_claim_chat_setting(chat_id: String, seq: u64, setting: String, page: St
                         state
                             .chat
                             .on_setting_claim_succeeded(&chat_id, seq, "Done.");
-                        // Re-sync bootstrap so any changed language/theme/location applies live.
                         let page = state.route.bootstrap_page().map(str::to_string);
                         spawn_fetch_bootstrap(page, false);
                     } else {
@@ -1941,6 +2470,7 @@ fn spawn_save_appearance(appearance: gm_core::appearance::Appearance) {
             Ok(saved) => {
                 handle.update_if(move |state, _tx| {
                     state.apply_appearance_saved(saved);
+                    ensure_active_style_fonts(state);
                     true
                 });
             }
@@ -1965,11 +2495,18 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
             Ok(saved) => {
                 handle.update_if(move |state, _tx| {
                     state.apply_language_saved(saved.language);
-                    // Refresh current route content in the newly selected language so
-                    // server-localized headings/dates/weather strings match immediately.
+                    ensure_active_style_fonts(state);
+                    // Refresh current route content in the newly selected language while
+                    // preserving any currently viewed dated archive edition!
                     match state.route {
-                        AppRoute::Morning => spawn_fetch_edition(None, EditionKind::Gm, state),
-                        AppRoute::Evening => spawn_fetch_edition(None, EditionKind::Gn, state),
+                        AppRoute::Morning => {
+                            let date = current_briefing_date(state, EditionKind::Gm);
+                            spawn_fetch_edition(date, EditionKind::Gm, state);
+                        }
+                        AppRoute::Evening => {
+                            let date = current_briefing_date(state, EditionKind::Gn);
+                            spawn_fetch_edition(date, EditionKind::Gn, state);
+                        }
                         AppRoute::Schedule => {
                             let mode = state.schedule.requested_mode();
                             let offset = state.schedule.schedule.as_ref().map_or(0, |s| s.offset);
@@ -2011,7 +2548,7 @@ fn spawn_mark_release_seen(version: String) {
 }
 
 // ---------------------------------------------------------------------------
-// Lazy Active Desk APNG & Media Loading
+// Lazy Active Desk APNG & Single-Size Media Loading
 // ---------------------------------------------------------------------------
 
 fn route_needs_desk_apng(state: &GoodMorningAppState) -> bool {
@@ -2020,10 +2557,6 @@ fn route_needs_desk_apng(state: &GoodMorningAppState) -> bool {
         return false;
     }
     match state.route {
-        // Morning & Evening briefings display the active desk secretary right in the hero
-        // (and waiting room / live preview); Initialize shows it in the welcome card; Chat
-        // shows it when the desk/empty view is open. Only the active `(variant, is_night)`
-        // APNG is fetched — never inactive avatars or the opposite day/night variant.
         AppRoute::Initialize | AppRoute::Morning | AppRoute::Evening => true,
         AppRoute::Chat => {
             chats_loaded
@@ -2102,6 +2635,8 @@ fn sync_briefing_media(state: &mut GoodMorningAppState, kind: EditionKind) {
         EditionKind::Gm => &mut state.morning,
         EditionKind::Gn => &mut state.evening,
     };
+    // Fetch ONLY the preferred single image URL (`small_src` when present, else `src`) so we
+    // never download both a thumbnail and a full-size copy for the same story or cover.
     let mut urls: Vec<String> = Vec::new();
     for section in target.sections() {
         for block in &section.blocks {
@@ -2109,30 +2644,21 @@ fn sync_briefing_media(state: &mut GoodMorningAppState, kind: EditionKind) {
                 BriefingBlock::News(news) => {
                     for item in &news.stories {
                         if let Some(img) = item.image.as_ref() {
-                            if let Some(small) = img.small_src.as_deref() {
-                                urls.push(small.to_string());
-                            }
-                            urls.push(img.src.clone());
+                            urls.push(img.small_src.as_deref().unwrap_or(&img.src).to_string());
                         }
                     }
                 }
                 BriefingBlock::Episodes(episodes) => {
                     for item in &episodes.items {
                         if let Some(img) = item.image.as_ref() {
-                            if let Some(small) = img.small_src.as_deref() {
-                                urls.push(small.to_string());
-                            }
-                            urls.push(img.src.clone());
+                            urls.push(img.small_src.as_deref().unwrap_or(&img.src).to_string());
                         }
                     }
                 }
                 BriefingBlock::Deals(deals) => {
                     for item in &deals.items {
                         if let Some(img) = item.image.as_ref() {
-                            if let Some(small) = img.small_src.as_deref() {
-                                urls.push(small.to_string());
-                            }
-                            urls.push(img.src.clone());
+                            urls.push(img.small_src.as_deref().unwrap_or(&img.src).to_string());
                         }
                     }
                 }
@@ -2220,32 +2746,28 @@ fn flush_workspace_to_session_storage(state: &GoodMorningAppState) {
 
 fn sync_document_title_and_meta(state: &GoodMorningAppState) {
     let title = match (state.route, state.locale) {
-        (
-            AppRoute::Morning | AppRoute::Offline(EditionKind::Gm),
-            gm_core::appearance::Locale::En,
-        ) => "Morning briefing — GoodMorning",
-        (
-            AppRoute::Morning | AppRoute::Offline(EditionKind::Gm),
-            gm_core::appearance::Locale::ZhCn,
-        ) => "早间简报 — GoodMorning",
-        (
-            AppRoute::Evening | AppRoute::Offline(EditionKind::Gn),
-            gm_core::appearance::Locale::En,
-        ) => "Evening briefing — GoodMorning",
-        (
-            AppRoute::Evening | AppRoute::Offline(EditionKind::Gn),
-            gm_core::appearance::Locale::ZhCn,
-        ) => "晚间简报 — GoodMorning",
-        (AppRoute::Schedule, gm_core::appearance::Locale::En) => "Schedule — GoodMorning",
-        (AppRoute::Schedule, gm_core::appearance::Locale::ZhCn) => "日程 — GoodMorning",
-        (AppRoute::Chat, gm_core::appearance::Locale::En) => "Secretary — GoodMorning",
-        (AppRoute::Chat, gm_core::appearance::Locale::ZhCn) => "秘书 — GoodMorning",
-        (AppRoute::Letters, gm_core::appearance::Locale::En) => "Letters — GoodMorning",
-        (AppRoute::Letters, gm_core::appearance::Locale::ZhCn) => "每周来信 — GoodMorning",
-        (AppRoute::AboutMe, gm_core::appearance::Locale::En) => "About me — GoodMorning",
-        (AppRoute::AboutMe, gm_core::appearance::Locale::ZhCn) => "关于我 — GoodMorning",
-        (AppRoute::Initialize, gm_core::appearance::Locale::En) => "Initialize — GoodMorning",
-        (AppRoute::Initialize, gm_core::appearance::Locale::ZhCn) => "初始化秘书 — GoodMorning",
+        (AppRoute::Morning | AppRoute::Offline(EditionKind::Gm), Locale::En) => {
+            "Morning briefing — GoodMorning"
+        }
+        (AppRoute::Morning | AppRoute::Offline(EditionKind::Gm), Locale::ZhCn) => {
+            "早间简报 — GoodMorning"
+        }
+        (AppRoute::Evening | AppRoute::Offline(EditionKind::Gn), Locale::En) => {
+            "Evening briefing — GoodMorning"
+        }
+        (AppRoute::Evening | AppRoute::Offline(EditionKind::Gn), Locale::ZhCn) => {
+            "晚间简报 — GoodMorning"
+        }
+        (AppRoute::Schedule, Locale::En) => "Schedule — GoodMorning",
+        (AppRoute::Schedule, Locale::ZhCn) => "日程 — GoodMorning",
+        (AppRoute::Chat, Locale::En) => "Secretary — GoodMorning",
+        (AppRoute::Chat, Locale::ZhCn) => "秘书 — GoodMorning",
+        (AppRoute::Letters, Locale::En) => "Letters — GoodMorning",
+        (AppRoute::Letters, Locale::ZhCn) => "每周来信 — GoodMorning",
+        (AppRoute::AboutMe, Locale::En) => "About me — GoodMorning",
+        (AppRoute::AboutMe, Locale::ZhCn) => "关于我 — GoodMorning",
+        (AppRoute::Initialize, Locale::En) => "Initialize — GoodMorning",
+        (AppRoute::Initialize, Locale::ZhCn) => "初始化秘书 — GoodMorning",
     };
     let should_update = with_host(|h| {
         if h.last_title == title {

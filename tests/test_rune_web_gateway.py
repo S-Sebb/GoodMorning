@@ -1,0 +1,256 @@
+"""Hosted gateway and server tests for GoodMorning's additive Rune Web WASM shell."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import urlopen
+
+from support import TEMP_ROOT, GatewayFixture, start_server
+from test_briefing_web import GM
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from goodmorning.web import rune_app
+from goodmorning.web.briefing_server import BrowserApp
+
+
+def _create_fake_rune_dist(
+    root: Path, *, wasm_size: int = 4_500_000
+) -> tuple[str, bytes, bytes, bytes]:
+    """Stages a realistic synthetic `gm_web` bundle (including a > 4 MB WASM binary + .br/.gz sidecars)."""
+    bundle_hash = "a1b2c3d4e5f60718"
+    bundle_dir = root / bundle_hash
+    snippet_dir = bundle_dir / "snippets" / "rune-web-deadbeef" / "src"
+    snippet_dir.mkdir(parents=True)
+
+    # > 4 MB payload (exceeds Gateway.proxy's 4,000,000 B cap)
+    chunk = b"\x00asm\x01\x00\x00\x00" + bytes(range(256)) * 64
+    wasm_raw = (chunk * ((wasm_size // len(chunk)) + 1))[:wasm_size]
+    wasm_gz = gzip.compress(wasm_raw, compresslevel=6, mtime=0)
+    # Synthetic brotli sidecar payload (distinct bytes so tests confirm `.br` is served directly)
+    wasm_br = b"FAKE-BROTLI-WASM-" + hashlib.sha256(wasm_raw).digest()
+
+    (bundle_dir / "gm_web_bg.wasm").write_bytes(wasm_raw)
+    (bundle_dir / "gm_web_bg.wasm.gz").write_bytes(wasm_gz)
+    (bundle_dir / "gm_web_bg.wasm.br").write_bytes(wasm_br)
+    (bundle_dir / "gm_web.js").write_text(
+        "export default function init() {}\n", encoding="utf-8"
+    )
+    (bundle_dir / "gm_web.js.gz").write_bytes(
+        gzip.compress(b"export default function init() {}\n", mtime=0)
+    )
+    (snippet_dir / "helper.js").write_text(
+        "export const ok = true;\n", encoding="utf-8"
+    )
+    # Unhashed top-level file to verify it does NOT get `immutable` caching.
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {"bundle_hash": bundle_hash, "wasm": f"{bundle_hash}/gm_web_bg.wasm"}
+        ),
+        encoding="utf-8",
+    )
+    (root / "index.html").write_text(
+        '<!doctype html><html lang="en"><head>'
+        '<meta name="briefing-csrf" content="__GM_CSRF__" />'
+        '<meta name="gm-appearance" content="__GM_APPEARANCE__" />'
+        '<meta name="gm-default-route" content="__GM_DEFAULT_ROUTE__" />'
+        f'<link rel="preload" href="/rune-app/{bundle_hash}/gm_web_bg.wasm" as="fetch" crossorigin />'
+        "</head><body>Rune shell</body></html>",
+        encoding="utf-8",
+    )
+    return bundle_hash, wasm_raw, wasm_gz, wasm_br
+
+
+class RuneWebGatewayTests(GatewayFixture):
+    def setUp(self):
+        super().setUp()
+        self.dist_tmp = tempfile.TemporaryDirectory(
+            dir=TEMP_ROOT, prefix="gm-rune-dist-"
+        )
+        self.addCleanup(self.dist_tmp.cleanup)
+        self.dist_root = Path(self.dist_tmp.name)
+        (
+            self.bundle_hash,
+            self.wasm_raw,
+            self.wasm_gz,
+            self.wasm_br,
+        ) = _create_fake_rune_dist(self.dist_root)
+        env_patch = patch.dict(os.environ, {"GM_RUNE_APP_DIR": str(self.dist_root)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+    def test_unauthenticated_and_temporary_password_cannot_read_rune_app_assets(self):
+        wasm_path = f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm"
+        status, headers, _ = self.request(wasm_path)
+        self.assertEqual((status, headers["Location"]), (302, "/login"))
+
+        # Unauthenticated API bootstrap returns 401 JSON.
+        status, _, _ = self.request("/api/ui/bootstrap?page=gm")
+        self.assertEqual(status, 401)
+
+        # Signed in with temporary password must change password first.
+        self.login()
+        status, headers, _ = self.request(wasm_path)
+        self.assertEqual((status, headers["Location"]), (302, "/password"))
+        self.assertEqual(self.received, [])
+
+    def test_gateway_serves_over_4mb_wasm_directly_from_disk_precompressed_and_identity(
+        self,
+    ):
+        self.permanent()
+        wasm_path = f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm"
+
+        # 1. Brotli precompressed sidecar served directly from disk (no backend proxy hit!)
+        status, headers, body = self.request(
+            wasm_path, headers={"Accept-Encoding": "gzip, deflate, br"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/wasm")
+        self.assertEqual(headers.get("Content-Encoding"), "br")
+        self.assertEqual(headers.get("Vary"), "Accept-Encoding")
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertEqual(body, self.wasm_br)
+        etag_br = headers["ETag"]
+
+        # 2. ETag conditional request returns 304 without body.
+        status, headers, body = self.request(
+            wasm_path,
+            headers={"Accept-Encoding": "br", "If-None-Match": etag_br},
+        )
+        self.assertEqual((status, body), (304, b""))
+
+        # 3. Gzip precompressed sidecar when client accepts gzip only.
+        status, headers, body = self.request(
+            wasm_path, headers={"Accept-Encoding": "gzip"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        self.assertEqual(body, self.wasm_gz)
+        self.assertEqual(gzip.decompress(body), self.wasm_raw)
+
+        # 4. Identity (> 4 MB raw!) bypasses Gateway.proxy's 4,000,000 B cap cleanly.
+        status, headers, body = self.request(
+            wasm_path, headers={"Accept-Encoding": "identity"}
+        )
+        self.assertEqual(status, 200)
+        self.assertIsNone(headers.get("Content-Encoding"))
+        self.assertGreater(len(body), 4_000_000)
+        self.assertEqual(body, self.wasm_raw)
+
+        # 5. Nested snippets inside `<bundle_hash>/` are immutable; unhashed top-level `manifest.json` is `no-cache`.
+        status, headers, body = self.request(
+            f"/rune-app/{self.bundle_hash}/snippets/rune-web-deadbeef/src/helper.js",
+            headers={"Accept-Encoding": "identity"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertIn(b"export const ok = true;", body)
+
+        status, headers, _ = self.request(
+            "/rune-app/manifest.json", headers={"Accept-Encoding": "identity"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+
+        # None of the `/rune-app/` requests hit the per-user backend!
+        self.assertEqual(self.received, [])
+
+    def test_gateway_preserves_ui_rune_query_on_root_and_uses_header_not_body_sniffing(
+        self,
+    ):
+        self.permanent()
+        # Verify `/` preserves `?ui=rune` when Gateway.proxy maps `/` -> `/gm`.
+        status, _, _ = self.request("/?ui=rune")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.received[-1][0], "/gm?ui=rune")
+
+        # Real backend serving Rune shell with `X-GoodMorning-Rune-Shell: 1`:
+        # Gateway must strip the internal marker, stamp the gateway session CSRF, and send RUNE_SHELL_CSP.
+        runtime = self.root / "alice-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        real_backend = start_server(
+            app, gateway_key=self.key, public_origins=("https://gm.example.test",)
+        )
+        self.addCleanup(real_backend.server_close)
+        self.addCleanup(real_backend.shutdown)
+        (self.root / "backends.json").write_text(
+            json.dumps({self.id: {"port": real_backend.server_port, "key": self.key}}),
+            encoding="utf-8",
+        )
+
+        status, headers, body = self.request("/?ui=rune")
+        self.assertEqual(status, 200)
+        self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
+        self.assertEqual(headers["Content-Security-Policy"], rune_app.RUNE_SHELL_CSP)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        html_text = body.decode("utf-8")
+        self.assertIn(f'name="briefing-csrf" content="{self.csrf}"', html_text)
+        self.assertIn('name="gm-default-route" content="/gm"', html_text)
+
+    def test_offline_route_stays_legacy_html_under_gm_ui_rune_unless_explicit_query(
+        self,
+    ):
+        runtime = self.root / "local-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        daily = runtime / "daily"
+        daily.mkdir()
+        (daily / "2026-10-13.gm.json").write_text(GM, encoding="utf-8")
+        app = BrowserApp(runtime, now=lambda: datetime(2026, 10, 13, 10, 0, tzinfo=UTC))
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        with patch.dict(os.environ, {"GM_UI": "rune"}):
+            # Regular `/gm` uses Rune shell under GM_UI=rune.
+            with urlopen(base + "/gm") as resp:
+                self.assertIn(b"Rune shell", resp.read())
+            # `/offline/gm` stays self-contained legacy HTML under GM_UI=rune.
+            with urlopen(base + "/offline/gm") as resp:
+                offline_body = resp.read()
+                self.assertNotIn(b"Rune shell", offline_body)
+            # Explicit `?ui=rune` still opts in.
+            with urlopen(base + "/offline/gm?ui=rune") as resp:
+                self.assertIn(b"Rune shell", resp.read())
+
+    def test_gateway_logout_requires_valid_csrf_and_invalidates_session(self):
+        self.permanent()
+        # Missing / invalid CSRF must be rejected.
+        status, _, _ = self.request(
+            "/api/auth/logout",
+            {},
+            headers={"X-Briefing-CSRF": "wrong-token"},
+        )
+        self.assertEqual(status, 403)
+        # Session is still valid.
+        status, _, _ = self.request("/gm")
+        self.assertEqual(status, 200)
+
+        # Valid CSRF logs out cleanly and clears session cookie.
+        status, headers, _ = self.request("/api/auth/logout", {})
+        self.assertEqual(status, 200)
+        self.assertIn("Max-Age=0", headers.get("Set-Cookie", ""))
+        # Old cookie is now rejected.
+        status, headers, _ = self.request("/gm")
+        self.assertEqual((status, headers["Location"]), (302, "/login"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 //! Pure-Rust URL parsing, deep-link resolution, and History URL formatting for `gm_web`.
 //!
-//! Kept platform-independent so all route, deep-link, and query-preservation rules are directly
-//! unit-testable on host Linux as well as inside `wasm32-unknown-unknown`.
+//! Kept platform-independent so all route, deep-link, auth-route, and query-preservation rules
+//! are directly unit-testable on host Linux as well as inside `wasm32-unknown-unknown`.
 
 use gm_core::appearance::{AppRoute, EditionKind};
 use gm_core::format::{validate_hex32_id, validate_iso_date};
@@ -78,10 +78,28 @@ fn find_query_param<'a>(search: &'a str, key: &str) -> Option<&'a str> {
 
 /// Parses GoodMorning's browser pathname and search query into a [`ParsedWebLocation`].
 pub fn parse_web_location(pathname: &str, search: &str) -> ParsedWebLocation {
+    parse_web_location_with_default(pathname, search, None)
+}
+
+/// Parses GoodMorning's browser pathname and search query, applying `default_route_hint` (from
+/// `<meta name="gm-default-route">`, e.g. `"/gn"` or `"/chat"` on hosted subdomains) when the
+/// browser pathname is `/` or `/index.html`.
+pub fn parse_web_location_with_default(
+    pathname: &str,
+    search: &str,
+    default_route_hint: Option<&str>,
+) -> ParsedWebLocation {
     let query = search.strip_prefix('?').unwrap_or(search);
     let preserve_ui_rune = find_query_param(query, "ui") == Some("rune");
     let preserve_cpu = find_query_param(query, "cpu") == Some("1");
-    let clean = pathname.strip_suffix(".html").unwrap_or(pathname);
+    let raw_clean = pathname.strip_suffix(".html").unwrap_or(pathname);
+    let clean = if matches!(raw_clean, "" | "/" | "/index")
+        && let Some(hint) = default_route_hint.filter(|h| h.starts_with('/'))
+    {
+        hint.strip_suffix(".html").unwrap_or(hint)
+    } else {
+        raw_clean
+    };
 
     let mut parsed = ParsedWebLocation {
         preserve_ui_rune,
@@ -239,10 +257,15 @@ pub fn format_web_url(
     }
 }
 
-/// Validates a same-origin auth route accepted by GoodMorning's web host (`/login`, `/password`,
-/// `/change-password`, `/logout`).
-pub fn is_allowed_web_auth_route(path: &str) -> bool {
-    gm_app::is_safe_auth_route(path) || path == "/password"
+/// Validates and normalizes a same-origin auth route for GoodMorning's hosted gateway.
+/// Maps `gm_app`'s `"/change-password"` to GoodMorning's actual gateway route `"/password"`.
+pub fn normalize_web_auth_route(path: &str) -> Option<&'static str> {
+    match path {
+        "/login" => Some("/login"),
+        "/password" | "/change-password" => Some("/password"),
+        "/logout" => Some("/logout"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +275,14 @@ mod tests {
     #[test]
     fn parses_all_goodmorning_routes_and_deep_links() {
         assert_eq!(parse_web_location("/", "").route, AppRoute::Morning);
+        assert_eq!(
+            parse_web_location_with_default("/", "?ui=rune", Some("/gn")).route,
+            AppRoute::Evening
+        );
+        assert_eq!(
+            parse_web_location_with_default("/index.html", "?ui=rune", Some("/chat")).route,
+            AppRoute::Chat
+        );
         assert_eq!(
             parse_web_location("/gm", "?ui=rune&cpu=1"),
             ParsedWebLocation {
@@ -352,12 +383,15 @@ mod tests {
     }
 
     #[test]
-    fn auth_route_allowlist() {
-        assert!(is_allowed_web_auth_route("/login"));
-        assert!(is_allowed_web_auth_route("/password"));
-        assert!(is_allowed_web_auth_route("/change-password"));
-        assert!(is_allowed_web_auth_route("/logout"));
-        assert!(!is_allowed_web_auth_route("https://evil.example/login"));
-        assert!(!is_allowed_web_auth_route("//evil.example"));
+    fn auth_route_normalization() {
+        assert_eq!(normalize_web_auth_route("/login"), Some("/login"));
+        assert_eq!(normalize_web_auth_route("/password"), Some("/password"));
+        assert_eq!(
+            normalize_web_auth_route("/change-password"),
+            Some("/password")
+        );
+        assert_eq!(normalize_web_auth_route("/logout"), Some("/logout"));
+        assert_eq!(normalize_web_auth_route("https://evil.example/login"), None);
+        assert_eq!(normalize_web_auth_route("//evil.example"), None);
     }
 }

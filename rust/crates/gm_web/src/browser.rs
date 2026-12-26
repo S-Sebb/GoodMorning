@@ -1,11 +1,13 @@
-//! Browser-only DOM, storage, ETag fetch, APNG raw-byte fetch, Service Worker, and PushManager
-//! interop helpers for `gm_web` (`wasm32-unknown-unknown`, zero JSPI).
+//! Browser-only DOM, storage, prefetched bootstrap, ETag fetch, APNG raw-byte fetch,
+//! Service Worker, and PushManager interop helpers for `gm_web` (`wasm32-unknown-unknown`,
+//! zero JSPI).
 
 #![cfg(target_arch = "wasm32")]
 
 use gm_core::appearance::{APPEARANCE_COOKIE_NAME, Appearance, EditionKind, Locale};
+use gm_core::bootstrap::BootstrapResponse;
 use gm_core::briefing::OfflineSnapshotResponse;
-use gm_core::client::{ApiError, is_json_content_type};
+use gm_core::client::{ApiError, HttpResponse, is_json_content_type, parse_json_response};
 use gm_core::format::{TemperatureUnit, validate_same_origin_api_path};
 use gm_core::schedule::ScheduleMode;
 use js_sys::futures::JsFuture;
@@ -119,6 +121,40 @@ pub fn read_initial_appearance() -> Option<Appearance> {
         }
     }
     None
+}
+
+/// Reads the initial locale from `<html lang="...">` so offline or zh-CN pages start localized
+/// immediately before bootstrap completes.
+pub fn read_initial_locale() -> Locale {
+    let Some(lang) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+        .and_then(|el| el.get_attribute("lang"))
+    else {
+        return Locale::En;
+    };
+    let trimmed = lang.trim();
+    if trimmed.eq_ignore_ascii_case("zh-cn") || trimmed.eq_ignore_ascii_case("zh") {
+        Locale::ZhCn
+    } else {
+        Locale::En
+    }
+}
+
+/// Reads `<meta name="gm-default-route" content="...">` stamped by GoodMorning's server when `/`
+/// maps to a hostname-specific default route (`/gm`, `/gn`, or `/chat`).
+pub fn read_default_route_hint() -> Option<String> {
+    let doc = web_sys::window()?.document()?;
+    let meta = doc
+        .query_selector(r#"meta[name="gm-default-route"]"#)
+        .ok()??;
+    let content = meta.get_attribute("content")?;
+    let trimmed = content.trim();
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
 /// Reads `window.location.pathname` and `window.location.search`.
@@ -317,6 +353,78 @@ fn call_bridge_method(method: &str, args: &[JsValue]) -> Option<JsValue> {
     func.apply(&bridge, &js_args).ok()
 }
 
+/// Consumes the parallel `GET /api/ui/bootstrap?page=...` Promise started by `gm_web_bridge.js`
+/// while WASM was downloading and instantiating, if available for `expected_page`.
+pub async fn take_prefetched_bootstrap(
+    expected_page: Option<&str>,
+) -> Option<Result<BootstrapResponse, ApiError>> {
+    let ret = call_bridge_method(
+        "takePrefetchedBootstrap",
+        &[expected_page.map_or(JsValue::NULL, JsValue::from_str)],
+    )?;
+    if ret.is_null() || ret.is_undefined() {
+        return None;
+    }
+    let promise: js_sys::Promise = ret.dyn_into().ok()?;
+    let val = match JsFuture::from(promise).await {
+        Ok(v) => v,
+        Err(e) => return Some(Err(ApiError::Network(format!("prefetch failed: {e:?}")))),
+    };
+    if let Ok(err) = js_sys::Reflect::get(&val, &JsValue::from_str("error"))
+        && let Some(msg) = err.as_string()
+    {
+        return Some(Err(ApiError::Network(msg)));
+    }
+    let status = js_sys::Reflect::get(&val, &JsValue::from_str("status"))
+        .ok()
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as u16;
+    if status == 0 {
+        return None;
+    }
+    let content_type = js_sys::Reflect::get(&val, &JsValue::from_str("contentType"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .filter(|s| !s.is_empty());
+    let retry_after = js_sys::Reflect::get(&val, &JsValue::from_str("retryAfter"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let body = js_sys::Reflect::get(&val, &JsValue::from_str("body"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    if (200..300).contains(&status) {
+        let ct = content_type.as_deref().unwrap_or("");
+        if !is_json_content_type(ct) {
+            return Some(Err(ApiError::Decode(format!(
+                "Expected application/json response, got '{ct}'"
+            ))));
+        }
+    }
+    Some(parse_json_response(HttpResponse {
+        status,
+        content_type,
+        retry_after,
+        body,
+    }))
+}
+
+/// Checks whether THIS browser currently holds an active Service Worker `PushSubscription`.
+pub async fn is_push_subscribed() -> bool {
+    let Some(ret) = call_bridge_method("isPushSubscribed", &[]) else {
+        return false;
+    };
+    let Ok(promise) = ret.dyn_into::<js_sys::Promise>() else {
+        return false;
+    };
+    JsFuture::from(promise)
+        .await
+        .ok()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 /// Opens the hidden `<input id="gm-file-input" type="file">` picker in the host shell.
 pub fn trigger_file_picker() {
     if call_bridge_method("triggerFilePicker", &[]).is_some() {
@@ -366,25 +474,41 @@ pub async fn toggle_push_notifications(
     Ok(val.as_bool().unwrap_or(enable))
 }
 
-/// Runs push/SW sign-out cleanup and navigates to `/logout` (or submits sign-out).
-pub async fn perform_sign_out(csrf: Option<&str>) {
-    if let Some(ret) =
-        call_bridge_method("signOut", &[csrf.map_or(JsValue::NULL, JsValue::from_str)])
-        && let Ok(promise) = ret.dyn_into::<js_sys::Promise>()
-    {
-        let _ = JsFuture::from(promise).await;
-        return;
-    }
-    navigate_same_origin_top("/logout");
+/// Runs CSRF-authenticated `POST /api/auth/logout`, clears local check-ins/push/offline caches,
+/// and navigates to `/login` only after server confirmation. Returns `Err(message)` on failure.
+pub async fn perform_sign_out(csrf: Option<&str>) -> Result<(), String> {
+    let Some(ret) = call_bridge_method("signOut", &[csrf.map_or(JsValue::NULL, JsValue::from_str)])
+    else {
+        return Err("Sign-out bridge unavailable. Reload and try again.".to_string());
+    };
+    let promise: js_sys::Promise = ret
+        .dyn_into()
+        .map_err(|_| "Unexpected sign-out bridge return value".to_string())?;
+    JsFuture::from(promise).await.map(|_| ()).map_err(|e| {
+        e.as_string()
+            .or_else(|| {
+                js_sys::Reflect::get(&e, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|m| m.as_string())
+            })
+            .unwrap_or_else(|| "Sign-out failed. Please try again.".to_string())
+    })
 }
 
-/// Navigates the top-level browser window to a validated same-origin path (e.g. `/login`).
+/// Navigates the top-level browser window to a validated same-origin path (e.g. `/login`, `/password`).
 pub fn navigate_same_origin_top(path: &str) {
     if !path.starts_with('/') || path.starts_with("//") {
         return;
     }
     if let Some(window) = web_sys::window() {
         let _ = window.location().assign(path);
+    }
+}
+
+/// Reloads the current document cleanly (used when `workspace_scope` changes across accounts).
+pub fn reload_page() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().reload();
     }
 }
 
