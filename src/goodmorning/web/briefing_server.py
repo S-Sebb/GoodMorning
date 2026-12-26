@@ -2219,10 +2219,10 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if cache != "no-store"
                 else None
             )
-            if tag and encoded and etag is None:
+            if tag and encoded and not tag.startswith("W/"):
                 tag = tag[:-1] + '-gzip"'
             if tag and any(
-                value.strip().removeprefix("W/") in (tag, "*")
+                value.strip().removeprefix("W/") in (tag.removeprefix("W/"), "*")
                 for value in self.headers.get("If-None-Match", "").split(",")
             ):
                 status = 304
@@ -2261,6 +2261,27 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
+
+        def respond_offline_json(self, kind):
+            snapshot_data = ui_json.offline_json(app, kind)
+            owner = ui_json.local_owner_tag(app.runtime)
+            if snapshot_data is None:
+                return self.respond(
+                    {"error": "This briefing is being checked; try again shortly."},
+                    503,
+                    owner=owner,
+                )
+            encoded_body = json.dumps(snapshot_data).encode()
+            tag = '"' + hashlib.sha256(owner.encode() + encoded_body).hexdigest() + '"'
+            return self.respond(
+                encoded_body,
+                content_type="application/json",
+                compress=True,
+                cache="no-store",
+                vary="Accept, Accept-Encoding",
+                owner=owner,
+                etag=tag,
+            )
 
         def do_HEAD(self):
             self.do_GET()
@@ -2532,59 +2553,11 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     )
                 api_offline = re.fullmatch(r"/api/offline/(gm|gn)", path)
                 if api_offline:
-                    snapshot_data = ui_json.offline_json(app, api_offline[1])
-                    owner = ui_json.local_owner_tag(app.runtime)
-                    if snapshot_data is None:
-                        return self.respond(
-                            {
-                                "error": "This briefing is being checked; try again shortly."
-                            },
-                            503,
-                            owner=owner,
-                        )
-                    encoded_body = json.dumps(snapshot_data).encode()
-                    tag = (
-                        '"'
-                        + hashlib.sha256(owner.encode() + encoded_body).hexdigest()
-                        + '"'
-                    )
-                    return self.respond(
-                        encoded_body,
-                        content_type="application/json",
-                        compress=True,
-                        cache="no-store",
-                        vary="Accept, Accept-Encoding",
-                        owner=owner,
-                        etag=tag,
-                    )
+                    return self.respond_offline_json(api_offline[1])
                 offline = re.fullmatch(r"/offline/(gm|gn)", path)
                 if offline:
                     if ui_json.wants_json(parsed.query, self.headers):
-                        snapshot_data = ui_json.offline_json(app, offline[1])
-                        owner = ui_json.local_owner_tag(app.runtime)
-                        if snapshot_data is None:
-                            return self.respond(
-                                {
-                                    "error": "This briefing is being checked; try again shortly."
-                                },
-                                503,
-                                owner=owner,
-                            )
-                        encoded_body = json.dumps(snapshot_data).encode()
-                        tag = (
-                            '"'
-                            + hashlib.sha256(owner.encode() + encoded_body).hexdigest()
-                            + '"'
-                        )
-                        return self.respond(
-                            encoded_body,
-                            content_type="application/json",
-                            compress=True,
-                            cache="no-store",
-                            vary="Accept, Accept-Encoding",
-                            owner=owner,
-                            etag=tag,
-                        )
+                        return self.respond_offline_json(offline[1])
                     page = app.offline_page(offline[1])
                     if page is None:
                         return self.respond(

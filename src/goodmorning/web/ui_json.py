@@ -87,36 +87,57 @@ def parse_format_param(query):
 
 
 def prefers_json(accept_header):
-    """True when the HTTP Accept header explicitly prefers application/json over text/html.
+    """True when the HTTP Accept header prefers application/json over text/html.
 
-    Bare wildcards (*/*) return False so default browser fetch() keeps its legacy behavior.
+    Resolves effective quality for both media types by RFC 9110 specificity
+    (exact > type/* > */*) and keeps legacy HTML defaults on ties and bare */*.
     """
     if not accept_header or not isinstance(accept_header, str):
         return False
-    json_q = 0.0
-    html_q = 0.0
+    json_best = (0, 0.0)
+    html_best = (0, 0.0)
     for part in accept_header.split(","):
         piece = part.strip()
         if not piece:
             continue
         segments = [seg.strip() for seg in piece.split(";")]
         media = segments[0].lower()
+        if "/" not in media:
+            continue
         q = 1.0
+        valid_q = True
         for param in segments[1:]:
             if param.lower().startswith("q="):
                 try:
                     q = float(param[2:].strip())
                 except ValueError:
-                    q = 0.0
-        if q <= 0:
+                    valid_q = False
+                    break
+                if not (0.0 <= q <= 1.0):
+                    valid_q = False
+                    break
+        if not valid_q:
             continue
         if media == "application/json" or (
             media.startswith("application/") and media.endswith("+json")
         ):
-            json_q = max(json_q, q)
+            if 3 > json_best[0] or (3 == json_best[0] and q > json_best[1]):
+                json_best = (3, q)
+        elif media == "application/*":
+            if 2 > json_best[0] or (2 == json_best[0] and q > json_best[1]):
+                json_best = (2, q)
         elif media == "text/html":
-            html_q = max(html_q, q)
-    return json_q > 0.0 and json_q >= html_q
+            if 3 > html_best[0] or (3 == html_best[0] and q > html_best[1]):
+                html_best = (3, q)
+        elif media == "text/*":
+            if 2 > html_best[0] or (2 == html_best[0] and q > html_best[1]):
+                html_best = (2, q)
+        elif media == "*/*":
+            if 1 > json_best[0] or (1 == json_best[0] and q > json_best[1]):
+                json_best = (1, q)
+            if 1 > html_best[0] or (1 == html_best[0] and q > html_best[1]):
+                html_best = (1, q)
+    return json_best[1] > html_best[1]
 
 
 def wants_json(query_string, headers):
@@ -137,12 +158,16 @@ def _cached_image(url, images):
         return None
     src = "/" + entry["src"].lstrip("/")
     result = {"src": src}
-    if entry.get("thumb"):
-        result["thumb"] = "/" + entry["thumb"].lstrip("/")
+    if entry.get("small_src"):
+        result["small_src"] = "/" + entry["small_src"].lstrip("/")
+    if entry.get("small_width"):
+        result["small_width"] = entry["small_width"]
     if entry.get("width"):
         result["width"] = entry["width"]
     if entry.get("height"):
         result["height"] = entry["height"]
+    if entry.get("alt") is not None:
+        result["alt"] = visible_text(entry["alt"])
     return result
 
 
@@ -358,7 +383,9 @@ def _news_block(block, images):
     }
 
 
-def _extract_task_flags(status, detail, section_type, date=""):
+def _extract_task_flags(
+    status, detail, section_type, date="", *, blank_date_is_flexible=False
+):
     due_date, due_soft = None, False
     match = DUE_RE.search(detail or "")
     if match:
@@ -373,7 +400,9 @@ def _extract_task_flags(status, detail, section_type, date=""):
         p.strip().casefold() for p in re.split(r"[·|\n]+", detail or "") if p.strip()
     ]
     optional = section_type == "nice-to-do" or any(p in OPTIONAL_MARKERS for p in parts)
-    flexible = not date or any(p in FLEXIBLE_MARKERS for p in parts)
+    flexible = (blank_date_is_flexible and not date) or any(
+        p in FLEXIBLE_MARKERS for p in parts
+    )
     heads_up = status == "open" and any(
         (detail or "").startswith(ui.text(note, lang=lang))
         for note in native.HEADS_UP
@@ -484,7 +513,9 @@ def _group_action_rows(rows, briefing_date, section_type, collapse=True):
                     for p in re.split(r"[·\n]+", detail_display.replace("|", "·"))
                 ]
                 detail_display = " · ".join(p for p in parts if p).strip(" \t·|")
-            flags = _extract_task_flags(row[4], row[6], section_type, row[3])
+            flags = _extract_task_flags(
+                row[4], row[6], section_type, row[3], blank_date_is_flexible=True
+            )
             items.append(
                 {
                     "id": row[0],
@@ -540,7 +571,7 @@ def _tasks_block(block, briefing_date, section_type):
     items = []
     for status, title, detail in block[1]:
         project = native._project_of(detail)
-        flags = _extract_task_flags(status, detail, section_type, date="")
+        flags = _extract_task_flags(status, detail, section_type)
         items.append(
             {
                 "status": status,
@@ -621,16 +652,22 @@ def _events_block(rows, briefing_date, kind, rain=None):
         events = [e for e in grouped[day] if not e["timed"]] + sorted(
             (e for e in grouped[day] if e["timed"]), key=lambda e: e["start"]
         )
-        latest = None
+        active = []
         for event in (e for e in events if e["timed"]):
-            if latest and event["start"] < (latest["end"] or latest["start"]):
-                event["overlaps"].append(latest["title"])
-                if event["title"] not in latest["overlaps"]:
-                    latest["overlaps"].append(event["title"])
-            if not latest or (event["end"] or event["start"]) > (
-                latest["end"] or latest["start"]
-            ):
-                latest = event
+            start = event["start"]
+            end = event["end"] or start
+            still_active = []
+            for other in active:
+                other_end = other["end"] or other["start"]
+                if other_end > start:
+                    if other["title"] not in event["overlaps"]:
+                        event["overlaps"].append(other["title"])
+                    if event["title"] not in other["overlaps"]:
+                        other["overlaps"].append(event["title"])
+                    still_active.append(other)
+            if end > start:
+                still_active.append(event)
+            active = still_active
         days.append(
             {
                 "date": day,
@@ -1128,7 +1165,7 @@ def preview_json(app, identifier, after=-1):
             if job["kind"] == "gn"
             else "Preparing today’s briefing…"
         )
-        return {
+        result = {
             "schema_version": SCHEMA_VERSION,
             "date": job["date"],
             "kind": job["kind"],
@@ -1155,17 +1192,19 @@ def preview_json(app, identifier, after=-1):
                 }
                 for idx, (tag, title) in enumerate(plan_entries)
             ],
-            "sections": [],
             "changes": [],
             "job": {"id": identifier, **status},
             "checkin": checkin,
         }
+        if after < 0:
+            result["sections"] = []
+        return result
     plan, outcomes, document = (
         checkpoint[key] for key in ("plan", "outcomes", "document")
     )
     if not -1 <= after <= len(outcomes):
         raise ValueError("Invalid preview offset")
-    images = _briefing_images(app, job["date"], document)
+    images = None
     changes = []
     ready_sections = []
     section_iter = iter(document["sections"])
@@ -1175,10 +1214,14 @@ def preview_json(app, identifier, after=-1):
         section_obj = None
         if outcome == "ready":
             raw_section = next(section_iter)
-            section_obj = serialize_section(
-                raw_section, document, images, job["date"], job["kind"], index
-            )
-            ready_sections.append(section_obj)
+            if after < 0 or index >= after:
+                if images is None:
+                    images = _briefing_images(app, job["date"], document)
+                section_obj = serialize_section(
+                    raw_section, document, images, job["date"], job["kind"], index
+                )
+            if after < 0:
+                ready_sections.append(section_obj)
         plan_items.append(
             {
                 "index": index,
@@ -1209,7 +1252,7 @@ def preview_json(app, identifier, after=-1):
         else "Preparing today’s briefing…",
         lang=lang,
     )
-    return {
+    result = {
         "schema_version": SCHEMA_VERSION,
         "v": document["v"],
         "date": job["date"],
@@ -1223,11 +1266,13 @@ def preview_json(app, identifier, after=-1):
         "opening": visible_text(document["opening"]),
         "closing": visible_text(document.get("closing", "")),
         "plan": plan_items,
-        "sections": ready_sections,
         "changes": changes,
         "job": {"id": identifier, **status},
         "checkin": checkin,
     }
+    if after < 0:
+        result["sections"] = ready_sections
+    return result
 
 
 def _week_days(app, selected_date, kind):
@@ -1396,39 +1441,49 @@ def _schedule_range_label(first, last):
 def _schedule_event_json(event, day_iso, zone, now, day_items):
     tz = ZoneInfo(zone)
     if event.get("draft"):
-        return {
-            "id": event["id"],
-            "title": event["title"],
-            "unknown_time": True,
-            "all_day": False,
-            "tbc": True,
-            "start": "",
-            "start_label": ui.text("TBC"),
-            "end": "",
-            "end_label": "",
-            "continues": False,
-            "state": "tbc",
-            "overlaps": [],
-            "place": event.get("location") or "",
-            "notes": event.get("detail") or "",
-            "source": "draft",
-            "timezone": event.get("timezone") or zone,
-        }
+        return (
+            "",
+            {
+                "id": event["id"],
+                "title": event["title"],
+                "unknown_time": True,
+                "all_day": False,
+                "tbc": True,
+                "start": "",
+                "start_label": ui.text("TBC"),
+                "end": "",
+                "end_label": "",
+                "starts_at": None,
+                "ends_at": None,
+                "continues": False,
+                "state": "tbc",
+                "overlaps": [],
+                "place": event.get("location") or "",
+                "notes": event.get("detail") or "",
+                "source": "draft",
+                "timezone": event.get("timezone") or zone,
+            },
+        )
     begins, ends = (point.astimezone(tz) for point in endpoints(event, tz))
     local = now.astimezone(tz)
     all_day = bool(event["all_day"])
     continues = (not all_day) and begins.date().isoformat() != day_iso
     if all_day:
-        start, start_label, end, end_label, state, span = (
+        start, start_label, end, end_label, state, span, sort_key = (
             "",
             ui.text("All day"),
             "",
             "",
             "all-day",
             None,
+            "",
         )
+        starts_at, ends_at = None, None
     else:
         span = (begins.astimezone(UTC), ends.astimezone(UTC))
+        sort_key = span[0].isoformat() if not continues else ""
+        starts_at = begins.isoformat(timespec="seconds")
+        ends_at = ends.isoformat(timespec="seconds")
         start = begins.strftime("%H:%M") if not continues else ""
         start_label = start if not continues else ui.text("Continues")
         end = ends.strftime("%H:%M")
@@ -1460,24 +1515,29 @@ def _schedule_event_json(event, day_iso, zone, now, day_items):
                 and span[0] < other["span"][1]
             ):
                 overlaps.append(other["title"])
-    return {
-        "id": event["id"],
-        "title": event["subject"],
-        "unknown_time": False,
-        "all_day": all_day,
-        "tbc": False,
-        "start": start,
-        "start_label": start_label,
-        "end": end,
-        "end_label": end_label,
-        "continues": continues,
-        "state": state,
-        "overlaps": overlaps,
-        "place": event.get("location") or event.get("online") or "",
-        "notes": event.get("notes") or "",
-        "source": event.get("source") or "custom",
-        "timezone": zone,
-    }
+    return (
+        sort_key,
+        {
+            "id": event["id"],
+            "title": event["subject"],
+            "unknown_time": False,
+            "all_day": all_day,
+            "tbc": False,
+            "start": start,
+            "start_label": start_label,
+            "end": end,
+            "end_label": end_label,
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+            "continues": continues,
+            "state": state,
+            "overlaps": overlaps,
+            "place": event.get("location") or event.get("online") or "",
+            "notes": event.get("notes") or "",
+            "source": event.get("source") or "custom",
+            "timezone": zone,
+        },
+    )
 
 
 def _schedule_task_json(task, day_iso):
@@ -1498,6 +1558,17 @@ def _schedule_task_json(task, day_iso):
         if tod in schedule_web.PART_LABELS
         else tod
     )
+    morning_before = (task.get("when") or {}).get("morning_before")
+    task_tz = task.get("timezone") or None
+    trigger_label = (
+        ui.text(
+            "Reminder trigger: you start the morning briefing before {time} ({zone})",
+            time=morning_before,
+            zone=task_tz or "",
+        )
+        if morning_before
+        else ""
+    )
     return {
         "id": task["id"],
         "task_id": task.get("task_id"),
@@ -1516,6 +1587,9 @@ def _schedule_task_json(task, day_iso):
         "cadence": schedule_web.cadence(task.get("rhythm")),
         "time_of_day": tod,
         "time_label": tod_label,
+        "timezone": task_tz,
+        "when": {"morning_before": morning_before} if morning_before else None,
+        "trigger_label": trigger_label,
         "due_date": task.get("due_date"),
         "due_at": task.get("due_at"),
         "due_soft": bool(task.get("due_soft")),
@@ -1580,19 +1654,23 @@ def schedule_json(app, offset, mode="week"):
                         "span": (b.astimezone(UTC), e.astimezone(UTC)),
                     }
                 )
-        events_out = [
+        event_pairs = [
             _schedule_event_json(ev, day_iso, zone, now, spans) for ev in day["events"]
         ]
         if mode == "day":
-            events_out.sort(
-                key=lambda item: (
-                    ""
-                    if (item["tbc"] or item["all_day"] or item["continues"])
-                    else item["start"]
+            event_pairs.sort(key=lambda pair: pair[0])
+            events_out = [item for _, item in event_pairs]
+            states_for_rev = [item["state"] for item in events_out]
+        else:
+            events_out = [item for _, item in event_pairs]
+        day_tasks = list(day["tasks"])
+        if mode == "day":
+            day_tasks.sort(
+                key=lambda task: schedule_web.checklist_order(
+                    (task, schedule_web.checklist_kind(task))
                 )
             )
-            states_for_rev = [item["state"] for item in events_out]
-        tasks_out = [_schedule_task_json(task, day_iso) for task in day["tasks"]]
+        tasks_out = [_schedule_task_json(task, day_iso) for task in day_tasks]
         days_out.append(
             {
                 "date": day_iso,
@@ -1638,8 +1716,8 @@ def schedule_json(app, offset, mode="week"):
         "offset": offset,
         "week": data.get("week", offset),
         "today": data["today"],
-        "start": data["start"],
-        "end": (Date.fromisoformat(data["start"]) + timedelta(days=6)).isoformat(),
+        "start": first_iso,
+        "end": last_iso,
         "timezone": zone,
         "theme": clock_theme(zone, now)["theme"],
         "checked": checked,
@@ -2319,12 +2397,15 @@ def bootstrap_json(app, page=None):
     if today:
         for kind in KINDS:
             source = app.source(today, kind)
-            job = app.jobs.get(today + "." + kind)
+            with app.lock:
+                raw_job = app.jobs.get(today + "." + kind)
+                job = dict(raw_job) if raw_job else None
             job_id = job["id"] if job else None
-            job_status = app.status(job_id) if job_id else None
-            confirmed = source.is_file()
-            if confirmed and app.preflight and job and job_status["state"] != "ready":
-                confirmed = False
+            saved_job_state = job.get("state") if job else None
+            has_source = source.is_file()
+            confirmed = has_source and not (
+                app.preflight and job and saved_job_state != "complete"
+            )
             prepared_time = None
             if confirmed:
                 prepared_dt = datetime.fromtimestamp(
@@ -2334,19 +2415,16 @@ def bootstrap_json(app, page=None):
             editions_state[kind] = {
                 "date": today,
                 "kind": kind,
-                "state": "ready"
-                if confirmed
-                else (job_status["state"] if job_status else "missing"),
+                "state": "ready" if confirmed else (saved_job_state or "missing"),
                 "missing": not confirmed,
                 "job": job_id,
+                "job_state": saved_job_state,
                 "regeneration_request": job.get("regeneration_request")
                 if job
                 else None,
                 "can_generate": bool(app.chamber) and ready,
                 "can_regenerate": bool(app.chamber) and app.preflight,
                 "prepared_time": prepared_time,
-                "status": job_status,
-                "checkin": extract_checkin(job_id, job_status) if job_id else None,
             }
 
     page_context = None

@@ -3314,6 +3314,11 @@ def handler_for(gateway):
             except ValueError:
                 return False
 
+        def is_json_request(self, path):
+            return path.startswith("/api/") or bool(
+                re.fullmatch(r"/offline/(?:gm|gn)", path) and self.wants_json_request()
+            )
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -3387,7 +3392,7 @@ def handler_for(gateway):
                         location=clean_page(path + ("?" + query if query else "")),
                     )
                 if gateway.paused():
-                    if path.startswith("/api/"):
+                    if self.is_json_request(path):
                         return self.maintenance_json()
                     return self.maintenance_html()
                 if path == "/api/app/pair":
@@ -3469,11 +3474,7 @@ def handler_for(gateway):
                     if path != "/login":
                         return (
                             self.respond({"error": "Login required"}, 401)
-                            if path.startswith("/api/")
-                            or (
-                                re.fullmatch(r"/offline/(?:gm|gn)", path)
-                                and self.wants_json_request()
-                            )
+                            if self.is_json_request(path)
                             else self.respond(b"", 302, location="/login")
                         )
                     gateway.accounts.limit([("prelogin-ip:" + self.address(), 60)])
@@ -3511,22 +3512,14 @@ def handler_for(gateway):
                 if not session["user_id"]:
                     return (
                         self.respond({"error": "Login required"}, 401)
-                        if path.startswith("/api/")
-                        or (
-                            re.fullmatch(r"/offline/(?:gm|gn)", path)
-                            and self.wants_json_request()
-                        )
+                        if self.is_json_request(path)
                         else self.respond(b"", 302, location="/login")
                     )
                 if path == "/password" or session["temporary"]:
                     if path != "/password":
                         return (
                             self.respond({"error": "Password change required"}, 403)
-                            if path.startswith("/api/")
-                            or (
-                                re.fullmatch(r"/offline/(?:gm|gn)", path)
-                                and self.wants_json_request()
-                            )
+                            if self.is_json_request(path)
                             else self.respond(b"", 302, location="/password")
                         )
                     return self.respond(
@@ -3644,7 +3637,18 @@ def handler_for(gateway):
                     if mime.startswith("text/html"):
                         data = gateway.icons.rewrite(data.decode()).encode()
                     tag = '"' + hashlib.sha256(owner.encode() + data).hexdigest() + '"'
-                    unchanged = self.headers.get("If-None-Match") == tag
+                    if (
+                        bool(data)
+                        and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                        and mime.startswith(("text/", "application/json"))
+                        and not mime.startswith("text/html")
+                    ):
+                        tag = tag[:-1] + '-gzip"'
+                    unchanged = any(
+                        value.strip().removeprefix("W/")
+                        in (tag.removeprefix("W/"), "*")
+                        for value in self.headers.get("If-None-Match", "").split(",")
+                    )
                     return self.respond(
                         b"" if unchanged else data,
                         304 if unchanged else 200,
@@ -3731,7 +3735,7 @@ def handler_for(gateway):
                 return self.unavailable(session, host, pending=True)
             except deploy_pause.MaintenancePaused:
                 path = urlsplit(self.path).path
-                if path.startswith("/api/"):
+                if self.is_json_request(path):
                     return self.maintenance_json()
                 return self.maintenance_html()
             except Exception as error:  # noqa: BLE001

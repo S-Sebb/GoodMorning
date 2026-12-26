@@ -1,5 +1,8 @@
 """Contract tests for Phase 1 structured JSON API parity (Issue #504)."""
 
+import gzip
+import hashlib
+import io
 import json
 import secrets
 import sys
@@ -7,9 +10,11 @@ import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from PIL import Image
 from support import (
     TEMP_ROOT,
     FakeChamber,
@@ -26,6 +31,7 @@ from goodmorning.records import letters as letter_records
 from goodmorning.records import memory as memories
 from goodmorning.records.inbox_store import InboxStore
 from goodmorning.records.inbox_store import initialize as init_inbox
+from goodmorning.security import maintenance as deploy_pause
 from goodmorning.security.briefing_accounts import COOKIE
 from goodmorning.web import ui_json
 from goodmorning.web.briefing_server import BrowserApp
@@ -102,7 +108,7 @@ def rich_v2_morning(date="2026-10-10"):
                                 "a1b2c3d4e5f60718",
                                 1,
                                 date,
-                                "09:00–10:30",
+                                "09:00–12:00",
                                 "Architecture Sync",
                                 "Room 4B",
                                 "Bring API notes",
@@ -114,6 +120,15 @@ def rich_v2_morning(date="2026-10-10"):
                                 "10:00–11:00",
                                 "Design Review",
                                 "Zoom",
+                                "",
+                            ],
+                            [
+                                "d4e5f60718293a4b",
+                                1,
+                                date,
+                                "10:30–10:45",
+                                "Quick Triage",
+                                "Desk",
                                 "",
                             ],
                             [
@@ -359,9 +374,17 @@ class ContentNegotiationTests(unittest.TestCase):
             )
         )
         self.assertFalse(ui_json.prefers_json("text/html, application/json;q=0.5"))
+        self.assertFalse(ui_json.prefers_json("text/html, application/json"))
+        self.assertFalse(ui_json.prefers_json("text/*;q=1, application/json;q=0.2"))
+        self.assertFalse(ui_json.prefers_json("text/*;q=0.5, application/json;q=0.5"))
         self.assertFalse(ui_json.prefers_json("application/json;q=0"))
+        self.assertFalse(ui_json.prefers_json("application/json;q=0, */*;q=0.8"))
+        self.assertFalse(ui_json.prefers_json("*/*;q=0.8, application/json;q=0"))
         self.assertTrue(ui_json.prefers_json("application/json"))
         self.assertTrue(ui_json.prefers_json("application/json, text/html;q=0.8"))
+        self.assertTrue(ui_json.prefers_json("text/*;q=0.4, application/json;q=0.8"))
+        self.assertTrue(ui_json.prefers_json("text/html;q=0, */*;q=0.8"))
+        self.assertTrue(ui_json.prefers_json("application/*"))
         self.assertTrue(ui_json.prefers_json("application/vnd.goodmorning+json"))
         self.assertTrue(ui_json.wants_json("format=json", {"Accept": "text/html"}))
         self.assertFalse(
@@ -425,6 +448,28 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         (self.root / f"daily/{self.date}.gn.json").write_text(
             native.encode(gn_doc), encoding="utf-8"
         )
+        # Seed a real cached responsive WebP preview image for the UK news story
+        img_dir = self.root / "browser-images" / self.date
+        img_dir.mkdir(parents=True, exist_ok=True)
+        buf = io.BytesIO()
+        Image.new("RGB", (600, 400), (40, 90, 140)).save(buf, format="WEBP")
+        webp_bytes = buf.getvalue()
+        digest = hashlib.sha256(webp_bytes).hexdigest()
+        fname = digest + ".webp"
+        (img_dir / fname).write_bytes(webp_bytes)
+        (img_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "https://example.org/bbc-grid": {
+                        "status": "cached",
+                        "file": fname,
+                        "sha256": digest,
+                        "alt": "Battery storage site in Kent",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
 
         # Legacy GET /api/edition/<date>/<kind> default stays minimal {job, regeneration_request}
         status, _, raw = self.request(f"/api/edition/{self.date}/gm")
@@ -467,6 +512,15 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
                 news_blocks[0]["stories"][0]["sources"][0]["url"],
                 "https://example.org/bbc-grid",
             )
+            cached_img = news_blocks[0]["stories"][0]["image"]
+            self.assertIsNotNone(cached_img)
+            self.assertEqual(cached_img["src"], f"/media/{fname}")
+            self.assertEqual(cached_img["small_src"], f"/media/thumb-v1/{fname}")
+            self.assertEqual(cached_img["small_width"], 320)
+            self.assertEqual(cached_img["width"], 600)
+            self.assertEqual(cached_img["height"], 400)
+            self.assertEqual(cached_img["alt"], "Battery storage site in Kent")
+            self.assertNotIn("thumb", cached_img)
 
             sched = by_type["schedule"]["blocks"][0]
             self.assertEqual(sched["rain_marker"]["date"], self.date)
@@ -477,7 +531,16 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
             self.assertTrue(all_day["all_day"])
             self.assertFalse(all_day["unknown_time"])
             sync = next(e for e in events if e["title"] == "Architecture Sync")
-            self.assertIn("Design Review", sync["overlaps"])
+            design = next(e for e in events if e["title"] == "Design Review")
+            triage = next(e for e in events if e["title"] == "Quick Triage")
+            # 3-way overlapping intervals must all record each other
+            self.assertEqual(set(sync["overlaps"]), {"Design Review", "Quick Triage"})
+            self.assertEqual(
+                set(design["overlaps"]), {"Architecture Sync", "Quick Triage"}
+            )
+            self.assertEqual(
+                set(triage["overlaps"]), {"Architecture Sync", "Design Review"}
+            )
 
             tasks_blocks = by_type["tasks"]["blocks"]
             actions = tasks_blocks[0]
@@ -524,11 +587,12 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertEqual((outlook["low_c"], outlook["high_c"]), (9, 18))
         self.assertEqual(len(outlook["hourly"]["points"]), 18)
 
-        # Offline HTML default remains untouched
-        status, headers, body = self.request("/offline/gm")
-        self.assertEqual(status, 200)
-        self.assertTrue(headers["Content-Type"].startswith("text/html"))
-        self.assertIn(b"Rain after noon", body)
+        # Offline HTML default remains untouched, including when wildcard text/* outranks JSON
+        for hdrs in ({}, {"Accept": "text/*;q=1, application/json;q=0.2"}):
+            status, headers, body = self.request("/offline/gm", headers=hdrs)
+            self.assertEqual(status, 200)
+            self.assertTrue(headers["Content-Type"].startswith("text/html"))
+            self.assertIn(b"Rain after noon", body)
 
         # Offline JSON via /offline/gm?format=json, Accept: application/json, and /api/offline/gm
         for path, hdrs in (
@@ -536,25 +600,65 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
             ("/offline/gm", {"Accept": "application/json"}),
             ("/api/offline/gm", {}),
         ):
-            status, headers, raw = self.request(path, headers=hdrs)
+            status, headers, raw = self.request(
+                path, headers={**hdrs, "Accept-Encoding": "identity"}
+            )
             self.assertEqual(status, 200)
             self.assertTrue(headers["Content-Type"].startswith("application/json"))
+            self.assertIsNone(headers.get("Content-Encoding"))
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertTrue(headers.get("X-GoodMorning-Owner"))
-            etag = headers["ETag"]
+            etag_id = headers["ETag"]
             self.assertNotIn(self.app.csrf.encode(), raw)
             payload = json.loads(raw)
             self.assertTrue(payload["offline"])
             self.assertEqual(payload["kind"], "gm")
             self.assertEqual(payload["date"], self.date)
             self.assertEqual(len(payload["sections"]), 10)
-            # Conditional 304 support
+            # Conditional 304 support for identity representation
             s304, h304, b304 = self.request(
-                path, headers={**hdrs, "If-None-Match": etag}
+                path,
+                headers={
+                    **hdrs,
+                    "Accept-Encoding": "identity",
+                    "If-None-Match": etag_id,
+                },
             )
             self.assertEqual((s304, b304), (304, b""))
             self.assertEqual(
                 h304["X-GoodMorning-Owner"], headers["X-GoodMorning-Owner"]
+            )
+            # Gzip representation gets a distinct encoding-specific ETag
+            sgz, hgz, bgz = self.request(
+                path, headers={**hdrs, "Accept-Encoding": "gzip"}
+            )
+            self.assertEqual(sgz, 200)
+            self.assertEqual(hgz.get("Content-Encoding"), "gzip")
+            etag_gz = hgz["ETag"]
+            self.assertNotEqual(etag_gz, etag_id)
+            self.assertEqual(json.loads(gzip.decompress(bgz))["date"], self.date)
+            # Same-encoding conditional -> 304; cross-encoding conditional -> 200
+            self.assertEqual(
+                self.request(
+                    path,
+                    headers={
+                        **hdrs,
+                        "Accept-Encoding": "gzip",
+                        "If-None-Match": etag_gz,
+                    },
+                )[0],
+                304,
+            )
+            self.assertEqual(
+                self.request(
+                    path,
+                    headers={
+                        **hdrs,
+                        "Accept-Encoding": "identity",
+                        "If-None-Match": etag_gz,
+                    },
+                )[0],
+                200,
             )
 
     def test_preview_json_and_evening_checkin_json_flow(self):
@@ -644,11 +748,19 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertEqual(structured["plan"][0]["state"], "ready")
         self.assertEqual(structured["plan"][1]["state"], "skipped")
 
-        # Incremental after=1 only returns index 1 in changes
+        # Incremental after=1 omits full `sections` and only returns index 1 in changes
         status, _, raw = self.request(f"/api/jobs/{job_id}/preview?after=1&format=json")
         self.assertEqual(status, 200)
         inc = json.loads(raw)
+        self.assertNotIn("sections", inc)
         self.assertEqual([c["index"] for c in inc["changes"]], [1])
+
+        # Incremental after=2 (nothing changed) omits `sections` and returns empty changes
+        status, _, raw = self.request(f"/api/jobs/{job_id}/preview?after=2&format=json")
+        self.assertEqual(status, 200)
+        inc_empty = json.loads(raw)
+        self.assertNotIn("sections", inc_empty)
+        self.assertEqual(inc_empty["changes"], [])
 
         # Answer evening check-in purely via JSON POST
         status, _, raw = self.request(
@@ -684,6 +796,57 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         init_inbox(self.root)
         inbox = InboxStore(self.root, write=True)
         try:
+            # Add tasks in scrambled order to verify Day-view checklist_order sorting
+            inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": "Submit report",
+                    "task": {
+                        "title": "Submit report",
+                        "project": "Work",
+                        "planned_date": self.date,
+                        "due_date": "2026-10-12",
+                        "optional": True,
+                        "timezone": "Europe/London",
+                    },
+                },
+                "ses_setup",
+                "k_todo",
+                f"{self.date}T07:00:00+01:00",
+            )
+            inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": "Afternoon call",
+                    "task": {
+                        "title": "Afternoon call",
+                        "planned_date": self.date,
+                        "time_of_day": "afternoon",
+                        "timezone": "Europe/London",
+                    },
+                },
+                "ses_setup",
+                "k_aft",
+                f"{self.date}T07:00:00+01:00",
+            )
+            inbox.mutate(
+                "add",
+                {
+                    "kind": "todo",
+                    "raw": "Morning email",
+                    "task": {
+                        "title": "Morning email",
+                        "planned_date": self.date,
+                        "time_of_day": "morning",
+                        "timezone": "Europe/London",
+                    },
+                },
+                "ses_setup",
+                "k_morn_todo",
+                f"{self.date}T07:00:00+01:00",
+            )
             inbox.mutate(
                 "add",
                 {
@@ -704,22 +867,36 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
                 "add",
                 {
                     "kind": "todo",
-                    "raw": "Submit report",
+                    "raw": "Take vitamins",
                     "task": {
-                        "title": "Submit report",
-                        "project": "Work",
-                        "planned_date": self.date,
-                        "due_date": "2026-10-12",
-                        "optional": True,
+                        "title": "Take vitamins",
+                        "repeat": {"interval_days": 1, "start": "2026-10-01"},
+                        "when": {"morning_before": "08:00"},
                         "timezone": "Europe/London",
                     },
                 },
                 "ses_setup",
-                "k_todo",
+                "k_trigger",
                 f"{self.date}T07:00:00+01:00",
             )
         finally:
             inbox.close()
+
+        # Morning briefing started at 07:30 local triggers the morning_before 08:00 reminder
+        jobs_dir = self.root / "browser-jobs"
+        jobs_dir.mkdir(exist_ok=True)
+        (jobs_dir / "jobs.json").write_text(
+            json.dumps(
+                {
+                    f"{self.date}.gm": {
+                        "generation_started_at": datetime.fromisoformat(
+                            f"{self.date}T07:30:00+01:00"
+                        ).timestamp()
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
 
         # Legacy default still returns HTML `view`
         status, _, raw = self.request("/api/schedule?week=0")
@@ -735,11 +912,15 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertTrue(week["ready"])
         self.assertEqual(week["mode"], "week")
         self.assertEqual(len(week["days"]), 7)
+        self.assertEqual(week["start"], week["days"][0]["date"])
+        self.assertEqual(week["end"], week["days"][-1]["date"])
         today_entry = next(d for d in week["days"] if d["is_today"])
         self.assertEqual(today_entry["date"], self.date)
         standup = next(e for e in today_entry["events"] if e["title"] == "Standup")
         self.assertEqual(standup["place"], "Main Desk")
         self.assertIn("Overlap Call", standup["overlaps"])
+        self.assertEqual(standup["starts_at"], f"{self.date}T09:00:00+01:00")
+        self.assertEqual(standup["ends_at"], f"{self.date}T09:30:00+01:00")
 
         habit = next(t for t in today_entry["tasks"] if t["title"] == "Stretch")
         self.assertTrue(habit["tickable"])
@@ -750,6 +931,13 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertTrue(todo["optional"])
         self.assertEqual(todo["project"], "Work")
         self.assertEqual(todo["due_date"], "2026-10-12")
+        vitamins = next(
+            t for t in today_entry["tasks"] if t["title"] == "Take vitamins"
+        )
+        self.assertEqual(vitamins["when"], {"morning_before": "08:00"})
+        self.assertEqual(vitamins["timezone"], "Europe/London")
+        self.assertIn("08:00", vitamins["trigger_label"])
+        self.assertIn("Europe/London", vitamins["trigger_label"])
 
         # Structured Day JSON via Accept: application/json
         status, _, raw = self.request(
@@ -759,6 +947,54 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         day_data = json.loads(raw)
         self.assertEqual(day_data["mode"], "day")
         self.assertEqual(len(day_data["days"]), 1)
+        self.assertEqual(day_data["start"], self.date)
+        self.assertEqual(day_data["end"], self.date)
+        # Day-view tasks follow canonical checklist_order: timed (routines before todos), then untimed (routines before todos)
+        self.assertEqual(
+            [t["title"] for t in day_data["days"][0]["tasks"]],
+            [
+                "Stretch",
+                "Morning email",
+                "Afternoon call",
+                "Take vitamins",
+                "Submit report",
+            ],
+        )
+
+        # DST fall-back day (2026-10-25 in Europe/London): 01:40 BST (+01:00) must sort before 01:10 GMT (+00:00)
+        dst_day = "2026-10-25"
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        try:
+            cal.add(
+                {
+                    "subject": "Post-fallback GMT",
+                    "start": f"{dst_day}T01:10:00+00:00",
+                    "end": f"{dst_day}T01:30:00+00:00",
+                }
+            )
+            cal.add(
+                {
+                    "subject": "Pre-fallback BST",
+                    "start": f"{dst_day}T01:40:00+01:00",
+                    "end": f"{dst_day}T01:55:00+01:00",
+                }
+            )
+        finally:
+            cal.close()
+        status, _, raw = self.request("/api/schedule?view=day&day=15&format=json")
+        self.assertEqual(status, 200)
+        dst_data = json.loads(raw)
+        self.assertEqual(dst_data["start"], dst_day)
+        self.assertEqual(dst_data["end"], dst_day)
+        dst_events = dst_data["days"][0]["events"]
+        self.assertEqual(
+            [e["title"] for e in dst_events],
+            ["Pre-fallback BST", "Post-fallback GMT"],
+        )
+        self.assertEqual(dst_events[0]["starts_at"], f"{dst_day}T01:40:00+01:00")
+        self.assertEqual(dst_events[0]["ends_at"], f"{dst_day}T01:55:00+01:00")
+        self.assertEqual(dst_events[1]["starts_at"], f"{dst_day}T01:10:00+00:00")
+        self.assertEqual(dst_events[1]["ends_at"], f"{dst_day}T01:30:00+00:00")
 
         # Optimistic tick using task_id + revision from JSON, then stale revision -> 409
         tick_body = {
@@ -855,34 +1091,57 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         life = next(p for p in updated["memory"]["parts"] if p["key"] == "life")
         self.assertEqual(life["value"], "Lives in London, enjoys tea")
 
-        # Unified UI Bootstrap (all pages + invalid page)
-        for page_name in (
-            None,
-            "gm",
-            "gn",
-            "schedule",
-            "chat",
-            "letters",
-            "about-me",
-            "initialize",
-        ):
-            qs = f"?page={page_name}" if page_name else ""
-            status, headers, raw = self.request("/api/ui/bootstrap" + qs)
-            self.assertEqual(status, 200, page_name)
-            self.assertTrue(headers.get("X-GoodMorning-Owner"))
-            boot = json.loads(raw)
-            self.assertEqual(boot["schema_version"], 1)
-            self.assertEqual(boot["csrf"], self.app.csrf)
-            self.assertEqual(boot["language"], "en")
-            self.assertIn("style", boot["appearance"])
-            self.assertIn("options", boot["appearance"])
-            self.assertEqual(boot["secretary"]["name"], "Ada")
-            self.assertEqual(boot["secretary"]["tone"], "Warm and crisp")
-            self.assertEqual(boot["owner"]["account_mode"], "local")
-            self.assertFalse(boot["gateway"]["hosted"])
-            self.assertIn("version", boot["release"])
-            self.assertIn("gm", boot["briefings"]["editions"])
-            self.assertIn("gn", boot["briefings"]["editions"])
+        # Unified UI Bootstrap (all pages + invalid page) must make zero live app.status() engine calls
+        active_job_id = secrets.token_hex(16)
+        self.app.jobs[f"{self.date}.gm"] = {
+            "id": active_job_id,
+            "date": self.date,
+            "kind": "gm",
+            "state": "running",
+        }
+        with mock.patch.object(
+            self.app,
+            "status",
+            side_effect=AssertionError("bootstrap must not call app.status"),
+        ) as status_spy:
+            for page_name in (
+                None,
+                "gm",
+                "gn",
+                "schedule",
+                "chat",
+                "letters",
+                "about-me",
+                "initialize",
+            ):
+                qs = f"?page={page_name}" if page_name else ""
+                status, headers, raw = self.request("/api/ui/bootstrap" + qs)
+                self.assertEqual(status, 200, page_name)
+                self.assertTrue(headers.get("X-GoodMorning-Owner"))
+                boot = json.loads(raw)
+                self.assertEqual(boot["schema_version"], 1)
+                self.assertEqual(boot["csrf"], self.app.csrf)
+                self.assertEqual(boot["language"], "en")
+                self.assertIn("style", boot["appearance"])
+                self.assertIn("options", boot["appearance"])
+                self.assertEqual(boot["secretary"]["name"], "Ada")
+                self.assertEqual(boot["secretary"]["tone"], "Warm and crisp")
+                self.assertEqual(boot["owner"]["account_mode"], "local")
+                self.assertFalse(boot["gateway"]["hosted"])
+                self.assertIn("version", boot["release"])
+                self.assertIn("gm", boot["briefings"]["editions"])
+                self.assertIn("gn", boot["briefings"]["editions"])
+                self.assertEqual(
+                    boot["briefings"]["editions"]["gm"]["job"], active_job_id
+                )
+                self.assertEqual(
+                    boot["briefings"]["editions"]["gm"]["job_state"], "running"
+                )
+                self.assertEqual(
+                    boot["briefings"]["editions"]["gm"]["state"], "running"
+                )
+            self.assertEqual(status_spy.call_count, 0)
+        self.app.jobs.pop(f"{self.date}.gm", None)
         self.assertEqual(self.request("/api/ui/bootstrap?page=nope")[0], 400)
 
         # Standalone /api/activity parity
@@ -931,7 +1190,15 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
                 ],
                 [
                     "must-do",
-                    [["tasks", [["open", "提交报告", "Due: 2026-10-12"]]]],
+                    [
+                        [
+                            "tasks",
+                            [
+                                ["open", "提交报告", "Due: 2026-10-12"],
+                                ["open", "整理书桌", "弹性"],
+                            ],
+                        ]
+                    ],
                 ],
                 [
                     "notes",
@@ -956,7 +1223,12 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertFalse(by_type["weather"]["blocks"][0]["has_frame"])
         self.assertEqual(by_type["schedule"]["blocks"][0]["type"], "agenda")
         self.assertEqual(by_type["schedule"]["blocks"][1]["type"], "flexible")
-        self.assertEqual(by_type["must-do"]["blocks"][0]["type"], "tasks")
+        must_do_tasks = by_type["must-do"]["blocks"][0]
+        self.assertEqual(must_do_tasks["type"], "tasks")
+        # tasks blocks must not mark non-flexible must-do tasks as flexible just because they lack a row date
+        self.assertFalse(must_do_tasks["items"][0]["flexible"])
+        self.assertEqual(must_do_tasks["items"][0]["due_date"], "2026-10-12")
+        self.assertTrue(must_do_tasks["items"][1]["flexible"])
         self.assertEqual(
             [b["type"] for b in by_type["notes"]["blocks"]], ["p", "list", "table"]
         )
@@ -978,27 +1250,26 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
 
 
 class GatewayUIJsonAPITests(GatewayFixture):
-    def setUp(self):
-        super().setUp()
-        # Wire a real BrowserApp backend for Alice so gateway forwarding + enrichment is tested end-to-end
-        self.runtime_dir = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
-        self.addCleanup(self.runtime_dir.cleanup)
-        self.runtime = Path(self.runtime_dir.name)
-        complete_profile(self.runtime)
-        (self.runtime / "daily").mkdir()
-        self.date = "2026-10-10"
-        (self.runtime / f"daily/{self.date}.gm.json").write_text(
-            native.encode(rich_v2_morning(self.date)), encoding="utf-8"
+    def _make_backend(self, greeting):
+        runtime_dir = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.addCleanup(runtime_dir.cleanup)
+        runtime = Path(runtime_dir.name)
+        complete_profile(runtime)
+        (runtime / "daily").mkdir()
+        doc = rich_v2_morning(self.date)
+        doc["greeting"] = greeting
+        (runtime / f"daily/{self.date}.gm.json").write_text(
+            native.encode(doc), encoding="utf-8"
         )
-        self.backend_app = BrowserApp(
-            self.runtime,
+        backend_app = BrowserApp(
+            runtime,
             FakeChamber(),
             now=lambda: datetime(2026, 10, 10, 12, 0, tzinfo=UTC),
             preflight=True,
         )
         backend_key = secrets.token_urlsafe(32)
-        self.real_backend = start_server(
-            self.backend_app,
+        server = start_server(
+            backend_app,
             gateway_key=backend_key,
             public_origins=(
                 "https://gm.example.test",
@@ -1006,16 +1277,28 @@ class GatewayUIJsonAPITests(GatewayFixture):
                 "https://sec.example.test",
             ),
         )
-        self.addCleanup(self.real_backend.shutdown)
-        self.addCleanup(self.real_backend.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        return backend_app, server, backend_key
+
+    def setUp(self):
+        super().setUp()
+        self.date = "2026-10-10"
+        # Distinct isolated backends for Alice and Bob with distinct private greetings
+        self.backend_app, self.real_backend, alice_key = self._make_backend(
+            "Rain after noon, two meetings"
+        )
+        self.bob_app, self.bob_backend, bob_key = self._make_backend(
+            "Bob private morning briefing"
+        )
         registry = json.loads((self.root / "backends.json").read_text())
         registry[self.id] = {
             "port": self.real_backend.server_port,
-            "key": backend_key,
+            "key": alice_key,
         }
         registry[self.other] = {
-            "port": self.real_backend.server_port,
-            "key": backend_key,
+            "port": self.bob_backend.server_port,
+            "key": bob_key,
         }
         (self.root / "backends.json").write_text(json.dumps(registry))
 
@@ -1079,29 +1362,107 @@ class GatewayUIJsonAPITests(GatewayFixture):
         self.assertEqual(ed["state"], "ready")
         self.assertEqual(ed["greeting"], "Rain after noon, two meetings")
 
-        # Offline JSON behind gateway: owner-scoped ETag, 304, no CSRF leaked
+        # Offline JSON behind gateway: encoding-aware owner-scoped ETag, 304, no CSRF leaked
+        alice_offline_etag = None
         for path, hdrs in (
             ("/api/offline/gm", {}),
             ("/offline/gm?format=json", {}),
             ("/offline/gm", {"Accept": "application/json"}),
         ):
-            status, headers, raw = self.request(path, headers=hdrs)
+            status, headers, raw = self.request(
+                path, headers={**hdrs, "Accept-Encoding": "identity"}
+            )
             self.assertEqual(status, 200, path)
+            self.assertIsNone(headers.get("Content-Encoding"))
             self.assertEqual(headers["X-GoodMorning-Owner"], owner_alice)
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertNotIn(self.csrf.encode(), raw)
             self.assertNotIn(self.backend_app.csrf.encode(), raw)
             payload = json.loads(raw)
             self.assertTrue(payload["offline"])
+            self.assertEqual(payload["greeting"], "Rain after noon, two meetings")
             self.assertEqual(len(payload["sections"]), 10)
+            etag_id = headers["ETag"]
+            alice_offline_etag = alice_offline_etag or etag_id
             s304, h304, b304 = self.request(
-                path, headers={**hdrs, "If-None-Match": headers["ETag"]}
+                path,
+                headers={
+                    **hdrs,
+                    "Accept-Encoding": "identity",
+                    "If-None-Match": etag_id,
+                },
             )
             self.assertEqual(
                 (s304, b304, h304["X-GoodMorning-Owner"]), (304, b"", owner_alice)
             )
+            # Gzip representation gets a distinct ETag; cross-encoding If-None-Match returns 200
+            sgz, hgz, bgz = self.request(
+                path, headers={**hdrs, "Accept-Encoding": "gzip"}
+            )
+            self.assertEqual(sgz, 200)
+            self.assertEqual(hgz.get("Content-Encoding"), "gzip")
+            etag_gz = hgz["ETag"]
+            self.assertNotEqual(etag_gz, etag_id)
+            self.assertEqual(
+                json.loads(gzip.decompress(bgz))["greeting"],
+                "Rain after noon, two meetings",
+            )
+            self.assertEqual(
+                self.request(
+                    path,
+                    headers={
+                        **hdrs,
+                        "Accept-Encoding": "gzip",
+                        "If-None-Match": etag_gz,
+                    },
+                )[0],
+                304,
+            )
+            self.assertEqual(
+                self.request(
+                    path,
+                    headers={
+                        **hdrs,
+                        "Accept-Encoding": "identity",
+                        "If-None-Match": etag_gz,
+                    },
+                )[0],
+                200,
+            )
 
-        # Bob gets a distinct X-GoodMorning-Owner header on /api/offline/gm
+        # Gateway maintenance pause returns JSON for negotiated offline JSON and HTML for offline HTML
+        deploy_pause.set_state(self.store, True, reason="deploy test", by="test")
+        try:
+            for path, hdrs in (
+                ("/api/offline/gm", {}),
+                ("/offline/gm?format=json", {}),
+                ("/offline/gm", {"Accept": "application/json"}),
+            ):
+                st, hdr, body = self.request(path, headers=hdrs)
+                self.assertEqual(st, 503, path)
+                self.assertTrue(
+                    hdr["Content-Type"].startswith("application/json"), path
+                )
+                self.assertEqual(json.loads(body), deploy_pause.json_error())
+            for hdrs in ({}, {"Accept": "text/*;q=1, application/json;q=0.2"}):
+                st, hdr, body = self.request("/offline/gm", headers=hdrs)
+                self.assertEqual(st, 503)
+                self.assertTrue(hdr["Content-Type"].startswith("text/html"))
+        finally:
+            deploy_pause.set_state(self.store, False)
+
+        # MaintenancePaused raised mid-request also returns JSON for negotiated offline JSON
+        with mock.patch.object(
+            self.gateway,
+            "proxy",
+            side_effect=deploy_pause.MaintenancePaused(deploy_pause.MESSAGE_EN),
+        ):
+            st, hdr, body = self.request("/offline/gm?format=json")
+            self.assertEqual(st, 503)
+            self.assertTrue(hdr["Content-Type"].startswith("application/json"))
+            self.assertEqual(json.loads(body), deploy_pause.json_error())
+
+        # Bob gets a distinct X-GoodMorning-Owner, only sees Bob's content, and replaying Alice's ETag returns 200
         token, _ = self.store.anonymous("gm.example.test")
         pre = self.store.session(token, "gm.example.test")
         token, _, _ = self.store.login(
@@ -1127,9 +1488,20 @@ class GatewayUIJsonAPITests(GatewayFixture):
             "192.0.2.2",
         )
         self.cookie = COOKIE + "=" + token
-        status, headers, _ = self.request("/api/offline/gm")
-        self.assertEqual(status, 200)
-        self.assertNotEqual(headers["X-GoodMorning-Owner"], owner_alice)
+        for path in ("/api/offline/gm", "/offline/gm?format=json"):
+            status, headers, raw = self.request(
+                path,
+                headers={
+                    "Accept-Encoding": "identity",
+                    "If-None-Match": alice_offline_etag,
+                },
+            )
+            self.assertEqual(status, 200, path)
+            self.assertNotEqual(headers["X-GoodMorning-Owner"], owner_alice)
+            self.assertNotEqual(headers["ETag"], alice_offline_etag)
+            bob_payload = json.loads(raw)
+            self.assertEqual(bob_payload["greeting"], "Bob private morning briefing")
+            self.assertNotIn(b"Rain after noon, two meetings", raw)
 
 
 if __name__ == "__main__":
