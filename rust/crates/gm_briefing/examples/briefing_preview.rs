@@ -1,20 +1,18 @@
-//! Renders 5 crisp 2× HiDPI visual previews of `gm_briefing`:
-//! 1. `briefing-desktop-soft-morning-en.png` (1280×1000, Soft Morning Sky Day, EN)
-//! 2. `briefing-desktop-pixel-grass-zh.png` (1280×1000, Pixel Grass Block Day, zh-CN)
-//! 3. `briefing-phone-soft-starry-en.png` (390×844, Soft Starry Night, EN)
-//! 4. `briefing-desktop-bento-news-pixel-night.png` (1280×1000, Pixel Grass Block Night, EN — Bento News/Events/Tasks/Reminders/Stocks)
-//! 5. `briefing-evening-checkin-en.png` (1280×1000, Soft Starry Night, EN — Evening Check-in + Permission card)
+//! Renders 4 crisp 2× HiDPI visual previews of the restyled `gm_briefing` view:
+//! 1. `briefing-cute-soft-warm-en.png` (1280×1050, Soft Warm Day, EN — open-air hero + 3 pastel weather cards + cute icons)
+//! 2. `briefing-cute-soft-morning-en.png` (1280×1050, Soft Morning Sky Day, EN — sky/clouds/birds + 3 pastel weather cards)
+//! 3. `briefing-cute-pixel-picnic-zh.png` (1280×1050, Pixel Picnic Day, zh-CN — gingham + kawaii pixel icons + 3 pastel weather cards)
+//! 4. `briefing-cute-phone-starry-en.png` (390×844, Soft Starry Night Phone, EN — glowing desk lamp + crescent moon + stacked pastel weather card)
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_briefing \
-//!     --features tooling --example briefing_preview -- "$OUT_DIR"
+//!     --features tooling --example briefing_preview -- /home/tony/t3-apps/GoodMorning/scratch/phase3-cute-previews
 
 use std::path::{Path, PathBuf};
 
 use gm_briefing::{BriefingViewState, briefing_view};
 use gm_core::appearance::{Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind};
-use gm_core::briefing::{BriefingBlock, BriefingJob, CheckinState, EditionResponse, WeatherHourly};
-use gm_core::chat::{PermissionRequest, QuestionField, QuestionOption};
+use gm_core::briefing::{BriefingBlock, EditionResponse, WeatherHourly, WeekDayChip};
 use gm_core::format::compute_weather_y_scale;
 use gm_ui::assets::{self, AssetRegistry};
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
@@ -53,21 +51,20 @@ fn preview_view(s: &PreviewHost, cx: &mut Cx<PreviewHost>) -> El {
     )
 }
 
-/// Applies a realistic diurnal temperature curve (12°C morning -> 20°C mid-afternoon peak ->
-/// 14°C late evening) and realistic good/moderate AQI progression so summary cards and hourly
-/// charts are 100% consistent in previews.
+/// Applies a smooth diurnal temperature curve, realistic afternoon shower bell curve, and gentle
+/// AQI arc matching `assets/readme/weather.png`.
 fn apply_realistic_hourly_curve(hourly: &mut WeatherHourly, low_c: f64, high_c: f64) {
     let curve: [f64; 18] = [
-        0.00, 0.05, 0.16, 0.34, 0.56, 0.74, 0.88, 0.96, 1.00, 0.94, 0.84, 0.70, 0.56, 0.44, 0.35,
-        0.28, 0.22, 0.18,
+        0.00, 0.06, 0.18, 0.34, 0.56, 0.72, 0.86, 0.96, 1.00, 0.92, 0.80, 0.68, 0.54, 0.44, 0.35,
+        0.28, 0.22, 0.16,
     ];
     let precip: [f64; 18] = [
-        10.0, 10.0, 12.0, 15.0, 20.0, 35.0, 65.0, 58.0, 42.0, 20.0, 15.0, 10.0, 10.0, 8.0, 8.0,
-        5.0, 5.0, 5.0,
+        5.0, 5.0, 8.0, 10.0, 12.0, 18.0, 24.0, 32.0, 48.0, 66.0, 70.0, 62.0, 40.0, 25.0, 15.0,
+        10.0, 8.0, 5.0,
     ];
     let aqi_vals: [f64; 18] = [
-        34.0, 36.0, 38.0, 42.0, 46.0, 52.0, 58.0, 55.0, 48.0, 44.0, 41.0, 39.0, 38.0, 37.0, 36.0,
-        35.0, 34.0, 34.0,
+        24.0, 26.0, 28.0, 30.0, 32.0, 34.0, 35.0, 33.0, 31.0, 29.0, 27.0, 26.0, 25.0, 24.0, 24.0,
+        23.0, 23.0, 22.0,
     ];
     let span = (high_c - low_c).max(2.0);
     let mut rounded = Vec::with_capacity(hourly.points.len());
@@ -84,6 +81,338 @@ fn apply_realistic_hourly_curve(hourly: &mut WeatherHourly, low_c: f64, high_c: 
     if let Some(scale) = compute_weather_y_scale(&rounded) {
         hourly.y_scale = scale;
     }
+}
+
+fn sample_week_days(locale: Locale) -> Vec<WeekDayChip> {
+    let entries: &[(&str, &str, &str, bool, bool)] = &[
+        ("2026-10-07", "Wed, Oct 7", "10月7日 周三", false, false),
+        ("2026-10-08", "Thu, Oct 8", "10月8日 周四", false, false),
+        ("2026-10-09", "Fri, Oct 9", "10月9日 周五", false, false),
+        ("2026-10-10", "Sat, Oct 10", "10月10日 周六", false, false),
+        ("2026-10-11", "Sun, Oct 11", "10月11日 周日", false, false),
+        ("2026-10-12", "Mon, Oct 12", "10月12日 周一", false, false),
+        ("2026-10-13", "Tue, Oct 13", "10月13日 周二", true, true),
+    ];
+    entries
+        .iter()
+        .map(|&(date, en_lbl, zh_lbl, is_today, selected)| WeekDayChip {
+            date: date.to_string(),
+            label: if locale == Locale::ZhCn {
+                zh_lbl.to_string()
+            } else {
+                en_lbl.to_string()
+            },
+            is_today,
+            selected,
+            ready: true,
+            href: format!("/gm/{date}"),
+        })
+        .collect()
+}
+
+/// Builds a rich Morning EN edition with Weather first (`01`) so the 3 pastel weather cards +
+/// mini-charts, open-air hero, floating `Saved` day tiles, cute icon anchor pills, and editorial
+/// section headers all shine together.
+fn build_cute_morning_en() -> EditionResponse {
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    ed.date = "2026-10-13".to_string();
+    ed.greeting = "Good morning. A little room for today.".to_string();
+    ed.opening =
+        "London · A clear plan, one useful step at a time. Cool start, gentle showers after 15:00."
+            .to_string();
+    ed.closing =
+        "Take the morning slowly — a light layer and a small umbrella will see you through."
+            .to_string();
+    ed.prepared_time = Some("07:12".to_string());
+    ed.can_regenerate = true;
+    ed.week_days = sample_week_days(Locale::En);
+
+    if let Some(doc) = ed.document.as_mut() {
+        doc.date = ed.date.clone();
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+        doc.closing = ed.closing.clone();
+
+        // Reorder so Weather is section 01 (matching `assets/readme/weather.png` & `morning-mobile.png`),
+        // followed by News, Schedule, Tasks, Stocks!
+        let mut ordered = Vec::new();
+        for target_type in ["weather", "news", "schedule", "tasks", "stocks"] {
+            if let Some(sec) = doc
+                .sections
+                .iter()
+                .find(|s| s.section_type == target_type)
+                .cloned()
+            {
+                ordered.push(sec);
+            }
+        }
+        for (idx, sec) in ordered.iter_mut().enumerate() {
+            sec.index = idx;
+            sec.number = idx + 1;
+            if sec.section_type == "weather" {
+                sec.note = "A mild autumn rhythm — bright for the morning commute, then bring a compact umbrella for the walk home.".to_string();
+                for blk in &mut sec.blocks {
+                    if let BriefingBlock::Weather(wx) = blk {
+                        wx.warning = None;
+                        wx.wear = String::new();
+                        wx.cards.retain(|c| c.kind != "warning");
+                        for card in &mut wx.cards {
+                            match card.kind.as_str() {
+                                "temperature" => {
+                                    card.style = "temperature cool".to_string();
+                                    card.value = Some("18°".to_string());
+                                    card.sub = Some("High · low 11°".to_string());
+                                    card.detail =
+                                        "A cool start, with a softer afternoon. A light layer should do."
+                                            .to_string();
+                                }
+                                "precipitation" => {
+                                    card.value = Some("Dry until 15:00".to_string());
+                                    card.sub = Some("Then rain likely · up to 70%".to_string());
+                                    card.detail =
+                                        "Dry until mid-afternoon; bring a small umbrella for the way home."
+                                            .to_string();
+                                }
+                                "air" => {
+                                    card.value = Some("Good".to_string());
+                                    card.sub = Some("AQI 22–35 through the day".to_string());
+                                    card.detail = "A comfortable day for a short walk.".to_string();
+                                    if let Some(src) = card.source.as_mut() {
+                                        src.stale = false;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(hourly) = wx.hourly.as_mut() {
+                            apply_realistic_hourly_curve(hourly, 11.0, 18.0);
+                            if let Some(air) = hourly.as_of.air.as_mut() {
+                                air.stale = false;
+                            }
+                        }
+                    }
+                }
+            } else if sec.section_type == "news" {
+                sec.title = "News — as of 07:12".to_string();
+                sec.title_base = "News".to_string();
+                sec.title_date_human = None;
+            } else if sec.section_type == "tasks" {
+                sec.note = "GoodMorning is the main thread today. Keep the comparison focused; the walk is optional.".to_string();
+            }
+        }
+        doc.sections = ordered.clone();
+        ed.sections = ordered;
+    }
+    ed
+}
+
+/// Builds a 100% localized Simplified Chinese Morning edition for the Pixel Picnic preview.
+fn build_cute_pixel_picnic_zh() -> EditionResponse {
+    let mut ed = build_cute_morning_en();
+    ed.greeting = "早安，给今天留一点从容。".to_string();
+    ed.opening = "伦敦 · 按部就班，一次做好一件事。上午清爽，下午三点后可能有小雨。".to_string();
+    ed.closing = "上午适合专心推进主线，傍晚散步记得带一把轻便小伞。".to_string();
+    ed.week_days = sample_week_days(Locale::ZhCn);
+
+    if let Some(doc) = ed.document.as_mut() {
+        doc.lang = "zh-CN".to_string();
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+        doc.closing = ed.closing.clone();
+
+        for sec in &mut doc.sections {
+            match sec.section_type.as_str() {
+                "weather" => {
+                    sec.title = "今日天气".to_string();
+                    sec.title_base = "天气".to_string();
+                    sec.note = "秋意柔和，早晚微凉；午后三点起降雨概率升高，出门记得带上折叠伞。"
+                        .to_string();
+                    for blk in &mut sec.blocks {
+                        if let BriefingBlock::Weather(wx) = blk {
+                            for card in &mut wx.cards {
+                                match card.kind.as_str() {
+                                    "temperature" => {
+                                        card.label = "气温".to_string();
+                                        card.style = "temperature warm".to_string();
+                                        card.value = Some("18°".to_string());
+                                        card.sub = Some("最高 · 最低 11°".to_string());
+                                        card.detail =
+                                            "清晨微凉，午后温和，搭一件薄外套刚刚好。".to_string();
+                                    }
+                                    "precipitation" => {
+                                        card.label = "降水".to_string();
+                                        card.value = Some("15:00 前无雨".to_string());
+                                        card.sub = Some("午后阵雨 · 最高 70%".to_string());
+                                        card.detail =
+                                            "下午三点后容易有阵雨，回家路上备把小伞。".to_string();
+                                    }
+                                    "air" => {
+                                        card.label = "空气质量".to_string();
+                                        card.value = Some("优".to_string());
+                                        card.sub = Some("全天 AQI 22–35".to_string());
+                                        card.detail =
+                                            "空气清透舒适，很适合午间短途散步。".to_string();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(hourly) = wx.hourly.as_mut() {
+                                hourly.periods = vec![
+                                    "今天上午".to_string(),
+                                    "今天下午".to_string(),
+                                    "今天傍晚".to_string(),
+                                ];
+                            }
+                        }
+                    }
+                }
+                "news" => {
+                    sec.title = "要闻速览 — 07:12".to_string();
+                    sec.title_base = "要闻".to_string();
+                    sec.title_date_human = None;
+                    for blk in &mut sec.blocks {
+                        if let BriefingBlock::News(nb) = blk {
+                            match nb.category.as_str() {
+                                "UK" => {
+                                    nb.category = "英国".to_string();
+                                    for st in &mut nb.stories {
+                                        st.headline = "英国电网储能项目持续扩建".to_string();
+                                        st.summary =
+                                            "多座全新电池储能站点本周陆续并网运行。".to_string();
+                                    }
+                                }
+                                "Technology" => {
+                                    nb.category = "科技".to_string();
+                                    for st in &mut nb.stories {
+                                        st.headline =
+                                            "WebAssembly 组件模型迎来新里程碑".to_string();
+                                        st.summary = "更小的包体与更快的冷启动体验。".to_string();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                "schedule" => {
+                    sec.title = "今日日程".to_string();
+                    sec.title_base = "日程".to_string();
+                    for blk in &mut sec.blocks {
+                        if let BriefingBlock::Events(ev_blk) = blk {
+                            for day in &mut ev_blk.days {
+                                for ev in &mut day.events {
+                                    if ev.title == "Team Summit" {
+                                        ev.title = "团队季度交流会".to_string();
+                                        ev.place = "总部大会议室".to_string();
+                                    } else if ev.title == "Dentist Follow-up" {
+                                        ev.title = "牙科复诊".to_string();
+                                        ev.place = "诊所".to_string();
+                                        ev.preparation = "出发前电话确认".to_string();
+                                    } else if ev.title == "Architecture Sync" {
+                                        ev.title = "架构评审同步".to_string();
+                                        ev.place = "4B 会议室".to_string();
+                                        ev.preparation = "带上接口设计笔记".to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "tasks" => {
+                    sec.title = "待办任务".to_string();
+                    sec.title_base = "任务".to_string();
+                    sec.note = "今天聚焦核心交付，弹性事项可留到晚间轻松收尾。".to_string();
+                }
+                "stocks" => {
+                    sec.title = "自选行情".to_string();
+                    sec.title_base = "行情".to_string();
+                }
+                _ => {}
+            }
+        }
+        ed.sections = doc.sections.clone();
+    }
+    ed
+}
+
+/// Builds a cozy Starry Night Phone edition (`390×844`) matching `assets/readme/evening.png` +
+/// `assets/readme/morning-mobile.png`.
+fn build_cute_phone_starry_en() -> EditionResponse {
+    let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+    ed.kind = EditionKind::Gn;
+    ed.date = "2026-10-13".to_string();
+    ed.greeting = "Good evening. You can put the day down.".to_string();
+    ed.opening =
+        "Some things finished, some still open. Tomorrow starts crisp with showers after 15:00."
+            .to_string();
+    ed.closing =
+        "Rest well tonight — tomorrow's umbrella reminder is already tucked in.".to_string();
+    ed.prepared_time = Some("21:15".to_string());
+    ed.week_days = sample_week_days(Locale::En);
+
+    let morning_ref = build_cute_morning_en();
+
+    if let Some(doc) = ed.document.as_mut() {
+        doc.kind = EditionKind::Gn;
+        doc.date = ed.date.clone();
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+        doc.closing = ed.closing.clone();
+        if let Some(first) = doc.sections.first_mut() {
+            first.index = 0;
+            first.number = 1;
+            first.section_type = "weather".to_string();
+            first.title = "Tomorrow’s weather".to_string();
+            first.title_base = "Weather".to_string();
+            first.note =
+                "A gentle autumn rhythm tomorrow; bring a compact umbrella for the commute home."
+                    .to_string();
+            if let Some(BriefingBlock::Outlook(out)) = first.blocks.first_mut() {
+                out.low_c = 11.0;
+                out.high_c = 18.0;
+                out.tone = "cool".to_string();
+                out.sky_text = "A cool start, with a softer afternoon".to_string();
+                out.compare_text = "About the same as today".to_string();
+                if let Some(rain) = out.rain_summary.as_mut() {
+                    rain.value = "Dry until 15:00".to_string();
+                    rain.sub = "Then rain likely · up to 70%".to_string();
+                }
+                if let Some(air) = out.air_summary.as_mut() {
+                    air.value = "Good".to_string();
+                    air.sub = "AQI 22–35 through the day".to_string();
+                }
+                if let Some(bring) = out.bring.first_mut() {
+                    bring.text = "Small umbrella & light layer".to_string();
+                }
+                if let Some(hourly) = out.hourly.as_mut() {
+                    apply_realistic_hourly_curve(hourly, 11.0, 18.0);
+                    if let Some(air) = hourly.as_of.air.as_mut() {
+                        air.stale = false;
+                    }
+                    hourly.periods = vec![
+                        "Tomorrow morning".to_string(),
+                        "Afternoon".to_string(),
+                        "Evening".to_string(),
+                    ];
+                }
+            }
+        }
+        // Add Tasks & Schedule so anchor pills + mobile Sections FAB appear just like `morning-mobile.png`
+        for target_type in ["schedule", "tasks"] {
+            if let Some(mut sec) = morning_ref
+                .sections
+                .iter()
+                .find(|s| s.section_type == target_type)
+                .cloned()
+            {
+                sec.index = doc.sections.len();
+                sec.number = sec.index + 1;
+                doc.sections.push(sec);
+            }
+        }
+        ed.sections = doc.sections.clone();
+    }
+    ed
 }
 
 fn render_preview(
@@ -138,381 +467,62 @@ fn main() {
     let out_dir = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("gm-briefing-previews"));
+        .unwrap_or_else(|| {
+            PathBuf::from("/home/tony/t3-apps/GoodMorning/scratch/phase3-cute-previews")
+        });
     std::fs::create_dir_all(&out_dir).expect("create output directory");
 
-    // 1. Desktop Soft Morning Sky Day (EN) — consistent diurnal weather curve + 3 balanced cards
-    let mut morning_en: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
-    morning_en.can_regenerate = true;
-    morning_en.prepared_time = Some("07:05".to_string());
-    if let Some(doc) = morning_en.document.as_mut() {
-        for sec in &mut doc.sections {
-            for blk in &mut sec.blocks {
-                if let BriefingBlock::Weather(wx) = blk {
-                    if let Some(hourly) = wx.hourly.as_mut() {
-                        apply_realistic_hourly_curve(hourly, 12.0, 20.0);
-                    }
-                    for card in &mut wx.cards {
-                        if card.kind == "air" {
-                            card.sub = Some("AQI 34–58 through the day".to_string());
-                        }
-                    }
-                }
-            }
-        }
-        morning_en.sections = doc.sections.clone();
-    }
+    let morning_en = build_cute_morning_en();
+
+    // 1. Soft Warm Day, EN (1280×1050)
     render_preview(
         &out_dir,
-        "briefing-desktop-soft-morning-en.png",
+        "briefing-cute-soft-warm-en.png",
         BriefingViewState::from_edition(
             morning_en.clone(),
+            Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry),
+            Locale::En,
+        ),
+        (1280.0, 1050.0),
+        false,
+    );
+
+    // 2. Soft Morning Sky Day, EN (1280×1050)
+    render_preview(
+        &out_dir,
+        "briefing-cute-soft-morning-en.png",
+        BriefingViewState::from_edition(
+            morning_en,
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
             Locale::En,
         ),
-        (1280.0, 1000.0),
+        (1280.0, 1050.0),
         false,
     );
 
-    // 2. Desktop Pixel Grass Block Day (zh-CN) — 100% localized Chinese + realistic curve + paired bento
-    let mut pixel_zh: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
-    pixel_zh.kind = EditionKind::Gm;
-    pixel_zh.greeting = "午后阵雨，两场会议".to_string();
-    pixel_zh.opening = "早安，Sam。今日气温舒适，午后有阵雨。".to_string();
-    pixel_zh.prepared_time = Some("07:05".to_string());
-    pixel_zh.can_regenerate = true;
-    if let Some(doc) = pixel_zh.document.as_mut() {
-        doc.kind = EditionKind::Gm;
-        doc.greeting = pixel_zh.greeting.clone();
-        doc.opening = pixel_zh.opening.clone();
-        if let Some(first) = doc.sections.first_mut() {
-            first.title = "今日天气".to_string();
-            if let Some(BriefingBlock::Outlook(out)) = first.blocks.first_mut() {
-                out.low_c = 12.0;
-                out.high_c = 20.0;
-                out.sky_text = "上午多云，午后阵雨".to_string();
-                out.compare_text = "比昨天暖和一点".to_string();
-                if let Some(air) = out.air_summary.as_mut() {
-                    air.sub = "全天 AQI 34–58".to_string();
-                }
-                if let Some(hourly) = out.hourly.as_mut() {
-                    apply_realistic_hourly_curve(hourly, 12.0, 20.0);
-                }
-            }
-        }
-        let next_idx = doc.sections.len();
-        for (offset, mut sec) in morning_en
-            .sections
-            .iter()
-            .skip(2)
-            .take(2)
-            .cloned()
-            .enumerate()
-        {
-            sec.index = next_idx + offset;
-            sec.number = sec.index + 1;
-            sec.title = match sec.section_type.as_str() {
-                "schedule" => "今日日程".to_string(),
-                "tasks" => "待办任务".to_string(),
-                _ => sec.title,
-            };
-            doc.sections.push(sec);
-        }
-        pixel_zh.sections = doc.sections.clone();
-    }
+    // 3. Pixel Picnic Day, zh-CN (1280×1050)
     render_preview(
         &out_dir,
-        "briefing-desktop-pixel-grass-zh.png",
+        "briefing-cute-pixel-picnic-zh.png",
         BriefingViewState::from_edition(
-            pixel_zh,
-            Appearance::new(
-                StyleKind::Pixel,
-                DayScheme::GrassBlock,
-                NightScheme::GrassBlock,
-            ),
+            build_cute_pixel_picnic_zh(),
+            Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic),
             Locale::ZhCn,
         ),
-        (1280.0, 1000.0),
+        (1280.0, 1050.0),
         false,
     );
 
-    // 3. Phone Soft Starry Night (EN) — 390×844 compact 1-row 7-col week strip, consistent outlook, zero FAB overlap
-    let mut phone_night: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
-    phone_night.kind = EditionKind::Gn;
-    phone_night.greeting = "Afternoon showers tomorrow".to_string();
-    phone_night.opening = "Good evening, Sam. Here is tomorrow's outlook.".to_string();
-    phone_night.prepared_time = Some("21:15".to_string());
-    phone_night.week_days = morning_en.week_days.clone();
-    if let Some(doc) = phone_night.document.as_mut() {
-        doc.greeting = phone_night.greeting.clone();
-        doc.opening = phone_night.opening.clone();
-        if let Some(first) = doc.sections.first_mut() {
-            first.title = "Tomorrow’s weather".to_string();
-            if let Some(BriefingBlock::Outlook(out)) = first.blocks.first_mut() {
-                out.low_c = 11.0;
-                out.high_c = 19.0;
-                out.sky_text = "Dry morning, showers after 12:00".to_string();
-                out.compare_text = "A bit warmer than today".to_string();
-                if let Some(rain) = out.rain_summary.as_mut() {
-                    rain.value = "Dry until 12:00".to_string();
-                    rain.sub = "Showers likely · up to 65%".to_string();
-                }
-                if let Some(air) = out.air_summary.as_mut() {
-                    air.value = "Good".to_string();
-                    air.sub = "AQI 34–58".to_string();
-                }
-                if let Some(bring) = out.bring.first_mut() {
-                    bring.text = "Umbrella & light jacket".to_string();
-                }
-                if let Some(hourly) = out.hourly.as_mut() {
-                    apply_realistic_hourly_curve(hourly, 11.0, 19.0);
-                }
-            }
-        }
-        phone_night.sections = doc.sections.clone();
-    }
+    // 4. Soft Starry Night Phone, EN (390×844)
     render_preview(
         &out_dir,
-        "briefing-phone-soft-starry-en.png",
+        "briefing-cute-phone-starry-en.png",
         BriefingViewState::from_edition(
-            phone_night,
+            build_cute_phone_starry_en(),
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
             Locale::En,
         ),
         (390.0, 844.0),
-        true,
-    );
-
-    // 4. Desktop Pixel Grass Block Night (EN) — Full 2-col Bento grid (Schedule, Tasks, Reminders, News, Stocks)
-    let mut bento_night = morning_en.clone();
-    bento_night.kind = EditionKind::Gn;
-    bento_night.greeting = "Evening desk overview".to_string();
-    bento_night.opening = "Schedule, tasks, reminders, and filtered news at a glance.".to_string();
-    bento_night.prepared_time = Some("21:05".to_string());
-    if let Some(doc) = bento_night.document.as_mut() {
-        doc.kind = EditionKind::Gn;
-        doc.greeting = bento_night.greeting.clone();
-        doc.opening = bento_night.opening.clone();
-        // Start directly at the paired 2-col column sections (Schedule, Tasks, Reminders, News, Stocks)
-        doc.sections = morning_en
-            .sections
-            .iter()
-            .skip(2)
-            .take(5)
-            .cloned()
-            .collect();
-        for (i, sec) in doc.sections.iter_mut().enumerate() {
-            sec.index = i;
-            sec.number = i + 1;
-        }
-        bento_night.sections = doc.sections.clone();
-    }
-    render_preview(
-        &out_dir,
-        "briefing-desktop-bento-news-pixel-night.png",
-        BriefingViewState::from_edition(
-            bento_night,
-            Appearance::new(
-                StyleKind::Pixel,
-                DayScheme::GrassBlock,
-                NightScheme::GrassBlock,
-            ),
-            Locale::En,
-        ),
-        (1280.0, 1000.0),
-        true,
-    );
-
-    // 5. Desktop Soft Starry Night (EN) — Evening Check-in (due, rest-day extra, tidy descriptions) + Permission card
-    let mut checkin_ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
-    checkin_ed.kind = EditionKind::Gn;
-    checkin_ed.greeting = "Quick evening check-in".to_string();
-    checkin_ed.opening =
-        "Confirm today’s progress before tonight’s briefing is written.".to_string();
-    checkin_ed.week_days = morning_en.week_days.clone();
-    checkin_ed.sections.clear();
-    if let Some(doc) = checkin_ed.document.as_mut() {
-        doc.sections.clear();
-        doc.greeting = checkin_ed.greeting.clone();
-        doc.opening = checkin_ed.opening.clone();
-    }
-    checkin_ed.status = Some(BriefingJob {
-        id: Some("0123456789abcdef0123456789abcdef".to_string()),
-        state: "waiting".to_string(),
-        progress: Some(62.0),
-        step_label: Some("Waiting for your evening check-in".to_string()),
-        permissions: vec![PermissionRequest {
-            id: "perm-cal".to_string(),
-            action: "Read tomorrow’s work calendar events".to_string(),
-            resources: vec!["calendar://work/primary".to_string()],
-        }],
-        ..BriefingJob::default()
-    });
-    checkin_ed.checkin = Some(CheckinState {
-        active: true,
-        job_id: "0123456789abcdef0123456789abcdef".to_string(),
-        form_id: "preflight_0123456789abcdef0123456789abcdef".to_string(),
-        title: "Evening check-in".to_string(),
-        recovery: Some("Refresh task list".to_string()),
-        recovery_action: Some("refresh".to_string()),
-        fields: vec![
-            QuestionField {
-                key: "completed".to_string(),
-                field_type: Some("multiselect".to_string()),
-                title: Some("Due today".to_string()),
-                description: None,
-                placeholder: None,
-                format: None,
-                required: false,
-                hidden: false,
-                custom: false,
-                custom_first: false,
-                tidy: false,
-                default: None,
-                min_items: None,
-                max_items: None,
-                min_length: None,
-                max_length: None,
-                minimum: None,
-                maximum: None,
-                options: Some(vec![
-                    QuestionOption {
-                        value: "task_1".to_string(),
-                        label: "Ship JSON API & Rune briefing view".to_string(),
-                        description: Some("GoodMorning · Due today".to_string()),
-                        group: None,
-                        rest: false,
-                    },
-                    QuestionOption {
-                        value: "task_2".to_string(),
-                        label: "Review weather chart x-axis alignment".to_string(),
-                        description: Some("Polish PR #511 feedback".to_string()),
-                        group: None,
-                        rest: false,
-                    },
-                    QuestionOption {
-                        value: "none".to_string(),
-                        label: "None".to_string(),
-                        description: None,
-                        group: None,
-                        rest: false,
-                    },
-                ]),
-                when: vec![],
-            },
-            QuestionField {
-                key: "completed_longterm".to_string(),
-                field_type: Some("multiselect".to_string()),
-                title: Some("Extras".to_string()),
-                description: None,
-                placeholder: None,
-                format: None,
-                required: false,
-                hidden: false,
-                custom: false,
-                custom_first: false,
-                tidy: false,
-                default: None,
-                min_items: None,
-                max_items: None,
-                min_length: None,
-                max_length: None,
-                minimum: None,
-                maximum: None,
-                options: Some(vec![QuestionOption {
-                    value: "rest_run".to_string(),
-                    label: "Easy 5km jog".to_string(),
-                    description: Some(
-                        "Scheduled rest day — tick only if you ran anyway".to_string(),
-                    ),
-                    group: Some("Fitness".to_string()),
-                    rest: true,
-                }]),
-                when: vec![],
-            },
-            QuestionField {
-                key: "tidy_old_1".to_string(),
-                field_type: Some("select".to_string()),
-                title: Some("Archive old receipts".to_string()),
-                description: Some("Open for 21 days".to_string()),
-                placeholder: None,
-                format: None,
-                required: false,
-                hidden: false,
-                custom: false,
-                custom_first: false,
-                tidy: true,
-                default: None,
-                min_items: None,
-                max_items: None,
-                min_length: None,
-                max_length: None,
-                minimum: None,
-                maximum: None,
-                options: Some(vec![
-                    QuestionOption {
-                        value: "done".to_string(),
-                        label: "Done".to_string(),
-                        description: Some("Marks it complete today".to_string()),
-                        group: None,
-                        rest: false,
-                    },
-                    QuestionOption {
-                        value: "drop".to_string(),
-                        label: "Drop it".to_string(),
-                        description: Some(
-                            "Removed from your list, but kept in your history".to_string(),
-                        ),
-                        group: None,
-                        rest: false,
-                    },
-                ]),
-                when: vec![],
-            },
-            QuestionField {
-                key: "details".to_string(),
-                field_type: Some("string".to_string()),
-                title: Some("Anything else for tonight’s briefing?".to_string()),
-                description: Some("Optional quick note for your secretary.".to_string()),
-                placeholder: Some("Feeling energized after wrapping Phase 3A...".to_string()),
-                format: None,
-                required: false,
-                hidden: false,
-                custom: false,
-                custom_first: false,
-                tidy: false,
-                default: None,
-                min_items: None,
-                max_items: None,
-                min_length: None,
-                max_length: None,
-                minimum: None,
-                maximum: None,
-                options: Some(vec![QuestionOption {
-                    value: "nothing".to_string(),
-                    label: "Nothing".to_string(),
-                    description: None,
-                    group: None,
-                    rest: false,
-                }]),
-                when: vec![],
-            },
-        ],
-    });
-    let mut checkin_state = BriefingViewState::from_edition(
-        checkin_ed,
-        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
-        Locale::En,
-    );
-    if let Some(d) = checkin_state.checkin_draft.as_mut() {
-        d.verdicts.insert("task_1".to_string(), true);
-        d.tidy.insert("tidy_old_1".to_string(), "drop".to_string());
-    }
-    render_preview(
-        &out_dir,
-        "briefing-evening-checkin-en.png",
-        checkin_state,
-        (1280.0, 1000.0),
         true,
     );
 }

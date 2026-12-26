@@ -8,13 +8,13 @@ use gm_core::briefing::{
     NewsStory, ParagraphBlock, SourceLink, StockHolding, StockMarket, TableBlock, TaskBlockItem,
     TasksBlock,
 };
-use gm_ui::assets;
-use gm_ui::theme::{Locale as UiLocale, Theme};
+use gm_ui::assets::{self, AssetRegistry, TodoIcon};
+use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, ButtonKind, CollapsibleSection, FilterPill, SurfaceCard,
-    TactileButton,
+    TactileButton, TaskMarkerStatus, attach_flat_notched_frame, task_check_marker,
 };
-use rune::{Color, El, SurfaceFit, col, el, row, spacer, text};
+use rune::{Color, El, SurfaceFit, col, el, row, text};
 use rune_kit::Markdown;
 
 use crate::state::{
@@ -86,14 +86,83 @@ fn shared_due_matches_date(shared_due: &str, due_date: &str) -> bool {
     false
 }
 
+/// Renders a warm `--wash` tinted editorial commentary note with a left vertical accent bar and
+/// italic `Lora` commentary text that wraps cleanly at all viewport widths (including 390pt).
+pub(crate) fn render_commentary_note(
+    key: Option<&str>,
+    note: &str,
+    accent: Option<Color>,
+    theme: &Theme,
+    ui_locale: UiLocale,
+) -> El {
+    let bar_color = accent.unwrap_or(theme.accent);
+    let txt_col = col().w_full().min_w(0.0).child(
+        text(note)
+            .w_full()
+            .font(theme.font_commentary(ui_locale))
+            .color(theme.ink)
+            .wrap(),
+    );
+
+    let mut card = match theme.style {
+        StyleKind::Soft => col()
+            .w_full()
+            .min_w(0.0)
+            .pl(18.0)
+            .pr(16.0)
+            .py(13.0)
+            .fill(theme.wash)
+            .border(1.0, theme.line)
+            .radius(12.0)
+            .child(
+                el().key("note-bar")
+                    .a11y_hidden()
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(3.5)
+                    .fill(bar_color),
+            )
+            .clip_rounded(12.0)
+            .child(txt_col),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .pl(18.0 + theme.pixel_unit)
+                .pr(14.0 + theme.pixel_unit)
+                .py(12.0 + theme.pixel_unit),
+            theme.wash,
+            theme.outline,
+            theme.pixel_unit,
+        )
+        .child(
+            el().key("note-bar")
+                .a11y_hidden()
+                .pin(
+                    Some(theme.pixel_unit),
+                    Some(theme.pixel_unit),
+                    None,
+                    Some(theme.pixel_unit),
+                )
+                .w(4.0)
+                .fill(bar_color),
+        )
+        .child(txt_col),
+    };
+    if let Some(k) = key {
+        card = card.key(k);
+    }
+    card
+}
+
 /// Renders all blocks of a [`BriefingSection`], grouping consecutive [`BriefingBlock::News`]
 /// blocks together so section-scoped category filter pills operate across every news topic.
 #[allow(clippy::too_many_arguments)]
 pub fn render_section_blocks<S: 'static>(
     section: &BriefingSection,
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
-    is_desktop: bool,
+    wide_weather: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -108,15 +177,6 @@ pub fn render_section_blocks<S: 'static>(
         .w_full()
         .min_w(0.0)
         .gap(12.0);
-
-    if !section.note.trim().is_empty() {
-        stack = stack.child(
-            text(&section.note)
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-        );
-    }
 
     // Collect news blocks together if this section contains any NewsBlock variants
     let news_blocks: Vec<&NewsBlock> = section
@@ -154,7 +214,7 @@ pub fn render_section_blocks<S: 'static>(
                     theme,
                     locale,
                     ui_locale,
-                    is_desktop,
+                    wide_weather,
                     reduced_motion,
                     lens.clone(),
                     on_action.clone(),
@@ -168,7 +228,7 @@ pub fn render_section_blocks<S: 'static>(
                     theme,
                     locale,
                     ui_locale,
-                    is_desktop,
+                    wide_weather,
                     reduced_motion,
                     lens.clone(),
                     on_action.clone(),
@@ -179,6 +239,7 @@ pub fn render_section_blocks<S: 'static>(
                     &block_key,
                     act,
                     state,
+                    assets,
                     theme,
                     reduced_motion,
                     lens.clone(),
@@ -186,12 +247,12 @@ pub fn render_section_blocks<S: 'static>(
             }
             BriefingBlock::Tasks(tasks) => {
                 stack = stack.child(render_tasks_block(
-                    &block_key, tasks, theme, locale, ui_locale,
+                    &block_key, tasks, assets, theme, locale, ui_locale,
                 ));
             }
             BriefingBlock::Flexible(flex) => {
                 stack = stack.child(render_flexible_block(
-                    &block_key, flex, theme, locale, ui_locale,
+                    &block_key, flex, assets, theme, locale, ui_locale,
                 ));
             }
             BriefingBlock::Events(events) => {
@@ -277,6 +338,19 @@ pub fn render_section_blocks<S: 'static>(
                 ));
             }
         }
+    }
+
+    // Editorial closing commentary note at the bottom of the section (matching `tasks.png`,
+    // `news.png`, and `stocks.png`).
+    if !section.note.trim().is_empty() {
+        let note_key = format!("sec-{scope}-note");
+        stack = stack.child(render_commentary_note(
+            Some(&note_key),
+            section.note.trim(),
+            None,
+            theme,
+            ui_locale,
+        ));
     }
 
     stack
@@ -566,8 +640,9 @@ fn render_source_links<S: 'static>(
         if is_safe_external_url(&src.url) {
             let url = src.url.clone();
             let cb = on_action.clone();
+            let label = format!("{} ↗", src.label);
             wrap = wrap.child(
-                ActionChip::new(&format!("{key_prefix}-{idx}"), &src.label, theme, ui_locale)
+                ActionChip::new(&format!("{key_prefix}-{idx}"), &label, theme, ui_locale)
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| cb(s, BriefingAction::OpenExternalUrl(url.clone()))),
             );
@@ -579,23 +654,72 @@ fn render_source_links<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Actions, Tasks, Flexible (collapsible project & day groups + status badges)
+// Actions, Tasks, Flexible (collapsible project & day groups + TaskCheckMarker + TodoIcon)
 // ---------------------------------------------------------------------------
 
-fn status_symbol(status: &str, done: bool) -> (&'static str, bool) {
+fn task_marker_status(status: &str, done: bool) -> (TaskMarkerStatus, bool) {
     if done || status == "done" {
-        ("✓", true)
+        (TaskMarkerStatus::Done, true)
     } else if status == "partial" {
-        ("◐", false)
+        (TaskMarkerStatus::Partial, false)
+    } else if status == "blocked" {
+        (TaskMarkerStatus::Blocked, false)
     } else {
-        ("○", false)
+        (TaskMarkerStatus::Open, false)
     }
+}
+
+fn pick_todo_icon(
+    due_date: Option<&str>,
+    due_soft: bool,
+    optional: bool,
+    flexible: bool,
+    heads_up: bool,
+) -> TodoIcon {
+    if heads_up || (due_date.is_some_and(|d| !d.trim().is_empty()) && !due_soft) {
+        TodoIcon::Deadline
+    } else if flexible || optional {
+        TodoIcon::OneOff
+    } else if due_soft {
+        TodoIcon::Prep
+    } else {
+        TodoIcon::Project
+    }
+}
+
+/// Renders GoodMorning's cozy tinted day-group banner (`Today — Tuesday, October 13`) matching
+/// `assets/readme/tasks.png` and `assets/readme/evening.png`.
+fn render_day_banner(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
+    el().w_full()
+        .px(14.0)
+        .py(8.0)
+        .fill(theme.wash)
+        .border(
+            if theme.is_pixel() {
+                theme.pixel_unit
+            } else {
+                1.0
+            },
+            if theme.is_pixel() {
+                theme.outline
+            } else {
+                theme.line
+            },
+        )
+        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+        .child(
+            text(label)
+                .font(theme.font_button(ui_locale, true))
+                .color(theme.ink)
+                .wrap(),
+        )
 }
 
 fn render_actions_block<S: 'static>(
     key_prefix: &str,
     block: &ActionsBlock,
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -606,6 +730,7 @@ fn render_actions_block<S: 'static>(
             &format!("{key_prefix}-day-{d_idx}"),
             day,
             state,
+            assets,
             theme,
             reduced_motion,
             lens.clone(),
@@ -618,6 +743,7 @@ fn render_action_day<S: 'static>(
     key_prefix: &str,
     day: &ActionDayGroup,
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -627,12 +753,13 @@ fn render_action_day<S: 'static>(
     let day_title = localize_day_label(locale, &day.label);
 
     let build_projects_col = || {
-        let mut projects_col = col().w_full().min_w(0.0).gap(8.0);
+        let mut projects_col = col().w_full().min_w(0.0).gap(10.0);
         for (p_idx, proj) in day.projects.iter().enumerate() {
             projects_col = projects_col.child(render_action_project(
                 &format!("{key_prefix}-proj-{p_idx}"),
                 proj,
                 state,
+                assets,
                 theme,
                 reduced_motion,
                 lens.clone(),
@@ -664,12 +791,8 @@ fn render_action_day<S: 'static>(
             .key(key_prefix)
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
-            .child(
-                text(&day_title)
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.muted),
-            )
+            .gap(10.0)
+            .child(render_day_banner(&day_title, theme, ui_locale))
             .child(build_projects_col())
     }
 }
@@ -678,6 +801,7 @@ fn render_action_project<S: 'static>(
     proj_key: &str,
     proj: &ActionProjectGroup,
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -698,6 +822,21 @@ fn render_action_project<S: 'static>(
     let theme_copy = *theme;
     let key_owned = proj_key.to_string();
 
+    // Pre-build item rows before moving into CollapsibleSection's `FnOnce` closure so `assets`
+    // doesn't need `'static`.
+    let mut prebuilt_rows: Vec<El> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        prebuilt_rows.push(render_action_item_row(
+            &format!("{proj_key}-item-{idx}"),
+            item,
+            &shared_due_raw,
+            assets,
+            &theme_copy,
+            locale,
+            ui_locale,
+        ));
+    }
+
     let count_str = proj.items.len().to_string();
     let mut sec = CollapsibleSection::new(proj_key, &heading, open, theme, ui_locale)
         .count_badge(&count_str)
@@ -709,16 +848,9 @@ fn render_action_project<S: 'static>(
     sec.build(
         move |s: &mut S| lens(s).toggle_project(key_owned.clone(), default_open),
         move || {
-            let mut list = col().w_full().min_w(0.0).gap(6.0);
-            for (idx, item) in items.iter().enumerate() {
-                list = list.child(render_action_item_row(
-                    &format!("{proj_key}-item-{idx}"),
-                    item,
-                    &shared_due_raw,
-                    &theme_copy,
-                    locale,
-                    ui_locale,
-                ));
+            let mut list = col().w_full().min_w(0.0).gap(8.0);
+            for row_el in prebuilt_rows {
+                list = list.child(row_el);
             }
             list
         },
@@ -729,6 +861,7 @@ fn render_action_item_row(
     key: &str,
     item: &ActionItem,
     group_shared_due: &str,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
@@ -750,6 +883,7 @@ fn render_action_item_row(
         item.flexible,
         item.heads_up,
         None,
+        assets,
         theme,
         locale,
         ui_locale,
@@ -769,18 +903,12 @@ fn render_task_like_row(
     flexible: bool,
     heads_up: bool,
     project: Option<&str>,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let (sym, is_done) = status_symbol(status, done);
-    let sym_color = if is_done {
-        theme.success
-    } else if status == "partial" {
-        theme.warning
-    } else {
-        theme.accent
-    };
+    let (marker_status, is_done) = task_marker_status(status, done);
 
     let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(
         text(title)
@@ -800,6 +928,14 @@ fn render_task_like_row(
 
     let mut badges = row().w_full().flex_wrap().items_center().gap(5.0);
     let mut has_badges = false;
+    if status == "partial" && !is_done {
+        has_badges = true;
+        badges = badges.child(
+            Badge::new(&tr_or(locale, "Partial", "部分完成"), theme, ui_locale)
+                .tone(BadgeTone::Accent)
+                .build(),
+        );
+    }
     if let Some(proj) = project.filter(|p| !p.trim().is_empty()) {
         has_badges = true;
         badges = badges.child(Badge::new(proj, theme, ui_locale).build());
@@ -843,28 +979,41 @@ fn render_task_like_row(
         text_col = text_col.child(badges);
     }
 
-    row()
+    let mut row_el = row()
         .key(key)
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
+        .items_center()
+        .gap(10.0)
+        .px(12.0)
+        .py(10.0)
         .fill(theme.field)
         .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 8.0 })
-        .child(text(sym).font(theme.font_body_strong()).color(sym_color))
-        .child(text_col)
+        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+        .child(task_check_marker(marker_status, theme))
+        .child(text_col);
+
+    if let Some(reg) = assets {
+        let icon = pick_todo_icon(due_date, due_soft, optional, flexible, heads_up);
+        row_el = row_el.child(
+            el().a11y_hidden()
+                .opacity(if is_done { 0.45 } else { 0.85 })
+                .child(assets::todo_icon_el(reg, icon, 16.0)),
+        );
+    }
+
+    row_el
 }
 
 fn render_tasks_block(
     key_prefix: &str,
     block: &TasksBlock,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(6.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
     for (idx, item) in block.items.iter().enumerate() {
         let TaskBlockItem {
             status,
@@ -890,6 +1039,7 @@ fn render_tasks_block(
             *flexible,
             *heads_up,
             Some(project.as_str()),
+            assets,
             theme,
             locale,
             ui_locale,
@@ -901,19 +1051,20 @@ fn render_tasks_block(
 fn render_flexible_block(
     key_prefix: &str,
     block: &FlexibleBlock,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(6.0);
+        let mut day_col = col().w_full().min_w(0.0).gap(8.0);
         if !day.label.trim().is_empty() {
-            day_col = day_col.child(
-                text(localize_day_label(locale, &day.label))
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.muted),
-            );
+            day_col = day_col.child(render_day_banner(
+                &localize_day_label(locale, &day.label),
+                theme,
+                ui_locale,
+            ));
         }
         for (i_idx, item) in day.items.iter().enumerate() {
             day_col = day_col.child(render_task_like_row(
@@ -928,6 +1079,7 @@ fn render_flexible_block(
                 item.flexible,
                 item.heads_up,
                 Some(item.project.as_str()),
+                assets,
                 theme,
                 locale,
                 ui_locale,
@@ -1367,43 +1519,80 @@ fn render_stock_market(
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let mut inner = col().w_full().min_w(0.0).gap(8.0);
+    let mut inner = col().w_full().min_w(0.0).gap(10.0);
 
-    let day_str = format!(
-        "{} ({})",
-        format_signed(market.day_change, &market.currency_symbol),
-        format_pct(market.day_change_pct)
-    );
-    let head = row()
+    // Uppercase market eyebrow (`A-SHARES · TUE, OCT 13`) matching `assets/readme/stocks.png`
+    let eyebrow_txt = if locale == Locale::En {
+        format!(
+            "{} · {}",
+            market.label.to_uppercase(),
+            market.session_date.to_uppercase()
+        )
+    } else {
+        format!("{} · {}", market.label, market.session_date)
+    };
+    let signed_val = format_signed(market.day_change, &market.currency_symbol);
+    let signed_pct = format_pct(market.day_change_pct);
+    let change_col = signed_color(market.day_change, theme);
+
+    let mut summary_box = col()
         .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(6.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .px(12.0)
+        .py(10.0)
+        .fill(theme.wash.alpha(0.65))
+        .border(1.0, theme.line)
+        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
         .child(
-            text(&market.label)
-                .font(theme.font_body_strong())
-                .color(theme.ink),
+            text(&eyebrow_txt)
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.muted)
+                .wrap(),
         )
         .child(
-            Badge::new(&market.session_date, theme, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        )
-        .child(spacer())
-        .child(
-            text(format!(
-                "{}{:.2}",
-                market.currency_symbol, market.market_value
-            ))
-            .font(theme.font_body_strong())
-            .color(theme.ink),
-        )
-        .child(
-            text(day_str)
-                .font(theme.font_caption())
-                .color(signed_color(market.day_change, theme)),
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(&signed_val)
+                        .font(theme.font_heading(ui_locale, 20.0))
+                        .color(change_col),
+                )
+                .child(
+                    text(&signed_pct)
+                        .font(theme.font_body_strong())
+                        .color(change_col),
+                ),
         );
-    inner = inner.child(head);
+
+    let mut value_line = row().w_full().flex_wrap().items_center().gap(6.0).child(
+        text(format!(
+            "{} {}{:.2}",
+            tr_or(locale, "Market value", "市值"),
+            market.currency_symbol,
+            market.market_value
+        ))
+        .font(theme.font_caption())
+        .color(theme.muted),
+    );
+    if let Some(tg) = market.total_gain {
+        value_line = value_line
+            .child(text("·").font(theme.font_caption()).color(theme.muted))
+            .child(
+                text(format!(
+                    "{} {}",
+                    tr_or(locale, "Total gain/loss", "累计盈亏"),
+                    format_signed(tg, &market.currency_symbol)
+                ))
+                .font(theme.font_caption())
+                .color(signed_color(tg, theme)),
+            );
+    }
+    summary_box = summary_box.child(value_line);
+    inner = inner.child(summary_box);
 
     if let Some(closed) = &market.closed {
         let closed_lbl = match closed.next_trading_day.as_deref().filter(|s| !s.is_empty()) {
@@ -1790,12 +1979,13 @@ fn render_celebration_block(
         } else {
             block.wish.clone()
         };
-        stack = stack.child(
-            text(&wish_line)
-                .font(theme.font_subtitle(ui_locale))
-                .color(theme.accent_badge_ink)
-                .wrap(),
-        );
+        stack = stack.child(render_commentary_note(
+            None,
+            &wish_line,
+            Some(theme.warm),
+            theme,
+            ui_locale,
+        ));
     }
     stack
 }
