@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/gm_app",
     "crates/gm_briefing",
     "crates/gm_chat",
     "crates/gm_core",
