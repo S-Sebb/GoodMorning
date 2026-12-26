@@ -1,0 +1,25 @@
+[package]
+name = "gm_chat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GoodMorning Rune Secretary Chat, Floating Quick Chat drawer, and interactive form/permission/settings cards"
+
+[features]
+default = ["embedded-assets", "headless"]
+embedded-assets = ["gm_ui/embedded-assets"]
+headless = ["gm_ui/headless"]
+tooling = ["headless", "embedded-assets", "gm_ui/tooling"]
+
+[dependencies]
+gm_core = { path = "../gm_core" }
+gm_ui = { path = "../gm_ui", default-features = false }
+rune = { workspace = true }
+rune-kit = { workspace = true, features = ["markdown"] }
+serde_json = { workspace = true }
+
+[[example]]
+name = "chat_preview"
+path = "examples/chat_preview.rs"
+required-features = ["tooling"]
