@@ -1,12 +1,11 @@
-//! GoodMorning Rune UI Design System Gallery (`gm_ui`).
+//! GoodMorning Rune UI Cute Visual Identity & Tactile Design Gallery (`gm_ui`).
 //!
-//! Renders 6 crisp 2× HiDPI showcase PNGs covering the full GoodMorning design system (buttons,
-//! switches, segmented controls, filter pills, action chips, bento cards, collapsible sections,
-//! progress bars, toast banners, input boxes, loading skeletons, 54-frame APNG desk art,
-//! nearest-filtered pixel icons, SVGs, WebP clouds, `rune-kit::Markdown`, Pixel Night contrast,
-//! and an interactive state matrix showing Default, Hover, Pressed, Keyboard Focus Ring, and
-//! Disabled states side-by-side) into an output directory passed as CLI argument 1 (defaults to
-//! `$TMPDIR/gm-ui-gallery`).
+//! Renders 4 crisp 2× HiDPI showcase PNGs demonstrating GoodMorning's authentic warm, cozy,
+//! personal-secretary visual identity across Soft and Pixel styles:
+//! 1. `cute-soft-warm-en.png` — Soft Warm Day (cozy parchment, warm peach chat bubbles, pastel weather cards, serif headings, kawaii icons)
+//! 2. `cute-soft-morning-sky-en.png` — Soft Morning Sky Day (open-air clouds & birds backdrop, sun-behind-cloud emblem, speech bubble, pastel weather tiles)
+//! 3. `cute-soft-starry-en.png` — Soft Starry Night (starry sky + cosmic glow, crescent moon & stars, lamp-lit desk secretary, partial-moon tasks)
+//! 4. `cute-pixel-picnic-zh.png` — Pixel Picnic Day (`zh-CN`, gingham tablecloth, berry 3D bevels, kawaii pixel-art `gen-*.png` icons)
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_ui \
@@ -14,34 +13,19 @@
 
 use std::path::{Path, PathBuf};
 
-use gm_ui::assets::{self, AssetRegistry, PixelIcon, SvgIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, SecretaryAvatar, TodoIcon};
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
-use gm_ui::theme::{DayScheme, Locale, NightScheme, SceneKind, StyleKind, Theme};
+use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme, WeatherTileKind};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, BentoCard, ButtonIcon, ButtonKind, CollapsibleSection,
-    FilterPill, LoadingSkeleton, ProgressBar, SegmentOption, SegmentedControl, SurfaceCard,
-    TactileButton, TactileSwitch, TextInputBox, ToastBanner,
+    Badge, BadgeTone, ButtonKind, CommentaryNote, EditorialSectionHeader, FilterPill,
+    HeroSkyEmblem, PortraitAvatar, QuickChatPill, SceneBackdrop, SectionHeaderIcon,
+    SpeechBubbleCard, SurfaceCard, TactileButton, TactileSwitch, TaskCheckMarker, TaskMarkerStatus,
+    TextInputBox, attach_notched_frame,
 };
 use rune::{
-    App, AppSpec, Cx, El, ImageFilter, Key, SurfaceFit, TextEdit, col, el, row, spacer, text,
+    App, AppSpec, Color, Cx, El, LineCap, Shape, SurfaceFit, TextEdit, canvas_with, col, el, row,
+    spacer, text,
 };
-use rune_kit::Markdown;
-
-const MD_EN: &str = "\
-### Morning Highlights
-
-- **Weather:** 17°C (13–19°C), clear skies until 16:00.
-- **Focus (`Atlas`):** Polish tactile Pixel bevels & Spring motion.
-
-> *Typed JSON -> Rune native rendering with zero HTML patching.*";
-
-const MD_ZH: &str = "\
-### 晨间要点
-
-- **天气：** 17°C（13–19°C），16:00 前晴朗，傍晚微风。
-- **今日重点（`Atlas`）：** 校验像素倒角与弹簧动效。
-
-> *原生 Rust + Rune 渲染，直接消费结构化 JSON。*";
 
 struct GalleryState {
     style: StyleKind,
@@ -57,7 +41,7 @@ impl Default for GalleryState {
     fn default() -> Self {
         Self::new(
             StyleKind::Soft,
-            DayScheme::MorningSky,
+            DayScheme::Warm,
             NightScheme::Starry,
             false,
             Locale::En,
@@ -85,18 +69,220 @@ impl GalleryState {
     }
 }
 
+struct WeatherTileSpec<'a> {
+    kind: WeatherTileKind,
+    eyebrow: &'a str,
+    source: &'a str,
+    big_value: &'a str,
+    sub_value: &'a str,
+    detail: &'a str,
+}
+
+/// Renders a single cute pastel weather tile matching `assets/web/briefing.css` & `weather.png`.
+fn weather_tile_card(spec: WeatherTileSpec<'_>, chart: El, t: &Theme, l: Locale) -> El {
+    let (bg, accent) = t.weather_tiles.pair(spec.kind);
+    let source_pill = el()
+        .px(8.0)
+        .py(3.0)
+        .border(1.0, accent.alpha(0.42))
+        .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+        .child(text(spec.source).font(t.font_badge(l)).color(accent));
+
+    let body = col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(text(spec.eyebrow).font(t.font_eyebrow(l)).color(accent))
+                .child(spacer())
+                .child(source_pill),
+        )
+        .child(
+            text(spec.big_value)
+                .font(t.font_display(
+                    l,
+                    if t.is_pixel() && l == Locale::Zh {
+                        24.0
+                    } else {
+                        29.0
+                    },
+                ))
+                .color(accent)
+                .wrap(),
+        )
+        .child(
+            text(spec.sub_value)
+                .font(t.font_body_strong())
+                .color(accent),
+        )
+        .child(text(spec.detail).font(t.font_caption()).color(t.ink).wrap())
+        .child(el().pt(4.0).w_full().child(chart));
+
+    match t.style {
+        StyleKind::Soft => col()
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(14.0)
+            .fill(bg)
+            .border(1.0, t.line)
+            .radius(14.0)
+            .child(body),
+        StyleKind::Pixel => attach_notched_frame(
+            col().grow(1.0).min_w(0.0).padding(14.0 + t.pixel_unit),
+            bg,
+            t.bevel_high,
+            t.bevel_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            false,
+        )
+        .child(body),
+    }
+}
+
+fn mini_temp_sparkline(accent: Color, line_c: Color) -> El {
+    canvas_with(move |[w, h], _| {
+        if w <= 0.0 || h <= 0.0 {
+            return Shape::new();
+        }
+        let mut s = Shape::with_capacity(20);
+        let pts = [
+            [0.05 * w, 0.72 * h],
+            [0.24 * w, 0.56 * h],
+            [0.44 * w, 0.28 * h],
+            [0.64 * w, 0.22 * h],
+            [0.80 * w, 0.48 * h],
+            [0.95 * w, 0.62 * h],
+        ];
+        // Subtle night shade on right
+        s = s.rect([0.68 * w, 0.0, 0.32 * w, h], accent.alpha(0.08));
+        // Area under curve
+        let mut poly = pts.to_vec();
+        poly.push([0.95 * w, h]);
+        poly.push([0.05 * w, h]);
+        s = s.fill(poly, accent.alpha(0.11));
+        for pair in pts.windows(2) {
+            s = s.segment(pair[0], pair[1], 2.2, LineCap::Round, accent);
+        }
+        for p in [pts[2], pts[3], pts[4]] {
+            s = s.rounded_rect([p[0] - 3.0, p[1] - 3.0, 6.0, 6.0], 3.0, accent);
+        }
+        s = s.segment([0.0, h - 1.0], [w, h - 1.0], 1.0, LineCap::Butt, line_c);
+        s
+    })
+    .w_full()
+    .h(46.0)
+}
+
+fn mini_rain_bars(accent: Color, line_c: Color) -> El {
+    canvas_with(move |[w, h], _| {
+        if w <= 0.0 || h <= 0.0 {
+            return Shape::new();
+        }
+        let mut s = Shape::with_capacity(20);
+        let vals = [
+            0.08_f32, 0.14, 0.24, 0.42, 0.76, 0.92, 0.72, 0.40, 0.20, 0.12,
+        ];
+        let gap = 4.0;
+        let bar_w = ((w - gap * (vals.len() as f32 - 1.0)) / vals.len() as f32).max(4.0);
+        for (i, v) in vals.into_iter().enumerate() {
+            let bh = (v * (h - 6.0)).max(3.0);
+            let x = i as f32 * (bar_w + gap);
+            let y = h - 2.0 - bh;
+            let col = if v >= 0.65 {
+                accent
+            } else {
+                accent.alpha(0.38)
+            };
+            s = s.rounded_rect([x, y, bar_w, bh], 2.0, col);
+        }
+        s = s.segment([0.0, h - 1.0], [w, h - 1.0], 1.0, LineCap::Butt, line_c);
+        s
+    })
+    .w_full()
+    .h(46.0)
+}
+
+fn mini_aqi_strip(bands: [Color; 6], accent: Color, line_c: Color) -> El {
+    canvas_with(move |[w, h], _| {
+        if w <= 0.0 || h <= 0.0 {
+            return Shape::new();
+        }
+        let mut s = Shape::with_capacity(18);
+        let pts = [
+            [0.06 * w, 0.56 * h],
+            [0.28 * w, 0.36 * h],
+            [0.52 * w, 0.24 * h],
+            [0.74 * w, 0.46 * h],
+            [0.94 * w, 0.52 * h],
+        ];
+        for pair in pts.windows(2) {
+            s = s.segment(pair[0], pair[1], 2.0, LineCap::Round, accent);
+        }
+        s = s.rounded_rect([pts[2][0] - 3.0, pts[2][1] - 3.0, 6.0, 6.0], 3.0, accent);
+        let seg_w = (w - 10.0) / 6.0;
+        for (i, c) in bands.into_iter().enumerate() {
+            s = s.rounded_rect([i as f32 * (seg_w + 2.0), h - 9.0, seg_w, 6.0], 3.0, c);
+        }
+        s = s.segment([0.0, h - 12.0], [w, h - 12.0], 1.0, LineCap::Butt, line_c);
+        s
+    })
+    .w_full()
+    .h(46.0)
+}
+
+fn nav_pill(label: &str, icon: Option<El>, selected: bool, t: &Theme, l: Locale) -> El {
+    let fg = if selected { t.key_ink } else { t.ink };
+    let mut inner = row().items_center().gap(6.0).px(12.0).py(7.0);
+    if let Some(ic) = icon {
+        inner = inner.child(ic);
+    }
+    inner = inner.child(text(label).font(t.font_button(l, true)).color(fg));
+
+    match (t.style, selected) {
+        (StyleKind::Soft, true) => el()
+            .fill(t.key)
+            .radius(999.0)
+            .box_shadow(t.button_shadow(false))
+            .child(inner),
+        (StyleKind::Soft, false) => el()
+            .fill(t.surface.alpha(0.76))
+            .border(1.0, t.line.alpha(0.85))
+            .radius(999.0)
+            .child(inner),
+        (StyleKind::Pixel, true) => attach_notched_frame(
+            el(),
+            t.key,
+            t.key_high,
+            t.key_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            true,
+        )
+        .child(inner),
+        (StyleKind::Pixel, false) => attach_notched_frame(
+            el(),
+            t.button_fill,
+            t.button_high,
+            t.button_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            false,
+        )
+        .child(inner),
+    }
+}
+
 fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
     let t = Theme::resolve(s.style, s.day, s.night, s.is_night);
     let l = s.locale;
-
-    let style_opts = [
-        SegmentOption::new(StyleKind::Soft.label(l), StyleKind::Soft),
-        SegmentOption::new(StyleKind::Pixel.label(l), StyleKind::Pixel),
-    ];
-    let edition_opts = [
-        SegmentOption::new(l.pick("Day", "日间"), false),
-        SegmentOption::new(l.pick("Night", "夜间"), true),
-    ];
+    let reg = s.assets.as_ref();
 
     let scheme_name = if s.is_night {
         s.night.label(l)
@@ -104,7 +290,7 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
         s.day.label(l)
     };
 
-    // Masthead
+    // 1. Open-air Masthead (editorial serif GoodMorning + cute desk-*.svg nav pills)
     let masthead = row()
         .w_full()
         .items_center()
@@ -118,674 +304,668 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                         .color(t.ink),
                 )
                 .child(
-                    text(l.pick(
-                        "Rune Theme System & Tactile Widget Gallery",
-                        "Rune 主题系统与触感组件画廊",
-                    ))
-                    .font(t.font_subtitle(l))
-                    .color(t.muted),
+                    text(l.pick("A personal secretary just for you", "专属你的温暖私人秘书"))
+                        .font(t.font_subtitle(l))
+                        .color(t.muted),
                 ),
         )
         .child(spacer())
+        .child(nav_pill(
+            l.pick("Morning", "早安"),
+            reg.map(|r| assets::desk_icon_el(r, DeskIcon::Morning, 18.0)),
+            !s.is_night,
+            &t,
+            l,
+        ))
+        .child(nav_pill(
+            l.pick("Evening", "晚安"),
+            reg.map(|r| assets::desk_icon_el(r, DeskIcon::Evening, 18.0)),
+            s.is_night,
+            &t,
+            l,
+        ))
+        .child(nav_pill(
+            l.pick("Schedule", "日程"),
+            reg.map(|r| assets::desk_icon_el(r, DeskIcon::Schedule, 18.0)),
+            false,
+            &t,
+            l,
+        ))
+        .child(nav_pill(
+            l.pick("Secretary", "秘书"),
+            reg.map(|r| assets::desk_icon_el(r, DeskIcon::Secretary, 18.0)),
+            false,
+            &t,
+            l,
+        ))
         .child(
             Badge::new(scheme_name, &t, l)
                 .tone(BadgeTone::Accent)
                 .build(),
-        )
-        .child(
-            SegmentedControl::new("gal-style", "Style", &style_opts, s.style, &t, l)
-                .build(|st: &mut GalleryState, v| st.style = v),
-        )
-        .child(
-            SegmentedControl::new("gal-edition", "Edition", &edition_opts, s.is_night, &t, l)
-                .build(|st: &mut GalleryState, v| st.is_night = v),
         );
 
-    // Left column: Tactile Controls + Progress & Feedback
-    let primary_btn = if let Some(reg) = &s.assets {
-        let icon_img = if s.is_night {
-            reg.svg_icon(SvgIcon::Evening)
+    // 2. Open-air Scenic Hero Stage (NO white box around the desk secretary!)
+    let is_night = s.is_night;
+    let is_pixel = t.is_pixel();
+    let warm_glow = t.warm;
+    let desk_art = el()
+        .size(134.0, 134.0)
+        .center()
+        .child(
+            canvas_with(move |[w, h], _| {
+                if w <= 0.0 || h <= 0.0 {
+                    return Shape::new();
+                }
+                let mut s = Shape::with_capacity(14);
+                if is_pixel {
+                    // Match pixel.css: crisp pixel desk shadow bar only, no circular halo
+                    s = s.rect(
+                        [w * 0.18, h * 0.86, w * 0.64, 6.0],
+                        Color::BLACK.alpha(if is_night { 0.30 } else { 0.16 }),
+                    );
+                } else {
+                    // Feathered soft warm lamp glow (10 gentle concentric rings, zero harsh edge)
+                    let max_r = w.min(h) * 0.54;
+                    let step_a = if is_night { 0.024 } else { 0.022 };
+                    for i in 0..10 {
+                        let k = 1.0 - (i as f32 / 10.0);
+                        let r = max_r * k;
+                        s = s.rounded_rect(
+                            [w * 0.5 - r, h * 0.5 - r, r * 2.0, r * 2.0],
+                            r,
+                            warm_glow.alpha(step_a),
+                        );
+                    }
+                    // Soft feathered shadow under the desk
+                    s = s.rounded_rect(
+                        [w * 0.16, h * 0.85, w * 0.68, h * 0.09],
+                        6.0,
+                        Color::BLACK.alpha(if is_night { 0.28 } else { 0.09 }),
+                    );
+                }
+                s
+            })
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+        )
+        .child(if let Some(r) = reg {
+            if let Some(apng) = r.desk_apng(s.is_night) {
+                el().size(126.0, 126.0).child(assets::animated_apng_el(
+                    apng,
+                    &r.desk_anim,
+                    SurfaceFit::Fit,
+                ))
+            } else {
+                el().size(126.0, 126.0)
+            }
         } else {
-            reg.svg_icon(SvgIcon::Morning)
-        };
-        let mut icon = ButtonIcon::smooth(icon_img.pixels(), 16.0);
-        // On light primary buttons (e.g. Starry Night's soft lavender `#B8C9F4` key), tint the
-        // moon icon to `t.key_ink` so it has crisp dark contrast instead of blending in.
-        if s.is_night && gm_ui::theme::relative_luminance(t.key) > 0.35 {
-            icon = icon.tint(t.key_ink);
-        }
-        TactileButton::new("gal-primary", l.pick("Primary", "主操作"), &t, l)
-            .kind(ButtonKind::Primary)
-            .icon(icon)
-            .build(|_: &mut GalleryState| {})
+            el().size(126.0, 126.0)
+        });
+
+    let hero_eyebrow = if s.is_night {
+        l.pick("EVENING EDITION", "晚间简报")
     } else {
-        TactileButton::new("gal-primary", l.pick("Primary", "主操作"), &t, l)
-            .kind(ButtonKind::Primary)
-            .build(|_: &mut GalleryState| {})
+        l.pick("MORNING EDITION", "晨间简报")
+    };
+    let hero_title = if s.is_night {
+        l.pick(
+            "Good evening. You can put the day down.",
+            "晚上好，今天可以慢慢收尾了。",
+        )
+    } else {
+        l.pick(
+            "Good morning. A little room for today.",
+            "早上好，给今天留一点从容。",
+        )
+    };
+    let hero_bubble_text = if s.is_night {
+        l.pick(
+            "Some things finished, some still open — gentle progress, ready for tomorrow.",
+            "已完成的事情都替你记好了，剩下的留给明天也来得及。",
+        )
+    } else {
+        l.pick(
+            "London · A clear plan, one useful step at a time. Bring a light layer for the afternoon.",
+            "晴转微风 · 按自己的节奏一步步来，下午出门带件轻薄外套。",
+        )
     };
 
-    let buttons_row = row()
+    let hero_stage = row()
         .w_full()
         .items_center()
-        .gap(8.0)
-        .child(primary_btn)
+        .gap(18.0)
+        .px(4.0)
+        .child(desk_art)
         .child(
-            TactileButton::new("gal-secondary", l.pick("Secondary", "次要"), &t, l)
-                .kind(ButtonKind::Secondary)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            TactileButton::new("gal-danger", l.pick("Delete", "删除"), &t, l)
-                .kind(ButtonKind::Danger)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            TactileButton::new("gal-compact", l.pick("Compact", "紧凑"), &t, l)
-                .kind(ButtonKind::Compact)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            TactileButton::new("gal-ghost", l.pick("Ghost", "轻按钮"), &t, l)
-                .kind(ButtonKind::Ghost)
-                .build(|_: &mut GalleryState| {}),
-        );
-
-    let switches_row = row()
-        .w_full()
-        .items_center()
-        .gap(10.0)
-        .child(
-            row()
-                .items_center()
+            col()
+                .grow(1.0)
+                .min_w(0.0)
                 .gap(6.0)
+                .child(text(hero_eyebrow).font(t.font_eyebrow(l)).color(t.muted))
                 .child(
-                    TactileSwitch::new("gal-sw-on", "Active toggle", true, &t)
-                        .build(|_: &mut GalleryState| {}),
+                    text(hero_title)
+                        .font(t.font_display(l, 31.0))
+                        .color(t.ink)
+                        .wrap(),
                 )
                 .child(
-                    text(l.pick("Enabled", "已开启"))
-                        .font(t.font_caption())
-                        .color(t.ink),
+                    SpeechBubbleCard::new(&t)
+                        .key("hero-speech")
+                        .pointer_x(36.0)
+                        .padding(12.0)
+                        .build(
+                            text(hero_bubble_text)
+                                .font(t.font_commentary(l))
+                                .color(t.ink)
+                                .wrap(),
+                        ),
                 ),
         )
         .child(
-            row()
-                .items_center()
-                .gap(6.0)
-                .child(
-                    TactileSwitch::new("gal-sw-off", "Inactive toggle", false, &t)
-                        .build(|_: &mut GalleryState| {}),
-                )
-                .child(
-                    text(l.pick("Off", "关闭"))
-                        .font(t.font_caption())
-                        .color(t.muted),
-                ),
-        )
-        .child(spacer())
-        .child(
-            Badge::new(l.pick("AQI 28", "空气优"), &t, l)
-                .tone(BadgeTone::Success)
-                .build(),
-        )
-        .child(
-            Badge::new(l.pick("Rain 30%", "降雨 30%"), &t, l)
-                .tone(BadgeTone::Rain)
-                .build(),
-        )
-        .child(
-            Badge::new(l.pick("Alert", "提醒"), &t, l)
-                .tone(BadgeTone::Warning)
+            HeroSkyEmblem::new(&t, s.is_night)
+                .size(152.0, 112.0)
                 .build(),
         );
 
-    let pills_row = row()
-        .w_full()
-        .items_center()
-        .gap(7.0)
-        .child(
-            FilterPill::new("gal-p1", l.pick("All", "全部"), true, &t, l)
-                .count(12)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            FilterPill::new("gal-p2", l.pick("World", "国际"), false, &t, l)
-                .count(5)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            FilterPill::new("gal-p3", l.pick("Tech", "科技"), true, &t, l)
-                .count(4)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            FilterPill::new("gal-p4", l.pick("Weather", "天气"), false, &t, l)
-                .build(|_: &mut GalleryState| {}),
-        );
-
-    let chips_row = row()
-        .w_full()
-        .items_center()
-        .gap(7.0)
-        .child(
-            ActionChip::new("gal-c1", l.pick("Plan my evening", "规划今晚安排"), &t, l)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            ActionChip::new("gal-c2", l.pick("Add umbrella reminder", "提醒带伞"), &t, l)
-                .build(|_: &mut GalleryState| {}),
-        )
-        .child(
-            ActionChip::new("gal-c3", l.pick("Summarize inbox", "总结消息"), &t, l)
-                .build(|_: &mut GalleryState| {}),
-        );
-
-    let controls_card = BentoCard::new(
-        l.pick("Tactile Controls & Chips", "触感按钮与筛选标签"),
-        &t,
-        l,
-    )
-    .key("gal-controls-card")
-    .eyebrow(l.pick("CONTROLS", "控件系统"))
-    .badge(s.style.label(l), BadgeTone::Neutral)
-    .accent_bar(t.accent)
-    .build(
-        col()
-            .w_full()
-            .gap(12.0)
-            .child(buttons_row)
-            .child(switches_row)
-            .child(pills_row)
-            .child(chips_row),
-    );
-
-    let progress_and_toast_card = BentoCard::new(
-        l.pick("Progress, Toast & Skeleton", "进度条、提示条与骨架屏"),
-        &t,
-        l,
-    )
-    .key("gal-feedback-card")
-    .eyebrow(l.pick("FEEDBACK", "反馈与状态"))
-    .badge("72%", BadgeTone::Accent)
-    .build(
-        col()
-            .w_full()
-            .gap(12.0)
-            .child(
-                col()
-                    .w_full()
-                    .gap(5.0)
-                    .child(
-                        text(l.pick("Briefing reading progress", "简报阅读进度"))
-                            .font(t.font_caption())
-                            .color(t.muted),
-                    )
-                    .child(ProgressBar::flex(0.72, &t).height(11.0).build()),
-            )
-            .child(
-                col()
-                    .w_full()
-                    .gap(5.0)
-                    .child(
-                        text(l.pick("Precipitation forecast bar", "降水概率进度条"))
-                            .font(t.font_caption())
-                            .color(t.muted),
-                    )
-                    .child(
-                        ProgressBar::flex(0.45, &t)
-                            .height(10.0)
-                            .fill_color(t.chart.rain_bar)
-                            .build(),
-                    ),
-            )
-            .child(
-                ToastBanner::new(
-                    "gal-toast",
-                    l.pick("Completed: Morning run (30 min)", "已完成：晨跑 30 分钟"),
-                    &t,
-                    l,
-                )
-                .tone(BadgeTone::Success)
-                .action(l.pick("Undo", "撤销"))
-                .build(
-                    Some(|_: &mut GalleryState| {}),
-                    Some(|_: &mut GalleryState| {}),
-                ),
-            )
-            .child(LoadingSkeleton::new("gal-skel", 2, &t).build()),
-    );
-
-    // Right column: Desk APNG + Pixel/SVG/WebP Assets + Markdown + Collapsible + Input
-    let media_row = if let Some(reg) = &s.assets {
-        let apng_el = if let Some(apng) = reg.desk_apng(s.is_night) {
-            el().size(136.0, 136.0)
-                .fill(t.wash)
-                .border(
-                    if t.is_pixel() { t.pixel_unit } else { 1.0 },
-                    if t.is_pixel() { t.outline } else { t.line },
-                )
-                .radius(if t.is_pixel() { 0.0 } else { 12.0 })
-                .clip_rounded(if t.is_pixel() { 0.0 } else { 12.0 })
-                .child(assets::animated_apng_el(
-                    apng,
-                    &reg.desk_anim,
-                    SurfaceFit::Fill,
-                ))
+    // 3. Left Column: Pastel Weather Section + Tasks Section + Cute Icon Strip
+    let weather_icon = reg.map(|r| {
+        if t.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Weather))
         } else {
-            el().size(136.0, 136.0).fill(t.wash)
-        };
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Morning))
+        }
+    });
+    let weather_card = SurfaceCard::new(&t)
+        .key("gal-weather-card")
+        .padding(18.0)
+        .gap(14.0)
+        .build_with(
+            col()
+                .w_full()
+                .gap(14.0)
+                .child(
+                    EditorialSectionHeader::new(
+                        "01",
+                        l.pick("Weather", "天气"),
+                        weather_icon,
+                        &t,
+                        l,
+                    )
+                    .tint(t.section_tints.weather)
+                    .build(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(weather_tile_card(
+                            WeatherTileSpec {
+                                kind: WeatherTileKind::Cool,
+                                eyebrow: l.pick("TEMPERATURE", "气温"),
+                                source: "Open-Meteo ↗",
+                                big_value: "18°",
+                                sub_value: l.pick("High · low 12°", "最高 18° · 最低 12°"),
+                                detail: l.pick(
+                                    "A cool start, softer afternoon.",
+                                    "微凉清晨，午后舒适。",
+                                ),
+                            },
+                            mini_temp_sparkline(t.weather_tiles.cool_accent, t.line),
+                            &t,
+                            l,
+                        ))
+                        .child(weather_tile_card(
+                            WeatherTileSpec {
+                                kind: WeatherTileKind::Precipitation,
+                                eyebrow: l.pick("PRECIPITATION", "降水"),
+                                source: "Open-Meteo ↗",
+                                big_value: l.pick("Dry until 15:00", "15:00 前无雨"),
+                                sub_value: l.pick("Rain likely · 70%", "午后阵雨 · 70%"),
+                                detail: l.pick("Pack a small umbrella.", "回家路上备把小伞。"),
+                            },
+                            mini_rain_bars(t.weather_tiles.precip_accent, t.line),
+                            &t,
+                            l,
+                        ))
+                        .child(weather_tile_card(
+                            WeatherTileSpec {
+                                kind: WeatherTileKind::Air,
+                                eyebrow: "AQI",
+                                source: "WAQI ↗",
+                                big_value: l.pick("Good", "空气优"),
+                                sub_value: l.pick("AQI 22–35 today", "全天 AQI 22–35"),
+                                detail: l.pick("Comfortable for a walk.", "很适合出去散散步。"),
+                            },
+                            mini_aqi_strip(
+                                t.weather_tiles.aqi_bands,
+                                t.weather_tiles.air_accent,
+                                t.line,
+                            ),
+                            &t,
+                            l,
+                        )),
+                ),
+        );
 
-        let px_icon = el()
-            .size(54.0, 54.0)
-            .fill(t.wash)
-            .border(
-                if t.is_pixel() { t.pixel_unit } else { 1.0 },
-                if t.is_pixel() { t.outline } else { t.line },
-            )
-            .radius(if t.is_pixel() { 0.0 } else { 10.0 })
-            .center()
-            .child(el().size(40.0, 40.0).child(assets::pixel_image_el(
-                reg.pixel_icon(PixelIcon::PersonWoman).pixels(),
-                SurfaceFit::Fit,
-            )));
+    let tasks_icon = reg.map(|r| {
+        if t.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Tasks))
+        } else {
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Done))
+        }
+    });
 
-        let svg_icon = el()
-            .size(54.0, 54.0)
-            .fill(t.wash)
-            .border(
-                if t.is_pixel() { t.pixel_unit } else { 1.0 },
-                if t.is_pixel() { t.outline } else { t.line },
-            )
-            .radius(if t.is_pixel() { 0.0 } else { 10.0 })
-            .center()
-            .child(el().size(32.0, 32.0).child(assets::smooth_image_el(
-                reg.svg_icon(SvgIcon::Schedule).pixels(),
-                SurfaceFit::Fit,
-            )));
-
-        let scene_thumb = el()
-            .w(150.0)
-            .h(54.0)
-            .fill(if s.is_night { t.canvas_alt } else { t.wash })
-            .border(
-                if t.is_pixel() { t.pixel_unit } else { 1.0 },
-                if t.is_pixel() { t.outline } else { t.line },
-            )
-            .radius(if t.is_pixel() { 0.0 } else { 10.0 })
-            .clip_rounded(if t.is_pixel() { 0.0 } else { 10.0 })
-            .child(match t.scene {
-                SceneKind::GrassBlockNight => {
-                    assets::pixel_image_el(reg.scene_grass_block_night.pixels(), SurfaceFit::Fill)
-                }
-                SceneKind::GrassBlockDay => {
-                    assets::pixel_image_el(reg.scene_grass_block_day.pixels(), SurfaceFit::Fill)
-                }
-                _ if s.is_night => {
-                    assets::smooth_image_el(reg.scene_starry.pixels(), SurfaceFit::Fill)
-                }
-                _ => assets::smooth_image_el(reg.morning_clouds.pixels(), SurfaceFit::Fill),
-            });
-
-        row()
+    let task_row = |status: TaskMarkerStatus, title: &str, note: &str, todo: Option<TodoIcon>| {
+        let mut r = row()
             .w_full()
             .items_center()
-            .gap(12.0)
-            .child(apng_el)
+            .gap(10.0)
+            .px(12.0)
+            .py(9.0)
+            .fill(t.surface_elevated)
+            .border(1.0, t.line)
+            .radius(if t.is_pixel() { 0.0 } else { 11.0 })
+            .child(TaskCheckMarker::new(status, &t).size(18.0).build())
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .gap(8.0)
+                    .gap(1.0)
+                    .child(text(title).font(t.font_body_strong()).color(t.ink))
+                    .child(text(note).font(t.font_caption()).color(t.muted)),
+            );
+        if let (Some(ti), Some(assets)) = (todo, reg) {
+            r = r.child(assets::todo_icon_el(assets, ti, 18.0));
+        }
+        r
+    };
+
+    let icon_shelf = if let Some(r) = reg {
+        let mut strip = row().w_full().items_center().gap(7.0);
+        if t.is_pixel() {
+            for gi in [
+                GenIcon::Weather,
+                GenIcon::News,
+                GenIcon::Schedule,
+                GenIcon::Tasks,
+                GenIcon::Stocks,
+                GenIcon::Anime,
+                GenIcon::Games,
+                GenIcon::Letter,
+                GenIcon::Attention,
+            ] {
+                strip = strip.child(
+                    el().size(30.0, 30.0)
+                        .center()
+                        .fill(t.wash)
+                        .border(t.pixel_unit, t.outline)
+                        .child(assets::gen_icon_el(r, gi, 22.0)),
+                );
+            }
+        } else {
+            for (di, tint) in [
+                (DeskIcon::Morning, t.section_tints.weather),
+                (DeskIcon::Schedule, t.section_tints.schedule),
+                (DeskIcon::Done, t.section_tints.tasks),
+                (DeskIcon::Letters, t.section_tints.news),
+                (DeskIcon::Idea, t.section_tints.attention),
+                (DeskIcon::Gift, t.section_tints.other),
+                (DeskIcon::Habit, t.section_tints.tasks),
+                (DeskIcon::Stocks, t.section_tints.weather),
+                (DeskIcon::Tv, t.section_tints.other),
+            ] {
+                strip = strip.child(
+                    el().size(30.0, 30.0)
+                        .center()
+                        .fill(tint.alpha(0.16))
+                        .border(1.0, tint.alpha(0.32))
+                        .radius(9.0)
+                        .child(assets::desk_icon_el(r, di, 19.0)),
+                );
+            }
+        }
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .child(
+                text(l.pick("Kawaii desk icons", "可爱桌景图标"))
+                    .font(t.font_caption())
+                    .color(t.muted),
+            )
+            .child(strip)
+    } else {
+        el()
+    };
+
+    let tasks_card = SurfaceCard::new(&t)
+        .key("gal-tasks-card")
+        .padding(18.0)
+        .gap(10.0)
+        .build_with(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(
+                    EditorialSectionHeader::new("02", l.pick("Tasks", "今日待办"), tasks_icon, &t, l)
+                        .tint(t.section_tints.tasks)
+                        .build(),
+                )
+                .child(task_row(
+                    TaskMarkerStatus::Done,
+                    l.pick("Review the comparison outline", "确认对比实验大纲"),
+                    l.pick("Project: Atlas · Finished this morning", "项目：Atlas · 今早已完成"),
+                    Some(TodoIcon::Project),
+                ))
+                .child(task_row(
+                    TaskMarkerStatus::Partial,
+                    l.pick("Draft the methods section", "撰写方法章节初稿"),
+                    l.pick("Partial · First baseline written", "进行中 · 已完成第一组基线"),
+                    Some(TodoIcon::Prep),
+                ))
+                .child(task_row(
+                    TaskMarkerStatus::Open,
+                    l.pick("Water the balcony plants", "给阳台小植物浇水"),
+                    l.pick("Routine · Optional gentle break", "日常习惯 · 轻松休息一下"),
+                    Some(TodoIcon::Routine),
+                ))
+                .child(
+                    CommentaryNote::new(
+                        l.pick(
+                            "Atlas is the main thread today. Keep the comparison focused; the walk is optional.",
+                            "今天的核心是 Atlas 方法稿；其余按心情轻松安排就好。",
+                        ),
+                        &t,
+                        l,
+                    )
+                    .build(),
+                )
+                .child(icon_shelf),
+        );
+
+    // 4. Right Column: Cozy Secretary Chat Paper Card (with smiling PortraitAvatar & warm peach bubbles)
+    let chat_paper = {
+        let portraits_row = if let Some(r) = reg {
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    PortraitAvatar::new(r, SecretaryAvatar::F1, 44.0, &t)
+                        .ring(t.chat.warm)
+                        .build(),
+                )
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(
+                            text(l.pick("Aria", "小雅 · 秘书"))
+                                .font(t.font_display(l, 22.0))
+                                .color(t.ink),
+                        )
+                        .child(
+                            text(l.pick("Personal Secretary", "随时陪你整理今天"))
+                                .font(t.font_caption())
+                                .color(t.muted),
+                        ),
+                )
+                .child(spacer())
+                .child(PortraitAvatar::new(r, SecretaryAvatar::F2, 26.0, &t).build())
+                .child(PortraitAvatar::new(r, SecretaryAvatar::M1, 26.0, &t).build())
+                .child(PortraitAvatar::new(r, SecretaryAvatar::M2, 26.0, &t).build())
+        } else {
+            row()
+        };
+
+        let user_bubble = col()
+            .w(320.0)
+            .min_w(0.0)
+            .px(14.0)
+            .py(10.0)
+            .fill(t.chat.your_bubble)
+            .border(
+                if t.is_pixel() { t.pixel_unit } else { 1.0 },
+                t.chat.your_line,
+            )
+            .radius(if t.is_pixel() { 0.0 } else { 16.0 })
+            .child(
+                text(l.pick(
+                    "Save the Atlas slides for tomorrow. Keep the balcony garden as an idea.",
+                    "把 Atlas 演示文稿留到明天，阳台小花园先记成灵感吧。",
+                ))
+                .font(t.font_body())
+                .color(t.ink)
+                .w_full()
+                .wrap(),
+            );
+
+        let assistant_bubble = row()
+            .w_full()
+            .items_start()
+            .gap(8.0)
+            .child(if let Some(r) = reg {
+                PortraitAvatar::new(r, SecretaryAvatar::F1, 30.0, &t).build()
+            } else {
+                el().size(30.0, 30.0)
+            })
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .px(14.0)
+                    .py(11.0)
+                    .fill(t.chat.bubble)
+                    .border(
+                        if t.is_pixel() { t.pixel_unit } else { 1.0 },
+                        t.chat.bubble_line,
+                    )
+                    .radius(if t.is_pixel() { 0.0 } else { 16.0 })
                     .child(
-                        text(l.pick(
-                            "54f APNG · Nearest Pixel · SVG · WebP",
-                            "54 帧动图 · 像素图标 · SVG · WebP",
-                        ))
-                        .font(t.font_caption())
-                        .color(t.muted),
+                        text(l.pick("A little room for the review", "已经替你留出空档啦"))
+                            .font(t.font_body_strong())
+                            .color(t.ink),
                     )
                     .child(
-                        row()
-                            .items_center()
-                            .gap(8.0)
-                            .child(px_icon)
-                            .child(svg_icon)
-                            .child(scene_thumb),
+                        text(l.pick(
+                            "The slides are saved for tomorrow. The balcony garden stays a gentle idea, not another obligation.",
+                            "演示文稿已移到明天日程；阳台小花园放进了灵感本，不给你加负担。",
+                        ))
+                        .font(t.font_body())
+                        .color(t.ink)
+                        .wrap(),
                     )
                     .child(
                         row()
                             .items_center()
                             .gap(6.0)
+                            .px(10.0)
+                            .py(5.0)
+                            .fill(t.chat.special_added.alpha(0.14))
+                            .border(1.0, t.chat.special_added.alpha(0.42))
+                            .radius(if t.is_pixel() { 0.0 } else { 10.0 })
                             .child(
-                                el().size(14.0, 14.0)
-                                    .fill(t.chart.temp_warm)
-                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
+                                el().size(7.0, 7.0)
+                                    .fill(t.chat.special_added)
+                                    .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
                             )
                             .child(
-                                el().size(14.0, 14.0)
-                                    .fill(t.chart.temp_cool)
-                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
-                            )
-                            .child(
-                                el().size(14.0, 14.0)
-                                    .fill(t.chart.rain_bar)
-                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
-                            )
-                            .child(
-                                el().size(14.0, 14.0)
-                                    .fill(t.chart.aqi_good)
-                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
-                            )
-                            .child(
-                                el().size(14.0, 14.0)
-                                    .fill(t.chart.aqi_moderate)
-                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
-                            )
-                            .child(
-                                el().size(14.0, 14.0)
-                                    .fill(t.chart.aqi_poor)
-                                    .radius(if t.is_pixel() { 0.0 } else { 4.0 }),
-                            )
-                            .child(
-                                text(l.pick("Chart tokens", "图表色标"))
+                                text(l.pick("Saved to tomorrow · Idea noted", "已安排到明天 · 已记为灵感"))
                                     .font(t.font_caption())
-                                    .color(t.muted),
+                                    .color(t.ink),
                             ),
                     ),
-            )
-    } else {
-        el().h(136.0).w_full().fill(t.wash)
-    };
+            );
 
-    let media_md_card = BentoCard::new(
-        l.pick("Desk Art & Briefing Markdown", "桌景素材与简报排版"),
-        &t,
-        l,
-    )
-    .key("gal-media-card")
-    .eyebrow(l.pick("ASSETS & TYPOGRAPHY", "素材与排版"))
-    .badge("rune-kit", BadgeTone::Neutral)
-    .build(
-        col()
+        let chat_composer = row()
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .child(
+                el().grow(1.0).min_w(0.0).child(
+                    TextInputBox::new(
+                        "gal-chat-input",
+                        "Message secretary",
+                        l.pick("Your message…", "说点什么给秘书听…"),
+                        &s.composer,
+                        &t,
+                    )
+                    .build(|st: &mut GalleryState| &mut st.composer),
+                ),
+            )
+            .child(
+                TactileButton::new("gal-chat-send", l.pick("Send", "发送"), &t, l)
+                    .kind(ButtonKind::Primary)
+                    .build(|_: &mut GalleryState| {}),
+            );
+
+        let inner = col()
             .w_full()
             .gap(12.0)
-            .child(media_row)
-            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
+            .child(portraits_row)
             .child(
-                Markdown::new(l.pick(MD_EN, MD_ZH))
-                    .key("gal-md")
-                    .render(&t.markdown_style()),
-            ),
-    );
+                col()
+                    .w_full()
+                    .gap(10.0)
+                    .padding(12.0)
+                    .fill(t.chat.chat_paper)
+                    .border(
+                        if t.is_pixel() { t.pixel_unit } else { 1.5 },
+                        t.chat.chat_border,
+                    )
+                    .radius(if t.is_pixel() { 0.0 } else { 16.0 })
+                    .child(row().w_full().child(spacer()).child(user_bubble))
+                    .child(assistant_bubble),
+            )
+            .child(chat_composer);
 
-    let collapsible_card = CollapsibleSection::new(
-        "gal-collapsible",
-        l.pick("Secretary Quick Reply", "秘书快捷回复"),
-        true,
-        &t,
-        l,
-    )
-    .subtitle(l.pick("CollapsibleSection + TextInputBox", "折叠卡片与输入框"))
-    .count_badge("2")
-    .build(
-        |_: &mut GalleryState| {},
-        || {
-            row()
+        SurfaceCard::new(&t)
+            .key("gal-chat-card")
+            .padding(16.0)
+            .gap(12.0)
+            .build_with(inner)
+    };
+
+    // Compact tactile controls card to verify SebChat Pixel bevels & Soft polish
+    let tactile_card = SurfaceCard::new(&t)
+        .key("gal-tactile-card")
+        .padding(14.0)
+        .gap(10.0)
+        .build_with(
+            col()
                 .w_full()
-                .items_center()
-                .gap(8.0)
+                .gap(10.0)
                 .child(
-                    el().grow(1.0).min_w(0.0).child(
-                        TextInputBox::new(
-                            "gal-input",
-                            "Ask secretary",
-                            l.pick(
-                                "Ask about today's schedule or weather…",
-                                "询问今日日程、天气或添加待办…",
-                            ),
-                            &s.composer,
-                            &t,
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(8.0)
+                        .child(
+                            FilterPill::new("gal-f1", l.pick("Weather", "天气"), true, &t, l)
+                                .build(|_: &mut GalleryState| {}),
                         )
-                        .build(|st: &mut GalleryState| &mut st.composer),
-                    ),
+                        .child(
+                            FilterPill::new("gal-f2", l.pick("News", "资讯"), false, &t, l)
+                                .count(4)
+                                .build(|_: &mut GalleryState| {}),
+                        )
+                        .child(
+                            FilterPill::new("gal-f3", l.pick("Stocks", "行情"), false, &t, l)
+                                .build(|_: &mut GalleryState| {}),
+                        )
+                        .child(spacer())
+                        .child(
+                            TactileSwitch::new("gal-sw", "Quiet mode", true, &t)
+                                .build(|_: &mut GalleryState| {}),
+                        ),
                 )
                 .child(
-                    TactileButton::new("gal-send", l.pick("Send", "发送"), &t, l)
-                        .kind(ButtonKind::Primary)
-                        .build(|_: &mut GalleryState| {}),
-                )
-        },
-    );
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(8.0)
+                        .child(
+                            TactileButton::new(
+                                "gal-btn-new",
+                                l.pick("+ New chat", "+ 新对话"),
+                                &t,
+                                l,
+                            )
+                            .kind(ButtonKind::Primary)
+                            .build(|_: &mut GalleryState| {}),
+                        )
+                        .child(
+                            TactileButton::new(
+                                "gal-btn-help",
+                                l.pick("? What can I ask?", "? 我可以问什么"),
+                                &t,
+                                l,
+                            )
+                            .kind(ButtonKind::Secondary)
+                            .build(|_: &mut GalleryState| {}),
+                        )
+                        .child(
+                            Badge::new(s.style.label(l), &t, l)
+                                .tone(BadgeTone::Accent)
+                                .build(),
+                        ),
+                ),
+        );
 
     let columns = row()
         .w_full()
         .gap(16.0)
+        .items_start()
         .child(
             col()
-                .w(560.0)
+                .w(690.0)
                 .gap(14.0)
-                .child(controls_card.w_full())
-                .child(progress_and_toast_card.w_full()),
+                .child(weather_card.w_full())
+                .child(tasks_card.w_full()),
         )
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(14.0)
-                .child(media_md_card.w_full())
-                .child(collapsible_card),
+                .child(chat_paper.w_full())
+                .child(tactile_card.w_full()),
         );
 
     let foreground = col()
         .w_full()
         .h_full()
-        .padding(22.0)
-        .gap(16.0)
+        .px(24.0)
+        .py(18.0)
+        .gap(14.0)
         .child(masthead)
+        .child(hero_stage)
         .child(columns);
 
-    let mut root = el().w_full().h_full().fill(t.canvas);
-
-    // Subtle atmospheric scene backdrop matching GoodMorning's scheme identity
-    if let Some(reg) = &s.assets {
-        match t.scene {
-            SceneKind::PicnicDay => {
-                root = root.child(
-                    el().a11y_hidden()
-                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .pixels_tile(reg.scene_picnic_day.pixels(), [64.0, 64.0])
-                        .image_filter(ImageFilter::Nearest),
-                );
-            }
-            SceneKind::PicnicNight => {
-                root = root.child(
-                    el().a11y_hidden()
-                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .pixels_tile(reg.scene_picnic_night.pixels(), [64.0, 64.0])
-                        .image_filter(ImageFilter::Nearest),
-                );
-            }
-            SceneKind::Starry => {
-                root = root.child(
-                    el().a11y_hidden()
-                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .opacity(0.65)
-                        .pixels_fit(reg.scene_starry.pixels(), SurfaceFit::Fill),
-                );
-            }
-            SceneKind::MorningSky => {
-                // Smooth bottom mask fade into `t.canvas` so there is zero hard horizontal seam.
-                root = root.child(
-                    el().a11y_hidden()
-                        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                        .w_full()
-                        .h(340.0)
-                        .opacity(0.45)
-                        .mask_fade_y(0.0, 150.0)
-                        .pixels_fit(reg.morning_clouds.pixels(), SurfaceFit::Fill)
-                        .image_filter(ImageFilter::Linear),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    root.child(foreground)
-}
-
-// ---------------------------------------------------------------------------
-// Interaction States Matrix Showcase (`gallery-interaction-states.png`)
-// ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct StatesStripState;
-
-fn states_panel(title: &str, eyebrow: &str, t: Theme, key_prefix: &str) -> El {
-    let l = Locale::En;
-    let state_col = |heading: &str, child: El| {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .items_center()
-            .gap(8.0)
-            .child(text(heading).font(t.font_eyebrow(l)).color(t.muted))
-            .child(child)
-    };
-
-    let row_buttons = row()
-        .w_full()
-        .items_center()
-        .gap(12.0)
-        .child(state_col(
-            "DEFAULT",
-            TactileButton::new(&format!("{key_prefix}-default"), "Save", &t, l)
-                .kind(ButtonKind::Primary)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "HOVER",
-            TactileButton::new(&format!("{key_prefix}-hover"), "Save", &t, l)
-                .kind(ButtonKind::Primary)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "PRESSED",
-            TactileButton::new(&format!("{key_prefix}-pressed"), "Save", &t, l)
-                .kind(ButtonKind::Primary)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "FOCUS RING",
-            TactileButton::new(&format!("{key_prefix}-focus"), "Save", &t, l)
-                .kind(ButtonKind::Primary)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "DISABLED",
-            TactileButton::new(&format!("{key_prefix}-disabled"), "Save", &t, l)
-                .kind(ButtonKind::Primary)
-                .enabled(false)
-                .build(|_: &mut StatesStripState| {}),
-        ));
-
-    let row_secondary = row()
-        .w_full()
-        .items_center()
-        .gap(12.0)
-        .child(state_col(
-            "SECONDARY",
-            TactileButton::new(&format!("{key_prefix}-sec"), "Cancel", &t, l)
-                .kind(ButtonKind::Secondary)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "DANGER",
-            TactileButton::new(&format!("{key_prefix}-dan"), "Delete", &t, l)
-                .kind(ButtonKind::Danger)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "SWITCH ON",
-            TactileSwitch::new(&format!("{key_prefix}-sw-on"), "On", true, &t)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "SWITCH OFF",
-            TactileSwitch::new(&format!("{key_prefix}-sw-off"), "Off", false, &t)
-                .build(|_: &mut StatesStripState| {}),
-        ))
-        .child(state_col(
-            "DISABLED SEC",
-            TactileButton::new(&format!("{key_prefix}-sec-dis"), "Cancel", &t, l)
-                .kind(ButtonKind::Secondary)
-                .enabled(false)
-                .build(|_: &mut StatesStripState| {}),
-        ));
-
-    let inner = SurfaceCard::new(&t)
-        .padding(18.0)
-        .gap(16.0)
-        .build_with(
-            col()
-                .w_full()
-                .gap(14.0)
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(text(eyebrow).font(t.font_eyebrow(l)).color(t.muted))
-                        .child(text(title).font(t.font_heading(l, 17.0)).color(t.ink)),
-                )
-                .child(row_buttons)
-                .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
-                .child(row_secondary),
-        )
-        .w_full();
-
-    col().w_full().padding(16.0).fill(t.canvas).child(inner)
-}
-
-fn states_view(_s: &StatesStripState, _cx: &mut Cx<StatesStripState>) -> El {
-    let soft = Theme::resolve(
-        StyleKind::Soft,
-        DayScheme::MorningSky,
-        NightScheme::Starry,
-        false,
-    );
-    let pixel = Theme::resolve(
-        StyleKind::Pixel,
-        DayScheme::Picnic,
-        NightScheme::Picnic,
-        false,
-    );
-    let pixel_night = Theme::resolve(
-        StyleKind::Pixel,
-        DayScheme::GrassBlock,
-        NightScheme::GrassBlock,
-        true,
-    );
-
-    col()
+    let mut root = el()
         .w_full()
         .h_full()
-        .fill(pixel_night.canvas)
-        .child(states_panel(
-            "Soft Chrome · Morning Sky Day",
-            "INTERACTION STATES (SOFT)",
-            soft,
-            "st-soft",
-        ))
-        .child(states_panel(
-            "Pixel Chrome · Picnic Day",
-            "INTERACTION STATES (PIXEL DAY)",
-            pixel,
-            "st-px",
-        ))
-        .child(states_panel(
-            "Pixel Chrome · Grass Block Night (Gold Focus Ring + Purple Keycap)",
-            "INTERACTION STATES (PIXEL NIGHT)",
-            pixel_night,
-            "st-pxn",
-        ))
+        .child(SceneBackdrop::new(&t, reg).build())
+        .child(foreground);
+
+    // Floating signature bottom-right "Ask Aria" pill with smiling cropped portrait
+    if let Some(r) = reg {
+        let qc = QuickChatPill::new(
+            "gal-quick-chat",
+            r,
+            SecretaryAvatar::F1,
+            l.pick("Ask Aria", "问问小雅"),
+            &t,
+            l,
+        )
+        .unread(true)
+        .build(|_: &mut GalleryState| {});
+        root = root.child(
+            el().key("gal-qc-pin")
+                .pin(None, None, Some(22.0), Some(16.0))
+                .child(qc),
+        );
+    }
+
+    root
 }
 
 fn render_gallery(
@@ -797,9 +977,9 @@ fn render_gallery(
     is_night: bool,
     locale: Locale,
 ) {
-    let size = (1200.0, 780.0);
+    let size = (1260.0, 920.0);
     let mut spec = AppSpec::new(
-        "GoodMorning Design Gallery",
+        "GoodMorning Cute Identity Gallery",
         size,
         GalleryState::default,
         gallery_view,
@@ -831,117 +1011,25 @@ fn render_gallery(
     println!("rendered {} ({w}x{h}, {bytes} bytes)", out_path.display());
 }
 
-fn blit_key_region(
-    dst: &mut rune::tooling::RgbaFrame,
-    src: &rune::tooling::RgbaFrame,
-    rect: [f32; 4],
-    scale: f32,
-    pad_pt: f32,
-) {
-    let x0 = (((rect[0] - pad_pt).max(0.0)) * scale).floor() as u32;
-    let y0 = (((rect[1] - pad_pt).max(0.0)) * scale).floor() as u32;
-    let x1 = (((rect[0] + rect[2] + pad_pt) * scale).ceil() as u32).min(dst.width);
-    let y1 = (((rect[1] + rect[3] + pad_pt) * scale).ceil() as u32).min(dst.height);
-    let stride = dst.width as usize;
-    for y in y0.min(dst.height)..y1 {
-        let row_start = (y as usize * stride + x0.min(dst.width) as usize) * 4;
-        let row_end = (y as usize * stride + x1 as usize) * 4;
-        dst.bytes[row_start..row_end].copy_from_slice(&src.bytes[row_start..row_end]);
-    }
-}
-
-fn render_interaction_states(out_dir: &Path, filename: &str) {
-    // Capture a neutral baseline, then drive REAL Rune pointer hover, pointer-down press, and
-    // keyboard Tab focus on each theme's respective column and blit the live button regions so
-    // every column authentically displays its rendered Rune interaction state simultaneously.
-    let size = (1080.0, 822.0);
-    let scale = 2.0_f32;
-    let mut spec = AppSpec::new(
-        "GoodMorning Interaction States",
-        size,
-        StatesStripState::default,
-        states_view,
-    );
-    assets::apply_spec_fonts(&mut spec);
-    let app = App::new(spec);
-    let mut harness = UiTestHarness::new(
-        app,
-        HarnessConfig::default()
-            .size(size.0, size.1)
-            .scale(scale)
-            .dark(false),
-    )
-    .expect("create states harness");
-    harness.settle(12);
-
-    let mut composite = harness.capture_rgba().expect("capture neutral states RGBA");
-
-    for prefix in ["st-soft", "st-px", "st-pxn"] {
-        let hover_key = format!("{prefix}-hover");
-        let pressed_key = format!("{prefix}-pressed");
-        let focus_key = format!("{prefix}-focus");
-
-        // 1. Live Hover
-        harness.hover_by_key(&hover_key);
-        harness.step_ms(90.0);
-        if let Some((rect, _)) = harness.presented(&hover_key) {
-            let frame = harness.capture_rgba().expect("capture hover RGBA");
-            blit_key_region(&mut composite, &frame, rect, scale, 10.0);
-        }
-
-        // 2. Live Pressed (2pt downward travel + press brightness)
-        harness.pointer_down_on_key(&pressed_key);
-        harness.step_ms(90.0);
-        if let Some((rect, _)) = harness.presented(&pressed_key) {
-            let frame = harness.capture_rgba().expect("capture pressed RGBA");
-            blit_key_region(&mut composite, &frame, rect, scale, 12.0);
-        }
-        harness.runtime_mut().pointer_up(0.0, 0.0);
-        harness.runtime_mut().pointer_move(0.0, 0.0);
-        harness.step_ms(90.0);
-
-        // 3. Live Keyboard Focus Ring (Tab-driven so Rune displays `.focus_ring`)
-        for _ in 0..48 {
-            harness.press_key(Key::Tab);
-            let focused = harness
-                .runtime()
-                .elements()
-                .into_iter()
-                .any(|e| e.focused && e.key.as_deref() == Some(focus_key.as_str()));
-            if focused {
-                break;
-            }
-        }
-        harness.step_ms(90.0);
-        if let Some((rect, _)) = harness.presented(&focus_key) {
-            let frame = harness.capture_rgba().expect("capture focus RGBA");
-            blit_key_region(&mut composite, &frame, rect, scale, 14.0);
-        }
-    }
-
-    let png = rune::encode_png_rgba8(composite.width, composite.height, &composite.bytes)
-        .expect("encode states PNG");
-    let out_path = out_dir.join(filename);
-    std::fs::write(&out_path, &png).expect("write states PNG");
-    println!(
-        "rendered {} ({}x{}, {} bytes)",
-        out_path.display(),
-        composite.width,
-        composite.height,
-        png.len()
-    );
-}
-
 fn main() {
     let out_dir = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("gm-ui-gallery"));
+        .unwrap_or_else(|| std::env::temp_dir().join("gm-ui-gallery-cute"));
     std::fs::create_dir_all(&out_dir).expect("create gallery output dir");
 
     render_gallery(
         &out_dir,
-        "gallery-soft-morning-sky-en.png",
+        "cute-soft-warm-en.png",
+        StyleKind::Soft,
+        DayScheme::Warm,
+        NightScheme::Starry,
+        false,
+        Locale::En,
+    );
+    render_gallery(
+        &out_dir,
+        "cute-soft-morning-sky-en.png",
         StyleKind::Soft,
         DayScheme::MorningSky,
         NightScheme::Starry,
@@ -950,16 +1038,7 @@ fn main() {
     );
     render_gallery(
         &out_dir,
-        "gallery-pixel-grass-block-zh.png",
-        StyleKind::Pixel,
-        DayScheme::GrassBlock,
-        NightScheme::GrassBlock,
-        false,
-        Locale::Zh,
-    );
-    render_gallery(
-        &out_dir,
-        "gallery-soft-starry-en.png",
+        "cute-soft-starry-en.png",
         StyleKind::Soft,
         DayScheme::MorningSky,
         NightScheme::Starry,
@@ -968,21 +1047,11 @@ fn main() {
     );
     render_gallery(
         &out_dir,
-        "gallery-pixel-picnic-en.png",
+        "cute-pixel-picnic-zh.png",
         StyleKind::Pixel,
         DayScheme::Picnic,
         NightScheme::Picnic,
         false,
-        Locale::En,
+        Locale::Zh,
     );
-    render_gallery(
-        &out_dir,
-        "gallery-pixel-grass-block-night-en.png",
-        StyleKind::Pixel,
-        DayScheme::GrassBlock,
-        NightScheme::GrassBlock,
-        true,
-        Locale::En,
-    );
-    render_interaction_states(&out_dir, "gallery-interaction-states.png");
 }

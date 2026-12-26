@@ -6,12 +6,13 @@
 //!   `embedded-assets` for hermetic headless tests & gallery renders),
 //! - 54-frame APNG desk scenes using native `StreamMotion` (`16 MiB` streaming threshold) and
 //!   pure-Rust `load_scaled_with_limits` (`256 MiB` eager budget) on `wasm32`,
-//! - WebP atmospheric backgrounds (`morning-clouds.webp`, `morning-clouds-continuation.webp`),
-//! - `rune-svg` scene & desk icon rasterization (including `first-light.svg`, `city-lights.svg`,
-//!   `grass-block-day.svg`, `grass-block-night.svg`, `starry-sky.svg`, `picnic-day.svg`, and
-//!   `picnic-night.svg`),
-//! - Explicit `ImageFilter::Nearest` (pixel art & icons) vs `ImageFilter::Linear` (user avatars
-//!   & smooth cloud backdrops).
+//! - All 4 cropped smiling secretary close-up portraits (`SecretaryAvatar`),
+//! - All 17 `desk-*.svg` kawaii icons (`DeskIcon`),
+//! - All 13 `gen-*.png` kawaii pixel-art icons (`GenIcon`, sampled with `ImageFilter::Nearest`),
+//! - All 5 `todo-*.svg` task type icons (`TodoIcon`),
+//! - All 13 atmospheric scenery SVGs & WebPs (`SceneArt`),
+//! - Explicit `ImageFilter::Nearest` (pixel art, portraits & icons) vs `ImageFilter::Linear`
+//!   (smooth cloud backdrops & user photographic avatars).
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -72,11 +73,17 @@ pub mod bundled {
     pub const DESK_APNG_NIGHT: &[u8] =
         include_bytes!("../../../../assets/web/desk-secretary-animated.png");
 
-    pub const WEBP_MORNING_CLOUDS: &[u8] =
-        include_bytes!("../../../../assets/web/morning-clouds.webp");
-    pub const WEBP_MORNING_CLOUDS_CONT: &[u8] =
-        include_bytes!("../../../../assets/web/morning-clouds-continuation.webp");
+    // 4 cropped smiling secretary portraits
+    pub const PORTRAIT_F1: &[u8] =
+        include_bytes!("../../../../assets/web/desk-secretary-profile.png");
+    pub const PORTRAIT_F2: &[u8] =
+        include_bytes!("../../../../assets/web/desk-secretary-f2-profile.png");
+    pub const PORTRAIT_M1: &[u8] =
+        include_bytes!("../../../../assets/web/desk-secretary-m1-profile.png");
+    pub const PORTRAIT_M2: &[u8] =
+        include_bytes!("../../../../assets/web/desk-secretary-m2-profile.png");
 
+    // Person pixel icons
     pub const PIXEL_PERSON_WOMAN: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-person-woman.png");
     pub const PIXEL_PERSON_MAN: &[u8] =
@@ -84,19 +91,73 @@ pub mod bundled {
     pub const PIXEL_PERSON_NEUTRAL: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-person-neutral.png");
 
+    // All 17 kawaii desk-*.svg icons
     pub const SVG_DESK_MORNING: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-morning.svg");
     pub const SVG_DESK_EVENING: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-evening.svg");
     pub const SVG_DESK_SCHEDULE: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-schedule.svg");
-    pub const SVG_DESK_LETTERS: &[u8] =
-        include_bytes!("../../../../assets/web/icons/desk-letters.svg");
     pub const SVG_DESK_SECRETARY: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-secretary.svg");
+    pub const SVG_DESK_LETTERS: &[u8] =
+        include_bytes!("../../../../assets/web/icons/desk-letters.svg");
+    pub const SVG_DESK_IDEA: &[u8] = include_bytes!("../../../../assets/web/icons/desk-idea.svg");
+    pub const SVG_DESK_GIFT: &[u8] = include_bytes!("../../../../assets/web/icons/desk-gift.svg");
+    pub const SVG_DESK_HABIT: &[u8] = include_bytes!("../../../../assets/web/icons/desk-habit.svg");
+    pub const SVG_DESK_DONE: &[u8] = include_bytes!("../../../../assets/web/icons/desk-done.svg");
+    pub const SVG_DESK_STOCKS: &[u8] =
+        include_bytes!("../../../../assets/web/icons/desk-stocks.svg");
+    pub const SVG_DESK_TV: &[u8] = include_bytes!("../../../../assets/web/icons/desk-tv.svg");
+    pub const SVG_DESK_TAG: &[u8] = include_bytes!("../../../../assets/web/icons/desk-tag.svg");
     pub const SVG_DESK_APPEARANCE: &[u8] =
         include_bytes!("../../../../assets/web/icons/desk-appearance.svg");
+    pub const SVG_DESK_LANGUAGE: &[u8] =
+        include_bytes!("../../../../assets/web/icons/desk-language.svg");
+    pub const SVG_DESK_LOCATION: &[u8] =
+        include_bytes!("../../../../assets/web/icons/desk-location.svg");
+    pub const SVG_DESK_NOTIFICATIONS: &[u8] =
+        include_bytes!("../../../../assets/web/icons/desk-notifications.svg");
+    pub const SVG_DESK_PHONE: &[u8] = include_bytes!("../../../../assets/web/icons/desk-phone.svg");
 
+    // All 13 kawaii pixel-art gen-*.png icons
+    pub const GEN_WEATHER: &[u8] = include_bytes!("../../../../assets/web/icons/gen-weather.png");
+    pub const GEN_NEWS: &[u8] = include_bytes!("../../../../assets/web/icons/gen-news.png");
+    pub const GEN_SCHEDULE: &[u8] = include_bytes!("../../../../assets/web/icons/gen-schedule.png");
+    pub const GEN_TASKS: &[u8] = include_bytes!("../../../../assets/web/icons/gen-tasks.png");
+    pub const GEN_STOCKS: &[u8] = include_bytes!("../../../../assets/web/icons/gen-stocks.png");
+    pub const GEN_ANIME: &[u8] = include_bytes!("../../../../assets/web/icons/gen-anime.png");
+    pub const GEN_GAMES: &[u8] = include_bytes!("../../../../assets/web/icons/gen-games.png");
+    pub const GEN_LETTER: &[u8] = include_bytes!("../../../../assets/web/icons/gen-letter.png");
+    pub const GEN_TODAY: &[u8] = include_bytes!("../../../../assets/web/icons/gen-today.png");
+    pub const GEN_ATTENTION: &[u8] =
+        include_bytes!("../../../../assets/web/icons/gen-attention.png");
+    pub const GEN_DESK_MORNING: &[u8] =
+        include_bytes!("../../../../assets/web/icons/gen-desk-morning.png");
+    pub const GEN_DESK_EVENING: &[u8] =
+        include_bytes!("../../../../assets/web/icons/gen-desk-evening.png");
+    pub const GEN_ACTIVITY_DESK: &[u8] =
+        include_bytes!("../../../../assets/web/icons/gen-activity-desk.png");
+
+    // All 5 todo-*.svg task type icons
+    pub const SVG_TODO_DEADLINE: &[u8] =
+        include_bytes!("../../../../assets/web/icons/todo-deadline.svg");
+    pub const SVG_TODO_ONEOFF: &[u8] =
+        include_bytes!("../../../../assets/web/icons/todo-oneoff.svg");
+    pub const SVG_TODO_PREP: &[u8] = include_bytes!("../../../../assets/web/icons/todo-prep.svg");
+    pub const SVG_TODO_PROJECT: &[u8] =
+        include_bytes!("../../../../assets/web/icons/todo-project.svg");
+    pub const SVG_TODO_ROUTINE: &[u8] =
+        include_bytes!("../../../../assets/web/icons/todo-routine.svg");
+
+    // All 13 atmospheric scenery SVGs & WebPs
+    pub const SVG_MORNING_SKY: &[u8] = include_bytes!("../../../../assets/web/morning-sky.svg");
+    pub const SVG_MORNING_SKY_BRIEFING: &[u8] =
+        include_bytes!("../../../../assets/web/morning-sky-briefing.svg");
+    pub const WEBP_MORNING_CLOUDS: &[u8] =
+        include_bytes!("../../../../assets/web/morning-clouds.webp");
+    pub const WEBP_MORNING_CLOUDS_CONT: &[u8] =
+        include_bytes!("../../../../assets/web/morning-clouds-continuation.webp");
     pub const SVG_FIRST_LIGHT: &[u8] = include_bytes!("../../../../assets/web/first-light.svg");
     pub const SVG_STARRY_SKY: &[u8] = include_bytes!("../../../../assets/web/starry-sky.svg");
     pub const SVG_CITY_LIGHTS: &[u8] = include_bytes!("../../../../assets/web/city-lights.svg");
@@ -104,6 +165,10 @@ pub mod bundled {
         include_bytes!("../../../../assets/web/grass-block-day.svg");
     pub const SVG_GRASS_BLOCK_NIGHT: &[u8] =
         include_bytes!("../../../../assets/web/grass-block-night.svg");
+    pub const SVG_GRASS_BLOCK_STONE_DAY: &[u8] =
+        include_bytes!("../../../../assets/web/grass-block-stone-day.svg");
+    pub const SVG_GRASS_BLOCK_STONE_NIGHT: &[u8] =
+        include_bytes!("../../../../assets/web/grass-block-stone-night.svg");
     pub const SVG_PICNIC_DAY: &[u8] = include_bytes!("../../../../assets/web/picnic-day.svg");
     pub const SVG_PICNIC_NIGHT: &[u8] = include_bytes!("../../../../assets/web/picnic-night.svg");
 }
@@ -185,9 +250,49 @@ impl DeskVariant {
             (Self::M2, true) => "desk-secretary-m2.png",
         }
     }
+
+    /// Converts this desk variant into its matching smiling close-up [`SecretaryAvatar`].
+    pub const fn portrait(self) -> SecretaryAvatar {
+        match self {
+            Self::Default => SecretaryAvatar::F1,
+            Self::F2 => SecretaryAvatar::F2,
+            Self::M1 => SecretaryAvatar::M1,
+            Self::M2 => SecretaryAvatar::M2,
+        }
+    }
 }
 
-/// Built-in crisp pixel-art icons rendered with [`ImageFilter::Nearest`].
+/// All 4 cropped smiling close-up secretary portraits (`desk-secretary*-profile.png`) for
+/// Chat headers, Quick Chat bubbles, and floating `Ask Secretary` pills.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SecretaryAvatar {
+    #[default]
+    F1,
+    F2,
+    M1,
+    M2,
+}
+
+impl SecretaryAvatar {
+    pub const ALL: [Self; 4] = [Self::F1, Self::F2, Self::M1, Self::M2];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::F1 => "desk-secretary-profile.png",
+            Self::F2 => "desk-secretary-f2-profile.png",
+            Self::M1 => "desk-secretary-m1-profile.png",
+            Self::M2 => "desk-secretary-m2-profile.png",
+        }
+    }
+}
+
+impl From<DeskVariant> for SecretaryAvatar {
+    fn from(variant: DeskVariant) -> Self {
+        variant.portrait()
+    }
+}
+
+/// Built-in crisp pixel-art person icons rendered with [`ImageFilter::Nearest`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PixelIcon {
     PersonWoman,
@@ -196,6 +301,8 @@ pub enum PixelIcon {
 }
 
 impl PixelIcon {
+    pub const ALL: [Self; 3] = [Self::PersonWoman, Self::PersonMan, Self::PersonNeutral];
+
     pub const fn path(self) -> &'static str {
         match self {
             Self::PersonWoman => "icons/desk-person-woman.png",
@@ -205,7 +312,158 @@ impl PixelIcon {
     }
 }
 
-/// Built-in desk SVG icons rasterized through `rune-svg`.
+/// All 17 GoodMorning kawaii `desk-*.svg` icons rasterized through `rune-svg`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeskIcon {
+    Morning,
+    Evening,
+    Schedule,
+    Secretary,
+    Letters,
+    Idea,
+    Gift,
+    Habit,
+    Done,
+    Stocks,
+    Tv,
+    Tag,
+    Appearance,
+    Language,
+    Location,
+    Notifications,
+    Phone,
+}
+
+impl DeskIcon {
+    pub const ALL: [Self; 17] = [
+        Self::Morning,
+        Self::Evening,
+        Self::Schedule,
+        Self::Secretary,
+        Self::Letters,
+        Self::Idea,
+        Self::Gift,
+        Self::Habit,
+        Self::Done,
+        Self::Stocks,
+        Self::Tv,
+        Self::Tag,
+        Self::Appearance,
+        Self::Language,
+        Self::Location,
+        Self::Notifications,
+        Self::Phone,
+    ];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Morning => "icons/desk-morning.svg",
+            Self::Evening => "icons/desk-evening.svg",
+            Self::Schedule => "icons/desk-schedule.svg",
+            Self::Secretary => "icons/desk-secretary.svg",
+            Self::Letters => "icons/desk-letters.svg",
+            Self::Idea => "icons/desk-idea.svg",
+            Self::Gift => "icons/desk-gift.svg",
+            Self::Habit => "icons/desk-habit.svg",
+            Self::Done => "icons/desk-done.svg",
+            Self::Stocks => "icons/desk-stocks.svg",
+            Self::Tv => "icons/desk-tv.svg",
+            Self::Tag => "icons/desk-tag.svg",
+            Self::Appearance => "icons/desk-appearance.svg",
+            Self::Language => "icons/desk-language.svg",
+            Self::Location => "icons/desk-location.svg",
+            Self::Notifications => "icons/desk-notifications.svg",
+            Self::Phone => "icons/desk-phone.svg",
+        }
+    }
+}
+
+/// All 13 GoodMorning kawaii pixel-art `gen-*.png` icons (rendered with [`ImageFilter::Nearest`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GenIcon {
+    Weather,
+    News,
+    Schedule,
+    Tasks,
+    Stocks,
+    Anime,
+    Games,
+    Letter,
+    Today,
+    Attention,
+    DeskMorning,
+    DeskEvening,
+    ActivityDesk,
+}
+
+impl GenIcon {
+    pub const ALL: [Self; 13] = [
+        Self::Weather,
+        Self::News,
+        Self::Schedule,
+        Self::Tasks,
+        Self::Stocks,
+        Self::Anime,
+        Self::Games,
+        Self::Letter,
+        Self::Today,
+        Self::Attention,
+        Self::DeskMorning,
+        Self::DeskEvening,
+        Self::ActivityDesk,
+    ];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Weather => "icons/gen-weather.png",
+            Self::News => "icons/gen-news.png",
+            Self::Schedule => "icons/gen-schedule.png",
+            Self::Tasks => "icons/gen-tasks.png",
+            Self::Stocks => "icons/gen-stocks.png",
+            Self::Anime => "icons/gen-anime.png",
+            Self::Games => "icons/gen-games.png",
+            Self::Letter => "icons/gen-letter.png",
+            Self::Today => "icons/gen-today.png",
+            Self::Attention => "icons/gen-attention.png",
+            Self::DeskMorning => "icons/gen-desk-morning.png",
+            Self::DeskEvening => "icons/gen-desk-evening.png",
+            Self::ActivityDesk => "icons/gen-activity-desk.png",
+        }
+    }
+}
+
+/// All 5 GoodMorning `todo-*.svg` task type icons rasterized through `rune-svg`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TodoIcon {
+    Deadline,
+    OneOff,
+    Prep,
+    Project,
+    Routine,
+}
+
+impl TodoIcon {
+    pub const ALL: [Self; 5] = [
+        Self::Deadline,
+        Self::OneOff,
+        Self::Prep,
+        Self::Project,
+        Self::Routine,
+    ];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Deadline => "icons/todo-deadline.svg",
+            Self::OneOff => "icons/todo-oneoff.svg",
+            Self::Prep => "icons/todo-prep.svg",
+            Self::Project => "icons/todo-project.svg",
+            Self::Routine => "icons/todo-routine.svg",
+        }
+    }
+}
+
+/// Legacy subset of desk SVG icons kept for backward compatibility; prefer [`DeskIcon`] for new
+/// call sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SvgIcon {
     Morning,
@@ -218,20 +476,26 @@ pub enum SvgIcon {
 
 impl SvgIcon {
     pub const fn path(self) -> &'static str {
+        self.into_desk_icon().path()
+    }
+
+    pub const fn into_desk_icon(self) -> DeskIcon {
         match self {
-            Self::Morning => "icons/desk-morning.svg",
-            Self::Evening => "icons/desk-evening.svg",
-            Self::Schedule => "icons/desk-schedule.svg",
-            Self::Letters => "icons/desk-letters.svg",
-            Self::Secretary => "icons/desk-secretary.svg",
-            Self::Appearance => "icons/desk-appearance.svg",
+            Self::Morning => DeskIcon::Morning,
+            Self::Evening => DeskIcon::Evening,
+            Self::Schedule => DeskIcon::Schedule,
+            Self::Letters => DeskIcon::Letters,
+            Self::Secretary => DeskIcon::Secretary,
+            Self::Appearance => DeskIcon::Appearance,
         }
     }
 }
 
-/// Atmospheric scene & backdrop assets (WebP + SVG) across all GoodMorning themes.
+/// All 13 atmospheric scene & backdrop assets (WebP + SVG) across GoodMorning's 12 color schemes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SceneArt {
+    MorningSkySvg,
+    MorningSkyBriefingSvg,
     MorningCloudsWebp,
     MorningCloudsContinuationWebp,
     FirstLightSvg,
@@ -239,13 +503,33 @@ pub enum SceneArt {
     CityLightsSvg,
     GrassBlockDaySvg,
     GrassBlockNightSvg,
+    GrassBlockStoneDaySvg,
+    GrassBlockStoneNightSvg,
     PicnicDaySvg,
     PicnicNightSvg,
 }
 
 impl SceneArt {
+    pub const ALL: [Self; 13] = [
+        Self::MorningSkySvg,
+        Self::MorningSkyBriefingSvg,
+        Self::MorningCloudsWebp,
+        Self::MorningCloudsContinuationWebp,
+        Self::FirstLightSvg,
+        Self::StarrySkySvg,
+        Self::CityLightsSvg,
+        Self::GrassBlockDaySvg,
+        Self::GrassBlockNightSvg,
+        Self::GrassBlockStoneDaySvg,
+        Self::GrassBlockStoneNightSvg,
+        Self::PicnicDaySvg,
+        Self::PicnicNightSvg,
+    ];
+
     pub const fn path(self) -> &'static str {
         match self {
+            Self::MorningSkySvg => "morning-sky.svg",
+            Self::MorningSkyBriefingSvg => "morning-sky-briefing.svg",
             Self::MorningCloudsWebp => "morning-clouds.webp",
             Self::MorningCloudsContinuationWebp => "morning-clouds-continuation.webp",
             Self::FirstLightSvg => "first-light.svg",
@@ -253,6 +537,8 @@ impl SceneArt {
             Self::CityLightsSvg => "city-lights.svg",
             Self::GrassBlockDaySvg => "grass-block-day.svg",
             Self::GrassBlockNightSvg => "grass-block-night.svg",
+            Self::GrassBlockStoneDaySvg => "grass-block-stone-day.svg",
+            Self::GrassBlockStoneNightSvg => "grass-block-stone-night.svg",
             Self::PicnicDaySvg => "picnic-day.svg",
             Self::PicnicNightSvg => "picnic-night.svg",
         }
@@ -264,6 +550,8 @@ impl SceneArt {
             self,
             Self::GrassBlockDaySvg
                 | Self::GrassBlockNightSvg
+                | Self::GrassBlockStoneDaySvg
+                | Self::GrassBlockStoneNightSvg
                 | Self::PicnicDaySvg
                 | Self::PicnicNightSvg
         )
@@ -288,21 +576,71 @@ pub struct AssetRegistry {
     pub desk_anim: AnimationControl,
     pub desk_apng_day: Option<Image>,
     pub desk_apng_night: Option<Image>,
-    pub morning_clouds: Image,
+
+    // 4 cropped smiling secretary portraits
+    pub portrait_f1: Image,
+    pub portrait_f2: Image,
+    pub portrait_m1: Image,
+    pub portrait_m2: Image,
+
+    // Person pixel icons
     pub person_woman: Image,
     pub person_man: Image,
     pub person_neutral: Image,
+
+    // All 17 desk-*.svg kawaii icons
     pub icon_morning: Image,
     pub icon_evening: Image,
     pub icon_schedule: Image,
-    pub icon_letters: Image,
     pub icon_secretary: Image,
+    pub icon_letters: Image,
+    pub icon_idea: Image,
+    pub icon_gift: Image,
+    pub icon_habit: Image,
+    pub icon_done: Image,
+    pub icon_stocks: Image,
+    pub icon_tv: Image,
+    pub icon_tag: Image,
     pub icon_appearance: Image,
+    pub icon_language: Image,
+    pub icon_location: Image,
+    pub icon_notifications: Image,
+    pub icon_phone: Image,
+
+    // All 13 gen-*.png kawaii pixel-art icons
+    pub gen_weather: Image,
+    pub gen_news: Image,
+    pub gen_schedule: Image,
+    pub gen_tasks: Image,
+    pub gen_stocks: Image,
+    pub gen_anime: Image,
+    pub gen_games: Image,
+    pub gen_letter: Image,
+    pub gen_today: Image,
+    pub gen_attention: Image,
+    pub gen_desk_morning: Image,
+    pub gen_desk_evening: Image,
+    pub gen_activity_desk: Image,
+
+    // All 5 todo-*.svg task type icons
+    pub todo_deadline: Image,
+    pub todo_oneoff: Image,
+    pub todo_prep: Image,
+    pub todo_project: Image,
+    pub todo_routine: Image,
+
+    // All 13 scenery assets
+    pub scene_morning_sky: Image,
+    pub scene_morning_sky_briefing: Image,
+    pub morning_clouds: Image,
+    pub morning_clouds_continuation: Image,
     pub scene_first_light: Image,
     pub scene_starry: Image,
     pub scene_city_lights: Image,
     pub scene_grass_block_day: Image,
     pub scene_grass_block_night: Image,
+    pub scene_grass_block_stone_day: Image,
+    pub scene_grass_block_stone_night: Image,
     pub scene_picnic_day: Image,
     pub scene_picnic_night: Image,
 }
@@ -323,21 +661,71 @@ impl AssetRegistry {
                 desk_apng_night: Some(
                     cache.load_with_limits(bundled::DESK_APNG_NIGHT, apng_limits),
                 ),
-                morning_clouds: cache.load(bundled::WEBP_MORNING_CLOUDS),
+                portrait_f1: cache.load(bundled::PORTRAIT_F1),
+                portrait_f2: cache.load(bundled::PORTRAIT_F2),
+                portrait_m1: cache.load(bundled::PORTRAIT_M1),
+                portrait_m2: cache.load(bundled::PORTRAIT_M2),
                 person_woman: cache.load(bundled::PIXEL_PERSON_WOMAN),
                 person_man: cache.load(bundled::PIXEL_PERSON_MAN),
                 person_neutral: cache.load(bundled::PIXEL_PERSON_NEUTRAL),
                 icon_morning: cache.svg(bundled::SVG_DESK_MORNING, 32.0, 2.0),
                 icon_evening: cache.svg(bundled::SVG_DESK_EVENING, 32.0, 2.0),
                 icon_schedule: cache.svg(bundled::SVG_DESK_SCHEDULE, 32.0, 2.0),
-                icon_letters: cache.svg(bundled::SVG_DESK_LETTERS, 32.0, 2.0),
                 icon_secretary: cache.svg(bundled::SVG_DESK_SECRETARY, 32.0, 2.0),
+                icon_letters: cache.svg(bundled::SVG_DESK_LETTERS, 32.0, 2.0),
+                icon_idea: cache.svg(bundled::SVG_DESK_IDEA, 32.0, 2.0),
+                icon_gift: cache.svg(bundled::SVG_DESK_GIFT, 32.0, 2.0),
+                icon_habit: cache.svg(bundled::SVG_DESK_HABIT, 32.0, 2.0),
+                icon_done: cache.svg(bundled::SVG_DESK_DONE, 32.0, 2.0),
+                icon_stocks: cache.svg(bundled::SVG_DESK_STOCKS, 32.0, 2.0),
+                icon_tv: cache.svg(bundled::SVG_DESK_TV, 32.0, 2.0),
+                icon_tag: cache.svg(bundled::SVG_DESK_TAG, 32.0, 2.0),
                 icon_appearance: cache.svg(bundled::SVG_DESK_APPEARANCE, 32.0, 2.0),
-                scene_first_light: cache.svg(bundled::SVG_FIRST_LIGHT, 240.0, 2.0),
-                scene_starry: cache.svg(bundled::SVG_STARRY_SKY, 240.0, 2.0),
-                scene_city_lights: cache.svg(bundled::SVG_CITY_LIGHTS, 240.0, 2.0),
-                scene_grass_block_day: cache.svg(bundled::SVG_GRASS_BLOCK_DAY, 240.0, 2.0),
-                scene_grass_block_night: cache.svg(bundled::SVG_GRASS_BLOCK_NIGHT, 240.0, 2.0),
+                icon_language: cache.svg(bundled::SVG_DESK_LANGUAGE, 32.0, 2.0),
+                icon_location: cache.svg(bundled::SVG_DESK_LOCATION, 32.0, 2.0),
+                icon_notifications: cache.svg(bundled::SVG_DESK_NOTIFICATIONS, 32.0, 2.0),
+                icon_phone: cache.svg(bundled::SVG_DESK_PHONE, 32.0, 2.0),
+                gen_weather: cache.load(bundled::GEN_WEATHER),
+                gen_news: cache.load(bundled::GEN_NEWS),
+                gen_schedule: cache.load(bundled::GEN_SCHEDULE),
+                gen_tasks: cache.load(bundled::GEN_TASKS),
+                gen_stocks: cache.load(bundled::GEN_STOCKS),
+                gen_anime: cache.load(bundled::GEN_ANIME),
+                gen_games: cache.load(bundled::GEN_GAMES),
+                gen_letter: cache.load(bundled::GEN_LETTER),
+                gen_today: cache.load(bundled::GEN_TODAY),
+                gen_attention: cache.load(bundled::GEN_ATTENTION),
+                gen_desk_morning: cache.load(bundled::GEN_DESK_MORNING),
+                gen_desk_evening: cache.load(bundled::GEN_DESK_EVENING),
+                gen_activity_desk: cache.load(bundled::GEN_ACTIVITY_DESK),
+                todo_deadline: cache.svg(bundled::SVG_TODO_DEADLINE, 32.0, 2.0),
+                todo_oneoff: cache.svg(bundled::SVG_TODO_ONEOFF, 32.0, 2.0),
+                todo_prep: cache.svg(bundled::SVG_TODO_PREP, 32.0, 2.0),
+                todo_project: cache.svg(bundled::SVG_TODO_PROJECT, 32.0, 2.0),
+                todo_routine: cache.svg(bundled::SVG_TODO_ROUTINE, 32.0, 2.0),
+                scene_morning_sky: cache.svg(bundled::SVG_MORNING_SKY, 640.0, 2.0),
+                scene_morning_sky_briefing: cache.svg(
+                    bundled::SVG_MORNING_SKY_BRIEFING,
+                    640.0,
+                    2.0,
+                ),
+                morning_clouds: cache.load(bundled::WEBP_MORNING_CLOUDS),
+                morning_clouds_continuation: cache.load(bundled::WEBP_MORNING_CLOUDS_CONT),
+                scene_first_light: cache.svg(bundled::SVG_FIRST_LIGHT, 640.0, 2.0),
+                scene_starry: cache.svg(bundled::SVG_STARRY_SKY, 640.0, 2.0),
+                scene_city_lights: cache.svg(bundled::SVG_CITY_LIGHTS, 640.0, 2.0),
+                scene_grass_block_day: cache.svg(bundled::SVG_GRASS_BLOCK_DAY, 480.0, 2.0),
+                scene_grass_block_night: cache.svg(bundled::SVG_GRASS_BLOCK_NIGHT, 480.0, 2.0),
+                scene_grass_block_stone_day: cache.svg(
+                    bundled::SVG_GRASS_BLOCK_STONE_DAY,
+                    128.0,
+                    2.0,
+                ),
+                scene_grass_block_stone_night: cache.svg(
+                    bundled::SVG_GRASS_BLOCK_STONE_NIGHT,
+                    128.0,
+                    2.0,
+                ),
                 scene_picnic_day: cache.svg(bundled::SVG_PICNIC_DAY, 64.0, 2.0),
                 scene_picnic_night: cache.svg(bundled::SVG_PICNIC_NIGHT, 64.0, 2.0),
                 cache,
@@ -383,27 +771,81 @@ impl AssetRegistry {
             Self {
                 desk_apng_day,
                 desk_apng_night,
-                morning_clouds: cache.file(path(SceneArt::MorningCloudsWebp.path()), 240.0, 2.0),
+                portrait_f1: cache.file(path(SecretaryAvatar::F1.path()), 96.0, 2.0),
+                portrait_f2: cache.file(path(SecretaryAvatar::F2.path()), 96.0, 2.0),
+                portrait_m1: cache.file(path(SecretaryAvatar::M1.path()), 96.0, 2.0),
+                portrait_m2: cache.file(path(SecretaryAvatar::M2.path()), 96.0, 2.0),
                 person_woman: cache.file(path(PixelIcon::PersonWoman.path()), 48.0, 2.0),
                 person_man: cache.file(path(PixelIcon::PersonMan.path()), 48.0, 2.0),
                 person_neutral: cache.file(path(PixelIcon::PersonNeutral.path()), 48.0, 2.0),
-                icon_morning: cache.file(path(SvgIcon::Morning.path()), 32.0, 2.0),
-                icon_evening: cache.file(path(SvgIcon::Evening.path()), 32.0, 2.0),
-                icon_schedule: cache.file(path(SvgIcon::Schedule.path()), 32.0, 2.0),
-                icon_letters: cache.file(path(SvgIcon::Letters.path()), 32.0, 2.0),
-                icon_secretary: cache.file(path(SvgIcon::Secretary.path()), 32.0, 2.0),
-                icon_appearance: cache.file(path(SvgIcon::Appearance.path()), 32.0, 2.0),
-                scene_first_light: cache.file(path(SceneArt::FirstLightSvg.path()), 240.0, 2.0),
-                scene_starry: cache.file(path(SceneArt::StarrySkySvg.path()), 240.0, 2.0),
-                scene_city_lights: cache.file(path(SceneArt::CityLightsSvg.path()), 240.0, 2.0),
+                icon_morning: cache.file(path(DeskIcon::Morning.path()), 32.0, 2.0),
+                icon_evening: cache.file(path(DeskIcon::Evening.path()), 32.0, 2.0),
+                icon_schedule: cache.file(path(DeskIcon::Schedule.path()), 32.0, 2.0),
+                icon_secretary: cache.file(path(DeskIcon::Secretary.path()), 32.0, 2.0),
+                icon_letters: cache.file(path(DeskIcon::Letters.path()), 32.0, 2.0),
+                icon_idea: cache.file(path(DeskIcon::Idea.path()), 32.0, 2.0),
+                icon_gift: cache.file(path(DeskIcon::Gift.path()), 32.0, 2.0),
+                icon_habit: cache.file(path(DeskIcon::Habit.path()), 32.0, 2.0),
+                icon_done: cache.file(path(DeskIcon::Done.path()), 32.0, 2.0),
+                icon_stocks: cache.file(path(DeskIcon::Stocks.path()), 32.0, 2.0),
+                icon_tv: cache.file(path(DeskIcon::Tv.path()), 32.0, 2.0),
+                icon_tag: cache.file(path(DeskIcon::Tag.path()), 32.0, 2.0),
+                icon_appearance: cache.file(path(DeskIcon::Appearance.path()), 32.0, 2.0),
+                icon_language: cache.file(path(DeskIcon::Language.path()), 32.0, 2.0),
+                icon_location: cache.file(path(DeskIcon::Location.path()), 32.0, 2.0),
+                icon_notifications: cache.file(path(DeskIcon::Notifications.path()), 32.0, 2.0),
+                icon_phone: cache.file(path(DeskIcon::Phone.path()), 32.0, 2.0),
+                gen_weather: cache.file(path(GenIcon::Weather.path()), 48.0, 2.0),
+                gen_news: cache.file(path(GenIcon::News.path()), 48.0, 2.0),
+                gen_schedule: cache.file(path(GenIcon::Schedule.path()), 48.0, 2.0),
+                gen_tasks: cache.file(path(GenIcon::Tasks.path()), 48.0, 2.0),
+                gen_stocks: cache.file(path(GenIcon::Stocks.path()), 48.0, 2.0),
+                gen_anime: cache.file(path(GenIcon::Anime.path()), 48.0, 2.0),
+                gen_games: cache.file(path(GenIcon::Games.path()), 48.0, 2.0),
+                gen_letter: cache.file(path(GenIcon::Letter.path()), 48.0, 2.0),
+                gen_today: cache.file(path(GenIcon::Today.path()), 48.0, 2.0),
+                gen_attention: cache.file(path(GenIcon::Attention.path()), 48.0, 2.0),
+                gen_desk_morning: cache.file(path(GenIcon::DeskMorning.path()), 48.0, 2.0),
+                gen_desk_evening: cache.file(path(GenIcon::DeskEvening.path()), 48.0, 2.0),
+                gen_activity_desk: cache.file(path(GenIcon::ActivityDesk.path()), 48.0, 2.0),
+                todo_deadline: cache.file(path(TodoIcon::Deadline.path()), 32.0, 2.0),
+                todo_oneoff: cache.file(path(TodoIcon::OneOff.path()), 32.0, 2.0),
+                todo_prep: cache.file(path(TodoIcon::Prep.path()), 32.0, 2.0),
+                todo_project: cache.file(path(TodoIcon::Project.path()), 32.0, 2.0),
+                todo_routine: cache.file(path(TodoIcon::Routine.path()), 32.0, 2.0),
+                scene_morning_sky: cache.file(path(SceneArt::MorningSkySvg.path()), 640.0, 2.0),
+                scene_morning_sky_briefing: cache.file(
+                    path(SceneArt::MorningSkyBriefingSvg.path()),
+                    640.0,
+                    2.0,
+                ),
+                morning_clouds: cache.file(path(SceneArt::MorningCloudsWebp.path()), 480.0, 2.0),
+                morning_clouds_continuation: cache.file(
+                    path(SceneArt::MorningCloudsContinuationWebp.path()),
+                    480.0,
+                    2.0,
+                ),
+                scene_first_light: cache.file(path(SceneArt::FirstLightSvg.path()), 640.0, 2.0),
+                scene_starry: cache.file(path(SceneArt::StarrySkySvg.path()), 640.0, 2.0),
+                scene_city_lights: cache.file(path(SceneArt::CityLightsSvg.path()), 640.0, 2.0),
                 scene_grass_block_day: cache.file(
                     path(SceneArt::GrassBlockDaySvg.path()),
-                    240.0,
+                    480.0,
                     2.0,
                 ),
                 scene_grass_block_night: cache.file(
                     path(SceneArt::GrassBlockNightSvg.path()),
-                    240.0,
+                    480.0,
+                    2.0,
+                ),
+                scene_grass_block_stone_day: cache.file(
+                    path(SceneArt::GrassBlockStoneDaySvg.path()),
+                    128.0,
+                    2.0,
+                ),
+                scene_grass_block_stone_night: cache.file(
+                    path(SceneArt::GrassBlockStoneNightSvg.path()),
+                    128.0,
                     2.0,
                 ),
                 scene_picnic_day: cache.file(path(SceneArt::PicnicDaySvg.path()), 64.0, 2.0),
@@ -447,6 +889,16 @@ impl AssetRegistry {
         }
     }
 
+    /// Returns the cropped smiling close-up portrait for the given [`SecretaryAvatar`].
+    pub fn secretary_avatar(&self, avatar: SecretaryAvatar) -> &Image {
+        match avatar {
+            SecretaryAvatar::F1 => &self.portrait_f1,
+            SecretaryAvatar::F2 => &self.portrait_f2,
+            SecretaryAvatar::M1 => &self.portrait_m1,
+            SecretaryAvatar::M2 => &self.portrait_m2,
+        }
+    }
+
     pub fn pixel_icon(&self, icon: PixelIcon) -> &Image {
         match icon {
             PixelIcon::PersonWoman => &self.person_woman,
@@ -455,14 +907,80 @@ impl AssetRegistry {
         }
     }
 
-    pub fn svg_icon(&self, icon: SvgIcon) -> &Image {
+    /// Returns any of the 17 GoodMorning kawaii `desk-*.svg` icons.
+    pub fn desk_icon(&self, icon: DeskIcon) -> &Image {
         match icon {
-            SvgIcon::Morning => &self.icon_morning,
-            SvgIcon::Evening => &self.icon_evening,
-            SvgIcon::Schedule => &self.icon_schedule,
-            SvgIcon::Letters => &self.icon_letters,
-            SvgIcon::Secretary => &self.icon_secretary,
-            SvgIcon::Appearance => &self.icon_appearance,
+            DeskIcon::Morning => &self.icon_morning,
+            DeskIcon::Evening => &self.icon_evening,
+            DeskIcon::Schedule => &self.icon_schedule,
+            DeskIcon::Secretary => &self.icon_secretary,
+            DeskIcon::Letters => &self.icon_letters,
+            DeskIcon::Idea => &self.icon_idea,
+            DeskIcon::Gift => &self.icon_gift,
+            DeskIcon::Habit => &self.icon_habit,
+            DeskIcon::Done => &self.icon_done,
+            DeskIcon::Stocks => &self.icon_stocks,
+            DeskIcon::Tv => &self.icon_tv,
+            DeskIcon::Tag => &self.icon_tag,
+            DeskIcon::Appearance => &self.icon_appearance,
+            DeskIcon::Language => &self.icon_language,
+            DeskIcon::Location => &self.icon_location,
+            DeskIcon::Notifications => &self.icon_notifications,
+            DeskIcon::Phone => &self.icon_phone,
+        }
+    }
+
+    /// Returns any of the 13 GoodMorning kawaii pixel-art `gen-*.png` icons.
+    pub fn gen_icon(&self, icon: GenIcon) -> &Image {
+        match icon {
+            GenIcon::Weather => &self.gen_weather,
+            GenIcon::News => &self.gen_news,
+            GenIcon::Schedule => &self.gen_schedule,
+            GenIcon::Tasks => &self.gen_tasks,
+            GenIcon::Stocks => &self.gen_stocks,
+            GenIcon::Anime => &self.gen_anime,
+            GenIcon::Games => &self.gen_games,
+            GenIcon::Letter => &self.gen_letter,
+            GenIcon::Today => &self.gen_today,
+            GenIcon::Attention => &self.gen_attention,
+            GenIcon::DeskMorning => &self.gen_desk_morning,
+            GenIcon::DeskEvening => &self.gen_desk_evening,
+            GenIcon::ActivityDesk => &self.gen_activity_desk,
+        }
+    }
+
+    /// Returns any of the 5 GoodMorning `todo-*.svg` task type icons.
+    pub fn todo_icon(&self, icon: TodoIcon) -> &Image {
+        match icon {
+            TodoIcon::Deadline => &self.todo_deadline,
+            TodoIcon::OneOff => &self.todo_oneoff,
+            TodoIcon::Prep => &self.todo_prep,
+            TodoIcon::Project => &self.todo_project,
+            TodoIcon::Routine => &self.todo_routine,
+        }
+    }
+
+    /// Legacy accessor for [`SvgIcon`]; delegates to [`Self::desk_icon`].
+    pub fn svg_icon(&self, icon: SvgIcon) -> &Image {
+        self.desk_icon(icon.into_desk_icon())
+    }
+
+    /// Returns any of the 13 atmospheric scenery SVGs & WebPs.
+    pub fn scene_art(&self, art: SceneArt) -> &Image {
+        match art {
+            SceneArt::MorningSkySvg => &self.scene_morning_sky,
+            SceneArt::MorningSkyBriefingSvg => &self.scene_morning_sky_briefing,
+            SceneArt::MorningCloudsWebp => &self.morning_clouds,
+            SceneArt::MorningCloudsContinuationWebp => &self.morning_clouds_continuation,
+            SceneArt::FirstLightSvg => &self.scene_first_light,
+            SceneArt::StarrySkySvg => &self.scene_starry,
+            SceneArt::CityLightsSvg => &self.scene_city_lights,
+            SceneArt::GrassBlockDaySvg => &self.scene_grass_block_day,
+            SceneArt::GrassBlockNightSvg => &self.scene_grass_block_night,
+            SceneArt::GrassBlockStoneDaySvg => &self.scene_grass_block_stone_day,
+            SceneArt::GrassBlockStoneNightSvg => &self.scene_grass_block_stone_night,
+            SceneArt::PicnicDaySvg => &self.scene_picnic_day,
+            SceneArt::PicnicNightSvg => &self.scene_picnic_night,
         }
     }
 
@@ -475,23 +993,24 @@ impl AssetRegistry {
         if let Some(img) = &self.desk_apng_night {
             let _ = img.wait();
         }
-        let _ = self.morning_clouds.wait();
-        let _ = self.person_woman.wait();
-        let _ = self.person_man.wait();
-        let _ = self.person_neutral.wait();
-        let _ = self.icon_morning.wait();
-        let _ = self.icon_evening.wait();
-        let _ = self.icon_schedule.wait();
-        let _ = self.icon_letters.wait();
-        let _ = self.icon_secretary.wait();
-        let _ = self.icon_appearance.wait();
-        let _ = self.scene_first_light.wait();
-        let _ = self.scene_starry.wait();
-        let _ = self.scene_city_lights.wait();
-        let _ = self.scene_grass_block_day.wait();
-        let _ = self.scene_grass_block_night.wait();
-        let _ = self.scene_picnic_day.wait();
-        let _ = self.scene_picnic_night.wait();
+        for avatar in SecretaryAvatar::ALL {
+            let _ = self.secretary_avatar(avatar).wait();
+        }
+        for icon in PixelIcon::ALL {
+            let _ = self.pixel_icon(icon).wait();
+        }
+        for icon in DeskIcon::ALL {
+            let _ = self.desk_icon(icon).wait();
+        }
+        for icon in GenIcon::ALL {
+            let _ = self.gen_icon(icon).wait();
+        }
+        for icon in TodoIcon::ALL {
+            let _ = self.todo_icon(icon).wait();
+        }
+        for art in SceneArt::ALL {
+            let _ = self.scene_art(art).wait();
+        }
     }
 }
 
@@ -517,4 +1036,86 @@ pub fn animated_apng_el(img: &Image, anim: &AnimationControl, fit: SurfaceFit) -
         .h_full()
         .pixels_fit(&img.controlled(anim), fit)
         .image_filter(ImageFilter::Nearest)
+}
+
+/// Renders a kawaii `desk-*.svg` icon at `size × size` pt with smooth vector sampling.
+pub fn desk_icon_el(assets: &AssetRegistry, icon: DeskIcon, size: f32) -> El {
+    el().size(size, size).child(smooth_image_el(
+        assets.desk_icon(icon).pixels(),
+        SurfaceFit::Fit,
+    ))
+}
+
+/// Renders a kawaii pixel-art `gen-*.png` icon at `size × size` pt with crisp `ImageFilter::Nearest`.
+pub fn gen_icon_el(assets: &AssetRegistry, icon: GenIcon, size: f32) -> El {
+    el().size(size, size).child(pixel_image_el(
+        assets.gen_icon(icon).pixels(),
+        SurfaceFit::Fit,
+    ))
+}
+
+/// Renders a `todo-*.svg` task type icon at `size × size` pt with smooth vector sampling.
+pub fn todo_icon_el(assets: &AssetRegistry, icon: TodoIcon, size: f32) -> El {
+    el().size(size, size).child(smooth_image_el(
+        assets.todo_icon(icon).pixels(),
+        SurfaceFit::Fit,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_icon_portrait_and_scenery_registries_decode_with_non_empty_dimensions() {
+        let reg = AssetRegistry::load(Arc::new(|| {}), "");
+        reg.wait_ready();
+
+        assert_eq!(DeskIcon::ALL.len(), 17);
+        for icon in DeskIcon::ALL {
+            let [w, h] = reg
+                .desk_icon(icon)
+                .size()
+                .unwrap_or_else(|| panic!("DeskIcon::{icon:?} ({}) failed to decode", icon.path()));
+            assert!(w > 0 && h > 0, "DeskIcon::{icon:?} decoded empty");
+        }
+
+        assert_eq!(GenIcon::ALL.len(), 13);
+        for icon in GenIcon::ALL {
+            let [w, h] = reg
+                .gen_icon(icon)
+                .size()
+                .unwrap_or_else(|| panic!("GenIcon::{icon:?} ({}) failed to decode", icon.path()));
+            assert!(w > 0 && h > 0, "GenIcon::{icon:?} decoded empty");
+        }
+
+        assert_eq!(TodoIcon::ALL.len(), 5);
+        for icon in TodoIcon::ALL {
+            let [w, h] = reg
+                .todo_icon(icon)
+                .size()
+                .unwrap_or_else(|| panic!("TodoIcon::{icon:?} ({}) failed to decode", icon.path()));
+            assert!(w > 0 && h > 0, "TodoIcon::{icon:?} decoded empty");
+        }
+
+        assert_eq!(SecretaryAvatar::ALL.len(), 4);
+        for avatar in SecretaryAvatar::ALL {
+            let [w, h] = reg.secretary_avatar(avatar).size().unwrap_or_else(|| {
+                panic!(
+                    "SecretaryAvatar::{avatar:?} ({}) failed to decode",
+                    avatar.path()
+                )
+            });
+            assert!(w > 0 && h > 0, "SecretaryAvatar::{avatar:?} decoded empty");
+        }
+
+        assert_eq!(SceneArt::ALL.len(), 13);
+        for art in SceneArt::ALL {
+            let [w, h] = reg
+                .scene_art(art)
+                .size()
+                .unwrap_or_else(|| panic!("SceneArt::{art:?} ({}) failed to decode", art.path()));
+            assert!(w > 0 && h > 0, "SceneArt::{art:?} decoded empty");
+        }
+    }
 }

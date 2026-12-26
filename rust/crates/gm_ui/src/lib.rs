@@ -25,7 +25,17 @@ pub mod widgets;
 ))]
 pub mod testing;
 
-pub use assets::{AssetRegistry, DeskVariant, PixelIcon, SceneArt, SvgIcon};
+pub use assets::{
+    AssetRegistry, DeskIcon, DeskVariant, GenIcon, PixelIcon, SceneArt, SecretaryAvatar, SvgIcon,
+    TodoIcon,
+};
 pub use theme::{
-    Appearance, ChartTokens, DayScheme, Locale, NightScheme, SceneKind, StyleKind, Theme,
+    Appearance, ChartTokens, ChatPaletteTokens, DayScheme, Locale, NightScheme, SceneKind,
+    SectionTintTokens, StyleKind, Theme, WeatherTileKind, WeatherTileTokens, serif_font_stack,
+};
+pub use widgets::{
+    CommentaryNote, EditorialSectionHeader, HeroSkyEmblem, PortraitAvatar, QuickChatPill,
+    SceneBackdrop, SectionHeaderIcon, SpeechBubbleCard, TaskCheckMarker, TaskMarkerStatus,
+    commentary_note, editorial_section_header, hero_sky_emblem, portrait_avatar, quick_chat_pill,
+    scene_backdrop, speech_bubble_card, task_check_marker,
 };

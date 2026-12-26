@@ -1,13 +1,15 @@
 //! Comprehensive headless UI, interaction, modal trap, entrance animation, theme, asset, and
 //! reduced-motion test suite for `gm_ui` (Phase 2B).
 
-use gm_ui::assets::{self, AssetRegistry, PixelIcon, SvgIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon, SecretaryAvatar, SvgIcon};
 use gm_ui::testing::{HarnessConfig, PixelRect, UiTestHarness, assert_region_pixels_differ};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, BentoCard, ButtonKind, CollapsibleSection, DrawerSheet,
-    EmptyState, FilterPill, HoverHint, LoadingSkeleton, ProgressBar, SegmentOption,
-    SegmentedControl, TactileButton, TactileSwitch, TextInputBox, ThemedScrollPane, ToastBanner,
+    ActionChip, Badge, BadgeTone, BentoCard, ButtonKind, CollapsibleSection, CommentaryNote,
+    DrawerSheet, EditorialSectionHeader, EmptyState, FilterPill, HeroSkyEmblem, HoverHint,
+    LoadingSkeleton, PortraitAvatar, ProgressBar, QuickChatPill, SceneBackdrop, SectionHeaderIcon,
+    SegmentOption, SegmentedControl, SpeechBubbleCard, TactileButton, TactileSwitch,
+    TaskCheckMarker, TaskMarkerStatus, TextInputBox, ThemedScrollPane, ToastBanner,
 };
 use rune::a11y::{Role, Toggled};
 use rune::{App, AppSpec, Cx, El, Ime, Key, TextEdit, col, el, row, spacer, text};
@@ -851,5 +853,166 @@ fn asset_registry_decodes_54f_apng_webp_clouds_all_scenes_svg_and_nearest_icons(
             .size()
             .unwrap_or_else(|| panic!("{name} must decode cleanly"));
         assert!(sz[0] > 0 && sz[1] > 0, "{name} has zero size: {sz:?}");
+    }
+}
+
+#[derive(Default)]
+struct CozyPrimitivesState {
+    style: StyleKind,
+    day: DayScheme,
+    night: NightScheme,
+    is_night: bool,
+    quick_chat_clicks: usize,
+    assets: Option<AssetRegistry>,
+}
+
+fn cozy_primitives_view(s: &CozyPrimitivesState, _cx: &mut Cx<CozyPrimitivesState>) -> El {
+    let t = Theme::resolve(s.style, s.day, s.night, s.is_night);
+    let reg = s.assets.as_ref();
+    let icon = reg.map(|r| {
+        if t.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Weather))
+        } else {
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Morning))
+        }
+    });
+
+    let mut content = col()
+        .key("cozy-body")
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(HeroSkyEmblem::new(&t, s.is_night).build())
+                .child(
+                    el().grow(1.0).min_w(0.0).child(
+                        SpeechBubbleCard::new(&t).key("cozy-speech").build(
+                            text("Good morning.")
+                                .font(t.font_commentary(Locale::En))
+                                .color(t.ink),
+                        ),
+                    ),
+                ),
+        )
+        .child(EditorialSectionHeader::new("01", "Weather", icon, &t, Locale::En).build())
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .child(TaskCheckMarker::new(TaskMarkerStatus::Open, &t).build())
+                .child(TaskCheckMarker::new(TaskMarkerStatus::Partial, &t).build())
+                .child(TaskCheckMarker::new(TaskMarkerStatus::Done, &t).build())
+                .child(TaskCheckMarker::new(TaskMarkerStatus::Blocked, &t).build()),
+        )
+        .child(
+            CommentaryNote::new("Atlas is the main thread today.", &t, Locale::En)
+                .key("cozy-note")
+                .build(),
+        );
+
+    if let Some(r) = reg {
+        content = content.child(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(PortraitAvatar::new(r, SecretaryAvatar::F1, 36.0, &t).build())
+                .child(
+                    QuickChatPill::new(
+                        "cozy-qc",
+                        r,
+                        SecretaryAvatar::F1,
+                        "Ask Aria",
+                        &t,
+                        Locale::En,
+                    )
+                    .unread(true)
+                    .build(|st: &mut CozyPrimitivesState| st.quick_chat_clicks += 1),
+                ),
+        );
+    }
+
+    el().w_full()
+        .h_full()
+        .child(SceneBackdrop::new(&t, reg).build())
+        .child(content)
+}
+
+#[test]
+fn cozy_goodmorning_primitives_render_across_all_scenes_and_quick_chat_pill_clicks() {
+    for (style, day, night, is_night) in [
+        (StyleKind::Soft, DayScheme::Warm, NightScheme::Starry, false),
+        (
+            StyleKind::Soft,
+            DayScheme::MorningSky,
+            NightScheme::Starry,
+            false,
+        ),
+        (
+            StyleKind::Soft,
+            DayScheme::FirstLight,
+            NightScheme::Starry,
+            false,
+        ),
+        (
+            StyleKind::Soft,
+            DayScheme::MorningSky,
+            NightScheme::Starry,
+            true,
+        ),
+        (
+            StyleKind::Soft,
+            DayScheme::MorningSky,
+            NightScheme::CityLights,
+            true,
+        ),
+        (
+            StyleKind::Soft,
+            DayScheme::MorningSky,
+            NightScheme::MidnightViolet,
+            true,
+        ),
+        (
+            StyleKind::Pixel,
+            DayScheme::Picnic,
+            NightScheme::Picnic,
+            false,
+        ),
+        (
+            StyleKind::Pixel,
+            DayScheme::GrassBlock,
+            NightScheme::GrassBlock,
+            true,
+        ),
+    ] {
+        let mut spec = AppSpec::new(
+            "Cozy Primitives",
+            (720.0, 480.0),
+            CozyPrimitivesState::default,
+            cozy_primitives_view,
+        );
+        assets::apply_spec_fonts(&mut spec);
+        spec.setup = Some(|s: &mut CozyPrimitivesState, waker| {
+            s.assets = Some(AssetRegistry::load(waker, ""));
+        });
+        let app = App::new(spec).init(move || CozyPrimitivesState {
+            style,
+            day,
+            night,
+            is_night,
+            quick_chat_clicks: 0,
+            assets: None,
+        });
+        let mut h = UiTestHarness::layout_only(app, HarnessConfig::default().size(720.0, 480.0));
+        if let Some(reg) = &h.state().assets {
+            reg.wait_ready();
+        }
+        h.step_frames(3);
+        h.assert_no_horizontal_overflow(&["cozy-body", "cozy-speech", "cozy-note", "cozy-qc"]);
+        h.click_by_key("cozy-qc");
+        assert_eq!(h.state().quick_chat_clicks, 1);
     }
 }
