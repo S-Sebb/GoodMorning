@@ -1,9 +1,9 @@
 # GoodMorning UI Migration — Phase 0 "Before" Baseline Report
 
 - **Issue:** #504 (Migrate UI to Rust + Rune everywhere appropriate)
-- **Git commit:** `db9b216`
-- **Measured at (UTC):** `2026-12-26T11:38:42Z`
-- **Host:** `Linux-7.3.8-201.nobara.fc44.x86_64-x86_64-with-glibc2.43` (`Python 3.14.8`, `16` CPUs)
+- **Git commit:** `26001e2`
+- **Measured at (UTC):** `2026-12-26T12:49:59Z`
+- **Host:** `Linux-7.0.0-43-generic-x86_64-with-glibc2.43` (`Python 3.14.4`, `96` CPUs)
 - **Reproduce:** `uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' --with 'fonttools[woff]' --with 'brotli' --with 'playwright' python benchmarks/ui_baseline.py`
 
 ## 1. Web Asset Payload (`assets/web/`)
@@ -23,13 +23,13 @@
 | `media_webp` | 2 | 48.3 KiB (49,428 B) | 48.1 KiB | 48.0 KiB |
 | **Total (`assets/web/`)** | **127** | **17182.7 KiB (17,595,109 B)** | **15730.0 KiB** | **14654.6 KiB** |
 
-### Core Page Asset Bundles (JS + CSS + `translations.json`, excluding scenes/fonts)
+### Browser-Measured Cold-Load Page Bundles (Synthetic `readme_demo` Saved Briefing)
 
-| Bundle | Files | Raw | Gzip-9 | Brotli-11 |
-|---|---:|---:|---:|---:|
-| `briefing_core_js_css_data` | 15 | 387.7 KiB | 106.4 KiB | 90.1 KiB |
-| `chat_core_js_css_data` | 16 | 419.5 KiB | 112.8 KiB | 95.5 KiB |
-| `schedule_core_js_css_data` | 13 | 354.3 KiB | 94.0 KiB | 78.8 KiB |
+| Page | HTML (Brotli-11) | Core JS+CSS+JSON Files | Core Raw | Core Gzip-9 | Core Brotli-11 | All Static Assets (Brotli-11) |
+|---|---:|---:|---:|---:|---:|---:|
+| `/gm` | 9.0 KiB | 23 | 461.0 KiB | 120.5 KiB | 102.8 KiB | 1705.6 KiB (30 files) |
+| `/schedule` | 6.2 KiB | 23 | 428.0 KiB | 110.4 KiB | 93.9 KiB | 858.5 KiB (28 files) |
+| `/chat` | 5.7 KiB | 20 | 423.3 KiB | 107.3 KiB | 91.1 KiB | 1605.3 KiB (26 files) |
 
 ### Key Media Highlights (APNG Desk Scenes, WebP, Scene SVGs)
 
@@ -57,9 +57,9 @@
 
 | Font (`assets/web/fonts/`) | Family | Glyphs | CJK (U+4E00–9FFF) | WOFF2 Raw | Decoded SFNT Raw | Decoded Gzip-9 | Decoded Brotli-11 | Expansion |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| `fusion-pixel-zh.woff2` | Fusion Pixel 12px Prop zh-Hans | 6,663 | 6,635 | 169.0 KiB | 921.8 KiB (otf) | 239.6 KiB | 169.3 KiB | 5.45× |
-| `jersey-10.woff2` | Jersey 10 | 228 | 0 | 13.0 KiB | 44.1 KiB (ttf) | 16.8 KiB | 14.6 KiB | 3.4× |
-| `lora-italic.woff2` | Lora | 889 | 0 | 89.3 KiB | 216.0 KiB (ttf) | 112.3 KiB | 94.7 KiB | 2.42× |
+| `fusion-pixel-zh.woff2` | Fusion Pixel 12px Prop zh-Hans | 6,663 | 6,635 | 169.0 KiB | 921.8 KiB (otf) | 239.6 KiB | 169.2 KiB | 5.45× |
+| `jersey-10.woff2` | Jersey 10 | 228 | 0 | 13.0 KiB | 44.1 KiB (ttf) | 16.8 KiB | 14.7 KiB | 3.4× |
+| `lora-italic.woff2` | Lora | 889 | 0 | 89.3 KiB | 216.0 KiB (ttf) | 112.3 KiB | 95.0 KiB | 2.42× |
 | `pixelify-sans.woff2` | Pixelify Sans | 239 | 0 | 11.7 KiB | 36.3 KiB (ttf) | 15.0 KiB | 13.1 KiB | 3.09× |
 | `silkscreen.woff2` | Silkscreen | 218 | 0 | 8.2 KiB | 28.6 KiB (ttf) | 10.4 KiB | 9.2 KiB | 3.48× |
 
@@ -69,33 +69,33 @@ Deterministic synthetic fixture: `tests/browser/readme_demo.py::fixture` (day `2
 
 | Operation | Output Bytes | Mean Wall (ms) | p50 Wall (ms) | p95 Wall (ms) | p99 Wall (ms) | Mean CPU (ms) |
 |---|---:|---:|---:|---:|---:|---:|
-| `briefing_web_edition_html` | 18,068 | 1.081 | 1.001 | 1.376 | 1.447 | 1.075 |
-| `briefing_web_preview_shell_html` | 5,268 | 0.030 | 0.025 | 0.042 | 0.057 | 0.030 |
-| `briefing_document_render_blocks_html` | 17,598 | 0.531 | 0.469 | 0.753 | 0.798 | 0.527 |
-| `schedule_snapshot_week_html` | 18,150 | 7.511 | 7.498 | 7.690 | 7.814 | 7.448 |
-| `schedule_snapshot_day_html` | 9,875 | 4.649 | 4.630 | 4.828 | 4.894 | 4.607 |
-| `schedule_page_week_html` | 38,513 | 18.206 | 18.041 | 20.849 | 21.745 | 18.133 |
-| `schedule_compact_json` | 2,590 | 3.514 | 3.454 | 3.779 | 4.115 | 3.484 |
+| `briefing_web_edition_html` | 18,068 | 0.936 | 0.936 | 0.946 | 0.952 | 0.934 |
+| `briefing_web_preview_shell_html` | 5,268 | 0.025 | 0.024 | 0.026 | 0.030 | 0.024 |
+| `briefing_document_render_blocks_html` | 17,598 | 0.417 | 0.417 | 0.429 | 0.434 | 0.416 |
+| `schedule_snapshot_week_html` | 18,150 | 7.772 | 7.656 | 8.334 | 9.160 | 7.764 |
+| `schedule_snapshot_day_html` | 9,875 | 4.889 | 4.879 | 4.968 | 5.018 | 4.886 |
+| `schedule_page_week_html` | 38,513 | 18.125 | 17.870 | 19.237 | 20.172 | 18.118 |
+| `schedule_compact_json` | 2,590 | 4.025 | 3.927 | 4.302 | 4.526 | 4.021 |
 
 ## 3. Playwright UI Test Suite Baseline (`tests/browser/`)
 
 - **Full suite inventory:** 47 files, 21,335 lines (960.0 KiB).
-- **Representative offline subset:** 4/4 passed, **163.52 s** total wall time, **217.85 MiB** peak child RSS.
+- **Representative offline subset:** 4/4 passed, **130.76 s** total wall time, **222.99 MiB** max single-process RSS (`/usr/bin/time %M`, excluding aggregate Chromium multi-process memory).
 
-| Suite | Status | Wall Time (s) | Peak RSS (MiB) |
+| Suite | Status | Wall Time (s) | Max Single-Process RSS (MiB) |
 |---|---|---:|---:|
-| `tests/browser/letters.py` | PASS | 1.36 | 130.0 |
-| `tests/browser/desk_icons.py` | PASS | 115.62 | 217.8 |
-| `tests/browser/weather_chart.py` | PASS | 6.16 | 146.9 |
-| `tests/browser/schedule.py` | PASS | 40.38 | 145.8 |
+| `tests/browser/letters.py` | PASS | 1.24 | 121.1 |
+| `tests/browser/desk_icons.py` | PASS | 85.54 | 223.0 |
+| `tests/browser/weather_chart.py` | PASS | 4.60 | 140.0 |
+| `tests/browser/schedule.py` | PASS | 39.39 | 137.1 |
 
 ## 4. Android WebView APK Baseline (`android/`)
 
-- **Gradle build time (`assembleDebug assembleRelease --no-daemon`):** 15.66 s
+- **Gradle build time (`assembleDebug assembleRelease --no-daemon`):** 11.48 s
 
 | Variant | APK Path | Size | DEX (compressed) | Resources (`res/` + `.arsc`) | Native Libs |
 |---|---|---:|---:|---:|---:|
-| Debug | `android/app/build/outputs/apk/debug/app-debug.apk` | **1449.0 KiB** (1,483,728 B) | 964.2 KiB | 441.9 KiB | 0.0 KiB |
+| Debug | `android/app/build/outputs/apk/debug/app-debug.apk` | **1448.8 KiB** (1,483,620 B) | 964.1 KiB | 441.9 KiB | 0.0 KiB |
 | Release (R8 + shrink) | `android/app/build/outputs/apk/release/app-release.apk` | **530.7 KiB** (543,487 B) | 69.3 KiB | 426.1 KiB | 0.0 KiB |
 
 ## 5. Live Browser & Real Device Measurement Harnesses
@@ -104,9 +104,10 @@ Metrics that depend on a live GPU, browser compositor, or physical Android phone
 
 ### Browser (WebGPU vs. CPU Fallback, TTFP/TTI, Tab RAM, Frame Pacing)
 ```bash
-# 1. Start local synthetic GoodMorning server (vanilla HTML/JS baseline):
-uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' \
-  python tests/browser/schedule.py --preview --port 18791
+# 1. Start local synthetic GoodMorning server with a real saved briefing (tests/browser/readme_demo.py):
+uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' python -c "
+import sys, tempfile; from pathlib import Path; sys.path[:0] = ['src', 'tests', 'tests/browser']; from readme_demo import NOW, fixture; from support import MockChamber; from goodmorning.web.briefing_server import BrowserApp, serve_live; d = Path(tempfile.mkdtemp(prefix='gm-live-')); fixture(d); print('Serving saved briefing at http://127.0.0.1:18791/gm'); serve_live(BrowserApp(runtime=d, now=lambda: NOW, chamber=MockChamber(d)), 18791)
+"
 
 # 2. Measure cold/warm TTFP, TTI, JS heap, and 10s scroll/APNG frame pacing in Chromium:
 #    Compare default (WebGPU) vs CPU fallback (window.RUNE_CPU_FIRST = 'only' for Rune WASM):

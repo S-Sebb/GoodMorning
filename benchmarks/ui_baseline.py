@@ -2,14 +2,15 @@
 """Reproducible "Before" UI baseline benchmark for GoodMorning (GitHub Issue #504).
 
 Measures the current vanilla HTML/CSS/JS + Playwright + Android WebView stack:
-  1. Web asset payload (`assets/web/`): raw, gzip-9, and brotli-11 sizes by category
-     and page bundle, plus WOFF2 -> TTF/OTF font conversion analysis.
+  1. Web asset payload (`assets/web/`): raw, gzip-9, and brotli-11 sizes by category,
+     actual browser-measured cold-load page bundles for `/gm` (saved briefing),
+     `/schedule`, and `/chat`, plus WOFF2 -> TTF/OTF font conversion analysis.
   2. Backend HTML fragment rendering latency & CPU: `briefing_web.edition`,
      `briefing_web.preview_shell`, `briefing_document.render_block`,
      `schedule.snapshot` (week/day), `schedule.page`, and `schedule.compact` (JSON)
      over deterministic synthetic records (zero network or model calls).
-  3. Playwright UI test suite baseline: wall-clock runtime and peak RSS of a
-     representative offline subset of `tests/browser/` plus full suite inventory.
+  3. Playwright UI test suite baseline: wall-clock runtime and max single-process RSS
+     of a representative offline subset of `tests/browser/` plus full suite inventory.
   4. Android WebView APK baseline: debug & release APK sizes and ZIP breakdown.
 
 Run with `uv`:
@@ -30,7 +31,7 @@ import io
 import json
 import os
 import platform
-import resource
+import re
 import statistics
 import subprocess
 import sys
@@ -40,6 +41,7 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import brotli
 
@@ -57,59 +59,19 @@ DEFAULT_PLAYWRIGHT_SUITES = [
     "tests/browser/schedule.py",
 ]
 
-# Core cold-load asset sets (excluding large optional scene PNGs / fonts loaded conditionally)
-PAGE_BUNDLES = {
-    "briefing_core_js_css_data": [
-        "briefing.css",
-        "briefing.js",
-        "pixel.css",
-        "language.js",
-        "page-bar.js",
-        "network.js",
-        "scroll-rails.css",
-        "scroll-rails.js",
-        "update.css",
-        "update.js",
-        "quick-chat.css",
-        "quick-chat.js",
-        "markdown.js",
-        "marked.js",
-        "translations.json",
-    ],
-    "chat_core_js_css_data": [
-        "briefing.css",
-        "chat.css",
-        "chat.js",
-        "pixel.css",
-        "language.js",
-        "page-bar.js",
-        "network.js",
-        "scroll-rails.css",
-        "scroll-rails.js",
-        "update.css",
-        "update.js",
-        "markdown.js",
-        "marked.js",
-        "questions.js",
-        "idea-cards.js",
-        "translations.json",
-    ],
-    "schedule_core_js_css_data": [
-        "briefing.css",
-        "schedule.css",
-        "schedule.js",
-        "schedule-mode.js",
-        "pixel.css",
-        "language.js",
-        "page-bar.js",
-        "network.js",
-        "update.css",
-        "update.js",
-        "quick-chat.css",
-        "quick-chat.js",
-        "translations.json",
-    ],
-}
+LIVE_BUNDLE_ROUTES = [
+    ("briefing_gm", "/gm"),
+    ("schedule", "/schedule"),
+    ("chat", "/chat"),
+]
+
+
+def _display_path(path: Path) -> str:
+    resolved = path.resolve()
+    try:
+        return str(resolved.relative_to(ROOT.resolve()))
+    except ValueError:
+        return str(path)
 
 
 def compress_sizes(data: bytes) -> dict[str, int]:
@@ -148,10 +110,10 @@ def classify_asset(rel: Path) -> str:
     return "html_manifest"
 
 
-def measure_web_assets() -> dict[str, Any]:
+def measure_web_assets() -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     files: list[dict[str, Any]] = []
     by_category: dict[str, dict[str, int]] = {}
-    by_rel: dict[str, dict[str, int]] = {}
+    by_rel: dict[str, dict[str, Any]] = {}
 
     for path in sorted(ASSETS_WEB.rglob("*")):
         if not path.is_file():
@@ -178,7 +140,7 @@ def measure_web_assets() -> dict[str, Any]:
                 entry["apng_error"] = str(exc)
 
         files.append(entry)
-        by_rel[rel_str] = sizes
+        by_rel[rel_str] = entry
 
         bucket = by_category.setdefault(
             cat, {"count": 0, "raw": 0, "gzip": 0, "brotli": 0}
@@ -195,66 +157,164 @@ def measure_web_assets() -> dict[str, Any]:
         "brotli": sum(f["brotli"] for f in files),
     }
 
-    bundles: dict[str, Any] = {}
-    for bundle_name, rel_paths in PAGE_BUNDLES.items():
-        present = [p for p in rel_paths if p in by_rel]
-        missing = [p for p in rel_paths if p not in by_rel]
-        bundles[bundle_name] = {
-            "files": present,
-            "missing": missing,
-            "count": len(present),
-            "raw": sum(by_rel[p]["raw"] for p in present),
-            "gzip": sum(by_rel[p]["gzip"] for p in present),
-            "brotli": sum(by_rel[p]["brotli"] for p in present),
-        }
-
     # Evaluate WOFF2 -> TTF/OTF conversion for Rune bundling analysis
     font_eval: list[dict[str, Any]] = []
-    try:
-        from fontTools.ttLib import TTFont
+    from fontTools.ttLib import TTFont
 
-        for font_path in sorted((ASSETS_WEB / "fonts").glob("*.woff2")):
-            woff2_bytes = font_path.read_bytes()
-            tt = TTFont(io.BytesIO(woff2_bytes))
-            tt.flavor = None
-            out = io.BytesIO()
-            tt.save(out)
-            ttf_bytes = out.getvalue()
-            cmap = tt.getBestCmap() or {}
-            cjk_count = sum(1 for cp in cmap if 0x4E00 <= cp <= 0x9FFF)
-            ascii_count = sum(1 for cp in cmap if 0x20 <= cp <= 0x7E)
-            name_rec = tt["name"].getDebugName(1) if "name" in tt else ""
-            sfnt_ext = "otf" if tt.sfntVersion == "OTTO" else "ttf"
-            ttf_sizes = compress_sizes(ttf_bytes)
-            font_eval.append(
-                {
-                    "file": font_path.name,
-                    "family": name_rec,
-                    "decoded_format": sfnt_ext,
-                    "glyph_count": len(tt.getGlyphOrder()),
-                    "unicode_codepoints": len(cmap),
-                    "ascii_glyphs": ascii_count,
-                    "cjk_unified_glyphs": cjk_count,
-                    "woff2_raw": len(woff2_bytes),
-                    "decoded_raw": ttf_sizes["raw"],
-                    "decoded_gzip": ttf_sizes["gzip"],
-                    "decoded_brotli": ttf_sizes["brotli"],
-                    "expansion_ratio_raw": round(
-                        ttf_sizes["raw"] / len(woff2_bytes), 2
-                    ),
-                }
-            )
-            tt.close()
-    except Exception as exc:
-        font_eval.append({"error": str(exc)})
+    for font_path in sorted((ASSETS_WEB / "fonts").glob("*.woff2")):
+        woff2_bytes = font_path.read_bytes()
+        tt = TTFont(io.BytesIO(woff2_bytes))
+        tt.flavor = None
+        out = io.BytesIO()
+        tt.save(out)
+        ttf_bytes = out.getvalue()
+        cmap = tt.getBestCmap() or {}
+        cjk_count = sum(1 for cp in cmap if 0x4E00 <= cp <= 0x9FFF)
+        ascii_count = sum(1 for cp in cmap if 0x20 <= cp <= 0x7E)
+        name_rec = tt["name"].getDebugName(1) if "name" in tt else ""
+        sfnt_ext = "otf" if tt.sfntVersion == "OTTO" else "ttf"
+        ttf_sizes = compress_sizes(ttf_bytes)
+        font_eval.append(
+            {
+                "file": font_path.name,
+                "family": name_rec,
+                "decoded_format": sfnt_ext,
+                "glyph_count": len(tt.getGlyphOrder()),
+                "unicode_codepoints": len(cmap),
+                "ascii_glyphs": ascii_count,
+                "cjk_unified_glyphs": cjk_count,
+                "woff2_raw": len(woff2_bytes),
+                "decoded_raw": ttf_sizes["raw"],
+                "decoded_gzip": ttf_sizes["gzip"],
+                "decoded_brotli": ttf_sizes["brotli"],
+                "expansion_ratio_raw": round(ttf_sizes["raw"] / len(woff2_bytes), 2),
+            }
+        )
+        tt.close()
 
-    return {
-        "total": total,
-        "by_category": by_category,
-        "page_bundles": bundles,
-        "font_woff2_vs_sfnt": font_eval,
-        "files": files,
-    }
+    return (
+        {
+            "total": total,
+            "by_category": by_category,
+            "page_bundles": {},
+            "font_woff2_vs_sfnt": font_eval,
+            "files": files,
+        },
+        by_rel,
+    )
+
+
+def measure_browser_page_bundles(
+    by_rel: dict[str, dict[str, Any]], skip: bool = False
+) -> dict[str, Any]:
+    """Records actual browser-fetched cold-load static assets for `/gm`, `/schedule`, `/chat`
+    against a local synthetic `BriefingServer` loaded with `tests/browser/readme_demo.py::fixture`
+    (a real saved morning briefing, not the empty waiting room).
+    """
+    if skip:
+        return {"skipped": True}
+
+    sys.path.insert(0, str(ROOT / "src"))
+    sys.path.insert(0, str(ROOT / "tests"))
+    sys.path.insert(0, str(ROOT / "tests" / "browser"))
+
+    from playwright.sync_api import sync_playwright
+    from readme_demo import NOW, fixture
+    from support import MockChamber, returning_viewer, start_server
+
+    from goodmorning.web.briefing_server import BrowserApp
+
+    bundles: dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="gm-baseline-bundles-") as tmp:
+        runtime = Path(tmp) / "runtime"
+        runtime.mkdir()
+        fixture(runtime)
+        returning_viewer(runtime)
+        app = BrowserApp(runtime=runtime, now=lambda: NOW, chamber=MockChamber(runtime))
+        server = start_server(app)
+        address = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                try:
+                    for key, route_path in LIVE_BUNDLE_ROUTES:
+                        context = browser.new_context(
+                            viewport={"width": 1440, "height": 900}
+                        )
+                        page = context.new_page()
+                        page.clock.set_system_time(NOW)
+                        fetched_assets: list[str] = []
+                        seen_assets: set[str] = set()
+                        html_sizes = {"raw": 0, "gzip": 0, "brotli": 0}
+                        errors: list[str] = []
+
+                        def on_response(resp, _route=route_path):
+                            parsed = urlsplit(resp.url)
+                            if not resp.url.startswith(address):
+                                return
+                            if resp.status >= 400:
+                                errors.append(f"HTTP {resp.status} {parsed.path}")
+                                return
+                            rel = re.sub(
+                                r"^/assets/[0-9a-f]{64}/", "", parsed.path
+                            ).lstrip("/")
+                            if parsed.path == _route and resp.status == 200:
+                                body = resp.body()
+                                html_sizes.update(compress_sizes(body))
+                            elif rel in by_rel and rel not in seen_assets:
+                                seen_assets.add(rel)
+                                fetched_assets.append(rel)
+
+                        page.on("response", on_response)
+                        page.goto(address + route_path, wait_until="networkidle")
+                        page.evaluate("document.fonts.ready")
+                        page.wait_for_timeout(200)
+
+                        if not fetched_assets:
+                            errors.append(
+                                f"Expected static assets on {route_path}, recorded 0"
+                            )
+                        if route_path == "/gm":
+                            section_count = page.locator(".briefing-section h2").count()
+                            if section_count < 1:
+                                errors.append(
+                                    "Expected saved briefing sections on /gm, found 0"
+                                )
+
+                        context.close()
+
+                        core_assets = [
+                            p
+                            for p in fetched_assets
+                            if by_rel[p]["category"] in {"js", "css", "data_json"}
+                        ]
+                        bundles[key] = {
+                            "route": route_path,
+                            "html": html_sizes,
+                            "core_js_css_json": {
+                                "count": len(core_assets),
+                                "files": sorted(core_assets),
+                                "raw": sum(by_rel[p]["raw"] for p in core_assets),
+                                "gzip": sum(by_rel[p]["gzip"] for p in core_assets),
+                                "brotli": sum(by_rel[p]["brotli"] for p in core_assets),
+                            },
+                            "all_static_assets": {
+                                "count": len(fetched_assets),
+                                "files": sorted(fetched_assets),
+                                "raw": sum(by_rel[p]["raw"] for p in fetched_assets),
+                                "gzip": sum(by_rel[p]["gzip"] for p in fetched_assets),
+                                "brotli": sum(
+                                    by_rel[p]["brotli"] for p in fetched_assets
+                                ),
+                            },
+                            "errors": errors,
+                        }
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+    return bundles
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:
@@ -392,10 +452,11 @@ def measure_backend_rendering(iterations: int = 100) -> dict[str, Any]:
 
 
 def _run_with_rusage(
-    cmd: list[str], cwd: Path, env: dict[str, str] | None = None
+    cmd: list[str], display_cmd: list[str], cwd: Path, env: dict[str, str] | None = None
 ) -> dict[str, Any]:
     t0 = time.monotonic()
-    # Use /usr/bin/time -v if available so we capture exact peak RSS of the subprocess tree.
+    # `/usr/bin/time -f %M` reports max single-process RSS (wait4 ru_maxrss), NOT aggregate
+    # multi-process memory across Chromium helper processes.
     time_bin = Path("/usr/bin/time")
     if time_bin.is_file():
         proc = subprocess.run(
@@ -414,28 +475,28 @@ def _run_with_rusage(
                 except ValueError:
                     pass
         return {
-            "command": cmd,
+            "command": display_cmd,
             "returncode": proc.returncode,
             "wall_s": round(wall_s, 3),
-            "peak_rss_mb": round(peak_rss_kb / 1024.0, 2)
+            "max_single_process_rss_mb": round(peak_rss_kb / 1024.0, 2)
             if peak_rss_kb is not None
             else None,
             "stderr_tail": "\n".join(
-                l
-                for l in proc.stderr.splitlines()
-                if not l.startswith("__MAXRSS_KB__=")
+                line
+                for line in proc.stderr.splitlines()
+                if not line.startswith("__MAXRSS_KB__=")
             )[-600:],
         }
 
-    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    # Without `/usr/bin/time`, report `None` rather than a misleading process-lifetime
+    # `RUSAGE_CHILDREN` high-water mark.
     proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
     wall_s = time.monotonic() - t0
-    after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     return {
-        "command": cmd,
+        "command": display_cmd,
         "returncode": proc.returncode,
         "wall_s": round(wall_s, 3),
-        "peak_rss_mb": round(max(before, after) / 1024.0, 2),
+        "max_single_process_rss_mb": None,
         "stderr_tail": proc.stderr[-600:],
     }
 
@@ -453,8 +514,14 @@ def measure_playwright_baseline(
         "total_bytes": sum(p.stat().st_size for p in all_browser_files),
     }
     if skip:
-        return {"inventory": inventory, "skipped": True, "runs": []}
+        return {
+            "inventory": inventory,
+            "skipped": True,
+            "runs": [],
+            "missing_suites": [],
+        }
 
+    missing_suites = [rel for rel in suites if not (ROOT / rel).is_file()]
     runs = []
     total_wall = 0.0
     max_rss = 0.0
@@ -462,20 +529,25 @@ def measure_playwright_baseline(
         suite_path = ROOT / rel_suite
         if not suite_path.is_file():
             continue
-        res = _run_with_rusage([sys.executable, str(suite_path)], cwd=ROOT)
+        res = _run_with_rusage(
+            [sys.executable, str(suite_path)],
+            ["python", rel_suite],
+            cwd=ROOT,
+        )
         res["suite"] = rel_suite
         runs.append(res)
         total_wall += res["wall_s"]
-        if res["peak_rss_mb"] is not None:
-            max_rss = max(max_rss, res["peak_rss_mb"])
+        if res["max_single_process_rss_mb"] is not None:
+            max_rss = max(max_rss, res["max_single_process_rss_mb"])
 
     return {
         "inventory": inventory,
         "skipped": False,
+        "missing_suites": missing_suites,
         "subset_count": len(runs),
         "subset_passed": sum(1 for r in runs if r["returncode"] == 0),
         "subset_total_wall_s": round(total_wall, 3),
-        "subset_peak_rss_mb": round(max_rss, 2) if max_rss > 0 else None,
+        "subset_max_single_process_rss_mb": round(max_rss, 2) if max_rss > 0 else None,
         "runs": runs,
     }
 
@@ -507,11 +579,33 @@ def _inspect_apk(apk_path: Path) -> dict[str, Any]:
             g["compressed"] += info.compress_size
             g["uncompressed"] += info.file_size
     return {
-        "path": str(apk_path.relative_to(ROOT)),
+        "path": _display_path(apk_path),
         "size_bytes": size,
         "size_kib": round(size / 1024.0, 2),
         "zip_breakdown": groups,
     }
+
+
+def _find_jdk_with_javac(env: dict[str, str]) -> str | None:
+    candidates: list[Path] = []
+    if env.get("JAVA_HOME"):
+        candidates.append(Path(env["JAVA_HOME"]))
+    candidates.extend(
+        [
+            Path("/usr/lib/jvm/java-21-openjdk-amd64"),
+            Path("/usr/lib/jvm/java-17-openjdk-amd64"),
+            Path.home()
+            / ".local"
+            / "share"
+            / "goodmorning-android"
+            / "toolchain"
+            / "jdk",
+        ]
+    )
+    for cand in candidates:
+        if (cand / "bin" / "javac").is_file():
+            return str(cand)
+    return None
 
 
 def measure_android_apk(skip: bool = False) -> dict[str, Any]:
@@ -519,34 +613,82 @@ def measure_android_apk(skip: bool = False) -> dict[str, Any]:
         return {"skipped": True}
 
     env = dict(os.environ)
-    default_jdk = (
-        Path.home() / ".local" / "share" / "goodmorning-android" / "toolchain" / "jdk"
-    )
-    if not env.get("JAVA_HOME") and (default_jdk / "bin" / "javac").is_file():
-        env["JAVA_HOME"] = str(default_jdk)
+    jdk = _find_jdk_with_javac(env)
+    if jdk:
+        env["JAVA_HOME"] = jdk
     default_sdk = Path.home() / "Android" / "Sdk"
     if not env.get("ANDROID_HOME") and default_sdk.is_dir():
         env["ANDROID_HOME"] = str(default_sdk)
 
     gradlew = ANDROID_DIR / "gradlew"
     if not gradlew.is_file():
-        return {"error": "android/gradlew not found"}
+        return {"returncode": 1, "error": "android/gradlew not found"}
 
     tasks = ["assembleDebug", "assembleRelease"]
-    t0 = time.monotonic()
-    proc = subprocess.run(
-        [str(gradlew), *tasks, "--no-daemon"],
-        cwd=ANDROID_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
+    gradle_cmd = [str(gradlew), *tasks, "--no-daemon"]
+    temp_home_ctx = None
+    real_keystore = (
+        Path.home() / ".local" / "share" / "goodmorning-android" / "release.keystore"
     )
-    build_wall_s = round(time.monotonic() - t0, 3)
+    ephemeral_signing = False
+    if not real_keystore.is_file():
+        keytool = (
+            Path(env["JAVA_HOME"]) / "bin" / "keytool" if env.get("JAVA_HOME") else None
+        )
+        if keytool and keytool.is_file():
+            temp_home_ctx = tempfile.TemporaryDirectory(prefix="gm-apk-sign-")
+            tmp_home = Path(temp_home_ctx.name)
+            key_dir = tmp_home / ".local" / "share" / "goodmorning-android"
+            key_dir.mkdir(parents=True, exist_ok=True)
+            pw = "baseline-ephemeral-keystore"
+            (key_dir / "keystore-password.txt").write_text(pw + "\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    str(keytool),
+                    "-genkeypair",
+                    "-v",
+                    "-keystore",
+                    str(key_dir / "release.keystore"),
+                    "-alias",
+                    "goodmorning",
+                    "-keyalg",
+                    "RSA",
+                    "-keysize",
+                    "2048",
+                    "-validity",
+                    "1",
+                    "-storepass",
+                    pw,
+                    "-keypass",
+                    pw,
+                    "-dname",
+                    "CN=GoodMorning Baseline, O=Benchmark",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            env.setdefault("GRADLE_USER_HOME", str(Path.home() / ".gradle"))
+            gradle_cmd.append(f"-Duser.home={tmp_home}")
+            ephemeral_signing = True
+
+    try:
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            gradle_cmd,
+            cwd=ANDROID_DIR,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        build_wall_s = round(time.monotonic() - t0, 3)
+    finally:
+        if temp_home_ctx is not None:
+            temp_home_ctx.cleanup()
 
     out: dict[str, Any] = {
         "command": ["./gradlew", *tasks, "--no-daemon"],
-        "java_home": env.get("JAVA_HOME", ""),
-        "android_home": env.get("ANDROID_HOME", ""),
+        "ephemeral_release_signing": ephemeral_signing,
         "returncode": proc.returncode,
         "build_wall_s": build_wall_s,
     }
@@ -567,10 +709,17 @@ def measure_android_apk(skip: bool = False) -> dict[str, Any]:
         / "release"
         / "app-release.apk"
     )
+    missing_apks: list[str] = []
     if debug_apk.is_file():
         out["debug_apk"] = _inspect_apk(debug_apk)
+    else:
+        missing_apks.append(_display_path(debug_apk))
     if release_apk.is_file():
         out["release_apk"] = _inspect_apk(release_apk)
+    else:
+        missing_apks.append(_display_path(release_apk))
+    if missing_apks:
+        out["missing_apks"] = missing_apks
     return out
 
 
@@ -612,15 +761,25 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("")
 
     lines.append(
-        "### Core Page Asset Bundles (JS + CSS + `translations.json`, excluding scenes/fonts)"
+        "### Browser-Measured Cold-Load Page Bundles (Synthetic `readme_demo` Saved Briefing)"
     )
     lines.append("")
-    lines.append("| Bundle | Files | Raw | Gzip-9 | Brotli-11 |")
-    lines.append("|---|---:|---:|---:|---:|")
-    for name, b in assets["page_bundles"].items():
+    bundles = assets.get("page_bundles", {})
+    if bundles.get("skipped"):
+        lines.append("- Skipped (`--skip-playwright`).")
+    else:
         lines.append(
-            f"| `{name}` | {b['count']} | {_fmt_kb(b['raw'])} | {_fmt_kb(b['gzip'])} | {_fmt_kb(b['brotli'])} |"
+            "| Page | HTML (Brotli-11) | Core JS+CSS+JSON Files | Core Raw | Core Gzip-9 | Core Brotli-11 | All Static Assets (Brotli-11) |"
         )
+        lines.append("|---|---:|---:|---:|---:|---:|---:|")
+        for _name, b in bundles.items():
+            core = b["core_js_css_json"]
+            all_st = b["all_static_assets"]
+            lines.append(
+                f"| `{b['route']}` | {_fmt_kb(b['html']['brotli'])} | {core['count']} "
+                f"| {_fmt_kb(core['raw'])} | {_fmt_kb(core['gzip'])} | {_fmt_kb(core['brotli'])} "
+                f"| {_fmt_kb(all_st['brotli'])} ({all_st['count']} files) |"
+            )
     lines.append("")
 
     lines.append("### Key Media Highlights (APNG Desk Scenes, WebP, Scene SVGs)")
@@ -648,9 +807,6 @@ def render_markdown(report: dict[str, Any]) -> str:
     )
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
     for fe in assets["font_woff2_vs_sfnt"]:
-        if "error" in fe:
-            lines.append(f"| error | {fe['error']} | - | - | - | - | - | - | - |")
-            continue
         lines.append(
             f"| `{fe['file']}` | {fe['family']} | {fe['glyph_count']:,} | {fe['cjk_unified_glyphs']:,} "
             f"| {_fmt_kb(fe['woff2_raw'])} | {_fmt_kb(fe['decoded_raw'])} ({fe['decoded_format']}) "
@@ -703,17 +859,29 @@ def render_markdown(report: dict[str, Any]) -> str:
     if pw.get("skipped"):
         lines.append("- **Subset run:** skipped (`--skip-playwright`).")
     else:
+        max_rss = pw.get("subset_max_single_process_rss_mb")
+        rss_note = (
+            f"**{max_rss} MiB** max single-process RSS"
+            if max_rss is not None
+            else "max single-process RSS n/a"
+        )
         lines.append(
             f"- **Representative offline subset:** {pw['subset_passed']}/{pw['subset_count']} passed, "
-            f"**{pw['subset_total_wall_s']:.2f} s** total wall time, "
-            f"**{pw['subset_peak_rss_mb']} MiB** peak child RSS."
+            f"**{pw['subset_total_wall_s']:.2f} s** total wall time, {rss_note} "
+            f"(`/usr/bin/time %M`, excluding aggregate Chromium multi-process memory)."
         )
         lines.append("")
-        lines.append("| Suite | Status | Wall Time (s) | Peak RSS (MiB) |")
+        lines.append(
+            "| Suite | Status | Wall Time (s) | Max Single-Process RSS (MiB) |"
+        )
         lines.append("|---|---|---:|---:|")
         for r in pw["runs"]:
             st = "PASS" if r["returncode"] == 0 else f"FAIL ({r['returncode']})"
-            rss = f"{r['peak_rss_mb']:.1f}" if r["peak_rss_mb"] is not None else "n/a"
+            rss = (
+                f"{r['max_single_process_rss_mb']:.1f}"
+                if r["max_single_process_rss_mb"] is not None
+                else "n/a"
+            )
             lines.append(f"| `{r['suite']}` | {st} | {r['wall_s']:.2f} | {rss} |")
     lines.append("")
 
@@ -769,12 +937,21 @@ def render_markdown(report: dict[str, Any]) -> str:
     )
     lines.append("```bash")
     lines.append(
-        "# 1. Start local synthetic GoodMorning server (vanilla HTML/JS baseline):"
+        "# 1. Start local synthetic GoodMorning server with a real saved briefing (tests/browser/readme_demo.py):"
     )
     lines.append(
-        "uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' \\"
+        "uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' python -c \""
     )
-    lines.append("  python tests/browser/schedule.py --preview --port 18791")
+    lines.append(
+        "import sys, tempfile; from pathlib import Path; "
+        "sys.path[:0] = ['src', 'tests', 'tests/browser']; "
+        "from readme_demo import NOW, fixture; from support import MockChamber; "
+        "from goodmorning.web.briefing_server import BrowserApp, serve_live; "
+        "d = Path(tempfile.mkdtemp(prefix='gm-live-')); fixture(d); "
+        "print('Serving saved briefing at http://127.0.0.1:18791/gm'); "
+        "serve_live(BrowserApp(runtime=d, now=lambda: NOW, chamber=MockChamber(d)), 18791)"
+    )
+    lines.append('"')
     lines.append("")
     lines.append(
         "# 2. Measure cold/warm TTFP, TTI, JS heap, and 10s scroll/APNG frame pacing in Chromium:"
@@ -848,7 +1025,9 @@ def main() -> int:
         help="Measured iterations per backend HTML render operation",
     )
     parser.add_argument(
-        "--skip-playwright", action="store_true", help="Skip Playwright subset run"
+        "--skip-playwright",
+        action="store_true",
+        help="Skip Playwright runs & live bundles",
     )
     parser.add_argument(
         "--skip-android", action="store_true", help="Skip Android Gradle APK build"
@@ -863,6 +1042,16 @@ def main() -> int:
         check=True,
     ).stdout.strip()
 
+    web_assets, by_rel = measure_web_assets()
+    web_assets["page_bundles"] = measure_browser_page_bundles(
+        by_rel, skip=args.skip_playwright
+    )
+    backend_rendering = measure_backend_rendering(iterations=args.iterations)
+    playwright_baseline = measure_playwright_baseline(
+        DEFAULT_PLAYWRIGHT_SUITES, skip=args.skip_playwright
+    )
+    android_apk = measure_android_apk(skip=args.skip_android)
+
     report: dict[str, Any] = {
         "meta": {
             "git_head": git_head,
@@ -876,22 +1065,49 @@ def main() -> int:
                 "python benchmarks/ui_baseline.py"
             ),
         },
-        "web_assets": measure_web_assets(),
-        "backend_rendering": measure_backend_rendering(iterations=args.iterations),
-        "playwright_baseline": measure_playwright_baseline(
-            DEFAULT_PLAYWRIGHT_SUITES, skip=args.skip_playwright
-        ),
-        "android_apk": measure_android_apk(skip=args.skip_android),
+        "web_assets": web_assets,
+        "backend_rendering": backend_rendering,
+        "playwright_baseline": playwright_baseline,
+        "android_apk": android_apk,
     }
 
     args.json_out.parent.mkdir(parents=True, exist_ok=True)
     args.json_out.write_text(
         json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    args.md_out.parent.mkdir(parents=True, exist_ok=True)
     args.md_out.write_text(render_markdown(report), encoding="utf-8")
-    print(
-        f"Wrote {args.json_out.relative_to(ROOT)} and {args.md_out.relative_to(ROOT)}"
-    )
+    print(f"Wrote {_display_path(args.json_out)} and {_display_path(args.md_out)}")
+
+    failures: list[str] = []
+    if not args.skip_playwright:
+        for name, b in web_assets["page_bundles"].items():
+            if isinstance(b, dict) and b.get("errors"):
+                failures.append(f"bundle {name}: {b['errors']}")
+        if playwright_baseline.get("missing_suites"):
+            failures.append(
+                f"missing Playwright suites: {playwright_baseline['missing_suites']}"
+            )
+        failed_pw = [
+            r["suite"]
+            for r in playwright_baseline.get("runs", [])
+            if r["returncode"] != 0
+        ]
+        if failed_pw:
+            failures.append(f"failed Playwright suites: {failed_pw}")
+    if not args.skip_android:
+        if android_apk.get("returncode") != 0:
+            failures.append(
+                f"Android Gradle build failed (rc={android_apk.get('returncode')})"
+            )
+        if android_apk.get("missing_apks"):
+            failures.append(f"missing Android APKs: {android_apk['missing_apks']}")
+
+    if failures:
+        print("Baseline benchmark encountered failures:", file=sys.stderr)
+        for msg in failures:
+            print(f"  - {msg}", file=sys.stderr)
+        return 1
     return 0
 
 

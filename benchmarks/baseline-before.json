@@ -1,10 +1,10 @@
 {
   "meta": {
-    "git_head": "db9b216",
-    "timestamp_utc": "2026-12-26T11:38:42Z",
-    "platform": "Linux-7.3.8-201.nobara.fc44.x86_64-x86_64-with-glibc2.43",
-    "python_version": "3.14.8",
-    "cpu_count": 16,
+    "git_head": "26001e2",
+    "timestamp_utc": "2026-12-26T12:49:59Z",
+    "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.43",
+    "python_version": "3.14.4",
+    "cpu_count": 96,
     "reproduce_command": "uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' --with 'fonttools[woff]' --with 'brotli' --with 'playwright' python benchmarks/ui_baseline.py"
   },
   "web_assets": {
@@ -83,76 +83,230 @@
       }
     },
     "page_bundles": {
-      "briefing_core_js_css_data": {
-        "files": [
-          "briefing.css",
-          "briefing.js",
-          "pixel.css",
-          "language.js",
-          "page-bar.js",
-          "network.js",
-          "scroll-rails.css",
-          "scroll-rails.js",
-          "update.css",
-          "update.js",
-          "quick-chat.css",
-          "quick-chat.js",
-          "markdown.js",
-          "marked.js",
-          "translations.json"
-        ],
-        "missing": [],
-        "count": 15,
-        "raw": 397021,
-        "gzip": 108982,
-        "brotli": 92308
+      "briefing_gm": {
+        "route": "/gm",
+        "html": {
+          "raw": 45083,
+          "gzip": 11228,
+          "brotli": 9167
+        },
+        "core_js_css_json": {
+          "count": 23,
+          "files": [
+            "avatar.css",
+            "avatar.js",
+            "briefing.css",
+            "briefing.js",
+            "browser.js",
+            "chat-settings.js",
+            "color-schemes.css",
+            "color-schemes.js",
+            "idea-cards.js",
+            "language.js",
+            "location.js",
+            "markdown.js",
+            "marked.js",
+            "network.js",
+            "page-bar.js",
+            "pixel.css",
+            "questions.js",
+            "quick-chat.css",
+            "quick-chat.js",
+            "scroll-rails.css",
+            "scroll-rails.js",
+            "update.css",
+            "update.js"
+          ],
+          "raw": 472085,
+          "gzip": 123395,
+          "brotli": 105221
+        },
+        "all_static_assets": {
+          "count": 30,
+          "files": [
+            "avatar.css",
+            "avatar.js",
+            "briefing.css",
+            "briefing.js",
+            "browser.js",
+            "chat-settings.js",
+            "color-schemes.css",
+            "color-schemes.js",
+            "desk-secretary-day-animated.png",
+            "desk-secretary-day.png",
+            "desk-secretary-profile.png",
+            "fonts/lora-italic.woff2",
+            "idea-cards.js",
+            "language.js",
+            "location.js",
+            "markdown.js",
+            "marked.js",
+            "morning-clouds-continuation.webp",
+            "morning-clouds.webp",
+            "morning-sky-briefing.svg",
+            "network.js",
+            "page-bar.js",
+            "pixel.css",
+            "questions.js",
+            "quick-chat.css",
+            "quick-chat.js",
+            "scroll-rails.css",
+            "scroll-rails.js",
+            "update.css",
+            "update.js"
+          ],
+          "raw": 2283416,
+          "gzip": 1877430,
+          "brotli": 1746529
+        },
+        "errors": []
       },
-      "chat_core_js_css_data": {
-        "files": [
-          "briefing.css",
-          "chat.css",
-          "chat.js",
-          "pixel.css",
-          "language.js",
-          "page-bar.js",
-          "network.js",
-          "scroll-rails.css",
-          "scroll-rails.js",
-          "update.css",
-          "update.js",
-          "markdown.js",
-          "marked.js",
-          "questions.js",
-          "idea-cards.js",
-          "translations.json"
-        ],
-        "missing": [],
-        "count": 16,
-        "raw": 429612,
-        "gzip": 115517,
-        "brotli": 97764
+      "schedule": {
+        "route": "/schedule",
+        "html": {
+          "raw": 38513,
+          "gzip": 7690,
+          "brotli": 6308
+        },
+        "core_js_css_json": {
+          "count": 23,
+          "files": [
+            "avatar.css",
+            "avatar.js",
+            "briefing.css",
+            "chat-settings.js",
+            "color-schemes.css",
+            "color-schemes.js",
+            "language.js",
+            "location.js",
+            "markdown.js",
+            "marked.js",
+            "network.js",
+            "page-bar.js",
+            "pixel.css",
+            "questions.js",
+            "quick-chat.css",
+            "quick-chat.js",
+            "schedule-mode.js",
+            "schedule.css",
+            "schedule.js",
+            "scroll-rails.css",
+            "scroll-rails.js",
+            "update.css",
+            "update.js"
+          ],
+          "raw": 438295,
+          "gzip": 113096,
+          "brotli": 96135
+        },
+        "all_static_assets": {
+          "count": 28,
+          "files": [
+            "avatar.css",
+            "avatar.js",
+            "briefing.css",
+            "chat-settings.js",
+            "color-schemes.css",
+            "color-schemes.js",
+            "desk-secretary-day.png",
+            "desk-secretary-profile.png",
+            "language.js",
+            "location.js",
+            "markdown.js",
+            "marked.js",
+            "morning-clouds-continuation.webp",
+            "morning-clouds.webp",
+            "morning-sky.svg",
+            "network.js",
+            "page-bar.js",
+            "pixel.css",
+            "questions.js",
+            "quick-chat.css",
+            "quick-chat.js",
+            "schedule-mode.js",
+            "schedule.css",
+            "schedule.js",
+            "scroll-rails.css",
+            "scroll-rails.js",
+            "update.css",
+            "update.js"
+          ],
+          "raw": 1221893,
+          "gzip": 896338,
+          "brotli": 879063
+        },
+        "errors": []
       },
-      "schedule_core_js_css_data": {
-        "files": [
-          "briefing.css",
-          "schedule.css",
-          "schedule.js",
-          "schedule-mode.js",
-          "pixel.css",
-          "language.js",
-          "page-bar.js",
-          "network.js",
-          "update.css",
-          "update.js",
-          "quick-chat.css",
-          "quick-chat.js",
-          "translations.json"
-        ],
-        "missing": [],
-        "count": 13,
-        "raw": 362822,
-        "gzip": 96299,
-        "brotli": 80645
+      "chat": {
+        "route": "/chat",
+        "html": {
+          "raw": 30362,
+          "gzip": 7246,
+          "brotli": 5835
+        },
+        "core_js_css_json": {
+          "count": 20,
+          "files": [
+            "avatar.css",
+            "avatar.js",
+            "briefing.css",
+            "chat-settings.js",
+            "chat.css",
+            "chat.js",
+            "color-schemes.css",
+            "color-schemes.js",
+            "language.js",
+            "location.js",
+            "markdown.js",
+            "marked.js",
+            "network.js",
+            "page-bar.js",
+            "pixel.css",
+            "questions.js",
+            "scroll-rails.css",
+            "scroll-rails.js",
+            "update.css",
+            "update.js"
+          ],
+          "raw": 433458,
+          "gzip": 109846,
+          "brotli": 93314
+        },
+        "all_static_assets": {
+          "count": 26,
+          "files": [
+            "avatar.css",
+            "avatar.js",
+            "briefing.css",
+            "chat-settings.js",
+            "chat.css",
+            "chat.js",
+            "color-schemes.css",
+            "color-schemes.js",
+            "desk-secretary-day-animated.png",
+            "desk-secretary-day.png",
+            "desk-secretary-profile.png",
+            "language.js",
+            "location.js",
+            "markdown.js",
+            "marked.js",
+            "morning-clouds-continuation.webp",
+            "morning-clouds.webp",
+            "morning-sky.svg",
+            "network.js",
+            "page-bar.js",
+            "pixel.css",
+            "questions.js",
+            "scroll-rails.css",
+            "scroll-rails.js",
+            "update.css",
+            "update.js"
+          ],
+          "raw": 2153296,
+          "gzip": 1772935,
+          "brotli": 1643778
+        },
+        "errors": []
       }
     },
     "font_woff2_vs_sfnt": [
@@ -166,8 +320,8 @@
         "cjk_unified_glyphs": 6635,
         "woff2_raw": 173040,
         "decoded_raw": 943908,
-        "decoded_gzip": 245394,
-        "decoded_brotli": 173328,
+        "decoded_gzip": 245396,
+        "decoded_brotli": 173309,
         "expansion_ratio_raw": 5.45
       },
       {
@@ -180,8 +334,8 @@
         "cjk_unified_glyphs": 0,
         "woff2_raw": 13276,
         "decoded_raw": 45140,
-        "decoded_gzip": 17222,
-        "decoded_brotli": 14998,
+        "decoded_gzip": 17218,
+        "decoded_brotli": 15008,
         "expansion_ratio_raw": 3.4
       },
       {
@@ -195,7 +349,7 @@
         "woff2_raw": 91464,
         "decoded_raw": 221232,
         "decoded_gzip": 115039,
-        "decoded_brotli": 97002,
+        "decoded_brotli": 97324,
         "expansion_ratio_raw": 2.42
       },
       {
@@ -209,7 +363,7 @@
         "woff2_raw": 12016,
         "decoded_raw": 37160,
         "decoded_gzip": 15410,
-        "decoded_brotli": 13434,
+        "decoded_brotli": 13416,
         "expansion_ratio_raw": 3.09
       },
       {
@@ -223,7 +377,7 @@
         "woff2_raw": 8404,
         "decoded_raw": 29272,
         "decoded_gzip": 10666,
-        "decoded_brotli": 9420,
+        "decoded_brotli": 9390,
         "expansion_ratio_raw": 3.48
       }
     ],
@@ -1179,17 +1333,17 @@
       "warmup": 10,
       "output_bytes": 18068,
       "wall_ms": {
-        "mean": 1.0811,
-        "p50": 1.0009,
-        "p95": 1.3762,
-        "p99": 1.4468,
-        "min": 0.8441,
-        "max": 1.4472
+        "mean": 0.936,
+        "p50": 0.936,
+        "p95": 0.9461,
+        "p99": 0.9518,
+        "min": 0.918,
+        "max": 0.9924
       },
       "cpu_ms": {
-        "mean": 1.0752,
-        "p50": 0.9963,
-        "p95": 1.3663
+        "mean": 0.9338,
+        "p50": 0.9342,
+        "p95": 0.9444
       }
     },
     "briefing_web_preview_shell_html": {
@@ -1197,17 +1351,17 @@
       "warmup": 10,
       "output_bytes": 5268,
       "wall_ms": {
-        "mean": 0.0304,
-        "p50": 0.0248,
-        "p95": 0.042,
-        "p99": 0.0567,
-        "min": 0.023,
-        "max": 0.057
+        "mean": 0.0247,
+        "p50": 0.0243,
+        "p95": 0.0263,
+        "p99": 0.0305,
+        "min": 0.0239,
+        "max": 0.0324
       },
       "cpu_ms": {
-        "mean": 0.0298,
-        "p50": 0.0242,
-        "p95": 0.0414
+        "mean": 0.0238,
+        "p50": 0.0235,
+        "p95": 0.0253
       }
     },
     "briefing_document_render_blocks_html": {
@@ -1215,17 +1369,17 @@
       "warmup": 10,
       "output_bytes": 17598,
       "wall_ms": {
-        "mean": 0.531,
-        "p50": 0.4689,
-        "p95": 0.7527,
-        "p99": 0.7977,
-        "min": 0.4277,
-        "max": 0.7985
+        "mean": 0.4173,
+        "p50": 0.4168,
+        "p95": 0.4288,
+        "p99": 0.4336,
+        "min": 0.4054,
+        "max": 0.4348
       },
       "cpu_ms": {
-        "mean": 0.527,
-        "p50": 0.465,
-        "p95": 0.7464
+        "mean": 0.4159,
+        "p50": 0.4155,
+        "p95": 0.4274
       }
     },
     "schedule_snapshot_week_html": {
@@ -1233,17 +1387,17 @@
       "warmup": 10,
       "output_bytes": 18150,
       "wall_ms": {
-        "mean": 7.5113,
-        "p50": 7.4978,
-        "p95": 7.6903,
-        "p99": 7.8138,
-        "min": 7.2833,
-        "max": 8.1348
+        "mean": 7.7723,
+        "p50": 7.6564,
+        "p95": 8.3339,
+        "p99": 9.1599,
+        "min": 7.4785,
+        "max": 9.2666
       },
       "cpu_ms": {
-        "mean": 7.4476,
-        "p50": 7.4349,
-        "p95": 7.6051
+        "mean": 7.7645,
+        "p50": 7.6542,
+        "p95": 8.3262
       }
     },
     "schedule_snapshot_day_html": {
@@ -1251,17 +1405,17 @@
       "warmup": 10,
       "output_bytes": 9875,
       "wall_ms": {
-        "mean": 4.6493,
-        "p50": 4.6299,
-        "p95": 4.8283,
-        "p99": 4.8939,
-        "min": 4.4896,
-        "max": 4.9477
+        "mean": 4.8895,
+        "p50": 4.8789,
+        "p95": 4.9681,
+        "p99": 5.0179,
+        "min": 4.8154,
+        "max": 5.0884
       },
       "cpu_ms": {
-        "mean": 4.6067,
-        "p50": 4.5905,
-        "p95": 4.7804
+        "mean": 4.8861,
+        "p50": 4.8769,
+        "p95": 4.9643
       }
     },
     "schedule_page_week_html": {
@@ -1269,17 +1423,17 @@
       "warmup": 10,
       "output_bytes": 38513,
       "wall_ms": {
-        "mean": 18.2065,
-        "p50": 18.0415,
-        "p95": 20.8492,
-        "p99": 21.745,
-        "min": 17.2087,
-        "max": 24.5104
+        "mean": 18.1245,
+        "p50": 17.8701,
+        "p95": 19.2372,
+        "p99": 20.1716,
+        "min": 17.5848,
+        "max": 26.7946
       },
       "cpu_ms": {
-        "mean": 18.1327,
-        "p50": 17.9538,
-        "p95": 20.7335
+        "mean": 18.1183,
+        "p50": 17.868,
+        "p95": 19.2332
       }
     },
     "schedule_compact_json": {
@@ -1287,17 +1441,17 @@
       "warmup": 10,
       "output_bytes": 2590,
       "wall_ms": {
-        "mean": 3.5143,
-        "p50": 3.454,
-        "p95": 3.7787,
-        "p99": 4.1152,
-        "min": 3.2467,
-        "max": 4.1585
+        "mean": 4.0254,
+        "p50": 3.9271,
+        "p95": 4.3024,
+        "p99": 4.5257,
+        "min": 3.854,
+        "max": 8.6854
       },
       "cpu_ms": {
-        "mean": 3.4844,
-        "p50": 3.4242,
-        "p95": 3.7568
+        "mean": 4.0205,
+        "p50": 3.9252,
+        "p95": 4.2815
       }
     }
   },
@@ -1308,52 +1462,53 @@
       "total_bytes": 982992
     },
     "skipped": false,
+    "missing_suites": [],
     "subset_count": 4,
     "subset_passed": 4,
-    "subset_total_wall_s": 163.517,
-    "subset_peak_rss_mb": 217.85,
+    "subset_total_wall_s": 130.762,
+    "subset_max_single_process_rss_mb": 222.99,
     "runs": [
       {
         "command": [
-          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
-          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/letters.py"
+          "python",
+          "tests/browser/letters.py"
         ],
         "returncode": 0,
-        "wall_s": 1.359,
-        "peak_rss_mb": 129.99,
+        "wall_s": 1.237,
+        "max_single_process_rss_mb": 121.07,
         "stderr_tail": "",
         "suite": "tests/browser/letters.py"
       },
       {
         "command": [
-          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
-          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/desk_icons.py"
+          "python",
+          "tests/browser/desk_icons.py"
         ],
         "returncode": 0,
-        "wall_s": 115.618,
-        "peak_rss_mb": 217.85,
+        "wall_s": 85.536,
+        "max_single_process_rss_mb": 222.99,
         "stderr_tail": "",
         "suite": "tests/browser/desk_icons.py"
       },
       {
         "command": [
-          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
-          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/weather_chart.py"
+          "python",
+          "tests/browser/weather_chart.py"
         ],
         "returncode": 0,
-        "wall_s": 6.163,
-        "peak_rss_mb": 146.9,
+        "wall_s": 4.601,
+        "max_single_process_rss_mb": 140.02,
         "stderr_tail": "",
         "suite": "tests/browser/weather_chart.py"
       },
       {
         "command": [
-          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
-          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/schedule.py"
+          "python",
+          "tests/browser/schedule.py"
         ],
         "returncode": 0,
-        "wall_s": 40.377,
-        "peak_rss_mb": 145.79,
+        "wall_s": 39.388,
+        "max_single_process_rss_mb": 137.12,
         "stderr_tail": "",
         "suite": "tests/browser/schedule.py"
       }
@@ -1366,14 +1521,13 @@
       "assembleRelease",
       "--no-daemon"
     ],
-    "java_home": "/home/s_sebb/.local/share/goodmorning-android/toolchain/jdk",
-    "android_home": "/home/s_sebb/Android/Sdk",
+    "ephemeral_release_signing": true,
     "returncode": 0,
-    "build_wall_s": 15.661,
+    "build_wall_s": 11.481,
     "debug_apk": {
       "path": "android/app/build/outputs/apk/debug/app-debug.apk",
-      "size_bytes": 1483728,
-      "size_kib": 1448.95,
+      "size_bytes": 1483620,
+      "size_kib": 1448.85,
       "zip_breakdown": {
         "meta_inf": {
           "entries": 1,
@@ -1382,8 +1536,8 @@
         },
         "dex": {
           "entries": 4,
-          "compressed": 987365,
-          "uncompressed": 2840456
+          "compressed": 987254,
+          "uncompressed": 2840272
         },
         "other": {
           "entries": 9,
