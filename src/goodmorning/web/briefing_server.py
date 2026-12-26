@@ -13,7 +13,8 @@ import time
 from contextlib import ExitStack
 from datetime import date as Date
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -2097,6 +2098,49 @@ class BrowserApp:
         return {"answered": True}
 
 
+class ThreadingHTTPServer(_ThreadingHTTPServer):
+    """Bounded threaded loopback server: absorbs browser connection bursts without unbounded threads."""
+
+    daemon_threads = True
+    request_queue_size = 64
+    request_wait_seconds = 2.0
+
+    def __init__(self, *args, max_workers=24, **kwargs):
+        self.slots = threading.BoundedSemaphore(max_workers)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(timeout=self.request_wait_seconds):
+            data = json.dumps(
+                {"error": "Server is busy; try again shortly."},
+                separators=(",", ":"),
+            ).encode()
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                    b"Cache-Control: no-store\r\nRetry-After: 1\r\nConnection: close\r\nContent-Length: "
+                    + str(len(data)).encode()
+                    + b"\r\n\r\n"
+                    + data
+                )
+            except OSError:
+                pass  # A disconnected peer must not stop the listener.
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 def serve_live(app, port, *, gateway_key=None, public_origins=()):
     if bool(gateway_key) != bool(public_origins):
         raise ValueError(
@@ -2106,6 +2150,12 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
         app.chats.source = "local viewer"
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(25)
+
         def select_language(self):
             if gateway_key:
                 selected = ui.language(self.headers.get("X-GoodMorning-Language", "en"))
@@ -2249,6 +2299,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             self.send_header("Content-Type", content_type)
             if status != 304:
                 self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
             if location:
@@ -2774,7 +2825,12 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         app.chats.uploads.receive(upload[1], name, self.rfile, length),
                         201,
                     )
-                length = int(self.headers.get("Content-Length", "0"))
+                if (
+                    self.headers.get("Transfer-Encoding")
+                    or len(self.headers.get_all("Content-Length", [])) != 1
+                ):
+                    raise ValueError("Invalid input")
+                length = int(self.headers["Content-Length"])
                 limit = (
                     DROPPED_BODY_BYTES
                     if gateway_key and DROPPED_ROUTE.fullmatch(path)
@@ -2785,6 +2841,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 ):
                     raise ValueError("Invalid input")
                 raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise ValueError("Incomplete request")
                 if form:
                     fields = parse_qs(
                         raw.decode(), keep_blank_values=True, strict_parsing=True

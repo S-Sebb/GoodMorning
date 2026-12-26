@@ -228,6 +228,10 @@ class Gateway:
         self.reminders = {}  # account -> (last read, upcoming events)
         self.briefing_checks = {}  # account -> (last read, today's editions and reminder lines)
         self.html_lock = threading.RLock()
+        self._backends_lock = threading.Lock()
+        self._backends_cache = (
+            None  # ((st_ino, st_mtime_ns, st_ctime_ns, st_size), dict)
+        )
         labels = [host.split(".")[::-1] for host in hosts]
         shared = []
         for parts in zip(*labels):
@@ -240,11 +244,41 @@ class Gateway:
         # No username/path/URL from the browser selects another account's backend.
         self.accounts.check()
         path = self.accounts.directory / "backends.json"
-        if path.is_symlink() or path.stat().st_size > 100_000:
+        if path.is_symlink():
+            with self._backends_lock:
+                self._backends_cache = None
             raise ValueError("Invalid private backend registry")
-        registry = json.loads(path.read_text())
-        if not isinstance(registry, dict):
-            raise ValueError("Invalid private backend registry")  # noqa: TRY004
+        try:
+            stat = path.stat()
+        except OSError:
+            with self._backends_lock:
+                self._backends_cache = None
+            raise
+        if stat.st_size > 100_000:
+            with self._backends_lock:
+                self._backends_cache = None
+            raise ValueError("Invalid private backend registry")
+        signature = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        with self._backends_lock:
+            cached = self._backends_cache
+            if cached is not None and cached[0] == signature:
+                registry = cached[1]
+            else:
+                registry = None
+        if registry is None:
+            try:
+                loaded = json.loads(path.read_text())
+            except Exception:
+                with self._backends_lock:
+                    self._backends_cache = None
+                raise
+            if not isinstance(loaded, dict):
+                with self._backends_lock:
+                    self._backends_cache = None
+                raise ValueError("Invalid private backend registry")
+            with self._backends_lock:
+                self._backends_cache = (signature, loaded)
+            registry = loaded
         if identifier not in registry:
             raise BackendPending(BACKEND_PENDING)
         entry = registry.get(identifier)
@@ -256,7 +290,7 @@ class Gateway:
             or not re.fullmatch("[A-Za-z0-9_-]{43}", entry["key"])
         ):
             raise ValueError("Invalid private backend configuration")
-        return entry
+        return dict(entry)
 
     def proxy(
         self,
@@ -2934,10 +2968,19 @@ def handler_for(gateway):
                 encoded = (
                     bool(data)
                     and accepts_gzip(self.headers.get("Accept-Encoding", ""))
-                    and mime.startswith(
-                        ("text/", "application/json", "application/wasm")
+                    and (
+                        len(resource.compressed) < len(resource.data)
+                        if resource is not None
+                        else mime.startswith(
+                            (
+                                "text/",
+                                "application/json",
+                                "application/wasm",
+                                "image/svg+xml",
+                            )
+                        )
+                        and not mime.startswith("text/html")
                     )
-                    and not mime.startswith("text/html")
                 )
                 if encoded:
                     data = (
@@ -2948,7 +2991,8 @@ def handler_for(gateway):
                     content_encoding = "gzip"
             self.send_response(status)
             self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(data)))
+            if status != 304:
+                self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
             self.send_header("Vary", vary or "Accept-Encoding")
@@ -3379,7 +3423,7 @@ def handler_for(gateway):
                 resource = gateway.icons.paths.get(path) or gateway.icons.alias(path)
                 if resource:
                     tag = resource.etag
-                    if resource.mime.startswith("text/") and accepts_gzip(
+                    if len(resource.compressed) < len(resource.data) and accepts_gzip(
                         self.headers.get("Accept-Encoding", "")
                     ):
                         tag = tag[:-1] + '-gzip"'

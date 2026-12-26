@@ -62,6 +62,11 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Accounts(self.root, testing=True, n=1024)
 
+    def test_account_database_sets_busy_timeout(self):
+        with self.store.db() as db:
+            busy = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertGreaterEqual(busy, 15000)
+
     def test_encrypted_mount_requires_an_exact_gocryptfs_mountpoint(self):
         link = self.root / "link"
         link.symlink_to(self.root)
@@ -69,19 +74,23 @@ class AccountTests(unittest.TestCase):
         def mounted(path, kind):
             return f"36 35 0:50 / {path} rw,nosuid - {kind} source rw\n"
 
-        with patch.object(
-            Path, "read_text", return_value=mounted(link, "fuse.gocryptfs")
+        with (
+            patch.object(
+                Path, "read_text", return_value=mounted(link, "fuse.gocryptfs")
+            ),
+            self.assertRaises(ValueError),
         ):
-            with self.assertRaises(ValueError):
-                encrypted_mount(link)
-        with patch.object(
-            Path,
-            "read_text",
-            return_value=mounted(self.root, "ext4")
-            + mounted(self.root / "child", "fuse.gocryptfs"),
+            encrypted_mount(link)
+        with (
+            patch.object(
+                Path,
+                "read_text",
+                return_value=mounted(self.root, "ext4")
+                + mounted(self.root / "child", "fuse.gocryptfs"),
+            ),
+            self.assertRaises(ValueError),
         ):
-            with self.assertRaises(ValueError):
-                encrypted_mount(self.root)
+            encrypted_mount(self.root)
         with patch.object(
             Path, "read_text", return_value=mounted(self.root, "fuse.gocryptfs")
         ):
@@ -346,9 +355,8 @@ class AccountTests(unittest.TestCase):
             None,
             123456,
         ):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    password(value)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                password(value)
 
     def test_policy_inclusive_limits_apply_to_creation_ssh_reset_and_web_replacement(
         self,
