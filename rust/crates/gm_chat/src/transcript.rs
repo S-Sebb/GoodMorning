@@ -1,20 +1,21 @@
 //! Transcript renderer for Full Secretary Chat and Floating Quick Chat (`gm_chat::transcript`).
 //!
 //! Renders:
-//! - Top `Load older messages` pagination button when `has_more == true`,
+//! - Top `Load older messages` pagination button stepping `limit` up to `MAX_CHAT_LIMIT`,
 //! - User bubbles vs Secretary messages with avatar (`ImageFilter::Linear` for custom photos /
-//!   `ImageFilter::Nearest` for pixel art),
-//! - Rich `rune-kit::Markdown` styled with `Theme::markdown_style()` (zero HTML injection surface),
+//!   `ImageFilter::Nearest` for pixel art, respecting `list.avatar` `f1`/`f2`/`m1`/`m2`),
+//! - Rich `rune-kit::Markdown` styled with `Theme::markdown_style()` and strict safe URL policy
+//!   (`http:`, `https:`, `mailto:` without embedded credentials),
 //! - Collapsible tool & activity status pills,
 //! - Attachment preview cards (filename, byte size, optional image thumbnail),
 //! - Dynamic interactive `QuestionForm`, `PermissionRequest`, and Chat Setting Claim cards,
-//! - Queued HTTP 202 banner (`Queued (#1 of 2)...`) and active streaming indicator with `Stop`,
-//! - Friendly empty-state greeting with secretary desk scene & clickable starter `ActionChip`s.
+//! - Queued HTTP 202 banner, working indicator, calm `Uncertain` status, and empty-state greeting.
 
 use gm_core::chat::{
     ChatActionReceipt, ChatAttachment, ChatMessage, ChatMessageKind, ChatMessagePart, ChatRole,
+    ChatRunState,
 };
-use gm_ui::assets::{self, AssetRegistry, PixelIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskVariant, PixelIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -27,8 +28,41 @@ use rune_kit::Markdown;
 
 use crate::cards::{CardProps, permission_request_card, question_form_card, setting_claim_card};
 use crate::composer::file_extension_tag;
-use crate::state::{ActivityKind, ActivityPill, ChatAction, ChatTurnStatus, ChatViewState};
+use crate::state::{
+    ActivityKind, ActivityPill, ChatAction, ChatTurnStatus, ChatViewState,
+    desk_variant_from_avatar_id,
+};
 use crate::{format_bytes, tr, tr_args};
+
+/// Validates a Markdown link URL against GoodMorning's link policy (`assets/web/markdown.js:69`):
+/// allows ONLY `http:`, `https:`, and `mailto:` without embedded credentials (`user:pass@`),
+/// rejecting `javascript:`, `data:`, control characters, and malformed URLs.
+pub fn is_safe_external_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b <= 0x1F || b == 0x7F)
+        || trimmed.contains('\\')
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("mailto") {
+        return !rest.trim().is_empty();
+    }
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        let Some(after_slashes) = rest.strip_prefix("//") else {
+            return false;
+        };
+        let authority = after_slashes.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        return !authority.chars().any(char::is_whitespace);
+    }
+    false
+}
 
 /// Rendering configuration for [`transcript_view`].
 #[derive(Clone, Copy)]
@@ -43,7 +77,8 @@ pub struct TranscriptProps<'a> {
 }
 
 /// Renders the secretary avatar cleanly with `ImageFilter::Linear` for custom photos and
-/// `ImageFilter::Nearest` for built-in pixel art.
+/// `ImageFilter::Nearest` for built-in pixel art, respecting `ChatListResponse.avatar`
+/// (`f1`, `f2`, `m1`, `m2`, or `custom`).
 pub fn secretary_avatar(
     chat: &ChatViewState,
     theme: &Theme,
@@ -63,6 +98,8 @@ pub fn secretary_avatar(
         theme.line
     };
 
+    let variant = desk_variant_from_avatar_id(&chat.list.avatar);
+
     let content = if let Some(custom) = &chat.custom_avatar_image {
         let filter = if chat.custom_avatar_is_photo {
             ImageFilter::Linear
@@ -73,14 +110,32 @@ pub fn secretary_avatar(
             .h_full()
             .pixels_fit(custom.pixels(), SurfaceFit::Fill)
             .image_filter(filter)
+    } else if let Some(variant_img) = chat.avatar_variant_images.get(&(variant, theme.is_night)) {
+        assets::pixel_image_el(variant_img.pixels(), SurfaceFit::Fill)
     } else if let Some(reg) = assets {
-        if let Some(apng) = reg.desk_apng(theme.is_night) {
-            assets::animated_apng_el(apng, &reg.desk_anim, SurfaceFit::Fill)
-        } else {
-            assets::pixel_image_el(
+        match variant {
+            DeskVariant::Default => {
+                if let Some(apng) = reg.desk_apng(theme.is_night) {
+                    assets::animated_apng_el(apng, &reg.desk_anim, SurfaceFit::Fill)
+                } else {
+                    assets::pixel_image_el(
+                        reg.pixel_icon(PixelIcon::PersonWoman).pixels(),
+                        SurfaceFit::Fit,
+                    )
+                }
+            }
+            DeskVariant::F2 => assets::pixel_image_el(
                 reg.pixel_icon(PixelIcon::PersonWoman).pixels(),
                 SurfaceFit::Fit,
-            )
+            ),
+            DeskVariant::M1 => assets::pixel_image_el(
+                reg.pixel_icon(PixelIcon::PersonMan).pixels(),
+                SurfaceFit::Fit,
+            ),
+            DeskVariant::M2 => assets::pixel_image_el(
+                reg.pixel_icon(PixelIcon::PersonNeutral).pixels(),
+                SurfaceFit::Fit,
+            ),
         }
     } else {
         let initial = chat
@@ -106,7 +161,7 @@ pub fn secretary_avatar(
 }
 
 /// Renders the scrollable chat transcript pane including pagination, messages, activity pills,
-/// dynamic cards, queued/streaming status banners, and empty-state greeting with starter chips.
+/// dynamic cards, queued/working/uncertain status banners, and empty-state starter chips.
 pub fn transcript_view<S, L, E>(
     chat: &ChatViewState,
     props: TranscriptProps<'_>,
@@ -132,8 +187,11 @@ where
         .py(pad)
         .gap(if props.compact { 10.0 } else { 14.0 });
 
-    // 1. Top "Load older messages" button when `has_more == true`
-    if chat.has_more {
+    // 1. Top "Load older messages" button stepping `limit` up to MAX_CHAT_LIMIT
+    if chat.has_more
+        && let Some(next_limit) = chat.next_history_limit()
+        && let Some(detail_chat_id) = chat.detail.as_ref().map(|d| d.chat.clone())
+    {
         let load_key = format!("{prefix}-load-older");
         let load_label = if chat.loading_older {
             l.pick("Loading older messages…", "正在加载更早的消息…")
@@ -155,31 +213,28 @@ where
                         .reduced_motion(props.reduced_motion)
                         .build(move |s: &mut S| {
                             let st = lens_old(s);
+                            if st.loading_older {
+                                return;
+                            }
                             st.loading_older = true;
-                            let chat_id = st.active_chat_id.clone().unwrap_or_default();
-                            let before = st.earliest_message_id();
-                            emit_old(s, ChatAction::LoadOlderMessages { chat_id, before });
+                            st.history_limit = next_limit;
+                            emit_old(
+                                s,
+                                ChatAction::LoadOlderMessages {
+                                    chat_id: detail_chat_id.clone(),
+                                    limit: next_limit,
+                                },
+                            );
                         }),
                 )
                 .child(spacer()),
         );
     }
 
-    let messages = chat
-        .detail
-        .as_ref()
-        .map(|d| d.messages.as_slice())
-        .unwrap_or(&[]);
-    let forms = chat
-        .detail
-        .as_ref()
-        .map(|d| d.forms.as_slice())
-        .unwrap_or(&[]);
-    let permissions = chat
-        .detail
-        .as_ref()
-        .map(|d| d.permissions.as_slice())
-        .unwrap_or(&[]);
+    let detail = chat.detail.as_ref();
+    let messages = detail.map(|d| d.messages.as_slice()).unwrap_or(&[]);
+    let forms = detail.map(|d| d.forms.as_slice()).unwrap_or(&[]);
+    let permissions = detail.map(|d| d.permissions.as_slice()).unwrap_or(&[]);
 
     let is_empty = messages.is_empty()
         && forms.is_empty()
@@ -190,8 +245,10 @@ where
     // 2. Empty-state greeting with secretary desk scene & clickable starter ActionChips
     if is_empty {
         feed = feed.child(empty_greeting(chat, props, lens.clone()));
-    } else {
-        let active_chat_id = chat.active_chat_id.as_deref().unwrap_or("");
+    } else if let Some(d) = detail {
+        // Bind all interactive card emissions strictly to `detail.chat`.
+        let detail_chat_id = d.chat.as_str();
+        let conversation_finished = d.state == ChatRunState::Idle;
         let card_props = CardProps {
             key_prefix: prefix,
             compact: props.compact,
@@ -204,7 +261,8 @@ where
         for msg in messages {
             feed = feed.child(render_message_row(
                 chat,
-                active_chat_id,
+                detail_chat_id,
+                conversation_finished,
                 msg,
                 props,
                 card_props,
@@ -227,7 +285,7 @@ where
         for form in forms {
             feed = feed.child(question_form_card(
                 chat,
-                active_chat_id,
+                detail_chat_id,
                 form,
                 card_props,
                 lens.clone(),
@@ -238,16 +296,25 @@ where
         // 6. Interactive PermissionRequest cards
         for perm in permissions {
             feed = feed.child(permission_request_card(
-                active_chat_id,
+                chat,
+                detail_chat_id,
                 perm,
                 card_props,
+                lens.clone(),
                 emit.clone(),
             ));
         }
+    } else if !chat.activities.is_empty() {
+        feed = feed.child(render_activity_pills(
+            chat,
+            &chat.activities,
+            props,
+            lens.clone(),
+        ));
     }
 
-    // 7. Queued HTTP 202 banner / Streaming indicator / Waiting / Error banner
-    if let Some(status_el) = render_turn_status(chat, props, lens, emit) {
+    // 7. Queued HTTP 202 banner / Working / Waiting / Uncertain / Unavailable / Error banner
+    if let Some(status_el) = render_turn_status(chat, props) {
         feed = feed.child(status_el);
     }
 
@@ -269,6 +336,7 @@ where
     let prefix = props.key_prefix;
     let scene_sz = if props.compact { 84.0 } else { 124.0 };
     let radius = if t.is_pixel() { 0.0 } else { 18.0 };
+    let variant = desk_variant_from_avatar_id(&chat.list.avatar);
 
     let desk_art = if let Some(custom) = &chat.custom_avatar_image {
         let filter = if chat.custom_avatar_is_photo {
@@ -290,7 +358,21 @@ where
                     .pixels_fit(custom.pixels(), SurfaceFit::Fill)
                     .image_filter(filter),
             )
-    } else if let Some(reg) = props.assets
+    } else if let Some(variant_img) = chat.avatar_variant_images.get(&(variant, t.is_night)) {
+        el().size(scene_sz, scene_sz)
+            .fill(t.wash)
+            .border(
+                if t.is_pixel() { t.pixel_unit } else { 1.0 },
+                if t.is_pixel() { t.outline } else { t.line },
+            )
+            .radius(radius)
+            .clip_rounded(radius)
+            .child(assets::pixel_image_el(
+                variant_img.pixels(),
+                SurfaceFit::Fill,
+            ))
+    } else if variant == DeskVariant::Default
+        && let Some(reg) = props.assets
         && let Some(apng) = reg.desk_apng(t.is_night)
     {
         el().size(scene_sz, scene_sz)
@@ -362,7 +444,8 @@ where
 #[allow(clippy::too_many_arguments)]
 fn render_message_row<S, L, E>(
     chat: &ChatViewState,
-    chat_id: &str,
+    detail_chat_id: &str,
+    conversation_finished: bool,
     msg: &ChatMessage,
     props: TranscriptProps<'_>,
     card_props: CardProps<'_>,
@@ -380,7 +463,7 @@ where
     let is_user = msg.role == ChatRole::User;
     let parts = msg.parts();
 
-    // Check if this message is a standalone setting claim card.
+    // Standalone setting card message
     if let [ChatMessagePart::ActionChip { receipt, title }] = parts.as_slice()
         && receipt.target == "setting"
     {
@@ -401,14 +484,21 @@ where
                     .min_w(0.0)
                     .max_w(460.0)
                     .child(setting_claim_card(
-                        chat, chat_id, receipt, title, card_props, lens, emit,
+                        chat,
+                        detail_chat_id,
+                        receipt,
+                        msg.from_turn.as_deref(),
+                        conversation_finished,
+                        title,
+                        card_props,
+                        lens,
+                        emit,
                     )),
             );
     }
 
     let mut content = col().key("msg-content").w_full().min_w(0.0).gap(8.0);
 
-    // Optional semantic label pill for outreach / question / answer messages
     if let Some(kind) = msg.kind.as_ref()
         && let Some((badge_key, tone)) = special_kind_badge(kind)
     {
@@ -434,7 +524,9 @@ where
                             .wrap_anywhere(true)
                             .wrap_code(true)
                             .on_link::<S>(move |s, url| {
-                                emit_link(s, ChatAction::OpenExternalUrl(url.to_owned()));
+                                if is_safe_external_url(url) {
+                                    emit_link(s, ChatAction::OpenExternalUrl(url.to_owned()));
+                                }
                             })
                             .render(&t.markdown_style()),
                     );
@@ -859,17 +951,7 @@ where
     list
 }
 
-fn render_turn_status<S, L, E>(
-    chat: &ChatViewState,
-    props: TranscriptProps<'_>,
-    lens: L,
-    emit: E,
-) -> Option<El>
-where
-    S: 'static,
-    L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
-    E: Fn(&mut S, ChatAction) + Clone + 'static,
-{
+fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Option<El> {
     let t = props.theme;
     let l = props.locale;
     let prefix = props.key_prefix;
@@ -929,15 +1011,6 @@ where
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| tr(l, "Your secretary is working"));
-            let stop_key = format!("{prefix}-inline-stop");
-            let stop_label = l.pick("Stop", "停止");
-            let stop_btn = TactileButton::new(&stop_key, stop_label, t, l)
-                .kind(ButtonKind::Compact)
-                .reduced_motion(props.reduced_motion)
-                .build(move |s: &mut S| {
-                    let chat_id = lens(s).active_chat_id.clone().unwrap_or_default();
-                    emit(s, ChatAction::AbortTurn { chat_id });
-                });
 
             let dots = row()
                 .a11y_hidden()
@@ -980,8 +1053,7 @@ where
                                     .grow(1.0)
                                     .min_w(0.0)
                                     .wrap(),
-                            )
-                            .child(stop_btn),
+                            ),
                     )
                     .w_full(),
             )
@@ -1015,6 +1087,77 @@ where
                     ),
             )
         }
+        ChatTurnStatus::Uncertain { label } => {
+            let status_text = label
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| l.pick("Checking delivery…", "正在确认发送状态…").to_owned());
+            Some(
+                row()
+                    .key(format!("{prefix}-uncertain-status"))
+                    .role("status")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(8.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .fill(t.wash)
+                    .border(1.0, t.line)
+                    .radius(if t.is_pixel() { 0.0 } else { 10.0 })
+                    .child(
+                        Badge::new(l.pick("Syncing", "确认中"), t, l)
+                            .tone(BadgeTone::Neutral)
+                            .build(),
+                    )
+                    .child(
+                        text(status_text)
+                            .font(t.font_caption())
+                            .color(t.muted)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            )
+        }
+        ChatTurnStatus::Unavailable { label } => {
+            let status_text = label
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| tr(l, "The secretary is unavailable."));
+            Some(
+                SurfaceCard::new(t)
+                    .key(&format!("{prefix}-unavailable-status"))
+                    .padding(12.0)
+                    .gap(6.0)
+                    .shadow(false)
+                    .accent_bar(t.warning)
+                    .build_with(
+                        row()
+                            .role("status")
+                            .w_full()
+                            .min_w(0.0)
+                            .items_center()
+                            .gap(8.0)
+                            .child(
+                                Badge::new(l.pick("Unavailable", "暂不可用"), t, l)
+                                    .tone(BadgeTone::Warning)
+                                    .build(),
+                            )
+                            .child(
+                                text(status_text)
+                                    .font(t.font_body())
+                                    .color(t.ink)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .wrap(),
+                            ),
+                    )
+                    .w_full(),
+            )
+        }
         ChatTurnStatus::Error(err) => Some(
             SurfaceCard::new(t)
                 .key(&format!("{prefix}-turn-error"))
@@ -1045,5 +1188,31 @@ where
                 )
                 .w_full(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_external_url;
+
+    #[test]
+    fn external_url_policy_allows_only_safe_http_https_mailto() {
+        assert!(is_safe_external_url("https://example.com/path?q=1"));
+        assert!(is_safe_external_url("http://localhost:8080/chat"));
+        assert!(is_safe_external_url("mailto:secretary@example.com"));
+        assert!(is_safe_external_url("HTTPS://GoodMorning.app/help"));
+
+        assert!(!is_safe_external_url("javascript:alert(1)"));
+        assert!(!is_safe_external_url("JAVASCRIPT:void(0)"));
+        assert!(!is_safe_external_url(
+            "data:text/html,<script>alert(1)</script>"
+        ));
+        assert!(!is_safe_external_url(
+            "https://user:pass@example.com/secret"
+        ));
+        assert!(!is_safe_external_url("http://alice@example.com"));
+        assert!(!is_safe_external_url("file:///etc/passwd"));
+        assert!(!is_safe_external_url("/relative/path"));
+        assert!(!is_safe_external_url("https://evil.com/\r\nX-Test: 1"));
     }
 }

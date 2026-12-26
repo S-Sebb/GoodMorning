@@ -1,13 +1,18 @@
 //! GoodMorning Secretary Chat & Floating Quick Chat 2x HiDPI Preview Renderer (`gm_chat`).
 //!
-//! Renders 3 crisp 2x HiDPI showcase PNGs into an output directory passed as CLI argument 1
+//! Renders 5 crisp 2x HiDPI showcase PNGs into an output directory passed as CLI argument 1
 //! (defaults to `$TMPDIR/gm-chat-previews`):
 //!   1. `chat-desktop-soft-morning-en.png` (`1280x900`, Full Chat with sidebar, Markdown,
-//!      QuestionForm & Permission card, Soft Morning Sky Day, EN)
-//!   2. `chat-desktop-pixel-picnic-zh.png` (`1280x900`, Full Chat with attachments & queued
-//!      indicator, Pixel Picnic Day, `zh-CN`)
-//!   3. `chat-quick-drawer-soft-starry-en.png` (`390x844`, Phone Quick Chat drawer open,
-//!      Soft Starry Night, EN)
+//!      QuestionForm with checkmark & Extra badge, Permission card with neutral Decline & friendly
+//!      resource label, Soft Morning Sky Day, EN)
+//!   2. `chat-desktop-pixel-picnic-zh.png` (`1280x900`, Full Chat with attachments, high-contrast
+//!      status labels, uploading hint & queued banner, Pixel Picnic Day, `zh-CN`)
+//!   3. `chat-quick-drawer-soft-starry-en.png` (`390x844`, Phone Quick Chat drawer open with
+//!      merged single header row & 44pt touch targets, Soft Starry Night, EN)
+//!   4. `chat-phone-full-soft-morning-en.png` (`390x844`, Phone Full Chat with Question &
+//!      Permission cards, Soft Morning Sky Day, EN)
+//!   5. `chat-desktop-pixel-night-en.png` (`1280x900`, Pixel Grass Block Night Full Chat with
+//!      pending tap-confirm Settings card, EN)
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_chat \
@@ -141,7 +146,7 @@ fn preview_view(s: &PreviewState, cx: &mut Cx<PreviewState>) -> El {
     }
 }
 
-fn state_desktop_soft_morning_en() -> PreviewState {
+fn state_soft_morning_en() -> PreviewState {
     let mut chat = ChatViewState::new();
     chat.apply_list(ChatListResponse {
         default_mode: "secretary".into(),
@@ -193,21 +198,19 @@ fn state_desktop_soft_morning_en() -> PreviewState {
         reservation_required: Some(false),
         action_history_unavailable: false,
         history_limited: true,
-        messages: vec![
-            ChatMessage {
-                id: "m2".into(),
-                role: ChatRole::Assistant,
-                text: "### Saturday Draft\n\n- **09:30** Park run while skies are clear (`17°C`)\n- **11:00** Review `gm_chat` Rune views & 2x previews".into(),
-                kind: None,
-                language: Some("en".into()),
-                attachments: Vec::new(),
-                turn: Some("t1".into()),
-                from_turn: None,
-                reason: None,
-                action: None,
-                at: None,
-            },
-        ],
+        messages: vec![ChatMessage {
+            id: "m2".into(),
+            role: ChatRole::Assistant,
+            text: "### Saturday Draft\n\n- **09:30** Park run while skies are clear (`17°C`)\n- **11:00** Review `gm_chat` Rune views & 2x previews".into(),
+            kind: None,
+            language: Some("en".into()),
+            attachments: Vec::new(),
+            turn: Some("t1".into()),
+            from_turn: None,
+            reason: None,
+            action: None,
+            at: None,
+        }],
         forms: vec![QuestionForm {
             id: "frm_sat".into(),
             title: Some("Tidy up this week's tasks".into()),
@@ -531,16 +534,144 @@ fn state_quick_drawer_soft_starry_en() -> PreviewState {
         forms: Vec::new(),
         permissions: Vec::new(),
     });
-    chat.starter_prompts = vec![
-        "Show tomorrow's weather".into(),
-        "Set sleep reminder".into(),
-    ];
+    chat.starter_prompts = vec!["Tomorrow's weather".into(), "Sleep reminder".into()];
 
     PreviewState {
         mode: PreviewMode::QuickChatOverBriefing,
         style: StyleKind::Soft,
         day: DayScheme::MorningSky,
         night: NightScheme::Starry,
+        is_night: true,
+        locale: Locale::En,
+        chat,
+        assets: None,
+    }
+}
+
+fn state_desktop_pixel_night_en() -> PreviewState {
+    let mut chat = ChatViewState::new();
+    chat.remember_owned_turn("turn_night_1");
+    chat.apply_list(ChatListResponse {
+        default_mode: "secretary".into(),
+        connected: true,
+        timezone: Some("Europe/London".into()),
+        theme: EditionKind::Gn,
+        secretary_name: Some("Clara".into()),
+        avatar: "f1".into(),
+        avatars: Vec::new(),
+        chats: vec![
+            ChatSummary {
+                id: "chat_night_link".into(),
+                mode: ChatMode::Secretary,
+                title: "Link Android phone & night theme".into(),
+                title_pending: false,
+                unread: false,
+                created: Some(1_791_650_000.0),
+                active: 1_791_650_000.0,
+            },
+            ChatSummary {
+                id: "chat_night_prev".into(),
+                mode: ChatMode::Secretary,
+                title: "Weekly letter recap".into(),
+                title_pending: false,
+                unread: true,
+                created: Some(1_791_590_000.0),
+                active: 1_791_590_000.0,
+            },
+        ],
+    });
+    chat.apply_detail(ChatDetailResponse {
+        chat: "chat_night_link".into(),
+        mode: ChatMode::Secretary,
+        state: ChatRunState::Idle,
+        label: String::new(),
+        language: Some("en".into()),
+        secretary_name: Some("Clara".into()),
+        unread: false,
+        reservation_required: Some(false),
+        action_history_unavailable: false,
+        history_limited: false,
+        messages: vec![
+            ChatMessage {
+                id: "pn1".into(),
+                role: ChatRole::User,
+                text: "Switch my night theme to Grass Block Pixel and link my Pixel phone with code 482-910.".into(),
+                kind: None,
+                language: Some("en".into()),
+                attachments: Vec::new(),
+                turn: Some("turn_night_1".into()),
+                from_turn: None,
+                reason: None,
+                action: None,
+                at: None,
+            },
+            ChatMessage {
+                id: "pn2".into(),
+                role: ChatRole::Assistant,
+                text: "Done switching your night scheme to **Grass Block**! Tap the confirmation card below when you're ready to link your phone.".into(),
+                kind: None,
+                language: Some("en".into()),
+                attachments: Vec::new(),
+                turn: Some("turn_night_1".into()),
+                from_turn: None,
+                reason: None,
+                action: None,
+                at: None,
+            },
+            ChatMessage {
+                id: "pn_s1".into(),
+                role: ChatRole::Assistant,
+                text: String::new(),
+                kind: Some(ChatMessageKind::Action),
+                language: None,
+                attachments: Vec::new(),
+                turn: None,
+                from_turn: Some("turn_night_1".into()),
+                reason: None,
+                action: Some(ChatActionReceipt {
+                    operation: "updated".into(),
+                    target: "setting".into(),
+                    setting: Some("night_scheme".into()),
+                    value: Some(json!("grass-block")),
+                    seq: Some(1),
+                    state: Some("saved".into()),
+                    source: None,
+                    target_ref: None,
+                }),
+                at: None,
+            },
+            ChatMessage {
+                id: "pn_s2".into(),
+                role: ChatRole::Assistant,
+                text: String::new(),
+                kind: Some(ChatMessageKind::Action),
+                language: None,
+                attachments: Vec::new(),
+                turn: None,
+                from_turn: Some("turn_night_1".into()),
+                reason: None,
+                action: Some(ChatActionReceipt {
+                    operation: "updated".into(),
+                    target: "setting".into(),
+                    setting: Some("link_phone".into()),
+                    value: Some(json!("482-910")),
+                    seq: Some(2),
+                    state: Some("open".into()),
+                    source: None,
+                    target_ref: None,
+                }),
+                at: None,
+            },
+        ],
+        forms: Vec::new(),
+        permissions: Vec::new(),
+    });
+
+    PreviewState {
+        mode: PreviewMode::FullChat,
+        style: StyleKind::Pixel,
+        day: DayScheme::GrassBlock,
+        night: NightScheme::GrassBlock,
         is_night: true,
         locale: Locale::En,
         chat,
@@ -601,7 +732,7 @@ fn main() {
         &out_dir,
         "chat-desktop-soft-morning-en.png",
         (1280.0, 900.0),
-        state_desktop_soft_morning_en,
+        state_soft_morning_en,
     );
     render_preview(
         &out_dir,
@@ -614,5 +745,17 @@ fn main() {
         "chat-quick-drawer-soft-starry-en.png",
         (390.0, 844.0),
         state_quick_drawer_soft_starry_en,
+    );
+    render_preview(
+        &out_dir,
+        "chat-phone-full-soft-morning-en.png",
+        (390.0, 844.0),
+        state_soft_morning_en,
+    );
+    render_preview(
+        &out_dir,
+        "chat-desktop-pixel-night-en.png",
+        (1280.0, 900.0),
+        state_desktop_pixel_night_en,
     );
 }

@@ -1,7 +1,8 @@
 //! Responsive Full Secretary Chat (`/chat`) view (`gm_chat::full_chat`).
 //!
 //! - On desktop (`viewport.0 >= 840pt`): two-pane layout with a collapsible conversation sidebar
-//!   (New Chat button, unread/active indicators, timestamps) and main transcript + composer pane.
+//!   (New Chat button, clean active/unread styling, timezone-aware timestamps) and main transcript
+//!   + composer pane.
 //! - On mobile (`viewport.0 < 840pt`, tested at `390x844`): full-width transcript pane with zero
 //!   horizontal overflow and a slide-over modal [`DrawerSheet`] conversation list.
 
@@ -122,7 +123,7 @@ where
     if !is_desktop && chat.mobile_sidebar_open {
         let drawer_title = tr(l, "Conversations");
         let drawer_max_w = (props.viewport.0 - 24.0).clamp(240.0, 360.0);
-        let list_max_h = (props.viewport.1 * 0.55).clamp(200.0, 460.0);
+        let list_max_h = (props.viewport.1 * 0.55).clamp(180.0, 460.0);
         let lens_close = lens.clone();
         let drawer_body = render_sidebar_contents(
             chat,
@@ -188,7 +189,7 @@ where
                     .kind(ButtonKind::Primary)
                     .reduced_motion(props.reduced_motion)
                     .build(move |s: &mut S| {
-                        lens_new(s).reset_to_new_chat();
+                        lens_new(s).start_new_chat();
                         emit_new(s, ChatAction::StartNewChat);
                     }),
             );
@@ -306,19 +307,21 @@ where
         .reduced_motion(props.reduced_motion)
         .build(move |s: &mut S| {
             let st = lens_new(s);
-            st.reset_to_new_chat();
+            st.start_new_chat();
             if close_mobile_on_select {
                 st.mobile_sidebar_open = false;
             }
             emit_new(s, ChatAction::StartNewChat);
         });
 
+    // Reserve scrollbar gutter only when many chats exist so short lists align flush with New chat.
+    let list_pr = if chat.list.chats.len() > 7 { 14.0 } else { 0.0 };
     let mut list_items = col()
         .key("chat-history-list")
         .w_full()
         .min_w(0.0)
         .gap(8.0)
-        .pr(14.0);
+        .pr(list_pr);
 
     if chat.list.chats.is_empty() {
         list_items = list_items.child(
@@ -333,6 +336,7 @@ where
         for summary in &chat.list.chats {
             let is_active = chat.active_chat_id.as_deref() == Some(summary.id.as_str());
             list_items = list_items.child(render_chat_summary_row(
+                chat,
                 summary,
                 is_active,
                 close_mobile_on_select,
@@ -364,6 +368,7 @@ where
 }
 
 fn render_chat_summary_row<S, L, E>(
+    chat: &ChatViewState,
     summary: &ChatSummary,
     is_active: bool,
     close_mobile: bool,
@@ -388,37 +393,14 @@ where
     } else {
         summary.title.clone()
     };
-    let time_str = format_epoch_short(summary.active, l);
+    let time_str = format_epoch_short(summary.active, chat.list.timezone.as_deref(), l);
 
-    let mut meta_row = row()
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(6.0);
-    if !time_str.is_empty() {
-        meta_row = meta_row.child(text(time_str).font(t.font_caption()).color(t.muted));
-    }
-    if is_active {
-        meta_row = meta_row.child(
-            Badge::new(l.pick("Current", "当前"), t, l)
-                .tone(BadgeTone::Accent)
-                .build(),
-        );
-    }
-    if summary.unread {
-        meta_row = meta_row.child(
-            Badge::new(l.pick("New", "未读"), t, l)
-                .tone(BadgeTone::Warning)
-                .build(),
-        );
-    }
-
-    let mut title_row = row().w_full().min_w(0.0).items_center().gap(6.0);
+    // Clean single unread dot (no duplicate "New" badge) and no redundant "Current" badge.
+    let mut title_row = row().w_full().min_w(0.0).items_center().gap(7.0);
     if summary.unread {
         title_row = title_row.child(
             el().a11y_hidden()
-                .size(7.0, 7.0)
+                .size(8.0, 8.0)
                 .fill(t.warm)
                 .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
         );
@@ -436,15 +418,18 @@ where
             .wrap(),
     );
 
-    let inner = col()
+    let mut inner = col()
         .key("chat-item-inner")
         .w_full()
         .min_w(0.0)
-        .gap(6.0)
+        .gap(4.0)
         .px(11.0)
         .py(9.0)
-        .child(title_row)
-        .child(meta_row);
+        .child(title_row);
+
+    if !time_str.is_empty() {
+        inner = inner.child(text(time_str).font(t.font_caption()).color(t.muted));
+    }
 
     let fill = if is_active { t.accent_wash } else { t.field };
     let base = el()
@@ -464,7 +449,10 @@ where
     let framed = match t.style {
         StyleKind::Soft => base
             .fill(fill)
-            .border(1.0, if is_active { t.accent } else { t.line })
+            .border(
+                if is_active { 1.5 } else { 1.0 },
+                if is_active { t.accent } else { t.line },
+            )
             .radius(t.control_radius),
         StyleKind::Pixel => attach_notched_frame(
             base.padding(t.pixel_unit),
@@ -486,7 +474,7 @@ where
     framed
         .on_press(move |s: &mut S| {
             let st = lens_p(s);
-            st.active_chat_id = Some(id_press.clone());
+            st.select_chat(id_press.clone());
             if close_mobile {
                 st.mobile_sidebar_open = false;
             }
@@ -495,7 +483,7 @@ where
         .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
             if action == A11yAction::Click {
                 let st = lens(s);
-                st.active_chat_id = Some(id_a11y.clone());
+                st.select_chat(id_a11y.clone());
                 if close_mobile {
                     st.mobile_sidebar_open = false;
                 }
@@ -545,9 +533,10 @@ where
                 .reduced_motion(props.reduced_motion)
                 .build(move |s: &mut S| {
                     lens_open(s).mobile_sidebar_open = true;
-                }),
+                })
+                .min_h(44.0),
         );
-        header = header.child(secretary_avatar(chat, t, l, props.assets, 30.0));
+        header = header.child(secretary_avatar(chat, t, l, props.assets, 32.0));
     }
 
     let mut title_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
@@ -591,9 +580,10 @@ where
                 .kind(ButtonKind::Compact)
                 .reduced_motion(props.reduced_motion)
                 .build(move |s: &mut S| {
-                    lens_new(s).reset_to_new_chat();
+                    lens_new(s).start_new_chat();
                     emit_new(s, ChatAction::StartNewChat);
-                }),
+                })
+                .min_h(44.0),
         );
     }
 
@@ -629,6 +619,7 @@ where
         ComposerProps {
             key_prefix: "chat",
             compact: !is_desktop,
+            touch_friendly: !is_desktop,
             reduced_motion: props.reduced_motion,
             locale: l,
             theme: t,

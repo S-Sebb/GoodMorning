@@ -1,20 +1,20 @@
-//! Comprehensive headless UI, interaction, IME, modal focus-trap, dynamic card, and
-//! responsive overflow test suite for `gm_chat` (Phase 3C).
+//! Comprehensive headless UI, interaction, IME, modal focus-trap, URL policy, server-contract,
+//! short-viewport Quick Chat, dynamic card, and responsive overflow test suite for `gm_chat`.
 
 use gm_chat::{
     ActivityKind, ActivityPill, AttachmentUploadState, ChatAction, ChatTurnStatus, ChatViewState,
-    FullChatView, PendingAttachment, PermissionReplyDecision, QuickChatView,
+    FullChatView, PendingAttachment, PermissionDecision, QuickChatView,
 };
 use gm_core::chat::{
     ChatActionReceipt, ChatDetailResponse, ChatListResponse, ChatMessage, ChatMessageKind,
     ChatMode, ChatRefResponse, ChatRole, ChatRunState, ChatSummary, ChatUploadResponse,
-    PermissionRequest, QuestionField, QuestionForm, QuestionOption,
+    MAX_CHAT_LIMIT, PermissionRequest, QuestionField, QuestionForm, QuestionOption,
 };
 use gm_ui::assets;
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme};
 use gm_ui::widgets::{ButtonKind, TactileButton};
-use rune::{App, AppSpec, Cx, El, Ime, Key, col, el, text};
+use rune::{App, AppSpec, Cx, El, Ime, Key, TextEdit, col, el, text};
 use serde_json::json;
 
 const CHAT_LIST_FIXTURE: &str = include_str!("../../gm_core/tests/fixtures/chat_list.json");
@@ -115,28 +115,6 @@ fn fixture_chat_state() -> ChatViewState {
         action: None,
         at: None,
     });
-    detail.messages.push(ChatMessage {
-        id: "action:setting:7".into(),
-        role: ChatRole::Assistant,
-        text: String::new(),
-        kind: Some(ChatMessageKind::Action),
-        language: None,
-        attachments: Vec::new(),
-        turn: None,
-        from_turn: Some("turn_1".into()),
-        reason: None,
-        action: Some(ChatActionReceipt {
-            operation: "updated".into(),
-            target: "setting".into(),
-            setting: Some("style".into()),
-            value: Some(json!("pixel")),
-            seq: Some(7),
-            state: Some("open".into()),
-            source: None,
-            target_ref: None,
-        }),
-        at: None,
-    });
 
     let mut st = ChatViewState::new();
     st.apply_list(list);
@@ -155,7 +133,7 @@ fn fixture_chat_state() -> ChatViewState {
 
 #[test]
 fn full_chat_renders_fixtures_markdown_attachments_and_starters_with_zero_overflow() {
-    // 1. Desktop 1280x900 with real fixtures (conversation list, Markdown, attachment, forms, permissions)
+    // 1. Desktop 1280x900 with real fixtures
     let state = HostAppState {
         chat: fixture_chat_state(),
         ..HostAppState::default()
@@ -212,10 +190,14 @@ fn full_chat_renders_fixtures_markdown_attachments_and_starters_with_zero_overfl
     assert!(phone.presented("chat-mobile-sidebar-drawer").is_some());
     phone.assert_a11y_no_horizontal_overflow();
 
-    // Selecting a chat inside the mobile drawer emits SelectChat and closes the drawer
+    // Selecting another chat saves draft, clears old detail while loading, and emits SelectChat
     phone.click_by_key("chat-mobile-item-11112222333344445555666677778888");
     phone.settle(10);
     assert!(!phone.state().chat.mobile_sidebar_open);
+    assert!(
+        phone.state().chat.detail.is_none(),
+        "switching chats must clear previous detail while loading"
+    );
     assert_eq!(
         phone.state().chat.pending_actions.last(),
         Some(&ChatAction::SelectChat(
@@ -225,7 +207,7 @@ fn full_chat_renders_fixtures_markdown_attachments_and_starters_with_zero_overfl
 }
 
 #[test]
-fn cjk_ime_preedit_commit_and_send_emits_exact_utf8_and_clears_draft() {
+fn cjk_ime_preedit_commit_recoverable_send_and_clear_on_success() {
     let mut initial = HostAppState {
         locale: Locale::Zh,
         style: StyleKind::Pixel,
@@ -258,32 +240,121 @@ fn cjk_ime_preedit_commit_and_send_emits_exact_utf8_and_clears_draft() {
     h.press_key(Key::Escape);
     assert!(!h.has_focus(), "Escape must blur composer TextInputBox");
 
-    // Click Send -> emits ChatAction::SendMessage with exact UTF-8 text & uploaded attachment ID
+    // Click Send -> emits SendMessage, sets sending=true, keeps draft recoverable until confirmed
     h.click_by_key("chat-send");
+    assert!(h.state().chat.sending);
     assert_eq!(
         h.state().chat.composer.text,
-        "",
-        "sending must clear composer draft"
-    );
-    assert!(
-        h.state().chat.pending_attachments.is_empty(),
-        "sending must clear uploaded attachments"
+        "帮我安排明天的晨跑和会议",
+        "draft must stay recoverable while send is in-flight"
     );
     assert_eq!(
-        h.state().chat.pending_actions,
+        h.state_mut().chat.take_actions(),
         vec![ChatAction::SendMessage {
             chat_id: Some("abcdef0123456789abcdef0123456789".into()),
             text: "帮我安排明天的晨跑和会议".into(),
             attachment_ids: vec!["fedcba9876543210fedcba9876543210".into()],
         }]
     );
+
+    // Simulated failure preserves draft + attachments so user can retry immediately
+    h.update(|st, _| st.chat.on_send_failed("Connection interrupted."));
+    h.step_frames(2);
+    assert!(!h.state().chat.sending);
+    assert_eq!(h.state().chat.composer.text, "帮我安排明天的晨跑和会议");
+    assert_eq!(h.state().chat.pending_attachments.len(), 1);
+    assert!(h.presented("chat-composer-error").is_some());
+
+    // Retry succeeds -> clears draft and uploaded attachments
+    h.click_by_key("chat-send");
+    let _ = h.state_mut().chat.take_actions();
+    h.update(|st, _| {
+        st.chat.on_send_succeeded(&ChatRefResponse {
+            chat: "abcdef0123456789abcdef0123456789".into(),
+            queued: false,
+            position: None,
+            depth: None,
+        });
+    });
+    h.step_frames(2);
+    assert_eq!(h.state().chat.composer.text, "");
+    assert!(h.state().chat.pending_attachments.is_empty());
 }
 
 #[test]
-fn interactive_question_form_permission_and_setting_claim_emit_typed_actions() {
+fn interactive_form_permission_lock_and_chat_settings_contract() {
     let mut chat = fixture_chat_state();
-    // Replace fixture form with one exercising multi-select + tidy + rest + min_items validation
+    chat.remember_owned_turn("turn_owned");
+    let expected_page = chat.page_token.clone();
+
     if let Some(detail) = chat.detail.as_mut() {
+        detail.state = ChatRunState::Idle;
+        detail.messages.push(ChatMessage {
+            id: "action:setting:7".into(),
+            role: ChatRole::Assistant,
+            text: String::new(),
+            kind: Some(ChatMessageKind::Action),
+            language: None,
+            attachments: Vec::new(),
+            turn: None,
+            from_turn: Some("turn_owned".into()),
+            reason: None,
+            action: Some(ChatActionReceipt {
+                operation: "updated".into(),
+                target: "setting".into(),
+                setting: Some("style".into()),
+                value: Some(json!("pixel")),
+                seq: Some(7),
+                state: Some("open".into()),
+                source: None,
+                target_ref: None,
+            }),
+            at: None,
+        });
+        detail.messages.push(ChatMessage {
+            id: "action:setting:8".into(),
+            role: ChatRole::Assistant,
+            text: String::new(),
+            kind: Some(ChatMessageKind::Action),
+            language: None,
+            attachments: Vec::new(),
+            turn: None,
+            from_turn: Some("turn_owned".into()),
+            reason: None,
+            action: Some(ChatActionReceipt {
+                operation: "updated".into(),
+                target: "setting".into(),
+                setting: Some("link_phone".into()),
+                value: Some(json!("482-910")),
+                seq: Some(8),
+                state: Some("open".into()),
+                source: None,
+                target_ref: None,
+            }),
+            at: None,
+        });
+        detail.messages.push(ChatMessage {
+            id: "action:setting:9".into(),
+            role: ChatRole::Assistant,
+            text: String::new(),
+            kind: Some(ChatMessageKind::Action),
+            language: None,
+            attachments: Vec::new(),
+            turn: None,
+            from_turn: Some("turn_owned".into()),
+            reason: None,
+            action: Some(ChatActionReceipt {
+                operation: "updated".into(),
+                target: "setting".into(),
+                setting: Some("sign_out".into()),
+                value: None,
+                seq: Some(9),
+                state: Some("failed".into()),
+                source: None,
+                target_ref: None,
+            }),
+            at: None,
+        });
         detail.forms = vec![QuestionForm {
             id: "frm_evening".into(),
             title: Some("Evening wrap-up".into()),
@@ -331,12 +402,12 @@ fn interactive_question_form_permission_and_setting_claim_emit_typed_actions() {
         detail.permissions = vec![PermissionRequest {
             id: "per_cal".into(),
             action: "Add Saturday Architecture Sync to your calendar".into(),
-            resources: vec!["calendar.sqlite".into()],
+            resources: vec!["calendar.sqlite · 2026-10-10".into()],
         }];
     }
     chat.form_drafts.clear();
     if let Some(detail) = chat.detail.clone() {
-        chat.apply_detail(detail);
+        assert!(chat.set_detail(detail));
     }
 
     let initial = HostAppState {
@@ -351,24 +422,43 @@ fn interactive_question_form_permission_and_setting_claim_emit_typed_actions() {
     );
     h.settle(10);
 
-    // 1. Submitting empty QuestionForm triggers min_items validation without emitting SubmitFormReply
-    assert!(h.a11y_click("chat-q-frm_evening-submit"));
-    assert!(
-        h.state()
-            .chat
-            .form_drafts
-            .get("frm_evening")
-            .and_then(|d| d.validation_error.as_ref())
-            .is_some(),
-        "empty required multiselect must set validation_error"
+    // 1. Ordinary `style` setting has NO manual tap button (must auto-claim with tap: false),
+    //    `failed` setting has NO active claim button, while owned tap-only `link_phone` DOES.
+    assert!(h.presented("chat-setting-7-claim").is_none());
+    assert!(h.presented("chat-setting-9-claim").is_none());
+    assert!(h.presented("chat-setting-8-claim").is_some());
+
+    let auto = h.state_mut().chat.pending_auto_claims();
+    assert_eq!(
+        auto,
+        vec![ChatAction::ClaimSetting {
+            chat_id: "abcdef0123456789abcdef0123456789".into(),
+            seq: 7,
+            setting: "style".into(),
+            page: expected_page.clone(),
+            tap: false,
+        }]
     );
+
+    assert!(h.a11y_click("chat-setting-8-claim"));
+    assert_eq!(
+        h.state_mut().chat.take_actions(),
+        vec![ChatAction::ClaimSetting {
+            chat_id: "abcdef0123456789abcdef0123456789".into(),
+            seq: 8,
+            setting: "link_phone".into(),
+            page: expected_page,
+            tap: true,
+        }]
+    );
+
+    // 2. QuestionForm validation + submit + failure recovery
+    assert!(h.a11y_click("chat-q-frm_evening-submit"));
     assert!(h.state().chat.pending_actions.is_empty());
 
-    // 2. Select two options and submit -> emits SubmitFormReply with both answers
     assert!(h.a11y_click("chat-q-frm_evening-done_tasks-opt-0"));
     assert!(h.a11y_click("chat-q-frm_evening-done_tasks-opt-1"));
     assert!(h.a11y_click("chat-q-frm_evening-submit"));
-
     let form_action = h
         .state_mut()
         .chat
@@ -376,62 +466,55 @@ fn interactive_question_form_permission_and_setting_claim_emit_typed_actions() {
         .into_iter()
         .find(|a| matches!(a, ChatAction::SubmitFormReply { .. }))
         .expect("SubmitFormReply must be emitted");
-    match form_action {
-        ChatAction::SubmitFormReply {
-            chat_id,
-            request_id,
-            answers,
-        } => {
-            assert_eq!(chat_id, "abcdef0123456789abcdef0123456789");
-            assert_eq!(request_id, "frm_evening");
-            assert_eq!(answers.get("done_tasks"), Some(&json!(["pr", "stretch"])));
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
-
-    // 3. PermissionRequest: Allow once / Always allow / Deny emit exact decisions
-    assert!(h.a11y_click("chat-perm-per_cal-once"));
-    assert!(h.a11y_click("chat-perm-per_cal-always"));
-    assert!(h.a11y_click("chat-perm-per_cal-deny"));
-    let perm_actions = h.state_mut().chat.take_actions();
     assert_eq!(
-        perm_actions,
-        vec![
-            ChatAction::SubmitPermissionReply {
-                chat_id: "abcdef0123456789abcdef0123456789".into(),
-                request_id: "per_cal".into(),
-                decision: PermissionReplyDecision::Once,
-            },
-            ChatAction::SubmitPermissionReply {
-                chat_id: "abcdef0123456789abcdef0123456789".into(),
-                request_id: "per_cal".into(),
-                decision: PermissionReplyDecision::Always,
-            },
-            ChatAction::SubmitPermissionReply {
-                chat_id: "abcdef0123456789abcdef0123456789".into(),
-                request_id: "per_cal".into(),
-                decision: PermissionReplyDecision::Deny,
-            },
-        ]
+        form_action,
+        ChatAction::SubmitFormReply {
+            chat_id: "abcdef0123456789abcdef0123456789".into(),
+            request_id: "frm_evening".into(),
+            answers: [("done_tasks".into(), json!(["pr", "stretch"]))].into(),
+        }
+    );
+    // Failure unlocks form so user can resubmit
+    h.update(|st, _| st.chat.on_form_reply_failed("frm_evening", "Try again"));
+    h.step_frames(2);
+    assert!(!h.state().chat.form_drafts["frm_evening"].submitting);
+
+    // 3. PermissionRequest: ONLY Allow once & Decline (no Always), locks both buttons while in-flight
+    assert!(h.presented("chat-perm-per_cal-once").is_some());
+    assert!(h.presented("chat-perm-per_cal-reject").is_some());
+    assert!(h.presented("chat-perm-per_cal-always").is_none());
+
+    assert!(h.a11y_click("chat-perm-per_cal-once"));
+    // Second click while in-flight must be ignored (buttons disabled)
+    assert!(!h.a11y_click("chat-perm-per_cal-reject"));
+    assert_eq!(
+        h.state_mut().chat.take_actions(),
+        vec![ChatAction::SubmitPermissionReply {
+            chat_id: "abcdef0123456789abcdef0123456789".into(),
+            request_id: "per_cal".into(),
+            decision: PermissionDecision::Once,
+        }]
     );
 
-    // 4. Setting Claim card emits ClaimSetting
-    assert!(h.a11y_click("chat-setting-7-claim"));
-    let claim_actions = h.state_mut().chat.take_actions();
+    // Failure unlocks both permission buttons so Decline can now be clicked
+    h.update(|st, _| {
+        st.chat
+            .on_permission_reply_failed("per_cal", "Network timeout")
+    });
+    h.step_frames(2);
+    assert!(h.a11y_click("chat-perm-per_cal-reject"));
     assert_eq!(
-        claim_actions,
-        vec![ChatAction::ClaimSetting {
+        h.state_mut().chat.take_actions(),
+        vec![ChatAction::SubmitPermissionReply {
             chat_id: "abcdef0123456789abcdef0123456789".into(),
-            seq: 7,
-            setting: "style".into(),
-            page: "gm-page-local".into(),
-            tap: true,
+            request_id: "per_cal".into(),
+            decision: PermissionDecision::Reject,
         }]
     );
 }
 
 #[test]
-fn load_older_messages_abort_turn_and_attachments_emit_expected_actions() {
+fn pagination_limit_send_while_running_uncertain_block_and_markdown_url_policy() {
     let mut chat = fixture_chat_state();
     chat.has_more = true;
     chat.pending_attachments.push(PendingAttachment {
@@ -444,6 +527,19 @@ fn load_older_messages_abort_turn_and_attachments_emit_expected_actions() {
     });
     if let Some(d) = chat.detail.as_mut() {
         d.permissions.clear();
+        d.messages.push(ChatMessage {
+            id: "msg_links".into(),
+            role: ChatRole::Assistant,
+            text: "Check [evil](javascript:alert(1)) or [safe](https://example.com).".into(),
+            kind: None,
+            language: Some("en".into()),
+            attachments: Vec::new(),
+            turn: None,
+            from_turn: None,
+            reason: None,
+            action: None,
+            at: None,
+        });
     }
 
     let initial = HostAppState {
@@ -458,14 +554,24 @@ fn load_older_messages_abort_turn_and_attachments_emit_expected_actions() {
     );
     h.settle(8);
 
-    // 1. Load older messages
+    // 1. Load older messages steps limit from 100 -> 200; failure re-enables; MAX_CHAT_LIMIT hides it
     assert!(h.a11y_click("chat-load-older"));
     assert_eq!(
         h.state_mut().chat.take_actions(),
         vec![ChatAction::LoadOlderMessages {
             chat_id: "abcdef0123456789abcdef0123456789".into(),
-            before: Some("msg_1".into()),
+            limit: 200,
         }]
+    );
+    h.update(|st, _| st.chat.on_load_older_failed("Temporary error"));
+    h.step_frames(2);
+    assert!(!h.state().chat.loading_older);
+
+    h.update(|st, _| st.chat.history_limit = MAX_CHAT_LIMIT);
+    h.step_frames(2);
+    assert!(
+        h.presented("chat-load-older").is_none(),
+        "Load older messages button must hide once at MAX_CHAT_LIMIT"
     );
 
     // 2. Request file picker + remove pending attachment
@@ -478,40 +584,57 @@ fn load_older_messages_abort_turn_and_attachments_emit_expected_actions() {
             ChatAction::RemoveAttachment("att_demo".into()),
         ]
     );
-    assert!(h.state().chat.pending_attachments.is_empty());
 
-    // 3. Running turn switches composer Send -> Stop and emits AbortTurn
+    // 3. Send stays enabled while reply is Running (interrupts cleanly on server; no dead Stop)
     h.update(|st, _| {
         st.chat.turn_status = ChatTurnStatus::Running {
             label: Some("Updating calendar…".into()),
         };
+        st.chat.composer = TextEdit::new("Actually make it 10am");
     });
     h.step_frames(2);
-    assert!(h.presented("chat-stop").is_some());
-    assert!(h.presented("chat-streaming-indicator").is_some());
-    assert!(h.a11y_click("chat-stop"));
+    assert!(h.presented("chat-stop").is_none());
+    assert!(h.presented("chat-send").is_some());
+    assert!(h.state().chat.can_send());
+    assert!(h.a11y_click("chat-send"));
     assert_eq!(
         h.state_mut().chat.take_actions(),
-        vec![ChatAction::AbortTurn {
-            chat_id: "abcdef0123456789abcdef0123456789".into(),
+        vec![ChatAction::SendMessage {
+            chat_id: Some("abcdef0123456789abcdef0123456789".into()),
+            text: "Actually make it 10am".into(),
+            attachment_ids: Vec::new(),
         }]
     );
 
-    // 4. Queued HTTP 202 receipt renders queued banner
+    // 4. Uncertain renders calm neutral status (not red error) and blocks Send
     h.update(|st, _| {
-        st.chat.apply_send_receipt(&ChatRefResponse {
-            chat: "abcdef0123456789abcdef0123456789".into(),
-            queued: true,
-            position: Some(1),
-            depth: Some(2),
-        });
+        st.chat.sending = false;
+        st.chat.turn_status = ChatTurnStatus::Uncertain { label: None };
     });
     h.step_frames(2);
-    assert!(h.presented("chat-queued-banner").is_some());
+    assert!(h.presented("chat-uncertain-status").is_some());
+    assert!(h.presented("chat-turn-error").is_none());
+    assert!(!h.state().chat.can_send());
+
+    // 5. Clicking javascript: link in Markdown emits ZERO OpenExternalUrl actions
+    h.click_by_name("evil");
+    assert!(
+        !h.state()
+            .chat
+            .pending_actions
+            .iter()
+            .any(|a| matches!(a, ChatAction::OpenExternalUrl(_))),
+        "javascript: link must never emit OpenExternalUrl"
+    );
+    h.click_by_name("safe");
+    assert_eq!(
+        h.state().chat.pending_actions.last(),
+        Some(&ChatAction::OpenExternalUrl("https://example.com".into()))
+    );
 }
 
 #[test]
-fn floating_quick_chat_drawer_opens_traps_focus_and_closes_on_escape() {
+fn floating_quick_chat_focus_trap_escape_and_short_viewport_safety() {
     let mut chat = fixture_chat_state();
     chat.quick_chat_open = false;
     chat.quick_chat_unread = true;
@@ -542,12 +665,10 @@ fn floating_quick_chat_drawer_opens_traps_focus_and_closes_on_escape() {
     );
     h.settle(10);
 
-    // Launcher is visible and unread dot is shown; drawer is initially closed.
     assert!(h.presented("quick-chat-launcher").is_some());
     assert!(h.presented("quick-chat-dot").is_some());
     assert!(h.presented("quick-chat-drawer").is_none());
 
-    // Open Quick Chat drawer via launcher
     h.click_by_key("quick-chat-launcher");
     h.settle(10);
     assert!(h.state().chat.quick_chat_open);
@@ -555,12 +676,26 @@ fn floating_quick_chat_drawer_opens_traps_focus_and_closes_on_escape() {
     assert!(h.presented("quick-chat-drawer").is_some());
     h.assert_a11y_no_horizontal_overflow();
 
-    // Focus trap: background button must be inert while modal Quick Chat drawer is open!
+    // Phone touch target check: Close, New, Attach, Send >= 44pt height
+    for key in [
+        "quick-chat-drawer-close",
+        "qc-new-btn",
+        "qc-attach",
+        "qc-send",
+    ] {
+        let (rect, _) = h
+            .presented(key)
+            .unwrap_or_else(|| panic!("expected {key} to be presented"));
+        assert!(
+            rect[3] >= 43.5,
+            "phone touch target {key} should be >= 44pt tall, got {}",
+            rect[3]
+        );
+    }
+
+    // Focus trap: background button must be inert while modal drawer is open
     let bg_before = h.state().background_clicks;
-    assert!(
-        !h.a11y_click("host-bg-btn"),
-        "background host button must be inert while Quick Chat modal drawer is open"
-    );
+    assert!(!h.a11y_click("host-bg-btn"));
     assert_eq!(h.state().background_clicks, bg_before);
 
     // Collapsible activity pill toggles detail inside drawer
@@ -577,10 +712,53 @@ fn floating_quick_chat_drawer_opens_traps_focus_and_closes_on_escape() {
         h.state().chat.pending_actions.last(),
         Some(&ChatAction::CloseQuickChat)
     );
+
+    // Short viewports (844x390 landscape & 390x480 keyboard-open): composer MUST stay inside viewport
+    for (label, size) in [
+        ("landscape-844x390", (844.0, 390.0)),
+        ("keyboard-390x480", (390.0, 480.0)),
+    ] {
+        let mut short_chat = fixture_chat_state();
+        short_chat.quick_chat_open = true;
+        let st = HostAppState {
+            style: StyleKind::Soft,
+            night: NightScheme::Starry,
+            is_night: true,
+            locale: Locale::En,
+            chat: short_chat,
+            show_quick_chat: true,
+            ..HostAppState::default()
+        };
+        let mut sh = UiTestHarness::layout_only(
+            build_app(st, size),
+            HarnessConfig::default()
+                .size(size.0, size.1)
+                .dark(true)
+                .reduced_motion(true),
+        );
+        sh.settle(10);
+        sh.assert_a11y_no_horizontal_overflow();
+        let (input_rect, _) = sh
+            .presented("qc-input")
+            .unwrap_or_else(|| panic!("{label}: qc-input must be presented"));
+        let (send_rect, _) = sh
+            .presented("qc-send")
+            .unwrap_or_else(|| panic!("{label}: qc-send must be presented"));
+        assert!(
+            input_rect[1] >= 0.0 && input_rect[1] + input_rect[3] <= size.1 + 1.5,
+            "{label}: qc-input overflows vertically (rect={input_rect:?}, vh={})",
+            size.1
+        );
+        assert!(
+            send_rect[1] >= 0.0 && send_rect[1] + send_rect[3] <= size.1 + 1.5,
+            "{label}: qc-send overflows vertically (rect={send_rect:?}, vh={})",
+            size.1
+        );
+    }
 }
 
 #[test]
-fn theme_sweep_soft_morning_en_pixel_grass_zh_and_soft_starry_en() {
+fn theme_sweep_soft_morning_en_pixel_grass_zh_soft_starry_and_pixel_night() {
     let cases = [
         (
             "soft-morning-en",
@@ -599,6 +777,16 @@ fn theme_sweep_soft_morning_en_pixel_grass_zh_and_soft_starry_en() {
             NightScheme::GrassBlock,
             false,
             Locale::Zh,
+            (1280.0, 900.0),
+            false,
+        ),
+        (
+            "pixel-night-en",
+            StyleKind::Pixel,
+            DayScheme::GrassBlock,
+            NightScheme::GrassBlock,
+            true,
+            Locale::En,
             (1280.0, 900.0),
             false,
         ),

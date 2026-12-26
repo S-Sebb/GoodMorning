@@ -1,17 +1,23 @@
-//! Floating Quick Chat launcher & upward-popping `DrawerSheet` (`gm_chat::quick_chat`).
+//! Floating Quick Chat launcher & upward-popping modal drawer (`gm_chat::quick_chat`).
 //!
 //! Designed to overlay cleanly on top of Briefing, Schedule, Letters, or About Me screens so users
 //! can ask their secretary, answer questions/permissions, or send quick updates without leaving
-//! their current screen.
+//! their current screen. Features:
+//! - Single merged compact header row (avatar + title + New + Close),
+//! - `>= 44pt` touch targets on phone viewports (`vw < 600pt`),
+//! - Short-viewport safe layout (`844x390` landscape and `390x480` keyboard-open) keeping the
+//!   composer inside the viewport at all times,
+//! - True Rune `modal(true, ...)` focus trap, Escape/outside-click dismiss, `focus_return`, and
+//!   `motion::drawer_rise` spring animation.
 
 use gm_ui::assets::AssetRegistry;
 use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, attach_notched_frame,
+    ActionChip, Badge, BadgeTone, ButtonKind, TactileButton, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, TextEdit, col, el, row, text};
+use rune::{Cursor, El, TextEdit, col, el, row, spacer, text};
 
 use crate::composer::{ComposerProps, composer_bar};
 use crate::state::{ChatAction, ChatViewState};
@@ -190,9 +196,9 @@ where
         .child(button)
 }
 
-/// Renders the open Floating Quick Chat [`DrawerSheet`] (`modal(true, ...)` + `drawer_rise`
-/// upward spring-pop) containing compact transcript, action chips, interactive question &
-/// permission cards, and composer bar.
+/// Renders the open Floating Quick Chat modal drawer (`modal(true, ...)` + `drawer_rise`) with a
+/// single merged compact header row (avatar + title + New + Close), `>= 44pt` phone touch targets,
+/// short-viewport safe transcript sizing, action chips, interactive cards, and composer bar.
 pub fn quick_chat_drawer<S, L, E>(
     chat: &ChatViewState,
     props: QuickChatView<'_>,
@@ -207,70 +213,111 @@ where
     let t = props.theme;
     let l = props.locale;
     let (vw, vh) = props.viewport;
-    let drawer_max_w = (vw - 32.0).clamp(260.0, 460.0);
+    let is_phone = vw < 600.0;
+    let is_short = vh < 560.0;
+
+    let outer_pad = if is_short { 8.0 } else { 14.0 };
+    let panel_pad = if is_short { 12.0 } else { 14.0 };
+    let drawer_max_w = (vw - outer_pad * 2.0).clamp(260.0, 460.0);
+    let drawer_max_h = (vh - outer_pad * 2.0).max(200.0);
+
     let has_messages = chat.detail.as_ref().is_some_and(|d| {
         !d.messages.is_empty() || !d.forms.is_empty() || !d.permissions.is_empty()
     });
+    let show_quick_chips = has_messages && !is_short;
 
-    // Reserve clean vertical budget for DrawerSheet chrome, subheader, action chips, and composer.
-    let transcript_max_h = (vh * 0.44).clamp(160.0, 360.0);
+    // Reserve exact vertical space for merged header + composer (+ optional chips + attachments)
+    // so the composer NEVER overflows below the viewport even on 844x390 or 390x480 screens.
+    let header_h = if is_phone { 48.0 } else { 40.0 };
+    let composer_h = if is_phone { 62.0 } else { 58.0 }
+        + if chat.pending_attachments.is_empty() {
+            0.0
+        } else {
+            54.0
+        };
+    let chips_h = if show_quick_chips { 54.0 } else { 0.0 };
+    let chrome_overhead =
+        outer_pad * 2.0 + panel_pad * 2.0 + header_h + composer_h + chips_h + 44.0;
+    let transcript_max_h = (vh - chrome_overhead).clamp(64.0, 360.0);
 
     let sec_name = chat.secretary_display_name(l);
     let title = chat.active_title(l);
+    let status_sub = if chat.turn_status.is_busy() {
+        format!("{sec_name} · {}", l.pick("Working…", "正在处理…"))
+    } else if chat.turn_status.is_waiting() {
+        format!("{sec_name} · {}", l.pick("Needs reply", "等待回复"))
+    } else {
+        sec_name
+    };
 
     let lens_new = lens.clone();
     let emit_new = emit.clone();
-    let subheader = row()
-        .key("qc-subheader")
+    let new_btn = TactileButton::new("qc-new-btn", l.pick("New", "新建"), t, l)
+        .kind(ButtonKind::Compact)
+        .reduced_motion(props.reduced_motion)
+        .build(move |s: &mut S| {
+            lens_new(s).start_new_chat();
+            emit_new(s, ChatAction::StartNewChat);
+        });
+    let new_btn = if is_phone {
+        new_btn.min_h(44.0)
+    } else {
+        new_btn
+    };
+
+    let lens_close_btn = lens.clone();
+    let emit_close_btn = emit.clone();
+    let close_lbl = l.pick("Close", "关闭");
+    let close_btn = TactileButton::new("quick-chat-drawer-close", close_lbl, t, l)
+        .kind(ButtonKind::Compact)
+        .reduced_motion(props.reduced_motion)
+        .build(move |s: &mut S| {
+            lens_close_btn(s).quick_chat_open = false;
+            emit_close_btn(s, ChatAction::CloseQuickChat);
+        });
+    let close_btn = if is_phone {
+        close_btn.min_h(44.0)
+    } else {
+        close_btn
+    };
+
+    // Single merged header row: Avatar + Title/Secretary + Offline badge + New + Close
+    let mut header = row()
+        .key("qc-header")
         .w_full()
         .min_w(0.0)
         .items_center()
         .gap(8.0)
-        .child(secretary_avatar(chat, t, l, props.assets, 30.0))
+        .child(secretary_avatar(chat, t, l, props.assets, 34.0))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
                 .child(
-                    text(sec_name)
-                        .font(t.font_body_strong())
+                    text(title.clone())
+                        .font(t.font_heading(l, 15.5))
                         .color(t.ink)
                         .wrap(),
                 )
-                .child(
-                    text(if chat.turn_status.is_busy() {
-                        l.pick("Working…", "正在处理…")
-                    } else if chat.turn_status.is_waiting() {
-                        l.pick("Waiting for your answer", "等待你的回复")
-                    } else {
-                        l.pick("Quick chat", "快捷对话")
-                    })
-                    .font(t.font_caption())
-                    .color(t.muted),
-                ),
-        )
-        .child(if !chat.list.connected {
+                .child(text(status_sub).font(t.font_caption()).color(t.muted)),
+        );
+
+    if !chat.list.connected {
+        header = header.child(
             Badge::new(l.pick("Offline", "离线"), t, l)
                 .tone(BadgeTone::Danger)
-                .build()
-        } else {
-            el()
-        })
-        .child(
-            TactileButton::new("qc-new-btn", l.pick("New", "新建"), t, l)
-                .kind(ButtonKind::Compact)
-                .reduced_motion(props.reduced_motion)
-                .build(move |s: &mut S| {
-                    lens_new(s).reset_to_new_chat();
-                    emit_new(s, ChatAction::StartNewChat);
-                }),
+                .build(),
         );
+    }
+
+    header = header.child(new_btn).child(close_btn);
 
     let transcript_well = col()
         .key("qc-transcript-well")
         .w_full()
         .min_w(0.0)
+        .min_h(0.0)
         .fill(t.canvas_alt)
         .border(
             if t.is_pixel() { t.pixel_unit } else { 1.0 },
@@ -292,17 +339,20 @@ where
             emit.clone(),
         ));
 
-    let mut body = col()
-        .key("qc-drawer-body")
+    let mut panel_inner = col()
+        .key("drawer-content")
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
-        .child(subheader)
+        .min_h(0.0)
+        .gap(if is_short { 8.0 } else { 10.0 })
+        .mount_whole()
+        .instant_changes()
+        .child(header)
+        .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
         .child(transcript_well);
 
-    // Show quick suggested ActionChips above composer when a conversation is active
-    // (empty conversations already display starter chips inside the empty-state greeting).
-    if has_messages {
+    // Compact horizontal suggestion chips when vertical height permits
+    if show_quick_chips {
         let starters = chat.effective_starters(l);
         if !starters.is_empty() {
             let mut chip_row = row()
@@ -311,29 +361,29 @@ where
                 .min_w(0.0)
                 .flex_wrap()
                 .gap(6.0);
-            for (idx, prompt) in starters.iter().take(3).enumerate() {
+            for (idx, prompt) in starters.iter().take(2).enumerate() {
                 let chip_key = format!("qc-chip-{idx}");
                 let prompt_owned = prompt.clone();
                 let lens_chip = lens.clone();
-                chip_row = chip_row.child(
-                    ActionChip::new(&chip_key, prompt, t, l)
-                        .reduced_motion(props.reduced_motion)
-                        .build(move |s: &mut S| {
-                            let st = lens_chip(s);
-                            st.composer = TextEdit::new(prompt_owned.clone());
-                            st.error_banner = None;
-                        }),
-                );
+                let chip = ActionChip::new(&chip_key, prompt, t, l)
+                    .reduced_motion(props.reduced_motion)
+                    .build(move |s: &mut S| {
+                        let st = lens_chip(s);
+                        st.composer = TextEdit::new(prompt_owned.clone());
+                        st.error_banner = None;
+                    });
+                chip_row = chip_row.child(if is_phone { chip.min_h(44.0) } else { chip });
             }
-            body = body.child(chip_row);
+            panel_inner = panel_inner.child(chip_row);
         }
     }
 
-    body = body.child(composer_bar(
+    panel_inner = panel_inner.child(composer_bar(
         chat,
         ComposerProps {
             key_prefix: "qc",
             compact: true,
+            touch_friendly: is_phone,
             reduced_motion: props.reduced_motion,
             locale: l,
             theme: t,
@@ -342,24 +392,82 @@ where
         emit.clone(),
     ));
 
-    let lens_close = lens;
-    let emit_close = emit;
-    DrawerSheet::new("quick-chat-drawer", &title, t, l)
+    let lens_modal = lens;
+    let emit_modal = emit;
+    let mut panel_base = col()
+        .key("quick-chat-drawer")
+        .role("dialog")
+        .label(title)
+        .modal(true, move |s: &mut S| {
+            lens_modal(s).quick_chat_open = false;
+            emit_modal(s, ChatAction::CloseQuickChat);
+        })
         .focus_return("quick-chat-launcher")
+        .w_full()
         .max_w(drawer_max_w)
-        .reduced_motion(props.reduced_motion)
-        .build(
-            move |s: &mut S| {
-                lens_close(s).quick_chat_open = false;
-                emit_close(s, ChatAction::CloseQuickChat);
-            },
-            body,
+        .max_h(drawer_max_h);
+    if props.reduced_motion {
+        panel_base = panel_base.mount_whole().instant_changes();
+    }
+
+    let panel = match t.style {
+        StyleKind::Soft => panel_base
+            .padding(panel_pad)
+            .fill(t.surface_elevated)
+            .border(1.0, t.line)
+            .radius(t.card_radius + 4.0)
+            .box_shadow(t.card_shadow())
+            .child(panel_inner),
+        StyleKind::Pixel => attach_notched_frame(
+            panel_base.padding(panel_pad + t.pixel_unit),
+            t.surface_elevated,
+            t.bevel_high,
+            t.bevel_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            true,
+        )
+        .child(panel_inner),
+    };
+
+    let mut overlay = el()
+        .key("quick-chat-drawer-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .transition(motion::drawer_rise(props.reduced_motion));
+    if props.reduced_motion {
+        overlay = overlay.mount_whole().instant_changes();
+    } else {
+        overlay = overlay
+            .animated_changes()
+            .transition_motion(motion::POP, motion::EXIT_TWEEN);
+    }
+
+    overlay
+        .child(
+            el().key("quick-chat-drawer-scrim")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(t.scrim)
+                .mount_whole()
+                .instant_changes(),
+        )
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .padding(outer_pad)
+                .items_center()
+                .mount_whole()
+                .instant_changes()
+                .child(spacer())
+                .child(panel),
         )
 }
 
 /// Renders the complete Floating Quick Chat overlay layer: always pins the floating launcher in
-/// the bottom-right corner and mounts the modal [`DrawerSheet`] above it when `quick_chat_open`
-/// is true (preserving focus return to the launcher on Escape or outside click).
+/// the bottom-right corner and mounts the modal drawer above it when `quick_chat_open` is true
+/// (preserving focus return to the launcher on Escape or outside click).
 pub fn quick_chat_overlay<S, L, E>(
     chat: &ChatViewState,
     props: QuickChatView<'_>,
