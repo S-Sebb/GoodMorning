@@ -47,7 +47,16 @@ from goodmorning.briefings.briefing_web import (
 )
 from goodmorning.runtime_files import atomic_text, profile_fields, runtime_lock
 
-from . import about_me, app_briefings, ideas, letters, quick_chat, schedule, ui_json
+from . import (
+    about_me,
+    app_briefings,
+    ideas,
+    letters,
+    quick_chat,
+    rune_app,
+    schedule,
+    ui_json,
+)
 from . import color_schemes as site_colors
 from . import language as ui
 from . import location as site_location
@@ -2181,6 +2190,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             vary=None,
             owner=None,
             etag=None,
+            csp=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict):
@@ -2256,7 +2266,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             image_sources = "'self' blob: data:" if previews else "'self' data:"
             self.send_header(
                 "Content-Security-Policy",
-                f"default-src 'none'; style-src 'self'; script-src 'self'; img-src {image_sources}; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                csp
+                or f"default-src 'none'; style-src 'self'; script-src 'self'; img-src {image_sources}; font-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             )
             self.end_headers()
             if self.command != "HEAD" and status != 304:
@@ -2294,6 +2305,39 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             try:
                 self.select_language()
                 self.select_color_schemes()
+                rune_asset = rune_app.RUNE_APP_ROUTE.fullmatch(path)
+                if rune_asset:
+                    found = rune_app.read_static_asset(rune_asset[1])
+                    if found is None:
+                        return self.respond({"error": "Not found"}, 404)
+                    data, mime, is_immutable = found
+                    return self.respond(
+                        data,
+                        content_type=mime,
+                        compress=True,
+                        cache="public, max-age=31536000, immutable"
+                        if is_immutable
+                        else "no-cache",
+                    )
+                if (
+                    rune_app.RUNE_PAGE_ROUTES.fullmatch(path)
+                    and rune_app.wants_rune_ui(parsed.query)
+                    and not (
+                        path.startswith("/offline/")
+                        and ui_json.wants_json(parsed.query, self.headers)
+                    )
+                ):
+                    is_offline = path.startswith("/offline/")
+                    return self.respond(
+                        rune_app.render_shell(
+                            app.csrf,
+                            ui.current(),
+                            appearance=site_colors.current(),
+                            is_offline=is_offline,
+                        ),
+                        content_type="text/html; charset=utf-8",
+                        csp=rune_app.RUNE_SHELL_CSP,
+                    )
                 if path == "/api/language":
                     return self.respond({"language": ui.current()})
                 if path == "/api/model":

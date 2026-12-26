@@ -1,0 +1,67 @@
+[package]
+name = "gm_web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GoodMorning live Web WASM host (`wasm32-unknown-unknown`, zero JSPI, zero wgsl-compiler)"
+
+[lib]
+name = "gm_web"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+
+[dependencies]
+gm_app = { path = "../gm_app", default-features = false }
+gm_briefing = { path = "../gm_briefing", default-features = false }
+gm_chat = { path = "../gm_chat", default-features = false }
+gm_core = { path = "../gm_core" }
+gm_schedule = { path = "../gm_schedule", default-features = false }
+gm_ui = { path = "../gm_ui", default-features = false }
+rune = { workspace = true, features = [
+    "full-runtime",
+    "a11y-tree",
+    "text-full",
+    "text-edit",
+    "woff2",
+    "cpu-boot",
+    "partial-damage",
+    "retained-paint",
+    "uber-shaders",
+    "layer-effects",
+    "png",
+    "webp",
+    "animated",
+    "svg",
+    "json",
+] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { workspace = true, features = ["web-browser"] }
+wasm-bindgen = "=0.2.129"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "File",
+    "Headers",
+    "History",
+    "HtmlDocument",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Location",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Storage",
+    "Url",
+    "UrlSearchParams",
+    "Window",
+] }
