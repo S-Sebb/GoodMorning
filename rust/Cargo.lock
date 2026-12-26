@@ -45,6 +45,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gm_briefing"
+version = "0.1.0"
+dependencies = [
+ "gm_core",
+ "gm_ui",
+ "rune",
+ "rune-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "gm_chat"
 version = "0.1.0"
 dependencies = [
