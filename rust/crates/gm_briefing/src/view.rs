@@ -1,35 +1,45 @@
 //! Top-level responsive Morning/Evening/Live/Offline Briefing view (`gm_briefing::view`).
 //!
-//! Includes:
-//! - Atmospheric GoodMorning scene backdrops (`MorningSky` clouds, `Starry`, `GrassBlock`, `Picnic`, etc.),
-//! - Scroll-driven hairline reading progress bar (hidden when at top / non-scrollable),
-//! - Desk scene 54-frame APNG hero (paused under `prefers_reduced_motion`), compact 1-row 7-col
-//!   phone week strip, uniform header controls,
-//! - Read-only Offline snapshot banner (`saved_day_label` + `saved_time`, zero mutating controls),
-//! - Waiting Room & Live Progressive Preview (queued position pill, scaled `0..100` `job.progress`,
-//!   section plan chips, `inline_reveal`, plus generation-time `job.forms` & `job.permissions`),
-//! - Balanced Equal-Height Bento Grid (`>= 840pt` 2-column paired bands, `< 840pt` 1-column mobile),
-//! - Floating/Header Section Picker (`DrawerSheet` with `modal(true, ...)` + `Escape` dismiss,
-//!   hidden when `< 2` sections, with generous bottom clearance on phones).
+//! Authentic GoodMorning personal-secretary layout matching `assets/readme/morning-mobile.png`,
+//! `assets/readme/evening.png`, `assets/readme/weather.png`, `assets/readme/tasks.png`,
+//! `assets/readme/news.png`, and `assets/readme/stocks.png`:
+//! - Full-bleed atmospheric `scene_backdrop` across all 12 Day & Night color schemes,
+//! - Floating row of cozy `Saved` day tiles above the hero with perched `Today` pill (compact
+//!   1-row 7-col strip on phones),
+//! - Open-air scenic Hero directly on the sky/night backdrop: frameless 54-frame desk secretary
+//!   APNG with soft lamp/sky vignette, editorial serif greeting, `SpeechBubbleCard` with upward
+//!   pointer holding the `Lora` italic opening line, and `HeroSkyEmblem` (sun-behind-cloud /
+//!   crescent moon + twinkling stars),
+//! - Cute icon section anchor pills (`DeskIcon` in Soft / `GenIcon` in Pixel) + subtle secondary
+//!   `Regenerate` / `Sections` controls,
+//! - Editorial section cards using `EditorialSectionHeader` (`(01)` circular badge + warm serif
+//!   title + pastel-tinted right icon tile),
+//! - Floating bottom-right `QuickChatPill` with smiling cropped `SecretaryAvatar` portrait (hidden
+//!   when Offline; circular portrait on phones paired with bottom-left `Sections` FAB).
 
 use gm_core::appearance::{EditionKind, Locale};
 use gm_core::briefing::{
     BriefingJob, BriefingSection, PreviewPlanItem, SectionLayoutHint, WeekDayChip,
 };
-use gm_ui::assets::{self, AssetRegistry};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, SecretaryAvatar};
 use gm_ui::motion;
-use gm_ui::theme::{SceneKind, Theme};
+use gm_ui::theme::{StyleKind, Theme, rgb_hex};
 use gm_ui::widgets::{
-    Badge, BadgeTone, BentoCard, ButtonKind, DrawerSheet, EmptyState, FilterPill, LoadingSkeleton,
-    ProgressBar, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
+    Badge, BadgeTone, ButtonKind, DrawerSheet, EditorialSectionHeader, EmptyState, HeroSkyEmblem,
+    LoadingSkeleton, PortraitAvatar, ProgressBar, QuickChatPill, SectionHeaderIcon,
+    SpeechBubbleCard, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
+    attach_flat_notched_frame, attach_notched_frame, scene_backdrop,
 };
+use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, Cx, El, ImageFilter, ScrollPos, ScrollSpec, SurfaceFit, col, el, row, text,
+    Color, Cursor, Cx, El, ScrollPos, ScrollSpec, Shape, SurfaceFit, canvas_with, col, el, row,
+    spacer, text,
 };
 
-use crate::blocks::render_section_blocks;
+use crate::blocks::{render_commentary_note, render_section_blocks};
 use crate::checkin::{render_checkin_card, render_job_form_card, render_permission_card};
 use crate::state::{BriefingAction, BriefingSource, BriefingViewState, tr, tr_args, tr_or};
+use crate::weather_chart::WEATHER_GRID_BREAKPOINT;
 
 /// Breakpoint (logical points) separating 2-column desktop bento bands from 1-column mobile layout.
 pub const DESKTOP_BREAKPOINT: f32 = 840.0;
@@ -70,6 +80,91 @@ fn compact_day_parts(chip: &WeekDayChip) -> (String, String) {
     (chip.label.clone(), day_num)
 }
 
+/// Maps a briefing section to its cute GoodMorning `(DeskIcon, GenIcon, tint)` tuple.
+fn section_icon_spec(
+    section: &BriefingSection,
+    theme: &Theme,
+) -> (Option<DeskIcon>, GenIcon, Color) {
+    let tints = theme.section_tints;
+    match section.section_type.as_str() {
+        "weather" => (Some(DeskIcon::Morning), GenIcon::Weather, tints.weather),
+        "news" => (None, GenIcon::News, tints.news),
+        "schedule" => (Some(DeskIcon::Schedule), GenIcon::Schedule, tints.schedule),
+        "tasks" | "nice-to-do" => (Some(DeskIcon::Done), GenIcon::Tasks, tints.tasks),
+        "stocks" => (Some(DeskIcon::Stocks), GenIcon::Stocks, tints.other),
+        "celebration" => (Some(DeskIcon::Gift), GenIcon::Today, tints.weather),
+        "letter" | "letters" => (Some(DeskIcon::Letters), GenIcon::Letter, tints.other),
+        "episodes" | "anime" => (Some(DeskIcon::Tv), GenIcon::Anime, tints.other),
+        "deals" | "games" => (Some(DeskIcon::Tag), GenIcon::Games, tints.coral),
+        "attention" | "decisions" | "reminders" => {
+            (Some(DeskIcon::Idea), GenIcon::Attention, tints.attention)
+        }
+        "today" => (
+            Some(if theme.is_night {
+                DeskIcon::Evening
+            } else {
+                DeskIcon::Morning
+            }),
+            GenIcon::Today,
+            tints.weather,
+        ),
+        _ => match section.icon.as_str() {
+            "gift" => (Some(DeskIcon::Gift), GenIcon::Today, tints.weather),
+            "morning" => (Some(DeskIcon::Morning), GenIcon::Weather, tints.weather),
+            "evening" => (Some(DeskIcon::Evening), GenIcon::DeskEvening, tints.other),
+            "schedule" => (Some(DeskIcon::Schedule), GenIcon::Schedule, tints.schedule),
+            "habit" | "done" => (Some(DeskIcon::Done), GenIcon::Tasks, tints.tasks),
+            "notifications" | "idea" => (Some(DeskIcon::Idea), GenIcon::Attention, tints.attention),
+            "letters" => (Some(DeskIcon::Letters), GenIcon::Letter, tints.other),
+            "stocks" => (Some(DeskIcon::Stocks), GenIcon::Stocks, tints.other),
+            "tv" => (Some(DeskIcon::Tv), GenIcon::Anime, tints.other),
+            "tag" => (Some(DeskIcon::Tag), GenIcon::Games, tints.coral),
+            _ => (
+                Some(DeskIcon::Secretary),
+                GenIcon::ActivityDesk,
+                tints.other,
+            ),
+        },
+    }
+}
+
+/// Resolves the right-hand [`SectionHeaderIcon`] for a section, preferring kawaii pixel `GenIcon`
+/// in Pixel mode and `DeskIcon` (or `GenIcon::News` for News) in Soft mode.
+fn resolve_section_header_icon<'a>(
+    section: &BriefingSection,
+    assets: Option<&'a AssetRegistry>,
+    theme: &Theme,
+) -> (Option<SectionHeaderIcon<'a>>, Color) {
+    let (desk_opt, gen_icon, tint) = section_icon_spec(section, theme);
+    let icon = assets.map(|reg| {
+        if theme.is_pixel() {
+            SectionHeaderIcon::Gen(reg.gen_icon(gen_icon))
+        } else if let Some(desk) = desk_opt {
+            SectionHeaderIcon::Desk(reg.desk_icon(desk))
+        } else {
+            SectionHeaderIcon::Gen(reg.gen_icon(gen_icon))
+        }
+    });
+    (icon, tint)
+}
+
+/// Renders a tiny cute section icon (`16×16pt`) for hero section anchor pills.
+fn render_anchor_pill_icon(
+    section: &BriefingSection,
+    assets: Option<&AssetRegistry>,
+    theme: &Theme,
+) -> Option<El> {
+    let reg = assets?;
+    let (desk_opt, gen_icon, _) = section_icon_spec(section, theme);
+    if theme.is_pixel() {
+        Some(assets::gen_icon_el(reg, gen_icon, 16.0))
+    } else if let Some(desk) = desk_opt {
+        Some(assets::desk_icon_el(reg, desk, 16.0))
+    } else {
+        Some(assets::gen_icon_el(reg, gen_icon, 16.0))
+    }
+}
+
 /// Renders the complete Morning, Evening, Live Preview, Waiting Room, or Offline Briefing view.
 pub fn briefing_view<S: 'static>(
     state: &BriefingViewState,
@@ -80,6 +175,7 @@ pub fn briefing_view<S: 'static>(
 ) -> El {
     let (vw, _vh) = cx.window_size();
     let is_desktop = vw >= DESKTOP_BREAKPOINT;
+    let wide_weather = vw >= WEATHER_GRID_BREAKPOINT;
     let reduced_motion = state
         .reduced_motion_override
         .unwrap_or_else(|| cx.is_reduced_motion());
@@ -88,6 +184,7 @@ pub fn briefing_view<S: 'static>(
     let ui_locale = state.ui_locale();
     let sections = state.sections();
     let show_section_picker = sections.len() >= 2;
+    let is_offline = state.is_offline();
 
     if reduced_motion && let Some(reg) = assets {
         reg.desk_anim.pause();
@@ -98,7 +195,7 @@ pub fn briefing_view<S: 'static>(
     cx.press_on_return();
 
     // Main vertical document content inside scroll pane
-    let page_pad = if is_desktop { 22.0 } else { 12.0 };
+    let page_pad = if is_desktop { 28.0 } else { 14.0 };
     let mut doc = col()
         .key("briefing-doc")
         .w_full()
@@ -106,8 +203,8 @@ pub fn briefing_view<S: 'static>(
         .min_w(0.0)
         .pl(page_pad)
         .pr(if is_desktop { page_pad } else { 18.0 })
-        .py(if is_desktop { 14.0 } else { 12.0 })
-        .gap(if is_desktop { 14.0 } else { 12.0 });
+        .py(if is_desktop { 18.0 } else { 14.0 })
+        .gap(if is_desktop { 18.0 } else { 14.0 });
 
     // 1. Offline Snapshot Read-Only Banner (zero mutating controls anywhere when offline!)
     if let BriefingSource::Offline(snap) = &state.source {
@@ -135,13 +232,28 @@ pub fn briefing_view<S: 'static>(
         );
     }
 
-    // 3. Header & Desk Scene Hero + Week-day Switcher + Action Bar
+    // 3. Floating `Saved` Day Tiles Strip ABOVE the Hero (online only; perched `Today` pill!)
+    let week_days = state.week_days();
+    if !week_days.is_empty() && !is_offline {
+        doc = doc.child(render_floating_day_tiles(
+            week_days,
+            state.edition_kind(),
+            is_desktop,
+            &theme,
+            locale,
+            ui_locale,
+            reduced_motion,
+            on_action.clone(),
+        ));
+    }
+
+    // 4. Open-Air Scenic Hero + Cute Icon Section Anchor Pills (NO white box trapping the hero!)
     let waiting_room_shown = matches!(
         &state.source,
         BriefingSource::WaitingRoom { .. } | BriefingSource::LivePreview(_)
     ) || matches!(&state.source, BriefingSource::Edition(ed) if ed.missing && sections.is_empty());
 
-    doc = doc.child(render_hero_card(
+    doc = doc.child(render_open_air_hero(
         state,
         assets,
         &theme,
@@ -153,7 +265,7 @@ pub fn briefing_view<S: 'static>(
         on_action.clone(),
     ));
 
-    // 4. Waiting Room / Live Preview Status Strip / Error Banner
+    // 5. Waiting Room / Live Preview Status Strip / Error Banner
     match &state.source {
         BriefingSource::Error {
             kind,
@@ -232,7 +344,7 @@ pub fn briefing_view<S: 'static>(
         _ => {}
     }
 
-    // 5. Active Evening Check-in Form (when online & active)
+    // 6. Active Evening Check-in Form (when online & active)
     if let Some(checkin) = state.active_checkin() {
         doc = doc.child(render_checkin_card(
             checkin,
@@ -244,7 +356,7 @@ pub fn briefing_view<S: 'static>(
         ));
     }
 
-    // 6. Generation-time `job.forms` and `job.permissions` (when online)
+    // 7. Generation-time `job.forms` and `job.permissions` (when online)
     if let Some(job) = state.active_job() {
         let job_id = job.id.as_deref().unwrap_or("");
         for perm in &job.permissions {
@@ -271,14 +383,16 @@ pub fn briefing_view<S: 'static>(
         }
     }
 
-    // 7. Balanced Equal-Height Bento Sections Grid
+    // 8. Editorial Briefing Sections Grid
     if !sections.is_empty() {
         let is_progressive = matches!(state.source, BriefingSource::LivePreview(_));
         doc = doc.child(render_bento_sections(
             sections,
             state,
+            assets,
             &theme,
             is_desktop,
+            wide_weather,
             reduced_motion,
             is_progressive,
             lens.clone(),
@@ -286,27 +400,29 @@ pub fn briefing_view<S: 'static>(
         ));
     }
 
-    // 8. Closing Editorial Sign-off
+    // 9. Warm Editorial Closing Sign-off (`CommentaryNote`)
     let closing = state.closing().trim();
     if !closing.is_empty() {
         doc = doc.child(
-            el().key("briefing-closing")
+            col()
+                .key("briefing-closing")
                 .w_full()
-                .py(12.0)
-                .center()
-                .child(
-                    text(closing)
-                        .font(theme.font_subtitle(ui_locale))
-                        .color(theme.muted)
-                        .wrap(),
-                ),
+                .min_w(0.0)
+                .pt(4.0)
+                .child(render_commentary_note(
+                    None,
+                    closing,
+                    Some(theme.warm),
+                    &theme,
+                    ui_locale,
+                )),
         );
     }
 
-    // Generous bottom clearance on mobile when the floating section FAB is shown so it never
-    // obscures the last card, weather legend, or AQI pill.
-    if !is_desktop && show_section_picker {
-        doc = doc.child(el().h(72.0).w_full().a11y_hidden());
+    // Generous bottom clearance so floating bottom-right QuickChatPill and bottom-left mobile
+    // Sections FAB never cover the last card or closing commentary note.
+    if !is_offline || (!is_desktop && show_section_picker) {
+        doc = doc.child(el().h(76.0).w_full().a11y_hidden());
     }
 
     // Scrollable viewport bound directly to `state.reading_progress` via `on_scroll_offset_state`
@@ -364,26 +480,22 @@ pub fn briefing_view<S: 'static>(
 
     main_shell = main_shell.child(scroll_pane);
 
+    // Full-bleed atmospheric `scene_backdrop` behind the entire briefing!
     let mut root = el()
         .key("briefing-root")
         .w_full()
         .h_full()
-        .fill(theme.canvas);
+        .fill(theme.canvas)
+        .child(scene_backdrop(&theme, assets))
+        .child(main_shell);
 
-    // Subtle atmospheric scene backdrop
-    if let Some(reg) = assets {
-        root = attach_scene_backdrop(root, &theme, reg);
-    }
-
-    root = root.child(main_shell);
-
-    // Floating Mobile Section Picker trigger (only when >= 2 sections and drawer is closed)
+    // Floating Mobile Section Picker trigger — pinned bottom-left (matching `morning-mobile.png`)
     if show_section_picker && !state.section_picker_open && !is_desktop {
         let l_open = lens.clone();
         let jump_lbl = format!("{} ({})", tr(locale, "Sections"), sections.len());
         root = root.child(
             el().key("briefing-mobile-jump-wrap")
-                .pin(None, None, Some(14.0), Some(14.0))
+                .pin(Some(14.0), None, None, Some(14.0))
                 .child(
                     TactileButton::new(
                         "briefing-mobile-sections-fab",
@@ -398,6 +510,49 @@ pub fn briefing_view<S: 'static>(
                         l_open(s).section_picker_open = true;
                     }),
                 ),
+        );
+    }
+
+    // Floating Cute Quick Chat Pill (`Ask secretary` with smiling cropped `SecretaryAvatar`
+    // portrait!) pinned bottom-right — STRICTLY HIDDEN when Offline!
+    if !is_offline && !state.section_picker_open {
+        let chat_label = tr_or(locale, "Ask secretary", "问问秘书");
+        let cb_chat = on_action.clone();
+        let qc_widget = if let Some(reg) = assets {
+            if is_desktop {
+                QuickChatPill::new(
+                    "briefing-quick-chat-btn",
+                    reg,
+                    SecretaryAvatar::F1,
+                    &chat_label,
+                    &theme,
+                    ui_locale,
+                )
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
+            } else {
+                // Compact circular portrait FAB on narrow phones matching `morning-mobile.png`!
+                render_mobile_quick_chat_orb(
+                    "briefing-quick-chat-btn",
+                    reg,
+                    &chat_label,
+                    &theme,
+                    reduced_motion,
+                    move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }),
+                )
+            }
+        } else {
+            TactileButton::new("briefing-quick-chat-btn", &chat_label, &theme, ui_locale)
+                .kind(ButtonKind::Secondary)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
+        };
+
+        let inset = if is_desktop { 18.0 } else { 14.0 };
+        root = root.child(
+            el().key("briefing-quick-chat-wrap")
+                .pin(None, None, Some(inset), Some(inset))
+                .child(qc_widget),
         );
     }
 
@@ -417,106 +572,77 @@ pub fn briefing_view<S: 'static>(
     root
 }
 
-// ---------------------------------------------------------------------------
-// Scene Backdrop
-// ---------------------------------------------------------------------------
+/// Compact circular smiling-secretary floating button for narrow phones (`morning-mobile.png`).
+fn render_mobile_quick_chat_orb<S: 'static>(
+    key: &str,
+    assets: &AssetRegistry,
+    a11y_label: &str,
+    theme: &Theme,
+    reduced_motion: bool,
+    on_click: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    let avatar_el = PortraitAvatar::new(assets, SecretaryAvatar::F1, 44.0, theme)
+        .ring(theme.line)
+        .build();
+    let press_cb = on_click.clone();
+    let a11y_cb = on_click;
 
-fn attach_scene_backdrop(mut root: El, t: &Theme, reg: &AssetRegistry) -> El {
-    match t.scene {
-        SceneKind::PicnicDay => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .pixels_tile(reg.scene_picnic_day.pixels(), [64.0, 64.0])
-                    .image_filter(ImageFilter::Nearest),
-            );
-        }
-        SceneKind::PicnicNight => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .pixels_tile(reg.scene_picnic_night.pixels(), [64.0, 64.0])
-                    .image_filter(ImageFilter::Nearest),
-            );
-        }
-        SceneKind::Starry => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .opacity(0.60)
-                    .pixels_fit(reg.scene_starry.pixels(), SurfaceFit::Fill),
-            );
-        }
-        SceneKind::CityLights => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .opacity(0.55)
-                    .pixels_fit(reg.scene_city_lights.pixels(), SurfaceFit::Fill),
-            );
-        }
-        SceneKind::MorningSky => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                    .w_full()
-                    .h(320.0)
-                    .opacity(0.45)
-                    .mask_fade_y(0.0, 140.0)
-                    .pixels_fit(reg.morning_clouds.pixels(), SurfaceFit::Fill)
-                    .image_filter(ImageFilter::Linear),
-            );
-        }
-        SceneKind::FirstLight => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                    .w_full()
-                    .h(280.0)
-                    .opacity(0.45)
-                    .mask_fade_y(0.0, 120.0)
-                    .pixels_fit(reg.scene_first_light.pixels(), SurfaceFit::Fill),
-            );
-        }
-        SceneKind::GrassBlockDay => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                    .w_full()
-                    .h(240.0)
-                    .opacity(0.40)
-                    .mask_fade_y(0.0, 120.0)
-                    .pixels_fit(reg.scene_grass_block_day.pixels(), SurfaceFit::Fill)
-                    .image_filter(ImageFilter::Nearest),
-            );
-        }
-        SceneKind::GrassBlockNight => {
-            root = root.child(
-                el().key("bg-scene")
-                    .a11y_hidden()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                    .w_full()
-                    .h(240.0)
-                    .opacity(0.42)
-                    .mask_fade_y(0.0, 120.0)
-                    .pixels_fit(reg.scene_grass_block_night.pixels(), SurfaceFit::Fill)
-                    .image_filter(ImageFilter::Nearest),
-            );
-        }
-        _ => {}
+    let mut base = el()
+        .key(key)
+        .role("button")
+        .label(a11y_label.to_string())
+        .focusable(true)
+        .size(52.0, 52.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.05)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+
+    base = match theme.style {
+        StyleKind::Soft => base
+            .fill(theme.surface_elevated)
+            .border(1.5, theme.line)
+            .radius(999.0)
+            .box_shadow(theme.card_shadow()),
+        StyleKind::Pixel => attach_notched_frame(
+            base,
+            theme.button_fill,
+            theme.button_high,
+            theme.button_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            true,
+        ),
+    };
+
+    if reduced_motion {
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        base = base
+            .press_offset(0.0, 2.0)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
-    root
+
+    base.on_press(move |s: &mut S| press_cb(s))
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                a11y_cb(s);
+                true
+            } else {
+                false
+            }
+        })
+        .child(avatar_el)
 }
 
 // ---------------------------------------------------------------------------
-// Offline Banner & Hero Card
+// Offline Banner & Floating Cozy `Saved` Day Tiles
 // ---------------------------------------------------------------------------
 
 fn render_offline_banner(
@@ -564,8 +690,318 @@ fn render_offline_banner(
         .w_full()
 }
 
+/// Floating row of cozy `Saved` day tiles above the open-air hero (with a cute perched `Today`
+/// pill on today's tile, matching `assets/readme/morning-mobile.png` and `assets/readme/evening.png`).
 #[allow(clippy::too_many_arguments)]
-fn render_hero_card<S: 'static>(
+fn render_floating_day_tiles<S: 'static>(
+    days: &[WeekDayChip],
+    kind: EditionKind,
+    is_desktop: bool,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: gm_ui::theme::Locale,
+    reduced_motion: bool,
+    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
+) -> El {
+    let cols = days.len().clamp(1, 7);
+    let saved_lbl = tr_or(locale, "Saved", "已保存");
+    let today_lbl = tr_or(locale, "Today", "今天");
+
+    let mut strip = el()
+        .key("briefing-week-days")
+        .w_full()
+        .min_w(0.0)
+        .pt(10.0)
+        .equal_columns(cols)
+        .gap(if is_desktop { 10.0 } else { 5.0 });
+
+    for (idx, chip) in days.iter().enumerate() {
+        let date_press = chip.date.clone();
+        let date_a11y = chip.date.clone();
+        let cb_press = on_action.clone();
+        let cb_a11y = on_action.clone();
+
+        let (top_txt, sub_txt) = if is_desktop {
+            let sub = if chip.ready {
+                saved_lbl.clone()
+            } else {
+                "—".to_string()
+            };
+            (chip.label.clone(), sub)
+        } else {
+            compact_day_parts(chip)
+        };
+
+        let fill = if chip.selected {
+            theme.surface_elevated
+        } else if theme.is_night {
+            theme.surface.alpha(0.76)
+        } else {
+            theme.surface.alpha(0.86)
+        };
+        let border_c = if chip.selected {
+            theme.accent
+        } else {
+            theme.line
+        };
+
+        let mut tile_inner = col()
+            .key("day-tile-body")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(2.0);
+        if is_desktop {
+            tile_inner = tile_inner
+                .child(
+                    text(&top_txt)
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(
+                    text(&sub_txt)
+                        .font(theme.font_caption())
+                        .color(if chip.ready {
+                            theme.muted
+                        } else {
+                            theme.muted.alpha(0.60)
+                        }),
+                );
+        } else {
+            tile_inner = tile_inner
+                .child(
+                    text(&top_txt)
+                        .font(theme.font_badge(ui_locale))
+                        .color(theme.muted),
+                )
+                .child(
+                    text(&sub_txt)
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                );
+            if chip.ready {
+                tile_inner = tile_inner.child(
+                    el().a11y_hidden()
+                        .size(4.0, 4.0)
+                        .fill(if chip.selected {
+                            theme.accent
+                        } else {
+                            theme.muted.alpha(0.65)
+                        })
+                        .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
+                );
+            }
+        }
+
+        let pt = if is_desktop { 12.0 } else { 8.0 };
+        let pb = if is_desktop { 9.0 } else { 6.0 };
+        let px = if is_desktop { 8.0 } else { 2.0 };
+        let tile_base = el()
+            .key(format!("week-day-{idx}"))
+            .role("button")
+            .label(chip.label.clone())
+            .checked(chip.selected)
+            .focusable(true)
+            .w_full()
+            .min_w(0.0)
+            .px(px)
+            .pt(pt)
+            .pb(pb)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 1.0, theme.focus_ring);
+
+        let mut tile = match theme.style {
+            StyleKind::Soft => {
+                let mut t = tile_base
+                    .fill(fill)
+                    .border(if chip.selected { 1.5 } else { 1.0 }, border_c)
+                    .radius(if is_desktop { 12.0 } else { 10.0 });
+                if chip.selected {
+                    t = t.box_shadow(theme.button_shadow(false));
+                }
+                t
+            }
+            StyleKind::Pixel => attach_notched_frame(
+                tile_base,
+                fill,
+                if chip.selected {
+                    theme.accent_high
+                } else {
+                    theme.bevel_high
+                },
+                if chip.selected {
+                    theme.accent_low
+                } else {
+                    theme.bevel_low
+                },
+                if chip.selected {
+                    theme.accent
+                } else {
+                    theme.outline
+                },
+                theme.drop_shadow,
+                theme.pixel_unit,
+                chip.selected,
+            ),
+        };
+
+        if reduced_motion {
+            tile = tile
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            tile = tile
+                .press_offset(0.0, 1.5)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        tile = tile
+            .on_press(move |s: &mut S| {
+                cb_press(
+                    s,
+                    BriefingAction::SelectWeekDay {
+                        date: date_press.clone(),
+                        kind,
+                    },
+                );
+            })
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    cb_a11y(
+                        s,
+                        BriefingAction::SelectWeekDay {
+                            date: date_a11y.clone(),
+                            kind,
+                        },
+                    );
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(tile_inner);
+
+        // Cute perched `Today` pill overlapping the top center edge of today's tile!
+        if chip.is_today {
+            let pill_txt = if is_desktop {
+                today_lbl.as_str()
+            } else if locale == Locale::ZhCn {
+                "今"
+            } else {
+                "Today"
+            };
+            let perched_label = text(pill_txt)
+                .font(theme.font_badge(ui_locale))
+                .color(theme.key_ink);
+            let pill_el = match theme.style {
+                StyleKind::Soft => el()
+                    .px(if is_desktop { 8.0 } else { 5.0 })
+                    .py(1.5)
+                    .fill(theme.key)
+                    .radius(999.0)
+                    .child(perched_label),
+                StyleKind::Pixel => attach_flat_notched_frame(
+                    el().px(if is_desktop { 7.0 } else { 4.0 }).py(1.5),
+                    theme.key,
+                    theme.outline,
+                    theme.pixel_unit,
+                )
+                .child(perched_label),
+            };
+            let wrapper = el()
+                .key(format!("week-day-wrap-{idx}"))
+                .w_full()
+                .min_w(0.0)
+                .child(tile)
+                .child(
+                    row()
+                        .key("today-perch")
+                        .a11y_hidden()
+                        .pin(
+                            Some(0.0),
+                            Some(if theme.is_pixel() { -11.0 } else { -10.0 }),
+                            Some(0.0),
+                            None,
+                        )
+                        .center()
+                        .child(pill_el),
+                );
+            strip = strip.child(wrapper);
+        } else {
+            strip = strip.child(tile);
+        }
+    }
+
+    strip
+}
+
+// ---------------------------------------------------------------------------
+// Open-Air Scenic Hero (NO white card box trapping the secretary!)
+// ---------------------------------------------------------------------------
+
+/// Renders the frameless 54-frame desk secretary APNG with a soft diffused lamp/sky glow vignette
+/// directly on the open-air scene backdrop (matching `morning-mobile.png` and `evening.png`).
+fn render_open_air_desk_secretary(
+    assets: Option<&AssetRegistry>,
+    is_night: bool,
+    size: f32,
+    theme: &Theme,
+    ui_locale: gm_ui::theme::Locale,
+) -> El {
+    let glow_canvas = canvas_with(move |[w, h], _| {
+        if w <= 0.0 || h <= 0.0 {
+            return Shape::new();
+        }
+        let mut s = Shape::with_capacity(14);
+        let cx = w * 0.5;
+        let cy = h * 0.52;
+        let max_r = w.min(h) * 0.54;
+        let glow_col = if is_night {
+            rgb_hex(0xF6D99B)
+        } else {
+            Color::WHITE
+        };
+        let step_alpha = if is_night { 0.011 } else { 0.018 };
+        for i in 0..12 {
+            let t = 1.0 - (i as f32 / 12.0);
+            let r = max_r * t;
+            s = s.rounded_rect(
+                [cx - r, cy - r, r * 2.0, r * 2.0],
+                r,
+                glow_col.alpha(step_alpha),
+            );
+        }
+        s
+    })
+    .key("desk-glow-vignette")
+    .a11y_hidden()
+    .pin(Some(-12.0), Some(-12.0), Some(-12.0), Some(-12.0));
+
+    let inner = if let Some(reg) = assets
+        && let Some(apng) = reg.desk_apng(is_night)
+    {
+        assets::animated_apng_el(apng, &reg.desk_anim, SurfaceFit::Fit)
+    } else {
+        el().w_full().h_full().center().child(
+            text(if is_night { "☾" } else { "☀" })
+                .font(theme.font_display(ui_locale, 36.0))
+                .color(theme.accent),
+        )
+    };
+
+    el().key("briefing-desk-scene")
+        .size(size, size)
+        .child(glow_canvas)
+        .child(inner)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_open_air_hero<S: 'static>(
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
@@ -582,178 +1018,255 @@ fn render_hero_card<S: 'static>(
     let is_night = kind.is_night();
     let is_offline = state.is_offline();
 
-    // Desk scene APNG box — generously framed on desktop and phone
-    let desk_sz = if is_desktop { 104.0 } else { 84.0 };
-    let desk_box = {
-        let frame = el()
-            .key("briefing-desk-scene")
-            .size(desk_sz, desk_sz)
-            .fill(theme.wash)
-            .border(
-                if theme.is_pixel() {
-                    theme.pixel_unit
-                } else {
-                    1.0
-                },
-                if theme.is_pixel() {
-                    theme.outline
-                } else {
-                    theme.line
-                },
-            )
-            .radius(if theme.is_pixel() { 0.0 } else { 14.0 })
-            .clip_rounded(if theme.is_pixel() { 0.0 } else { 14.0 });
-        if let Some(reg) = assets
-            && let Some(apng) = reg.desk_apng(is_night)
-        {
-            frame.child(assets::animated_apng_el(
-                apng,
-                &reg.desk_anim,
-                SurfaceFit::Fill,
-            ))
-        } else {
-            frame.center().child(
-                text(if is_night { "☾" } else { "☀" })
-                    .font(theme.font_heading(ui_locale, 22.0))
-                    .color(theme.accent),
-            )
+    // Eyebrow (`MORNING EDITION` / `EVENING EDITION` + quiet date / prepared time on desktop)
+    let edition_eyebrow = match (kind, locale) {
+        (EditionKind::Gm, Locale::En) => "MORNING EDITION".to_string(),
+        (EditionKind::Gn, Locale::En) => "EVENING EDITION".to_string(),
+        (EditionKind::Gm, Locale::ZhCn) => "晨间简报".to_string(),
+        (EditionKind::Gn, Locale::ZhCn) => "晚间简报".to_string(),
+    };
+    let mut eyebrow_parts = vec![edition_eyebrow.clone()];
+    if is_desktop {
+        if !state.date().is_empty() {
+            eyebrow_parts.push(state.date().to_string());
         }
-    };
+        if let BriefingSource::Edition(ed) = &state.source
+            && let Some(pt) = ed.prepared_time.as_deref().filter(|s| !s.is_empty())
+        {
+            eyebrow_parts.push(tr_args(locale, "Prepared at {time}", &[("time", pt)]));
+        }
+    }
 
-    // Metadata badges: Morning/Evening + Date + Prepared time
-    let edition_title = match kind {
-        EditionKind::Gm => tr(locale, "Morning briefing"),
-        EditionKind::Gn => tr(locale, "Evening briefing"),
-    };
-    let mut meta_row = row().w_full().flex_wrap().items_center().gap(6.0).child(
-        Badge::new(&edition_title, theme, ui_locale)
-            .tone(BadgeTone::Accent)
-            .build(),
-    );
-    if !state.date().is_empty() {
-        meta_row = meta_row.child(Badge::new(state.date(), theme, ui_locale).build());
-    }
-    if let BriefingSource::Edition(ed) = &state.source
-        && let Some(pt) = ed.prepared_time.as_deref().filter(|s| !s.is_empty())
-    {
-        let lbl = tr_args(locale, "Prepared at {time}", &[("time", pt)]);
-        meta_row = meta_row.child(Badge::new(&lbl, theme, ui_locale).build());
-    }
+    let eyebrow_el = text(eyebrow_parts.join(" · "))
+        .font(theme.font_eyebrow(ui_locale))
+        .color(theme.muted)
+        .grow(1.0)
+        .min_w(0.0)
+        .wrap();
 
     let greeting_text = {
         let g = state.greeting().trim();
         if g.is_empty() {
-            edition_title.clone()
+            match kind {
+                EditionKind::Gm => tr(locale, "Morning briefing"),
+                EditionKind::Gn => tr(locale, "Evening briefing"),
+            }
         } else {
             g.to_string()
         }
     };
 
-    let mut copy_col = col().grow(1.0).min_w(0.0).gap(6.0).child(meta_row).child(
-        text(&greeting_text)
-            .key("briefing-greeting")
-            .font(theme.font_wordmark(ui_locale))
-            .color(theme.ink)
-            .wrap(),
-    );
+    let greeting_el = text(&greeting_text)
+        .key("briefing-greeting")
+        .font(theme.font_display(ui_locale, if is_desktop { 34.0 } else { 24.0 }))
+        .color(theme.ink)
+        .wrap();
 
     let opening = state.opening().trim();
-    if !opening.is_empty() {
-        copy_col = copy_col.child(
-            text(opening)
-                .key("briefing-opening")
-                .font(theme.font_subtitle(ui_locale))
-                .color(theme.muted)
-                .wrap(),
+    let speech_bubble_opt = (!opening.is_empty()).then(|| {
+        SpeechBubbleCard::new(theme)
+            .key("briefing-opening-bubble")
+            .pointer_x(if is_desktop { 34.0 } else { 48.0 })
+            .padding(if is_desktop { 14.0 } else { 12.0 })
+            .build(
+                col().w_full().min_w(0.0).child(
+                    text(opening)
+                        .key("briefing-opening")
+                        .w_full()
+                        .font(theme.font_commentary(ui_locale))
+                        .color(theme.ink)
+                        .wrap(),
+                ),
+            )
+    });
+
+    // Open-air scenic hero arrangement (NO white box around the secretary!)
+    let mut hero_stack = col()
+        .key("briefing-hero-card")
+        .w_full()
+        .min_w(0.0)
+        .py(if is_desktop { 8.0 } else { 4.0 })
+        .gap(if is_desktop { 16.0 } else { 12.0 });
+
+    if is_desktop {
+        let desk_el = render_open_air_desk_secretary(assets, is_night, 144.0, theme, ui_locale);
+        let mut center_col = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(8.0)
+            .child(eyebrow_el)
+            .child(greeting_el);
+        if let Some(bubble) = speech_bubble_opt {
+            center_col = center_col.child(el().w_full().max_w(580.0).child(bubble));
+        }
+        let emblem = HeroSkyEmblem::new(theme, is_night)
+            .size(156.0, 114.0)
+            .build();
+
+        hero_stack = hero_stack.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(24.0)
+                .child(desk_el)
+                .child(center_col)
+                .child(emblem),
         );
+    } else {
+        // Phone layout matching `assets/readme/morning-mobile.png`:
+        // Top row: Secretary desk (left) + Eyebrow & Greeting (center) + petite Sky Emblem (top-right)
+        // Below: full-width SpeechBubbleCard with upward pointer aligned under the secretary!
+        let desk_el = render_open_air_desk_secretary(assets, is_night, 96.0, theme, ui_locale);
+        let emblem = HeroSkyEmblem::new(theme, is_night).size(66.0, 48.0).build();
+        let top_right = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(4.0)
+                    .child(eyebrow_el)
+                    .child(emblem),
+            )
+            .child(greeting_el);
+
+        hero_stack = hero_stack.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .child(desk_el)
+                .child(top_right),
+        );
+        if let Some(bubble) = speech_bubble_opt {
+            hero_stack = hero_stack.child(bubble);
+        }
     }
 
-    // Uniform-height compact action controls row (mutating controls strictly omitted offline,
-    // and Generate/Recover avoided here when already rendered in the Waiting Room card!)
-    let mut actions_row = row().w_full().flex_wrap().items_center().gap(8.0);
-    let show_header_sections_btn = is_desktop && show_section_picker;
-    let has_actions = !is_offline || show_header_sections_btn;
+    // Below hero: cute icon section anchor pills (`DeskIcon` / `GenIcon` + section title)
+    // plus subtle secondary `Regenerate` / `Generate` / `Recover` / `Sections` controls!
+    let sections = state.sections();
+    let mut nav_bar = row()
+        .key("briefing-anchor-bar")
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .items_center()
+        .gap(8.0);
+    let mut has_nav_items = false;
 
-    if !is_offline {
-        if let BriefingSource::Edition(ed) = &state.source {
-            if !waiting_room_shown && ed.missing && ed.can_generate {
-                let cb = on_action.clone();
-                actions_row = actions_row.child(
-                    TactileButton::new(
-                        "briefing-generate-btn",
-                        &tr_or(locale, "Generate", "生成简报"),
-                        theme,
-                        ui_locale,
-                    )
-                    .kind(ButtonKind::Compact)
-                    .active(true)
-                    .reduced_motion(reduced_motion)
-                    .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
-                );
-            }
-            if ed.can_regenerate {
-                let date_owned = ed.date.clone();
-                let cb = on_action.clone();
-                actions_row = actions_row.child(
-                    TactileButton::new(
-                        "briefing-regenerate-btn",
-                        &tr_or(locale, "Regenerate", "重新生成"),
-                        theme,
-                        ui_locale,
-                    )
+    for (pos, sec) in sections.iter().enumerate() {
+        has_nav_items = true;
+        let is_active = state.current_section == sec.index;
+        let pill_lbl = if !sec.title_base.trim().is_empty() {
+            sec.title_base.as_str()
+        } else {
+            sec.title.as_str()
+        };
+        let sec_idx = sec.index;
+        let sec_key = format!("briefing-section-{sec_idx}");
+        let total = sections.len().max(1);
+        let frac = if total <= 1 {
+            0.0
+        } else {
+            pos as f32 / (total - 1) as f32
+        };
+        let l_jump = lens.clone();
+        let cb_jump = on_action.clone();
+        let icon_opt = render_anchor_pill_icon(sec, assets, theme);
+
+        nav_bar = nav_bar.child(render_section_anchor_pill(
+            &format!("briefing-anchor-{sec_idx}"),
+            pill_lbl,
+            icon_opt,
+            is_active,
+            theme,
+            ui_locale,
+            reduced_motion,
+            move |s: &mut S| {
+                let st = l_jump(s);
+                st.current_section = sec_idx;
+                st.set_reading_progress(frac);
+                cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
+            },
+            sec_key,
+        ));
+    }
+
+    // Subtle secondary controls (right-pushed on desktop, wrapped cleanly on phone)
+    let show_header_sections_btn = is_desktop && show_section_picker;
+    let mut secondary_controls: Vec<El> = Vec::new();
+
+    if !is_offline && let BriefingSource::Edition(ed) = &state.source {
+        if !waiting_room_shown && ed.missing && ed.can_generate {
+            let cb = on_action.clone();
+            secondary_controls.push(
+                TactileButton::new(
+                    "briefing-generate-btn",
+                    &tr_or(locale, "Generate", "生成简报"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Compact)
+                .active(true)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
+            );
+        }
+        if ed.can_regenerate {
+            let date_owned = ed.date.clone();
+            let cb = on_action.clone();
+            secondary_controls.push(
+                TactileButton::new(
+                    "briefing-regenerate-btn",
+                    &tr_or(locale, "Regenerate", "重新生成"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Compact)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut S| {
+                    cb(
+                        s,
+                        BriefingAction::Regenerate {
+                            date: date_owned.clone(),
+                            kind,
+                        },
+                    );
+                }),
+            );
+        }
+        if !waiting_room_shown
+            && let Some(job) = &ed.status
+            && let Some(rec) = job.recovery.as_deref().filter(|s| !s.trim().is_empty())
+            && let Some(job_id) = job.id.clone()
+        {
+            let cb = on_action.clone();
+            secondary_controls.push(
+                TactileButton::new("briefing-recover-btn", &tr(locale, rec), theme, ui_locale)
                     .kind(ButtonKind::Compact)
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| {
                         cb(
                             s,
-                            BriefingAction::Regenerate {
-                                date: date_owned.clone(),
-                                kind,
+                            BriefingAction::Recover {
+                                job_id: job_id.clone(),
                             },
                         );
                     }),
-                );
-            }
-            if !waiting_room_shown
-                && let Some(job) = &ed.status
-                && let Some(rec) = job.recovery.as_deref().filter(|s| !s.trim().is_empty())
-                && let Some(job_id) = job.id.clone()
-            {
-                let cb = on_action.clone();
-                actions_row = actions_row.child(
-                    TactileButton::new("briefing-recover-btn", &tr(locale, rec), theme, ui_locale)
-                        .kind(ButtonKind::Compact)
-                        .reduced_motion(reduced_motion)
-                        .build(move |s: &mut S| {
-                            cb(
-                                s,
-                                BriefingAction::Recover {
-                                    job_id: job_id.clone(),
-                                },
-                            );
-                        }),
-                );
-            }
+            );
         }
-
-        let cb_chat = on_action.clone();
-        actions_row = actions_row.child(
-            TactileButton::new(
-                "briefing-quick-chat-btn",
-                &tr_or(locale, "Ask secretary", "问问秘书"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Compact)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None })),
-        );
     }
 
     if show_header_sections_btn {
         let l_pick = lens;
-        let sec_lbl = format!("{} ({})", tr(locale, "Sections"), state.sections().len());
-        actions_row = actions_row.child(
+        let sec_lbl = format!("{} ({})", tr(locale, "Sections"), sections.len());
+        secondary_controls.push(
             TactileButton::new("briefing-section-picker-btn", &sec_lbl, theme, ui_locale)
                 .kind(ButtonKind::Compact)
                 .a11y_label(&tr_or(locale, "Open section picker", "打开章节目录"))
@@ -764,177 +1277,132 @@ fn render_hero_card<S: 'static>(
         );
     }
 
-    if has_actions {
-        copy_col = copy_col.child(actions_row);
+    if !secondary_controls.is_empty() {
+        has_nav_items = true;
+        if is_desktop {
+            nav_bar = nav_bar.child(spacer());
+        }
+        for ctrl in secondary_controls {
+            nav_bar = nav_bar.child(ctrl);
+        }
     }
 
-    let hero_top = row()
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(if is_desktop { 16.0 } else { 10.0 })
-        .child(desk_box)
-        .child(copy_col);
-
-    let mut hero_stack = col().w_full().min_w(0.0).gap(12.0).child(hero_top);
-
-    // 7-day switcher strip (online editions only; compact 1-row 7-col strip on phones!)
-    let week_days = state.week_days();
-    if !week_days.is_empty() && !is_offline {
-        hero_stack = hero_stack.child(render_week_days_bar(
-            week_days,
-            kind,
-            is_desktop,
-            theme,
-            ui_locale,
-            reduced_motion,
-            on_action,
-        ));
+    if has_nav_items {
+        hero_stack = hero_stack.child(nav_bar);
     }
 
-    SurfaceCard::new(theme)
-        .key("briefing-hero-card")
-        .padding(if is_desktop { 14.0 } else { 12.0 })
-        .gap(10.0)
-        .elevated(true)
-        .build_with(hero_stack)
-        .w_full()
+    hero_stack
 }
 
-fn render_week_days_bar<S: 'static>(
-    days: &[WeekDayChip],
-    kind: EditionKind,
-    is_desktop: bool,
+/// Cute icon section anchor pill matching `morning-mobile.png` and `evening.png`.
+#[allow(clippy::too_many_arguments)]
+fn render_section_anchor_pill<S: 'static>(
+    key: &str,
+    label: &str,
+    icon: Option<El>,
+    active: bool,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
-    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
+    on_click: impl Fn(&mut S) + Clone + 'static,
+    scroll_target_key: String,
 ) -> El {
-    if is_desktop {
-        let mut bar = row()
-            .key("briefing-week-days")
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .gap(6.0);
-        for (idx, chip) in days.iter().enumerate() {
-            let date = chip.date.clone();
-            let cb = on_action.clone();
-            let label = if chip.ready && !chip.selected {
-                format!("{} •", chip.label)
+    let fg = if active { theme.key_ink } else { theme.ink };
+    let mut inner = row()
+        .key("anchor-inner")
+        .items_center()
+        .gap(6.0)
+        .px(13.0)
+        .py(7.0);
+    if let Some(ic) = icon {
+        inner = inner.child(ic);
+    }
+    inner = inner.child(
+        text(label)
+            .font(theme.font_button(ui_locale, true))
+            .color(fg),
+    );
+
+    let press_cb = on_click.clone();
+    let a11y_cb = on_click;
+    let base = el()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .checked(active)
+        .focusable(true)
+        .min_h(34.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.05)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+
+    let mut pill = match theme.style {
+        StyleKind::Soft => {
+            let fill = if active {
+                theme.key
+            } else if theme.is_night {
+                theme.surface.alpha(0.72)
             } else {
-                chip.label.clone()
+                theme.surface.alpha(0.84)
             };
-            bar = bar.child(
-                FilterPill::new(
-                    &format!("week-day-{idx}"),
-                    &label,
-                    chip.selected,
-                    theme,
-                    ui_locale,
-                )
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| {
-                    cb(
-                        s,
-                        BriefingAction::SelectWeekDay {
-                            date: date.clone(),
-                            kind,
-                        },
-                    );
-                }),
-            );
+            let border_c = if active {
+                theme.key
+            } else {
+                theme.line.alpha(0.85)
+            };
+            let mut p = base.fill(fill).border(1.0, border_c).radius(999.0);
+            if active {
+                p = p.box_shadow(theme.button_shadow(false));
+            }
+            p
         }
-        return bar;
+        StyleKind::Pixel => attach_notched_frame(
+            base,
+            if active { theme.key } else { theme.button_fill },
+            if active {
+                theme.key_high
+            } else {
+                theme.button_high
+            },
+            if active {
+                theme.key_low
+            } else {
+                theme.button_low
+            },
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            active,
+        ),
+    };
+
+    if reduced_motion {
+        pill = pill
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        pill = pill
+            .press_offset(0.0, 1.5)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
 
-    // Compact 1-row N-column phone week strip (weekday stacked over day number)
-    let cols = days.len().clamp(1, 7);
-    let mut strip = el()
-        .key("briefing-week-days")
-        .w_full()
-        .equal_columns(cols)
-        .gap(4.0);
-    for (idx, chip) in days.iter().enumerate() {
-        let (weekday, day_num) = compact_day_parts(chip);
-        let date = chip.date.clone();
-        let cb = on_action.clone();
-        let fg = if chip.selected {
-            theme.key_ink
-        } else {
-            theme.ink
-        };
-        let sub_fg = if chip.selected {
-            theme.key_ink.alpha(0.85)
-        } else {
-            theme.muted
-        };
-        let bg = if chip.selected {
-            theme.key
-        } else {
-            theme.field
-        };
-        let border_c = if chip.selected {
-            theme.key
-        } else if theme.is_pixel() {
-            theme.outline
-        } else {
-            theme.line
-        };
-        let r = if theme.is_pixel() { 0.0 } else { 10.0 };
-
-        let mut cell = col()
-            .key(format!("week-day-{idx}"))
-            .role("button")
-            .label(chip.label.clone())
-            .checked(chip.selected)
-            .focusable(true)
-            .w_full()
-            .min_w(0.0)
-            .py(6.0)
-            .px(2.0)
-            .gap(1.0)
-            .items_center()
-            .fill(bg)
-            .border(
-                if theme.is_pixel() {
-                    theme.pixel_unit
-                } else {
-                    1.0
-                },
-                border_c,
-            )
-            .radius(r)
-            .hit()
-            .cursor(Cursor::Pointer)
-            .focus_ring(2.0, 1.0, theme.focus_ring)
-            .on_press(move |s: &mut S| {
-                cb(
-                    s,
-                    BriefingAction::SelectWeekDay {
-                        date: date.clone(),
-                        kind,
-                    },
-                );
-            })
-            .child(
-                text(&weekday)
-                    .font(theme.font_badge(ui_locale))
-                    .color(sub_fg),
-            )
-            .child(text(&day_num).font(theme.font_body_strong()).color(fg));
-
-        if chip.ready && !chip.selected {
-            cell = cell.child(
-                el().a11y_hidden()
-                    .size(4.0, 4.0)
-                    .fill(theme.accent)
-                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
-            );
-        }
-        strip = strip.child(cell);
-    }
-    strip
+    pill.on_press(move |s: &mut S| press_cb(s))
+        .chain_on_press(move |_s: &mut S, tx: &mut rune::Tx| {
+            tx.scroll_into_view(scroll_target_key.clone());
+        })
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                a11y_cb(s);
+                true
+            } else {
+                false
+            }
+        })
+        .child(inner)
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,7 +1566,7 @@ fn render_waiting_room<S: 'static>(
 
     SurfaceCard::new(theme)
         .key("briefing-waiting-card")
-        .padding(14.0)
+        .padding(16.0)
         .gap(10.0)
         .accent_bar(theme.accent)
         .build_with(body)
@@ -1149,7 +1617,7 @@ fn render_error_state<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Balanced Equal-Height Bento Grid
+// Editorial Section Cards & Balanced Bento Grid
 // ---------------------------------------------------------------------------
 
 fn section_is_wide(section: &BriefingSection) -> bool {
@@ -1160,25 +1628,14 @@ fn section_is_wide(section: &BriefingSection) -> bool {
         || section.section_type == "celebration"
 }
 
-fn section_accent_color(section: &BriefingSection, theme: &Theme) -> Color {
-    match section.section_type.as_str() {
-        "weather" => theme.chart.temp_warm,
-        "celebration" => theme.warm,
-        "schedule" => theme.key,
-        "tasks" | "nice-to-do" => theme.success,
-        "attention" => theme.warning,
-        "news" => theme.chart.rain_bar,
-        "stocks" => theme.accent,
-        _ => theme.accent,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_single_section_card<S: 'static>(
     section: &BriefingSection,
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    wide_weather: bool,
     reduced_motion: bool,
     progressive: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -1188,35 +1645,55 @@ fn render_single_section_card<S: 'static>(
     let ui_locale = state.ui_locale();
     let sec_key = format!("briefing-section-{}", section.index);
 
-    let body = render_section_blocks(
-        section,
-        state,
-        theme,
-        is_desktop,
-        reduced_motion,
-        lens,
-        on_action,
-    );
+    let num_str = format!("{:02}", section.number.max(1));
+    let (header_icon, tint) = resolve_section_header_icon(section, assets, theme);
 
-    let mut card_builder = BentoCard::new(&section.title, theme, ui_locale)
-        .key(&sec_key)
-        .accent_bar(section_accent_color(section, theme))
-        .padding(if is_desktop { 16.0 } else { 12.0 });
-
+    let mut sub_parts: Vec<String> = Vec::new();
     if let Some(date_human) = section
         .title_date_human
         .as_deref()
         .filter(|d| !d.trim().is_empty())
     {
-        card_builder = card_builder.eyebrow(date_human);
+        sub_parts.push(date_human.to_string());
     }
-
     let badge_lbl = localize_open_count(locale, section.open_count, &section.open_count_label);
     if !badge_lbl.is_empty() {
-        card_builder = card_builder.badge(&badge_lbl, BadgeTone::Accent);
+        sub_parts.push(badge_lbl);
+    }
+    let sub_joined = sub_parts.join(" · ");
+
+    let mut header_builder =
+        EditorialSectionHeader::new(&num_str, &section.title, header_icon, theme, ui_locale)
+            .tint(tint);
+    if !sub_joined.is_empty() {
+        header_builder = header_builder.subtitle(&sub_joined);
     }
 
-    let mut card = card_builder.build(body).w_full();
+    let body = render_section_blocks(
+        section,
+        state,
+        assets,
+        theme,
+        wide_weather,
+        reduced_motion,
+        lens,
+        on_action,
+    );
+
+    let content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(16.0)
+        .child(header_builder.build())
+        .child(col().key("bento-body").w_full().min_w(0.0).child(body));
+
+    let mut card = SurfaceCard::new(theme)
+        .key(&sec_key)
+        .padding(if is_desktop { 22.0 } else { 15.0 })
+        .gap(14.0)
+        .build_with(content)
+        .w_full();
+
     if progressive {
         card = card.transition(motion::inline_reveal(reduced_motion));
         if !reduced_motion {
@@ -1230,14 +1707,16 @@ fn render_single_section_card<S: 'static>(
 fn render_bento_sections<S: 'static>(
     sections: &[BriefingSection],
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    wide_weather: bool,
     reduced_motion: bool,
     progressive: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let gap = if is_desktop { 16.0 } else { 12.0 };
+    let gap = if is_desktop { 18.0 } else { 14.0 };
     let mut grid = col()
         .key("briefing-bento-grid")
         .w_full()
@@ -1249,8 +1728,10 @@ fn render_bento_sections<S: 'static>(
             grid = grid.child(render_single_section_card(
                 section,
                 state,
+                assets,
                 theme,
                 false,
+                wide_weather,
                 reduced_motion,
                 progressive,
                 lens.clone(),
@@ -1269,8 +1750,10 @@ fn render_bento_sections<S: 'static>(
                 grid = grid.child(render_single_section_card(
                     left,
                     state,
+                    assets,
                     theme,
                     true,
+                    wide_weather,
                     reduced_motion,
                     progressive,
                     lens.clone(),
@@ -1280,8 +1763,10 @@ fn render_bento_sections<S: 'static>(
             grid = grid.child(render_single_section_card(
                 section,
                 state,
+                assets,
                 theme,
                 true,
+                wide_weather,
                 reduced_motion,
                 progressive,
                 lens.clone(),
@@ -1298,8 +1783,10 @@ fn render_bento_sections<S: 'static>(
                 .child(render_single_section_card(
                     left,
                     state,
+                    assets,
                     theme,
                     true,
+                    wide_weather,
                     reduced_motion,
                     progressive,
                     lens.clone(),
@@ -1308,8 +1795,10 @@ fn render_bento_sections<S: 'static>(
                 .child(render_single_section_card(
                     section,
                     state,
+                    assets,
                     theme,
                     true,
+                    wide_weather,
                     reduced_motion,
                     progressive,
                     lens.clone(),
@@ -1325,8 +1814,10 @@ fn render_bento_sections<S: 'static>(
         grid = grid.child(render_single_section_card(
             trailing,
             state,
+            assets,
             theme,
             true,
+            wide_weather,
             reduced_motion,
             progressive,
             lens,
