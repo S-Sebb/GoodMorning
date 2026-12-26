@@ -1,12 +1,14 @@
-//! GoodMorning Schedule 2× HiDPI visual preview generator (`gm_schedule`).
+//! GoodMorning Schedule 2× HiDPI cute visual preview generator (`gm_schedule`).
 //!
-//! Renders 4 crisp 2× HiDPI showcase PNGs covering Week & Day views, Soft & Pixel themes,
-//! EN & `zh-CN` localization, desktop & phone viewports, optimistic ticks, and active Undo toasts:
+//! Renders 4 crisp 2× HiDPI showcase PNGs covering Week unified cream sheet & Day editorial views,
+//! Soft & Pixel themes, EN & `zh-CN` localization, desktop & phone viewports, cute `DeskIcon` /
+//! `GenIcon` / `TodoIcon` artwork, `TaskCheckMarker` rings (`○` / `◐` / `✓`), floating portrait
+//! `QuickChatPill`, and active Undo toasts:
 //!
-//! 1. `schedule-week-soft-morning-en.png` (`1280×900`, Week view, Soft Morning Sky Day, EN)
-//! 2. `schedule-day-pixel-grass-zh.png` (`1280×900`, Day view + Undo toast, Pixel Grass Block, `zh-CN`)
-//! 3. `schedule-phone-soft-starry-en.png` (`390×844`, Day view, Soft Starry Night at 21:15, EN)
-//! 4. `schedule-phone-undo-pixel-night-en.png` (`390×844`, Day view + mobile Undo toast, Pixel Grass Block Night, EN)
+//! 1. `schedule-cute-week-soft-warm-en.png` (`1280×950`, Week view, Soft Warm Day, EN)
+//! 2. `schedule-cute-day-pixel-picnic-zh.png` (`1280×900`, Day view + Undo toast, Pixel Picnic Day, `zh-CN`)
+//! 3. `schedule-cute-phone-starry-en.png` (`390×844`, Day view, Soft Starry Night Phone, EN)
+//! 4. `schedule-cute-phone-pixel-night-en.png` (`390×844`, Day view + Undo toast, Pixel Grass Block Night Phone, EN)
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_schedule \
@@ -19,7 +21,7 @@ use gm_core::schedule::{
     ScheduleEvent, ScheduleHoliday, ScheduleResponse, ScheduleTask, ScheduleTickResponse, TaskWhen,
 };
 use gm_schedule::{ScheduleViewState, schedule_view};
-use gm_ui::assets::{self, AssetRegistry};
+use gm_ui::assets::{self, AssetRegistry, SecretaryAvatar};
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use rune::{App, AppSpec, Cx, El};
 
@@ -84,69 +86,32 @@ fn render_preview(
     println!("rendered {} ({w}x{h}, {bytes} bytes)", out_path.display());
 }
 
-fn build_rich_week_en() -> ScheduleViewState {
-    let mut week: ScheduleResponse =
-        serde_json::from_str(WEEK_FIXTURE).expect("valid schedule_week.json");
-
-    week.days[0].holidays.push(ScheduleHoliday {
-        kind: "holiday".to_string(),
-        title: "Autumn Holiday".to_string(),
-    });
-    week.days[0].events.push(ScheduleEvent {
-        id: "ev-mon-standup".to_string(),
-        title: "Weekly Kickoff".to_string(),
-        unknown_time: false,
-        all_day: false,
-        tbc: false,
-        start: "09:30".to_string(),
-        start_label: "09:30".to_string(),
-        end: "10:15".to_string(),
-        end_label: "10:15".to_string(),
-        starts_at: None,
-        ends_at: None,
-        continues: false,
-        state: "past".to_string(),
-        overlaps: vec![],
-        place: "Studio A".to_string(),
-        notes: String::new(),
-        source: "custom".to_string(),
-        timezone: "Europe/London".to_string(),
-    });
-    week.days[2].events.push(ScheduleEvent {
-        id: "ev-wed-demo".to_string(),
-        title: "Rune UI Demo".to_string(),
-        unknown_time: false,
-        all_day: false,
-        tbc: false,
-        start: "14:00".to_string(),
-        start_label: "14:00".to_string(),
-        end: "15:00".to_string(),
-        end_label: "15:00".to_string(),
-        starts_at: None,
-        ends_at: None,
-        continues: false,
-        state: "past".to_string(),
-        overlaps: vec![],
-        place: "Main Hall".to_string(),
-        notes: String::new(),
-        source: "custom".to_string(),
-        timezone: "Europe/London".to_string(),
-    });
-    week.days[2].tasks.push(ScheduleTask {
-        id: "oc_wed_1".to_string(),
-        task_id: Some("task_wed_1".to_string()),
+#[allow(clippy::too_many_arguments)]
+fn make_task(
+    id: &str,
+    task_id: &str,
+    title: &str,
+    status: &str,
+    icon: &str,
+    project: &str,
+    due_label: &str,
+    optional: bool,
+) -> ScheduleTask {
+    ScheduleTask {
+        id: id.to_string(),
+        task_id: Some(task_id.to_string()),
         revision: Some(2),
-        title: "Audit theme contrast".to_string(),
-        status: "done".to_string(),
-        done: true,
+        title: title.to_string(),
+        status: status.to_string(),
+        done: status == "done",
         tickable: true,
-        kind: "todo".to_string(),
-        icon: "project".to_string(),
-        icon_hint: "Project step".to_string(),
+        kind: if icon == "routine" { "routine" } else { "todo" }.to_string(),
+        icon: icon.to_string(),
+        icon_hint: String::new(),
         category: Some("day".to_string()),
-        section: "flexible".to_string(),
-        optional: false,
-        project: "GoodMorning".to_string(),
+        section: if optional { "nice-to-do" } else { "flexible" }.to_string(),
+        optional,
+        project: project.to_string(),
         cadence: String::new(),
         time_of_day: String::new(),
         time_label: String::new(),
@@ -156,76 +121,235 @@ fn build_rich_week_en() -> ScheduleViewState {
         due_date: None,
         due_at: None,
         due_soft: false,
-        due_label: String::new(),
+        due_label: due_label.to_string(),
         marker: None,
         closed: false,
         detail: String::new(),
         report_detail: String::new(),
-    });
-    week.days[4].tasks.push(ScheduleTask {
-        id: "oc_fri_1".to_string(),
-        task_id: Some("task_fri_1".to_string()),
-        revision: Some(1),
-        title: "Prepare release notes".to_string(),
-        status: "partial".to_string(),
-        done: false,
-        tickable: true,
-        kind: "todo".to_string(),
-        icon: "project".to_string(),
-        icon_hint: "Project step".to_string(),
-        category: Some("day".to_string()),
-        section: "flexible".to_string(),
-        optional: false,
-        project: "Release".to_string(),
-        cadence: String::new(),
-        time_of_day: "afternoon".to_string(),
-        time_label: "In the afternoon".to_string(),
-        timezone: Some("Europe/London".to_string()),
-        when: None,
-        trigger_label: String::new(),
-        due_date: Some("2026-10-12".to_string()),
-        due_at: None,
-        due_soft: true,
-        due_label: "Soft target: Mon, Oct 12".to_string(),
-        marker: None,
-        closed: false,
-        detail: String::new(),
-        report_detail: String::new(),
-    });
-    week.days[6].events.push(ScheduleEvent {
-        id: "ev-sun-walk".to_string(),
-        title: "Park Stroll".to_string(),
-        unknown_time: false,
+    }
+}
+
+fn make_event(
+    id: &str,
+    title: &str,
+    start: &str,
+    end: &str,
+    place: &str,
+    tbc: bool,
+    overlaps: Vec<String>,
+) -> ScheduleEvent {
+    ScheduleEvent {
+        id: id.to_string(),
+        title: title.to_string(),
+        unknown_time: tbc,
         all_day: false,
-        tbc: false,
-        start: "11:00".to_string(),
-        start_label: "11:00".to_string(),
-        end: "12:30".to_string(),
-        end_label: "12:30".to_string(),
+        tbc,
+        start: start.to_string(),
+        start_label: if tbc { "TBC" } else { start }.to_string(),
+        end: end.to_string(),
+        end_label: end.to_string(),
         starts_at: None,
         ends_at: None,
         continues: false,
-        state: "next".to_string(),
-        overlaps: vec![],
-        place: "Kew Gardens".to_string(),
+        state: if tbc { "tbc" } else { "next" }.to_string(),
+        overlaps,
+        place: place.to_string(),
         notes: String::new(),
-        source: "custom".to_string(),
+        source: if tbc { "draft" } else { "custom" }.to_string(),
         timezone: "Europe/London".to_string(),
-    });
-    week.totals.events = 7;
-    week.totals.tasks = 4;
-    week.totals.done = 1;
+    }
+}
+
+/// Preview 1 (`schedule-cute-week-soft-warm-en.png`): Soft Warm Day unified cream calendar sheet
+/// inspired directly by `assets/readme/weekly-schedule.png`.
+fn build_cute_week_soft_warm_en() -> ScheduleViewState {
+    let mut week: ScheduleResponse =
+        serde_json::from_str(WEEK_FIXTURE).expect("valid schedule_week.json");
+
+    // Shift week dates to Mon 12 .. Sun 18 with Tue 13 as Today (matching `weekly-schedule.png`!)
+    let labels = [
+        ("2026-10-12", "12", "Mon", "Monday, October 12", false),
+        ("2026-10-13", "13", "Tue", "Tuesday, October 13", true),
+        ("2026-10-14", "14", "Wed", "Wednesday, October 14", false),
+        ("2026-10-15", "15", "Thu", "Thursday, October 15", false),
+        ("2026-10-16", "16", "Fri", "Friday, October 16", false),
+        ("2026-10-17", "17", "Sat", "Saturday, October 17", false),
+        ("2026-10-18", "18", "Sun", "Sunday, October 18", false),
+    ];
+    week.heading = Some("October 2026".to_string());
+    week.range_label = Some("12 – 18".to_string());
+    week.checked = Some("10:30".to_string());
+    week.today = Some("2026-10-13".to_string());
+
+    for (day, (date, num, wd, full, is_today)) in week.days.iter_mut().zip(labels) {
+        day.date = date.to_string();
+        day.is_today = is_today;
+        day.is_past = date < "2026-10-13";
+        day.is_future = date > "2026-10-13";
+        day.labels.day = num.to_string();
+        day.labels.weekday = wd.to_string();
+        day.labels.full = full.to_string();
+        day.labels.weekday_date = format!("{wd}, Oct {num}");
+        day.events.clear();
+        day.tasks.clear();
+        day.holidays.clear();
+    }
+
+    // Mon 12: completed task
+    week.days[0].tasks.push(make_task(
+        "oc_mon_1",
+        "task_mon_1",
+        "Review the outline",
+        "done",
+        "project",
+        "Atlas",
+        "",
+        false,
+    ));
+
+    // Tue 13 (Today): cozy Team check-in + rich mix of partial, open, optional, and done tasks
+    week.days[1].events.push(make_event(
+        "ev-tue-checkin",
+        "Team check-in",
+        "09:30",
+        "10:15",
+        "Studio 2",
+        false,
+        vec![],
+    ));
+    week.days[1].tasks.push(make_task(
+        "oc_tue_1",
+        "task_tue_1",
+        "Draft the methods",
+        "partial",
+        "project",
+        "Atlas",
+        "Due: Fri, Oct 16",
+        false,
+    ));
+    week.days[1].tasks.push(make_task(
+        "oc_tue_2",
+        "task_tue_2",
+        "Prepare comparison figure",
+        "open",
+        "prep",
+        "Atlas",
+        "Due: Fri, Oct 16",
+        false,
+    ));
+    week.days[1].tasks.push(make_task(
+        "oc_tue_3",
+        "task_tue_3",
+        "Take a short walk",
+        "open",
+        "routine",
+        "",
+        "",
+        true,
+    ));
+    week.days[1].tasks.push(make_task(
+        "oc_tue_4",
+        "task_tue_4",
+        "Water the balcony plants",
+        "open",
+        "oneoff",
+        "",
+        "",
+        false,
+    ));
+    week.days[1].tasks.push(make_task(
+        "oc_tue_5",
+        "task_tue_5",
+        "Pick up library books",
+        "done",
+        "oneoff",
+        "",
+        "",
+        false,
+    ));
+
+    // Wed 14: two events (one overlapping) + prep task
+    week.days[2].events.push(make_event(
+        "ev-wed-design",
+        "Design review",
+        "14:00",
+        "14:45",
+        "Library",
+        false,
+        vec!["Planning workshop".to_string()],
+    ));
+    week.days[2].events.push(make_event(
+        "ev-wed-plan",
+        "Planning workshop",
+        "14:30",
+        "15:30",
+        "Studio 1",
+        false,
+        vec!["Design review".to_string()],
+    ));
+    week.days[2].tasks.push(make_task(
+        "oc_wed_1",
+        "task_wed_1",
+        "Prepare review slides",
+        "open",
+        "deadline",
+        "Atlas",
+        "Due: Thu, Oct 15",
+        false,
+    ));
+
+    // Thu 15: TBC appointment
+    week.days[3].events.push(make_event(
+        "ev-thu-dentist",
+        "Dentist",
+        "",
+        "",
+        "Town Clinic",
+        true,
+        vec![],
+    ));
+
+    // Fri 16: Tea with Sam
+    week.days[4].events.push(make_event(
+        "ev-fri-tea",
+        "Tea with Sam",
+        "15:00",
+        "16:00",
+        "Garden café",
+        false,
+        vec![],
+    ));
+
+    // Sat 17: gentle weekend routine
+    week.days[5].tasks.push(make_task(
+        "oc_sat_1",
+        "task_sat_1",
+        "Water the balcony plants",
+        "open",
+        "routine",
+        "",
+        "",
+        false,
+    ));
+
+    week.totals.events = week.days.iter().map(|d| d.events.len()).sum();
+    week.totals.tasks = week.days.iter().map(|d| d.tasks.len()).sum();
+    week.recount_done();
 
     let mut state = ScheduleViewState::new(
         Some(week),
         Locale::En,
-        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+        Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry),
     );
     state.set_clock("10:30", EditionKind::Gm);
+    state.set_secretary(Some("Aria".to_string()), SecretaryAvatar::F1);
     state
 }
 
-fn build_day_pixel_grass_zh_with_undo() -> ScheduleViewState {
+/// Preview 2 (`schedule-cute-day-pixel-picnic-zh.png`): Pixel Picnic Day (`zh-CN`) with gingham
+/// tablecloth, berry 3D bevels, kawaii `GenIcon` pixel icons, editorial headers, and active Undo
+/// toast.
+fn build_cute_day_pixel_picnic_zh_with_undo() -> ScheduleViewState {
     let mut day: ScheduleResponse =
         serde_json::from_str(DAY_FIXTURE).expect("valid schedule_day.json");
     day.heading = Some("10月10日星期六".to_string());
@@ -243,7 +367,6 @@ fn build_day_pixel_grass_zh_with_undo() -> ScheduleViewState {
         title: "调休上班日".to_string(),
     });
 
-    // Localize fixture events & add an afternoon upcoming event so Now · 10:30 separates started vs next!
     d.events[0].title = "团队季度峰会".to_string();
     d.events[0].start_label = "全天".to_string();
     d.events[0].place = "总部主会场".to_string();
@@ -299,18 +422,17 @@ fn build_day_pixel_grass_zh_with_undo() -> ScheduleViewState {
         morning_before: Some("08:00".to_string()),
     });
 
-    // Optional task + one already-settled Done task so both held-in-place Undo and Done fold show cleanly.
     d.tasks.push(ScheduleTask {
         id: "oc_zh_extra".to_string(),
         task_id: Some("task_zh_extra".to_string()),
         revision: Some(2),
         title: "整理晚报天气图表配色".to_string(),
-        status: "open".to_string(),
+        status: "partial".to_string(),
         done: false,
         tickable: true,
         kind: "todo".to_string(),
-        icon: "project".to_string(),
-        icon_hint: "项目步骤".to_string(),
+        icon: "prep".to_string(),
+        icon_hint: "准备工作".to_string(),
         category: Some("day".to_string()),
         section: "nice-to-do".to_string(),
         optional: true,
@@ -366,13 +488,10 @@ fn build_day_pixel_grass_zh_with_undo() -> ScheduleViewState {
     let mut state = ScheduleViewState::new(
         Some(day),
         Locale::ZhCn,
-        Appearance::new(
-            StyleKind::Pixel,
-            DayScheme::GrassBlock,
-            NightScheme::GrassBlock,
-        ),
+        Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic),
     );
     state.set_clock("10:30", EditionKind::Gm);
+    state.set_secretary(Some("小雅".to_string()), SecretaryAvatar::F1);
 
     // Trigger real optimistic tick + server confirmation so the active Undo ToastBanner renders
     // while holding the just-ticked row in place ("rows never move under the finger")!
@@ -390,14 +509,13 @@ fn build_day_pixel_grass_zh_with_undo() -> ScheduleViewState {
     state
 }
 
-fn build_phone_soft_starry_en() -> ScheduleViewState {
+/// 3. `schedule-cute-phone-starry-en.png`: Soft Starry Night phone Day view at 21:15.
+fn build_cute_phone_starry_en() -> ScheduleViewState {
     let mut day: ScheduleResponse =
         serde_json::from_str(DAY_FIXTURE).expect("valid schedule_day.json");
     day.theme = EditionKind::Gn;
     day.checked = Some("21:15".to_string());
 
-    // Coherent evening timeline at 21:15: morning 09:00/10:00 events are ended ("past"),
-    // 21:00 evening session is ongoing ("now"), and 22:30 is upcoming ("next").
     let d = &mut day.days[0];
     d.events[2].state = "past".to_string();
     d.events[3].state = "past".to_string();
@@ -447,14 +565,16 @@ fn build_phone_soft_starry_en() -> ScheduleViewState {
     let mut state = ScheduleViewState::new(
         Some(day),
         Locale::En,
-        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+        Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry),
     );
     state.set_clock("21:15", EditionKind::Gn);
+    state.set_secretary(Some("Aria".to_string()), SecretaryAvatar::F1);
     state
 }
 
-fn build_phone_undo_pixel_night_en() -> ScheduleViewState {
-    let mut state = build_phone_soft_starry_en();
+/// 4. `schedule-cute-phone-pixel-night-en.png`: Pixel Grass Block Night phone Day view + Undo toast.
+fn build_cute_phone_pixel_night_en() -> ScheduleViewState {
+    let mut state = build_cute_phone_starry_en();
     state.set_appearance(Appearance::new(
         StyleKind::Pixel,
         DayScheme::GrassBlock,
@@ -483,30 +603,30 @@ fn main() {
 
     render_preview(
         &out_dir,
-        "schedule-week-soft-morning-en.png",
+        "schedule-cute-week-soft-warm-en.png",
+        (1280.0, 950.0),
+        false,
+        build_cute_week_soft_warm_en(),
+    );
+    render_preview(
+        &out_dir,
+        "schedule-cute-day-pixel-picnic-zh.png",
         (1280.0, 900.0),
         false,
-        build_rich_week_en(),
+        build_cute_day_pixel_picnic_zh_with_undo(),
     );
     render_preview(
         &out_dir,
-        "schedule-day-pixel-grass-zh.png",
-        (1280.0, 900.0),
-        false,
-        build_day_pixel_grass_zh_with_undo(),
-    );
-    render_preview(
-        &out_dir,
-        "schedule-phone-soft-starry-en.png",
+        "schedule-cute-phone-starry-en.png",
         (390.0, 844.0),
         true,
-        build_phone_soft_starry_en(),
+        build_cute_phone_starry_en(),
     );
     render_preview(
         &out_dir,
-        "schedule-phone-undo-pixel-night-en.png",
+        "schedule-cute-phone-pixel-night-en.png",
         (390.0, 844.0),
         true,
-        build_phone_undo_pixel_night_en(),
+        build_cute_phone_pixel_night_en(),
     );
 }

@@ -580,3 +580,73 @@ fn soft_pixel_day_night_and_zh_cn_themes_render_cleanly_with_navigation_actions(
         );
     }
 }
+
+#[test]
+fn floating_quick_chat_pill_emits_open_action_and_clears_undo_toast_on_phone_and_desktop() {
+    for size in [(1280.0, 900.0), (390.0, 844.0)] {
+        let mut day = parse_day_fixture();
+        day.days[0].tasks[0].status = "partial".to_string();
+        let mut state = ScheduleViewState::new(
+            Some(day),
+            Locale::En,
+            Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry),
+        );
+        state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
+        let _ = state
+            .on_tick_clicked("2026-10-10", "task_d933ddcb74764bfd")
+            .expect("optimistic tick");
+        state.apply_tick_confirmed(&parse_tick_fixture());
+        let _ = state.drain_actions();
+
+        let mut spec = AppSpec::new(
+            "gm_schedule quick chat pill test",
+            size,
+            || TestAppState {
+                schedule: ScheduleViewState::default(),
+                assets: None,
+            },
+            test_view,
+        );
+        assets::apply_spec_fonts(&mut spec);
+        spec.setup = Some(|s: &mut TestAppState, waker| {
+            s.assets = Some(AssetRegistry::load(waker, ""));
+        });
+        let app = App::new(spec).init(move || TestAppState {
+            schedule: state.clone(),
+            assets: None,
+        });
+        let mut harness = UiTestHarness::layout_only(
+            app,
+            HarnessConfig::default().size(size.0, size.1).scale(1.0),
+        );
+        if let Some(reg) = &harness.state().assets {
+            reg.wait_ready();
+        }
+        harness.settle(20);
+
+        let pill_rect = harness
+            .presented("schedule-quick-chat-pill")
+            .expect("floating QuickChatPill must be presented")
+            .0;
+        let toast_rect = harness
+            .presented("schedule-undo-toast")
+            .expect("active Undo toast must be presented")
+            .0;
+
+        let overlaps_x = pill_rect[0] < toast_rect[0] + toast_rect[2]
+            && toast_rect[0] < pill_rect[0] + pill_rect[2];
+        let overlaps_y = pill_rect[1] < toast_rect[1] + toast_rect[3]
+            && toast_rect[1] < pill_rect[1] + pill_rect[3];
+        assert!(
+            !(overlaps_x && overlaps_y),
+            "QuickChatPill {pill_rect:?} and Undo ToastBanner {toast_rect:?} must not overlap at {size:?}"
+        );
+
+        harness.assert_a11y_no_horizontal_overflow();
+        harness.click_by_key("schedule-quick-chat-pill");
+        assert_eq!(
+            harness.state_mut().schedule.drain_actions(),
+            vec![ScheduleAction::OpenQuickChat { prompt: None }]
+        );
+    }
+}
