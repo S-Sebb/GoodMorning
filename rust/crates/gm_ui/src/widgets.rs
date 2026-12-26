@@ -13,13 +13,14 @@ use std::rc::Rc;
 
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, Drag, El, FocusGroupAxis, ImageFilter, Live, LiveRegion, Orientation, Phase,
-    Pixels, ScrollPos, ScrollSpec, SurfaceFit, TextEdit, Tx, child_path, col, el, row,
-    runtime_slot, spacer, text, text_input,
+    Color, Cursor, Drag, El, FocusGroupAxis, Image, ImageFilter, LineCap, Live, LiveRegion,
+    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, SurfaceFit, TextEdit, Tx,
+    canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
 };
 
+use crate::assets::{self, AssetRegistry, SceneArt, SecretaryAvatar};
 use crate::motion::{self, SlideDirection};
-use crate::theme::{Locale, StyleKind, Theme};
+use crate::theme::{Locale, SceneKind, StyleKind, Theme, rgb_hex, rgba_hex};
 
 // ---------------------------------------------------------------------------
 // Core Pixel Notched Frame Primitives (SebChat-caliber)
@@ -2633,4 +2634,1226 @@ impl<'a> ThemedScrollPane<'a> {
             patch.child(hit_strip);
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cozy GoodMorning Visual Primitives (Scenery, Celestial Emblem, Editorial
+// Section Header, Speech Bubble, Commentary Note, Portrait Avatar, Quick Chat
+// Pill, and Task Check Marker)
+// ---------------------------------------------------------------------------
+
+/// Full authentic scenic background for every one of GoodMorning's 12 Day & Night color schemes
+/// (`MorningSky`, `FirstLight`, `Warm`, `Classic`, `GrassBlock`, `Picnic`, `Starry`, `CityLights`,
+/// `MidnightViolet`, etc.), pinned behind foreground content (`a11y_hidden`).
+pub struct SceneBackdrop<'a> {
+    pub theme: &'a Theme,
+    pub assets: Option<&'a AssetRegistry>,
+    pub briefing_sky: bool,
+}
+
+impl<'a> SceneBackdrop<'a> {
+    pub fn new(theme: &'a Theme, assets: Option<&'a AssetRegistry>) -> Self {
+        Self {
+            theme,
+            assets,
+            briefing_sky: true,
+        }
+    }
+
+    /// Selects whether `MorningSky` uses the higher-flying `morning-sky-briefing.svg` bird flock
+    /// (default `true`) or `morning-sky.svg`.
+    pub fn briefing_sky(mut self, briefing: bool) -> Self {
+        self.briefing_sky = briefing;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let mut layer = el()
+            .key("gm-scene-backdrop")
+            .a11y_hidden()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.canvas);
+
+        match t.scene {
+            SceneKind::MorningSky => {
+                // Soft sky-blue atmospheric canopy fading seamlessly into `#F3F8F9`
+                layer = layer.child(
+                    el().key("scene-sky-wash")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                        .w_full()
+                        .h(360.0)
+                        .fill(rgb_hex(0xCFE4F3))
+                        .opacity(0.62)
+                        .mask_fade_y(0.0, 240.0),
+                );
+                if let Some(reg) = self.assets {
+                    layer = layer
+                        .child(
+                            el().key("scene-clouds-cont")
+                                .pin(Some(0.0), Some(320.0), Some(0.0), Some(0.0))
+                                .opacity(0.55)
+                                .pixels_fit(
+                                    reg.scene_art(SceneArt::MorningCloudsContinuationWebp)
+                                        .pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .image_filter(ImageFilter::Linear),
+                        )
+                        .child(
+                            el().key("scene-clouds-top")
+                                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                                .w_full()
+                                .h(420.0)
+                                .opacity(0.82)
+                                .mask_fade_y(0.0, 140.0)
+                                .pixels_fit(
+                                    reg.scene_art(SceneArt::MorningCloudsWebp).pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .image_filter(ImageFilter::Linear),
+                        )
+                        .child(
+                            el().key("scene-sky-birds")
+                                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                                .w_full()
+                                .h(380.0)
+                                .opacity(0.85)
+                                .pixels_fit(
+                                    reg.scene_art(if self.briefing_sky {
+                                        SceneArt::MorningSkyBriefingSvg
+                                    } else {
+                                        SceneArt::MorningSkySvg
+                                    })
+                                    .pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .image_filter(ImageFilter::Linear),
+                        );
+                }
+            }
+            SceneKind::FirstLight => {
+                layer = layer.child(
+                    el().key("scene-first-light-glow")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                        .w_full()
+                        .h(320.0)
+                        .fill(rgba_hex(0xF6D3A2, 0x4C))
+                        .mask_fade_y(0.0, 220.0),
+                );
+                if let Some(reg) = self.assets {
+                    layer = layer.child(
+                        el().key("scene-first-light-svg")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                            .w_full()
+                            .h(480.0)
+                            .mask_fade_y(0.0, 140.0)
+                            .pixels_fit(
+                                reg.scene_art(SceneArt::FirstLightSvg).pixels(),
+                                SurfaceFit::Fill,
+                            )
+                            .image_filter(ImageFilter::Linear),
+                    );
+                }
+            }
+            SceneKind::WarmDay => {
+                // Silky multi-step sunlit parchment glow (12 feathered rings, zero banding)
+                layer = layer.child(
+                    canvas_with(|[w, h], _| {
+                        if w <= 0.0 || h <= 0.0 {
+                            return Shape::new();
+                        }
+                        let mut s = Shape::with_capacity(14);
+                        let cx = w * 0.86;
+                        let cy = h * 0.14;
+                        let max_r = w.max(h) * 0.48;
+                        for i in 0..12 {
+                            let t = 1.0 - (i as f32 / 12.0);
+                            let r = max_r * t;
+                            s = s.rounded_rect(
+                                [cx - r, cy - r, r * 2.0, r * 2.0],
+                                r,
+                                rgb_hex(0xE8B96A).alpha(0.016),
+                            );
+                        }
+                        s
+                    })
+                    .key("scene-warm-glow")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                );
+            }
+            SceneKind::ClassicDay => {
+                layer = layer.child(
+                    el().key("scene-classic-day-wash")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                        .w_full()
+                        .h(260.0)
+                        .fill(rgba_hex(0xDCE7D8, 0x55))
+                        .mask_fade_y(0.0, 180.0),
+                );
+            }
+            SceneKind::GrassBlockDay => {
+                if let Some(reg) = self.assets {
+                    layer = layer
+                        .child(
+                            el().key("scene-grass-stone-day")
+                                .pin(Some(0.0), Some(240.0), Some(0.0), Some(0.0))
+                                .pixels_tile(
+                                    reg.scene_art(SceneArt::GrassBlockStoneDaySvg).pixels(),
+                                    [128.0, 128.0],
+                                )
+                                .image_filter(ImageFilter::Nearest),
+                        )
+                        .child(
+                            el().key("scene-grass-top-day")
+                                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                                .w_full()
+                                .h(520.0)
+                                .pixels_fit(
+                                    reg.scene_art(SceneArt::GrassBlockDaySvg).pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .image_filter(ImageFilter::Nearest),
+                        );
+                }
+            }
+            SceneKind::GrassBlockNight => {
+                if let Some(reg) = self.assets {
+                    layer = layer
+                        .child(
+                            el().key("scene-grass-stone-night")
+                                .pin(Some(0.0), Some(240.0), Some(0.0), Some(0.0))
+                                .pixels_tile(
+                                    reg.scene_art(SceneArt::GrassBlockStoneNightSvg).pixels(),
+                                    [128.0, 128.0],
+                                )
+                                .image_filter(ImageFilter::Nearest),
+                        )
+                        .child(
+                            el().key("scene-grass-top-night")
+                                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                                .w_full()
+                                .h(520.0)
+                                .pixels_fit(
+                                    reg.scene_art(SceneArt::GrassBlockNightSvg).pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .image_filter(ImageFilter::Nearest),
+                        );
+                }
+            }
+            SceneKind::PicnicDay => {
+                if let Some(reg) = self.assets {
+                    layer = layer.child(
+                        el().key("scene-picnic-day")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .pixels_tile(
+                                reg.scene_art(SceneArt::PicnicDaySvg).pixels(),
+                                [48.0, 48.0],
+                            )
+                            .image_filter(ImageFilter::Nearest),
+                    );
+                }
+            }
+            SceneKind::PicnicNight => {
+                if let Some(reg) = self.assets {
+                    layer = layer.child(
+                        el().key("scene-picnic-night")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .pixels_tile(
+                                reg.scene_art(SceneArt::PicnicNightSvg).pixels(),
+                                [48.0, 48.0],
+                            )
+                            .image_filter(ImageFilter::Nearest),
+                    );
+                }
+            }
+            SceneKind::Starry => {
+                // Upper cosmic nebula glow (12 feathered rings matching `radial-gradient(ellipse at 65% 12%, #24385b66, transparent 65%)`)
+                layer = layer.child(
+                    canvas_with(|[w, h], _| {
+                        if w <= 0.0 || h <= 0.0 {
+                            return Shape::new();
+                        }
+                        let mut s = Shape::with_capacity(14);
+                        let cx = w * 0.65;
+                        let cy = h * 0.14;
+                        let max_r = w.max(h) * 0.54;
+                        for i in 0..12 {
+                            let t = 1.0 - (i as f32 / 12.0);
+                            let r = max_r * t;
+                            s = s.rounded_rect(
+                                [cx - r, cy - r * 0.72, r * 2.0, r * 1.44],
+                                r,
+                                rgb_hex(0x2A436D).alpha(0.032),
+                            );
+                        }
+                        s
+                    })
+                    .key("scene-starry-glow")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                );
+                if let Some(reg) = self.assets {
+                    layer = layer.child(
+                        el().key("scene-starry-svg")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .opacity(0.92)
+                            .pixels_fit(
+                                reg.scene_art(SceneArt::StarrySkySvg).pixels(),
+                                SurfaceFit::Fill,
+                            )
+                            .image_filter(ImageFilter::Linear),
+                    );
+                }
+            }
+            SceneKind::CityLights => {
+                layer = layer.child(
+                    el().key("scene-city-horizon")
+                        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                        .w_full()
+                        .h(260.0)
+                        .fill(rgba_hex(0xF2C27B, 0x16))
+                        .mask_fade_y(160.0, 0.0),
+                );
+                if let Some(reg) = self.assets {
+                    layer = layer.child(
+                        el().key("scene-city-lights-svg")
+                            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                            .w_full()
+                            .h(340.0)
+                            .pixels_fit(
+                                reg.scene_art(SceneArt::CityLightsSvg).pixels(),
+                                SurfaceFit::Fill,
+                            )
+                            .image_filter(ImageFilter::Linear),
+                    );
+                }
+            }
+            SceneKind::MidnightViolet => {
+                layer = layer.child(
+                    canvas_with(|[w, h], _| {
+                        if w <= 0.0 || h <= 0.0 {
+                            return Shape::new();
+                        }
+                        let mut s = Shape::with_capacity(6);
+                        let r1 = w.max(h) * 0.44;
+                        s = s
+                            .rounded_rect(
+                                [w * 0.78 - r1, h * 0.12 - r1, r1 * 2.0, r1 * 2.0],
+                                r1,
+                                rgb_hex(0xBD93F9).alpha(0.09),
+                            )
+                            .rounded_rect(
+                                [
+                                    w * 0.78 - r1 * 0.55,
+                                    h * 0.12 - r1 * 0.55,
+                                    r1 * 1.1,
+                                    r1 * 1.1,
+                                ],
+                                r1 * 0.55,
+                                rgb_hex(0xFF79C6).alpha(0.07),
+                            );
+                        s
+                    })
+                    .key("scene-mv-glow")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                );
+            }
+            SceneKind::ClassicNight => {
+                layer = layer.child(
+                    canvas_with(|[w, h], _| {
+                        if w <= 0.0 || h <= 0.0 {
+                            return Shape::new();
+                        }
+                        let r = w.max(h) * 0.40;
+                        Shape::with_capacity(2).rounded_rect(
+                            [w * 0.80 - r, h * 0.14 - r, r * 2.0, r * 2.0],
+                            r,
+                            rgb_hex(0xD8BD8B).alpha(0.08),
+                        )
+                    })
+                    .key("scene-classic-night-glow")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+                );
+            }
+        }
+
+        layer
+    }
+}
+
+/// Convenience helper for [`SceneBackdrop`].
+pub fn scene_backdrop(theme: &Theme, assets: Option<&AssetRegistry>) -> El {
+    SceneBackdrop::new(theme, assets).build()
+}
+
+/// Drawn cozy celestial hero emblem matching `morning-mobile.png` & `evening.png`:
+/// - Day (`!is_night`): luminous warm sun peeking behind fluffy cream clouds with twinkling
+///   golden sparkles (or crisp blocky pixel sun + pixel cloud in Pixel style).
+/// - Night (`is_night`): luminous pearlescent crescent moon with twinkling golden stars (or crisp
+///   stepped pixel crescent moon in Pixel style).
+pub struct HeroSkyEmblem<'a> {
+    pub theme: &'a Theme,
+    pub is_night: bool,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl<'a> HeroSkyEmblem<'a> {
+    pub fn new(theme: &'a Theme, is_night: bool) -> Self {
+        Self {
+            theme,
+            is_night,
+            width: 148.0,
+            height: 108.0,
+        }
+    }
+
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let is_night = self.is_night;
+        let is_pixel = self.theme.is_pixel();
+        let arc_color = self.theme.muted.alpha(0.28);
+        let warm_spark = if is_night {
+            rgb_hex(0xD8BD8B)
+        } else {
+            rgb_hex(0xD9A85A)
+        };
+
+        canvas_with(move |_, _| {
+            let mut s = Shape::with_capacity(28).view_box(200.0, 145.0);
+            if is_pixel {
+                if !is_night {
+                    // Stepped pixel sun + halo + pixel cloud + sparkle crosses
+                    s = s
+                        .rect([68.0, 36.0, 72.0, 72.0], rgb_hex(0xFFE3A0).alpha(0.32))
+                        .rect([78.0, 44.0, 52.0, 52.0], rgb_hex(0xF7CF7C))
+                        .rect([84.0, 38.0, 40.0, 64.0], rgb_hex(0xF7CF7C))
+                        .rect([72.0, 50.0, 64.0, 40.0], rgb_hex(0xF7CF7C))
+                        .rect([84.0, 44.0, 22.0, 14.0], rgb_hex(0xFFF4CF))
+                        // Stepped pixel cloud
+                        .rect([42.0, 96.0, 100.0, 18.0], rgb_hex(0xF6EAD9))
+                        .rect([48.0, 88.0, 84.0, 18.0], rgb_hex(0xFFFFFF))
+                        .rect([60.0, 78.0, 44.0, 18.0], rgb_hex(0xFFFFFF))
+                        .rect([100.0, 84.0, 26.0, 14.0], rgb_hex(0xFFFFFF))
+                        // Pixel sparkle crosses
+                        .rect([148.0, 22.0, 4.0, 14.0], warm_spark)
+                        .rect([143.0, 27.0, 14.0, 4.0], warm_spark)
+                        .rect([52.0, 36.0, 4.0, 10.0], warm_spark)
+                        .rect([49.0, 39.0, 10.0, 4.0], warm_spark)
+                        .rect([156.0, 56.0, 4.0, 4.0], warm_spark);
+                } else {
+                    // Stepped pixel crescent moon + twinkling golden pixel stars
+                    let moon_hi = rgb_hex(0xF4F0DF);
+                    let moon_lo = rgb_hex(0xC5D3E3);
+                    for (x, y, w, h, c) in [
+                        (96.0, 24.0, 22.0, 8.0, moon_hi),
+                        (84.0, 32.0, 20.0, 8.0, moon_hi),
+                        (76.0, 40.0, 18.0, 10.0, moon_hi),
+                        (72.0, 50.0, 16.0, 16.0, moon_hi),
+                        (74.0, 66.0, 18.0, 14.0, moon_hi),
+                        (80.0, 80.0, 22.0, 12.0, moon_lo),
+                        (90.0, 92.0, 34.0, 10.0, moon_lo),
+                        (104.0, 102.0, 34.0, 8.0, moon_lo),
+                        (126.0, 94.0, 22.0, 10.0, moon_lo),
+                        (140.0, 84.0, 14.0, 10.0, moon_hi),
+                    ] {
+                        s = s.rect([x, y, w, h], c);
+                    }
+                    s = s
+                        .rect([146.0, 22.0, 4.0, 14.0], warm_spark)
+                        .rect([141.0, 27.0, 14.0, 4.0], warm_spark)
+                        .rect([55.0, 33.0, 4.0, 10.0], warm_spark)
+                        .rect([52.0, 36.0, 10.0, 4.0], warm_spark)
+                        .rect([154.0, 56.0, 4.0, 4.0], warm_spark);
+                }
+            } else {
+                // Soft celestial arc matching `briefing_layout.py`
+                s = s.stroke_svg("M26 112a80 80 0 0 1 148 0", 1.2, LineCap::Round, arc_color);
+                if !is_night {
+                    // Multi-ring warm golden sun halo + orb + specular highlight
+                    for (r, alpha) in [(54.0_f32, 0.16_f32), (44.0, 0.24), (36.0, 0.30)] {
+                        s = s.rounded_rect(
+                            [104.0 - r, 72.0 - r, r * 2.0, r * 2.0],
+                            r,
+                            rgb_hex(0xFFE3A0).alpha(alpha),
+                        );
+                    }
+                    // Sun body (layered warm lower shadow + golden core + soft cream top highlight)
+                    s = s
+                        .rounded_rect([72.0, 40.0, 64.0, 64.0], 32.0, rgb_hex(0xEBA95C))
+                        .rounded_rect([73.0, 40.0, 62.0, 58.0], 30.0, rgb_hex(0xF7CF7C))
+                        .rounded_rect([80.0, 44.0, 44.0, 32.0], 18.0, rgb_hex(0xFFF4CF).alpha(0.68))
+                        // Fluffy cloud tucked over the lower half of the sun
+                        .fill_svg(
+                            "M40 112c0-9 7-15 16-15 3-10 12-16 22-16 10 0 18 6 21 14 3-2 6-3 9-3 9 0 16 7 17 15 7 1 12 5 12 5H40Z",
+                            rgb_hex(0xF6EAD9),
+                        )
+                        .fill_svg(
+                            "M42 109c0-8 6-14 15-14 3-9 11-15 21-15 9 0 17 5 20 13 3-2 6-3 9-3 8 0 15 6 16 14 6 1 10 4 10 5H42Z",
+                            rgb_hex(0xFFFFFF).alpha(0.92),
+                        )
+                        // Twinkling golden stars
+                        .stroke_svg(
+                            "M150 24v10m-5-5h10M54 38v6m-3-3h6",
+                            1.5,
+                            LineCap::Round,
+                            warm_spark,
+                        )
+                        .rounded_rect([154.5, 56.5, 3.0, 3.0], 1.5, warm_spark);
+                } else {
+                    // Subtle lunar glow + true cutout crescent moon SVG path + twinkling golden stars
+                    s = s
+                        .rounded_rect(
+                            [66.0, 22.0, 96.0, 96.0],
+                            48.0,
+                            rgb_hex(0xDDE6F7).alpha(0.08),
+                        )
+                        .fill_svg(
+                            "M111 26a44 44 0 1 0 43 60 37 37 0 0 1-43-60Z",
+                            rgb_hex(0xF0ECE0),
+                        )
+                        .stroke_svg(
+                            "M148 25v10m-5-5h10M57 35v6m-3-3h6",
+                            1.5,
+                            LineCap::Round,
+                            warm_spark,
+                        )
+                        .rounded_rect([152.5, 55.5, 3.0, 3.0], 1.5, warm_spark)
+                        .rounded_rect([68.0, 92.0, 2.5, 2.5], 1.25, warm_spark.alpha(0.75));
+                }
+            }
+            s
+        })
+        .key(if is_night {
+            "gm-hero-emblem-night"
+        } else {
+            "gm-hero-emblem-day"
+        })
+        .a11y_hidden()
+        .size(self.width, self.height)
+    }
+}
+
+/// Convenience helper for [`HeroSkyEmblem`].
+pub fn hero_sky_emblem(theme: &Theme, is_night: bool) -> El {
+    HeroSkyEmblem::new(theme, is_night).build()
+}
+
+/// Icon payload for [`EditorialSectionHeader`]'s tinted right-hand icon box.
+pub enum SectionHeaderIcon<'a> {
+    /// Cute kawaii `desk-*.svg` icon (rendered smoothly).
+    Desk(&'a Image),
+    /// Cute kawaii pixel-art `gen-*.png` icon (rendered with `ImageFilter::Nearest`).
+    Gen(&'a Image),
+    /// Arbitrary custom icon element.
+    Custom(El),
+}
+
+/// GoodMorning's signature editorial section header matching `weather.png`, `tasks.png`,
+/// `news.png`, and `stocks.png`:
+/// `(01)` circular badge + warm editorial serif title (`Weather`, `Tasks`) + pastel-tinted
+/// right-hand icon box (`DeskIcon` or `GenIcon`) + delicate horizontal hairline rule.
+pub struct EditorialSectionHeader<'a> {
+    pub number: &'a str,
+    pub title: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub icon: Option<SectionHeaderIcon<'a>>,
+    pub icon_tint: Option<Color>,
+    pub show_rule: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> EditorialSectionHeader<'a> {
+    pub fn new(
+        number: &'a str,
+        title: &'a str,
+        icon: Option<SectionHeaderIcon<'a>>,
+        theme: &'a Theme,
+        locale: Locale,
+    ) -> Self {
+        Self {
+            number,
+            title,
+            subtitle: None,
+            icon,
+            icon_tint: None,
+            show_rule: true,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn subtitle(mut self, subtitle: &'a str) -> Self {
+        self.subtitle = Some(subtitle);
+        self
+    }
+
+    /// Sets the pastel tint color for the right-hand icon tile (e.g. `theme.section_tints.weather`).
+    pub fn tint(mut self, color: Color) -> Self {
+        self.icon_tint = Some(color);
+        self
+    }
+
+    pub fn show_rule(mut self, show: bool) -> Self {
+        self.show_rule = show;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let num_badge = {
+            let num_txt = text(self.number)
+                .font(t.font_badge(self.locale))
+                .color(if t.is_pixel() { t.accent } else { t.muted });
+            match t.style {
+                StyleKind::Soft => el()
+                    .key("sec-num")
+                    .size(32.0, 32.0)
+                    .center()
+                    .fill(t.wash)
+                    .border(1.25, t.line)
+                    .radius(999.0)
+                    .child(num_txt),
+                StyleKind::Pixel => attach_flat_notched_frame(
+                    el().key("sec-num").size(30.0, 30.0).center(),
+                    t.wash,
+                    t.outline,
+                    t.pixel_unit,
+                )
+                .child(num_txt),
+            }
+        };
+
+        let mut title_block = col().grow(1.0).min_w(0.0).gap(2.0).child(
+            text(self.title)
+                .font(t.font_display(self.locale, 24.0))
+                .color(t.ink)
+                .wrap(),
+        );
+        if let Some(sub) = self.subtitle {
+            title_block = title_block.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
+        }
+
+        let mut top_row = row()
+            .w_full()
+            .items_center()
+            .gap(12.0)
+            .child(num_badge)
+            .child(title_block);
+
+        if let Some(ic) = self.icon {
+            let tint = self.icon_tint.unwrap_or(t.accent);
+            let icon_inner = match ic {
+                SectionHeaderIcon::Desk(img) => el()
+                    .size(24.0, 24.0)
+                    .child(assets::smooth_image_el(img.pixels(), SurfaceFit::Fit)),
+                SectionHeaderIcon::Gen(img) => el()
+                    .size(26.0, 26.0)
+                    .child(assets::pixel_image_el(img.pixels(), SurfaceFit::Fit)),
+                SectionHeaderIcon::Custom(custom) => custom,
+            };
+            let tile_bg = if t.is_night {
+                tint.alpha(0.22)
+            } else {
+                tint.alpha(0.16)
+            };
+            let tile_border = tint.alpha(0.36);
+            let icon_tile = match t.style {
+                StyleKind::Soft => el()
+                    .key("sec-icon")
+                    .a11y_hidden()
+                    .size(40.0, 40.0)
+                    .center()
+                    .fill(tile_bg)
+                    .border(1.25, tile_border)
+                    .radius(12.0)
+                    .child(icon_inner),
+                StyleKind::Pixel => attach_flat_notched_frame(
+                    el().key("sec-icon").a11y_hidden().size(40.0, 40.0).center(),
+                    tile_bg,
+                    t.outline,
+                    t.pixel_unit,
+                )
+                .child(icon_inner),
+            };
+            top_row = top_row.child(icon_tile);
+        }
+
+        let mut header = col().w_full().gap(12.0).child(top_row);
+        if self.show_rule {
+            header = header.child(
+                el().key("sec-rule")
+                    .a11y_hidden()
+                    .w_full()
+                    .h(if t.is_pixel() { 2.0 } else { 1.0 })
+                    .fill(t.line),
+            );
+        }
+        header
+    }
+}
+
+/// Convenience helper for [`EditorialSectionHeader`].
+pub fn editorial_section_header(
+    number: &str,
+    title: &str,
+    icon: Option<SectionHeaderIcon<'_>>,
+    theme: &Theme,
+    locale: Locale,
+) -> El {
+    EditorialSectionHeader::new(number, title, icon, theme, locale).build()
+}
+
+/// Cozy speech-bubble card with an upward pointer notch pointing toward the animated desk
+/// secretary (matching `morning-mobile.png` & `evening.png`), supporting both Soft and Pixel.
+pub struct SpeechBubbleCard<'a> {
+    pub key: Option<&'a str>,
+    pub pointer_x: f32,
+    pub padding: f32,
+    pub theme: &'a Theme,
+}
+
+impl<'a> SpeechBubbleCard<'a> {
+    pub fn new(theme: &'a Theme) -> Self {
+        Self {
+            key: None,
+            pointer_x: 44.0,
+            padding: 14.0,
+            theme,
+        }
+    }
+
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Horizontal offset (in pt from left edge) of the upward speech pointer tip.
+    pub fn pointer_x(mut self, x: f32) -> Self {
+        self.pointer_x = x;
+        self
+    }
+
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    pub fn build(self, content: El) -> El {
+        let t = *self.theme;
+        let ptr_x = self.pointer_x.max(16.0);
+        let fill = t.surface;
+        let line_c = if t.is_pixel() { t.outline } else { t.line };
+        let px = t.pixel_unit.max(2.0);
+
+        let body_card = match t.style {
+            StyleKind::Soft => el()
+                .key("speech-body")
+                .w_full()
+                .padding(self.padding)
+                .fill(fill)
+                .border(1.0, line_c)
+                .radius(16.0)
+                .box_shadow(t.card_shadow())
+                .child(content),
+            StyleKind::Pixel => attach_notched_frame(
+                el().key("speech-body")
+                    .w_full()
+                    .padding(self.padding + t.pixel_unit),
+                fill,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                true,
+            )
+            .child(content),
+        };
+
+        let pointer = canvas_with(move |_, _| {
+            let mut s = Shape::with_capacity(14);
+            if t.is_pixel() {
+                // Stepped upward pixel pointer fused seamlessly across the top border & bevel
+                // Top border of `body_card` sits at y = 8..10, bevel_high at y = 10..12.
+                s = s
+                    // Erase top outline & bevel under the pointer base so interior flows cleanly
+                    .rect([ptr_x - 2.0 * px, 3.0 * px, 5.0 * px, 3.0 * px], fill)
+                    .rect([ptr_x - px, 2.0 * px, 3.0 * px, px], fill)
+                    // Stepped outline pixels rising to the tip
+                    .rect([ptr_x, px, px, px], line_c)
+                    .rect([ptr_x - px, 2.0 * px, px, px], line_c)
+                    .rect([ptr_x + px, 2.0 * px, px, px], line_c)
+                    .rect([ptr_x - 2.0 * px, 3.0 * px, px, px], line_c)
+                    .rect([ptr_x + 2.0 * px, 3.0 * px, px, px], line_c);
+            } else {
+                // Smooth upward speech-bubble triangle seamlessly covering the 1px top border
+                let tip = [ptr_x, 1.0];
+                let left = [ptr_x - 9.0, 10.5];
+                let right = [ptr_x + 9.0, 10.5];
+                s = s
+                    .fill([tip, right, left], fill)
+                    .rect([ptr_x - 8.0, 9.5, 16.0, 2.5], fill)
+                    .segment(left, tip, 1.2, LineCap::Round, line_c)
+                    .segment(tip, right, 1.2, LineCap::Round, line_c);
+            }
+            s
+        })
+        .key("speech-pointer")
+        .a11y_hidden()
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .h(14.0);
+
+        let mut wrap = col()
+            .w_full()
+            .pt(if t.is_pixel() { 8.0 } else { 9.0 })
+            .child(body_card)
+            .child(pointer);
+        if let Some(k) = self.key {
+            wrap = wrap.key(k);
+        }
+        wrap
+    }
+}
+
+/// Convenience helper for [`SpeechBubbleCard`].
+pub fn speech_bubble_card(theme: &Theme, content: El) -> El {
+    SpeechBubbleCard::new(theme).build(content)
+}
+
+/// Warm `--wash` tinted editorial closing note with a vertical left accent bar and italic `Lora`
+/// commentary text (matching the bottom of `tasks.png`, `news.png`, and `stocks.png`).
+pub struct CommentaryNote<'a> {
+    pub key: Option<&'a str>,
+    pub note: &'a str,
+    pub accent: Option<Color>,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> CommentaryNote<'a> {
+    pub fn new(note: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key: None,
+            note,
+            accent: None,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    pub fn accent(mut self, color: Color) -> Self {
+        self.accent = Some(color);
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let bar_color = self.accent.unwrap_or(t.accent);
+        let txt = text(self.note)
+            .font(t.font_commentary(self.locale))
+            .color(t.ink)
+            .wrap();
+
+        let mut card = match t.style {
+            StyleKind::Soft => el()
+                .w_full()
+                .pl(18.0)
+                .pr(16.0)
+                .py(13.0)
+                .fill(t.wash)
+                .border(1.0, t.line)
+                .radius(12.0)
+                .child(
+                    el().key("note-bar")
+                        .a11y_hidden()
+                        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                        .w(3.5)
+                        .fill(bar_color),
+                )
+                .clip_rounded(12.0)
+                .child(txt),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                el().w_full()
+                    .pl(18.0 + t.pixel_unit)
+                    .pr(14.0 + t.pixel_unit)
+                    .py(12.0 + t.pixel_unit),
+                t.wash,
+                t.outline,
+                t.pixel_unit,
+            )
+            .child(
+                el().key("note-bar")
+                    .a11y_hidden()
+                    .pin(
+                        Some(t.pixel_unit),
+                        Some(t.pixel_unit),
+                        None,
+                        Some(t.pixel_unit),
+                    )
+                    .w(4.0)
+                    .fill(bar_color),
+            )
+            .child(txt),
+        };
+        if let Some(k) = self.key {
+            card = card.key(k);
+        }
+        card
+    }
+}
+
+/// Convenience helper for [`CommentaryNote`].
+pub fn commentary_note(theme: &Theme, locale: Locale, note: &str) -> El {
+    CommentaryNote::new(note, theme, locale).build()
+}
+
+/// Smiling close-up secretary portrait (`desk-secretary-profile.png` etc.) rendered with crisp
+/// `ImageFilter::Nearest` in a circular Soft frame or notched square Pixel frame.
+pub struct PortraitAvatar<'a> {
+    pub assets: &'a AssetRegistry,
+    pub avatar: SecretaryAvatar,
+    pub size: f32,
+    pub ring: Option<Color>,
+    pub theme: &'a Theme,
+}
+
+impl<'a> PortraitAvatar<'a> {
+    pub fn new(
+        assets: &'a AssetRegistry,
+        avatar: SecretaryAvatar,
+        size: f32,
+        theme: &'a Theme,
+    ) -> Self {
+        Self {
+            assets,
+            avatar,
+            size,
+            ring: None,
+            theme,
+        }
+    }
+
+    pub fn ring(mut self, color: Color) -> Self {
+        self.ring = Some(color);
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let img = self.assets.secretary_avatar(self.avatar);
+        let photo = assets::pixel_image_el(img.pixels(), SurfaceFit::Fill);
+
+        match t.style {
+            StyleKind::Soft => {
+                let border_c = self.ring.unwrap_or(t.line);
+                el().size(self.size, self.size)
+                    .fill(t.wash)
+                    .border(1.5, border_c)
+                    .radius(999.0)
+                    .clip_rounded(999.0)
+                    .child(photo)
+            }
+            StyleKind::Pixel => attach_flat_notched_frame(
+                el().size(self.size, self.size).padding(t.pixel_unit),
+                t.wash,
+                self.ring.unwrap_or(t.outline),
+                t.pixel_unit,
+            )
+            .child(photo),
+        }
+    }
+}
+
+/// Convenience helper for [`PortraitAvatar`].
+pub fn portrait_avatar(
+    assets: &AssetRegistry,
+    avatar: SecretaryAvatar,
+    size: f32,
+    theme: &Theme,
+) -> El {
+    PortraitAvatar::new(assets, avatar, size, theme).build()
+}
+
+/// GoodMorning's signature floating bottom-right `"Ask Aria"` pill (matching `weekly-schedule.png`
+/// and `evening.png`) featuring the cute smiling circular portrait + warm pill elevation.
+pub struct QuickChatPill<'a> {
+    pub key: &'a str,
+    pub assets: &'a AssetRegistry,
+    pub avatar: SecretaryAvatar,
+    pub label: &'a str,
+    pub unread: bool,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> QuickChatPill<'a> {
+    pub fn new(
+        key: &'a str,
+        assets: &'a AssetRegistry,
+        avatar: SecretaryAvatar,
+        label: &'a str,
+        theme: &'a Theme,
+        locale: Locale,
+    ) -> Self {
+        Self {
+            key,
+            assets,
+            avatar,
+            label,
+            unread: false,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn unread(mut self, unread: bool) -> Self {
+        self.unread = unread;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_click: impl Fn(&mut S) + Clone + 'static) -> El {
+        let t = self.theme;
+        let avatar_el = portrait_avatar(self.assets, self.avatar, 34.0, t);
+        let mut content = row()
+            .key("qc-pill-inner")
+            .items_center()
+            .gap(9.0)
+            .pl(6.0)
+            .pr(16.0)
+            .py(6.0)
+            .child(avatar_el)
+            .child(
+                text(self.label)
+                    .font(t.font_button(self.locale, true))
+                    .color(t.ink),
+            );
+        if self.unread {
+            content = content.child(
+                el().key("qc-unread-dot")
+                    .a11y_hidden()
+                    .size(8.0, 8.0)
+                    .fill(t.warm)
+                    .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
+            );
+        }
+
+        let base = el()
+            .key(self.key)
+            .role("button")
+            .label(self.label.to_string())
+            .focusable(true)
+            .min_h(46.0)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 2.0, t.focus_ring);
+
+        let mut pill = match t.style {
+            StyleKind::Soft => base
+                .fill(t.surface_elevated)
+                .border(1.0, if self.unread { t.warm } else { t.line })
+                .radius(999.0)
+                .box_shadow(t.card_shadow()),
+            StyleKind::Pixel => attach_notched_frame(
+                base,
+                t.button_fill,
+                t.button_high,
+                t.button_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                true,
+            ),
+        };
+
+        if self.reduced_motion {
+            pill = pill
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            pill = pill
+                .press_offset(0.0, 2.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        let press_cb = on_click.clone();
+        let a11y_cb = on_click;
+        pill.on_press(move |s: &mut S| press_cb(s))
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    a11y_cb(s);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(content)
+    }
+}
+
+/// Convenience helper for [`QuickChatPill`].
+pub fn quick_chat_pill<S: 'static>(
+    key: &str,
+    assets: &AssetRegistry,
+    avatar: SecretaryAvatar,
+    label: &str,
+    theme: &Theme,
+    locale: Locale,
+    on_click: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    QuickChatPill::new(key, assets, avatar, label, theme, locale).build(on_click)
+}
+
+/// Visual state for [`TaskCheckMarker`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TaskMarkerStatus {
+    #[default]
+    Open,
+    Partial,
+    Done,
+    Blocked,
+}
+
+/// GoodMorning's charming task status indicator matching `tasks.png`, `weekly-schedule.png`, and
+/// `evening.png`:
+/// - Soft style: circular open ring (`○`), half-filled partial-moon (`◐`), filled warm checkmark
+///   circle (`✓`), or amber blocked ring.
+/// - Pixel style: crisp square pixel box (`2px` outline) with matching open, half-filled,
+///   stepped-checkmark, or blocked states.
+pub struct TaskCheckMarker<'a> {
+    pub status: TaskMarkerStatus,
+    pub size: f32,
+    pub theme: &'a Theme,
+}
+
+impl<'a> TaskCheckMarker<'a> {
+    pub fn new(status: TaskMarkerStatus, theme: &'a Theme) -> Self {
+        Self {
+            status,
+            size: 18.0,
+            theme,
+        }
+    }
+
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = *self.theme;
+        let status = self.status;
+
+        canvas_with(move |_, _| {
+            let mut s = Shape::with_capacity(14).view_box(24.0, 24.0);
+            if t.is_pixel() {
+                let frame = match status {
+                    TaskMarkerStatus::Blocked => t.warm,
+                    TaskMarkerStatus::Done | TaskMarkerStatus::Partial => t.outline,
+                    TaskMarkerStatus::Open => t.outline,
+                };
+                // 2px crisp square pixel box
+                s = s
+                    .rect([2.0, 2.0, 20.0, 2.0], frame)
+                    .rect([2.0, 20.0, 20.0, 2.0], frame)
+                    .rect([2.0, 2.0, 2.0, 20.0], frame)
+                    .rect([20.0, 2.0, 2.0, 20.0], frame);
+                match status {
+                    TaskMarkerStatus::Open => {
+                        s = s.rect([4.0, 4.0, 16.0, 16.0], t.surface);
+                    }
+                    TaskMarkerStatus::Partial => {
+                        s = s
+                            .rect([4.0, 4.0, 16.0, 16.0], t.surface)
+                            .rect([4.0, 4.0, 8.0, 16.0], t.key);
+                    }
+                    TaskMarkerStatus::Done => {
+                        s = s
+                            .rect([4.0, 4.0, 16.0, 16.0], t.key)
+                            // Stepped pixel checkmark
+                            .rect([6.0, 12.0, 3.0, 3.0], t.key_ink)
+                            .rect([9.0, 15.0, 3.0, 3.0], t.key_ink)
+                            .rect([12.0, 12.0, 3.0, 3.0], t.key_ink)
+                            .rect([15.0, 9.0, 3.0, 3.0], t.key_ink);
+                    }
+                    TaskMarkerStatus::Blocked => {
+                        s = s
+                            .rect([4.0, 4.0, 16.0, 16.0], t.surface)
+                            .rect([10.0, 10.0, 4.0, 4.0], t.warm);
+                    }
+                }
+            } else {
+                match status {
+                    TaskMarkerStatus::Open => {
+                        s = s.stroke_svg(
+                            "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
+                            2.0,
+                            LineCap::Round,
+                            t.accent.alpha(0.52),
+                        );
+                    }
+                    TaskMarkerStatus::Partial => {
+                        // Left half filled partial-moon (`◐`) inside crisp circular ring
+                        s = s.fill_svg("M12 3a9 9 0 0 0 0 18Z", t.accent).stroke_svg(
+                            "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
+                            2.0,
+                            LineCap::Round,
+                            t.accent,
+                        );
+                    }
+                    TaskMarkerStatus::Done => {
+                        s = s
+                            .rounded_rect([2.0, 2.0, 20.0, 20.0], 10.0, t.accent)
+                            .stroke_svg(
+                                "M7.2 12.4 10.6 15.8 17.0 8.6",
+                                2.3,
+                                LineCap::Round,
+                                t.accent_ink,
+                            );
+                    }
+                    TaskMarkerStatus::Blocked => {
+                        s = s
+                            .stroke_svg(
+                                "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
+                                2.0,
+                                LineCap::Round,
+                                t.warm,
+                            )
+                            .rounded_rect([9.5, 9.5, 5.0, 5.0], 2.5, t.warm);
+                    }
+                }
+            }
+            s
+        })
+        .a11y_hidden()
+        .size(self.size, self.size)
+    }
+}
+
+/// Convenience helper for [`TaskCheckMarker`].
+pub fn task_check_marker(status: TaskMarkerStatus, theme: &Theme) -> El {
+    TaskCheckMarker::new(status, theme).build()
 }

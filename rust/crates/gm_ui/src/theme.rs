@@ -96,6 +96,24 @@ pub const FONT_FAMILIES: (&str, &str) = (
 pub const FAMILY_SANS: Family = Family::Sans;
 pub const FAMILY_MONO: Family = Family::Mono;
 pub const FAMILY_LORA: Family = Family::Named("Lora");
+/// Editorial serif stack matching GoodMorning's `Georgia, serif` / `"Lora"` Soft headings,
+/// wordmarks, and display numerals (`18°`, `October 2026`, `Good morning.`). Includes
+/// `"EB Garamond"`, `"Liberation Serif"`, and `"DejaVu Serif"` so Linux/headless renders display
+/// authentic warm editorial serifs rather than falling back to cold sans-serif.
+pub const FAMILY_SERIF: Family =
+    Family::Named("Georgia, \"EB Garamond\", \"Liberation Serif\", \"DejaVu Serif\", serif");
+/// Simplified Chinese editorial display stack pairing `Georgia` for Latin/numerals with crisp
+/// CJK serif/sans fallbacks.
+pub const FAMILY_SERIF_ZH: Family = Family::Named(
+    "Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", \"Fusion Pixel 12px Prop zh-Hans\", serif",
+);
+/// Returns the warm editorial serif font family stack for Soft display titles & numerals.
+pub const fn serif_font_stack(locale: Locale) -> Family {
+    match locale {
+        Locale::En => FAMILY_SERIF,
+        Locale::Zh => FAMILY_SERIF_ZH,
+    }
+}
 pub const FAMILY_PIXELIFY: Family = Family::Named("Pixelify Sans");
 pub const FAMILY_SILKSCREEN: Family = Family::Named("Silkscreen");
 pub const FAMILY_JERSEY10: Family = Family::Named("Jersey 10");
@@ -368,6 +386,319 @@ pub enum PixelFontFlavor {
     Picnic,
 }
 
+/// Pastel weather tile flavor matching `assets/web/briefing.css` (`.weather-tile.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WeatherTileKind {
+    Cool,
+    Warm,
+    Precipitation,
+    Air,
+}
+
+/// Lush pastel weather tile tokens matching `assets/web/briefing.css` & `color-schemes.css`
+/// verbatim for Day, Night, and Midnight Violet, plus the 6 US AQI band colors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeatherTileTokens {
+    pub cool_bg: Color,
+    pub cool_accent: Color,
+    pub warm_bg: Color,
+    pub warm_accent: Color,
+    pub precip_bg: Color,
+    pub precip_accent: Color,
+    pub air_bg: Color,
+    pub air_accent: Color,
+    pub aqi_bands: [Color; 6],
+}
+
+impl WeatherTileTokens {
+    /// Returns `(background, accent)` for the given [`WeatherTileKind`].
+    pub const fn pair(&self, kind: WeatherTileKind) -> (Color, Color) {
+        match kind {
+            WeatherTileKind::Cool => (self.cool_bg, self.cool_accent),
+            WeatherTileKind::Warm => (self.warm_bg, self.warm_accent),
+            WeatherTileKind::Precipitation => (self.precip_bg, self.precip_accent),
+            WeatherTileKind::Air => (self.air_bg, self.air_accent),
+        }
+    }
+
+    pub const fn resolve(is_night: bool, night: NightScheme) -> Self {
+        let aqi_bands = [
+            rgb_hex(0x3F9B5A),
+            rgb_hex(0xD9B02A),
+            rgb_hex(0xE8862E),
+            rgb_hex(0xD64545),
+            rgb_hex(0x8F4FA0),
+            rgb_hex(0x7E2738),
+        ];
+        if !is_night {
+            // Intentional WCAG AA adjustment vs raw briefing.css `#9A6421` (4.45:1 on `#FAF1E3`):
+            // deepened by 4 sRGB steps to `#96601E` (~4.75:1) so warm pastel tiles clear >= 4.5:1.
+            Self {
+                cool_bg: rgb_hex(0xEDF4F8),
+                cool_accent: rgb_hex(0x316D97),
+                warm_bg: rgb_hex(0xFAF1E3),
+                warm_accent: rgb_hex(0x96601E),
+                precip_bg: rgb_hex(0xF1EEF8),
+                precip_accent: rgb_hex(0x706392),
+                air_bg: rgb_hex(0xEDF5EE),
+                air_accent: rgb_hex(0x387559),
+                aqi_bands,
+            }
+        } else if matches!(night, NightScheme::MidnightViolet) {
+            Self {
+                cool_bg: rgb_hex(0x2B3A4A),
+                cool_accent: rgb_hex(0x8BE9FD),
+                warm_bg: rgb_hex(0x3D3330),
+                warm_accent: rgb_hex(0xFFB86C),
+                precip_bg: rgb_hex(0x35304D),
+                precip_accent: rgb_hex(0xBD93F9),
+                air_bg: rgb_hex(0x273D33),
+                air_accent: rgb_hex(0x50FA7B),
+                aqi_bands,
+            }
+        } else {
+            Self {
+                cool_bg: rgb_hex(0x203345),
+                cool_accent: rgb_hex(0xA2CDE9),
+                warm_bg: rgb_hex(0x383126),
+                warm_accent: rgb_hex(0xECC891),
+                precip_bg: rgb_hex(0x2B2B43),
+                precip_accent: rgb_hex(0xC8B9EA),
+                air_bg: rgb_hex(0x23392F),
+                air_accent: rgb_hex(0xAED4B7),
+                aqi_bands,
+            }
+        }
+    }
+}
+
+/// Warm paper & bubble palette tokens for Secretary Chat & Quick Chat matching
+/// `assets/web/color-schemes.css` and `assets/web/chat.css` verbatim across all 12 schemes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChatPaletteTokens {
+    pub chat_paper: Color,
+    pub chat_border: Color,
+    pub bubble: Color,
+    pub your_bubble: Color,
+    pub bubble_line: Color,
+    pub your_line: Color,
+    pub warm: Color,
+    pub special_question: Color,
+    pub special_answer: Color,
+    pub special_added: Color,
+    pub special_updated: Color,
+    pub special_cancelled: Color,
+    pub special_outreach: Color,
+}
+
+impl ChatPaletteTokens {
+    pub const fn resolve(day: DayScheme, night: NightScheme, is_night: bool) -> Self {
+        if !is_night {
+            let (chat_paper, chat_border, bubble, your_bubble, bubble_line, your_line, warm) =
+                match day {
+                    DayScheme::Classic => (
+                        rgb_hex(0xF4F2EC),
+                        rgb_hex(0xB9C7B4),
+                        rgb_hex(0xFFFEFA),
+                        rgb_hex(0xE8EEE3),
+                        rgb_hex(0xD8DFD4),
+                        rgb_hex(0xB9C7B4),
+                        rgb_hex(0xD8B471),
+                    ),
+                    DayScheme::Warm => (
+                        rgb_hex(0xFBF4E9),
+                        rgb_hex(0xCEB29A),
+                        rgb_hex(0xFFFDF9),
+                        rgb_hex(0xF3D7C1),
+                        rgb_hex(0xEAD8C5),
+                        rgb_hex(0xE1BC9F),
+                        rgb_hex(0xD8B471),
+                    ),
+                    DayScheme::MorningSky => (
+                        rgb_hex(0xF3F8F9),
+                        rgb_hex(0x9EB8C8),
+                        rgb_hex(0xFFFDF7),
+                        rgb_hex(0xE2EDF4),
+                        rgb_hex(0xCFDAE0),
+                        rgb_hex(0x9EB8C8),
+                        rgb_hex(0xD3AF64),
+                    ),
+                    DayScheme::FirstLight => (
+                        rgb_hex(0xF3EDE2),
+                        rgb_hex(0xC6B798),
+                        rgb_hex(0xFFFAF5),
+                        rgb_hex(0xF5E5CE),
+                        rgb_hex(0xE3D8C7),
+                        rgb_hex(0xC6B798),
+                        rgb_hex(0xC69C55),
+                    ),
+                    DayScheme::GrassBlock => (
+                        rgb_hex(0xFBF6E9),
+                        rgb_hex(0xB9A77F),
+                        rgb_hex(0xFFFDF6),
+                        rgb_hex(0xE3F1D3),
+                        rgb_hex(0xDDD0AD),
+                        rgb_hex(0xB9D69F),
+                        rgb_hex(0xE0A93A),
+                    ),
+                    DayScheme::Picnic => (
+                        rgb_hex(0xFFF7E8),
+                        rgb_hex(0xD4AD86),
+                        rgb_hex(0xFFFBF2),
+                        rgb_hex(0xFDE0E6),
+                        rgb_hex(0xECD0AE),
+                        rgb_hex(0xF0B8C4),
+                        rgb_hex(0xF0B443),
+                    ),
+                };
+            Self {
+                chat_paper,
+                chat_border,
+                bubble,
+                your_bubble,
+                bubble_line,
+                your_line,
+                warm,
+                special_question: rgb_hex(0x876333),
+                special_answer: rgb_hex(0x355A62),
+                special_added: rgb_hex(0x44705A),
+                special_updated: rgb_hex(0x6D6091),
+                special_cancelled: rgb_hex(0x9A5556),
+                special_outreach: rgb_hex(0xA8506F),
+            }
+        } else {
+            let (chat_paper, chat_border, bubble, your_bubble, bubble_line, your_line, warm) =
+                match night {
+                    NightScheme::Classic => (
+                        rgb_hex(0x111C2A),
+                        rgb_hex(0x637286),
+                        rgb_hex(0x192638),
+                        rgb_hex(0x223248),
+                        rgb_hex(0x334156),
+                        rgb_hex(0x637286),
+                        rgb_hex(0xD8BD8B),
+                    ),
+                    NightScheme::Starry => (
+                        rgb_hex(0x080F20),
+                        rgb_hex(0x526789),
+                        rgb_hex(0x111C32),
+                        rgb_hex(0x1B2A44),
+                        rgb_hex(0x2D3D59),
+                        rgb_hex(0x526789),
+                        rgb_hex(0xD8C493),
+                    ),
+                    NightScheme::CityLights => (
+                        rgb_hex(0x0B1020),
+                        rgb_hex(0x5A5F82),
+                        rgb_hex(0x151B31),
+                        rgb_hex(0x1D2442),
+                        rgb_hex(0x2E3452),
+                        rgb_hex(0x5A5F82),
+                        rgb_hex(0xF2C27B),
+                    ),
+                    NightScheme::MidnightViolet => (
+                        rgb_hex(0x1F2029),
+                        rgb_hex(0x6D6A9C),
+                        rgb_hex(0x2A2B37),
+                        rgb_hex(0x45304A),
+                        rgb_hex(0x3D4052),
+                        rgb_hex(0x6D6A9C),
+                        rgb_hex(0xFFB86C),
+                    ),
+                    NightScheme::GrassBlock => (
+                        rgb_hex(0x262B45),
+                        rgb_hex(0x4A5280),
+                        rgb_hex(0x2C3150),
+                        rgb_hex(0x3B3266),
+                        rgb_hex(0x3D4468),
+                        rgb_hex(0x54467E),
+                        rgb_hex(0xFFD166),
+                    ),
+                    NightScheme::Picnic => (
+                        rgb_hex(0x362A4C),
+                        rgb_hex(0x5F4B7D),
+                        rgb_hex(0x3D3055),
+                        rgb_hex(0x5A3A62),
+                        rgb_hex(0x54446E),
+                        rgb_hex(0x74507C),
+                        rgb_hex(0xFFD38A),
+                    ),
+                };
+            let (q, a, add, upd, can, out) = match night {
+                NightScheme::MidnightViolet => (
+                    rgb_hex(0xF1FA8C),
+                    rgb_hex(0x8BE9FD),
+                    rgb_hex(0x50FA7B),
+                    rgb_hex(0xBD93F9),
+                    rgb_hex(0xFF5555),
+                    rgb_hex(0xFF79C6),
+                ),
+                NightScheme::GrassBlock | NightScheme::Picnic => (
+                    rgb_hex(0xFFD38A),
+                    rgb_hex(0xA2CDE9),
+                    rgb_hex(0x9BE59B),
+                    rgb_hex(0xC9B6FF),
+                    rgb_hex(0xFF8A8A),
+                    rgb_hex(0xFFB3C7),
+                ),
+                _ => (
+                    rgb_hex(0xDFBD85),
+                    rgb_hex(0x95C6D0),
+                    rgb_hex(0x9ACBB0),
+                    rgb_hex(0xC0AFE4),
+                    rgb_hex(0xE0A5A5),
+                    rgb_hex(0xEFA9C4),
+                ),
+            };
+            Self {
+                chat_paper,
+                chat_border,
+                bubble,
+                your_bubble,
+                bubble_line,
+                your_line,
+                warm,
+                special_question: q,
+                special_answer: a,
+                special_added: add,
+                special_updated: upd,
+                special_cancelled: can,
+                special_outreach: out,
+            }
+        }
+    }
+}
+
+/// Cute pastel icon-box tints matching `assets/web/briefing.css` (`--tint-*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionTintTokens {
+    pub weather: Color,
+    pub schedule: Color,
+    pub tasks: Color,
+    pub attention: Color,
+    pub news: Color,
+    pub other: Color,
+    pub coral: Color,
+}
+
+impl SectionTintTokens {
+    pub const fn resolve(is_night: bool) -> Self {
+        Self {
+            weather: rgb_hex(0xE9A93B),
+            schedule: rgb_hex(0xE0697D),
+            tasks: rgb_hex(0x4D9A62),
+            attention: rgb_hex(0xE3A13A),
+            news: rgb_hex(0xD27A5C),
+            other: rgb_hex(0x7D86C9),
+            coral: if is_night {
+                rgb_hex(0xF0A08E)
+            } else {
+                rgb_hex(0xD0654F)
+            },
+        }
+    }
+}
+
 /// Chart & weather visualization color tokens matching `assets/web/briefing.css`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChartTokens {
@@ -462,6 +793,9 @@ pub struct Theme {
     // Chat bubble & briefing accents
     pub your_bubble: Color,
     pub your_line: Color,
+    pub weather_tiles: WeatherTileTokens,
+    pub chat: ChatPaletteTokens,
+    pub section_tints: SectionTintTokens,
 
     // Chart tokens
     pub chart: ChartTokens,
@@ -1300,6 +1634,9 @@ impl Theme {
             aqi_poor: raw.aqi_poor,
             your_bubble: raw.your_bubble,
             your_line: raw.your_line,
+            weather_tiles: WeatherTileTokens::resolve(is_night, night),
+            chat: ChatPaletteTokens::resolve(day, night, is_night),
+            section_tints: SectionTintTokens::resolve(is_night),
             chart,
             pixel_unit,
             card_radius,
@@ -1375,8 +1712,9 @@ impl Theme {
             .code_block_radius(radius)
     }
 
-    /// App wordmark typography: bold `Jersey 10` on Pixel EN (paired with `Fusion Pixel 12px` for
-    /// Pixel `zh-CN` so `"早安 · GoodMorning"` stays cohesive), bold Sans on Soft.
+    /// App wordmark typography: warm editorial serif (`Georgia` / `EB Garamond` / `serif`) on
+    /// Soft matching GoodMorning's `.wordmark`, and bold `Jersey 10` on Pixel EN (paired with
+    /// `Fusion Pixel 12px` for Pixel `zh-CN` so `"早安 · GoodMorning"` stays cohesive).
     pub const fn font_wordmark(&self, locale: Locale) -> TextStyle {
         match (self.style, locale, self.pixel_font_flavor) {
             (StyleKind::Pixel, Locale::En, PixelFontFlavor::Picnic) => {
@@ -1388,13 +1726,47 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh, _) => {
                 TextStyle::new(24.0, 400.0).family(FAMILY_PIXEL_ZH_TITLE)
             }
-            (StyleKind::Soft, _, _) => TextStyle::new(25.0, 700.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::En, _) => {
+                TextStyle::new(28.0, 400.0).family(serif_font_stack(Locale::En))
+            }
+            (StyleKind::Soft, Locale::Zh, _) => {
+                TextStyle::new(25.0, 600.0).family(serif_font_stack(Locale::Zh))
+            }
         }
     }
 
-    /// Section / card heading typography: uses `Silkscreen` in Pixel EN so `Briefing` and numerals
-    /// read unmistakably cleanly (avoiding `Pixelify Sans`'s `B`→`G` / `5`→`S` ambiguity), and
-    /// `Silkscreen` + `Fusion Pixel 12px` in Pixel `zh-CN` snapped to `12`/`24`px steps.
+    /// Editorial display typography for hero greetings (`"Good morning. A little room for today."`),
+    /// month banners (`"October 2026"`), editorial section titles (`"Weather"`, `"Tasks"`), and
+    /// big weather numerals (`"18°"`).
+    pub const fn font_display(&self, locale: Locale, size: f32) -> TextStyle {
+        match (self.style, locale) {
+            (StyleKind::Soft, Locale::En) => {
+                TextStyle::new(size, 400.0).family(serif_font_stack(Locale::En))
+            }
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
+            (StyleKind::Pixel, Locale::En) => {
+                if size >= 28.0 {
+                    TextStyle::new(size.min(38.0), 400.0).family(FAMILY_JERSEY10)
+                } else {
+                    TextStyle::new(size.clamp(14.0, 24.0), 400.0).family(FAMILY_PIXELIFY)
+                }
+            }
+            (StyleKind::Pixel, Locale::Zh) => {
+                let snapped = if size >= 30.0 {
+                    36.0
+                } else if size >= 18.0 {
+                    24.0
+                } else {
+                    12.0
+                };
+                TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+            }
+        }
+    }
+
+    /// Section / card heading typography: warm editorial serif (`Georgia` / serif) on Soft EN so
+    /// cards inherit GoodMorning's cozy magazine warmth, clean CJK sans on Soft `zh-CN`, and crisp
+    /// `Silkscreen` / `Fusion Pixel 12px` in Pixel mode.
     pub const fn font_heading(&self, locale: Locale, size: f32) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Pixel, Locale::En) => {
@@ -1411,7 +1783,27 @@ impl Theme {
                 let snapped = if size >= 16.5 { 24.0 } else { 12.0 };
                 TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, _) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::En) => {
+                if size >= 17.0 {
+                    TextStyle::new(size + 1.5, 400.0).family(serif_font_stack(Locale::En))
+                } else {
+                    TextStyle::new(size, 600.0).family(FAMILY_SANS)
+                }
+            }
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
+        }
+    }
+
+    /// Warm italicized `Lora` commentary note typography matching the closing commentary strips at
+    /// the bottom of GoodMorning's Weather, Tasks, News, and Stocks sections.
+    pub const fn font_commentary(&self, locale: Locale) -> TextStyle {
+        match (self.style, locale) {
+            (StyleKind::Soft, Locale::En) => {
+                TextStyle::new(15.5, 400.0).italic().family(FAMILY_LORA)
+            }
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.5, 400.0).family(FAMILY_SANS),
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0).family(FAMILY_PIXELIFY),
+            (StyleKind::Pixel, Locale::Zh) => TextStyle::new(14.0, 400.0).family(FAMILY_SANS),
         }
     }
 
@@ -1520,6 +1912,35 @@ mod tests {
                 },
             ),
             ("placeholder on field", t.placeholder, t.field),
+            // WeatherTileTokens pastel card readability (>= 4.5:1 for both body ink and tile accent)
+            ("ink on weather cool_bg", t.ink, t.weather_tiles.cool_bg),
+            (
+                "cool_accent on weather cool_bg",
+                t.weather_tiles.cool_accent,
+                t.weather_tiles.cool_bg,
+            ),
+            ("ink on weather warm_bg", t.ink, t.weather_tiles.warm_bg),
+            (
+                "warm_accent on weather warm_bg",
+                t.weather_tiles.warm_accent,
+                t.weather_tiles.warm_bg,
+            ),
+            ("ink on weather precip_bg", t.ink, t.weather_tiles.precip_bg),
+            (
+                "precip_accent on weather precip_bg",
+                t.weather_tiles.precip_accent,
+                t.weather_tiles.precip_bg,
+            ),
+            ("ink on weather air_bg", t.ink, t.weather_tiles.air_bg),
+            (
+                "air_accent on weather air_bg",
+                t.weather_tiles.air_accent,
+                t.weather_tiles.air_bg,
+            ),
+            // ChatPaletteTokens paper & bubble readability (>= 4.5:1)
+            ("ink on chat_paper", t.ink, t.chat.chat_paper),
+            ("ink on chat bubble", t.ink, t.chat.bubble),
+            ("ink on chat your_bubble", t.ink, t.chat.your_bubble),
         ];
         for (pair, fg, bg) in checks_45 {
             let ratio = contrast_ratio(fg, bg);
@@ -1602,6 +2023,32 @@ mod tests {
         assert_eq!(gbn.key, rgb_hex(0x7650C4));
         assert_eq!(gbn.accent, rgb_hex(0xFFD166));
         assert_eq!(gbn.focus_ring, rgb_hex(0xFFD166));
+
+        // Verify WeatherTileTokens verbatim Day, Night, and Midnight Violet palettes
+        let day_t = Theme::resolve(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry, false);
+        assert_eq!(day_t.weather_tiles.cool_bg, rgb_hex(0xEDF4F8));
+        assert_eq!(day_t.weather_tiles.cool_accent, rgb_hex(0x316D97));
+        assert_eq!(day_t.weather_tiles.warm_bg, rgb_hex(0xFAF1E3));
+        assert_eq!(day_t.weather_tiles.warm_accent, rgb_hex(0x96601E));
+        assert_eq!(day_t.weather_tiles.precip_bg, rgb_hex(0xF1EEF8));
+        assert_eq!(day_t.weather_tiles.precip_accent, rgb_hex(0x706392));
+        assert_eq!(day_t.weather_tiles.air_bg, rgb_hex(0xEDF5EE));
+        assert_eq!(day_t.weather_tiles.air_accent, rgb_hex(0x387559));
+        assert_eq!(day_t.chat.your_bubble, rgb_hex(0xF3D7C1));
+        assert_eq!(day_t.chat.chat_paper, rgb_hex(0xFBF4E9));
+
+        let mv_t = Theme::resolve(
+            StyleKind::Soft,
+            DayScheme::MorningSky,
+            NightScheme::MidnightViolet,
+            true,
+        );
+        assert_eq!(mv_t.weather_tiles.cool_bg, rgb_hex(0x2B3A4A));
+        assert_eq!(mv_t.weather_tiles.cool_accent, rgb_hex(0x8BE9FD));
+        assert_eq!(mv_t.weather_tiles.precip_accent, rgb_hex(0xBD93F9));
+        assert_eq!(mv_t.weather_tiles.air_accent, rgb_hex(0x50FA7B));
+        assert_eq!(mv_t.chat.your_bubble, rgb_hex(0x45304A));
+        assert_eq!(mv_t.chat.special_question, rgb_hex(0xF1FA8C));
     }
 
     #[test]
