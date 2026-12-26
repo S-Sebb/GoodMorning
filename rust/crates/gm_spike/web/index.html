@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>GoodMorning — Phase 0 Rune Web WASM Spike</title>
+  <!-- Preload first-frame WOFF2 font in parallel with app_bg.wasm -->
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/pixelify-sans.woff2" crossorigin />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --rune-sans: Inter, "Noto Sans CJK SC", system-ui, sans-serif;
+      --rune-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      --rune-selection: rgba(47, 112, 154, 0.25);
+      --rune-focus: #2f709a;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f3f8f9;
+      font-family: var(--rune-sans);
+    }
+    #spike-hud {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
+      z-index: 20;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(255, 254, 250, 0.92);
+      border: 1px solid #c5d7e6;
+      color: #1e3547;
+      font: 12px/1.4 var(--rune-mono);
+      box-shadow: 0 4px 14px rgba(30, 53, 71, 0.12);
+    }
+    #spike-hud button {
+      font: inherit;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid #c5d7e6;
+      background: #dfecf6;
+      color: #1e3547;
+      cursor: pointer;
+    }
+    #spike-banner {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: #9f2d2d;
+      color: #fff;
+      font: 600 13px/1.4 var(--rune-sans);
+    }
+  </style>
+</head>
+<body>
+  <div id="spike-banner" hidden role="alert"></div>
+
+  <!-- Minimal host-page bridge controls for file upload & clipboard image paste smoke testing -->
+  <div id="spike-hud" aria-label="Phase 0 Web Bridge Controls">
+    <span id="spike-renderer">Renderer: WebGPU (auto CPU fallback)</span>
+    <input id="spike-file-input" type="file" accept="image/*" hidden />
+    <button id="spike-upload-btn" type="button">Test File Bridge</button>
+  </div>
+
+  <script type="module">
+    // Append ?cpu=1 to force Rune's CPU renderer (CpuFirst::Only) for low-end / non-WebGPU testing.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('cpu') === '1') {
+      window.RUNE_CPU_FIRST = 'only';
+      document.getElementById('spike-renderer').textContent = 'Renderer: CPU-only (forced via ?cpu=1)';
+    }
+
+    const banner = document.getElementById('spike-banner');
+    const showBanner = (msg) => {
+      banner.textContent = msg;
+      banner.hidden = false;
+    };
+
+    window.addEventListener('runegpufallback', (event) => {
+      const { stage, reason } = event.detail || {};
+      document.getElementById('spike-renderer').textContent =
+        `Renderer: CPU fallback (${stage || 'init'}: ${reason || 'no WebGPU'})`;
+    });
+
+    window.addEventListener('runepanic', (event) => {
+      const { message, phase } = event.detail || {};
+      showBanner(`Rune panicked during ${phase || 'frame'}: ${message || 'unknown error'}`);
+    });
+
+    // Boot wasm-bindgen output produced from:
+    //   cargo build --manifest-path rust/Cargo.toml -p gm_spike \
+    //     --target wasm32-unknown-unknown --profile wasm-size --no-default-features
+    //   wasm-bindgen --target web --out-dir dist target/wasm32-unknown-unknown/wasm-size/gm_spike.wasm
+    async function boot() {
+      const mod = await import('./gm_spike.js');
+      await mod.default();
+
+      const fileInput = document.getElementById('spike-file-input');
+      const uploadBtn = document.getElementById('spike-upload-btn');
+      uploadBtn.addEventListener('click', () => fileInput.click());
+
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        const meta = mod.gm_bridge_describe_file(file);
+        console.info('[gm_spike] file selected:', meta);
+        // Same-origin multipart upload (credentials: "include" + X-Briefing-CSRF):
+        // await mod.gm_bridge_upload_file('/api/chat/upload', csrfToken, file.name, file);
+      });
+
+      window.addEventListener('paste', (event) => {
+        const items = event.clipboardData && event.clipboardData.items;
+        if (!items) return;
+        for (const item of items) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              console.info('[gm_spike] pasted image:', mod.gm_bridge_describe_file(file));
+            }
+          }
+        }
+      });
+    }
+
+    boot().catch((err) => {
+      console.error('[gm_spike] boot failed:', err);
+      showBanner(`Failed to boot gm_spike WASM: ${err}`);
+    });
+  </script>
+</body>
+</html>
