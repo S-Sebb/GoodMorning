@@ -47,7 +47,7 @@ from goodmorning.briefings.briefing_web import (
 )
 from goodmorning.runtime_files import atomic_text, profile_fields, runtime_lock
 
-from . import about_me, app_briefings, ideas, letters, quick_chat, schedule
+from . import about_me, app_briefings, ideas, letters, quick_chat, schedule, ui_json
 from . import color_schemes as site_colors
 from . import language as ui
 from . import location as site_location
@@ -2178,6 +2178,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             compress=False,
             cache="no-store",
             location=None,
+            vary=None,
+            owner=None,
+            etag=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict):
@@ -2206,7 +2209,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 self.headers.get("Accept-Encoding", "")
             )
             tag = (
-                (
+                etag
+                if etag is not None
+                else (
                     resource.etag
                     if resource
                     else '"' + hashlib.sha256(data).hexdigest() + '"'
@@ -2214,7 +2219,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if cache != "no-store"
                 else None
             )
-            if tag and encoded:
+            if tag and encoded and etag is None:
                 tag = tag[:-1] + '-gzip"'
             if tag and any(
                 value.strip().removeprefix("W/") in (tag, "*")
@@ -2230,12 +2235,16 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             self.send_header("Content-Language", ui.current())
             if location:
                 self.send_header("Location", location)
-            if resource or compress:
+            if vary:
+                self.send_header("Vary", vary)
+            elif resource or compress:
                 self.send_header("Vary", "Accept-Encoding")
             if encoded and status != 304:
                 self.send_header("Content-Encoding", "gzip")
             if tag:
                 self.send_header("ETag", tag)
+            if owner:
+                self.send_header("X-GoodMorning-Owner", owner)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Referrer-Policy",
@@ -2357,14 +2366,62 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     )
                 if path == "/api/notes/batch":
                     return self.respond(app.notes.batch(app.profile().get("timezone")))
-                if path in ("/schedule", "/api/schedule"):
-                    mode, offset = schedule.schedule_query(
-                        parse_qs(parsed.query, keep_blank_values=True)
+                if path == "/api/activity":
+                    return self.respond({"activity": []})
+                if path == "/api/ui/bootstrap":
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    if set(query) - {"page"} or len(query.get("page", [""])) != 1:
+                        return self.respond({"error": "Invalid bootstrap query"}, 400)
+                    page_name = query.get("page", [None])[0] or None
+                    try:
+                        payload = ui_json.bootstrap_json(app, page_name)
+                    except ValueError as error:
+                        return self.respond({"error": str(error)}, 400)
+                    return self.respond(
+                        payload,
+                        compress=True,
+                        owner=ui_json.local_owner_tag(app.runtime),
                     )
+                if path == "/api/about-me":
+                    return self.respond(ui_json.about_me_json(app), compress=True)
+                api_letter = re.fullmatch(
+                    r"/api/letters(?:/(\d{4}-\d{2}-\d{2}))?", path
+                )
+                if api_letter:
+                    week = api_letter[1]
+                    if week is None and parsed.query:
+                        query = parse_qs(parsed.query, keep_blank_values=True)
+                        if set(query) - {"week"} or len(query.get("week", [""])) != 1:
+                            raise ValueError("Invalid letter query")
+                        week = query["week"][0] or None
+                        if week and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", week):
+                            raise ValueError("Invalid letter week")
+                    return self.respond(ui_json.letters_json(app, week), compress=True)
+                if path in ("/schedule", "/api/schedule"):
+                    raw_query = parse_qs(parsed.query, keep_blank_values=True)
                     if path == "/api/schedule":
-                        return self.respond(
-                            schedule.snapshot(app, offset, mode), compress=True
+                        explicit_fmt = ui_json.parse_format_param(raw_query)
+                        sched_query = {
+                            k: v for k, v in raw_query.items() if k != "format"
+                        }
+                        mode, offset = schedule.schedule_query(sched_query)
+                        want_json = (
+                            explicit_fmt == "json"
+                            if explicit_fmt is not None
+                            else ui_json.prefers_json(self.headers.get("Accept", ""))
                         )
+                        if want_json:
+                            return self.respond(
+                                ui_json.schedule_json(app, offset, mode),
+                                compress=True,
+                                vary="Accept, Accept-Encoding",
+                            )
+                        return self.respond(
+                            schedule.snapshot(app, offset, mode),
+                            compress=True,
+                            vary="Accept, Accept-Encoding",
+                        )
+                    mode, offset = schedule.schedule_query(raw_query)
                     return self.respond(
                         schedule.page(app, offset, mode),
                         content_type="text/html; charset=utf-8",
@@ -2414,12 +2471,29 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(app.status(job[1]), compress=True)
                 preview = re.fullmatch(r"/api/jobs/([0-9a-f]{32})/preview", path)
                 if preview:
-                    after = int(parse_qs(parsed.query).get("after", ["-1"])[0])
-                    return self.respond(app.preview(preview[1], after), compress=True)
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    after = int(query.get("after", ["-1"])[0])
+                    if ui_json.wants_json(parsed.query, self.headers):
+                        return self.respond(
+                            ui_json.preview_json(app, preview[1], after),
+                            compress=True,
+                            vary="Accept, Accept-Encoding",
+                        )
+                    return self.respond(
+                        app.preview(preview[1], after),
+                        compress=True,
+                        vary="Accept, Accept-Encoding",
+                    )
                 existing = re.fullmatch(
                     r"/api/edition/(\d{4}-\d{2}-\d{2})/(gm|gn)", path
                 )
                 if existing:
+                    if ui_json.wants_json(parsed.query, self.headers):
+                        return self.respond(
+                            ui_json.edition_json(app, existing[1], existing[2]),
+                            compress=True,
+                            vary="Accept, Accept-Encoding",
+                        )
                     app.source(existing[1], existing[2])
                     item = app.jobs.get(existing[1] + "." + existing[2])
                     return self.respond(
@@ -2428,7 +2502,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             "regeneration_request": item.get("regeneration_request")
                             if item
                             else None,
-                        }
+                        },
+                        vary="Accept",
                     )
                 old = re.fullmatch(
                     r"(/(?:offline/|d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn))\.html", path
@@ -2455,8 +2530,61 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         content_type="text/html; charset=utf-8",
                         compress=b"&quot;csrf&quot;: null" in page,
                     )
+                api_offline = re.fullmatch(r"/api/offline/(gm|gn)", path)
+                if api_offline:
+                    snapshot_data = ui_json.offline_json(app, api_offline[1])
+                    owner = ui_json.local_owner_tag(app.runtime)
+                    if snapshot_data is None:
+                        return self.respond(
+                            {
+                                "error": "This briefing is being checked; try again shortly."
+                            },
+                            503,
+                            owner=owner,
+                        )
+                    encoded_body = json.dumps(snapshot_data).encode()
+                    tag = (
+                        '"'
+                        + hashlib.sha256(owner.encode() + encoded_body).hexdigest()
+                        + '"'
+                    )
+                    return self.respond(
+                        encoded_body,
+                        content_type="application/json",
+                        compress=True,
+                        cache="no-store",
+                        vary="Accept, Accept-Encoding",
+                        owner=owner,
+                        etag=tag,
+                    )
                 offline = re.fullmatch(r"/offline/(gm|gn)", path)
                 if offline:
+                    if ui_json.wants_json(parsed.query, self.headers):
+                        snapshot_data = ui_json.offline_json(app, offline[1])
+                        owner = ui_json.local_owner_tag(app.runtime)
+                        if snapshot_data is None:
+                            return self.respond(
+                                {
+                                    "error": "This briefing is being checked; try again shortly."
+                                },
+                                503,
+                                owner=owner,
+                            )
+                        encoded_body = json.dumps(snapshot_data).encode()
+                        tag = (
+                            '"'
+                            + hashlib.sha256(owner.encode() + encoded_body).hexdigest()
+                            + '"'
+                        )
+                        return self.respond(
+                            encoded_body,
+                            content_type="application/json",
+                            compress=True,
+                            cache="no-store",
+                            vary="Accept, Accept-Encoding",
+                            owner=owner,
+                            etag=tag,
+                        )
                     page = app.offline_page(offline[1])
                     if page is None:
                         return self.respond(
@@ -2465,7 +2593,11 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             },
                             503,
                         )
-                    return self.respond(page, content_type="text/html; charset=utf-8")
+                    return self.respond(
+                        page,
+                        content_type="text/html; charset=utf-8",
+                        vary="Accept",
+                    )
                 edition = re.fullmatch(r"/d/(\d{4}-\d{2}-\d{2})/(gm|gn)(\.json)?", path)
                 if edition:
                     date, kind, suffix = edition.groups()
