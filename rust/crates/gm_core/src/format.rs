@@ -70,13 +70,15 @@ pub struct WeatherYScale {
     pub min: i32,
 }
 
-/// Computes `y_scale` identically to `src/goodmorning/briefings/briefing_glance.py::y_scale`.
+/// Computes `y_scale` identically to `src/goodmorning/briefings/briefing_glance.py::y_scale`,
+/// using `i64` intermediates so extreme `i32` inputs never overflow.
 pub fn compute_weather_y_scale(temps_rounded: &[i32]) -> Option<WeatherYScale> {
-    let (&lo_t, &hi_t) = (temps_rounded.iter().min()?, temps_rounded.iter().max()?);
-    let need = (hi_t - lo_t).max(WEATHER_MIN_SPAN);
+    let lo_t = i64::from(*temps_rounded.iter().min()?);
+    let hi_t = i64::from(*temps_rounded.iter().max()?);
+    let need = (hi_t - lo_t).max(i64::from(WEATHER_MIN_SPAN));
     let step = WEATHER_Y_STEPS
         .iter()
-        .copied()
+        .map(|&s| i64::from(s))
         .find(|&s| 2 * s >= need)
         .unwrap_or((need + 1).div_euclid(2));
     let span = 2 * step;
@@ -86,16 +88,18 @@ pub fn compute_weather_y_scale(temps_rounded: &[i32]) -> Option<WeatherYScale> {
     if y_min + span < hi_t {
         y_min = hi_t - span;
     }
+    let min_i64 = i64::from(i32::MIN);
+    let max_i64 = i64::from(i32::MAX);
     Some(WeatherYScale {
-        max: y_min + span,
-        mid: y_min + step,
-        min: y_min,
+        max: (y_min + span).clamp(min_i64, max_i64) as i32,
+        mid: (y_min + step).clamp(min_i64, max_i64) as i32,
+        min: y_min.clamp(min_i64, max_i64) as i32,
     })
 }
 
 /// Maps a temperature value to normalized `[0.0, 1.0]` chart height (`0.0` = `min`, `1.0` = `max`).
 pub fn normalize_weather_y(value: f64, scale: WeatherYScale) -> f64 {
-    let span = f64::from(scale.max - scale.min);
+    let span = f64::from(scale.max) - f64::from(scale.min);
     if span <= 0.0 {
         return 0.5;
     }
@@ -165,14 +169,27 @@ pub fn validate_iso_date(date: &str) -> Result<&str, ValidationError> {
     Ok(date)
 }
 
-/// Rejects cross-origin, protocol-relative, backslash, or header-injecting API paths.
+fn has_ascii_control(s: &str) -> bool {
+    s.bytes().any(|b| b <= 0x1f || b == 0x7f)
+}
+
+fn has_uri_scheme(s: &str) -> bool {
+    if s.contains("://") {
+        return true;
+    }
+    let first_segment = s.split(['/', '?', '#']).next().unwrap_or("");
+    first_segment.contains(':')
+}
+
+/// Rejects cross-origin, protocol-relative, scheme-prefixed, backslash, leading/trailing
+/// whitespace, or control-character API paths.
 pub fn validate_same_origin_api_path(path: &str) -> Result<&str, ValidationError> {
-    if !path.starts_with('/')
+    if path.is_empty()
+        || path != path.trim()
+        || !path.starts_with('/')
         || path.starts_with("//")
-        || path.contains("://")
-        || path.contains('\r')
-        || path.contains('\n')
-        || path.contains('\0')
+        || has_ascii_control(path)
+        || has_uri_scheme(path)
         || path.contains('\\')
     {
         return Err(ValidationError(format!(
@@ -182,15 +199,16 @@ pub fn validate_same_origin_api_path(path: &str) -> Result<&str, ValidationError
     Ok(path)
 }
 
-/// Validates a relative or root-relative same-origin static asset path.
+/// Validates a relative or root-relative same-origin static asset path, rejecting schemes
+/// (e.g. `data:`, `javascript:`, `http:`), protocol-relative paths, `..`, backslashes,
+/// leading/trailing whitespace, and ASCII control characters.
 pub fn validate_same_origin_asset_path(path: &str) -> Result<&str, ValidationError> {
     if path.is_empty()
+        || path != path.trim()
         || path.starts_with("//")
-        || path.contains("://")
+        || has_ascii_control(path)
+        || has_uri_scheme(path)
         || path.contains("..")
-        || path.contains('\r')
-        || path.contains('\n')
-        || path.contains('\0')
         || path.contains('\\')
     {
         return Err(ValidationError(format!(
@@ -285,6 +303,18 @@ mod tests {
             min: 10,
         };
         assert!((normalize_weather_y(15.0, scale) - 0.5).abs() < 1e-9);
+
+        // Extreme i32 bounds must never panic or wrap.
+        let extreme = compute_weather_y_scale(&[i32::MIN, i32::MAX]).unwrap();
+        assert!(extreme.min <= extreme.mid && extreme.mid <= extreme.max);
+        assert_eq!(extreme.min, i32::MIN);
+        assert_eq!(extreme.max, i32::MAX);
+        assert!((normalize_weather_y(0.0, extreme) - 0.5).abs() < 1e-6);
+
+        let min_only = compute_weather_y_scale(&[i32::MIN]).unwrap();
+        assert!(min_only.min <= min_only.mid && min_only.mid <= min_only.max);
+        let max_only = compute_weather_y_scale(&[i32::MAX]).unwrap();
+        assert!(max_only.min <= max_only.mid && max_only.mid <= max_only.max);
     }
 
     #[test]
@@ -304,6 +334,21 @@ mod tests {
         assert!(validate_same_origin_api_path("https://evil.test/api").is_err());
         assert!(validate_same_origin_api_path("api/ui/bootstrap").is_err());
         assert!(validate_same_origin_api_path("/api/test\r\nX-Injected: 1").is_err());
+        assert!(validate_same_origin_api_path("/\t/other.example/icon").is_err());
+        assert!(validate_same_origin_api_path(" //other.example/icon").is_err());
+        assert!(validate_same_origin_api_path(" /api/ui/bootstrap").is_err());
+        assert!(validate_same_origin_api_path("/api/ui/bootstrap ").is_err());
+        assert!(validate_same_origin_api_path("/api/foo\\bar").is_err());
+        assert!(validate_same_origin_api_path("data:text/html,hi").is_err());
+
+        assert!(validate_same_origin_asset_path("icons/gen-desk-morning.png").is_ok());
+        assert!(validate_same_origin_asset_path("/media/abc.webp").is_ok());
+        assert!(validate_same_origin_asset_path("/\t/other.example/icon").is_err());
+        assert!(validate_same_origin_asset_path(" //other.example/icon").is_err());
+        assert!(validate_same_origin_asset_path("data:image/png;base64,AAAA").is_err());
+        assert!(validate_same_origin_asset_path("javascript:alert(1)").is_err());
+        assert!(validate_same_origin_asset_path("http:other.example/icon").is_err());
+        assert!(validate_same_origin_asset_path("../secret").is_err());
     }
 
     #[test]

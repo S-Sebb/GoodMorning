@@ -290,6 +290,9 @@ pub struct QuestionOption {
     pub description: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
+    /// True for custom-schedule rest-day tasks in evening check-ins (`assets/web/browser.js`).
+    #[serde(default)]
+    pub rest: bool,
 }
 
 /// Field schema inside a [`QuestionForm`] (`assets/web/questions.js` & setup/checkin forms).
@@ -314,6 +317,9 @@ pub struct QuestionField {
     pub custom: bool,
     #[serde(default, rename = "customFirst")]
     pub custom_first: bool,
+    /// True for stale-task tidy-up fields in evening check-ins (`briefing_preflight.py`).
+    #[serde(default)]
+    pub tidy: bool,
     #[serde(default)]
     pub default: Option<serde_json::Value>,
     #[serde(default, rename = "minItems")]
@@ -433,15 +439,56 @@ pub struct ChatSendRequest {
 }
 
 /// Response for `POST /api/chats` and `POST /api/chats/<id>/messages`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Supports both direct dispatch (`{"chat": "..."}`) and hosted gateway HTTP 202 queued receipts
+/// (`{"queued": true, "position": 1, "depth": 2, "chat": "..."}`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ChatRefResponse {
+    #[serde(default)]
     pub chat: String,
+    #[serde(default)]
+    pub queued: bool,
+    #[serde(default)]
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub depth: Option<u32>,
 }
+
+/// Alias for chat start / send responses.
+pub type ChatSendResponse = ChatRefResponse;
 
 /// Response for `POST /api/chats/<id>/seen`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatSeenResponse {
     pub seen: bool,
+}
+
+/// Request body for `POST /api/chats/<id>/settings/<seq>/claim` (`website_settings.py::claim`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSettingClaimRequest {
+    pub setting: String,
+    pub page: String,
+    pub tap: bool,
+}
+
+/// Response body for `POST /api/chats/<id>/settings/<seq>/claim`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatSettingClaimResponse {
+    pub claimed: bool,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub setting: Option<String>,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+    #[serde(default)]
+    pub operation: Option<String>,
+    #[serde(default)]
+    pub deadline: Option<f64>,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 /// Request body for `POST /api/(chats|jobs)/<id>/form/<req_id>/reply`.
@@ -467,13 +514,28 @@ pub struct PermissionReplyRequest {
 }
 
 /// Response for form and permission replies on chats and briefing jobs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Direct replies return `answered: Some(true)` (with optional `turn`/`owner`), while hosted
+/// gateway HTTP 202 queued receipts omit `answered` and populate `queued`, `position`, `depth`,
+/// and `chat` or `job`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ReplyResponse {
-    pub answered: bool,
+    #[serde(default)]
+    pub answered: Option<bool>,
     #[serde(default)]
     pub turn: Option<String>,
     #[serde(default)]
     pub owner: Option<bool>,
+    #[serde(default)]
+    pub queued: bool,
+    #[serde(default)]
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub depth: Option<u32>,
+    #[serde(default)]
+    pub chat: Option<String>,
+    #[serde(default)]
+    pub job: Option<String>,
 }
 
 /// Response for `POST /api/chat-uploads/<32-hex>?name=...`.

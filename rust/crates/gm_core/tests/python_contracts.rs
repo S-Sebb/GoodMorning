@@ -6,11 +6,13 @@
 use gm_core::appearance::{Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind};
 use gm_core::bootstrap::{BootstrapPageContext, BootstrapResponse};
 use gm_core::briefing::{
-    BriefingBlock, EditionResponse, OfflineSnapshotResponse, PreviewResponse, SectionLayoutHint,
+    BriefingBlock, BriefingJobTriggerResponse, EditionResponse, MarketClosedInfo,
+    OfflineSnapshotResponse, PreviewResponse, SectionLayoutHint,
 };
 use gm_core::chat::{
-    ChatDetailResponse, ChatListResponse, ChatMessageKind, ChatMessagePart, ChatMode, ChatRole,
-    ChatRunState, ChatUploadResponse,
+    ChatDetailResponse, ChatListResponse, ChatMessageKind, ChatMessagePart, ChatMode,
+    ChatRefResponse, ChatRole, ChatRunState, ChatSettingClaimResponse, ChatUploadResponse,
+    QuestionForm, ReplyResponse,
 };
 use gm_core::format::compute_weather_y_scale;
 use gm_core::i18n::Translator;
@@ -19,7 +21,7 @@ use gm_core::schedule::{
 };
 use gm_core::secondary::{
     AboutMeResponse, ActivitySnapshot, LettersResponse, LocationSaveRequest,
-    LocationSearchResponse, PatchNotesDocument,
+    LocationSearchResponse, PatchNotesDocument, QueueStatusResponse,
 };
 use std::collections::BTreeSet;
 
@@ -386,4 +388,123 @@ fn letters_about_me_chat_activity_location_and_patch_notes_contracts() {
     let tr = Translator::embedded();
     assert_eq!(tr.t(Locale::ZhCn, "Calendar"), "日历");
     assert_eq!(tr.t(Locale::En, "Calendar"), "Calendar");
+}
+
+#[test]
+fn gateway_queued_202_receipts_nullable_closed_market_and_evening_checkin_metadata() {
+    // 1. Nullable `MarketClosedInfo.next_trading_day` when unknown.
+    let closed_unknown: MarketClosedInfo = serde_json::from_str(
+        r#"{"closed_date":"2026-10-10","closed_today":true,"next_trading_day":null}"#,
+    )
+    .unwrap();
+    assert!(closed_unknown.closed_today);
+    assert_eq!(closed_unknown.next_trading_day, None);
+
+    // 2. Hosted gateway HTTP 202 queued receipts across generate, chat send, and form/permission reply.
+    let queued_gen: BriefingJobTriggerResponse = serde_json::from_str(
+        r#"{"queued":true,"position":1,"depth":2,"date":"2026-10-10","edition":"gm"}"#,
+    )
+    .unwrap();
+    assert!(queued_gen.queued);
+    assert_eq!(queued_gen.position, Some(1));
+    assert_eq!(queued_gen.depth, Some(2));
+    assert_eq!(queued_gen.date.as_deref(), Some("2026-10-10"));
+    assert_eq!(queued_gen.edition, Some(EditionKind::Gm));
+    assert_eq!(queued_gen.job, None);
+
+    let queued_chat: ChatRefResponse = serde_json::from_str(
+        r#"{"queued":true,"position":2,"depth":3,"chat":"abcdef0123456789abcdef0123456789"}"#,
+    )
+    .unwrap();
+    assert!(queued_chat.queued);
+    assert_eq!(queued_chat.position, Some(2));
+    assert_eq!(queued_chat.depth, Some(3));
+    assert_eq!(queued_chat.chat, "abcdef0123456789abcdef0123456789");
+
+    // Queued / duplicate reply receipts omit `answered`.
+    let queued_chat_reply: ReplyResponse = serde_json::from_str(
+        r#"{"queued":true,"position":1,"depth":2,"chat":"abcdef0123456789abcdef0123456789"}"#,
+    )
+    .unwrap();
+    assert!(queued_chat_reply.queued);
+    assert_eq!(queued_chat_reply.answered, None);
+    assert_eq!(
+        queued_chat_reply.chat.as_deref(),
+        Some("abcdef0123456789abcdef0123456789")
+    );
+
+    let queued_job_reply: ReplyResponse = serde_json::from_str(
+        r#"{"queued":true,"position":1,"depth":1,"job":"11223344556677889900aabbccddeeff"}"#,
+    )
+    .unwrap();
+    assert!(queued_job_reply.queued);
+    assert_eq!(queued_job_reply.answered, None);
+    assert_eq!(
+        queued_job_reply.job.as_deref(),
+        Some("11223344556677889900aabbccddeeff")
+    );
+
+    let queue_standalone: QueueStatusResponse =
+        serde_json::from_str(r#"{"queue":[],"depth":0}"#).unwrap();
+    assert_eq!(queue_standalone.depth, 0);
+    assert_eq!(queue_standalone.active, None);
+
+    let queue_hosted: QueueStatusResponse = serde_json::from_str(
+        r#"{
+            "queue": [
+                {"work":"chat","position":1,"chat":"abcdef0123456789abcdef0123456789"},
+                {"work":"regenerate","position":2,"date":"2026-10-10","edition":"gn","previous":"prev_job"}
+            ],
+            "depth": 2,
+            "active": true
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(queue_hosted.depth, 2);
+    assert_eq!(queue_hosted.active, Some(true));
+    assert_eq!(queue_hosted.queue[1].edition, Some(EditionKind::Gn));
+    assert_eq!(queue_hosted.queue[1].previous.as_deref(), Some("prev_job"));
+
+    let unclaimed: ChatSettingClaimResponse =
+        serde_json::from_str(r#"{"claimed":false,"state":"running"}"#).unwrap();
+    assert!(!unclaimed.claimed);
+    assert_eq!(unclaimed.state.as_deref(), Some("running"));
+
+    // 3. Evening check-in `tidy` field and `rest` option metadata (`briefing_preflight.py` + `browser.js`).
+    let checkin_form: QuestionForm = serde_json::from_str(
+        r#"{
+            "id": "preflight_gn_20261010",
+            "title": "Before your evening briefing",
+            "checkin": true,
+            "fields": [
+                {
+                    "key": "completed_longterm",
+                    "type": "multiselect",
+                    "required": false,
+                    "options": [
+                        {"value": "t1", "label": "Gym session", "group": "Rest days", "rest": true},
+                        {"value": "t2", "label": "Draft slides", "group": "Work"}
+                    ]
+                },
+                {
+                    "key": "tidy_task_1",
+                    "title": "Clean garage",
+                    "type": "string",
+                    "required": false,
+                    "tidy": true,
+                    "options": [
+                        {"value": "snooze", "label": "Not this week"},
+                        {"value": "done", "label": "It’s done"}
+                    ]
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+    assert!(checkin_form.checkin);
+    let early_opts = checkin_form.fields[0].options.as_ref().unwrap();
+    assert!(early_opts[0].rest);
+    assert!(!early_opts[1].rest);
+    assert!(!checkin_form.fields[0].tidy);
+    assert!(checkin_form.fields[1].tidy);
 }

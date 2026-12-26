@@ -142,13 +142,29 @@ pub struct BriefingRecoverRequest {
 }
 
 /// Response for `POST /api/generate`, `POST /api/regenerate`, and `POST /api/jobs/<id>/recover`.
+///
+/// Covers both direct standalone receipts (`job`, `ready`) and hosted gateway HTTP 202 queued
+/// receipts (`queued`, `position`, `depth`, `date`, `edition`, `job`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BriefingJobTriggerResponse {
     #[serde(default)]
     pub job: Option<String>,
     #[serde(default)]
     pub ready: Option<bool>,
+    #[serde(default)]
+    pub queued: bool,
+    #[serde(default)]
+    pub position: Option<u32>,
+    #[serde(default)]
+    pub depth: Option<u32>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub edition: Option<EditionKind>,
 }
+
+/// Alias for briefing generation / regeneration responses.
+pub type GenerateResponse = BriefingJobTriggerResponse;
 
 // ---------------------------------------------------------------------------
 // Weather & Outlook sub-types
@@ -599,7 +615,8 @@ pub struct ErrandsBlock {
 pub struct MarketClosedInfo {
     pub closed_date: String,
     pub closed_today: bool,
-    pub next_trading_day: String,
+    #[serde(default)]
+    pub next_trading_day: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -350,7 +350,10 @@ struct PendingTick {
     previous_done: bool,
     previous_status: String,
     previous_revision: i64,
-    is_undo: bool,
+    /// Target status to apply once confirmed (preserves `"partial"`, `"blocked"`, etc. on undo).
+    target_status: String,
+    /// Set when this in-flight request is an undo of a specific [`UndoBanner`] revision.
+    undone_banner_revision: Option<i64>,
 }
 
 /// Active undo banner state shown after a tick succeeds (matching `assets/web/schedule.js`).
@@ -361,6 +364,9 @@ pub struct UndoBanner {
     pub title: String,
     pub done: bool,
     pub revision: i64,
+    /// Original task status before the tick (e.g., `"partial"`, `"blocked"`, `"open"`), restored
+    /// when the user clicks Undo.
+    pub original_status: String,
 }
 
 /// Validates a schedule tick retry key (`[A-Za-z0-9_-]{16,64}`).
@@ -449,15 +455,17 @@ impl ScheduleTickController {
         }
         let title = task.title.clone();
 
-        // Optimistically flip immediately.
-        task.done = target_done;
-        task.status = if target_done {
+        let target_status = if target_done {
             "done".to_string()
         } else if previous_status == "done" {
             "open".to_string()
         } else {
             previous_status.clone()
         };
+
+        // Optimistically flip immediately.
+        task.done = target_done;
+        task.status = target_status.clone();
         schedule.recount_done();
 
         self.last_failure = None;
@@ -468,7 +476,8 @@ impl ScheduleTickController {
                 previous_done,
                 previous_status,
                 previous_revision: revision,
-                is_undo: false,
+                target_status,
+                undone_banner_revision: None,
             },
         );
 
@@ -497,17 +506,20 @@ impl ScheduleTickController {
             return Err(TickActionError::AlreadyInFlight);
         }
         let target_done = !banner.done;
+        let restored_status = if target_done {
+            "done".to_string()
+        } else if banner.original_status == "done" || banner.original_status.is_empty() {
+            "open".to_string()
+        } else {
+            banner.original_status.clone()
+        };
         let (previous_done, previous_status, previous_revision) =
             if let Some(task) = schedule.find_task_mut(&banner.date, &banner.id) {
                 let prev_done = task.done;
                 let prev_status = task.status.clone();
                 let prev_rev = task.revision.unwrap_or(banner.revision);
                 task.done = target_done;
-                task.status = if target_done {
-                    "done".to_string()
-                } else {
-                    "open".to_string()
-                };
+                task.status = restored_status.clone();
                 schedule.recount_done();
                 (prev_done, prev_status, prev_rev)
             } else {
@@ -526,7 +538,8 @@ impl ScheduleTickController {
                 previous_done,
                 previous_status,
                 previous_revision,
-                is_undo: true,
+                target_status: restored_status,
+                undone_banner_revision: Some(banner.revision),
             },
         );
 
@@ -555,7 +568,13 @@ impl ScheduleTickController {
         if let Some(task) = schedule.find_task_mut(&response.date, &response.id) {
             task.done = response.done;
             task.revision = Some(response.revision);
-            task.status = if response.done {
+            task.status = if let Some(p) = pending.as_ref() {
+                if response.done {
+                    "done".to_string()
+                } else {
+                    p.target_status.clone()
+                }
+            } else if response.done {
                 "done".to_string()
             } else if task.status == "done" {
                 "open".to_string()
@@ -569,16 +588,29 @@ impl ScheduleTickController {
         }
 
         self.last_failure = None;
-        if pending.as_ref().is_some_and(|p| p.is_undo) {
-            self.undo = None;
-            self.needs_refresh = true;
+        if let Some(undone_rev) = pending.as_ref().and_then(|p| p.undone_banner_revision) {
+            // Only clear the active Undo banner and trigger refresh if it still represents the
+            // exact undone tick (matching `assets/web/schedule.js::closeNotice(own)`).
+            let matches_active = self.undo.as_ref().is_some_and(|active| {
+                active.id == response.id
+                    && active.date == response.date
+                    && active.revision == undone_rev
+            });
+            if matches_active {
+                self.undo = None;
+                self.needs_refresh = true;
+            }
         } else {
+            let original_status = pending
+                .map(|p| p.previous_status)
+                .unwrap_or_else(|| if response.done { "open" } else { "done" }.to_string());
             self.undo = Some(UndoBanner {
                 id: response.id.clone(),
                 date: response.date.clone(),
                 title,
                 done: response.done,
                 revision: response.revision,
+                original_status,
             });
         }
     }
@@ -601,9 +633,9 @@ impl ScheduleTickController {
             task.revision = Some(pending.previous_revision);
             schedule.recount_done();
         }
-        self.undo = None;
+        let cleared_undo = self.undo.take().is_some();
         self.last_failure = Some(failure);
-        if failure == TickFailureKind::Conflict {
+        if failure == TickFailureKind::Conflict || cleared_undo {
             self.needs_refresh = true;
         }
     }
@@ -731,13 +763,15 @@ mod tests {
         );
         assert_eq!(sched.days[0].tasks[0].revision, Some(4));
         assert_eq!(ctrl.undo_banner().unwrap().revision, 4);
+        assert_eq!(ctrl.undo_banner().unwrap().original_status, "partial");
 
-        // Trigger undo -> uses revision 4 and flips done back to false.
+        // Trigger undo -> uses revision 4, flips done back to false, and restores "partial" status.
         let undo_req = ctrl.begin_undo(&mut sched, "undo_retry_key_1234").unwrap();
         assert_eq!(undo_req.id, "task_0123456789abcdef");
         assert_eq!(undo_req.revision, 4);
         assert!(!undo_req.done);
         assert!(!sched.days[0].tasks[0].done);
+        assert_eq!(sched.days[0].tasks[0].status, "partial");
         assert_eq!(sched.totals.done, 0);
 
         ctrl.confirm_tick(
@@ -751,7 +785,139 @@ mod tests {
             },
         );
         assert_eq!(sched.days[0].tasks[0].revision, Some(5));
+        assert_eq!(sched.days[0].tasks[0].status, "partial");
         assert!(ctrl.undo_banner().is_none());
+        assert!(ctrl.needs_refresh());
+    }
+
+    #[test]
+    fn late_undo_confirmation_does_not_clobber_newer_undo_banner() {
+        let mut sched = sample_schedule();
+        let mut second_task = sched.days[0].tasks[0].clone();
+        second_task.id = "oc_bbbbbbbbbbbbbbbb".to_string();
+        second_task.task_id = Some("task_bbbbbbbbbbbbbbbb".to_string());
+        second_task.title = "Task B".to_string();
+        second_task.status = "blocked".to_string();
+        second_task.revision = Some(1);
+        sched.days[0].tasks.push(second_task);
+        sched.totals.tasks = 2;
+
+        let mut ctrl = ScheduleTickController::new();
+        // 1. Tick A and confirm.
+        let req_a = ctrl
+            .begin_tick(
+                &mut sched,
+                "2026-10-10",
+                "oc_0123456789abcdef",
+                "retry_key_task_a_01",
+            )
+            .unwrap();
+        ctrl.confirm_tick(
+            &mut sched,
+            &ScheduleTickResponse {
+                saved: true,
+                id: req_a.id.clone(),
+                date: "2026-10-10".to_string(),
+                done: true,
+                revision: 4,
+            },
+        );
+        assert_eq!(ctrl.undo_banner().unwrap().id, "task_0123456789abcdef");
+
+        // 2. Begin Undo A (stays in flight).
+        let undo_a = ctrl.begin_undo(&mut sched, "retry_key_undo_a_02").unwrap();
+
+        // 3. Before Undo A returns, user ticks B and B confirms (B owns the Undo banner).
+        let req_b = ctrl
+            .begin_tick(
+                &mut sched,
+                "2026-10-10",
+                "oc_bbbbbbbbbbbbbbbb",
+                "retry_key_task_b_03",
+            )
+            .unwrap();
+        ctrl.confirm_tick(
+            &mut sched,
+            &ScheduleTickResponse {
+                saved: true,
+                id: req_b.id.clone(),
+                date: "2026-10-10".to_string(),
+                done: true,
+                revision: 2,
+            },
+        );
+        assert_eq!(ctrl.undo_banner().unwrap().id, "task_bbbbbbbbbbbbbbbb");
+        assert!(!ctrl.needs_refresh());
+
+        // 4. Late Undo A confirmation arrives — must NOT clear B's Undo banner!
+        ctrl.confirm_tick(
+            &mut sched,
+            &ScheduleTickResponse {
+                saved: true,
+                id: undo_a.id,
+                date: "2026-10-10".to_string(),
+                done: false,
+                revision: 5,
+            },
+        );
+        assert_eq!(sched.days[0].tasks[0].status, "partial");
+        assert_eq!(sched.days[0].tasks[0].revision, Some(5));
+        let active = ctrl
+            .undo_banner()
+            .expect("B's undo banner must remain intact");
+        assert_eq!(active.id, "task_bbbbbbbbbbbbbbbb");
+        assert_eq!(active.revision, 2);
+        assert_eq!(active.original_status, "blocked");
+    }
+
+    #[test]
+    fn transient_failure_clearing_undo_banner_flags_refresh() {
+        let mut sched = sample_schedule();
+        let mut second_task = sched.days[0].tasks[0].clone();
+        second_task.id = "oc_bbbbbbbbbbbbbbbb".to_string();
+        second_task.task_id = Some("task_bbbbbbbbbbbbbbbb".to_string());
+        second_task.revision = Some(1);
+        sched.days[0].tasks.push(second_task);
+
+        let mut ctrl = ScheduleTickController::new();
+        let req_a = ctrl
+            .begin_tick(
+                &mut sched,
+                "2026-10-10",
+                "oc_0123456789abcdef",
+                "retry_key_task_a_01",
+            )
+            .unwrap();
+        ctrl.confirm_tick(
+            &mut sched,
+            &ScheduleTickResponse {
+                saved: true,
+                id: req_a.id,
+                date: "2026-10-10".to_string(),
+                done: true,
+                revision: 4,
+            },
+        );
+        assert!(ctrl.undo_banner().is_some());
+        assert!(!ctrl.needs_refresh());
+
+        // Start ticking B, then fail with a non-409 transient error.
+        let req_b = ctrl
+            .begin_tick(
+                &mut sched,
+                "2026-10-10",
+                "oc_bbbbbbbbbbbbbbbb",
+                "retry_key_task_b_02",
+            )
+            .unwrap();
+        ctrl.fail_tick(
+            &mut sched,
+            "2026-10-10",
+            &req_b.id,
+            TickFailureKind::Transient,
+        );
+        assert!(ctrl.undo_banner().is_none());
+        assert_eq!(ctrl.last_failure(), Some(TickFailureKind::Transient));
         assert!(ctrl.needs_refresh());
     }
 

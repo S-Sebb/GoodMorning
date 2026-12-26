@@ -15,7 +15,8 @@
 
 use crate::chat::ChatUploadResponse;
 use crate::client::{
-    ApiError, HttpBody, HttpRequest, HttpResponse, HttpTransport, parse_json_response,
+    ApiError, HttpBody, HttpRequest, HttpResponse, HttpTransport, is_json_content_type,
+    parse_json_response, validate_browser_csrf,
 };
 use crate::format::{
     percent_encode_component, validate_same_origin_api_path, validate_upload_filename,
@@ -153,15 +154,13 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
         .unwrap_or_default();
 
     // Enforce strict JSON content-type header presence on 2xx browser responses so an HTML login
-    // redirect or reverse-proxy page without Content-Type can never be accepted as API JSON.
+    // redirect, `application/jsonp`, or reverse-proxy page without Content-Type can never be
+    // accepted as API JSON.
     if (200..300).contains(&status) {
-        let ct_lower = content_type
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !ct_lower.contains("application/json") {
+        let ct = content_type.as_deref().unwrap_or("");
+        if !is_json_content_type(ct) {
             return Err(ApiError::Decode(format!(
-                "Expected application/json response, got '{ct_lower}'"
+                "Expected application/json response, got '{ct}'"
             )));
         }
     }
@@ -177,6 +176,7 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
 impl HttpTransport for BrowserTransport {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
         validate_same_origin_api_path(&request.path).map_err(|e| ApiError::InvalidInput(e.0))?;
+        validate_browser_csrf(request.method, request.csrf.as_deref())?;
         let content_type = match &request.body {
             HttpBody::Empty => None,
             HttpBody::Json(_) => Some("application/json"),

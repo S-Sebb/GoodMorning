@@ -453,6 +453,38 @@ pub struct ActivitySnapshot {
 }
 
 // ---------------------------------------------------------------------------
+// Hosted Gateway Queue (`GET /api/queue`)
+// ---------------------------------------------------------------------------
+
+/// One queued work entry returned by `GET /api/queue` (`briefing_gateway.py::queue_status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub work: String,
+    pub position: u32,
+    #[serde(default)]
+    pub chat: Option<String>,
+    #[serde(default)]
+    pub job: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub edition: Option<EditionKind>,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
+/// Response for `GET /api/queue` (both standalone empty queue and hosted gateway queue).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QueueStatusResponse {
+    #[serde(default)]
+    pub queue: Vec<QueueItem>,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
 // Location (`GET /api/location`, `GET /api/location/search`, `POST /api/location`)
 // ---------------------------------------------------------------------------
 

@@ -8,9 +8,9 @@ use crate::briefing::{
 };
 use crate::chat::{
     AppChatResponse, ChatDetailResponse, ChatListResponse, ChatRefResponse, ChatSeenResponse,
-    ChatSendRequest, ChatStartRequest, ChatStatusResponse, ChatUploadResponse,
-    ChatUploadsCheckResponse, DEFAULT_CHAT_LIMIT, FormReplyRequest, MAX_CHAT_LIMIT,
-    PermissionDecision, PermissionReplyRequest, ReplyResponse,
+    ChatSendRequest, ChatSettingClaimRequest, ChatSettingClaimResponse, ChatStartRequest,
+    ChatStatusResponse, ChatUploadResponse, ChatUploadsCheckResponse, DEFAULT_CHAT_LIMIT,
+    FormReplyRequest, MAX_CHAT_LIMIT, PermissionDecision, PermissionReplyRequest, ReplyResponse,
 };
 use crate::format::{
     encode_query_pairs, percent_encode_component, validate_hex32_id, validate_iso_date,
@@ -20,8 +20,8 @@ use crate::schedule::{ScheduleResponse, ScheduleTickRequest, ScheduleTickRespons
 use crate::secondary::{
     AboutMePatchRequest, AboutMePatchResponse, AboutMeResponse, ActivityResponse, ActivitySnapshot,
     IdeaCloseRequest, IdeaCloseResponse, IdeasStateResponse, LanguagePayload, LocationSaveRequest,
-    LocationSaveResponse, LocationSearchResponse, LocationSettings, ReleaseInfoResponse,
-    ReleaseSeenRequest, ReleaseSeenResponse,
+    LocationSaveResponse, LocationSearchResponse, LocationSettings, QueueStatusResponse,
+    ReleaseInfoResponse, ReleaseSeenRequest, ReleaseSeenResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -39,7 +39,10 @@ pub enum ApiError {
     /// HTTP 409 — optimistic concurrency conflict (e.g. task/idea/preflight changed on server).
     Conflict { body: String },
     /// HTTP 503 — maintenance pause or backend temporarily unavailable.
-    Maintenance { retry_after: Option<u64> },
+    Maintenance {
+        retry_after: Option<u64>,
+        message: Option<String>,
+    },
     /// Any other non-2xx HTTP status.
     HttpStatus { status: u16, message: String },
     /// Network or browser fetch error before a valid HTTP response was received.
@@ -56,9 +59,21 @@ impl fmt::Display for ApiError {
             ApiError::Unauthorized => f.write_str("Unauthorized (HTTP 401)"),
             ApiError::PasswordChangeRequired => f.write_str("Password change required (HTTP 403)"),
             ApiError::Conflict { body } => write!(f, "Conflict (HTTP 409): {body}"),
-            ApiError::Maintenance { retry_after } => match retry_after {
-                Some(sec) => write!(f, "Service unavailable (HTTP 503, retry after {sec}s)"),
-                None => f.write_str("Service unavailable (HTTP 503)"),
+            ApiError::Maintenance {
+                retry_after,
+                message,
+            } => match (retry_after, message) {
+                (Some(sec), Some(msg)) => {
+                    write!(
+                        f,
+                        "Service unavailable (HTTP 503, retry after {sec}s): {msg}"
+                    )
+                }
+                (Some(sec), None) => {
+                    write!(f, "Service unavailable (HTTP 503, retry after {sec}s)")
+                }
+                (None, Some(msg)) => write!(f, "Service unavailable (HTTP 503): {msg}"),
+                (None, None) => f.write_str("Service unavailable (HTTP 503)"),
             },
             ApiError::HttpStatus { status, message } => write!(f, "HTTP {status}: {message}"),
             ApiError::Network(msg) => write!(f, "Network error: {msg}"),
@@ -83,6 +98,10 @@ impl HttpMethod {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
         }
+    }
+
+    pub const fn is_mutating(self) -> bool {
+        !matches!(self, HttpMethod::Get)
     }
 }
 
@@ -126,12 +145,37 @@ fn extract_error_message(body: &str) -> String {
         .unwrap_or_else(|| body.trim().to_string())
 }
 
+/// Returns `true` when `content_type`'s media type (before any `;` parameters) is strictly
+/// `application/json` or `application/<subtype>+json` (rejecting e.g. `application/jsonp`).
+pub fn is_json_content_type(content_type: &str) -> bool {
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media == "application/json"
+        || (media.starts_with("application/")
+            && media.ends_with("+json")
+            && media.len() > "application/+json".len())
+}
+
+/// Validates CSRF presence on browser-originated mutating requests.
+pub fn validate_browser_csrf(method: HttpMethod, csrf: Option<&str>) -> Result<(), ApiError> {
+    if method.is_mutating() && csrf.is_none_or(|s| s.trim().is_empty()) {
+        return Err(ApiError::InvalidInput(
+            "X-Briefing-CSRF token is required for browser mutations".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Classifies an [`HttpResponse`] and decodes its JSON body into `R`.
 pub fn parse_json_response<R: DeserializeOwned>(resp: HttpResponse) -> Result<R, ApiError> {
     match resp.status {
         200..=299 => {
             if let Some(ct) = &resp.content_type
-                && !ct.to_ascii_lowercase().contains("application/json")
+                && !is_json_content_type(ct)
             {
                 return Err(ApiError::Decode(format!(
                     "Expected application/json response, got '{ct}'"
@@ -156,9 +200,13 @@ pub fn parse_json_response<R: DeserializeOwned>(resp: HttpResponse) -> Result<R,
             }
         }
         409 => Err(ApiError::Conflict { body: resp.body }),
-        503 => Err(ApiError::Maintenance {
-            retry_after: resp.retry_after,
-        }),
+        503 => {
+            let msg = extract_error_message(&resp.body);
+            Err(ApiError::Maintenance {
+                retry_after: resp.retry_after,
+                message: (!msg.is_empty()).then_some(msg),
+            })
+        }
         status => Err(ApiError::HttpStatus {
             status,
             message: extract_error_message(&resp.body),
@@ -427,6 +475,10 @@ impl<T: HttpTransport> GoodMorningClient<T> {
         self.get_json("/api/activity").await
     }
 
+    pub async fn get_queue(&self) -> Result<QueueStatusResponse, ApiError> {
+        self.get_json("/api/queue").await
+    }
+
     pub async fn activity_snapshot(
         &self,
         kind: &str,
@@ -500,6 +552,22 @@ impl<T: HttpTransport> GoodMorningClient<T> {
         validate_hex32_id(chat_id, "chat_id").map_err(|e| ApiError::InvalidInput(e.0))?;
         let path = format!("/api/chats/{chat_id}/seen");
         self.post_json(&path, &serde_json::json!({})).await
+    }
+
+    pub async fn claim_chat_setting(
+        &self,
+        chat_id: &str,
+        seq: u64,
+        req: &ChatSettingClaimRequest,
+    ) -> Result<ChatSettingClaimResponse, ApiError> {
+        validate_hex32_id(chat_id, "chat_id").map_err(|e| ApiError::InvalidInput(e.0))?;
+        if seq > 999_999_999 {
+            return Err(ApiError::InvalidInput(
+                "settings sequence number must fit in 1..=9 digits".to_string(),
+            ));
+        }
+        let path = format!("/api/chats/{chat_id}/settings/{seq}/claim");
+        self.post_json(&path, req).await
     }
 
     pub async fn reply_chat_form(
@@ -736,12 +804,27 @@ mod tests {
             status: 503,
             content_type: Some("application/json".into()),
             retry_after: Some(15),
-            body: r#"{"error":"Maintenance"}"#.into(),
+            body: r#"{"error":"Location search is temporarily unavailable. Try again."}"#.into(),
         });
         assert_eq!(
             r503,
             Err(ApiError::Maintenance {
-                retry_after: Some(15)
+                retry_after: Some(15),
+                message: Some("Location search is temporarily unavailable. Try again.".into()),
+            })
+        );
+
+        let r503_empty = parse_json_response::<LanguagePayload>(HttpResponse {
+            status: 503,
+            content_type: None,
+            retry_after: None,
+            body: String::new(),
+        });
+        assert_eq!(
+            r503_empty,
+            Err(ApiError::Maintenance {
+                retry_after: None,
+                message: None,
             })
         );
 
@@ -752,6 +835,90 @@ mod tests {
             body: "<!doctype html><form>Sign in</form>".into(),
         });
         assert!(matches!(r_html, Err(ApiError::Decode(_))));
+
+        let r_jsonp = parse_json_response::<LanguagePayload>(HttpResponse {
+            status: 200,
+            content_type: Some("application/jsonp; charset=utf-8".into()),
+            retry_after: None,
+            body: r#"{"language":"en"}"#.into(),
+        });
+        assert!(matches!(r_jsonp, Err(ApiError::Decode(_))));
+
+        assert!(is_json_content_type("application/json"));
+        assert!(is_json_content_type("application/json; charset=utf-8"));
+        assert!(is_json_content_type("application/vnd.goodmorning+json"));
+        assert!(!is_json_content_type("application/jsonp"));
+        assert!(!is_json_content_type("application/+json"));
+        assert!(!is_json_content_type("text/plain"));
+    }
+
+    #[test]
+    fn browser_csrf_check_requires_token_on_mutations() {
+        assert!(validate_browser_csrf(HttpMethod::Get, None).is_ok());
+        assert!(validate_browser_csrf(HttpMethod::Post, Some("abc123")).is_ok());
+        assert!(matches!(
+            validate_browser_csrf(HttpMethod::Post, None),
+            Err(ApiError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            validate_browser_csrf(HttpMethod::Post, Some("   ")),
+            Err(ApiError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn queue_and_chat_setting_claim_endpoints() {
+        let mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json; charset=utf-8".into()),
+            retry_after: None,
+            body: r#"{"queue":[{"work":"generate","position":1,"date":"2026-10-10","edition":"gm"}],"depth":1,"active":true}"#.into(),
+        }));
+        let client = GoodMorningClient::with_csrf(mock, "csrf-1");
+        let q = block_on(client.get_queue()).unwrap();
+        assert_eq!(q.depth, 1);
+        assert_eq!(q.active, Some(true));
+        assert_eq!(q.queue[0].edition, Some(EditionKind::Gm));
+        assert_eq!(
+            client
+                .transport()
+                .last_request
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .path,
+            "/api/queue"
+        );
+
+        let claim_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"claimed":true,"seq":7,"setting":"style","value":"pixel"}"#.into(),
+        }));
+        let claim_client = GoodMorningClient::with_csrf(claim_mock, "csrf-1");
+        let claimed = block_on(claim_client.claim_chat_setting(
+            "0123456789abcdef0123456789abcdef",
+            7,
+            &ChatSettingClaimRequest {
+                setting: "style".into(),
+                page: "abcdef0123456789abcdef0123456789".into(),
+                tap: false,
+            },
+        ))
+        .unwrap();
+        assert!(claimed.claimed);
+        assert_eq!(claimed.seq, Some(7));
+        assert_eq!(
+            claim_client
+                .transport()
+                .last_request
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .path,
+            "/api/chats/0123456789abcdef0123456789abcdef/settings/7/claim"
+        );
     }
 
     #[test]

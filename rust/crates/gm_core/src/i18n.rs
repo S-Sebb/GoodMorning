@@ -3,12 +3,14 @@
 //! Lookup semantics:
 //! - For [`Locale::En`], returns the English key with `{name}` placeholder interpolation.
 //! - For [`Locale::ZhCn`], looks up the exact English key in `translations.json`; if not found
-//!   verbatim and no explicit interpolation arguments were supplied, tries template-key pattern
-//!   matching ordered by longest literal text first (matching `language.js`), then falls back to
-//!   the English key verbatim.
+//!   verbatim, tries template-key pattern matching ordered by longest literal text in UTF-16 code
+//!   units (preserving JSON file order on equal lengths, matching JavaScript `language.js`), then
+//!   falls back to the English key with placeholder interpolation.
 
 use crate::appearance::Locale;
+use serde::de::{Deserializer, MapAccess, Visitor};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::OnceLock;
 
 /// Embedded `assets/web/translations.json` bundled directly from the GoodMorning repository.
@@ -20,8 +22,8 @@ struct PatternEntry {
     /// Alternating literal segments: `literals.len() == names.len() + 1`.
     literals: Vec<String>,
     names: Vec<String>,
-    literal_len: usize,
-    key: String,
+    /// Literal length measured in UTF-16 code units, matching JS `String.prototype.length`.
+    literal_utf16_len: usize,
     template: String,
 }
 
@@ -53,12 +55,11 @@ impl PatternEntry {
             return None;
         }
         literals.push(key[segment_start..].to_string());
-        let literal_len: usize = literals.iter().map(String::len).sum();
+        let literal_utf16_len: usize = literals.iter().map(|s| s.encode_utf16().count()).sum();
         Some(Self {
             literals,
             names,
-            literal_len,
-            key: key.to_string(),
+            literal_utf16_len,
             template: value.to_string(),
         })
     }
@@ -92,6 +93,42 @@ impl PatternEntry {
     }
 }
 
+struct OrderedCatalog(Vec<(String, String)>);
+
+impl<'de> serde::Deserialize<'de> for OrderedCatalog {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct CatalogVisitor;
+
+        impl<'de> Visitor<'de> for CatalogVisitor {
+            type Value = OrderedCatalog;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object mapping English keys to translated strings")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut entries: Vec<(String, String)> = Vec::new();
+                while let Some((k, v)) = map.next_entry::<String, String>()? {
+                    if let Some((_, existing)) = entries.iter_mut().find(|(ek, _)| ek == &k) {
+                        *existing = v;
+                    } else {
+                        entries.push((k, v));
+                    }
+                }
+                Ok(OrderedCatalog(entries))
+            }
+        }
+
+        deserializer.deserialize_map(CatalogVisitor)
+    }
+}
+
 /// Live EN / `zh-CN` translator backed by `translations.json`.
 #[derive(Debug, Clone)]
 pub struct Translator {
@@ -100,25 +137,29 @@ pub struct Translator {
 }
 
 impl Translator {
-    /// Parses a `translations.json` object mapping English strings to Simplified Chinese strings.
+    /// Parses a `translations.json` object mapping English strings to Simplified Chinese strings,
+    /// preserving JSON entry order for equal-length pattern tie-breaking.
     pub fn from_json(raw: &str) -> Result<Self, serde_json::Error> {
-        let catalog: BTreeMap<String, String> = serde_json::from_str(raw)?;
-        Ok(Self::from_catalog(catalog))
+        let OrderedCatalog(entries) = serde_json::from_str(raw)?;
+        Ok(Self::from_entries(entries))
+    }
+
+    /// Builds a translator from ordered `(english, zh_cn)` pairs, preserving tie-breaking order.
+    pub fn from_entries(entries: Vec<(String, String)>) -> Self {
+        let mut patterns: Vec<PatternEntry> = entries
+            .iter()
+            .filter_map(|(k, v)| PatternEntry::parse(k, v))
+            .collect();
+        // Most literal text first (UTF-16 code units, stable sort preserving JSON file order on
+        // ties, matching `assets/web/language.js`).
+        patterns.sort_by_key(|entry| std::cmp::Reverse(entry.literal_utf16_len));
+        let catalog: BTreeMap<String, String> = entries.into_iter().collect();
+        Self { catalog, patterns }
     }
 
     /// Builds a translator from an in-memory map.
     pub fn from_catalog(catalog: BTreeMap<String, String>) -> Self {
-        let mut patterns: Vec<PatternEntry> = catalog
-            .iter()
-            .filter_map(|(k, v)| PatternEntry::parse(k, v))
-            .collect();
-        // Most literal text first, so "Ask {name} to change this" wins over "Ask {name}".
-        patterns.sort_by(|a, b| {
-            b.literal_len
-                .cmp(&a.literal_len)
-                .then_with(|| a.key.cmp(&b.key))
-        });
-        Self { catalog, patterns }
+        Self::from_entries(catalog.into_iter().collect())
     }
 
     /// Returns a lazily initialized singleton loaded from GoodMorning's bundled `translations.json`.
@@ -148,6 +189,10 @@ impl Translator {
     }
 
     /// Translates `key` into `locale`, interpolating `{name}` placeholders from `args`.
+    ///
+    /// Matches `assets/web/language.js::goodmorningT`: for `Locale::ZhCn`, exact catalog hits use
+    /// `args`; otherwise template pattern lookup still runs even when `args` is non-empty,
+    /// replacing `args` with the captured values from `key`.
     pub fn t_args(&self, locale: Locale, key: &str, args: &[(&str, &str)]) -> String {
         if locale == Locale::En {
             return interpolate(key, args);
@@ -155,11 +200,9 @@ impl Translator {
         if let Some(exact) = self.catalog.get(key) {
             return interpolate(exact, args);
         }
-        if args.is_empty() {
-            for pattern in &self.patterns {
-                if let Some(matched) = pattern.match_input(key) {
-                    return interpolate(&pattern.template, &matched);
-                }
+        for pattern in &self.patterns {
+            if let Some(matched) = pattern.match_input(key) {
+                return interpolate(&pattern.template, &matched);
             }
         }
         interpolate(key, args)
@@ -247,10 +290,41 @@ mod tests {
             "让 Ada 帮忙修改"
         );
         assert_eq!(tr.t(Locale::ZhCn, "Ask Ada"), "问问 Ada");
+        // Even with explicit args, unmatched key still runs pattern fallback like `language.js`.
+        assert_eq!(
+            tr.t_args(Locale::ZhCn, "Ask Ada", &[("name", "Eva")]),
+            "问问 Ada"
+        );
         assert_eq!(tr.t(Locale::ZhCn, "Checked at 08:30"), "08:30 已检查");
         assert_eq!(
             tr.t(Locale::ZhCn, "Missing key stays verbatim"),
             "Missing key stays verbatim"
         );
+    }
+
+    #[test]
+    fn equal_length_patterns_preserve_json_file_order_and_utf16_length() {
+        // Both patterns have equal literal UTF-16 length (3: "Go " / "Go "), and "Z" is listed
+        // first in JSON before "A" — JSON file order must win on ties, not alphabetical order.
+        let tr = Translator::from_json(
+            r#"{
+                "{first} ok": "FIRST:{first}",
+                "{second} ok": "SECOND:{second}"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(tr.t(Locale::ZhCn, "hello ok"), "FIRST:hello");
+
+        // UTF-16 code unit length: "✨" is 1 code unit (3 UTF-8 bytes), "ab" is 2 code units
+        // (2 UTF-8 bytes) — JS `.length` prefers "ab {x}" (2) over "✨ {x}" (1).
+        let utf16_tr = Translator::from_json(
+            r#"{
+                "✨{x}": "STAR:{x}",
+                "ab{x}": "AB:{x}"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(utf16_tr.patterns[0].template, "AB:{x}");
+        assert_eq!(utf16_tr.patterns[1].template, "STAR:{x}");
     }
 }
