@@ -369,13 +369,8 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
         !prev && visible
     });
 
-    if let Some(reg) = state.assets.as_ref() {
-        if !visible || state.prefers_reduced_motion {
-            reg.desk_anim.pause();
-        } else {
-            reg.desk_anim.play();
-        }
-    }
+    state.host_visible = visible;
+    state.sync_desk_animation(state.prefers_reduced_motion);
 
     if became_visible {
         maybe_schedule_preview_poll();
@@ -449,8 +444,10 @@ pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool
     // 6. Lazily load Pixel display fonts (and `fusion-pixel-zh.woff2` ONLY for Pixel + zh-CN).
     ensure_active_style_fonts(state);
 
-    // 7. Lazily load ONLY the active desk secretary APNG when a desk scene is visible.
+    // 7. Lazily load ONLY the active desk secretary APNG when a desk scene is visible, and keep
+    // playback paused when off-screen, on inactive routes, behind overlays, or when hidden.
     maybe_load_active_desk_apng(state);
+    state.sync_desk_animation(state.prefers_reduced_motion);
 
     // 8. Keep `document.title` and `<html lang data-edition>` synchronized.
     sync_document_title_and_meta(state);
@@ -727,6 +724,9 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
         }
         AppCommand::SaveTemperatureUnit(unit) => {
             browser::write_temp_unit(unit);
+        }
+        AppCommand::FetchReleaseInfo => {
+            spawn_fetch_release_info();
         }
         AppCommand::MarkReleaseSeen { version } => {
             spawn_mark_release_seen(version);
@@ -2532,6 +2532,30 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
     });
 }
 
+fn spawn_fetch_release_info() {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.release_info().await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_release_info(resp);
+                    true
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_release_info_failed(err.to_string());
+                    true
+                });
+            }
+        }
+    });
+}
+
 fn spawn_mark_release_seen(version: String) {
     let Some(handle) = current_handle() else {
         return;
@@ -2600,7 +2624,7 @@ fn maybe_load_active_desk_apng(state: &GoodMorningAppState) {
         return;
     };
     let avatar_id_owned = avatar_id.to_string();
-    let asset_path = format!("/{}", variant.animated_apng_path(is_night));
+    let asset_path = assets::resolve_asset_url("/", variant.animated_apng_path(is_night));
     spawn_local(async move {
         let fetched = browser::fetch_bytes_same_origin(&asset_path).await;
         with_host(|h| {

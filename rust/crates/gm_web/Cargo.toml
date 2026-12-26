@@ -30,12 +30,9 @@ rune = { workspace = true, features = [
     "partial-damage",
     "retained-paint",
     "uber-shaders",
-    "layer-effects",
     "png",
-    "webp",
     "animated",
     "svg",
-    "json",
 ] }
 serde = { workspace = true }
 serde_json = { workspace = true }

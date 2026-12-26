@@ -945,3 +945,81 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
         "stale phone_more_open must never suppress Quick Chat at desktop viewport widths"
     );
 }
+
+#[test]
+fn desk_apng_pauses_when_scrolled_offscreen_on_inactive_route_or_hidden() {
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+
+    // Visible at top of Morning Briefing.
+    assert!(state.should_play_desk_animation(false));
+    assert!(!state.should_play_desk_animation(true));
+
+    // Pauses as soon as the hero scrolls past threshold (`reading_progress > 0.08` or `y > 220`).
+    state.morning.set_scroll_position(260.0, 0.12, 1280.0);
+    assert!(!state.should_play_desk_animation(false));
+
+    // Resumes smoothly when scrolled back to the top hero.
+    state.morning.set_scroll_position(0.0, 0.0, 1280.0);
+    assert!(state.should_play_desk_animation(false));
+
+    // Pauses when document is hidden (`document.hidden`).
+    state.host_visible = false;
+    assert!(!state.should_play_desk_animation(false));
+    state.host_visible = true;
+    assert!(state.should_play_desk_animation(false));
+
+    // Pauses on non-desk routes (Schedule, Letters, AboutMe).
+    state.navigate(AppRoute::Schedule);
+    assert!(!state.should_play_desk_animation(false));
+
+    // Pauses when an overlay modal covers Morning Briefing.
+    state.navigate(AppRoute::Morning);
+    assert!(state.should_play_desk_animation(false));
+    state.open_settings();
+    assert!(!state.should_play_desk_animation(false));
+}
+
+#[test]
+fn patch_notes_lazy_fetches_when_document_empty_and_caches_after_apply() {
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+    state.patch_notes.document.notes.clear();
+    state.patch_notes.selected_version = None;
+    let _ = state.drain_commands();
+
+    state.open_patch_notes();
+    assert!(state.patch_notes.loading);
+    let cmds = state.drain_commands();
+    assert!(
+        cmds.contains(&AppCommand::FetchReleaseInfo),
+        "opening empty patch notes must emit AppCommand::FetchReleaseInfo: {cmds:?}"
+    );
+
+    // Apply live `/api/release` response -> caches notes and clears loading.
+    let resp = gm_core::secondary::ReleaseInfoResponse {
+        version: "0.89.0".to_string(),
+        release: Some("0.89.0".to_string()),
+        note: None,
+        notes: vec![gm_core::secondary::PatchNoteEntry {
+            version: "0.89.0".to_string(),
+            date: "2026-10-13".to_string(),
+            author: "GoodMorning".to_string(),
+            title_en: "Faster web load".to_string(),
+            title_zh: "更快的网页加载".to_string(),
+            commits: vec![],
+            changes: vec![],
+        }],
+    };
+    state.apply_release_info(resp);
+    assert!(!state.patch_notes.loading);
+    assert_eq!(state.patch_notes.document.notes.len(), 1);
+    assert_eq!(
+        state.patch_notes.selected_version.as_deref(),
+        Some("0.89.0")
+    );
+
+    // Closing and reopening uses cached notes without re-fetching `/api/release`.
+    state.close_overlay();
+    state.open_patch_notes();
+    let cmds2 = state.drain_commands();
+    assert!(!cmds2.contains(&AppCommand::FetchReleaseInfo));
+}

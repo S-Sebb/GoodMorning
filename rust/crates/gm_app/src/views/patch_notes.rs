@@ -8,7 +8,9 @@
 use gm_core::appearance::Locale;
 use gm_ui::assets::AssetRegistry;
 use gm_ui::theme::Theme;
-use gm_ui::widgets::{Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, ThemedScrollPane};
+use gm_ui::widgets::{
+    Badge, BadgeTone, ButtonKind, DrawerSheet, LoadingSkeleton, TactileButton, ThemedScrollPane,
+};
 use rune::{El, col, el, row, spacer, text};
 
 use crate::state::GoodMorningAppState;
@@ -179,6 +181,24 @@ pub fn patch_notes_modal(
             }
             reader = reader.child(g_card);
         }
+    } else if state.patch_notes.loading {
+        reader = reader.child(LoadingSkeleton::new("patch-notes-skeleton", 3, theme).build());
+    } else if let Some(err) = state.patch_notes.error.as_deref() {
+        reader = reader
+            .child(text(err).font(theme.font_body()).color(theme.danger).wrap())
+            .child(
+                row().w_full().child(
+                    TactileButton::new(
+                        "patch-notes-retry",
+                        &tr_or(locale, "Try again", "重试"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Secondary)
+                    .reduced_motion(reduced_motion)
+                    .build(|s: &mut GoodMorningAppState| s.reload_patch_notes()),
+                ),
+            );
     } else {
         reader = reader.child(
             text(tr_or(

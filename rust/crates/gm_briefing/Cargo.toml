@@ -24,10 +24,8 @@ rune = { workspace = true, features = [
     "text-full",
     "text-edit",
     "png",
-    "webp",
     "animated",
     "svg",
-    "json",
 ] }
 rune-kit = { workspace = true, features = ["markdown"] }
 serde_json = { workspace = true }
@@ -39,6 +37,7 @@ rune = { workspace = true, features = ["web-browser"] }
 rune = { workspace = true, features = [
     "accessibility",
     "embedded-sans",
+    "webp",
     "wgsl-compiler",
 ] }
 

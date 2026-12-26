@@ -50,9 +50,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     let assets = state.assets.as_ref();
     let is_offline = state.is_offline_route();
 
-    if reduced_motion && let Some(reg) = assets {
-        reg.desk_anim.pause();
-    }
+    state.sync_desk_animation(reduced_motion);
 
     cx.foreground(theme.ink);
     cx.focus_ring(2.0, 2.0, theme.focus_ring);

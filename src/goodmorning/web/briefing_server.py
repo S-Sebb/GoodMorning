@@ -2403,6 +2403,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             if path not in ("/", "/index.html")
                             else None,
                             is_offline=is_offline,
+                            asset_urls=app.resources.urls,
                         ),
                         content_type="text/html; charset=utf-8",
                         csp=rune_app.RUNE_SHELL_CSP,
@@ -2441,7 +2442,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         return self.respond(image, content_type="image/png")
                     return self.respond({"error": "Not found"}, 404)
                 if path == "/api/release":
-                    return self.respond(release_info())
+                    return self.respond(release_info(), compress=True)
                 if path == "/api/release/seen":
                     return self.respond(
                         {"version": app.release_seen(), "enabled": True}

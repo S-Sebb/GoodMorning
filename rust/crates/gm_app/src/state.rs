@@ -117,6 +117,7 @@ pub enum AppCommand {
     SaveAppearance(Appearance),
     SaveLanguage(Locale),
     SaveTemperatureUnit(TemperatureUnit),
+    FetchReleaseInfo,
     MarkReleaseSeen {
         version: String,
     },
@@ -863,6 +864,8 @@ pub struct GoodMorningAppState {
     /// distinct from route-forced Morning (Day) / Evening (Night) briefing themes.
     pub clock_is_night: bool,
     pub prefers_reduced_motion: bool,
+    /// Whether the host window/tab is currently visible (`!document.hidden` on web).
+    pub host_visible: bool,
     pub route: AppRoute,
     pub transition_dir: SlideDirection,
     /// `true` while the user is actively completing first-time setup in `/chat?mode=initialize`
@@ -974,6 +977,7 @@ impl GoodMorningAppState {
             temp_unit: TemperatureUnit::Celsius,
             clock_is_night,
             prefers_reduced_motion: false,
+            host_visible: true,
             route,
             transition_dir: SlideDirection::None,
             initialize_chat_active: false,
@@ -1636,6 +1640,45 @@ impl GoodMorningAppState {
         self.offline_evening.reduced_motion_override = Some(reduced);
     }
 
+    /// Returns `true` when a desk secretary APNG is currently visible on the active route and
+    /// allowed to animate (paused when scrolled off-screen, on non-desk routes, when an overlay
+    /// or Quick Chat covers the scene, when the tab is hidden, or under reduced motion).
+    pub fn should_play_desk_animation(&self, reduced_motion: bool) -> bool {
+        if !self.host_visible
+            || reduced_motion
+            || self.prefers_reduced_motion
+            || self.overlay != ActiveOverlay::None
+            || self.has_blocking_overlay()
+            || self.is_quick_chat_open()
+        {
+            return false;
+        }
+        match self.route {
+            AppRoute::Morning => self.morning.is_desk_hero_visible(),
+            AppRoute::Evening => self.evening.is_desk_hero_visible(),
+            AppRoute::Offline(EditionKind::Gm) => self.offline_morning.is_desk_hero_visible(),
+            AppRoute::Offline(EditionKind::Gn) => self.offline_evening.is_desk_hero_visible(),
+            AppRoute::Initialize => true,
+            AppRoute::Chat => self
+                .chat
+                .detail
+                .as_ref()
+                .is_none_or(|d| d.messages.is_empty()),
+            AppRoute::Schedule | AppRoute::Letters | AppRoute::AboutMe => false,
+        }
+    }
+
+    /// Synchronizes `AssetRegistry::desk_anim` playback state (O(1) no-op when already matching).
+    pub fn sync_desk_animation(&self, reduced_motion: bool) {
+        if let Some(reg) = self.assets.as_ref() {
+            if self.should_play_desk_animation(reduced_motion) {
+                reg.desk_anim.play();
+            } else {
+                reg.desk_anim.pause();
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Modal & Overlay Actions
     // -----------------------------------------------------------------------
@@ -1690,6 +1733,11 @@ impl GoodMorningAppState {
         }
         self.chat.quick_chat_open = false;
         self.phone_more_open = false;
+        if self.patch_notes.document.notes.is_empty() && !self.patch_notes.loading {
+            self.patch_notes.loading = true;
+            self.patch_notes.error = None;
+            self.pending_commands.push(AppCommand::FetchReleaseInfo);
+        }
         if let Some(latest) = self.patch_notes.latest_version().map(str::to_string) {
             self.patch_notes.selected_version = Some(latest.clone());
             if self.patch_notes.release_status.has_unseen
@@ -1702,6 +1750,16 @@ impl GoodMorningAppState {
             }
         }
         self.overlay = ActiveOverlay::PatchNotes;
+    }
+
+    /// Retries fetching `/api/release` when the Patch Notes drawer had no cached notes.
+    pub fn reload_patch_notes(&mut self) {
+        if self.patch_notes.loading {
+            return;
+        }
+        self.patch_notes.loading = true;
+        self.patch_notes.error = None;
+        self.pending_commands.push(AppCommand::FetchReleaseInfo);
     }
 
     pub fn close_overlay(&mut self) {
@@ -2115,9 +2173,22 @@ impl GoodMorningAppState {
             if self.patch_notes.selected_version.is_none() {
                 self.patch_notes.selected_version = Some(rel);
             }
+        } else if self.patch_notes.selected_version.is_none() {
+            self.patch_notes.selected_version = self
+                .patch_notes
+                .document
+                .notes
+                .first()
+                .map(|n| n.version.clone());
         }
         self.patch_notes.loading = false;
         self.patch_notes.error = None;
+    }
+
+    /// Applies a failed `GET /api/release` request.
+    pub fn apply_release_info_failed(&mut self, error: impl Into<String>) {
+        self.patch_notes.loading = false;
+        self.patch_notes.error = Some(error.into());
     }
 
     /// Applies `GET /api/release/seen` or `POST /api/release/seen`.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import os
 import re
 import stat as stat_mod
@@ -23,11 +24,12 @@ from goodmorning.briefings.briefing_web import ASSETS
 from goodmorning.web.briefing_resources import ByteCache
 
 RUNE_APP_ROUTE = re.compile(
-    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json))"
+    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png)"
 )
 # Only files nested inside a content-hashed 16-hex `<bundle_hash>/` directory receive
 # 1-year `immutable` caching; unhashed top-level paths always stay `no-cache`.
 IMMUTABLE_BUNDLE_RE = re.compile(r"^[0-9a-f]{16}/")
+STAGED_MEDIA_REL_RE = re.compile(r"^[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png$")
 RUNE_PAGE_ROUTES = re.compile(
     r"^(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/schedule|/chat|/letters(?:/\d{4}-\d{2}-\d{2})?|/about-me|/initialize|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn))$"
 )
@@ -58,7 +60,13 @@ _MIME_BY_SUFFIX = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
+    ".png": "image/png",
 }
+
+_WEB_ASSET_SUFFIXES = (".woff2", ".svg", ".webp", ".png")
+_MANIFEST_MEDIA_CACHE: tuple[tuple[str, int, int, int, int], dict[str, str]] | None = (
+    None
+)
 
 # Bounded thread-safe caches keyed by `(resolved_path, st_ino, st_mtime_ns, st_ctime_ns, st_size, encoding)`.
 # Hot precompressed assets (e.g. ~4-6 MB `.wasm.br`, JS/CSS sidecars) share a single immutable
@@ -89,10 +97,12 @@ _STATIC_INFLIGHT: dict[tuple[str, int, int, int, int, str | None], _InflightLoad
 
 def clear_static_asset_cache() -> None:
     """Clears cached Rune static asset bytes and ETags."""
+    global _MANIFEST_MEDIA_CACHE
     with _STATIC_CACHE_LOCK:
         _STATIC_ASSET_CACHE.items.clear()
         _STATIC_ASSET_CACHE.size = 0
         _STATIC_ETAG_CACHE.clear()
+        _MANIFEST_MEDIA_CACHE = None
 
 
 def dist_dir() -> Path:
@@ -165,6 +175,63 @@ def accepts_encoding(header: str, name: str) -> bool:
     return encodings.get("*", 0.0) > 0.0
 
 
+def _read_manifest_media(root: Path) -> dict[str, str]:
+    """Reads validated immutable `/rune-app/<bundle_hash>/media/*.png` URLs from `manifest.json`."""
+    global _MANIFEST_MEDIA_CACHE
+    manifest = root / "manifest.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        return {}
+    try:
+        st = manifest.stat()
+    except OSError:
+        return {}
+    sig = (str(manifest), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    with _STATIC_CACHE_LOCK:
+        if _MANIFEST_MEDIA_CACHE is not None and _MANIFEST_MEDIA_CACHE[0] == sig:
+            return dict(_MANIFEST_MEDIA_CACHE[1])
+    media_urls: dict[str, str] = {}
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = {}
+    raw_media = payload.get("media") if isinstance(payload, dict) else None
+    if isinstance(raw_media, dict):
+        for name, rel in raw_media.items():
+            if (
+                isinstance(name, str)
+                and isinstance(rel, str)
+                and STAGED_MEDIA_REL_RE.fullmatch(rel)
+                and _safe_resolved_file(root, root / rel) is not None
+            ):
+                media_urls[name] = f"/rune-app/{rel}"
+    with _STATIC_CACHE_LOCK:
+        _MANIFEST_MEDIA_CACHE = (sig, dict(media_urls))
+    return media_urls
+
+
+def _build_web_asset_urls(
+    root: Path, asset_urls: dict[str, str] | None
+) -> dict[str, str]:
+    """Builds the static asset URL map consumed by `gm_web` (immutable `/assets/<sha256>/...`
+    plus staged 384x384 `/rune-app/<bundle_hash>/media/...` APNG overrides)."""
+    mapped: dict[str, str] = {}
+    if asset_urls:
+        for name, url in asset_urls.items():
+            if (
+                not isinstance(name, str)
+                or not isinstance(url, str)
+                or not url.startswith("/assets/")
+                or name.startswith("icons/app-")
+                or not name.endswith(_WEB_ASSET_SUFFIXES)
+            ):
+                continue
+            mapped[name] = url
+    # Prefer staged 384x384 immutable web APNGs under `/rune-app/<bundle_hash>/media/`
+    # over the 1024x1024 originals in `assets/web/`.
+    mapped.update(_read_manifest_media(root))
+    return mapped
+
+
 def render_shell(
     csrf: str | None,
     language: str,
@@ -172,8 +239,9 @@ def render_shell(
     appearance: dict[str, str] | None = None,
     default_route: str | None = None,
     is_offline: bool = False,
+    asset_urls: dict[str, str] | None = None,
 ) -> bytes:
-    """Renders the staged `gm_web` HTML shell with per-request CSRF, appearance, route, and lang."""
+    """Renders the staged `gm_web` HTML shell with per-request CSRF, appearance, route, asset map, and lang."""
     root = dist_dir()
     index = root / "index.html"
     if index.is_symlink() or not index.is_file():
@@ -190,6 +258,14 @@ def render_shell(
     text = text.replace("__GM_APPEARANCE__", appearance_str)
     route_str = html.escape(default_route or "", quote=True)
     text = text.replace("__GM_DEFAULT_ROUTE__", route_str)
+    web_assets = _build_web_asset_urls(root, asset_urls)
+    asset_map_json = html.escape(
+        json.dumps(web_assets, separators=(",", ":"), sort_keys=True), quote=True
+    )
+    text = text.replace("__GM_ASSET_URLS__", asset_map_json)
+    if asset_urls and isinstance(asset_urls.get("icons/app-32.png"), str):
+        icon_url = html.escape(asset_urls["icons/app-32.png"], quote=True)
+        text = text.replace('href="/icons/app-32.png"', f'href="{icon_url}"')
     lang_code = html.escape(language or "en", quote=True)
     text = text.replace('<html lang="en"', f'<html lang="{lang_code}"', 1)
     return text.encode("utf-8")

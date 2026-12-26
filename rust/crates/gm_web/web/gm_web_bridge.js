@@ -21,6 +21,36 @@ function readMeta(name) {
   return el && el.content ? el.content.trim() : '';
 }
 
+function parseAssetUrls() {
+  const raw = readMeta('gm-asset-urls');
+  if (!raw) return Object.freeze({});
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return Object.freeze({});
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (
+        typeof k === 'string' &&
+        typeof v === 'string' &&
+        v.startsWith('/') &&
+        !v.startsWith('//') &&
+        !v.includes('..') &&
+        !v.includes('://') &&
+        !/[\r\n]/.test(v)
+      ) {
+        clean[k.replace(/^\/+/, '')] = v;
+      }
+    }
+    return Object.freeze(clean);
+  } catch {
+    return Object.freeze({});
+  }
+}
+
+const assetUrlMap = parseAssetUrls();
+
 function resolveBootstrapPage() {
   const rawPath = window.location.pathname.replace(/\.html$/, '');
   const defaultRoute = readMeta('gm-default-route');
@@ -161,6 +191,13 @@ async function currentPushSubscription() {
 }
 
 const bridge = {
+  assetUrls: assetUrlMap,
+
+  resolveAssetUrl(rel) {
+    const clean = String(rel || '').replace(/^\/+/, '');
+    return assetUrlMap[clean] || `/${clean}`;
+  },
+
   mark(name) {
     if (!metrics.marks[name]) {
       metrics.marks[name] = Math.round((performance.now() - bootStartMs) * 10) / 10;

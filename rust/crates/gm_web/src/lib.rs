@@ -32,6 +32,7 @@ mod wasm_entry {
     #[wasm_bindgen(start)]
     pub fn start() {
         browser::record_metric_mark("wasm_start");
+        assets::register_asset_urls(browser::read_asset_url_map());
         let (pathname, search) = browser::current_pathname_and_search();
         let default_route_hint = browser::read_default_route_hint();
         let initial_loc =

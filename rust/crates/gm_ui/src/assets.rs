@@ -14,8 +14,9 @@
 //! - Explicit `ImageFilter::Nearest` (pixel art, portraits & icons) vs `ImageFilter::Linear`
 //!   (smooth cloud backdrops & user photographic avatars).
 
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use rune::{
     AnimationControl, App, AppSpec, El, Image, ImageCache, ImageFilter, ImageLimits, Pixels,
@@ -180,6 +181,71 @@ pub fn apply_spec_fonts<S>(spec: &mut AppSpec<S>) {
     // Android builds avoid duplicating font bytes inside `libgoodmorning_android.so`.
 }
 
+static ASSET_URL_MAP: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+
+fn asset_url_store() -> &'static RwLock<HashMap<String, String>> {
+    ASSET_URL_MAP.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Validates that a mapped static asset URL is a clean root-relative same-origin path
+/// (e.g. `/assets/<sha256>/fonts/lora-italic.woff2` or `/rune-app/<hash>/media/...`).
+pub fn is_safe_same_origin_asset_url(url: &str) -> bool {
+    !url.is_empty()
+        && url.starts_with('/')
+        && !url.starts_with("//")
+        && !url.contains("://")
+        && !url.contains("..")
+        && !url.contains('\\')
+        && !url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+}
+
+/// Registers content-hashed immutable URLs (e.g. from GoodMorning's `<meta name="gm-asset-urls">`
+/// map) so fonts, icons, portraits, scenery, and pre-scaled APNGs resolve to immutable URLs on
+/// web while falling back cleanly to `join_asset_prefix(base_prefix, rel)` when unmapped.
+pub fn register_asset_urls(urls: HashMap<String, String>) {
+    let mut sanitized = HashMap::with_capacity(urls.len());
+    for (raw_key, raw_val) in urls {
+        let key = raw_key.trim_start_matches('/').to_string();
+        let val = raw_val.trim().to_string();
+        if !key.is_empty() && is_safe_same_origin_asset_url(&val) {
+            sanitized.insert(key, val);
+        }
+    }
+    if let Ok(mut guard) = asset_url_store().write() {
+        *guard = sanitized;
+    }
+}
+
+/// Resolves a relative asset path `rel` against an optional explicit URL map, falling back to
+/// [`join_asset_prefix`] when unmapped or unsafe.
+pub fn resolve_asset_url_with_map(
+    map: Option<&HashMap<String, String>>,
+    base_prefix: &str,
+    rel: &str,
+) -> String {
+    let key = rel.trim_start_matches('/');
+    if let Some(m) = map
+        && let Some(mapped) = m.get(key)
+        && is_safe_same_origin_asset_url(mapped)
+    {
+        return mapped.clone();
+    }
+    join_asset_prefix(base_prefix, key)
+}
+
+/// Resolves a relative asset path `rel` through the registered immutable web asset URL map when
+/// present, falling back to [`join_asset_prefix`].
+pub fn resolve_asset_url(base_prefix: &str, rel: &str) -> String {
+    let key = rel.trim_start_matches('/');
+    if let Ok(guard) = asset_url_store().read()
+        && let Some(mapped) = guard.get(key)
+        && is_safe_same_origin_asset_url(mapped)
+    {
+        return mapped.clone();
+    }
+    join_asset_prefix(base_prefix, key)
+}
+
 /// Joins `base_prefix` with a relative asset path `rel`, preserving a root-relative `"/"`
 /// prefix so nested web routes (like `/d/2026-10-13/gm` or `/letters/2026-10-12`) resolve
 /// cleanly against the server root.
@@ -202,7 +268,7 @@ pub fn join_asset_prefix(base_prefix: &str, rel: &str) -> String {
 pub fn configure_app_fonts<S: 'static>(app: App<S>, base_prefix: &str) -> App<S> {
     #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
     {
-        app.font_url(&join_asset_prefix(base_prefix, font_paths::LORA_ITALIC))
+        app.font_url(&resolve_asset_url(base_prefix, font_paths::LORA_ITALIC))
     }
     #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
     {
@@ -216,11 +282,11 @@ pub fn configure_app_fonts<S: 'static>(app: App<S>, base_prefix: &str) -> App<S>
 pub fn ensure_web_style_fonts(is_pixel: bool, is_zh: bool, base_prefix: &str) {
     #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
     if is_pixel {
-        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::SILKSCREEN));
-        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::JERSEY_10));
-        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::PIXELIFY_SANS));
+        rune::web::font_url_now(&resolve_asset_url(base_prefix, font_paths::SILKSCREEN));
+        rune::web::font_url_now(&resolve_asset_url(base_prefix, font_paths::JERSEY_10));
+        rune::web::font_url_now(&resolve_asset_url(base_prefix, font_paths::PIXELIFY_SANS));
         if is_zh {
-            rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::FUSION_PIXEL_ZH));
+            rune::web::font_url_now(&resolve_asset_url(base_prefix, font_paths::FUSION_PIXEL_ZH));
         }
     }
 }
@@ -1053,7 +1119,7 @@ impl AssetRegistry {
     fn lazy_file<'a>(&'a self, slot: &'a WebAssetSlot, rel: &str, size_pt: f32) -> &'a Image {
         slot.get_or_init(|| {
             self.cache
-                .file(join_asset_prefix(&self.base_prefix, rel), size_pt, 2.0)
+                .file(resolve_asset_url(&self.base_prefix, rel), size_pt, 2.0)
         })
     }
 
@@ -1410,5 +1476,49 @@ mod tests {
                 .unwrap_or_else(|| panic!("SceneArt::{art:?} ({}) failed to decode", art.path()));
             assert!(w > 0 && h > 0, "SceneArt::{art:?} decoded empty");
         }
+    }
+
+    #[test]
+    fn resolve_asset_url_uses_hashed_map_and_rejects_unsafe_entries() {
+        let mut map = HashMap::new();
+        map.insert(
+            "fonts/lora-italic.woff2".to_string(),
+            "/assets/abcdef0123456789/fonts/lora-italic.woff2".to_string(),
+        );
+        map.insert(
+            "desk-secretary-day-animated.png".to_string(),
+            "/rune-app/0123456789abcdef/media/desk-secretary-day-animated.png".to_string(),
+        );
+        map.insert(
+            "icons/desk-morning.svg".to_string(),
+            "https://evil.example/x.svg".to_string(),
+        );
+        map.insert(
+            "icons/desk-evening.svg".to_string(),
+            "//evil.example/x.svg".to_string(),
+        );
+
+        assert_eq!(
+            resolve_asset_url_with_map(Some(&map), "/", "fonts/lora-italic.woff2"),
+            "/assets/abcdef0123456789/fonts/lora-italic.woff2"
+        );
+        assert_eq!(
+            resolve_asset_url_with_map(Some(&map), "/", "/desk-secretary-day-animated.png"),
+            "/rune-app/0123456789abcdef/media/desk-secretary-day-animated.png"
+        );
+        // Unsafe external/protocol-relative URLs fall back cleanly to local unhashed path.
+        assert_eq!(
+            resolve_asset_url_with_map(Some(&map), "/", "icons/desk-morning.svg"),
+            "/icons/desk-morning.svg"
+        );
+        assert_eq!(
+            resolve_asset_url_with_map(Some(&map), "/", "icons/desk-evening.svg"),
+            "/icons/desk-evening.svg"
+        );
+        // Unmapped asset falls back cleanly to base_prefix + rel.
+        assert_eq!(
+            resolve_asset_url_with_map(Some(&map), "/", "icons/todo-project.svg"),
+            "/icons/todo-project.svg"
+        );
     }
 }
