@@ -1,0 +1,2434 @@
+//! SebChat-style tactile Soft & Pixel widget library for GoodMorning (`gm_ui::widgets`).
+//!
+//! Every widget adapts automatically between [`StyleKind::Soft`] (warm rounded cards, crisp
+//! borders, diffused elevation) and [`StyleKind::Pixel`] (true notched 3D-beveled pixel frames
+//! with cutaway corners, top-left `bevel_high`, bottom-right `bevel_low`, 2px `outline`, hard
+//! offset `drop_shadow`, and `ImageFilter::Nearest` pixel art), while sharing the same tactile
+//! press physics, zero-ghosting spring transitions, focus rings, and AccessKit semantics.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rune::a11y::Action as A11yAction;
+use rune::{
+    Color, Cursor, Drag, El, ImageFilter, Key, KeyEvent, Live, LiveRegion, Orientation, Phase,
+    Pixels, ScrollPos, ScrollSpec, SurfaceFit, TextEdit, Tx, child_path, col, el, row,
+    runtime_slot, spacer, text, text_input,
+};
+
+use crate::motion::{self, SlideDirection};
+use crate::theme::{Locale, StyleKind, Theme};
+
+// ---------------------------------------------------------------------------
+// Core Pixel Notched 3D-Bevel Frame Primitive (SebChat-caliber)
+// ---------------------------------------------------------------------------
+
+/// Attaches true notched 3D-beveled pixel-frame layers (cutaway `pixel × pixel` corners,
+/// top-left `bevel_high` highlight, bottom-right `bevel_low` shadow, 4 notched `outline` bars,
+/// and an optional hard offset `drop_shadow`) as out-of-flow pinned decorators on `container`.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_notched_frame(
+    mut container: El,
+    fill: Color,
+    bevel_high: Color,
+    bevel_low: Color,
+    outline: Color,
+    drop_shadow: Color,
+    pixel: f32,
+    shadow: bool,
+) -> El {
+    let w = pixel.max(1.0);
+    if shadow {
+        container = container
+            .child(
+                el().key("px-drop-r")
+                    .a11y_hidden()
+                    .pin(None, Some(3.0 * w), Some(-w), Some(-w))
+                    .w(w)
+                    .fill(drop_shadow),
+            )
+            .child(
+                el().key("px-drop-b")
+                    .a11y_hidden()
+                    .pin(Some(3.0 * w), None, Some(-w), Some(-w))
+                    .h(w)
+                    .fill(drop_shadow),
+            )
+            .child(
+                el().key("px-drop-c")
+                    .a11y_hidden()
+                    .pin(None, None, Some(0.0), Some(0.0))
+                    .size(w, w)
+                    .fill(drop_shadow),
+            );
+    }
+
+    container
+        // Notched interior fill (two overlapping rects leaving 4 cutaway `w×w` corners)
+        .child(
+            el().key("px-fill-h")
+                .a11y_hidden()
+                .pin(Some(w), Some(0.0), Some(w), Some(0.0))
+                .fill(fill),
+        )
+        .child(
+            el().key("px-fill-v")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(w), Some(0.0), Some(w))
+                .fill(fill),
+        )
+        // Bottom & right inner lowlight bevel
+        .child(
+            el().key("px-lo-b")
+                .a11y_hidden()
+                .pin(Some(w), None, Some(w), Some(w))
+                .h(w)
+                .fill(bevel_low),
+        )
+        .child(
+            el().key("px-lo-r")
+                .a11y_hidden()
+                .pin(None, Some(w), Some(w), Some(w))
+                .w(w)
+                .fill(bevel_low),
+        )
+        // Top & left inner highlight bevel (drawn above lowlight so top-left meets stay bright)
+        .child(
+            el().key("px-hi-t")
+                .a11y_hidden()
+                .pin(Some(w), Some(w), Some(w), None)
+                .h(w)
+                .fill(bevel_high),
+        )
+        .child(
+            el().key("px-hi-l")
+                .a11y_hidden()
+                .pin(Some(w), Some(w), None, Some(w))
+                .w(w)
+                .fill(bevel_high),
+        )
+        // Four notched outline bars skipping all four `w×w` corners
+        .child(
+            el().key("px-out-t")
+                .a11y_hidden()
+                .pin(Some(w), Some(0.0), Some(w), None)
+                .h(w)
+                .fill(outline),
+        )
+        .child(
+            el().key("px-out-b")
+                .a11y_hidden()
+                .pin(Some(w), None, Some(w), Some(0.0))
+                .h(w)
+                .fill(outline),
+        )
+        .child(
+            el().key("px-out-l")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(w), None, Some(w))
+                .w(w)
+                .fill(outline),
+        )
+        .child(
+            el().key("px-out-r")
+                .a11y_hidden()
+                .pin(None, Some(w), Some(0.0), Some(w))
+                .w(w)
+                .fill(outline),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// TactileButton
+// ---------------------------------------------------------------------------
+
+/// Visual hierarchy variant for [`TactileButton`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    #[default]
+    Secondary,
+    Danger,
+    Compact,
+    Ghost,
+}
+
+/// Optional leading icon inside a [`TactileButton`], scaled uniformly with explicit filtering.
+#[derive(Clone, Copy)]
+pub struct ButtonIcon<'a> {
+    pub pixels: &'a Pixels,
+    pub size: f32,
+    pub filter: ImageFilter,
+}
+
+impl<'a> ButtonIcon<'a> {
+    pub const fn pixel(pixels: &'a Pixels, size: f32) -> Self {
+        Self {
+            pixels,
+            size,
+            filter: ImageFilter::Nearest,
+        }
+    }
+
+    pub const fn smooth(pixels: &'a Pixels, size: f32) -> Self {
+        Self {
+            pixels,
+            size,
+            filter: ImageFilter::Linear,
+        }
+    }
+}
+
+/// SebChat-caliber tactile button supporting Soft rounded and Pixel notched 3D-beveled chrome,
+/// hover brightening, downward `press_offset(0.0, 2.0)` + `press_brightness` with
+/// `PRESS_DOWN`/`SNAP` spring physics, crisp focus ring, and AccessKit `Action::Click`.
+pub struct TactileButton<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub a11y_label: Option<&'a str>,
+    pub kind: ButtonKind,
+    pub icon: Option<ButtonIcon<'a>>,
+    pub active: bool,
+    pub enabled: bool,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> TactileButton<'a> {
+    pub fn new(key: &'a str, label: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key,
+            label,
+            a11y_label: None,
+            kind: ButtonKind::Secondary,
+            icon: None,
+            active: false,
+            enabled: true,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn kind(mut self, kind: ButtonKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn a11y_label(mut self, label: &'a str) -> Self {
+        self.a11y_label = Some(label);
+        self
+    }
+
+    pub fn icon(mut self, icon: ButtonIcon<'a>) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_click: impl Fn(&mut S) + Clone + 'static) -> El {
+        let t = self.theme;
+        let is_compact = matches!(self.kind, ButtonKind::Compact);
+        let is_ghost = matches!(self.kind, ButtonKind::Ghost);
+        let is_primary = matches!(self.kind, ButtonKind::Primary) || (self.active && !is_ghost);
+        let is_danger = matches!(self.kind, ButtonKind::Danger);
+
+        let (fill, high, low, fg, soft_border) = if is_danger {
+            (
+                t.danger,
+                t.danger_high,
+                t.danger_low,
+                t.danger_ink,
+                t.danger,
+            )
+        } else if is_primary {
+            (
+                t.accent,
+                t.accent_high,
+                t.accent_low,
+                t.accent_ink,
+                t.accent,
+            )
+        } else if is_ghost {
+            let ghost_fill = if self.active {
+                t.wash
+            } else {
+                Color::TRANSPARENT
+            };
+            (
+                ghost_fill,
+                t.bevel_high,
+                t.bevel_low,
+                t.ink,
+                if self.active {
+                    t.line
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+        } else {
+            (
+                t.button_fill,
+                t.button_high,
+                t.button_low,
+                t.button_ink,
+                t.line,
+            )
+        };
+
+        let min_h = if is_compact { 32.0 } else { 40.0 };
+        let px = if self.label.is_empty() {
+            10.0
+        } else if is_compact {
+            11.0
+        } else {
+            16.0
+        };
+        let py = if is_compact { 6.0 } else { 9.0 };
+
+        let mut content = row().center().items_center().gap(7.0).px(px).py(py);
+        if let Some(ic) = self.icon {
+            content = content.child(
+                el().size(ic.size, ic.size)
+                    .pixels_fit(ic.pixels, SurfaceFit::Fit)
+                    .image_filter(ic.filter),
+            );
+        }
+        if !self.label.is_empty() {
+            content = content.child(
+                text(self.label)
+                    .font(t.font_button(self.locale, is_compact))
+                    .color(fg),
+            );
+        }
+
+        let enabled = self.enabled;
+        let a11y_name = self.a11y_label.unwrap_or(self.label).to_string();
+        let press_cb = on_click.clone();
+        let a11y_cb = on_click;
+
+        let base = el()
+            .key(self.key)
+            .role("button")
+            .label(a11y_name)
+            .focusable(enabled)
+            .disabled(!enabled)
+            .min_h(min_h)
+            .opacity(if enabled { 1.0 } else { 0.55 })
+            .center()
+            .hit()
+            .cursor(if enabled {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            });
+
+        let mut btn = match t.style {
+            StyleKind::Pixel if !is_ghost => attach_notched_frame(
+                base,
+                fill,
+                high,
+                low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                enabled && !self.active,
+            ),
+            StyleKind::Pixel => base.fill(fill).border(
+                if self.active { t.pixel_unit } else { 0.0 },
+                if self.active {
+                    t.outline
+                } else {
+                    Color::TRANSPARENT
+                },
+            ),
+            StyleKind::Soft => {
+                let mut b = base
+                    .fill(fill)
+                    .border(
+                        if is_ghost && !self.active { 0.0 } else { 1.0 },
+                        soft_border,
+                    )
+                    .radius(if is_compact { 8.0 } else { t.control_radius });
+                if !is_ghost && enabled {
+                    b = b.box_shadow(t.button_shadow(self.active));
+                }
+                b
+            }
+        };
+
+        if enabled {
+            let hover_bright = if is_primary || is_danger { 1.08 } else { 1.05 };
+            btn = btn
+                .hover_brightness(hover_bright)
+                .press_brightness(0.94)
+                .focus_ring(2.0, 2.0, t.focus_ring);
+            if self.reduced_motion {
+                btn = btn
+                    .instant_changes()
+                    .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                    .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+            } else {
+                btn = btn
+                    .press_offset(0.0, 2.0)
+                    .press_motion(motion::PRESS_DOWN, motion::SNAP);
+            }
+        }
+
+        btn.on_press(move |s: &mut S| {
+            if enabled {
+                press_cb(s);
+            }
+        })
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if enabled && action == A11yAction::Click {
+                a11y_cb(s);
+                true
+            } else {
+                false
+            }
+        })
+        .child(content)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TactileSwitch
+// ---------------------------------------------------------------------------
+
+/// Spring-animated tactile switch (`Role::Switch`, `checked(on)`) adapting between Soft rounded
+/// pill and SebChat's notched-corner 3D-beveled pixel keycap switch.
+pub struct TactileSwitch<'a> {
+    pub key: &'a str,
+    pub a11y_label: &'a str,
+    pub on: bool,
+    pub compact: bool,
+    pub mobile_touch: bool,
+    pub reduced_motion: bool,
+    pub theme: &'a Theme,
+}
+
+impl<'a> TactileSwitch<'a> {
+    pub fn new(key: &'a str, a11y_label: &'a str, on: bool, theme: &'a Theme) -> Self {
+        Self {
+            key,
+            a11y_label,
+            on,
+            compact: false,
+            mobile_touch: false,
+            reduced_motion: false,
+            theme,
+        }
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub fn mobile_touch(mut self, mobile_touch: bool) -> Self {
+        self.mobile_touch = mobile_touch;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_toggle: impl Fn(&mut S) + Clone + 'static) -> El {
+        let t = self.theme;
+        let (w, h): (f32, f32) = if self.compact {
+            (40.0, 22.0)
+        } else {
+            (46.0, 24.0)
+        };
+
+        let track = match t.style {
+            StyleKind::Pixel => {
+                let px = t.pixel_unit;
+                let knob_sz = h;
+                let dx = if self.on { w - knob_sz } else { 0.0 };
+
+                // Tiny pixel state cue in the exposed half of the track (SebChat Picnic parity):
+                let cue_el = if self.on {
+                    let left_center_x = (px + (w - knob_sz)) * 0.5;
+                    el().a11y_hidden()
+                        .size(2.0, 6.0)
+                        .fill(t.accent_ink)
+                        .absolute((left_center_x - 1.0).round(), ((h - 6.0) * 0.5).round())
+                } else {
+                    let right_center_x = (knob_sz + (w - px)) * 0.5;
+                    el().a11y_hidden()
+                        .size(4.0, 4.0)
+                        .border(1.0, t.muted.alpha(0.7))
+                        .absolute((right_center_x - 2.0).round(), ((h - 4.0) * 0.5).round())
+                };
+
+                let mut knob_base = el()
+                    .key(format!("{}-knob", self.key))
+                    .size(knob_sz, knob_sz)
+                    .absolute(0.0, 0.0)
+                    .offset(dx, 0.0);
+                if self.reduced_motion {
+                    knob_base = knob_base.instant_changes();
+                } else {
+                    knob_base = knob_base.animated_changes().offset_motion(motion::SWITCH);
+                }
+                let pip_xy = ((knob_sz - 4.0) * 0.5).round();
+                let knob_el = attach_notched_frame(
+                    knob_base,
+                    t.surface,
+                    t.bevel_high,
+                    t.bevel_low,
+                    t.outline,
+                    t.drop_shadow,
+                    px,
+                    false,
+                )
+                .child(
+                    el().a11y_hidden()
+                        .size(4.0, 4.0)
+                        .fill(if self.on { t.accent_high } else { t.line })
+                        .absolute(pip_xy, pip_xy),
+                );
+
+                let (track_fill, track_top_shade, track_bottom_bevel) = if self.on {
+                    (t.accent, t.accent_low, t.accent_high.alpha(0.35))
+                } else {
+                    (t.wash, t.bevel_low, t.surface)
+                };
+
+                attach_notched_frame(
+                    el().size(w, h),
+                    track_fill,
+                    track_top_shade,
+                    track_bottom_bevel,
+                    t.outline,
+                    t.drop_shadow,
+                    px,
+                    false,
+                )
+                .child(cue_el)
+                .child(knob_el)
+            }
+            StyleKind::Soft => {
+                let inset = 3.0_f32;
+                let knob_sz = h - inset * 2.0;
+                let dx = if self.on {
+                    w - knob_sz - inset * 2.0
+                } else {
+                    0.0
+                };
+                let mut knob = el()
+                    .key(format!("{}-knob", self.key))
+                    .size(knob_sz, knob_sz)
+                    .absolute(inset, inset)
+                    .offset(dx, 0.0)
+                    .fill(t.surface_elevated)
+                    .border(1.0, if self.on { t.accent_low } else { t.line })
+                    .radius(999.0);
+                if self.reduced_motion {
+                    knob = knob.instant_changes();
+                } else {
+                    knob = knob.animated_changes().offset_motion(motion::SWITCH);
+                }
+
+                el().size(w, h)
+                    .fill(if self.on { t.accent } else { t.wash })
+                    .border(1.0, if self.on { t.accent } else { t.line })
+                    .radius(999.0)
+                    .child(knob)
+            }
+        };
+
+        let interactive = if self.mobile_touch {
+            el().min_w(w).min_h(44.0).center().child(track)
+        } else {
+            track
+        };
+
+        let press_cb = on_toggle.clone();
+        let a11y_cb = on_toggle;
+        let mut switch_el = interactive
+            .key(self.key)
+            .role("switch")
+            .label(self.a11y_label.to_string())
+            .checked(self.on)
+            .focusable(true)
+            .hover_brightness(1.06)
+            .press_brightness(0.94)
+            .focus_ring(2.0, 2.0, t.focus_ring)
+            .hit()
+            .cursor(Cursor::Pointer);
+        if self.reduced_motion {
+            switch_el = switch_el
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        }
+        switch_el
+            .on_press(move |s: &mut S| press_cb(s))
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    a11y_cb(s);
+                    true
+                } else {
+                    false
+                }
+            })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SegmentedControl
+// ---------------------------------------------------------------------------
+
+/// Option item inside a [`SegmentedControl`].
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentOption<'a, T: Copy + PartialEq> {
+    pub label: &'a str,
+    pub value: T,
+}
+
+impl<'a, T: Copy + PartialEq> SegmentOption<'a, T> {
+    pub const fn new(label: &'a str, value: T) -> Self {
+        Self { label, value }
+    }
+}
+
+/// Tactile segmented switcher (Soft/Pixel, Week/Day, Day/Night, Edition) supporting pointer
+/// clicks, AccessKit `tablist`/`tab` + `Action::Click`, and Left/Right keyboard arrow navigation.
+pub struct SegmentedControl<'a, T: Copy + PartialEq + 'static> {
+    pub key_prefix: &'a str,
+    pub a11y_label: &'a str,
+    pub options: &'a [SegmentOption<'a, T>],
+    pub selected: T,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a, T: Copy + PartialEq + 'static> SegmentedControl<'a, T> {
+    pub fn new(
+        key_prefix: &'a str,
+        a11y_label: &'a str,
+        options: &'a [SegmentOption<'a, T>],
+        selected: T,
+        theme: &'a Theme,
+        locale: Locale,
+    ) -> Self {
+        Self {
+            key_prefix,
+            a11y_label,
+            options,
+            selected,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_select: impl Fn(&mut S, T) + Clone + 'static) -> El {
+        let t = self.theme;
+        let values: Vec<T> = self.options.iter().map(|o| o.value).collect();
+        let len = values.len();
+
+        let mut bar = row()
+            .key(self.key_prefix)
+            .role("tablist")
+            .label(self.a11y_label.to_string())
+            .orientation(Orientation::Horizontal)
+            .items_center()
+            .gap(if t.is_pixel() { 4.0 } else { 3.0 })
+            .padding(if t.is_pixel() { 4.0 } else { 3.0 });
+
+        bar = match t.style {
+            StyleKind::Soft => bar
+                .fill(t.wash)
+                .border(1.0, t.line)
+                .radius(t.control_radius + 2.0),
+            StyleKind::Pixel => attach_notched_frame(
+                bar,
+                t.wash,
+                t.bevel_low,
+                t.bevel_high,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            ),
+        };
+
+        let selected_idx = values.iter().position(|v| *v == self.selected).unwrap_or(0);
+        let prefix = self.key_prefix.to_owned();
+
+        for (idx, opt) in self.options.iter().enumerate() {
+            let is_sel = opt.value == self.selected;
+            let seg_key = format!("{prefix}-{idx}");
+            let val = opt.value;
+            let cb_press = on_select.clone();
+            let cb_a11y = on_select.clone();
+            let cb_key = on_select.clone();
+            let nav_vals = values.clone();
+            let nav_prefix = prefix.clone();
+
+            let fg = if is_sel { t.accent_ink } else { t.ink };
+            let mut seg_base = el()
+                .key(seg_key)
+                .role("tab")
+                .label(opt.label.to_string())
+                .checked(is_sel)
+                .focusable(true)
+                .min_h(30.0)
+                .px(12.0)
+                .py(5.0)
+                .center()
+                .hit()
+                .cursor(Cursor::Pointer)
+                .hover_brightness(if is_sel { 1.05 } else { 1.03 })
+                .press_brightness(0.95)
+                .focus_ring(2.0, 1.0, t.focus_ring);
+
+            if self.reduced_motion {
+                seg_base = seg_base
+                    .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                    .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+            } else {
+                seg_base = seg_base
+                    .press_offset(0.0, 1.5)
+                    .press_motion(motion::PRESS_DOWN, motion::SNAP);
+            }
+
+            let seg = match (t.style, is_sel) {
+                (StyleKind::Soft, true) => seg_base
+                    .fill(t.accent)
+                    .radius(t.control_radius - 1.0)
+                    .box_shadow(t.button_shadow(false)),
+                (StyleKind::Soft, false) => seg_base
+                    .fill(Color::TRANSPARENT)
+                    .radius(t.control_radius - 1.0),
+                (StyleKind::Pixel, true) => attach_notched_frame(
+                    seg_base,
+                    t.accent,
+                    t.accent_high,
+                    t.accent_low,
+                    t.outline,
+                    t.drop_shadow,
+                    t.pixel_unit,
+                    false,
+                ),
+                (StyleKind::Pixel, false) => seg_base.fill(Color::TRANSPARENT),
+            };
+
+            let seg = seg
+                .on_press(move |s: &mut S| cb_press(s, val))
+                .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                    if action == A11yAction::Click {
+                        cb_a11y(s, val);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+                    if len == 0 {
+                        return false;
+                    }
+                    match &ev.key {
+                        Key::Right => {
+                            let next = (selected_idx + 1) % len;
+                            cb_key(s, nav_vals[next]);
+                            tx.focus(format!("{nav_prefix}-{next}"), true);
+                            true
+                        }
+                        Key::Left => {
+                            let prev = (selected_idx + len - 1) % len;
+                            cb_key(s, nav_vals[prev]);
+                            tx.focus(format!("{nav_prefix}-{prev}"), true);
+                            true
+                        }
+                        Key::Enter => {
+                            cb_key(s, val);
+                            true
+                        }
+                        Key::Text(ch) if ch == " " => {
+                            cb_key(s, val);
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+                .child(
+                    text(opt.label)
+                        .font(t.font_button(self.locale, true))
+                        .color(fg),
+                );
+
+            bar = bar.child(seg);
+        }
+
+        bar
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FilterPill & ActionChip
+// ---------------------------------------------------------------------------
+
+/// Toggleable filter pill for Briefing news topics (`role("button")`, `checked(selected)`).
+pub struct FilterPill<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub selected: bool,
+    pub count: Option<usize>,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> FilterPill<'a> {
+    pub fn new(
+        key: &'a str,
+        label: &'a str,
+        selected: bool,
+        theme: &'a Theme,
+        locale: Locale,
+    ) -> Self {
+        Self {
+            key,
+            label,
+            selected,
+            count: None,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_toggle: impl Fn(&mut S) + Clone + 'static) -> El {
+        let t = self.theme;
+        let fg = if self.selected { t.accent_ink } else { t.ink };
+        let mut inner = row().items_center().gap(6.0).px(12.0).py(6.0);
+        if self.selected {
+            inner = inner.child(
+                el().a11y_hidden()
+                    .size(6.0, 6.0)
+                    .fill(t.accent_ink)
+                    .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
+            );
+        }
+        inner = inner.child(
+            text(self.label)
+                .font(t.font_button(self.locale, true))
+                .color(fg),
+        );
+        if let Some(n) = self.count {
+            inner = inner.child(text(format!("{n}")).font(t.font_badge(self.locale)).color(
+                if self.selected {
+                    t.accent_ink.alpha(0.85)
+                } else {
+                    t.muted
+                },
+            ));
+        }
+
+        let base = el()
+            .key(self.key)
+            .role("button")
+            .label(self.label.to_string())
+            .checked(self.selected)
+            .focusable(true)
+            .min_h(32.0)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.06)
+            .press_brightness(0.94)
+            .focus_ring(2.0, 2.0, t.focus_ring);
+
+        let mut pill = match t.style {
+            StyleKind::Soft => base
+                .fill(if self.selected { t.accent } else { t.surface })
+                .border(1.0, if self.selected { t.accent } else { t.line })
+                .radius(t.pill_radius),
+            StyleKind::Pixel => attach_notched_frame(
+                base,
+                if self.selected {
+                    t.accent
+                } else {
+                    t.button_fill
+                },
+                if self.selected {
+                    t.accent_high
+                } else {
+                    t.button_high
+                },
+                if self.selected {
+                    t.accent_low
+                } else {
+                    t.button_low
+                },
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            ),
+        };
+
+        if self.reduced_motion {
+            pill = pill
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            pill = pill
+                .press_offset(0.0, 1.5)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        let press_cb = on_toggle.clone();
+        let a11y_cb = on_toggle;
+        pill.on_press(move |s: &mut S| press_cb(s))
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    a11y_cb(s);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(inner)
+    }
+}
+
+/// Clickable prompt/action chip for Secretary Chat starters & quick actions.
+pub struct ActionChip<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> ActionChip<'a> {
+    pub fn new(key: &'a str, label: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key,
+            label,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_click: impl Fn(&mut S) + Clone + 'static) -> El {
+        let t = self.theme;
+        let base = el()
+            .key(self.key)
+            .role("button")
+            .label(self.label.to_string())
+            .focusable(true)
+            .min_h(32.0)
+            .px(12.0)
+            .py(6.0)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.06)
+            .press_brightness(0.94)
+            .focus_ring(2.0, 2.0, t.focus_ring);
+
+        let mut chip = match t.style {
+            StyleKind::Soft => base
+                .fill(t.accent_wash)
+                .border(1.0, t.line)
+                .radius(t.pill_radius),
+            StyleKind::Pixel => attach_notched_frame(
+                base,
+                t.wash,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            ),
+        };
+
+        if self.reduced_motion {
+            chip = chip
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            chip = chip
+                .press_offset(0.0, 1.5)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        let press_cb = on_click.clone();
+        let a11y_cb = on_click;
+        chip.on_press(move |s: &mut S| press_cb(s))
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    a11y_cb(s);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(
+                text(self.label)
+                    .font(t.font_button(self.locale, true))
+                    .color(t.ink),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Badge
+// ---------------------------------------------------------------------------
+
+/// Semantic tone for [`Badge`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeTone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    Rain,
+}
+
+/// Compact metadata badge adapting cleanly to Soft pill and Pixel chip chrome.
+pub struct Badge<'a> {
+    pub label: &'a str,
+    pub tone: BadgeTone,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> Badge<'a> {
+    pub fn new(label: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            label,
+            tone: BadgeTone::Neutral,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn tone(mut self, tone: BadgeTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let (bg, fg, border_c) = match self.tone {
+            BadgeTone::Neutral => (t.wash, t.muted, t.line),
+            BadgeTone::Accent => (t.accent_wash, t.accent, t.accent),
+            BadgeTone::Success => (t.success.alpha(0.18), t.ink, t.success),
+            BadgeTone::Warning => (t.warning.alpha(0.20), t.ink, t.warning),
+            BadgeTone::Danger => (t.danger.alpha(0.20), t.ink, t.danger),
+            BadgeTone::Rain => (t.rain.alpha(0.22), t.ink, t.rain),
+        };
+        let (radius, border_w, stroke) = match t.style {
+            StyleKind::Soft => (t.pill_radius, 1.0, border_c),
+            StyleKind::Pixel => (0.0, t.pixel_unit, t.outline),
+        };
+        el().px(9.0)
+            .py(3.0)
+            .fill(bg)
+            .border(border_w, stroke)
+            .radius(radius)
+            .child(text(self.label).font(t.font_badge(self.locale)).color(fg))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SurfaceCard & BentoCard
+// ---------------------------------------------------------------------------
+
+/// Base surface container automatically switching between Soft rounded card and Pixel notched
+/// 3D-beveled frame.
+pub struct SurfaceCard<'a> {
+    pub key: Option<&'a str>,
+    pub theme: &'a Theme,
+    pub padding: f32,
+    pub gap: f32,
+    pub elevated: bool,
+    pub shadow: bool,
+    pub accent_bar: Option<Color>,
+}
+
+impl<'a> SurfaceCard<'a> {
+    pub fn new(theme: &'a Theme) -> Self {
+        Self {
+            key: None,
+            theme,
+            padding: 16.0,
+            gap: 12.0,
+            elevated: false,
+            shadow: true,
+            accent_bar: None,
+        }
+    }
+
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    pub fn elevated(mut self, elevated: bool) -> Self {
+        self.elevated = elevated;
+        self
+    }
+
+    pub fn shadow(mut self, shadow: bool) -> Self {
+        self.shadow = shadow;
+        self
+    }
+
+    pub fn accent_bar(mut self, color: Color) -> Self {
+        self.accent_bar = Some(color);
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let fill = if self.elevated {
+            t.surface_elevated
+        } else {
+            t.surface
+        };
+        let mut container = col().gap(self.gap);
+        if let Some(k) = self.key {
+            container = container.key(k);
+        }
+
+        let mut card = match t.style {
+            StyleKind::Soft => {
+                let mut c = container
+                    .padding(self.padding)
+                    .fill(fill)
+                    .border(1.0, t.line)
+                    .radius(t.card_radius);
+                if self.shadow {
+                    c = c.box_shadow(t.card_shadow());
+                }
+                c
+            }
+            StyleKind::Pixel => attach_notched_frame(
+                container.padding(self.padding + t.pixel_unit),
+                fill,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                self.shadow,
+            ),
+        };
+
+        if let Some(bar_color) = self.accent_bar {
+            let (left_inset, v_inset, bar_w, bar_r) = if t.is_pixel() {
+                (t.pixel_unit * 2.0, t.pixel_unit * 2.0, 4.0, 0.0)
+            } else {
+                (1.0, t.card_radius.min(14.0), 3.0, 2.0)
+            };
+            card = card.child(
+                el().key("card-accent-bar")
+                    .a11y_hidden()
+                    .pin(Some(left_inset), Some(v_inset), None, Some(v_inset))
+                    .w(bar_w)
+                    .radius(bar_r)
+                    .fill(bar_color),
+            );
+        }
+
+        card
+    }
+}
+
+/// Structured GoodMorning bento section card with optional eyebrow/title header, badge, and accent.
+pub struct BentoCard<'a> {
+    pub key: Option<&'a str>,
+    pub title: &'a str,
+    pub eyebrow: Option<&'a str>,
+    pub badge: Option<(&'a str, BadgeTone)>,
+    pub accent_bar: Option<Color>,
+    pub padding: f32,
+    pub gap: f32,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> BentoCard<'a> {
+    pub fn new(title: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key: None,
+            title,
+            eyebrow: None,
+            badge: None,
+            accent_bar: None,
+            padding: 16.0,
+            gap: 12.0,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    pub fn eyebrow(mut self, eyebrow: &'a str) -> Self {
+        self.eyebrow = Some(eyebrow);
+        self
+    }
+
+    pub fn badge(mut self, label: &'a str, tone: BadgeTone) -> Self {
+        self.badge = Some((label, tone));
+        self
+    }
+
+    pub fn accent_bar(mut self, color: Color) -> Self {
+        self.accent_bar = Some(color);
+        self
+    }
+
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// Builds the bento card with `header_trailing` (optional) and `body` content.
+    pub fn build(self, body: El) -> El {
+        let t = self.theme;
+        let mut sc = SurfaceCard::new(t).padding(self.padding).gap(self.gap);
+        if let Some(k) = self.key {
+            sc = sc.key(k);
+        }
+        if let Some(bar) = self.accent_bar {
+            sc = sc.accent_bar(bar);
+        }
+
+        let mut heading_col = col().gap(2.0).grow(1.0).min_w(0.0);
+        if let Some(eyebrow) = self.eyebrow {
+            heading_col = heading_col.child(
+                text(eyebrow)
+                    .font(t.font_eyebrow(self.locale))
+                    .color(t.muted),
+            );
+        }
+        heading_col = heading_col.child(
+            text(self.title)
+                .font(t.font_heading(self.locale, 17.0))
+                .color(t.ink)
+                .wrap(),
+        );
+
+        let mut header = row().w_full().items_center().gap(8.0).child(heading_col);
+        if let Some((badge_label, tone)) = self.badge {
+            header = header.child(Badge::new(badge_label, t, self.locale).tone(tone).build());
+        }
+
+        sc.build().child(header).child(body)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CollapsibleSection
+// ---------------------------------------------------------------------------
+
+/// Collapsible disclosure card for Briefing news stories & task project groups with AccessKit
+/// `expanded(open)` + `controls(...)`, chevron indicator, and `inline_reveal` body motion.
+pub struct CollapsibleSection<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub count_badge: Option<&'a str>,
+    pub open: bool,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> CollapsibleSection<'a> {
+    pub fn new(key: &'a str, title: &'a str, open: bool, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key,
+            title,
+            subtitle: None,
+            count_badge: None,
+            open,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn subtitle(mut self, subtitle: &'a str) -> Self {
+        self.subtitle = Some(subtitle);
+        self
+    }
+
+    pub fn count_badge(mut self, badge: &'a str) -> Self {
+        self.count_badge = Some(badge);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(
+        self,
+        on_toggle: impl Fn(&mut S) + Clone + 'static,
+        body: impl FnOnce() -> El,
+    ) -> El {
+        let t = self.theme;
+        let toggle_key = format!("{}-toggle", self.key);
+        let body_key = format!("{}-body", self.key);
+        let chevron = if self.open { "v" } else { ">" };
+
+        let mut title_col = col().gap(2.0).grow(1.0).min_w(0.0).child(
+            text(self.title)
+                .font(t.font_heading(self.locale, 15.5))
+                .color(t.ink)
+                .wrap(),
+        );
+        if let Some(sub) = self.subtitle {
+            title_col = title_col.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
+        }
+
+        let chevron_box = el()
+            .a11y_hidden()
+            .size(22.0, 22.0)
+            .center()
+            .fill(t.wash)
+            .border(
+                if t.is_pixel() { t.pixel_unit } else { 1.0 },
+                if t.is_pixel() { t.outline } else { t.line },
+            )
+            .radius(if t.is_pixel() { 0.0 } else { 6.0 })
+            .child(text(chevron).font(t.font_mono(12.0)).color(t.accent));
+
+        let press_cb = on_toggle.clone();
+        let a11y_cb = on_toggle;
+
+        let mut header_btn = row()
+            .key(toggle_key)
+            .role("button")
+            .label(self.title.to_string())
+            .expanded(self.open)
+            .controls(body_key.clone())
+            .focusable(true)
+            .w_full()
+            .min_h(36.0)
+            .items_center()
+            .gap(10.0)
+            .px(4.0)
+            .py(2.0)
+            .radius(if t.is_pixel() { 0.0 } else { 8.0 })
+            .hover_brightness(1.04)
+            .focus_ring(2.0, 2.0, t.focus_ring)
+            .hit()
+            .cursor(Cursor::Pointer);
+        if self.reduced_motion {
+            header_btn = header_btn
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        }
+        let mut header_btn = header_btn
+            .on_press(move |s: &mut S| press_cb(s))
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    a11y_cb(s);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(chevron_box)
+            .child(title_col);
+
+        if let Some(count) = self.count_badge {
+            header_btn = header_btn.child(Badge::new(count, t, self.locale).build());
+        }
+
+        let mut card = SurfaceCard::new(t)
+            .key(self.key)
+            .padding(14.0)
+            .gap(10.0)
+            .build()
+            .w_full()
+            .child(header_btn);
+
+        if self.open {
+            let body_wrap = col()
+                .key(body_key)
+                .w_full()
+                .gap(8.0)
+                .pt(8.0)
+                .mount_whole()
+                .transition(motion::inline_reveal(self.reduced_motion))
+                .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
+                .child(body());
+            card = card.child(body_wrap);
+        }
+
+        card
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ProgressBar
+// ---------------------------------------------------------------------------
+
+/// Reading progress & briefing generation progress bar (`Role::ProgressIndicator`).
+pub struct ProgressBar<'a> {
+    pub key: Option<&'a str>,
+    pub label: Option<&'a str>,
+    pub fraction: f32,
+    pub width: Option<f32>,
+    pub height: f32,
+    pub fill_color: Option<Color>,
+    pub theme: &'a Theme,
+}
+
+impl<'a> ProgressBar<'a> {
+    pub fn flex(fraction: f32, theme: &'a Theme) -> Self {
+        Self {
+            key: None,
+            label: None,
+            fraction,
+            width: None,
+            height: 10.0,
+            fill_color: None,
+            theme,
+        }
+    }
+
+    pub fn fixed(fraction: f32, width: f32, theme: &'a Theme) -> Self {
+        Self {
+            width: Some(width),
+            ..Self::flex(fraction, theme)
+        }
+    }
+
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    pub fn label(mut self, label: &'a str) -> Self {
+        self.label = Some(label);
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+
+    pub fn fill_color(mut self, color: Color) -> Self {
+        self.fill_color = Some(color);
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let clamped = self.fraction.clamp(0.0, 1.0);
+        let pct = f64::from((clamped * 100.0).round());
+        let bar_fill = self.fill_color.unwrap_or(t.accent);
+        let (border_w, border_c, radius, pad) = match t.style {
+            StyleKind::Soft => (1.0, t.line, 999.0, 1.0),
+            StyleKind::Pixel => (t.pixel_unit, t.outline, 0.0, t.pixel_unit),
+        };
+
+        let mut track = row()
+            .role("progressbar")
+            .range_value(pct, 0.0, 100.0)
+            .h(self.height)
+            .fill(t.field)
+            .border(border_w, border_c)
+            .radius(radius)
+            .padding(pad);
+
+        if let Some(k) = self.key {
+            track = track.key(k);
+        }
+        if let Some(lbl) = self.label {
+            track = track.label(lbl.to_string());
+        }
+        track = match self.width {
+            Some(w) => track.w(w),
+            None => track.w_full(),
+        };
+
+        if clamped > 0.001 {
+            let mut fill_el = el()
+                .w(0.0)
+                .h_full()
+                .grow(clamped.max(0.0001))
+                .fill(bar_fill)
+                .radius(radius);
+            if t.is_pixel() && self.height >= 8.0 {
+                fill_el = fill_el.child(
+                    el().a11y_hidden()
+                        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                        .h(2.0)
+                        .fill(Color::WHITE.alpha(0.32)),
+                );
+            }
+            track = track.child(fill_el);
+        }
+        if clamped < 0.999 {
+            track = track.child(el().w(0.0).h_full().grow((1.0 - clamped).max(0.0001)));
+        }
+        track
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ToastBanner
+// ---------------------------------------------------------------------------
+
+/// Non-fade upward scale-pop feedback toast (`toast_pop`) with optional Undo action button.
+pub struct ToastBanner<'a> {
+    pub key: &'a str,
+    pub message: &'a str,
+    pub tone: BadgeTone,
+    pub action_label: Option<&'a str>,
+    pub dismiss_label: Option<&'a str>,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> ToastBanner<'a> {
+    pub fn new(key: &'a str, message: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key,
+            message,
+            tone: BadgeTone::Accent,
+            action_label: None,
+            dismiss_label: None,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn tone(mut self, tone: BadgeTone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    pub fn action(mut self, label: &'a str) -> Self {
+        self.action_label = Some(label);
+        self
+    }
+
+    pub fn dismiss_label(mut self, label: &'a str) -> Self {
+        self.dismiss_label = Some(label);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(
+        self,
+        on_action: Option<impl Fn(&mut S) + Clone + 'static>,
+        on_dismiss: Option<impl Fn(&mut S) + Clone + 'static>,
+    ) -> El {
+        let t = self.theme;
+        let dot_color = match self.tone {
+            BadgeTone::Neutral => t.muted,
+            BadgeTone::Accent => t.accent,
+            BadgeTone::Success => t.success,
+            BadgeTone::Warning => t.warning,
+            BadgeTone::Danger => t.danger,
+            BadgeTone::Rain => t.rain,
+        };
+
+        let mut content = row()
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .child(
+                el().a11y_hidden()
+                    .size(8.0, 8.0)
+                    .fill(dot_color)
+                    .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
+            )
+            .child(
+                text(self.message)
+                    .font(t.font_body_strong())
+                    .color(t.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            );
+
+        if let (Some(act_label), Some(cb)) = (self.action_label, on_action) {
+            let act_key = format!("{}-action", self.key);
+            content = content.child(
+                TactileButton::new(&act_key, act_label, t, self.locale)
+                    .kind(ButtonKind::Compact)
+                    .reduced_motion(self.reduced_motion)
+                    .build(cb),
+            );
+        }
+
+        if let Some(cb) = on_dismiss {
+            let dismiss_key = format!("{}-dismiss", self.key);
+            let lbl = self
+                .dismiss_label
+                .unwrap_or_else(|| self.locale.pick("Dismiss", "关闭"));
+            content = content.child(
+                TactileButton::new(&dismiss_key, "×", t, self.locale)
+                    .a11y_label(lbl)
+                    .kind(ButtonKind::Ghost)
+                    .reduced_motion(self.reduced_motion)
+                    .build(cb),
+            );
+        }
+
+        let base = row()
+            .key(self.key)
+            .role("status")
+            .live_region(LiveRegion::Polite)
+            .label(self.message.to_string())
+            .w_full()
+            .mount_whole()
+            .transition(motion::toast_pop(self.reduced_motion));
+
+        match t.style {
+            StyleKind::Soft => base
+                .px(14.0)
+                .py(10.0)
+                .fill(t.surface_elevated)
+                .border(1.0, t.line)
+                .radius(t.card_radius - 4.0)
+                .box_shadow(t.card_shadow())
+                .child(content),
+            StyleKind::Pixel => attach_notched_frame(
+                base.px(14.0 + t.pixel_unit).py(10.0 + t.pixel_unit),
+                t.surface_elevated,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                true,
+            )
+            .child(content),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DrawerSheet
+// ---------------------------------------------------------------------------
+
+/// Spring-rising sheet/overlay (`drawer_rise`) for Quick Chat, Activity drawer, and mobile pickers.
+/// Supports scrim click & `Escape` dismissal, `role("dialog")`, and `a11y_modal()`.
+pub struct DrawerSheet<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub close_label: Option<&'a str>,
+    pub max_w: f32,
+    pub reduced_motion: bool,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> DrawerSheet<'a> {
+    pub fn new(key: &'a str, title: &'a str, theme: &'a Theme, locale: Locale) -> Self {
+        Self {
+            key,
+            title,
+            close_label: None,
+            max_w: 480.0,
+            reduced_motion: false,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn max_w(mut self, max_w: f32) -> Self {
+        self.max_w = max_w;
+        self
+    }
+
+    pub fn close_label(mut self, label: &'a str) -> Self {
+        self.close_label = Some(label);
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build<S: 'static>(self, on_close: impl Fn(&mut S) + Clone + 'static, body: El) -> El {
+        let t = self.theme;
+        let close_lbl = self
+            .close_label
+            .unwrap_or_else(|| self.locale.pick("Close", "关闭"));
+        let close_key = format!("{}-close", self.key);
+        let scrim_key = format!("{}-scrim", self.key);
+        let scrim_cb = on_close.clone();
+        let esc_cb = on_close.clone();
+
+        let header = row()
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .child(
+                text(self.title)
+                    .font(t.font_heading(self.locale, 18.0))
+                    .color(t.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(
+                TactileButton::new(&close_key, close_lbl, t, self.locale)
+                    .kind(ButtonKind::Compact)
+                    .reduced_motion(self.reduced_motion)
+                    .build(on_close),
+            );
+
+        let panel_inner = col()
+            .w_full()
+            .gap(12.0)
+            .child(header)
+            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
+            .child(body);
+
+        let panel_base = col()
+            .key(self.key)
+            .role("dialog")
+            .label(self.title.to_string())
+            .a11y_modal()
+            .w_full()
+            .max_w(self.max_w)
+            .mount_whole()
+            .transition(motion::drawer_rise(self.reduced_motion))
+            .on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
+                if ev.key == Key::Escape {
+                    esc_cb(s);
+                    true
+                } else {
+                    false
+                }
+            });
+
+        let panel = match t.style {
+            StyleKind::Soft => panel_base
+                .padding(18.0)
+                .fill(t.surface_elevated)
+                .border(1.0, t.line)
+                .radius(t.card_radius + 4.0)
+                .box_shadow(t.card_shadow())
+                .child(panel_inner),
+            StyleKind::Pixel => attach_notched_frame(
+                panel_base.padding(18.0 + t.pixel_unit),
+                t.surface_elevated,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                true,
+            )
+            .child(panel_inner),
+        };
+
+        el().key(format!("{}-overlay", self.key))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .mount_whole()
+            .transition(rune::Transition::none())
+            .child(
+                el().key(scrim_key)
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(t.scrim)
+                    .hit()
+                    .on_press(move |s: &mut S| scrim_cb(s)),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .h_full()
+                    .padding(16.0)
+                    .items_center()
+                    .child(spacer())
+                    .child(panel),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HoverHint
+// ---------------------------------------------------------------------------
+
+/// Floating hover hint tooltip rendered cleanly with zero-ghosting enter/exit timing.
+pub struct HoverHint<'a> {
+    pub key: &'a str,
+    pub text: &'a str,
+    pub bottom_offset: f32,
+    pub reduced_motion: bool,
+    pub theme: &'a Theme,
+}
+
+impl<'a> HoverHint<'a> {
+    pub fn new(key: &'a str, text: &'a str, theme: &'a Theme) -> Self {
+        Self {
+            key,
+            text,
+            bottom_offset: 16.0,
+            reduced_motion: false,
+            theme,
+        }
+    }
+
+    pub fn bottom_offset(mut self, offset: f32) -> Self {
+        self.bottom_offset = offset;
+        self
+    }
+
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let (enter_curve, exit_curve) = motion::hint_curves(self.reduced_motion);
+        let card = SurfaceCard::new(t)
+            .padding(10.0)
+            .gap(4.0)
+            .elevated(true)
+            .build()
+            .mount_whole()
+            .instant_changes()
+            .child(text(self.text).font(t.font_caption()).color(t.ink).wrap());
+
+        el().key(self.key)
+            .pin(None, None, Some(14.0), Some(self.bottom_offset))
+            .max_w(280.0)
+            .transition(motion::screen_enter(
+                SlideDirection::Up,
+                self.reduced_motion,
+            ))
+            .transition_motion(enter_curve, exit_curve)
+            .child(card)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// EmptyState & LoadingSkeleton
+// ---------------------------------------------------------------------------
+
+/// Friendly empty-state placeholder card with optional icon/art slot and CTA button.
+pub struct EmptyState<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub locale: Locale,
+    pub theme: &'a Theme,
+}
+
+impl<'a> EmptyState<'a> {
+    pub fn new(
+        key: &'a str,
+        title: &'a str,
+        description: &'a str,
+        theme: &'a Theme,
+        locale: Locale,
+    ) -> Self {
+        Self {
+            key,
+            title,
+            description,
+            locale,
+            theme,
+        }
+    }
+
+    pub fn build(self, icon: Option<El>, action: Option<El>) -> El {
+        let t = self.theme;
+        let mut inner = col().w_full().items_center().gap(8.0).py(12.0);
+        if let Some(ic) = icon {
+            inner = inner.child(ic);
+        }
+        inner = inner
+            .child(
+                text(self.title)
+                    .font(t.font_heading(self.locale, 16.0))
+                    .color(t.ink),
+            )
+            .child(
+                text(self.description)
+                    .font(t.font_body())
+                    .color(t.muted)
+                    .wrap(),
+            );
+        if let Some(act) = action {
+            inner = inner.child(el().pt(4.0).child(act));
+        }
+
+        SurfaceCard::new(t)
+            .key(self.key)
+            .padding(18.0)
+            .gap(8.0)
+            .shadow(false)
+            .build()
+            .w_full()
+            .child(inner)
+    }
+}
+
+/// Non-intrusive loading skeleton placeholder adapting to Soft rounded vs Pixel sharp bars.
+pub struct LoadingSkeleton<'a> {
+    pub key: &'a str,
+    pub lines: usize,
+    pub theme: &'a Theme,
+}
+
+impl<'a> LoadingSkeleton<'a> {
+    pub fn new(key: &'a str, lines: usize, theme: &'a Theme) -> Self {
+        Self { key, lines, theme }
+    }
+
+    pub fn build(self) -> El {
+        let t = self.theme;
+        let r = if t.is_pixel() { 0.0 } else { 6.0 };
+        let mut box_el = col().key(self.key).busy(true).w_full().gap(8.0);
+        let widths = [0.62_f32, 0.96, 0.84, 0.72, 0.90];
+        for i in 0..self.lines {
+            let frac = widths[i % widths.len()];
+            let bar_h = if i == 0 { 16.0 } else { 11.0 };
+            let bar_row = row()
+                .w_full()
+                .child(el().w(0.0).h(bar_h).grow(frac).fill(t.wash).radius(r))
+                .child(el().w(0.0).h(bar_h).grow((1.0 - frac).max(0.01)));
+            box_el = box_el.child(bar_row);
+        }
+        box_el
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TextInputBox
+// ---------------------------------------------------------------------------
+
+/// Framed text input wrapping Rune [`TextEdit`] with Soft rounded or Pixel recessed notched
+/// framing, focus ring, placeholder, optional Enter submit, and Escape blur semantics.
+pub struct TextInputBox<'a> {
+    pub key: &'a str,
+    pub field_label: Option<&'a str>,
+    pub a11y_label: &'a str,
+    pub placeholder: &'a str,
+    pub edit: &'a TextEdit,
+    pub single_line: bool,
+    pub theme: &'a Theme,
+}
+
+impl<'a> TextInputBox<'a> {
+    pub fn new(
+        key: &'a str,
+        a11y_label: &'a str,
+        placeholder: &'a str,
+        edit: &'a TextEdit,
+        theme: &'a Theme,
+    ) -> Self {
+        Self {
+            key,
+            field_label: None,
+            a11y_label,
+            placeholder,
+            edit,
+            single_line: true,
+            theme,
+        }
+    }
+
+    pub fn field_label(mut self, label: &'a str) -> Self {
+        self.field_label = Some(label);
+        self
+    }
+
+    pub fn multiline(mut self) -> Self {
+        self.single_line = false;
+        self
+    }
+
+    pub fn build<S: 'static>(
+        self,
+        lens: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+    ) -> El {
+        let mut input = text_input(self.edit, self.theme.font_body())
+            .key(self.key)
+            .label(self.a11y_label.to_string())
+            .placeholder(self.placeholder, self.theme.muted.alpha(0.75))
+            .color(self.theme.ink)
+            .no_focus_ring()
+            .w_full()
+            .min_h(if self.single_line { 22.0 } else { 64.0 })
+            .on_edit(lens);
+        if self.single_line {
+            input = input.single_line();
+        }
+        self.wrap_frame(input)
+    }
+
+    pub fn build_with_submit<S: 'static>(
+        self,
+        lens: impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + 'static,
+        on_submit: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
+        let mut input = text_input(self.edit, self.theme.font_body())
+            .key(self.key)
+            .label(self.a11y_label.to_string())
+            .placeholder(self.placeholder, self.theme.muted.alpha(0.75))
+            .color(self.theme.ink)
+            .no_focus_ring()
+            .w_full()
+            .min_h(if self.single_line { 22.0 } else { 64.0 })
+            .on_edit(lens)
+            .on_submit(on_submit);
+        if self.single_line {
+            input = input.single_line();
+        }
+        self.wrap_frame(input)
+    }
+
+    fn wrap_frame(self, input: El) -> El {
+        let t = self.theme;
+        let frame = match t.style {
+            StyleKind::Soft => el()
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .fill(t.field)
+                .border(1.0, t.line)
+                .radius(t.control_radius)
+                .focus_within_ring(2.0, 1.0, t.focus_ring)
+                .child(input),
+            StyleKind::Pixel => attach_notched_frame(
+                el().w_full()
+                    .px(12.0 + t.pixel_unit)
+                    .py(10.0 + t.pixel_unit),
+                t.field,
+                t.bevel_low,
+                t.field,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            )
+            .focus_within_ring(2.0, 1.0, t.focus_ring)
+            .child(input),
+        };
+
+        if let Some(lbl) = self.field_label {
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(text(lbl).font(t.font_caption()).color(t.muted))
+                .child(frame)
+        } else {
+            frame
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ThemedScrollPane (ported & generalized from SebChat's picnic_scroll_pane)
+// ---------------------------------------------------------------------------
+
+const SCROLLBAR_W: f32 = 10.0;
+const SCROLLBAR_HIT_W: f32 = 14.0;
+const SCROLLBAR_RIGHT_INSET: f32 = 4.0;
+const SCROLLBAR_V_INSET: f32 = 6.0;
+const SCROLLBAR_MIN_THUMB: f32 = 40.0;
+const SCROLLBAR_CACHE_CAP: usize = 128;
+
+#[derive(Clone, Copy, Debug)]
+struct ScrollBarMetrics {
+    thumb_y: f32,
+    thumb_h: f32,
+    travel: f32,
+    max_y: f32,
+}
+
+struct ThemedScrollBarState {
+    hit_rect: Live<[f32; 4]>,
+    track: Live<[f32; 4]>,
+    thumb: Live<[f32; 4]>,
+    thumb_fill: Live<Color>,
+    opacity: Live<f32>,
+    rest_color: Cell<Color>,
+    active_color: Cell<Color>,
+    metrics: Cell<Option<ScrollBarMetrics>>,
+    hovered: Cell<bool>,
+    pressed: Cell<bool>,
+    drag_start_thumb_y: Cell<f32>,
+}
+
+impl ThemedScrollBarState {
+    fn new(rest: Color, active: Color) -> Self {
+        Self {
+            hit_rect: Live::new([0.0; 4]),
+            track: Live::new([0.0; 4]),
+            thumb: Live::new([0.0; 4]),
+            thumb_fill: Live::new(rest),
+            opacity: Live::new(0.0),
+            rest_color: Cell::new(rest),
+            active_color: Cell::new(active),
+            metrics: Cell::new(None),
+            hovered: Cell::new(false),
+            pressed: Cell::new(false),
+            drag_start_thumb_y: Cell::new(0.0),
+        }
+    }
+
+    fn update_colors(&self, rest: Color, active: Color) {
+        self.rest_color.set(rest);
+        self.active_color.set(active);
+        self.sync_thumb_fill();
+    }
+
+    fn sync_thumb_fill(&self) {
+        let c = if self.hovered.get() || self.pressed.get() {
+            self.active_color.get()
+        } else {
+            self.rest_color.get()
+        };
+        self.thumb_fill.snap(c);
+    }
+
+    fn set_hovered(&self, inside: bool) {
+        self.hovered.set(inside);
+        self.sync_thumb_fill();
+    }
+
+    fn update_scroll(&self, pos: ScrollPos) {
+        let vw = if pos.drawn[0] > 0.0 {
+            pos.drawn[0]
+        } else {
+            pos.viewport[0]
+        };
+        let vh = if pos.drawn[1] > 0.0 {
+            pos.drawn[1]
+        } else {
+            pos.viewport[1]
+        };
+        let max_y = pos.max[1];
+        let track_h = (vh - 2.0 * SCROLLBAR_V_INSET).max(0.0);
+        let overflows = vh > 0.0 && max_y > 0.5 && track_h > 0.0;
+        if !overflows {
+            self.hit_rect.snap([0.0; 4]);
+            self.track.snap([0.0; 4]);
+            self.thumb.snap([0.0; 4]);
+            self.opacity.snap(0.0);
+            self.metrics.set(None);
+            self.pressed.set(false);
+            self.hovered.set(false);
+            self.sync_thumb_fill();
+            return;
+        }
+        let content_h = vh + max_y;
+        let thumb_h = (track_h * vh / content_h)
+            .max(SCROLLBAR_MIN_THUMB)
+            .min(track_h);
+        let travel = (track_h - thumb_h).max(0.0);
+        let ratio = (pos.offset[1] / max_y).clamp(0.0, 1.0);
+        let thumb_y = ratio * travel;
+        let hit_pad = (SCROLLBAR_HIT_W - SCROLLBAR_W) * 0.5;
+        let track_x = (vw - SCROLLBAR_W - SCROLLBAR_RIGHT_INSET).max(0.0);
+        let hit_x = (track_x - hit_pad).max(0.0);
+        let track_local_x = track_x - hit_x;
+        self.hit_rect
+            .snap([hit_x, SCROLLBAR_V_INSET, SCROLLBAR_HIT_W, track_h]);
+        self.track.snap([track_local_x, 0.0, SCROLLBAR_W, track_h]);
+        self.thumb.snap([0.0, thumb_y, SCROLLBAR_W, thumb_h]);
+        self.opacity.snap(1.0);
+        self.metrics.set(Some(ScrollBarMetrics {
+            thumb_y,
+            thumb_h,
+            travel,
+            max_y,
+        }));
+    }
+
+    fn handle_drag(&self, target: &str, d: &Drag, tx: &mut Tx) {
+        match d.phase {
+            Phase::Down => {
+                let Some(m) = self.metrics.get() else {
+                    return;
+                };
+                self.pressed.set(true);
+                self.sync_thumb_fill();
+                if d.y >= m.thumb_y && d.y <= m.thumb_y + m.thumb_h {
+                    self.drag_start_thumb_y.set(m.thumb_y);
+                } else {
+                    let target_top = (d.y - m.thumb_h * 0.5).clamp(0.0, m.travel);
+                    self.drag_start_thumb_y.set(target_top);
+                    let target_scroll = if m.travel > 0.0 {
+                        (target_top / m.travel) * m.max_y
+                    } else {
+                        0.0
+                    };
+                    tx.scroll_to_y_f64(target, f64::from(target_scroll));
+                }
+            }
+            Phase::Move => {
+                if !self.pressed.get() {
+                    return;
+                }
+                let Some(m) = self.metrics.get() else {
+                    return;
+                };
+                let target_top = (self.drag_start_thumb_y.get() + d.dy).clamp(0.0, m.travel);
+                let target_scroll = if m.travel > 0.0 {
+                    (target_top / m.travel) * m.max_y
+                } else {
+                    0.0
+                };
+                tx.scroll_to_y_f64(target, f64::from(target_scroll));
+            }
+            Phase::Up => {
+                self.pressed.set(false);
+                self.sync_thumb_fill();
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ThemedBarStore(HashMap<String, Rc<ThemedScrollBarState>>);
+
+fn kept_themed_bar(area_path: &str, rest: Color, active: Color) -> Rc<ThemedScrollBarState> {
+    let slot = runtime_slot(ThemedBarStore::default, None);
+    let mut guard = slot.borrow_mut();
+    if let Some(existing) = guard.0.get(area_path) {
+        existing.update_colors(rest, active);
+        return Rc::clone(existing);
+    }
+    if guard.0.len() >= SCROLLBAR_CACHE_CAP {
+        guard.0.retain(|_, bar| Rc::strong_count(bar) > 1);
+        if guard.0.len() >= SCROLLBAR_CACHE_CAP {
+            guard.0.clear();
+        }
+    }
+    let created = Rc::new(ThemedScrollBarState::new(rest, active));
+    guard.0.insert(area_path.to_owned(), Rc::clone(&created));
+    created
+}
+
+/// Reusable vertical scroll pane with a Soft rounded or Pixel beveled draggable scrollbar that
+/// hides automatically when content fits.
+pub struct ThemedScrollPane<'a> {
+    pub key: &'a str,
+    pub show_scrollbar: bool,
+    pub max_h: Option<f32>,
+    pub stick_bottom: bool,
+    pub theme: &'a Theme,
+}
+
+impl<'a> ThemedScrollPane<'a> {
+    pub fn new(key: &'a str, theme: &'a Theme) -> Self {
+        Self {
+            key,
+            show_scrollbar: true,
+            max_h: None,
+            stick_bottom: false,
+            theme,
+        }
+    }
+
+    pub fn show_scrollbar(mut self, show: bool) -> Self {
+        self.show_scrollbar = show;
+        self
+    }
+
+    pub fn max_h(mut self, max_h: f32) -> Self {
+        self.max_h = Some(max_h);
+        self
+    }
+
+    pub fn stick_bottom(mut self, stick: bool) -> Self {
+        self.stick_bottom = stick;
+        self
+    }
+
+    pub fn build(self, content: El) -> El {
+        let spec = ScrollSpec {
+            stick_bottom: self.stick_bottom,
+        };
+        if !self.show_scrollbar {
+            let mut vp = col().key(self.key).w_full().scroll(spec).child(content);
+            if let Some(mh) = self.max_h {
+                vp = vp.max_h(mh).shrink().min_h(0.0);
+            } else {
+                vp = vp.grow(1.0).shrink().min_h(0.0);
+            }
+            return vp;
+        }
+
+        let t = *self.theme;
+        let rest_color = if t.is_pixel() {
+            t.accent_high
+        } else {
+            t.muted.alpha(0.45)
+        };
+        let active_color = t.accent;
+        let radius = if t.is_pixel() { 0.0 } else { 999.0 };
+        let border_w = if t.is_pixel() { t.pixel_unit } else { 1.0 };
+        let track_border = if t.is_pixel() {
+            t.line
+        } else {
+            Color::TRANSPARENT
+        };
+        let thumb_border = if t.is_pixel() {
+            t.outline
+        } else {
+            Color::TRANSPARENT
+        };
+
+        let scroll_key = self.key.to_owned();
+        let area_key = format!("{}-area", self.key);
+        let hit_key = format!("{}-scrollbar-hit", self.key);
+        let track_key = format!("{}-scrollbar", self.key);
+        let thumb_key = format!("{}-scrollbar-thumb", self.key);
+
+        let mut viewport = col().key(self.key).w_full();
+        viewport = if let Some(mh) = self.max_h {
+            viewport.max_h(mh).shrink().min_h(0.0)
+        } else {
+            viewport.grow(1.0).shrink().min_h(0.0)
+        };
+        let viewport =
+            viewport
+                .scroll(spec)
+                .child(content)
+                .bind_path(move |viewport_path, patch| {
+                    let area_path = viewport_path.rsplit_once('/').map_or("", |(p, _)| p);
+                    let bar = kept_themed_bar(area_path, rest_color, active_color);
+                    patch.on_scroll_offset(move |pos| bar.update_scroll(pos));
+                });
+
+        let mut outer = col().key(area_key).w_full();
+        if let Some(mh) = self.max_h {
+            outer = outer.max_h(mh).min_h(0.0);
+        } else {
+            outer = outer.grow(1.0).min_h(0.0);
+        }
+        outer.child(viewport).bind_path(move |area_path, patch| {
+            let bar = kept_themed_bar(area_path, rest_color, active_color);
+            let target = child_path(area_path, &scroll_key);
+            let bar_hover = Rc::clone(&bar);
+            let bar_drag = Rc::clone(&bar);
+            let drag_target = target.clone();
+            let thumb = el()
+                .key(thumb_key.clone())
+                .absolute(0.0, 0.0)
+                .live_rect(&bar.thumb)
+                .live_fill(&bar.thumb_fill)
+                .border(border_w, thumb_border)
+                .radius(radius);
+            let track = el()
+                .key(track_key.clone())
+                .absolute(0.0, 0.0)
+                .live_rect(&bar.track)
+                .fill(if t.is_pixel() {
+                    t.field
+                } else {
+                    t.wash.alpha(0.55)
+                })
+                .border(border_w, track_border)
+                .radius(radius)
+                .child(thumb);
+            let hit_strip = el()
+                .key(hit_key.clone())
+                .absolute(0.0, 0.0)
+                .live_rect(&bar.hit_rect)
+                .live_opacity(&bar.opacity)
+                .cursor(Cursor::Pointer)
+                .a11y_hidden()
+                .wheel_scrolls(target)
+                .on_hover_change_any(move |inside, tx| {
+                    tx.live_only();
+                    bar_hover.set_hovered(inside);
+                })
+                .on_drag_any(move |d, tx| {
+                    tx.live_only();
+                    bar_drag.handle_drag(&drag_target, d, tx);
+                })
+                .child(track);
+            patch.child(hit_strip);
+        })
+    }
+}
