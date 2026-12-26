@@ -27,7 +27,7 @@ from goodmorning.paths import WEB_ASSETS
 from goodmorning.web import color_schemes as site_colors
 from goodmorning.web import language as ui
 from goodmorning.web import models as site_models
-from goodmorning.web import ui_json
+from goodmorning.web import rune_app, ui_json
 from goodmorning.web.activity import ACTIVITY_PATH
 from goodmorning.web.activity import panel as activity_panel
 from goodmorning.web.avatar_images import AVATAR_UPLOAD_ROUTE, MAX_AVATAR_BYTES
@@ -70,7 +70,7 @@ ASSET_LINKS = (ASSETS / "assetlinks.json").read_bytes()
 # Desk icons arrive as data: URIs inside the stylesheets (briefing_resources.py); scripts and styles stay 'self'.
 POLICY = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 GET_ROUTES = re.compile(
-    r"(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/chat|/schedule|/about-me|/api/schedule|/api/ui/bootstrap|/api/about-me|/api/letters(?:/\d{4}-\d{2}-\d{2})?|/api/offline/(?:gm|gn)|/letters(?:/\d{4}-\d{2}-\d{2})?|/api/avatar(?:/image/[a-f0-9]{64}\.png)?|/api/location(?:/search)?|/api/chats(?:/[a-f0-9]{32}(?:/status)?)?|/api/day|/api/ideas|/api/reminders|/api/app-schedule|/api/app-briefings|/api/app-weather|/api/app-profile|/api/notes(?:/batch)?|/api/edition/\d{4}-\d{2}-\d{2}/(?:gm|gn)|/api/jobs/[a-f0-9]{32}(?:/preview)?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn)(?:\.json)?|/media/(?:thumb-v1/)?[a-f0-9]{64}\.webp|/d/\d{4}-\d{2}-\d{2}/media/[a-f0-9]+\.webp|/(?:assets/[a-f0-9]{64}/)?desk-secretary(?:-f2|-m1|-m2)?(?:-profile|(?:-day)?(?:-animated)?)\.png|/(?:assets/[a-f0-9]{64}/)?(?:briefing\.css|briefing\.js|browser\.js|schedule\.js|schedule\.css|questions\.js|chat\.js|chat\.css|avatar\.js|avatar\.css|location\.js|fonts/(?:lora-italic\.woff2|OFL\.txt)))"
+    r"(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/chat|/schedule|/about-me|/initialize|/api/schedule|/api/ui/bootstrap|/api/about-me|/api/letters(?:/\d{4}-\d{2}-\d{2})?|/api/offline/(?:gm|gn)|/letters(?:/\d{4}-\d{2}-\d{2})?|/api/avatar(?:/image/[a-f0-9]{64}\.png)?|/api/location(?:/search)?|/api/chats(?:/[a-f0-9]{32}(?:/status)?)?|/api/day|/api/ideas|/api/reminders|/api/app-schedule|/api/app-briefings|/api/app-weather|/api/app-profile|/api/notes(?:/batch)?|/api/edition/\d{4}-\d{2}-\d{2}/(?:gm|gn)|/api/jobs/[a-f0-9]{32}(?:/preview)?|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn)(?:\.json)?|/media/(?:thumb-v1/)?[a-f0-9]{64}\.webp|/d/\d{4}-\d{2}-\d{2}/media/[a-f0-9]+\.webp|/(?:assets/[a-f0-9]{64}/)?desk-secretary(?:-f2|-m1|-m2)?(?:-profile|(?:-day)?(?:-animated)?)\.png|/(?:assets/[a-f0-9]{64}/)?(?:briefing\.css|briefing\.js|browser\.js|schedule\.js|schedule\.css|questions\.js|chat\.js|chat\.css|avatar\.js|avatar\.css|location\.js|fonts/(?:lora-italic\.woff2|OFL\.txt)))"
 )
 POST_ROUTES = re.compile(
     r"(?:/api/notes(?:/sorted)?|/api/schedule/tick|/api/ideas/close|/api/about-me|/api/avatar(?:/upload/(?:day|night|profile))?|/api/location|/api/(?:generate|regenerate)|/api/chat-uploads/[a-f0-9]{32}|/api/chats|/api/chats/[a-f0-9]{32}/(?:messages|seen|settings/[0-9]{1,9}/claim|(?:form|permission)/[A-Za-z0-9_]+/reply)|/api/jobs/[a-f0-9]{32}/(?:recover|(?:form|permission)/[A-Za-z0-9_]+/reply))"
@@ -282,7 +282,8 @@ class Gateway:
         ):
             raise Denied("Not found")
         if parsed.path in ("/", "/index.html"):
-            path = "/chat" if self.hosts[host] == "sec" else "/" + self.hosts[host]
+            target = "/chat" if self.hosts[host] == "sec" else "/" + self.hosts[host]
+            path = target + ("?" + parsed.query if parsed.query else "")
         forwarded = {
             "Authorization": "Bearer " + backend["key"],
             "X-GoodMorning-Origin": "https://" + host,
@@ -2920,31 +2921,46 @@ def handler_for(gateway):
             owner=None,
             attachment=None,
             vary=None,
+            csp=None,
+            content_encoding=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict) and isinstance(data.get("error"), str):
                     data = {**data, "error": ui.text(data["error"])}
                 data = json.dumps(data, separators=(",", ":")).encode()
-            encoded = (
-                bool(data)
-                and accepts_gzip(self.headers.get("Accept-Encoding", ""))
-                and mime.startswith(("text/", "application/json"))
-                and not mime.startswith("text/html")
-            )
-            if encoded:
-                data = resource.compressed if resource else gzip.compress(data, mtime=0)
+            if content_encoding is not None:
+                encoded = False
+            else:
+                encoded = (
+                    bool(data)
+                    and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                    and mime.startswith(
+                        ("text/", "application/json", "application/wasm")
+                    )
+                    and not mime.startswith("text/html")
+                )
+                if encoded:
+                    data = (
+                        resource.compressed
+                        if resource
+                        else gzip.compress(data, mtime=0)
+                    )
+                    content_encoding = "gzip"
             self.send_response(status)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
             self.send_header("Content-Language", ui.current())
             self.send_header("Vary", vary or "Accept-Encoding")
-            policy = (
-                POLICY.replace("img-src 'self'", "img-src 'self' blob:")
-                if mime.startswith("text/html")
-                and (b'id="chat-config"' in data or b'id="quick-chat"' in data)
-                else POLICY
-            )
+            if csp is not None:
+                policy = csp
+            else:
+                policy = (
+                    POLICY.replace("img-src 'self'", "img-src 'self' blob:")
+                    if mime.startswith("text/html")
+                    and (b'id="chat-config"' in data or b'id="quick-chat"' in data)
+                    else POLICY
+                )
             self.send_header("Content-Security-Policy", policy)
             self.send_header("X-Content-Type-Options", "nosniff")
             # Native same-origin forms need a non-null Origin for strict CSRF checks.
@@ -2959,8 +2975,8 @@ def handler_for(gateway):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
             if retry_after is not None:
                 self.send_header("Retry-After", str(int(retry_after)))
-            if encoded:
-                self.send_header("Content-Encoding", "gzip")
+            if content_encoding and status != 304:
+                self.send_header("Content-Encoding", content_encoding)
             if location:
                 self.send_header("Location", location)
             if etag:
@@ -3528,6 +3544,30 @@ def handler_for(gateway):
                     )
                 if path == "/login":
                     return self.respond(b"", 302, location="/")
+                rune_asset = rune_app.RUNE_APP_ROUTE.fullmatch(path)
+                if rune_asset:
+                    found = rune_app.read_static_asset(
+                        rune_asset[1], self.headers.get("Accept-Encoding", "")
+                    )
+                    if found is None:
+                        return self.respond({"error": "Not found"}, 404)
+                    data, mime, is_immutable, pre_enc, asset_etag = found
+                    cached = any(
+                        value.strip().removeprefix("W/")
+                        in (asset_etag.removeprefix("W/"), "*")
+                        for value in self.headers.get("If-None-Match", "").split(",")
+                    )
+                    return self.respond(
+                        b"" if cached else data,
+                        304 if cached else 200,
+                        mime,
+                        cache="public, max-age=31536000, immutable"
+                        if is_immutable
+                        else "no-cache",
+                        etag=asset_etag,
+                        vary="Accept-Encoding",
+                        content_encoding=pre_enc,
+                    )
                 if path == "/app":
                     link = parse_qs(urlsplit(self.path).query).get("link", [""])[0]
                     entry = next(
@@ -3634,7 +3674,11 @@ def handler_for(gateway):
                     if status != 200:
                         return self.respond(data, status, owner=owner)
                     mime = headers.get("Content-Type", "application/json")
-                    if mime.startswith("text/html"):
+                    is_rune_shell = mime.startswith("text/html") and any(
+                        k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
+                        for k, v in headers.items()
+                    )
+                    if mime.startswith("text/html") and not is_rune_shell:
                         data = gateway.icons.rewrite(data.decode()).encode()
                     tag = '"' + hashlib.sha256(owner.encode() + data).hexdigest() + '"'
                     if (
@@ -3656,6 +3700,7 @@ def handler_for(gateway):
                         etag=tag,
                         owner=owner,
                         vary="Accept, Accept-Encoding",
+                        csp=rune_app.RUNE_SHELL_CSP if is_rune_shell else None,
                     )
                 status, headers, data = gateway.proxy(
                     session["user_id"], host, self.path, "GET", None, self.headers
@@ -3663,6 +3708,25 @@ def handler_for(gateway):
                 if status >= 500 and PAGE_ROUTES.fullmatch(path):
                     return self.unavailable(session, host)
                 mime = headers.get("Content-Type", "application/json")
+                if mime.startswith("text/html") and any(
+                    k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
+                    for k, v in headers.items()
+                ):
+                    text = data.decode()
+                    csrf_val = "" if path.startswith("/offline/") else session["csrf"]
+                    text = re.sub(
+                        r'(<meta\s+name="briefing-csrf"\s+content=")[^"]*(")',
+                        r"\g<1>" + csrf_val + r"\g<2>",
+                        text,
+                        count=1,
+                    )
+                    return self.respond(
+                        text.encode(),
+                        status,
+                        mime,
+                        cache="no-store",
+                        csp=rune_app.RUNE_SHELL_CSP,
+                    )
                 if mime.startswith("text/html"):
                     cache_key = (
                         session["user_id"],

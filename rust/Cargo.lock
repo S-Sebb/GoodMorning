@@ -121,6 +121,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "gm_web"
+version = "0.1.0"
+dependencies = [
+ "gm_app",
+ "gm_briefing",
+ "gm_chat",
+ "gm_core",
+ "gm_schedule",
+ "gm_ui",
+ "js-sys",
+ "rune",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

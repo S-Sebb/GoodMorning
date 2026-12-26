@@ -25,16 +25,10 @@ use rune::{
 use crate::theme::FONT_FAMILIES;
 
 /// Unicode ranges triggering on-demand `fusion-pixel-zh.woff2` loading on `wasm32`
-/// (verbatim match to `assets/web/pixel.css`).
-pub const CJK_FONT_RANGES: &[RangeInclusive<u32>] = &[
-    0x2014..=0x2014,
-    0x2018..=0x2019,
-    0x201C..=0x201D,
-    0x2026..=0x2026,
-    0x3000..=0x303F,
-    0x4E00..=0x9FFF,
-    0xFF00..=0xFFEF,
-];
+/// (CJK symbols, ideographs, and fullwidth punctuation only, leaving Latin curly quotes/dashes
+/// to proportional sans/serif fonts).
+pub const CJK_FONT_RANGES: &[RangeInclusive<u32>] =
+    &[0x3000..=0x303F, 0x4E00..=0x9FFF, 0xFF00..=0xFFEF];
 
 /// Relative web asset paths for GoodMorning's WOFF2 fonts (under `/fonts/`).
 pub mod font_paths {
@@ -186,29 +180,48 @@ pub fn apply_spec_fonts<S>(spec: &mut AppSpec<S>) {
     // Android builds avoid duplicating font bytes inside `libgoodmorning_android.so`.
 }
 
-/// Registers lazy web WOFF2 font URLs on `wasm32` (when `embedded-assets` is disabled) so pure
-/// English sessions fetch zero CJK bytes until Simplified Chinese glyphs appear on screen.
+/// Joins `base_prefix` with a relative asset path `rel`, preserving a root-relative `"/"`
+/// prefix so nested web routes (like `/d/2026-10-13/gm` or `/letters/2026-10-12`) resolve
+/// cleanly against the server root.
+pub fn join_asset_prefix(base_prefix: &str, rel: &str) -> String {
+    let rel = rel.trim_start_matches('/');
+    if base_prefix.is_empty() {
+        rel.to_string()
+    } else if base_prefix == "/" {
+        format!("/{rel}")
+    } else {
+        format!("{}/{rel}", base_prefix.trim_end_matches('/'))
+    }
+}
+
+/// Registers first-frame WOFF2 font URLs on `wasm32` (when `embedded-assets` is disabled).
+/// Only `lora-italic.woff2` loads at startup; Pixel display faces and `fusion-pixel-zh.woff2`
+/// are fetched strictly on demand via [`ensure_web_style_fonts`] when Pixel style is active so
+/// Soft English sessions transfer 0 bytes of pixel/CJK fonts.
 #[allow(unused_variables)]
 pub fn configure_app_fonts<S: 'static>(app: App<S>, base_prefix: &str) -> App<S> {
     #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
     {
-        let prefix = base_prefix.trim_end_matches('/');
-        let join = |rel: &str| {
-            if prefix.is_empty() {
-                rel.to_string()
-            } else {
-                format!("{prefix}/{rel}")
-            }
-        };
-        app.font_url(&join(font_paths::SILKSCREEN))
-            .font_url_later(&join(font_paths::JERSEY_10))
-            .font_url_later(&join(font_paths::PIXELIFY_SANS))
-            .font_url_later(&join(font_paths::LORA_ITALIC))
-            .font_url_for(&join(font_paths::FUSION_PIXEL_ZH), CJK_FONT_RANGES)
+        app.font_url(&join_asset_prefix(base_prefix, font_paths::LORA_ITALIC))
     }
     #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
     {
         app
+    }
+}
+
+/// Fetches Pixel WOFF2 fonts (and `fusion-pixel-zh.woff2` for Pixel `zh-CN`) on demand on
+/// `wasm32`. Safe no-op on native or when `is_pixel == false`.
+#[allow(unused_variables)]
+pub fn ensure_web_style_fonts(is_pixel: bool, is_zh: bool, base_prefix: &str) {
+    #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+    if is_pixel {
+        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::SILKSCREEN));
+        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::JERSEY_10));
+        rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::PIXELIFY_SANS));
+        if is_zh {
+            rune::web::font_url_now(&join_asset_prefix(base_prefix, font_paths::FUSION_PIXEL_ZH));
+        }
     }
 }
 
@@ -570,7 +583,15 @@ pub fn wasm_scaled_apng_limits() -> ImageLimits {
     ImageLimits::new().with_stream_animations_over(256 * 1024 * 1024)
 }
 
+#[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+type WebAssetSlot = std::cell::OnceCell<Image>;
+
 /// Unified GoodMorning asset registry backed by Rune's [`ImageCache`].
+///
+/// On `wasm32` without `embedded-assets`, every portrait, icon, and scenery asset is populated
+/// lazily on first access (`OnceCell<Image>`) so initial page load never fetches unused secretary
+/// avatars or inactive theme scenery.
+#[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
 pub struct AssetRegistry {
     pub cache: ImageCache,
     pub desk_anim: AnimationControl,
@@ -643,6 +664,77 @@ pub struct AssetRegistry {
     pub scene_grass_block_stone_night: Image,
     pub scene_picnic_day: Image,
     pub scene_picnic_night: Image,
+}
+
+/// Lazy on-demand `wasm32` GoodMorning asset registry backed by Rune's [`ImageCache`].
+#[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+pub struct AssetRegistry {
+    pub cache: ImageCache,
+    pub desk_anim: AnimationControl,
+    pub desk_apng_day: Option<Image>,
+    pub desk_apng_night: Option<Image>,
+    base_prefix: String,
+
+    portrait_f1: WebAssetSlot,
+    portrait_f2: WebAssetSlot,
+    portrait_m1: WebAssetSlot,
+    portrait_m2: WebAssetSlot,
+
+    person_woman: WebAssetSlot,
+    person_man: WebAssetSlot,
+    person_neutral: WebAssetSlot,
+
+    icon_morning: WebAssetSlot,
+    icon_evening: WebAssetSlot,
+    icon_schedule: WebAssetSlot,
+    icon_secretary: WebAssetSlot,
+    icon_letters: WebAssetSlot,
+    icon_idea: WebAssetSlot,
+    icon_gift: WebAssetSlot,
+    icon_habit: WebAssetSlot,
+    icon_done: WebAssetSlot,
+    icon_stocks: WebAssetSlot,
+    icon_tv: WebAssetSlot,
+    icon_tag: WebAssetSlot,
+    icon_appearance: WebAssetSlot,
+    icon_language: WebAssetSlot,
+    icon_location: WebAssetSlot,
+    icon_notifications: WebAssetSlot,
+    icon_phone: WebAssetSlot,
+
+    gen_weather: WebAssetSlot,
+    gen_news: WebAssetSlot,
+    gen_schedule: WebAssetSlot,
+    gen_tasks: WebAssetSlot,
+    gen_stocks: WebAssetSlot,
+    gen_anime: WebAssetSlot,
+    gen_games: WebAssetSlot,
+    gen_letter: WebAssetSlot,
+    gen_today: WebAssetSlot,
+    gen_attention: WebAssetSlot,
+    gen_desk_morning: WebAssetSlot,
+    gen_desk_evening: WebAssetSlot,
+    gen_activity_desk: WebAssetSlot,
+
+    todo_deadline: WebAssetSlot,
+    todo_oneoff: WebAssetSlot,
+    todo_prep: WebAssetSlot,
+    todo_project: WebAssetSlot,
+    todo_routine: WebAssetSlot,
+
+    scene_morning_sky: WebAssetSlot,
+    scene_morning_sky_briefing: WebAssetSlot,
+    morning_clouds: WebAssetSlot,
+    morning_clouds_continuation: WebAssetSlot,
+    scene_first_light: WebAssetSlot,
+    scene_starry: WebAssetSlot,
+    scene_city_lights: WebAssetSlot,
+    scene_grass_block_day: WebAssetSlot,
+    scene_grass_block_night: WebAssetSlot,
+    scene_grass_block_stone_day: WebAssetSlot,
+    scene_grass_block_stone_night: WebAssetSlot,
+    scene_picnic_day: WebAssetSlot,
+    scene_picnic_night: WebAssetSlot,
 }
 
 impl AssetRegistry {
@@ -733,40 +825,88 @@ impl AssetRegistry {
             }
         }
 
-        #[cfg(not(feature = "embedded-assets"))]
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
         {
-            let prefix = base_prefix.trim_end_matches('/');
-            let path = |rel: &str| {
-                if prefix.is_empty() {
-                    rel.to_string()
-                } else {
-                    format!("{prefix}/{rel}")
-                }
-            };
+            Self {
+                cache,
+                desk_anim,
+                desk_apng_day: None,
+                desk_apng_night: None,
+                base_prefix: base_prefix.to_string(),
+                portrait_f1: WebAssetSlot::new(),
+                portrait_f2: WebAssetSlot::new(),
+                portrait_m1: WebAssetSlot::new(),
+                portrait_m2: WebAssetSlot::new(),
+                person_woman: WebAssetSlot::new(),
+                person_man: WebAssetSlot::new(),
+                person_neutral: WebAssetSlot::new(),
+                icon_morning: WebAssetSlot::new(),
+                icon_evening: WebAssetSlot::new(),
+                icon_schedule: WebAssetSlot::new(),
+                icon_secretary: WebAssetSlot::new(),
+                icon_letters: WebAssetSlot::new(),
+                icon_idea: WebAssetSlot::new(),
+                icon_gift: WebAssetSlot::new(),
+                icon_habit: WebAssetSlot::new(),
+                icon_done: WebAssetSlot::new(),
+                icon_stocks: WebAssetSlot::new(),
+                icon_tv: WebAssetSlot::new(),
+                icon_tag: WebAssetSlot::new(),
+                icon_appearance: WebAssetSlot::new(),
+                icon_language: WebAssetSlot::new(),
+                icon_location: WebAssetSlot::new(),
+                icon_notifications: WebAssetSlot::new(),
+                icon_phone: WebAssetSlot::new(),
+                gen_weather: WebAssetSlot::new(),
+                gen_news: WebAssetSlot::new(),
+                gen_schedule: WebAssetSlot::new(),
+                gen_tasks: WebAssetSlot::new(),
+                gen_stocks: WebAssetSlot::new(),
+                gen_anime: WebAssetSlot::new(),
+                gen_games: WebAssetSlot::new(),
+                gen_letter: WebAssetSlot::new(),
+                gen_today: WebAssetSlot::new(),
+                gen_attention: WebAssetSlot::new(),
+                gen_desk_morning: WebAssetSlot::new(),
+                gen_desk_evening: WebAssetSlot::new(),
+                gen_activity_desk: WebAssetSlot::new(),
+                todo_deadline: WebAssetSlot::new(),
+                todo_oneoff: WebAssetSlot::new(),
+                todo_prep: WebAssetSlot::new(),
+                todo_project: WebAssetSlot::new(),
+                todo_routine: WebAssetSlot::new(),
+                scene_morning_sky: WebAssetSlot::new(),
+                scene_morning_sky_briefing: WebAssetSlot::new(),
+                morning_clouds: WebAssetSlot::new(),
+                morning_clouds_continuation: WebAssetSlot::new(),
+                scene_first_light: WebAssetSlot::new(),
+                scene_starry: WebAssetSlot::new(),
+                scene_city_lights: WebAssetSlot::new(),
+                scene_grass_block_day: WebAssetSlot::new(),
+                scene_grass_block_night: WebAssetSlot::new(),
+                scene_grass_block_stone_day: WebAssetSlot::new(),
+                scene_grass_block_stone_night: WebAssetSlot::new(),
+                scene_picnic_day: WebAssetSlot::new(),
+                scene_picnic_night: WebAssetSlot::new(),
+            }
+        }
 
-            // On `wasm32`, APNG bytes are fetched explicitly and decoded via
-            // `Self::install_apng_bytes_scaled` so pure-Rust `png`+`animated` bypasses browser
-            // WebCodecs `ImageDecoder` limits and Safari's lack of APNG support.
-            #[cfg(target_arch = "wasm32")]
-            let (desk_apng_day, desk_apng_night) = (None, None);
-            #[cfg(not(target_arch = "wasm32"))]
-            let (desk_apng_day, desk_apng_night) = {
-                let limits = native_apng_limits();
-                (
-                    Some(cache.file_with_limits(
-                        path(DeskVariant::Default.animated_apng_path(false)),
-                        168.0,
-                        2.0,
-                        limits,
-                    )),
-                    Some(cache.file_with_limits(
-                        path(DeskVariant::Default.animated_apng_path(true)),
-                        168.0,
-                        2.0,
-                        limits,
-                    )),
-                )
-            };
+        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
+        {
+            let path = |rel: &str| join_asset_prefix(base_prefix, rel);
+            let limits = native_apng_limits();
+            let desk_apng_day = Some(cache.file_with_limits(
+                path(DeskVariant::Default.animated_apng_path(false)),
+                168.0,
+                2.0,
+                limits,
+            ));
+            let desk_apng_night = Some(cache.file_with_limits(
+                path(DeskVariant::Default.animated_apng_path(true)),
+                168.0,
+                2.0,
+                limits,
+            ));
 
             Self {
                 desk_apng_day,
@@ -889,8 +1029,27 @@ impl AssetRegistry {
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+    fn lazy_file<'a>(&'a self, slot: &'a WebAssetSlot, rel: &str, size_pt: f32) -> &'a Image {
+        slot.get_or_init(|| {
+            self.cache
+                .file(join_asset_prefix(&self.base_prefix, rel), size_pt, 2.0)
+        })
+    }
+
     /// Returns the cropped smiling close-up portrait for the given [`SecretaryAvatar`].
     pub fn secretary_avatar(&self, avatar: SecretaryAvatar) -> &Image {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let slot = match avatar {
+                SecretaryAvatar::F1 => &self.portrait_f1,
+                SecretaryAvatar::F2 => &self.portrait_f2,
+                SecretaryAvatar::M1 => &self.portrait_m1,
+                SecretaryAvatar::M2 => &self.portrait_m2,
+            };
+            self.lazy_file(slot, avatar.path(), 96.0)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
         match avatar {
             SecretaryAvatar::F1 => &self.portrait_f1,
             SecretaryAvatar::F2 => &self.portrait_f2,
@@ -900,6 +1059,16 @@ impl AssetRegistry {
     }
 
     pub fn pixel_icon(&self, icon: PixelIcon) -> &Image {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let slot = match icon {
+                PixelIcon::PersonWoman => &self.person_woman,
+                PixelIcon::PersonMan => &self.person_man,
+                PixelIcon::PersonNeutral => &self.person_neutral,
+            };
+            self.lazy_file(slot, icon.path(), 48.0)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
         match icon {
             PixelIcon::PersonWoman => &self.person_woman,
             PixelIcon::PersonMan => &self.person_man,
@@ -909,6 +1078,30 @@ impl AssetRegistry {
 
     /// Returns any of the 17 GoodMorning kawaii `desk-*.svg` icons.
     pub fn desk_icon(&self, icon: DeskIcon) -> &Image {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let slot = match icon {
+                DeskIcon::Morning => &self.icon_morning,
+                DeskIcon::Evening => &self.icon_evening,
+                DeskIcon::Schedule => &self.icon_schedule,
+                DeskIcon::Secretary => &self.icon_secretary,
+                DeskIcon::Letters => &self.icon_letters,
+                DeskIcon::Idea => &self.icon_idea,
+                DeskIcon::Gift => &self.icon_gift,
+                DeskIcon::Habit => &self.icon_habit,
+                DeskIcon::Done => &self.icon_done,
+                DeskIcon::Stocks => &self.icon_stocks,
+                DeskIcon::Tv => &self.icon_tv,
+                DeskIcon::Tag => &self.icon_tag,
+                DeskIcon::Appearance => &self.icon_appearance,
+                DeskIcon::Language => &self.icon_language,
+                DeskIcon::Location => &self.icon_location,
+                DeskIcon::Notifications => &self.icon_notifications,
+                DeskIcon::Phone => &self.icon_phone,
+            };
+            self.lazy_file(slot, icon.path(), 32.0)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
         match icon {
             DeskIcon::Morning => &self.icon_morning,
             DeskIcon::Evening => &self.icon_evening,
@@ -932,6 +1125,26 @@ impl AssetRegistry {
 
     /// Returns any of the 13 GoodMorning kawaii pixel-art `gen-*.png` icons.
     pub fn gen_icon(&self, icon: GenIcon) -> &Image {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let slot = match icon {
+                GenIcon::Weather => &self.gen_weather,
+                GenIcon::News => &self.gen_news,
+                GenIcon::Schedule => &self.gen_schedule,
+                GenIcon::Tasks => &self.gen_tasks,
+                GenIcon::Stocks => &self.gen_stocks,
+                GenIcon::Anime => &self.gen_anime,
+                GenIcon::Games => &self.gen_games,
+                GenIcon::Letter => &self.gen_letter,
+                GenIcon::Today => &self.gen_today,
+                GenIcon::Attention => &self.gen_attention,
+                GenIcon::DeskMorning => &self.gen_desk_morning,
+                GenIcon::DeskEvening => &self.gen_desk_evening,
+                GenIcon::ActivityDesk => &self.gen_activity_desk,
+            };
+            self.lazy_file(slot, icon.path(), 48.0)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
         match icon {
             GenIcon::Weather => &self.gen_weather,
             GenIcon::News => &self.gen_news,
@@ -951,6 +1164,18 @@ impl AssetRegistry {
 
     /// Returns any of the 5 GoodMorning `todo-*.svg` task type icons.
     pub fn todo_icon(&self, icon: TodoIcon) -> &Image {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let slot = match icon {
+                TodoIcon::Deadline => &self.todo_deadline,
+                TodoIcon::OneOff => &self.todo_oneoff,
+                TodoIcon::Prep => &self.todo_prep,
+                TodoIcon::Project => &self.todo_project,
+                TodoIcon::Routine => &self.todo_routine,
+            };
+            self.lazy_file(slot, icon.path(), 32.0)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
         match icon {
             TodoIcon::Deadline => &self.todo_deadline,
             TodoIcon::OneOff => &self.todo_oneoff,
@@ -967,6 +1192,28 @@ impl AssetRegistry {
 
     /// Returns any of the 13 atmospheric scenery SVGs & WebPs.
     pub fn scene_art(&self, art: SceneArt) -> &Image {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let (slot, size_pt) = match art {
+                SceneArt::MorningSkySvg => (&self.scene_morning_sky, 640.0),
+                SceneArt::MorningSkyBriefingSvg => (&self.scene_morning_sky_briefing, 640.0),
+                SceneArt::MorningCloudsWebp => (&self.morning_clouds, 480.0),
+                SceneArt::MorningCloudsContinuationWebp => {
+                    (&self.morning_clouds_continuation, 480.0)
+                }
+                SceneArt::FirstLightSvg => (&self.scene_first_light, 640.0),
+                SceneArt::StarrySkySvg => (&self.scene_starry, 640.0),
+                SceneArt::CityLightsSvg => (&self.scene_city_lights, 640.0),
+                SceneArt::GrassBlockDaySvg => (&self.scene_grass_block_day, 480.0),
+                SceneArt::GrassBlockNightSvg => (&self.scene_grass_block_night, 480.0),
+                SceneArt::GrassBlockStoneDaySvg => (&self.scene_grass_block_stone_day, 128.0),
+                SceneArt::GrassBlockStoneNightSvg => (&self.scene_grass_block_stone_night, 128.0),
+                SceneArt::PicnicDaySvg => (&self.scene_picnic_day, 64.0),
+                SceneArt::PicnicNightSvg => (&self.scene_picnic_night, 64.0),
+            };
+            self.lazy_file(slot, art.path(), size_pt)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
         match art {
             SceneArt::MorningSkySvg => &self.scene_morning_sky,
             SceneArt::MorningSkyBriefingSvg => &self.scene_morning_sky_briefing,

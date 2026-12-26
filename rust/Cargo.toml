@@ -8,6 +8,7 @@ members = [
     "crates/gm_schedule",
     "crates/gm_spike",
     "crates/gm_ui",
+    "crates/gm_web",
 ]
 
 [workspace.package]

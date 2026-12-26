@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  --rune-sans: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --rune-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --rune-selection: rgba(47, 112, 154, 0.24);
+  --rune-focus: #2f709a;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #f5efe6;
+  font-family: var(--rune-sans);
+}
+
+html[data-edition="gn"],
+html[data-edition="gn"] body {
+  background: #131c31;
+}
+
+#gm-fatal-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  max-width: min(92vw, 560px);
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: #9f2d2d;
+  color: #fff;
+  font: 600 13px/1.45 var(--rune-sans);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.gm-noscript {
+  max-width: 480px;
+  margin: 72px auto;
+  padding: 24px;
+  border-radius: 14px;
+  background: #fffdf8;
+  border: 1px solid #d7cab9;
+  color: #2c241c;
+}

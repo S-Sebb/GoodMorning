@@ -1,0 +1,212 @@
+"""Additive serving helpers for GoodMorning's Rune Web WASM shell (`gm_web`).
+
+Keeps 100% of existing HTML routes untouched unless staged `gm_web` artifacts exist AND the
+caller opts in via `?ui=rune` or `GM_UI=rune`. Static bundle files under `/rune-app/` are
+validated strictly against traversal, served directly from disk (including in the hosted
+gateway so large `.wasm` modules bypass the 4 MB backend proxy cap), and prefer build-time
+precompressed `.br` / `.gz` sidecars for zero on-the-fly compression latency.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import os
+import re
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from goodmorning.briefings.briefing_web import ASSETS
+
+RUNE_APP_ROUTE = re.compile(
+    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json))"
+)
+# Only files nested inside a content-hashed 16-hex `<bundle_hash>/` directory receive
+# 1-year `immutable` caching; unhashed top-level paths always stay `no-cache`.
+IMMUTABLE_BUNDLE_RE = re.compile(r"^[0-9a-f]{16}/")
+RUNE_PAGE_ROUTES = re.compile(
+    r"^(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/schedule|/chat|/letters(?:/\d{4}-\d{2}-\d{2})?|/about-me|/initialize|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn))$"
+)
+
+# Internal backend->gateway marker header identifying a Rune WASM shell response so the gateway
+# never sniffs HTML response bodies; always stripped before writing client headers.
+RUNE_SHELL_HEADER = "X-GoodMorning-Rune-Shell"
+
+# Strict CSP for the Rune WASM shell: zero `'unsafe-inline'` scripts, permits `'wasm-unsafe-eval'`
+# for WebAssembly instantiation and `style-src 'self' 'unsafe-inline'` for Rune's accessibility
+# mirror and hidden text-input proxy positioning.
+RUNE_SHELL_CSP = (
+    "default-src 'none'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'wasm-unsafe-eval'; "
+    "img-src 'self' blob: data:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "manifest-src 'self'; "
+    "worker-src 'self'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
+_MIME_BY_SUFFIX = {
+    ".wasm": "application/wasm",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+}
+
+
+def dist_dir() -> Path:
+    """Returns the configured directory containing staged `gm_web` WASM artifacts."""
+    override = os.environ.get("GM_RUNE_APP_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    # ASSETS is `<repo>/assets/web` -> parents[1] is `<repo>`.
+    return (ASSETS.parents[1] / "rust" / "web-dist" / "app").resolve()
+
+
+def is_available() -> bool:
+    """True when staged `gm_web` artifacts (`index.html` + `manifest.json`) exist safely on disk."""
+    root = dist_dir()
+    index = root / "index.html"
+    manifest = root / "manifest.json"
+    return (
+        root.is_dir()
+        and not root.is_symlink()
+        and index.is_file()
+        and not index.is_symlink()
+        and manifest.is_file()
+        and not manifest.is_symlink()
+    )
+
+
+def wants_rune_ui(query_string: str, *, is_offline: bool = False) -> bool:
+    """True when the request should render the Rune Web WASM shell instead of legacy HTML.
+
+    Because `sw.js` caches self-contained HTML snapshots for `/offline/gm` and `/offline/gn`
+    without caching the WASM bundle + `/api/offline/*` JSON, offline routes stay on legacy HTML
+    under `GM_UI=rune` unless `?ui=rune` is explicitly requested in the query string.
+    """
+    query = parse_qs(query_string, keep_blank_values=True)
+    explicit = query.get("ui")
+    if explicit:
+        choice = explicit[0].strip().lower()
+        if choice == "html":
+            return False
+        if choice == "rune":
+            return is_available()
+    if is_offline:
+        return False
+    env_mode = os.environ.get("GM_UI", "").strip().lower()
+    if env_mode == "rune":
+        return is_available()
+    return False
+
+
+def accepts_encoding(header: str, name: str) -> bool:
+    """RFC 9110 Accept-Encoding check for a specific encoding (`br`, `gzip`) with q-value support."""
+    if not header:
+        return False
+    encodings: dict[str, float] = {}
+    for part in header.lower().split(","):
+        token, *params = part.strip().split(";")
+        if not token:
+            continue
+        q = 1.0
+        try:
+            for param in params:
+                p = param.strip()
+                if p.startswith("q="):
+                    q = float(p[2:])
+            encodings[token] = q if 0.0 <= q <= 1.0 else 0.0
+        except ValueError:
+            encodings[token] = 0.0
+    if name in encodings:
+        return encodings[name] > 0.0
+    return encodings.get("*", 0.0) > 0.0
+
+
+def render_shell(
+    csrf: str | None,
+    language: str,
+    *,
+    appearance: dict[str, str] | None = None,
+    default_route: str | None = None,
+    is_offline: bool = False,
+) -> bytes:
+    """Renders the staged `gm_web` HTML shell with per-request CSRF, appearance, route, and lang."""
+    root = dist_dir()
+    index = root / "index.html"
+    if index.is_symlink() or not index.is_file():
+        raise FileNotFoundError("Rune web shell not available")
+    text = index.read_text(encoding="utf-8")
+    token = "" if is_offline or not csrf else html.escape(csrf, quote=True)
+    text = text.replace("__GM_CSRF__", token)
+    appearance_str = ""
+    if appearance:
+        style = appearance.get("style", "soft")
+        day = appearance.get("day", "morning-sky")
+        night = appearance.get("night", "starry")
+        appearance_str = html.escape(f"{style}.{day}.{night}", quote=True)
+    text = text.replace("__GM_APPEARANCE__", appearance_str)
+    route_str = html.escape(default_route or "", quote=True)
+    text = text.replace("__GM_DEFAULT_ROUTE__", route_str)
+    lang_code = html.escape(language or "en", quote=True)
+    text = text.replace('<html lang="en"', f'<html lang="{lang_code}"', 1)
+    return text.encode("utf-8")
+
+
+def _safe_resolved_file(root: Path, candidate: Path) -> Path | None:
+    if candidate.is_symlink():
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_file():
+        return None
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        return None
+    return resolved
+
+
+def read_static_asset(
+    rel_path: str, accept_encoding: str = ""
+) -> tuple[bytes, str, bool, str | None, str] | None:
+    """Reads a validated static asset from `dist_dir()`.
+
+    Returns `(data, mime, is_immutable, content_encoding, etag)` where `content_encoding` is
+    `"br"` or `"gzip"` when a precompressed sidecar matches `accept_encoding`, else `None`.
+    """
+    if ".." in rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return None
+    root = dist_dir()
+    if not root.is_dir() or root.is_symlink():
+        return None
+    resolved = _safe_resolved_file(root, root / rel_path)
+    if resolved is None:
+        return None
+    mime = _MIME_BY_SUFFIX.get(resolved.suffix.lower())
+    if not mime:
+        return None
+    is_immutable = bool(IMMUTABLE_BUNDLE_RE.match(rel_path))
+
+    # Prefer build-time precompressed `.br` or `.gz` sidecar directly from disk.
+    encoding: str | None = None
+    served_path = resolved
+    for enc, ext in (("br", ".br"), ("gzip", ".gz")):
+        if accepts_encoding(accept_encoding, enc):
+            sidecar = _safe_resolved_file(root, resolved.with_name(resolved.name + ext))
+            if sidecar is not None:
+                served_path = sidecar
+                encoding = enc
+                break
+
+    data = served_path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()[:32]
+    suffix = f"-{encoding}" if encoding else ""
+    etag = f'"{digest}{suffix}"'
+    return data, mime, is_immutable, encoding, etag
