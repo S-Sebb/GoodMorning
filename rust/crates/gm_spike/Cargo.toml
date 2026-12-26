@@ -1,0 +1,78 @@
+[package]
+name = "gm_spike"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Phase 0 Rust + Rune prototype spike for GoodMorning (Web WASM + Android Native + Headless)"
+
+[lib]
+name = "gm_spike"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["embedded-assets"]
+# Embed representative GoodMorning fonts, APNG, SVG, and pixel icons for hermetic headless tests
+# and previews. Disabled on lean `wasm32` web builds where fonts/media load over HTTP.
+embedded-assets = []
+tooling = ["rune/tooling"]
+
+[dependencies]
+rune = { workspace = true, features = [
+    "full-runtime",
+    "a11y-tree",
+    "text-full",
+    "text-edit",
+    "woff2",
+    "cpu-boot",
+    "partial-damage",
+    "retained-paint",
+    "uber-shaders",
+    "layer-effects",
+    "png",
+    "animated",
+    "svg",
+    "json",
+] }
+rune-kit = { workspace = true, features = ["markdown"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { workspace = true, features = ["web-browser"] }
+wasm-bindgen = "=0.2.129"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "File",
+    "FileList",
+    "Headers",
+    "HtmlInputElement",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Window",
+] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = [
+    "accessibility",
+    "embedded-sans",
+    "wgsl-compiler",
+] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+rune = { workspace = true, features = ["headless"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rune = { workspace = true, features = ["devtools"] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_arch = "wasm32"))))'.dependencies]
+rune = { workspace = true, features = ["x11"] }
+
+[[example]]
+name = "preview"
+path = "examples/preview.rs"
+required-features = ["tooling"]

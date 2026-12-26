@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>GoodMorning — Phase 0 Rune Web WASM Spike</title>
+  <!-- Preload first-frame WOFF2 font in parallel with gm_spike_bg.wasm -->
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/pixelify-sans.woff2" crossorigin />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --rune-sans: Inter, "Noto Sans CJK SC", system-ui, sans-serif;
+      --rune-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      --rune-selection: rgba(47, 112, 154, 0.25);
+      --rune-focus: #2f709a;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f3f8f9;
+      font-family: var(--rune-sans);
+    }
+    #spike-hud {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
+      z-index: 20;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(255, 254, 250, 0.92);
+      border: 1px solid #c5d7e6;
+      color: #1e3547;
+      font: 12px/1.4 var(--rune-mono);
+      box-shadow: 0 4px 14px rgba(30, 53, 71, 0.12);
+    }
+    #spike-hud button {
+      font: inherit;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid #c5d7e6;
+      background: #dfecf6;
+      color: #1e3547;
+      cursor: pointer;
+    }
+    #spike-banner {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: #9f2d2d;
+      color: #fff;
+      font: 600 13px/1.4 var(--rune-sans);
+    }
+  </style>
+</head>
+<body>
+  <div id="spike-banner" hidden role="alert"></div>
+
+  <!-- Minimal host-page bridge controls for binary upload & clipboard image paste smoke testing -->
+  <div id="spike-hud" aria-label="Phase 0 Web Bridge Controls">
+    <span id="spike-renderer">Renderer: WebGPU (auto CPU fallback)</span>
+    <span id="spike-upload-status"></span>
+    <input id="spike-file-input" type="file" accept="image/*" hidden />
+    <button id="spike-upload-btn" type="button">Upload File</button>
+  </div>
+
+  <script type="module">
+    // Append ?cpu=1 to force Rune's CPU renderer (CpuFirst::Only) for low-end / non-WebGPU testing.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('cpu') === '1') {
+      window.RUNE_CPU_FIRST = 'only';
+      document.getElementById('spike-renderer').textContent = 'Renderer: CPU-only (forced via ?cpu=1)';
+    }
+
+    const banner = document.getElementById('spike-banner');
+    const uploadStatus = document.getElementById('spike-upload-status');
+    const showBanner = (msg) => {
+      banner.textContent = msg;
+      banner.hidden = false;
+    };
+
+    window.addEventListener('runegpufallback', (event) => {
+      const { stage, reason } = event.detail || {};
+      document.getElementById('spike-renderer').textContent =
+        `Renderer: CPU fallback (${stage || 'init'}: ${reason || 'no WebGPU'})`;
+    });
+
+    window.addEventListener('runepanic', (event) => {
+      const { message, phase } = event.detail || {};
+      showBanner(`Rune panicked during ${phase || 'frame'}: ${message || 'unknown error'}`);
+    });
+
+    async function resolveCsrfToken() {
+      const meta = document.querySelector('meta[name="briefing-csrf"]');
+      if (meta && meta.content && meta.content.trim()) return meta.content.trim();
+      if (typeof window.__GM_CSRF__ === 'string' && window.__GM_CSRF__.trim()) {
+        return window.__GM_CSRF__.trim();
+      }
+      const res = await fetch('/api/ui/bootstrap', {
+        method: 'GET',
+        mode: 'same-origin',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error(`bootstrap HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || typeof data.csrf !== 'string' || !data.csrf) {
+        throw new Error('bootstrap response missing csrf');
+      }
+      window.__GM_CSRF__ = data.csrf;
+      return data.csrf;
+    }
+
+    function makeUploadId() {
+      if (crypto && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID().replaceAll('-', '').toLowerCase();
+      }
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    // Boot staged wasm-bindgen output produced by:
+    //   python3 rust/scripts/stage_web_spike.py --out rust/web-dist
+    async function boot() {
+      const mod = await import('./gm_spike.js');
+      await mod.default();
+      window.__gmSpikeBridge = mod;
+
+      async function handleUpload(file) {
+        const meta = mod.gm_bridge_describe_file(file);
+        uploadStatus.textContent = `Uploading ${file.name}…`;
+        try {
+          const csrf = await resolveCsrfToken();
+          const uploadId = makeUploadId();
+          const body = await mod.gm_bridge_upload_file(uploadId, file.name, csrf, file);
+          uploadStatus.textContent = `Uploaded ${file.name} (${uploadId.slice(0, 8)}…)`;
+          console.info('[gm_spike] uploaded:', meta, body);
+        } catch (err) {
+          uploadStatus.textContent = `Upload failed: ${err}`;
+          console.error('[gm_spike] upload failed:', err);
+        }
+      }
+
+      const fileInput = document.getElementById('spike-file-input');
+      const uploadBtn = document.getElementById('spike-upload-btn');
+      uploadBtn.addEventListener('click', () => fileInput.click());
+
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        await handleUpload(file);
+      });
+
+      window.addEventListener('paste', async (event) => {
+        const items = event.clipboardData && event.clipboardData.items;
+        if (!items) return;
+        for (const item of items) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              await handleUpload(file);
+            }
+          }
+        }
+      });
+    }
+
+    boot().catch((err) => {
+      console.error('[gm_spike] boot failed:', err);
+      showBanner(`Failed to boot gm_spike WASM: ${err}`);
+    });
+  </script>
+</body>
+</html>

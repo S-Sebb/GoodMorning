@@ -26,3 +26,8 @@ venv/
 *.key
 *.p12
 *.pfx
+
+# Rust / Rune build outputs
+/rust/target/
+/rust/**/target/
+/rust/web-dist/
