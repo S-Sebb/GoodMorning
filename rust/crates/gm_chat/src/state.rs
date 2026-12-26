@@ -1,0 +1,1699 @@
+//! State model and typed action boundary for Secretary Chat and Floating Quick Chat (`gm_chat`).
+
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gm_core::appearance::EditionKind;
+use gm_core::chat::{
+    ChatAttachment, ChatDetailResponse, ChatListResponse, ChatRefResponse, ChatRunState,
+    ChatUploadResponse, DEFAULT_CHAT_LIMIT, MAX_CHAT_LIMIT, PermissionDecision, QuestionField,
+    QuestionForm,
+};
+use gm_ui::assets::DeskVariant;
+use gm_ui::theme::Locale;
+use rune::{Image, TextEdit};
+use serde_json::Value;
+
+use crate::{is_valid_calendar_date, tr, tr_args};
+
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Generates a fresh 128-bit lowercase hexadecimal page token using OS-seeded `RandomState`
+/// entropy mixed with a monotonic counter (zero external crate dependencies; works on host,
+/// `wasm32`, and Android).
+pub fn generate_page_token() -> String {
+    let seq = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    h1.write_u64(0x9E37_79B9_7F4A_7C15);
+    let hi = h1.finish();
+
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(seq.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    h2.write_u64(hi.rotate_left(17));
+    let lo = h2.finish();
+
+    format!("{hi:016x}{lo:016x}")
+}
+
+/// Returns `true` for high-impact website settings that the GoodMorning server allows ONLY with
+/// explicit user tap confirmation (`tap: true`), matching `assets/web/chat-settings.js::TAP`.
+pub fn is_tap_only_setting(setting: &str) -> bool {
+    matches!(setting, "link_phone" | "unlink_phone" | "sign_out")
+}
+
+/// Maps a GoodMorning avatar ID (`"f1"`, `"f2"`, `"m1"`, `"m2"`) to its [`DeskVariant`].
+pub fn desk_variant_from_avatar_id(avatar: &str) -> DeskVariant {
+    match avatar {
+        "f2" => DeskVariant::F2,
+        "m1" => DeskVariant::M1,
+        "m2" => DeskVariant::M2,
+        _ => DeskVariant::Default,
+    }
+}
+
+/// Active turn / streaming / queue lifecycle state for the currently displayed conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ChatTurnStatus {
+    #[default]
+    Idle,
+    Running {
+        label: Option<String>,
+    },
+    Queued {
+        position: u32,
+        depth: u32,
+    },
+    Waiting {
+        label: Option<String>,
+    },
+    /// Delivery or run state is uncertain (`ChatRunState::Uncertain`): displayed calmly and blocks
+    /// duplicate sends until refreshed.
+    Uncertain {
+        label: Option<String>,
+    },
+    /// Secretary service is unavailable (`ChatRunState::Unavailable`): blocks sends.
+    Unavailable {
+        label: Option<String>,
+    },
+    Error(String),
+}
+
+impl ChatTurnStatus {
+    /// Derives a [`ChatTurnStatus`] from a server [`ChatDetailResponse`].
+    pub fn from_detail(detail: &ChatDetailResponse) -> Self {
+        let label = (!detail.label.trim().is_empty()).then(|| detail.label.clone());
+        match detail.state {
+            ChatRunState::Idle => Self::Idle,
+            ChatRunState::Starting | ChatRunState::Running => Self::Running { label },
+            ChatRunState::Waiting => Self::Waiting { label },
+            ChatRunState::Uncertain => Self::Uncertain { label },
+            ChatRunState::Unavailable => Self::Unavailable { label },
+            ChatRunState::Unknown => Self::Idle,
+        }
+    }
+
+    pub const fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+
+    pub const fn is_queued(&self) -> bool {
+        matches!(self, Self::Queued { .. })
+    }
+
+    pub const fn is_waiting(&self) -> bool {
+        matches!(self, Self::Waiting { .. })
+    }
+
+    pub const fn is_busy(&self) -> bool {
+        matches!(self, Self::Running { .. } | Self::Queued { .. })
+    }
+
+    /// Returns `true` when the conversation state blocks sending new messages (`Uncertain` or
+    /// `Unavailable`), matching `assets/web/chat.js::composeState`.
+    pub const fn blocks_send(&self) -> bool {
+        matches!(self, Self::Uncertain { .. } | Self::Unavailable { .. })
+    }
+}
+
+/// Upload lifecycle state for a pending composer attachment.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttachmentUploadState {
+    Uploading { progress: f32 },
+    Uploaded,
+    Failed(String),
+}
+
+/// One pending attachment staged inside the chat composer bar before sending.
+#[derive(Clone)]
+pub struct PendingAttachment {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: Option<String>,
+    pub state: AttachmentUploadState,
+    pub preview: Option<Image>,
+}
+
+impl std::fmt::Debug for PendingAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingAttachment")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("size", &self.size)
+            .field("mime", &self.mime)
+            .field("state", &self.state)
+            .field("has_preview", &self.preview.is_some())
+            .finish()
+    }
+}
+
+impl PendingAttachment {
+    pub fn from_upload(upload: &ChatUploadResponse) -> Self {
+        Self {
+            id: upload.id.clone(),
+            name: upload.name.clone(),
+            size: upload.size,
+            mime: upload.mime.clone(),
+            state: AttachmentUploadState::Uploaded,
+            preview: None,
+        }
+    }
+
+    pub fn is_uploaded(&self) -> bool {
+        matches!(self.state, AttachmentUploadState::Uploaded)
+    }
+
+    pub fn is_uploading(&self) -> bool {
+        matches!(self.state, AttachmentUploadState::Uploading { .. })
+    }
+}
+
+/// Saved per-conversation draft text and staged attachments preserved across chat switches.
+#[derive(Debug, Clone, Default)]
+pub struct ConversationDraft {
+    pub text: String,
+    pub attachments: Vec<PendingAttachment>,
+}
+
+/// Tracked HTTP 202 queued turn metadata so a stale `Idle` detail poll cannot silently wipe an
+/// active queued banner before delivery is observed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedTurn {
+    pub chat_id: String,
+    pub position: u32,
+    pub depth: u32,
+    pub baseline_message_count: usize,
+}
+
+/// Visual category for compact tool & activity status pills shown in the transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityKind {
+    Thinking,
+    Searching,
+    Calendar,
+    Tasks,
+    Settings,
+    Tool,
+}
+
+/// Compact collapsible tool/activity status pill displayed above or below active turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityPill {
+    pub id: String,
+    pub kind: ActivityKind,
+    pub label: String,
+    pub detail: Option<String>,
+    pub active: bool,
+}
+
+/// Resolved UI state for an interactive chat setting card (`/api/chats/<id>/settings/<seq>/claim`),
+/// mirroring `assets/web/chat-settings.js`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SettingClaimStatus {
+    /// Tap-only setting (`link_phone` / `unlink_phone` / `sign_out`) owned by this page whose turn
+    /// has finished and is awaiting the user's explicit button tap (`tap: true`).
+    #[default]
+    AwaitingTap,
+    /// Ordinary setting owned by this page whose turn has finished and is ready for automatic
+    /// `tap: false` claim.
+    PendingAutoClaim,
+    /// Originating turn has not yet reached `Idle`; card waits before enabling claim.
+    WaitingForReply,
+    /// Claim request is currently in flight.
+    Claiming,
+    /// Applied on this device or saved on the server.
+    Claimed(String),
+    /// Wire state `used` on another page (`"Handled on the page it was asked from."`).
+    UsedElsewhere,
+    /// Wire state `stale` or owned by a different page/session (`"Not changed..."`).
+    NotChanged,
+    /// Wire state `failed` or claim error.
+    Failed(String),
+}
+
+/// In-progress user draft answers for one interactive [`QuestionForm`], keyed by `request_id`.
+#[derive(Clone, Default)]
+pub struct FormDraft {
+    /// Selected option values keyed by `field.key` (single-select holds 0 or 1 item).
+    pub selected: BTreeMap<String, Vec<String>>,
+    /// Free-text or custom option inputs keyed by `field.key`.
+    pub custom_text: BTreeMap<String, TextEdit>,
+    /// Boolean switch values keyed by `field.key`.
+    pub booleans: BTreeMap<String, bool>,
+    /// Last client-side validation or server reply error message shown on the form card.
+    pub validation_error: Option<String>,
+    /// True while a form submission is in flight.
+    pub submitting: bool,
+}
+
+impl std::fmt::Debug for FormDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormDraft")
+            .field("selected", &self.selected)
+            .field(
+                "custom_text",
+                &self
+                    .custom_text
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.text.as_str()))
+                    .collect::<Vec<_>>(),
+            )
+            .field("booleans", &self.booleans)
+            .field("validation_error", &self.validation_error)
+            .field("submitting", &self.submitting)
+            .finish()
+    }
+}
+
+/// Returns `true` if `field` uses a schema type supported by the GoodMorning form renderer.
+pub fn is_supported_field(field: &QuestionField) -> bool {
+    field.options.is_some()
+        || matches!(
+            field.field_type.as_deref(),
+            Some("string" | "number" | "integer" | "boolean")
+        )
+}
+
+/// Compares two JSON values for `when` visibility conditions, matching JavaScript numeric
+/// equality (`5` == `5.0`).
+fn json_values_equal(a: &Value, b: &Value) -> bool {
+    if let (Some(fa), Some(fb)) = (a.as_f64(), b.as_f64()) {
+        return (fa - fb).abs() < 1e-9;
+    }
+    a == b
+}
+
+impl FormDraft {
+    /// Seeds draft defaults from a [`QuestionForm`] without clobbering existing user edits.
+    pub fn seed_defaults(&mut self, form: &QuestionForm) {
+        for field in &form.fields {
+            if field.options.is_some() {
+                if !self.selected.contains_key(&field.key) {
+                    let mut initial = Vec::new();
+                    if let Some(def) = &field.default {
+                        match def {
+                            Value::Array(arr) => {
+                                for v in arr {
+                                    if let Some(s) = v.as_str() {
+                                        initial.push(s.to_owned());
+                                    }
+                                }
+                            }
+                            Value::String(s) if !s.is_empty() => initial.push(s.clone()),
+                            _ => {}
+                        }
+                    }
+                    self.selected.insert(field.key.clone(), initial);
+                }
+                if field.custom && !self.custom_text.contains_key(&field.key) {
+                    self.custom_text
+                        .insert(field.key.clone(), TextEdit::new(""));
+                }
+            } else if field.field_type.as_deref() == Some("boolean") {
+                self.booleans.entry(field.key.clone()).or_insert_with(|| {
+                    field
+                        .default
+                        .as_ref()
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                });
+            } else if is_supported_field(field) {
+                self.custom_text
+                    .entry(field.key.clone())
+                    .or_insert_with(|| {
+                        let text = match &field.default {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(Value::Number(n)) => n.to_string(),
+                            _ => String::new(),
+                        };
+                        TextEdit::new(text)
+                    });
+            }
+        }
+    }
+
+    /// Returns whether `option_value` is effectively selected for `field`.
+    ///
+    /// For single-choice fields with `custom: true`, any non-empty custom text immediately
+    /// supersedes a preset selection (matching `assets/web/questions.js`).
+    pub fn is_option_selected(&self, field: &QuestionField, option_value: &str) -> bool {
+        if is_single_select(field)
+            && field.custom
+            && self
+                .custom_text
+                .get(&field.key)
+                .is_some_and(|e| !e.text.trim().is_empty())
+        {
+            return false;
+        }
+        self.selected
+            .get(&field.key)
+            .is_some_and(|vals| vals.iter().any(|v| v == option_value))
+    }
+
+    /// Toggles or selects an option according to single-select vs. multi-select rules.
+    pub fn toggle_option(&mut self, field: &QuestionField, option_value: &str) {
+        self.validation_error = None;
+        let single = is_single_select(field);
+        let entry = self.selected.entry(field.key.clone()).or_default();
+        if single {
+            if entry.len() == 1 && entry[0] == option_value && !field.required {
+                entry.clear();
+            } else {
+                entry.clear();
+                entry.push(option_value.to_owned());
+            }
+            if let Some(edit) = self.custom_text.get_mut(&field.key) {
+                *edit = TextEdit::new("");
+            }
+        } else if let Some(pos) = entry.iter().position(|v| v == option_value) {
+            entry.remove(pos);
+        } else {
+            entry.push(option_value.to_owned());
+        }
+    }
+
+    /// Evaluates the current draft value of one field (used for conditional `when` checks and
+    /// final answer serialization).
+    pub fn field_value(&self, field: &QuestionField) -> Option<Value> {
+        if !is_supported_field(field) {
+            return None;
+        }
+        if field.options.is_some() {
+            let single = is_single_select(field);
+            let custom_val = if field.custom {
+                self.custom_text
+                    .get(&field.key)
+                    .map(|e| e.text.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            let mut vals = if single && custom_val.is_some() {
+                Vec::new()
+            } else {
+                self.selected.get(&field.key).cloned().unwrap_or_default()
+            };
+            if let Some(cv) = custom_val {
+                vals.push(cv);
+            }
+            if field.field_type.as_deref() == Some("multiselect") {
+                Some(Value::Array(vals.into_iter().map(Value::String).collect()))
+            } else {
+                Some(Value::String(vals.into_iter().next().unwrap_or_default()))
+            }
+        } else if field.field_type.as_deref() == Some("boolean") {
+            Some(Value::Bool(
+                self.booleans.get(&field.key).copied().unwrap_or(false),
+            ))
+        } else if matches!(field.field_type.as_deref(), Some("number" | "integer")) {
+            let raw = self
+                .custom_text
+                .get(&field.key)
+                .map(|e| e.text.trim())
+                .unwrap_or("");
+            if raw.is_empty() {
+                None
+            } else if field.field_type.as_deref() == Some("integer") {
+                raw.parse::<i64>().ok().map(|n| Value::Number(n.into()))
+            } else {
+                raw.parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(Value::Number)
+            }
+        } else {
+            let text = self
+                .custom_text
+                .get(&field.key)
+                .map(|e| e.text.clone())
+                .unwrap_or_default();
+            Some(Value::String(text))
+        }
+    }
+
+    /// Evaluates whether `field` should be visible given `hidden` and `when` conditions.
+    pub fn is_field_visible(&self, form: &QuestionForm, field: &QuestionField) -> bool {
+        if field.hidden {
+            return false;
+        }
+        for cond in &field.when {
+            let other_val = form
+                .fields
+                .iter()
+                .find(|f| f.key == cond.key)
+                .and_then(|f| self.field_value(f));
+            let equal = other_val
+                .as_ref()
+                .is_some_and(|v| json_values_equal(v, &cond.value));
+            let satisfied = if cond.op == "eq" { equal } else { !equal };
+            if !satisfied {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns `true` if any visible field in `form` has an unsupported type.
+    pub fn has_unsupported_visible_field(&self, form: &QuestionForm) -> bool {
+        form.fields
+            .iter()
+            .any(|f| self.is_field_visible(form, f) && !is_supported_field(f))
+    }
+
+    /// Validates all visible fields and builds the serialized `answers` map for
+    /// [`ChatAction::SubmitFormReply`].
+    pub fn validate_and_build(
+        &self,
+        form: &QuestionForm,
+        locale: Locale,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        if self.has_unsupported_visible_field(form) {
+            return Err(tr(
+                locale,
+                "This question needs your administrator’s help. Your answers remain unchanged.",
+            ));
+        }
+
+        let mut answers = BTreeMap::new();
+        for field in &form.fields {
+            if !self.is_field_visible(form, field) {
+                continue;
+            }
+            let val = self.field_value(field);
+            if field.options.is_some() && field.field_type.as_deref() == Some("multiselect") {
+                let count = val.as_ref().and_then(Value::as_array).map_or(0, Vec::len);
+                let min = field.min_items.unwrap_or(usize::from(field.required));
+                let max = field.max_items.unwrap_or(usize::MAX);
+                if count < min || count > max {
+                    let min_s = min.to_string();
+                    let max_s = if max == usize::MAX {
+                        tr(locale, "all available")
+                    } else {
+                        max.to_string()
+                    };
+                    return Err(tr_args(
+                        locale,
+                        "Please select between {min} and {max} answers.",
+                        &[("min", &min_s), ("max", &max_s)],
+                    ));
+                }
+            } else if matches!(field.field_type.as_deref(), Some("number" | "integer")) {
+                let raw = self
+                    .custom_text
+                    .get(&field.key)
+                    .map(|e| e.text.trim())
+                    .unwrap_or("");
+                if raw.is_empty() {
+                    if field.required {
+                        return Err(tr(locale, "Please answer the required questions."));
+                    }
+                    continue;
+                }
+                let Some(num) = val.as_ref().and_then(Value::as_f64) else {
+                    return Err(tr(locale, "Please enter a valid number."));
+                };
+                if let Some(min) = field.minimum
+                    && num < min
+                {
+                    return Err(tr(locale, "Value is below the allowed minimum."));
+                }
+                if let Some(max) = field.maximum
+                    && num > max
+                {
+                    return Err(tr(locale, "Value exceeds the allowed maximum."));
+                }
+            } else if field.required {
+                let empty = match &val {
+                    None => true,
+                    Some(Value::String(s)) => s.trim().is_empty(),
+                    Some(Value::Array(a)) => a.is_empty(),
+                    _ => false,
+                };
+                if empty {
+                    return Err(tr(locale, "Please answer the required questions."));
+                }
+            }
+
+            if let Some(Value::String(s)) = &val {
+                let trimmed = s.trim();
+                if field.format.as_deref() == Some("date")
+                    && !trimmed.is_empty()
+                    && !is_valid_calendar_date(trimmed)
+                {
+                    return Err(locale
+                        .pick(
+                            "Please enter a valid date (YYYY-MM-DD).",
+                            "请输入有效日期（YYYY-MM-DD）。",
+                        )
+                        .to_owned());
+                }
+                // Blank optional text fields are valid even when `minLength` is set (HTML5 parity).
+                let char_len = trimmed.chars().count();
+                if let Some(min_len) = field.min_length
+                    && !trimmed.is_empty()
+                    && char_len < min_len
+                {
+                    return Err(tr(locale, "Answer is too short."));
+                }
+                if let Some(max_len) = field.max_length
+                    && char_len > max_len
+                {
+                    return Err(tr(locale, "Answer is too long."));
+                }
+            }
+
+            if let Some(v) = val {
+                answers.insert(field.key.clone(), v);
+            }
+        }
+        Ok(answers)
+    }
+}
+
+/// Returns `true` when an option-bearing field behaves as single-select (radio), matching
+/// `assets/web/questions.js`.
+pub fn is_single_select(field: &QuestionField) -> bool {
+    field.field_type.as_deref() != Some("multiselect") || field.max_items == Some(1)
+}
+
+/// Typed UI action boundary emitted by Secretary Chat and Floating Quick Chat views.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatAction {
+    SelectChat(String),
+    StartNewChat,
+    LoadOlderMessages {
+        chat_id: String,
+        limit: u32,
+    },
+    SendMessage {
+        chat_id: Option<String>,
+        text: String,
+        attachment_ids: Vec<String>,
+    },
+    SubmitFormReply {
+        chat_id: String,
+        request_id: String,
+        answers: BTreeMap<String, Value>,
+    },
+    SubmitPermissionReply {
+        chat_id: String,
+        request_id: String,
+        decision: PermissionDecision,
+    },
+    ClaimSetting {
+        chat_id: String,
+        seq: u64,
+        setting: String,
+        page: String,
+        tap: bool,
+    },
+    RequestFilePicker,
+    RemoveAttachment(String),
+    OpenExternalUrl(String),
+    CloseQuickChat,
+}
+
+/// Complete client-side UI state for both Full Secretary Chat (`/chat`) and Floating Quick Chat.
+pub struct ChatViewState {
+    pub list: ChatListResponse,
+    pub active_chat_id: Option<String>,
+    pub detail: Option<ChatDetailResponse>,
+    pub turn_status: ChatTurnStatus,
+    pub sending: bool,
+    pub has_more: bool,
+    pub loading_older: bool,
+    pub history_limit: u32,
+    pub composer: TextEdit,
+    pub pending_attachments: Vec<PendingAttachment>,
+    pub drafts: BTreeMap<Option<String>, ConversationDraft>,
+    pub form_drafts: BTreeMap<String, FormDraft>,
+    pub permission_submitting: BTreeSet<String>,
+    pub permission_errors: BTreeMap<String, String>,
+    pub setting_claims: BTreeMap<(String, u64), SettingClaimStatus>,
+    pub owned_turns: BTreeSet<String>,
+    pub page_token: String,
+    pub active_queued: Option<QueuedTurn>,
+    pub activities: Vec<ActivityPill>,
+    pub expanded_activities: BTreeSet<String>,
+    pub quick_chat_open: bool,
+    pub quick_chat_unread: bool,
+    pub starter_prompts: Vec<String>,
+    pub mobile_sidebar_open: bool,
+    pub desktop_sidebar_collapsed: bool,
+    pub custom_avatar_is_photo: bool,
+    pub custom_avatar_image: Option<Image>,
+    pub avatar_variant_images: HashMap<(DeskVariant, bool), Image>,
+    pub attachment_thumbnails: BTreeMap<String, Image>,
+    pub error_banner: Option<String>,
+    pub pending_actions: Vec<ChatAction>,
+    pub(crate) in_flight_send_chat: Option<Option<String>>,
+    pub(crate) empty_edit: TextEdit,
+}
+
+impl Default for ChatViewState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatViewState {
+    /// Creates a new [`ChatViewState`] with a randomly generated 128-bit hex per-page token.
+    pub fn new() -> Self {
+        Self::with_page_token(generate_page_token())
+    }
+
+    /// Creates a new [`ChatViewState`] with an explicit host-provided per-page token.
+    pub fn with_page_token(page_token: impl Into<String>) -> Self {
+        let token = page_token.into();
+        let page_token = if token.trim().is_empty() {
+            generate_page_token()
+        } else {
+            token
+        };
+        Self {
+            list: ChatListResponse {
+                default_mode: "secretary".to_owned(),
+                connected: true,
+                timezone: None,
+                theme: EditionKind::Gm,
+                secretary_name: None,
+                avatar: "f1".to_owned(),
+                avatars: Vec::new(),
+                chats: Vec::new(),
+            },
+            active_chat_id: None,
+            detail: None,
+            turn_status: ChatTurnStatus::Idle,
+            sending: false,
+            has_more: false,
+            loading_older: false,
+            history_limit: DEFAULT_CHAT_LIMIT,
+            composer: TextEdit::new(""),
+            pending_attachments: Vec::new(),
+            drafts: BTreeMap::new(),
+            form_drafts: BTreeMap::new(),
+            permission_submitting: BTreeSet::new(),
+            permission_errors: BTreeMap::new(),
+            setting_claims: BTreeMap::new(),
+            owned_turns: BTreeSet::new(),
+            page_token,
+            active_queued: None,
+            activities: Vec::new(),
+            expanded_activities: BTreeSet::new(),
+            quick_chat_open: false,
+            quick_chat_unread: false,
+            starter_prompts: Vec::new(),
+            mobile_sidebar_open: false,
+            desktop_sidebar_collapsed: false,
+            custom_avatar_is_photo: false,
+            custom_avatar_image: None,
+            avatar_variant_images: HashMap::new(),
+            attachment_thumbnails: BTreeMap::new(),
+            error_banner: None,
+            pending_actions: Vec::new(),
+            in_flight_send_chat: None,
+            empty_edit: TextEdit::new(""),
+        }
+    }
+
+    /// Records a typed [`ChatAction`] in the internal queue (for host consumers or tests).
+    pub fn push_action(&mut self, action: ChatAction) {
+        self.pending_actions.push(action);
+    }
+
+    /// Drains all queued [`ChatAction`]s in emission order.
+    pub fn take_actions(&mut self) -> Vec<ChatAction> {
+        std::mem::take(&mut self.pending_actions)
+    }
+
+    /// Records a turn ID originated by this page so settings emitted in that turn can be claimed.
+    pub fn remember_owned_turn(&mut self, turn_id: impl Into<String>) {
+        let id = turn_id.into();
+        if !id.is_empty() {
+            self.owned_turns.insert(id);
+        }
+    }
+
+    /// Saves the current conversation's draft text and staged attachments keyed by conversation ID.
+    pub fn save_current_draft(&mut self) {
+        let key = self.active_chat_id.clone();
+        if self.composer.text.is_empty() && self.pending_attachments.is_empty() {
+            self.drafts.remove(&key);
+        } else {
+            self.drafts.insert(
+                key,
+                ConversationDraft {
+                    text: self.composer.text.clone(),
+                    attachments: self.pending_attachments.clone(),
+                },
+            );
+        }
+    }
+
+    fn restore_draft(&mut self, key: &Option<String>) {
+        if let Some(saved) = self.drafts.get(key).cloned() {
+            self.composer = TextEdit::new(saved.text);
+            self.pending_attachments = saved.attachments;
+        } else {
+            self.composer = TextEdit::new("");
+            self.pending_attachments.clear();
+        }
+    }
+
+    /// Switches to an existing conversation, saving the previous conversation's draft/attachments,
+    /// clearing the previous transcript/cards while loading, and restoring the target's draft.
+    pub fn select_chat(&mut self, chat_id: impl Into<String>) {
+        let target_id = chat_id.into();
+        if self.active_chat_id.as_deref() == Some(target_id.as_str()) {
+            return;
+        }
+        self.save_current_draft();
+        self.active_chat_id = Some(target_id);
+        self.detail = None;
+        self.turn_status = ChatTurnStatus::Idle;
+        self.sending = false;
+        self.in_flight_send_chat = None;
+        self.has_more = false;
+        self.loading_older = false;
+        self.history_limit = DEFAULT_CHAT_LIMIT;
+        self.active_queued = None;
+        self.activities.clear();
+        self.expanded_activities.clear();
+        self.error_banner = None;
+        let key = self.active_chat_id.clone();
+        self.restore_draft(&key);
+    }
+
+    /// Starts a fresh empty conversation, saving the previous conversation's draft/attachments
+    /// and restoring any saved new-chat draft.
+    pub fn start_new_chat(&mut self) {
+        if self.active_chat_id.is_none() && self.detail.is_none() {
+            self.error_banner = None;
+            return;
+        }
+        self.save_current_draft();
+        self.active_chat_id = None;
+        self.detail = None;
+        self.turn_status = ChatTurnStatus::Idle;
+        self.sending = false;
+        self.in_flight_send_chat = None;
+        self.has_more = false;
+        self.loading_older = false;
+        self.history_limit = DEFAULT_CHAT_LIMIT;
+        self.active_queued = None;
+        self.activities.clear();
+        self.expanded_activities.clear();
+        self.error_banner = None;
+        self.restore_draft(&None);
+    }
+
+    /// Applies a `GET /api/chats` response.
+    pub fn apply_list(&mut self, list: ChatListResponse) {
+        self.custom_avatar_is_photo = list.avatar == "custom";
+        self.list = list;
+    }
+
+    /// Applies a `GET /api/chats/<id>` response ONLY when `detail.chat` matches the currently
+    /// selected `active_chat_id`, rejecting late responses from previously visited chats.
+    ///
+    /// Returns `true` if applied, or `false` if rejected as stale.
+    pub fn set_detail(&mut self, detail: ChatDetailResponse) -> bool {
+        if self.active_chat_id.as_deref() != Some(detail.chat.as_str()) {
+            return false;
+        }
+        self.apply_detail_unchecked(detail);
+        true
+    }
+
+    /// Convenience for initial hydration: selects `detail.chat` if no chat is active, then applies
+    /// `detail` (still rejecting if a different chat is already selected).
+    pub fn apply_detail(&mut self, detail: ChatDetailResponse) -> bool {
+        if self.active_chat_id.is_none() {
+            self.active_chat_id = Some(detail.chat.clone());
+        }
+        self.set_detail(detail)
+    }
+
+    fn apply_detail_unchecked(&mut self, detail: ChatDetailResponse) {
+        self.has_more = detail.history_limited;
+        self.loading_older = false;
+        if detail.messages.len() as u32 > self.history_limit {
+            self.history_limit = (detail.messages.len() as u32).min(MAX_CHAT_LIMIT);
+        }
+
+        // Preserve an active HTTP 202 queued banner until delivery is actually observed.
+        let keep_queued = if let Some(q) = &self.active_queued {
+            q.chat_id == detail.chat
+                && detail.state == ChatRunState::Idle
+                && detail.messages.len() <= q.baseline_message_count
+                && detail.forms.is_empty()
+                && detail.permissions.is_empty()
+        } else {
+            false
+        };
+
+        if keep_queued {
+            if let Some(q) = &self.active_queued {
+                self.turn_status = ChatTurnStatus::Queued {
+                    position: q.position,
+                    depth: q.depth,
+                };
+            }
+        } else {
+            if self
+                .active_queued
+                .as_ref()
+                .is_some_and(|q| q.chat_id == detail.chat)
+            {
+                self.active_queued = None;
+            }
+            self.turn_status = ChatTurnStatus::from_detail(&detail);
+        }
+
+        for form in &detail.forms {
+            self.form_drafts
+                .entry(form.id.clone())
+                .or_default()
+                .seed_defaults(form);
+        }
+        // Clear stale permission locks for requests no longer pending on the server.
+        let active_perm_ids: BTreeSet<&str> =
+            detail.permissions.iter().map(|p| p.id.as_str()).collect();
+        self.permission_submitting
+            .retain(|id| active_perm_ids.contains(id.as_str()));
+        self.permission_errors
+            .retain(|id, _| active_perm_ids.contains(id.as_str()));
+
+        self.detail = Some(detail);
+    }
+
+    /// Collects automatic `tap: false` [`ChatAction::ClaimSetting`] actions for ordinary settings
+    /// emitted by turns owned by this page once the active conversation reaches `Idle`, matching
+    /// `assets/web/chat-settings.js::update`.
+    pub fn pending_auto_claims(&mut self) -> Vec<ChatAction> {
+        let Some(detail) = self.detail.as_ref() else {
+            return Vec::new();
+        };
+        if detail.state != ChatRunState::Idle {
+            return Vec::new();
+        }
+        let chat_id = detail.chat.clone();
+        let mut out = Vec::new();
+        for msg in &detail.messages {
+            let Some(action) = msg.action.as_ref() else {
+                continue;
+            };
+            if action.target != "setting" || action.state.as_deref() != Some("open") {
+                continue;
+            }
+            let Some(setting) = action.setting.as_deref() else {
+                continue;
+            };
+            if is_tap_only_setting(setting) {
+                continue;
+            }
+            let Some(seq) = action.seq.filter(|&s| s > 0) else {
+                continue;
+            };
+            let is_owned = msg
+                .from_turn
+                .as_deref()
+                .is_some_and(|t| self.owned_turns.contains(t));
+            if !is_owned {
+                continue;
+            }
+            if self.setting_claims.contains_key(&(chat_id.clone(), seq)) {
+                continue;
+            }
+            self.setting_claims
+                .insert((chat_id.clone(), seq), SettingClaimStatus::Claiming);
+            out.push(ChatAction::ClaimSetting {
+                chat_id: chat_id.clone(),
+                seq,
+                setting: setting.to_owned(),
+                page: self.page_token.clone(),
+                tap: false,
+            });
+        }
+        out
+    }
+
+    /// Marks an in-flight setting claim as succeeded.
+    pub fn on_setting_claim_succeeded(&mut self, chat_id: &str, seq: u64, note: impl Into<String>) {
+        self.setting_claims.insert(
+            (chat_id.to_owned(), seq),
+            SettingClaimStatus::Claimed(note.into()),
+        );
+    }
+
+    /// Marks an in-flight setting claim as failed.
+    pub fn on_setting_claim_failed(&mut self, chat_id: &str, seq: u64, err: impl Into<String>) {
+        self.setting_claims.insert(
+            (chat_id.to_owned(), seq),
+            SettingClaimStatus::Failed(err.into()),
+        );
+    }
+
+    /// Completes a `POST /api/chats` or `POST /api/chats/<id>/messages` send (including HTTP 202
+    /// hosted gateway queued receipts), clearing the draft/attachments only now that the server
+    /// accepted the message.
+    pub fn on_send_succeeded(&mut self, receipt: &ChatRefResponse) {
+        self.sending = false;
+        self.error_banner = None;
+        let origin_key = self
+            .in_flight_send_chat
+            .take()
+            .unwrap_or_else(|| self.active_chat_id.clone());
+
+        if self.active_chat_id == origin_key {
+            self.composer = TextEdit::new("");
+            self.pending_attachments.retain(|a| !a.is_uploaded());
+        } else if let Some(saved) = self.drafts.get_mut(&origin_key) {
+            saved.text.clear();
+            saved.attachments.retain(|a| !a.is_uploaded());
+            if saved.text.is_empty() && saved.attachments.is_empty() {
+                self.drafts.remove(&origin_key);
+            }
+        }
+
+        // Only update the currently displayed chat's status if the user did not switch away.
+        let still_on_origin = self.active_chat_id == origin_key
+            || (origin_key.is_none() && self.active_chat_id.is_none());
+        if still_on_origin {
+            if !receipt.chat.is_empty() {
+                self.active_chat_id = Some(receipt.chat.clone());
+            }
+            if receipt.queued {
+                let pos = receipt.position.unwrap_or(1);
+                let depth = receipt.depth.unwrap_or(1);
+                let baseline = self.detail.as_ref().map_or(0, |d| d.messages.len());
+                self.active_queued = Some(QueuedTurn {
+                    chat_id: self.active_chat_id.clone().unwrap_or_default(),
+                    position: pos,
+                    depth,
+                    baseline_message_count: baseline,
+                });
+                self.turn_status = ChatTurnStatus::Queued {
+                    position: pos,
+                    depth,
+                };
+            } else {
+                self.active_queued = None;
+                self.turn_status = ChatTurnStatus::Running { label: None };
+            }
+        }
+    }
+
+    /// Alias kept for callers ingesting a send receipt directly.
+    pub fn apply_send_receipt(&mut self, receipt: &ChatRefResponse) {
+        self.on_send_succeeded(receipt);
+    }
+
+    /// Handles a failed send request: re-enables composer, preserves the user's draft text and
+    /// attachments intact, and displays the error message.
+    pub fn on_send_failed(&mut self, err: impl Into<String>) {
+        self.sending = false;
+        self.in_flight_send_chat = None;
+        self.error_banner = Some(err.into());
+    }
+
+    /// Clears any active queued override (for example, when `GET /api/queue` confirms dequeue).
+    pub fn clear_queued(&mut self) {
+        self.active_queued = None;
+        if self.turn_status.is_queued() {
+            self.turn_status = ChatTurnStatus::Running { label: None };
+        }
+    }
+
+    /// Handles a failed `LoadOlderMessages` fetch so the button re-enables cleanly.
+    pub fn on_load_older_failed(&mut self, err: impl Into<String>) {
+        self.loading_older = false;
+        self.error_banner = Some(err.into());
+    }
+
+    /// Handles a succeeded `SubmitFormReply` request.
+    pub fn on_form_reply_succeeded(&mut self, request_id: &str) {
+        self.form_drafts.remove(request_id);
+        if let Some(detail) = self.detail.as_mut() {
+            detail.forms.retain(|f| f.id != request_id);
+        }
+    }
+
+    /// Handles a failed `SubmitFormReply` request: unlocks the form and shows the error.
+    pub fn on_form_reply_failed(&mut self, request_id: &str, err: impl Into<String>) {
+        let draft = self.form_drafts.entry(request_id.to_owned()).or_default();
+        draft.submitting = false;
+        draft.validation_error = Some(err.into());
+    }
+
+    /// Handles a succeeded `SubmitPermissionReply` request.
+    pub fn on_permission_reply_succeeded(&mut self, request_id: &str) {
+        self.permission_submitting.remove(request_id);
+        self.permission_errors.remove(request_id);
+        if let Some(detail) = self.detail.as_mut() {
+            detail.permissions.retain(|p| p.id != request_id);
+        }
+    }
+
+    /// Handles a failed `SubmitPermissionReply` request: unlocks buttons and shows the error.
+    pub fn on_permission_reply_failed(&mut self, request_id: &str, err: impl Into<String>) {
+        self.permission_submitting.remove(request_id);
+        self.permission_errors
+            .insert(request_id.to_owned(), err.into());
+    }
+
+    /// Stages a newly picked attachment in `Uploading { progress: 0.0 }` state.
+    pub fn stage_upload(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        size: u64,
+        mime: Option<String>,
+        preview: Option<Image>,
+    ) {
+        self.pending_attachments.push(PendingAttachment {
+            id: id.into(),
+            name: name.into(),
+            size,
+            mime,
+            state: AttachmentUploadState::Uploading { progress: 0.0 },
+            preview,
+        });
+    }
+
+    /// Completes an in-flight upload ONLY if `upload.id` is still present and uploading in the
+    /// originating conversation's draft (never re-adding a removed upload!).
+    ///
+    /// Returns `true` if updated, or `false` if the user already removed the attachment.
+    pub fn on_upload_completed(
+        &mut self,
+        origin_chat_id: Option<&str>,
+        upload: &ChatUploadResponse,
+    ) -> bool {
+        let target_list = if self.active_chat_id.as_deref() == origin_chat_id {
+            Some(&mut self.pending_attachments)
+        } else {
+            self.drafts
+                .get_mut(&origin_chat_id.map(str::to_owned))
+                .map(|d| &mut d.attachments)
+        };
+        let Some(list) = target_list else {
+            return false;
+        };
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|a| a.id == upload.id && a.is_uploading())
+        {
+            existing.name = upload.name.clone();
+            existing.size = upload.size;
+            existing.mime = upload.mime.clone();
+            existing.state = AttachmentUploadState::Uploaded;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Convenience helper for pre-populating an uploaded attachment in fixtures/tests.
+    pub fn apply_upload_response(&mut self, upload: &ChatUploadResponse) {
+        if let Some(existing) = self
+            .pending_attachments
+            .iter_mut()
+            .find(|a| a.id == upload.id)
+        {
+            existing.name = upload.name.clone();
+            existing.size = upload.size;
+            existing.mime = upload.mime.clone();
+            existing.state = AttachmentUploadState::Uploaded;
+        } else {
+            self.pending_attachments
+                .push(PendingAttachment::from_upload(upload));
+        }
+    }
+
+    /// Removes a staged attachment by ID and returns true if one was removed.
+    pub fn remove_pending_attachment(&mut self, id: &str) -> bool {
+        let before = self.pending_attachments.len();
+        self.pending_attachments.retain(|a| a.id != id);
+        self.pending_attachments.len() < before
+    }
+
+    /// Returns the next `limit` page size up to [`MAX_CHAT_LIMIT`], or `None` once at the cap.
+    pub fn next_history_limit(&self) -> Option<u32> {
+        if self.history_limit >= MAX_CHAT_LIMIT {
+            return None;
+        }
+        Some(
+            self.history_limit
+                .saturating_add(DEFAULT_CHAT_LIMIT)
+                .min(MAX_CHAT_LIMIT),
+        )
+    }
+
+    /// Returns the display name of the secretary, falling back to a localized default.
+    pub fn secretary_display_name(&self, locale: Locale) -> String {
+        self.detail
+            .as_ref()
+            .and_then(|d| d.secretary_name.as_deref())
+            .or(self.list.secretary_name.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| tr(locale, "Your secretary"))
+    }
+
+    /// Returns the active conversation title, falling back to a localized default.
+    pub fn active_title(&self, locale: Locale) -> String {
+        if let Some(id) = self.active_chat_id.as_deref()
+            && let Some(summary) = self.list.chats.iter().find(|c| c.id == id)
+            && !summary.title.trim().is_empty()
+        {
+            return summary.title.clone();
+        }
+        if self.active_chat_id.is_some() {
+            tr(locale, "Conversation")
+        } else {
+            tr(locale, "New conversation")
+        }
+    }
+
+    /// Returns true if a pending permission request currently blocks composer submission.
+    pub fn has_pending_permission(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| !d.permissions.is_empty())
+    }
+
+    /// Returns true if any staged attachment is still uploading.
+    pub fn has_uploading_attachment(&self) -> bool {
+        self.pending_attachments
+            .iter()
+            .any(PendingAttachment::is_uploading)
+    }
+
+    /// Returns true if the composer currently has text or uploaded attachments and is allowed to send.
+    ///
+    /// Matches `assets/web/chat.js`: sending remains allowed while a reply is running (interrupting
+    /// cleanly on the server), and is blocked while another send is in-flight, offline, awaiting
+    /// permission, in `Uncertain`/`Unavailable` state, or while an attachment is still uploading.
+    pub fn can_send(&self) -> bool {
+        if !self.list.connected
+            || self.sending
+            || self.has_pending_permission()
+            || self.turn_status.blocks_send()
+            || self.has_uploading_attachment()
+        {
+            return false;
+        }
+        let has_text = !self.composer.text.trim().is_empty();
+        let has_uploaded = self
+            .pending_attachments
+            .iter()
+            .any(PendingAttachment::is_uploaded);
+        has_text || has_uploaded
+    }
+
+    /// Emits [`ChatAction::SendMessage`] without destructively wiping the draft; callers clear the
+    /// draft on [`Self::on_send_succeeded`] or recover cleanly on [`Self::on_send_failed`].
+    pub fn submit_composer(&mut self) -> Option<ChatAction> {
+        if !self.can_send() {
+            return None;
+        }
+        let text = self.composer.text.trim().to_owned();
+        let attachment_ids: Vec<String> = self
+            .pending_attachments
+            .iter()
+            .filter(|a| a.is_uploaded())
+            .map(|a| a.id.clone())
+            .collect();
+        if text.is_empty() && attachment_ids.is_empty() {
+            return None;
+        }
+        self.sending = true;
+        self.in_flight_send_chat = Some(self.active_chat_id.clone());
+        self.error_banner = None;
+        Some(ChatAction::SendMessage {
+            chat_id: self.active_chat_id.clone(),
+            text,
+            attachment_ids,
+        })
+    }
+
+    /// Returns the starter `ActionChip` prompts to display (using localized curated defaults when
+    /// `starter_prompts` is empty).
+    pub fn effective_starters(&self, locale: Locale) -> Vec<String> {
+        if !self.starter_prompts.is_empty() {
+            return self.starter_prompts.clone();
+        }
+        match locale {
+            Locale::En => vec![
+                "Plan my day".to_owned(),
+                "Add a quick to-do".to_owned(),
+                "Check tomorrow's schedule".to_owned(),
+                "Switch theme style".to_owned(),
+            ],
+            Locale::Zh => vec![
+                "帮我规划今天".to_owned(),
+                "记一条待办".to_owned(),
+                "看看明天的日程".to_owned(),
+                "切换主题样式".to_owned(),
+            ],
+        }
+    }
+
+    /// Returns the `TextEdit` reference for a form field's custom input (never panics).
+    pub fn form_text_edit(&self, request_id: &str, field_key: &str) -> &TextEdit {
+        self.form_drafts
+            .get(request_id)
+            .and_then(|d| d.custom_text.get(field_key))
+            .unwrap_or(&self.empty_edit)
+    }
+
+    /// Resolves the [`SettingClaimStatus`] for a setting action receipt using the exact
+    /// ownership, finished-turn, tap-only, and wire-state rules from `assets/web/chat-settings.js`.
+    pub fn resolve_setting_status(
+        &self,
+        chat_id: &str,
+        receipt: &gm_core::chat::ChatActionReceipt,
+        from_turn: Option<&str>,
+        conversation_finished: bool,
+    ) -> SettingClaimStatus {
+        let valid_seq = receipt.seq.filter(|&s| s > 0);
+        let setting = receipt.setting.as_deref().unwrap_or("setting");
+        if let Some(s) = valid_seq
+            && let Some(local) = self.setting_claims.get(&(chat_id.to_owned(), s))
+        {
+            return local.clone();
+        }
+        match receipt.state.as_deref() {
+            Some("saved") => SettingClaimStatus::Claimed("Done.".to_owned()),
+            Some("used") => {
+                if receipt.source.as_deref() == Some("widget") {
+                    SettingClaimStatus::Claimed("Done.".to_owned())
+                } else {
+                    SettingClaimStatus::UsedElsewhere
+                }
+            }
+            Some("applying") => SettingClaimStatus::Claiming,
+            Some("failed") => SettingClaimStatus::Failed(
+                "Couldn’t change it. Ask again here, or use the pop-up.".to_owned(),
+            ),
+            Some("stale") => SettingClaimStatus::NotChanged,
+            _ => {
+                let is_owned = from_turn.is_some_and(|t| self.owned_turns.contains(t));
+                if valid_seq.is_none() || !is_owned {
+                    return SettingClaimStatus::NotChanged;
+                }
+                if !conversation_finished {
+                    return SettingClaimStatus::WaitingForReply;
+                }
+                if is_tap_only_setting(setting) {
+                    SettingClaimStatus::AwaitingTap
+                } else {
+                    SettingClaimStatus::PendingAutoClaim
+                }
+            }
+        }
+    }
+
+    /// Registers a variant-specific secretary desk image (for `f1`/`f2`/`m1`/`m2` Day/Night).
+    pub fn register_avatar_variant_image(&mut self, avatar_id: &str, is_night: bool, img: Image) {
+        let variant = desk_variant_from_avatar_id(avatar_id);
+        self.avatar_variant_images.insert((variant, is_night), img);
+    }
+
+    /// Helper to attach an optional thumbnail preview image for a transcript [`ChatAttachment`].
+    pub fn register_attachment_thumbnail(&mut self, attachment_id: impl Into<String>, img: Image) {
+        self.attachment_thumbnails.insert(attachment_id.into(), img);
+    }
+
+    /// Returns the thumbnail [`Image`] for a transcript attachment, if loaded.
+    pub fn attachment_thumbnail(&self, att: &ChatAttachment) -> Option<&Image> {
+        if !att.is_image() {
+            return None;
+        }
+        self.attachment_thumbnails.get(&att.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm_core::chat::{
+        ChatActionReceipt, ChatMessage, ChatMessageKind, ChatMode, ChatRole, QuestionCondition,
+        QuestionOption,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn page_token_is_random_128_bit_hex() {
+        let a = generate_page_token();
+        let b = generate_page_token();
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn form_rules_numeric_when_optional_minlength_date_and_unsupported() {
+        let form = QuestionForm {
+            id: "frm_rules".into(),
+            title: Some("Rules".into()),
+            fields: vec![
+                QuestionField {
+                    key: "count".into(),
+                    field_type: Some("integer".into()),
+                    title: Some("Count".into()),
+                    description: None,
+                    placeholder: None,
+                    format: None,
+                    required: true,
+                    hidden: false,
+                    custom: false,
+                    custom_first: false,
+                    tidy: false,
+                    default: Some(json!(5)),
+                    min_items: None,
+                    max_items: None,
+                    min_length: None,
+                    max_length: None,
+                    minimum: Some(1.0),
+                    maximum: Some(10.0),
+                    options: None,
+                    when: Vec::new(),
+                },
+                QuestionField {
+                    key: "note".into(),
+                    field_type: Some("string".into()),
+                    title: Some("Optional note".into()),
+                    description: None,
+                    placeholder: None,
+                    format: None,
+                    required: false,
+                    hidden: false,
+                    custom: false,
+                    custom_first: false,
+                    tidy: false,
+                    default: None,
+                    min_items: None,
+                    max_items: None,
+                    min_length: Some(5),
+                    max_length: None,
+                    minimum: None,
+                    maximum: None,
+                    options: None,
+                    when: vec![QuestionCondition {
+                        key: "count".into(),
+                        op: "eq".into(),
+                        value: json!(5.0),
+                    }],
+                },
+                QuestionField {
+                    key: "when_date".into(),
+                    field_type: Some("string".into()),
+                    title: Some("Date".into()),
+                    description: None,
+                    placeholder: None,
+                    format: Some("date".into()),
+                    required: false,
+                    hidden: false,
+                    custom: false,
+                    custom_first: false,
+                    tidy: false,
+                    default: None,
+                    min_items: None,
+                    max_items: None,
+                    min_length: None,
+                    max_length: None,
+                    minimum: None,
+                    maximum: None,
+                    options: None,
+                    when: Vec::new(),
+                },
+            ],
+            setup: None,
+            checkin: false,
+            metadata: None,
+        };
+
+        let mut draft = FormDraft::default();
+        draft.seed_defaults(&form);
+        // Numeric `when` condition: integer 5 == float 5.0
+        assert!(draft.is_field_visible(&form, &form.fields[1]));
+        // Blank optional text field with minLength passes
+        assert!(draft.validate_and_build(&form, Locale::En).is_ok());
+
+        // Non-empty text shorter than minLength fails
+        draft
+            .custom_text
+            .insert("note".into(), TextEdit::new("abc"));
+        assert!(draft.validate_and_build(&form, Locale::En).is_err());
+        draft.custom_text.insert("note".into(), TextEdit::new(""));
+
+        // Invalid calendar date fails, valid ISO date passes
+        draft
+            .custom_text
+            .insert("when_date".into(), TextEdit::new("2026-02-30"));
+        assert!(draft.validate_and_build(&form, Locale::En).is_err());
+        draft
+            .custom_text
+            .insert("when_date".into(), TextEdit::new("2026-10-10"));
+        assert!(draft.validate_and_build(&form, Locale::En).is_ok());
+
+        // Unsupported field type disables form submission
+        let unsupported_form = QuestionForm {
+            id: "frm_bad".into(),
+            title: None,
+            fields: vec![QuestionField {
+                key: "mystery".into(),
+                field_type: Some("object".into()),
+                title: Some("Mystery".into()),
+                description: None,
+                placeholder: None,
+                format: None,
+                required: false,
+                hidden: false,
+                custom: false,
+                custom_first: false,
+                tidy: false,
+                default: None,
+                min_items: None,
+                max_items: None,
+                min_length: None,
+                max_length: None,
+                minimum: None,
+                maximum: None,
+                options: None,
+                when: Vec::new(),
+            }],
+            setup: None,
+            checkin: false,
+            metadata: None,
+        };
+        let d2 = FormDraft::default();
+        assert!(d2.has_unsupported_visible_field(&unsupported_form));
+        assert!(
+            d2.validate_and_build(&unsupported_form, Locale::En)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn single_select_custom_text_immediately_deselects_preset() {
+        let field = QuestionField {
+            key: "choice".into(),
+            field_type: Some("select".into()),
+            title: Some("Pick one".into()),
+            description: None,
+            placeholder: None,
+            format: None,
+            required: true,
+            hidden: false,
+            custom: true,
+            custom_first: false,
+            tidy: false,
+            default: Some(json!("a")),
+            min_items: None,
+            max_items: Some(1),
+            min_length: None,
+            max_length: None,
+            minimum: None,
+            maximum: None,
+            options: Some(vec![QuestionOption {
+                value: "a".into(),
+                label: "Option A".into(),
+                description: None,
+                group: None,
+                rest: false,
+            }]),
+            when: Vec::new(),
+        };
+        let mut draft = FormDraft::default();
+        draft.toggle_option(&field, "a");
+        assert!(draft.is_option_selected(&field, "a"));
+
+        draft
+            .custom_text
+            .insert("choice".into(), TextEdit::new("Custom value"));
+        assert!(!draft.is_option_selected(&field, "a"));
+        assert_eq!(draft.field_value(&field), Some(json!("Custom value")));
+    }
+
+    #[test]
+    fn per_chat_drafts_late_detail_rejection_and_removed_upload_safety() {
+        let mut st = ChatViewState::new();
+        st.select_chat("chat_a");
+        st.composer = TextEdit::new("Draft for A");
+        st.stage_upload("up_1", "a.txt", 10, Some("text/plain".into()), None);
+
+        // Switch to chat B -> saves A's draft, clears composer
+        st.select_chat("chat_b");
+        assert_eq!(st.composer.text, "");
+        assert!(st.pending_attachments.is_empty());
+
+        // Late detail for chat_a is rejected while chat_b is selected
+        let late_a = ChatDetailResponse {
+            chat: "chat_a".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Idle,
+            label: String::new(),
+            forms: Vec::new(),
+            permissions: Vec::new(),
+            language: None,
+            secretary_name: None,
+            unread: false,
+            reservation_required: None,
+            messages: Vec::new(),
+            action_history_unavailable: false,
+            history_limited: false,
+        };
+        assert!(!st.set_detail(late_a));
+        assert!(st.detail.is_none());
+
+        // Switch back to A -> restores A's draft and attachment
+        st.select_chat("chat_a");
+        assert_eq!(st.composer.text, "Draft for A");
+        assert_eq!(st.pending_attachments.len(), 1);
+
+        // Remove upload before completion -> late completion must NOT re-add it
+        assert!(st.remove_pending_attachment("up_1"));
+        assert!(!st.on_upload_completed(
+            Some("chat_a"),
+            &ChatUploadResponse {
+                id: "up_1".into(),
+                name: "a.txt".into(),
+                size: 10,
+                mime: Some("text/plain".into()),
+                removed: false,
+            }
+        ));
+        assert!(st.pending_attachments.is_empty());
+    }
+
+    #[test]
+    fn queued_202_persists_across_idle_poll_and_auto_claims_ordinary_settings() {
+        let mut st = ChatViewState::new();
+        st.select_chat("chat_q");
+        st.composer = TextEdit::new("Hello queued");
+        let _ = st.submit_composer().expect("send emitted");
+        // Draft stays intact until on_send_succeeded
+        assert_eq!(st.composer.text, "Hello queued");
+        assert!(st.sending);
+
+        st.on_send_succeeded(&ChatRefResponse {
+            chat: "chat_q".into(),
+            queued: true,
+            position: Some(1),
+            depth: Some(2),
+        });
+        assert!(!st.sending);
+        assert_eq!(st.composer.text, "");
+        assert_eq!(
+            st.turn_status,
+            ChatTurnStatus::Queued {
+                position: 1,
+                depth: 2
+            }
+        );
+
+        // Stale Idle detail with 0 messages must NOT clear the active queue banner
+        assert!(st.set_detail(ChatDetailResponse {
+            chat: "chat_q".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Idle,
+            label: String::new(),
+            forms: Vec::new(),
+            permissions: Vec::new(),
+            language: None,
+            secretary_name: None,
+            unread: false,
+            reservation_required: None,
+            messages: Vec::new(),
+            action_history_unavailable: false,
+            history_limited: false,
+        }));
+        assert_eq!(
+            st.turn_status,
+            ChatTurnStatus::Queued {
+                position: 1,
+                depth: 2
+            }
+        );
+
+        // Owned turn completes with ordinary `style` setting -> auto-claims with `tap: false`
+        st.remember_owned_turn("turn_owned");
+        assert!(st.set_detail(ChatDetailResponse {
+            chat: "chat_q".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Idle,
+            label: String::new(),
+            forms: Vec::new(),
+            permissions: Vec::new(),
+            language: None,
+            secretary_name: None,
+            unread: false,
+            reservation_required: None,
+            messages: vec![ChatMessage {
+                id: "s1".into(),
+                role: ChatRole::Assistant,
+                text: String::new(),
+                kind: Some(ChatMessageKind::Action),
+                language: None,
+                attachments: Vec::new(),
+                turn: None,
+                from_turn: Some("turn_owned".into()),
+                reason: None,
+                action: Some(ChatActionReceipt {
+                    operation: "updated".into(),
+                    target: "setting".into(),
+                    setting: Some("style".into()),
+                    value: Some(json!("pixel")),
+                    seq: Some(4),
+                    state: Some("open".into()),
+                    source: None,
+                    target_ref: None,
+                }),
+                at: None,
+            }],
+            action_history_unavailable: false,
+            history_limited: false,
+        }));
+        let auto = st.pending_auto_claims();
+        assert_eq!(
+            auto,
+            vec![ChatAction::ClaimSetting {
+                chat_id: "chat_q".into(),
+                seq: 4,
+                setting: "style".into(),
+                page: st.page_token.clone(),
+                tap: false,
+            }]
+        );
+        // Second call produces none (already Claiming)
+        assert!(st.pending_auto_claims().is_empty());
+    }
+}
