@@ -266,15 +266,15 @@ pub fn schedule_view<S: 'static>(
 
     let scroll = ThemedScrollPane::new("schedule-scroll", &t).build(centered_page);
 
-    // Full-bleed scenic canvas behind the scroll pane (warm parchment glow, morning clouds,
-    // starry cosmos, picnic gingham, or pixel grass block!).
-    let mut root = el()
-        .key("schedule-root")
-        .w_full()
-        .h_full()
-        .fill(t.canvas)
-        .child(SceneBackdrop::new(&t, assets).briefing_sky(false).build())
-        .child(scroll);
+    // Full-bleed scenic canvas behind the scroll pane (omitted when embedded inside `gm_app`'s
+    // single continuous backdrop so there is zero horizontal seam under the nav header).
+    let mut root = el().key("schedule-root").w_full().h_full();
+    if state.render_backdrop {
+        root = root
+            .fill(t.canvas)
+            .child(SceneBackdrop::new(&t, assets).briefing_sky(false).build());
+    }
+    root = root.child(scroll);
 
     // 6. Floating signature bottom-right portrait Quick Chat pill ("Ask Aria" / "问问小雅")
     if let Some(reg) = assets {

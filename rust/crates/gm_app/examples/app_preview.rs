@@ -362,7 +362,7 @@ fn state_about_me_starry_en() -> GoodMorningAppState {
     about.secretary.greeting =
         "Edit any line in place — changes save quietly without interrupting your day.".to_string();
     about.profile.secretary_name = "Aria".to_string();
-    about.profile.user_name = "Tony".to_string();
+    about.profile.user_name = "Sam".to_string();
     about.profile.city = "London, GB".to_string();
     about.profile.timezone = "Europe/London".to_string();
     about.profile.work_days = "Mon – Fri".to_string();

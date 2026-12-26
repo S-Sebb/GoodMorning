@@ -10,11 +10,11 @@ use gm_ui::assets::{self, AssetRegistry, DeskIcon};
 use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, TextInputBox, ThemedScrollPane,
+    Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, ThemedScrollPane,
     attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, col, el, row, spacer, text};
+use rune::{Cursor, El, col, el, row, spacer, text, text_input};
 
 use crate::state::GoodMorningAppState;
 use crate::{tr, tr_or};
@@ -71,21 +71,68 @@ pub fn location_modal(
         tr(locale, "Search")
     };
 
-    let search_input = TextInputBox::new(
-        "location-search-input",
-        &tr_or(locale, "Search city", "搜索城市"),
-        &tr_or(
-            locale,
-            "Search city, e.g. London or Tokyo",
-            "搜索城市，例如 London 或 上海",
-        ),
-        &state.location.query,
-        theme,
-    )
-    .build_with_submit(
-        |s: &mut GoodMorningAppState| &mut s.location.query,
-        |s: &mut GoodMorningAppState, _| s.submit_location_search(),
+    let placeholder = tr_or(
+        locale,
+        "Search city, e.g. London or Tokyo",
+        "搜索城市，例如 London 或 上海",
     );
+    let raw_input = text_input(&state.location.query, theme.font_body())
+        .key("location-search-input")
+        .label(tr_or(locale, "Search city", "搜索城市"))
+        .placeholder(placeholder, theme.placeholder)
+        .color(if state.location.saving {
+            theme.muted
+        } else {
+            theme.ink
+        })
+        .no_focus_ring()
+        .single_line()
+        .w_full()
+        .min_h(20.0)
+        .on_edit_opt(|s: &mut GoodMorningAppState| {
+            if s.location.saving {
+                return None;
+            }
+            let _ = s.location.sync_query_from_edit();
+            Some(&mut s.location.query)
+        })
+        .on_submit(|s: &mut GoodMorningAppState, _| s.submit_location_search());
+
+    let input_inner = row()
+        .key("input-content")
+        .w_full()
+        .items_center()
+        .child(raw_input);
+    let search_input = match theme.style {
+        StyleKind::Soft => row()
+            .w_full()
+            .min_h(40.0)
+            .items_center()
+            .px(12.0)
+            .py(8.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(theme.control_radius)
+            .focus_within_ring(2.0, 1.0, theme.focus_ring)
+            .child(input_inner),
+        StyleKind::Pixel => attach_notched_frame(
+            row()
+                .w_full()
+                .min_h(40.0)
+                .items_center()
+                .px(12.0 + theme.pixel_unit)
+                .py(7.0 + theme.pixel_unit),
+            theme.field,
+            theme.bevel_low,
+            theme.field,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            false,
+        )
+        .focus_within_ring(2.0, 1.0, theme.focus_ring)
+        .child(input_inner),
+    };
 
     let search_row = row()
         .key("location-search-row")
@@ -109,8 +156,8 @@ pub fn location_modal(
         .child(header_row)
         .child(search_row);
 
-    // Search results list
-    if !state.location.results.is_empty() {
+    // Search results list (only shown when matching the active input query)
+    if state.location.results_match_query() {
         let mut results_col = col().key("location-results-list").w_full().gap(6.0);
         for (idx, cand) in state.location.results.iter().enumerate() {
             let selected = state.location.selected_index == Some(idx);

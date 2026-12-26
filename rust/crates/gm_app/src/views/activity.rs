@@ -4,7 +4,7 @@
 //! cute `GenIcon::ActivityDesk` header, showing `/api/activity` items and `/api/queue` positions
 //! with jump & refresh actions.
 
-use gm_core::appearance::{AppRoute, Locale};
+use gm_core::appearance::Locale;
 use gm_ui::assets::{self, AssetRegistry, GenIcon};
 use gm_ui::theme::Theme;
 use gm_ui::widgets::{
@@ -131,12 +131,7 @@ pub fn activity_drawer(
                             .reduced_motion(reduced_motion)
                             .build(
                                 move |s: &mut GoodMorningAppState| {
-                                    s.close_overlay();
-                                    if let Some(route) = AppRoute::from_path(&url) {
-                                        s.navigate(route);
-                                    } else {
-                                        let _ = s.open_external_url(&url);
-                                    }
+                                    s.open_activity_url(&url);
                                 },
                             ),
                         ),
@@ -164,6 +159,7 @@ pub fn activity_drawer(
                 if let Some(ed) = q.edition {
                     meta.push(ed.label().to_string());
                 }
+                let q_owned = q.clone();
                 let q_row = row()
                     .key(format!("queue-item-{idx}"))
                     .w_full()
@@ -181,15 +177,33 @@ pub fn activity_drawer(
                             .build(),
                     )
                     .child(
-                        text(work_lbl)
-                            .font(theme.font_body_strong())
-                            .color(theme.ink),
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(work_lbl)
+                                    .font(theme.font_body_strong())
+                                    .color(theme.ink),
+                            )
+                            .child(
+                                text(meta.join(" · "))
+                                    .font(theme.font_caption())
+                                    .color(theme.muted),
+                            ),
                     )
-                    .child(spacer())
                     .child(
-                        text(meta.join(" · "))
-                            .font(theme.font_caption())
-                            .color(theme.muted),
+                        TactileButton::new(
+                            &format!("queue-open-{idx}"),
+                            &tr_or(locale, "Open", "打开"),
+                            theme,
+                            ui_locale,
+                        )
+                        .kind(ButtonKind::Compact)
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut GoodMorningAppState| {
+                            s.open_queue_item(&q_owned);
+                        }),
                     );
                 list_col = list_col.child(q_row);
             }

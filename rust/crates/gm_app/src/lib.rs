@@ -21,9 +21,9 @@ use rune::{AppSpec, Cx, El};
 pub use shell::{DESKTOP_NAV_BREAKPOINT, app_view};
 pub use state::{
     AboutMeEditSession, AboutMeFieldStatus, AboutMeViewState, ActiveOverlay, ActivityDrawerState,
-    AppCommand, AuthPromptKind, GoodMorningAppState, LettersViewState, LocationModalState,
-    MaintenanceOverlay, PatchNotesModalState, SettingsModalState, is_safe_auth_route,
-    is_safe_external_url,
+    AppCommand, AuthPromptKind, GoodMorningAppState, InAppActivityTarget, LettersViewState,
+    LocationModalState, MaintenanceOverlay, PatchNotesModalState, SettingsModalState,
+    is_safe_auth_route, is_safe_external_url,
 };
 
 /// Embedded `assets/web/patch-notes.json` used as the default release history before live fetches

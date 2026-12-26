@@ -16,7 +16,7 @@ use gm_core::bootstrap::{BootstrapResponse, ReleaseStatus};
 use gm_core::briefing::{EditionResponse, OfflineSnapshotResponse, PreviewResponse};
 use gm_core::chat::{ChatDetailResponse, ChatListResponse};
 use gm_core::client::ApiError;
-use gm_core::format::TemperatureUnit;
+use gm_core::format::{TemperatureUnit, validate_hex32_id, validate_iso_date};
 use gm_core::i18n::Translator;
 use gm_core::schedule::{
     ScheduleMode, ScheduleResponse, ScheduleTickRequest, ScheduleTickResponse,
@@ -59,14 +59,32 @@ pub fn bundled_patch_notes() -> &'static PatchNotesDocument {
 }
 
 // ---------------------------------------------------------------------------
-// Typed Outbound Command Boundary
+// Typed Outbound Command Boundary & In-App Activity Targets
 // ---------------------------------------------------------------------------
 
+/// Typed in-app destination parsed from `/api/activity` URLs or `/api/queue` items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InAppActivityTarget {
+    OpenChat {
+        chat_id: String,
+    },
+    OpenEdition {
+        date: Option<String>,
+        kind: EditionKind,
+    },
+    StartInitialize,
+    Route(AppRoute),
+}
+
 /// Typed commands emitted by [`GoodMorningAppState`] to its platform host (Web WASM / Android /
-/// Desktop / headless tests).
+/// Desktop / headless tests). Every user action maps 1:1 to a single authoritative command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppCommand {
     Navigate(AppRoute),
+    StartInitializeChat,
+    OpenChat {
+        chat_id: String,
+    },
     FetchBootstrap {
         page: Option<String>,
     },
@@ -107,7 +125,6 @@ pub enum AppCommand {
     SignOut,
     TogglePushNotifications(bool),
     Briefing(BriefingAction),
-    Schedule(ScheduleAction),
     Chat(ChatAction),
 }
 
@@ -182,18 +199,20 @@ pub enum AboutMeFieldStatus {
 }
 
 /// Active in-place editor session on `/about-me` (preserved across failed saves so unsaved edits
-/// are never lost).
+/// are never lost, and capturing `base_revision` at edit start for optimistic 409 safety).
 #[derive(Clone)]
 pub struct AboutMeEditSession {
     pub field: String,
+    pub original_value: String,
     pub text: TextEdit,
     pub multiline: bool,
     pub max_length: Option<usize>,
     pub requires_revision: bool,
+    /// Snapshot of `about_me.memory.revision` captured when this edit began so a background
+    /// refresh cannot silently advance the revision sent on Save.
+    pub base_revision: Option<i64>,
     pub selected_choice: String,
     pub selected_codes: BTreeSet<String>,
-    pub birthday_month: String,
-    pub birthday_day: String,
     pub status: AboutMeFieldStatus,
 }
 
@@ -204,6 +223,7 @@ impl std::fmt::Debug for AboutMeEditSession {
             .field("text", &self.text.text)
             .field("multiline", &self.multiline)
             .field("requires_revision", &self.requires_revision)
+            .field("base_revision", &self.base_revision)
             .field("selected_choice", &self.selected_choice)
             .field("selected_codes", &self.selected_codes)
             .field("status", &self.status)
@@ -218,6 +238,8 @@ pub struct AboutMeViewState {
     pub loading: bool,
     pub error: Option<String>,
     pub active_edit: Option<AboutMeEditSession>,
+    /// Unsaved drafts stashed when switching between fields before saving (`field -> draft`).
+    pub saved_drafts: BTreeMap<String, String>,
     pub field_feedback: BTreeMap<String, AboutMeFieldStatus>,
     pub extras_pending: BTreeSet<String>,
 }
@@ -229,7 +251,16 @@ impl AboutMeViewState {
         self.error = None;
     }
 
-    /// Starts editing a field in place without clobbering unrelated state.
+    /// Returns `true` when an in-place field save is currently in flight.
+    pub fn is_saving_edit(&self) -> bool {
+        self.active_edit
+            .as_ref()
+            .is_some_and(|e| matches!(e.status, AboutMeFieldStatus::Pending))
+    }
+
+    /// Starts editing a field in place without clobbering unrelated state or an in-flight save.
+    /// Captures `memory.revision` when `requires_revision` is true, and stashes any unsaved draft
+    /// from the previously open field so switching fields never loses user typing.
     pub fn begin_edit(
         &mut self,
         field: &str,
@@ -238,9 +269,26 @@ impl AboutMeViewState {
         max_length: Option<usize>,
         requires_revision: bool,
     ) {
+        if self.is_saving_edit() {
+            return;
+        }
+        // Preserve any unsaved text edit from the previously active field before switching.
+        if let Some(prev) = self.active_edit.take()
+            && prev.field != field
+            && prev.field != "gender"
+            && prev.field != "holiday_countries"
+            && prev.text.text != prev.original_value
+        {
+            self.saved_drafts.insert(prev.field, prev.text.text.clone());
+        }
+
+        let initial_text = self
+            .saved_drafts
+            .get(field)
+            .cloned()
+            .unwrap_or_else(|| current_value.to_string());
+
         let mut selected_codes = BTreeSet::new();
-        let mut birthday_month = String::new();
-        let mut birthday_day = String::new();
         if field == "holiday_countries" {
             for code in current_value
                 .split(',')
@@ -249,35 +297,40 @@ impl AboutMeViewState {
             {
                 selected_codes.insert(code.to_string());
             }
-        } else if field == "birthday"
-            && let Some((m, d)) = current_value.split_once('-')
-        {
-            birthday_month = m.trim().to_string();
-            birthday_day = d.trim().to_string();
         }
+        let base_revision = if requires_revision {
+            self.data.as_ref().map(|d| d.memory.revision)
+        } else {
+            None
+        };
         self.field_feedback.remove(field);
         self.active_edit = Some(AboutMeEditSession {
             field: field.to_string(),
-            text: TextEdit::new(current_value),
+            original_value: current_value.to_string(),
+            text: TextEdit::new(initial_text),
             multiline,
             max_length,
             requires_revision,
+            base_revision,
             selected_choice: current_value.to_string(),
             selected_codes,
-            birthday_month,
-            birthday_day,
             status: AboutMeFieldStatus::Idle,
         });
     }
 
     pub fn cancel_edit(&mut self) {
-        self.active_edit = None;
+        if self.is_saving_edit() {
+            return;
+        }
+        if let Some(prev) = self.active_edit.take() {
+            self.saved_drafts.remove(&prev.field);
+        }
     }
 
-    /// Builds a [`AboutMePatchRequest`] from the current `active_edit` session and marks it
-    /// `Pending`.
+    /// Builds an [`AboutMePatchRequest`] from the current `active_edit` session and marks it
+    /// `Pending`. Uses `edit.text` as the single source of truth for text/birthday fields and
+    /// sends the `base_revision` captured when editing began.
     pub fn build_active_patch(&mut self) -> Option<AboutMePatchRequest> {
-        let memory_rev = self.data.as_ref().map(|d| d.memory.revision);
         let edit = self.active_edit.as_mut()?;
         if matches!(edit.status, AboutMeFieldStatus::Pending) {
             return None;
@@ -295,17 +348,10 @@ impl AboutMeViewState {
                 }
             }
             "gender" => edit.selected_choice.clone(),
-            "birthday" => {
-                if !edit.birthday_month.is_empty() && !edit.birthday_day.is_empty() {
-                    format!("{}-{}", edit.birthday_month, edit.birthday_day)
-                } else {
-                    edit.text.text.trim().to_string()
-                }
-            }
             _ => edit.text.text.trim().to_string(),
         };
         let revision = if edit.requires_revision {
-            memory_rev
+            edit.base_revision
         } else {
             None
         };
@@ -324,6 +370,7 @@ impl AboutMeViewState {
     /// snapshot, clearing the active editor for that field, and showing warm save feedback.
     pub fn apply_saved(&mut self, resp: &AboutMePatchResponse, locale: Locale) {
         self.extras_pending.remove(&resp.field);
+        self.saved_drafts.remove(&resp.field);
         if let Some(data) = self.data.as_mut() {
             if let Some(rev) = resp.revision {
                 data.memory.revision = rev;
@@ -355,7 +402,7 @@ impl AboutMeViewState {
     }
 
     /// Applies a failed `POST /api/about-me` response while **preserving** the user's unsaved
-    /// draft inside `active_edit` so they can retry or refine it without retyping!
+    /// draft inside `active_edit` (and `saved_drafts`) so they can retry without retyping.
     pub fn apply_failed(&mut self, field: &str, error: impl Into<String>) {
         let msg = error.into();
         self.extras_pending.remove(field);
@@ -363,6 +410,8 @@ impl AboutMeViewState {
             && edit.field == field
         {
             edit.status = AboutMeFieldStatus::Failed(msg.clone());
+            self.saved_drafts
+                .insert(field.to_string(), edit.text.text.clone());
         }
         self.field_feedback
             .insert(field.to_string(), AboutMeFieldStatus::Failed(msg));
@@ -413,10 +462,10 @@ fn apply_field_value_to_about_me(data: &mut AboutMeResponse, field: &str, value:
         "industry" => data.profile.industry = value.to_string(),
         "project_scope" => data.profile.project_scope = value.to_string(),
         "knowledge_area" => data.profile.knowledge_area = value.to_string(),
-        "anime_updates" => data.extras.anime_updates.enabled = value == "on" || value == "true",
-        "game_sales" => data.extras.game_sales.enabled = value == "on" || value == "true",
-        "stock_report" => data.extras.stock_report.enabled = value == "on" || value == "true",
-        "weekly_letter" => data.extras.weekly_letter.enabled = value == "on" || value == "true",
+        "anime_updates" => data.extras.anime_updates.enabled = value == "true",
+        "game_sales" => data.extras.game_sales.enabled = value == "true",
+        "stock_report" => data.extras.stock_report.enabled = value == "true",
+        "weekly_letter" => data.extras.weekly_letter.enabled = value == "true",
         "holiday_countries" => {
             if value == "none" || value.trim().is_empty() {
                 data.calendar.holiday_countries.codes.clear();
@@ -492,6 +541,15 @@ impl ActivityDrawerState {
 pub struct LocationModalState {
     pub current: LocationSettings,
     pub query: TextEdit,
+    /// Last `query.text` observed by `sync_query_from_edit`, used to detect live typing through
+    /// Rune's `text_input` and immediately invalidate stale candidates/selections.
+    last_observed_query: String,
+    /// Trimmed query string that produced `self.results`.
+    results_for_query: Option<String>,
+    /// Monotonic revision bumped on every query change or explicit search to drop stale responses.
+    pub search_revision: u64,
+    /// Active in-flight `(revision, trimmed_query)` pair awaiting search results.
+    in_flight_search: Option<(u64, String)>,
     pub pending_debounce_query: Option<String>,
     pub debounce_remaining_ms: u32,
     pub results: Vec<LocationSearchResult>,
@@ -507,6 +565,10 @@ impl Default for LocationModalState {
         Self {
             current: LocationSettings::default(),
             query: TextEdit::new(""),
+            last_observed_query: String::new(),
+            results_for_query: None,
+            search_revision: 0,
+            in_flight_search: None,
             pending_debounce_query: None,
             debounce_remaining_ms: 0,
             results: Vec::new(),
@@ -524,6 +586,7 @@ impl std::fmt::Debug for LocationModalState {
         f.debug_struct("LocationModalState")
             .field("current", &self.current)
             .field("query", &self.query.text)
+            .field("search_revision", &self.search_revision)
             .field("pending_debounce_query", &self.pending_debounce_query)
             .field("debounce_remaining_ms", &self.debounce_remaining_ms)
             .field("results_len", &self.results.len())
@@ -537,20 +600,39 @@ impl std::fmt::Debug for LocationModalState {
 }
 
 impl LocationModalState {
-    /// Called whenever the location search text changes; arms the 350ms debounce timer when the
+    /// Detects any live edit applied to `self.query.text` by Rune's `text_input`, immediately
+    /// invalidating stale search results & candidate selection and re-arming the 350ms debounce.
+    pub fn sync_query_from_edit(&mut self) -> bool {
+        if self.query.text == self.last_observed_query {
+            return false;
+        }
+        self.on_query_changed();
+        true
+    }
+
+    /// Marks the current `self.query.text` as edited: clears stale results & selection, bumps
+    /// `search_revision` (invalidating any in-flight search), and arms the 350ms debounce when the
     /// trimmed query has at least 2 characters (matching `assets/web/location.js`).
     pub fn on_query_changed(&mut self) {
-        let trimmed = self.query.text.trim();
+        self.last_observed_query = self.query.text.clone();
+        let trimmed = self.query.text.trim().to_string();
         self.notice = None;
+        self.no_matches = false;
+        self.search_revision = self.search_revision.wrapping_add(1);
+        self.in_flight_search = None;
+        self.searching = false;
+
+        if self.results_for_query.as_deref() != Some(trimmed.as_str()) {
+            self.results.clear();
+            self.selected_index = None;
+            self.results_for_query = None;
+        }
+
         if trimmed.is_empty() {
             self.pending_debounce_query = None;
             self.debounce_remaining_ms = 0;
-            self.results.clear();
-            self.selected_index = None;
-            self.searching = false;
-            self.no_matches = false;
         } else if trimmed.chars().count() >= 2 {
-            self.pending_debounce_query = Some(trimmed.to_string());
+            self.pending_debounce_query = Some(trimmed);
             self.debounce_remaining_ms = LOCATION_DEBOUNCE_MS;
         } else {
             self.pending_debounce_query = None;
@@ -558,14 +640,18 @@ impl LocationModalState {
         }
     }
 
-    /// Advances the debounce countdown by `elapsed_ms`. Returns `Some(query)` when the timer
-    /// expires so the caller emits [`AppCommand::SearchLocation`].
+    /// Advances the debounce countdown by `elapsed_ms` (first syncing any pending live edit from
+    /// `self.query.text`). Returns `Some(query)` when the timer expires so the caller emits
+    /// [`AppCommand::SearchLocation`].
     pub fn tick_debounce(&mut self, elapsed_ms: u32) -> Option<String> {
+        let _ = self.sync_query_from_edit();
         let pending = self.pending_debounce_query.as_ref()?;
         if elapsed_ms >= self.debounce_remaining_ms {
             let query = pending.clone();
             self.pending_debounce_query = None;
             self.debounce_remaining_ms = 0;
+            self.search_revision = self.search_revision.wrapping_add(1);
+            self.in_flight_search = Some((self.search_revision, query.clone()));
             self.searching = true;
             self.no_matches = false;
             self.notice = None;
@@ -578,24 +664,70 @@ impl LocationModalState {
 
     /// Immediately dispatches a search for the current query, cancelling any pending debounce.
     pub fn trigger_search_now(&mut self) -> Option<String> {
+        let _ = self.sync_query_from_edit();
         self.pending_debounce_query = None;
         self.debounce_remaining_ms = 0;
         let q = self.query.text.trim().to_string();
         if q.is_empty() {
             self.results.clear();
             self.selected_index = None;
+            self.results_for_query = None;
+            self.in_flight_search = None;
             self.searching = false;
             self.no_matches = false;
             return None;
         }
+        self.search_revision = self.search_revision.wrapping_add(1);
+        self.in_flight_search = Some((self.search_revision, q.clone()));
         self.searching = true;
         self.no_matches = false;
         self.notice = None;
         Some(q)
     }
 
+    /// Returns `true` when `self.results` belong to the current trimmed `self.query.text`.
+    pub fn results_match_query(&self) -> bool {
+        !self.results.is_empty()
+            && self.results_for_query.as_deref() == Some(self.query.text.trim())
+    }
+
+    /// Applies search results only if they match the active in-flight search revision & query.
     pub fn apply_search_results(&mut self, resp: LocationSearchResponse) {
+        let _ = self.sync_query_from_edit();
+        let Some((rev, expected_query)) = self.in_flight_search.clone() else {
+            return;
+        };
+        if rev != self.search_revision || expected_query != self.query.text.trim() {
+            return;
+        }
+        self.in_flight_search = None;
         self.searching = false;
+        self.results_for_query = Some(expected_query);
+        self.results = resp.results;
+        self.selected_index = if self.results.is_empty() {
+            None
+        } else {
+            Some(0)
+        };
+        self.no_matches = self.results.is_empty();
+        self.notice = None;
+    }
+
+    /// Applies search results tagged with the originating `query`, dropping stale responses whose
+    /// query no longer matches the active input or in-flight search.
+    pub fn apply_search_results_for(&mut self, query: &str, resp: LocationSearchResponse) {
+        let _ = self.sync_query_from_edit();
+        if query.trim() != self.query.text.trim() {
+            return;
+        }
+        if let Some((rev, expected_query)) = self.in_flight_search.as_ref()
+            && (*rev != self.search_revision || expected_query != query.trim())
+        {
+            return;
+        }
+        self.in_flight_search = None;
+        self.searching = false;
+        self.results_for_query = Some(query.trim().to_string());
         self.results = resp.results;
         self.selected_index = if self.results.is_empty() {
             None
@@ -607,14 +739,26 @@ impl LocationModalState {
     }
 
     pub fn apply_search_error(&mut self, error: impl Into<String>) {
+        let _ = self.sync_query_from_edit();
+        let Some((rev, expected_query)) = self.in_flight_search.clone() else {
+            return;
+        };
+        if rev != self.search_revision || expected_query != self.query.text.trim() {
+            return;
+        }
+        self.in_flight_search = None;
         self.searching = false;
         self.results.clear();
         self.selected_index = None;
+        self.results_for_query = None;
         self.no_matches = false;
         self.notice = Some((error.into(), true));
     }
 
     pub fn selected_candidate(&self) -> Option<&LocationSearchResult> {
+        if !self.results_match_query() {
+            return None;
+        }
         let idx = self.selected_index?;
         self.results.get(idx)
     }
@@ -690,11 +834,16 @@ impl PatchNotesModalState {
     }
 }
 
-/// Settings & Appearance modal state.
+/// Settings & Appearance modal state tracking pending/confirmed/error states cleanly.
 #[derive(Debug, Clone, Default)]
 pub struct SettingsModalState {
     pub push_enabled: bool,
+    pub confirmed_push_enabled: bool,
+    pub push_pending: bool,
+    pub push_feedback: Option<(String, bool)>,
+    pub appearance_pending: bool,
     pub appearance_feedback: Option<(String, bool)>,
+    pub language_pending: bool,
     pub language_feedback: Option<(String, bool)>,
 }
 
@@ -706,15 +855,24 @@ pub struct SettingsModalState {
 pub struct GoodMorningAppState {
     pub bootstrap: Option<BootstrapResponse>,
     pub appearance: Appearance,
+    confirmed_appearance: Appearance,
     pub locale: Locale,
+    confirmed_locale: Locale,
     pub temp_unit: TemperatureUnit,
-    pub is_night: bool,
+    /// Account/clock day-vs-night theme (from bootstrap, schedule clock, or location save), kept
+    /// distinct from route-forced Morning (Day) / Evening (Night) briefing themes.
+    pub clock_is_night: bool,
     pub prefers_reduced_motion: bool,
     pub route: AppRoute,
     pub transition_dir: SlideDirection,
+    /// `true` while the user is actively completing first-time setup in `/chat?mode=initialize`
+    /// so mid-setup bootstrap refreshes do not kick them back to the Initialize welcome card.
+    pub initialize_chat_active: bool,
     pub morning: BriefingViewState,
     pub evening: BriefingViewState,
-    pub offline: BriefingViewState,
+    pub offline_morning: BriefingViewState,
+    pub offline_evening: BriefingViewState,
+    requested_offline_edition: Option<EditionKind>,
     pub schedule: ScheduleViewState,
     pub chat: ChatViewState,
     pub letters: LettersViewState,
@@ -739,11 +897,11 @@ impl Default for GoodMorningAppState {
 impl GoodMorningAppState {
     /// Creates a clean unified application state starting at `route`.
     pub fn new(route: AppRoute, appearance: Appearance, locale: Locale) -> Self {
-        let is_night = matches!(
+        let clock_is_night = matches!(
             route,
             AppRoute::Evening | AppRoute::Offline(EditionKind::Gn)
         );
-        let morning = BriefingViewState::waiting_room(
+        let mut morning = BriefingViewState::waiting_room(
             EditionKind::Gm,
             String::new(),
             None,
@@ -753,7 +911,9 @@ impl GoodMorningAppState {
             appearance,
             locale,
         );
-        let evening = BriefingViewState::waiting_room(
+        morning.render_backdrop = false;
+
+        let mut evening = BriefingViewState::waiting_room(
             EditionKind::Gn,
             String::new(),
             None,
@@ -763,7 +923,9 @@ impl GoodMorningAppState {
             appearance,
             locale,
         );
-        let offline = BriefingViewState::waiting_room(
+        evening.render_backdrop = false;
+
+        let mut offline_morning = BriefingViewState::waiting_room(
             EditionKind::Gm,
             String::new(),
             None,
@@ -773,21 +935,51 @@ impl GoodMorningAppState {
             appearance,
             locale,
         );
-        let schedule = ScheduleViewState::new(None, locale, appearance);
-        let chat = ChatViewState::new();
+        offline_morning.render_backdrop = false;
+
+        let mut offline_evening = BriefingViewState::waiting_room(
+            EditionKind::Gn,
+            String::new(),
+            None,
+            None,
+            None,
+            false,
+            appearance,
+            locale,
+        );
+        offline_evening.render_backdrop = false;
+
+        let mut schedule = ScheduleViewState::new(None, locale, appearance);
+        schedule.render_backdrop = false;
+        schedule.clock_theme = if clock_is_night {
+            EditionKind::Gn
+        } else {
+            EditionKind::Gm
+        };
+
+        let mut chat = ChatViewState::new();
+        chat.render_backdrop = false;
 
         Self {
             bootstrap: None,
             appearance,
+            confirmed_appearance: appearance,
             locale,
+            confirmed_locale: locale,
             temp_unit: TemperatureUnit::Celsius,
-            is_night,
+            clock_is_night,
             prefers_reduced_motion: false,
             route,
             transition_dir: SlideDirection::None,
+            initialize_chat_active: false,
             morning,
             evening,
-            offline,
+            offline_morning,
+            offline_evening,
+            requested_offline_edition: match route {
+                AppRoute::Offline(k) => Some(k),
+                _ => None,
+            },
             schedule,
             chat,
             letters: LettersViewState::default(),
@@ -819,15 +1011,37 @@ impl GoodMorningAppState {
         matches!(self.route, AppRoute::Offline(_))
     }
 
+    /// Returns the offline [`BriefingViewState`] for `kind`.
+    pub const fn offline_for(&self, kind: EditionKind) -> &BriefingViewState {
+        match kind {
+            EditionKind::Gm => &self.offline_morning,
+            EditionKind::Gn => &self.offline_evening,
+        }
+    }
+
+    /// Returns a mutable reference to the offline [`BriefingViewState`] for `kind`.
+    pub fn offline_for_mut(&mut self, kind: EditionKind) -> &mut BriefingViewState {
+        match kind {
+            EditionKind::Gm => &mut self.offline_morning,
+            EditionKind::Gn => &mut self.offline_evening,
+        }
+    }
+
+    /// Returns whether a global blocking modal (Maintenance 503 or Auth 401/403) is active.
+    pub const fn has_blocking_overlay(&self) -> bool {
+        self.maintenance.is_some() || self.auth_required.is_some()
+    }
+
     /// Returns the effective night flag for the active route:
     /// - `Morning` & `Offline(Gm)` always resolve Day themes,
     /// - `Evening` & `Offline(Gn)` always resolve Night themes,
-    /// - All other routes follow `self.is_night` (synced from bootstrap / clock / live preview).
+    /// - All other routes (`Schedule`, `Chat`, `Letters`, `AboutMe`, `Initialize`) follow
+    ///   `self.clock_is_night` consistently without being clobbered by visiting Morning/Evening.
     pub const fn effective_is_night(&self) -> bool {
         match self.route {
             AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => false,
             AppRoute::Evening | AppRoute::Offline(EditionKind::Gn) => true,
-            _ => self.is_night,
+            _ => self.clock_is_night,
         }
     }
 
@@ -865,7 +1079,7 @@ impl GoodMorningAppState {
     /// Returns whether Quick Chat is currently open (including an immediately clicked Schedule
     /// pill that queued [`ScheduleAction::OpenQuickChat`] in the current frame).
     pub fn is_quick_chat_open(&self) -> bool {
-        if self.is_offline_route() || self.route == AppRoute::Chat {
+        if self.is_offline_route() || self.route == AppRoute::Chat || self.has_blocking_overlay() {
             return false;
         }
         self.chat.quick_chat_open
@@ -878,7 +1092,7 @@ impl GoodMorningAppState {
 
     /// Opens the shared Floating Quick Chat drawer, optionally prefilling the composer prompt.
     pub fn open_quick_chat(&mut self, prompt: Option<String>) {
-        if self.is_offline_route() {
+        if self.is_offline_route() || self.has_blocking_overlay() {
             return;
         }
         self.overlay = ActiveOverlay::None;
@@ -889,13 +1103,14 @@ impl GoodMorningAppState {
         }
     }
 
-    /// Closes the shared Floating Quick Chat drawer (and clears any pending Schedule open trigger).
+    /// Closes the shared Floating Quick Chat drawer (and converts any non-QuickChat pending
+    /// schedule actions cleanly into authoritative commands).
     pub fn close_quick_chat(&mut self) {
         self.chat.quick_chat_open = false;
         let drained = self.schedule.drain_actions();
         for action in drained {
             if !matches!(action, ScheduleAction::OpenQuickChat { .. }) {
-                self.pending_commands.push(AppCommand::Schedule(action));
+                self.push_schedule_action_command(action);
             }
         }
     }
@@ -910,51 +1125,47 @@ impl GoodMorningAppState {
         &self.pending_commands
     }
 
+    /// Maps a single [`ScheduleAction`] to its ONE authoritative [`AppCommand`] (never emitting
+    /// duplicate commands).
+    fn push_schedule_action_command(&mut self, action: ScheduleAction) {
+        match action {
+            ScheduleAction::OpenQuickChat { prompt } => {
+                self.open_quick_chat(prompt);
+            }
+            ScheduleAction::SubmitTick(req) => {
+                self.pending_commands
+                    .push(AppCommand::SubmitScheduleTick(req));
+            }
+            ScheduleAction::SetMode(mode) => {
+                let offset = self.schedule.schedule.as_ref().map_or(0, |s| s.offset);
+                self.pending_commands
+                    .push(AppCommand::FetchSchedule { mode, offset });
+            }
+            ScheduleAction::NavigateOffset(offset) => {
+                let mode = self.schedule.requested_mode();
+                self.pending_commands
+                    .push(AppCommand::FetchSchedule { mode, offset });
+            }
+            ScheduleAction::JumpToday => {
+                let mode = self.schedule.requested_mode();
+                self.pending_commands
+                    .push(AppCommand::FetchSchedule { mode, offset: 0 });
+            }
+            ScheduleAction::Refresh => {
+                let mode = self.schedule.requested_mode();
+                let offset = self.schedule.schedule.as_ref().map_or(0, |s| s.offset);
+                self.pending_commands
+                    .push(AppCommand::FetchSchedule { mode, offset });
+            }
+        }
+    }
+
     /// Drains all queued [`AppCommand`]s (including any pending actions from `schedule` and `chat`)
-    /// in emission order.
+    /// in emission order. Every user operation emits strictly ONE authoritative command.
     pub fn drain_commands(&mut self) -> Vec<AppCommand> {
         let sched_actions = self.schedule.drain_actions();
         for action in sched_actions {
-            match action {
-                ScheduleAction::OpenQuickChat { prompt } => {
-                    self.open_quick_chat(prompt);
-                }
-                ScheduleAction::SubmitTick(req) => {
-                    self.pending_commands
-                        .push(AppCommand::SubmitScheduleTick(req.clone()));
-                    self.pending_commands
-                        .push(AppCommand::Schedule(ScheduleAction::SubmitTick(req)));
-                }
-                ScheduleAction::SetMode(mode) => {
-                    let offset = self.schedule.schedule.as_ref().map_or(0, |s| s.offset);
-                    self.pending_commands
-                        .push(AppCommand::FetchSchedule { mode, offset });
-                    self.pending_commands
-                        .push(AppCommand::Schedule(ScheduleAction::SetMode(mode)));
-                }
-                ScheduleAction::NavigateOffset(offset) => {
-                    let mode = self.schedule.requested_mode();
-                    self.pending_commands
-                        .push(AppCommand::FetchSchedule { mode, offset });
-                    self.pending_commands
-                        .push(AppCommand::Schedule(ScheduleAction::NavigateOffset(offset)));
-                }
-                ScheduleAction::JumpToday => {
-                    let mode = self.schedule.requested_mode();
-                    self.pending_commands
-                        .push(AppCommand::FetchSchedule { mode, offset: 0 });
-                    self.pending_commands
-                        .push(AppCommand::Schedule(ScheduleAction::JumpToday));
-                }
-                ScheduleAction::Refresh => {
-                    let mode = self.schedule.requested_mode();
-                    let offset = self.schedule.schedule.as_ref().map_or(0, |s| s.offset);
-                    self.pending_commands
-                        .push(AppCommand::FetchSchedule { mode, offset });
-                    self.pending_commands
-                        .push(AppCommand::Schedule(ScheduleAction::Refresh));
-                }
-            }
+            self.push_schedule_action_command(action);
         }
 
         let chat_actions = self.chat.take_actions();
@@ -973,7 +1184,7 @@ impl GoodMorningAppState {
     }
 
     /// Handles a [`BriefingAction`] emitted by `gm_briefing`, coordinating navigation, Quick Chat,
-    /// external URL validation, and forwarding to the host command queue.
+    /// external URL validation, and single-command forwarding to the host queue.
     pub fn handle_briefing_action(&mut self, action: BriefingAction) {
         match action {
             BriefingAction::OpenQuickChat { prompt } => {
@@ -987,22 +1198,13 @@ impl GoodMorningAppState {
             }
             BriefingAction::SelectWeekDay { date, kind } => {
                 self.pending_commands.push(AppCommand::FetchEdition {
-                    date: Some(date.clone()),
+                    date: Some(date),
                     kind,
                 });
-                self.pending_commands
-                    .push(AppCommand::Briefing(BriefingAction::SelectWeekDay {
-                        date,
-                        kind,
-                    }));
             }
             BriefingAction::Reload { kind, date } => {
-                self.pending_commands.push(AppCommand::FetchEdition {
-                    date: date.clone(),
-                    kind,
-                });
                 self.pending_commands
-                    .push(AppCommand::Briefing(BriefingAction::Reload { kind, date }));
+                    .push(AppCommand::FetchEdition { date, kind });
             }
             other => {
                 self.pending_commands.push(AppCommand::Briefing(other));
@@ -1028,42 +1230,222 @@ impl GoodMorningAppState {
     }
 
     // -----------------------------------------------------------------------
-    // Navigation & Live Appearance / Language Updates
+    // Activity & Queue In-App Link Parsing & Navigation
     // -----------------------------------------------------------------------
 
+    /// Parses an activity URL (root-relative or matching a hosted origin in
+    /// `bootstrap.gateway.hosts`, rejecting embedded credentials) into a typed in-app target.
+    pub fn parse_in_app_activity_target(&self, raw_url: &str) -> Option<InAppActivityTarget> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty()
+            || trimmed
+                .bytes()
+                .any(|b| b <= 0x20 || b == 0x7f || b == b'\\' || b == b'<' || b == b'>')
+        {
+            return None;
+        }
+
+        let path_and_query = if trimmed.starts_with('/') {
+            // Reject protocol-relative `//host/...` URLs.
+            if trimmed.starts_with("//") {
+                return None;
+            }
+            trimmed
+        } else {
+            // Accept absolute http(s) URLs ONLY when their origin matches `bootstrap.gateway.hosts`
+            // (and with zero embedded credentials).
+            let rest = trimmed
+                .strip_prefix("https://")
+                .or_else(|| trimmed.strip_prefix("http://"))?;
+            let (authority, tail) = match rest.find(['/', '?', '#']) {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, "/"),
+            };
+            if authority.is_empty() || authority.contains('@') {
+                return None;
+            }
+            let scheme = if trimmed.starts_with("https://") {
+                "https"
+            } else {
+                "http"
+            };
+            let full_origin = format!("{scheme}://{authority}");
+            let host_only = authority.split(':').next().unwrap_or("");
+            let known_host = self.bootstrap.as_ref().is_some_and(|bs| {
+                bs.gateway.hosts.iter().any(|h| {
+                    let h = h.trim().trim_end_matches('/');
+                    h.eq_ignore_ascii_case(&full_origin)
+                        || h.eq_ignore_ascii_case(authority)
+                        || h.eq_ignore_ascii_case(host_only)
+                })
+            });
+            if !known_host {
+                return None;
+            }
+            if tail.starts_with('/') { tail } else { "/" }
+        };
+
+        // Strip any `#fragment`
+        let path_and_query = path_and_query
+            .split_once('#')
+            .map_or(path_and_query, |(p, _)| p);
+        let (path, query) = match path_and_query.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (path_and_query, None),
+        };
+        let clean = path.strip_suffix(".html").unwrap_or(path);
+
+        if clean == "/chat" {
+            if let Some(q) = query {
+                for pair in q.split('&') {
+                    if pair == "mode=initialize" {
+                        return Some(InAppActivityTarget::StartInitialize);
+                    }
+                    if let Some(id) = pair.strip_prefix("id=")
+                        && validate_hex32_id(id, "chat_id").is_ok()
+                    {
+                        return Some(InAppActivityTarget::OpenChat {
+                            chat_id: id.to_string(),
+                        });
+                    }
+                }
+            }
+            return Some(InAppActivityTarget::Route(AppRoute::Chat));
+        }
+
+        if let Some(rest) = clean.strip_prefix("/d/")
+            && let Some((date, edition_str)) = rest.split_once('/')
+            && validate_iso_date(date).is_ok()
+        {
+            let kind = match edition_str {
+                "gm" => Some(EditionKind::Gm),
+                "gn" => Some(EditionKind::Gn),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                return Some(InAppActivityTarget::OpenEdition {
+                    date: Some(date.to_string()),
+                    kind,
+                });
+            }
+        }
+
+        AppRoute::from_path(path_and_query).map(InAppActivityTarget::Route)
+    }
+
+    /// Jumps to an activity item's target inside the app, never downgrading GoodMorning's own
+    /// origins or relative paths to `OpenExternalUrl`.
+    pub fn open_activity_url(&mut self, raw_url: &str) {
+        self.close_overlay();
+        if let Some(target) = self.parse_in_app_activity_target(raw_url) {
+            self.apply_activity_target(target);
+        }
+    }
+
+    /// Jumps directly to a queued item from `/api/queue`.
+    pub fn open_queue_item(&mut self, item: &QueueItem) {
+        self.close_overlay();
+        if let Some(chat_id) = item
+            .chat
+            .as_deref()
+            .filter(|id| validate_hex32_id(id, "chat_id").is_ok())
+        {
+            self.apply_activity_target(InAppActivityTarget::OpenChat {
+                chat_id: chat_id.to_string(),
+            });
+            return;
+        }
+        if let Some(kind) = item.edition {
+            let date = item
+                .date
+                .as_deref()
+                .filter(|d| validate_iso_date(d).is_ok())
+                .map(str::to_string);
+            self.apply_activity_target(InAppActivityTarget::OpenEdition { date, kind });
+            return;
+        }
+        match item.work.as_str() {
+            "initialize" => self.apply_activity_target(InAppActivityTarget::StartInitialize),
+            "gm" => self.apply_activity_target(InAppActivityTarget::OpenEdition {
+                date: item.date.clone(),
+                kind: EditionKind::Gm,
+            }),
+            "gn" => self.apply_activity_target(InAppActivityTarget::OpenEdition {
+                date: item.date.clone(),
+                kind: EditionKind::Gn,
+            }),
+            _ => self.apply_activity_target(InAppActivityTarget::Route(AppRoute::Chat)),
+        }
+    }
+
+    fn apply_activity_target(&mut self, target: InAppActivityTarget) {
+        match target {
+            InAppActivityTarget::OpenChat { chat_id } => {
+                self.set_route_internal(AppRoute::Chat);
+                self.chat.select_chat(&chat_id);
+                self.pending_commands.push(AppCommand::OpenChat { chat_id });
+            }
+            InAppActivityTarget::OpenEdition { date, kind } => {
+                let route = match kind {
+                    EditionKind::Gm => AppRoute::Morning,
+                    EditionKind::Gn => AppRoute::Evening,
+                };
+                self.set_route_internal(route);
+                self.pending_commands
+                    .push(AppCommand::FetchEdition { date, kind });
+            }
+            InAppActivityTarget::StartInitialize => {
+                self.start_initialize_chat();
+            }
+            InAppActivityTarget::Route(route) => {
+                self.navigate(route);
+            }
+        }
+    }
+
+    /// Starts the first-time setup conversation (`/chat?mode=initialize`), preserving the open
+    /// setup chat across mid-setup bootstrap refreshes until `bootstrap.initialized == true`.
+    pub fn start_initialize_chat(&mut self) {
+        self.initialize_chat_active = true;
+        self.set_route_internal(AppRoute::Chat);
+        self.pending_commands.push(AppCommand::StartInitializeChat);
+    }
+
+    // -----------------------------------------------------------------------
+    // Navigation & Live Appearance / Language / Temperature Updates
+    // -----------------------------------------------------------------------
+
+    fn set_route_internal(&mut self, route: AppRoute) {
+        if self.route != route {
+            let prev_rank = route_order(self.route);
+            let next_rank = route_order(route);
+            self.transition_dir = if next_rank > prev_rank {
+                SlideDirection::Left
+            } else if next_rank < prev_rank {
+                SlideDirection::Right
+            } else {
+                SlideDirection::Up
+            };
+            self.route = route;
+        }
+        self.overlay = ActiveOverlay::None;
+        if matches!(route, AppRoute::Chat | AppRoute::Offline(_)) {
+            self.chat.quick_chat_open = false;
+        }
+        if let AppRoute::Offline(kind) = route {
+            self.requested_offline_edition = Some(kind);
+        }
+    }
+
     /// Switches to `route` with directional [`SlideDirection`] computed from route order so
-    /// [`gm_ui::motion::screen_enter`] slides solidly without ghosting.
+    /// [`gm_ui::motion::screen_enter`] slides solidly without ghosting. Does NOT overwrite
+    /// `self.clock_is_night` when visiting Morning or Evening briefings.
     pub fn navigate(&mut self, route: AppRoute) {
         if self.route == route {
             self.overlay = ActiveOverlay::None;
             return;
         }
-        let prev_rank = route_order(self.route);
-        let next_rank = route_order(route);
-        self.transition_dir = if next_rank > prev_rank {
-            SlideDirection::Left
-        } else if next_rank < prev_rank {
-            SlideDirection::Right
-        } else {
-            SlideDirection::Up
-        };
-        self.route = route;
-        self.overlay = ActiveOverlay::None;
-
-        if matches!(route, AppRoute::Chat | AppRoute::Offline(_)) {
-            self.chat.quick_chat_open = false;
-        }
-
-        // Keep night flag aligned when switching explicitly to Morning or Evening.
-        match route {
-            AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => {
-                self.is_night = false;
-            }
-            AppRoute::Evening | AppRoute::Offline(EditionKind::Gn) => {
-                self.is_night = true;
-            }
-            _ => {}
-        }
+        self.set_route_internal(route);
 
         self.pending_commands.push(AppCommand::Navigate(route));
         match route {
@@ -1084,6 +1466,7 @@ impl GoodMorningAppState {
                 }
             }
             AppRoute::Offline(kind) => {
+                self.requested_offline_edition = Some(kind);
                 self.pending_commands.push(AppCommand::FetchOffline(kind));
             }
             AppRoute::Schedule => {
@@ -1110,47 +1493,97 @@ impl GoodMorningAppState {
         }
     }
 
-    /// Updates `appearance` (Soft/Pixel + Day/Night schemes) live across every sub-view without
-    /// reloading, optionally emitting [`AppCommand::SaveAppearance`].
-    pub fn set_appearance(&mut self, appearance: Appearance, emit_save: bool) {
+    fn apply_appearance_local(&mut self, appearance: Appearance) {
         self.appearance = appearance;
         self.morning.appearance = appearance;
         self.evening.appearance = appearance;
-        self.offline.appearance = appearance;
+        self.offline_morning.appearance = appearance;
+        self.offline_evening.appearance = appearance;
         self.schedule.set_appearance(appearance);
         if let Some(bs) = self.bootstrap.as_mut() {
             bs.appearance.style = appearance.style;
             bs.appearance.day = appearance.day;
             bs.appearance.night = appearance.night;
         }
+    }
+
+    /// Updates `appearance` (Soft/Pixel + Day/Night schemes) live across every sub-view without
+    /// reloading, optionally emitting [`AppCommand::SaveAppearance`] and marking saving pending
+    /// until [`Self::apply_appearance_saved`] or [`Self::apply_appearance_failed`] is called.
+    pub fn set_appearance(&mut self, appearance: Appearance, emit_save: bool) {
+        self.apply_appearance_local(appearance);
         if emit_save {
-            self.settings.appearance_feedback = Some((
-                tr_or(self.locale, "Color schemes saved.", "外观配色已即时应用。"),
-                false,
-            ));
+            self.settings.appearance_pending = true;
+            self.settings.appearance_feedback =
+                Some((tr_or(self.locale, "Saving…", "正在保存…"), false));
             self.pending_commands
                 .push(AppCommand::SaveAppearance(appearance));
+        } else {
+            self.confirmed_appearance = appearance;
+            self.settings.appearance_pending = false;
         }
     }
 
-    /// Updates the display `locale` (`en` ↔ `zh-CN`) live across every sub-view without reloading,
-    /// optionally emitting [`AppCommand::SaveLanguage`].
-    pub fn set_locale(&mut self, locale: Locale, emit_save: bool) {
+    /// Confirms a persisted `POST /api/color-schemes` response.
+    pub fn apply_appearance_saved(&mut self, appearance: Appearance) {
+        self.confirmed_appearance = appearance;
+        self.apply_appearance_local(appearance);
+        self.settings.appearance_pending = false;
+        self.settings.appearance_feedback = Some((
+            tr_or(self.locale, "Color schemes saved.", "外观配色已保存。"),
+            false,
+        ));
+    }
+
+    /// Rolls back an unconfirmed appearance change after a server/network error.
+    pub fn apply_appearance_failed(&mut self, error: impl Into<String>) {
+        let prev = self.confirmed_appearance;
+        self.apply_appearance_local(prev);
+        self.settings.appearance_pending = false;
+        self.settings.appearance_feedback = Some((error.into(), true));
+    }
+
+    fn apply_locale_local(&mut self, locale: Locale) {
         self.locale = locale;
         self.morning.locale = locale;
         self.evening.locale = locale;
-        self.offline.locale = locale;
+        self.offline_morning.locale = locale;
+        self.offline_evening.locale = locale;
         self.schedule.set_locale(locale);
         if let Some(bs) = self.bootstrap.as_mut() {
             bs.language = locale;
         }
+    }
+
+    /// Updates the display `locale` (`en` ↔ `zh-CN`) live across every sub-view without reloading,
+    /// optionally emitting [`AppCommand::SaveLanguage`] with pending status until confirmed.
+    pub fn set_locale(&mut self, locale: Locale, emit_save: bool) {
+        self.apply_locale_local(locale);
         if emit_save {
-            self.settings.language_feedback = Some((
-                tr_or(locale, "Language updated.", "界面语言已切换。"),
-                false,
-            ));
+            self.settings.language_pending = true;
+            self.settings.language_feedback = Some((tr_or(locale, "Saving…", "正在保存…"), false));
             self.pending_commands.push(AppCommand::SaveLanguage(locale));
+        } else {
+            self.confirmed_locale = locale;
+            self.settings.language_pending = false;
         }
+    }
+
+    /// Confirms a persisted `POST /api/language` response.
+    pub fn apply_language_saved(&mut self, locale: Locale) {
+        self.confirmed_locale = locale;
+        self.apply_locale_local(locale);
+        self.settings.language_pending = false;
+        self.settings.language_feedback =
+            Some((tr_or(locale, "Language saved.", "界面语言已保存。"), false));
+    }
+
+    /// Rolls back an unconfirmed language change after a server/network error.
+    pub fn apply_language_failed(&mut self, error: impl Into<String>) {
+        let prev = self.confirmed_locale;
+        self.apply_locale_local(prev);
+        self.settings.language_pending = false;
+        self.settings.language_feedback = Some((error.into(), true));
     }
 
     /// Updates the temperature display unit (`°C` / `°F`) live across Morning, Evening, and
@@ -1159,17 +1592,18 @@ impl GoodMorningAppState {
         self.temp_unit = unit;
         self.morning.set_temperature_unit(unit);
         self.evening.set_temperature_unit(unit);
-        self.offline.set_temperature_unit(unit);
+        self.offline_morning.set_temperature_unit(unit);
+        self.offline_evening.set_temperature_unit(unit);
         if emit_save {
             self.pending_commands
                 .push(AppCommand::SaveTemperatureUnit(unit));
         }
     }
 
-    /// Updates the active day/night backdrop mode for shared routes (`Schedule`, `Chat`, `Letters`,
-    /// `AboutMe`, `Initialize`).
-    pub fn set_is_night(&mut self, is_night: bool) {
-        self.is_night = is_night;
+    /// Updates the account/clock day-vs-night theme for shared routes (`Schedule`, `Chat`,
+    /// `Letters`, `AboutMe`, `Initialize`) and keeps `schedule.clock_theme` synchronized.
+    pub fn set_clock_is_night(&mut self, is_night: bool) {
+        self.clock_is_night = is_night;
         let kind = if is_night {
             EditionKind::Gn
         } else {
@@ -1178,12 +1612,18 @@ impl GoodMorningAppState {
         self.schedule.clock_theme = kind;
     }
 
+    /// Alias for [`Self::set_clock_is_night`].
+    pub fn set_is_night(&mut self, is_night: bool) {
+        self.set_clock_is_night(is_night);
+    }
+
     /// Updates `prefers_reduced_motion` across the shell and briefing sub-views.
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.prefers_reduced_motion = reduced;
         self.morning.reduced_motion_override = Some(reduced);
         self.evening.reduced_motion_override = Some(reduced);
-        self.offline.reduced_motion_override = Some(reduced);
+        self.offline_morning.reduced_motion_override = Some(reduced);
+        self.offline_evening.reduced_motion_override = Some(reduced);
     }
 
     // -----------------------------------------------------------------------
@@ -1191,7 +1631,7 @@ impl GoodMorningAppState {
     // -----------------------------------------------------------------------
 
     pub fn open_settings(&mut self) {
-        if self.is_offline_route() {
+        if self.is_offline_route() || self.has_blocking_overlay() {
             return;
         }
         self.chat.quick_chat_open = false;
@@ -1199,7 +1639,7 @@ impl GoodMorningAppState {
     }
 
     pub fn open_activity(&mut self) {
-        if self.is_offline_route() {
+        if self.is_offline_route() || self.has_blocking_overlay() {
             return;
         }
         self.chat.quick_chat_open = false;
@@ -1209,7 +1649,7 @@ impl GoodMorningAppState {
     }
 
     pub fn open_location(&mut self) {
-        if self.is_offline_route() {
+        if self.is_offline_route() || self.has_blocking_overlay() {
             return;
         }
         self.chat.quick_chat_open = false;
@@ -1218,6 +1658,9 @@ impl GoodMorningAppState {
     }
 
     pub fn open_patch_notes(&mut self) {
+        if self.has_blocking_overlay() {
+            return;
+        }
         self.chat.quick_chat_open = false;
         if let Some(latest) = self.patch_notes.latest_version().map(str::to_string) {
             self.patch_notes.selected_version = Some(latest.clone());
@@ -1254,11 +1697,13 @@ impl GoodMorningAppState {
         }
     }
 
-    /// Saves the currently selected location candidate (or free-text query if none selected).
+    /// Saves the currently selected fresh location candidate (or free-text query if the query was
+    /// edited after the previous search results).
     pub fn save_selected_location(&mut self) {
         if self.location.saving {
             return;
         }
+        let _ = self.location.sync_query_from_edit();
         let req = if let Some(cand) = self.location.selected_candidate() {
             LocationSaveRequest::from_candidate(cand)
         } else {
@@ -1271,22 +1716,6 @@ impl GoodMorningAppState {
         self.location.saving = true;
         self.location.notice = None;
         self.pending_commands.push(AppCommand::SaveLocation(req));
-    }
-
-    /// Saves a specific location candidate directly when clicked from search results.
-    pub fn save_location_candidate(&mut self, idx: usize) {
-        if self.location.saving {
-            return;
-        }
-        let Some(cand) = self.location.results.get(idx).cloned() else {
-            return;
-        };
-        self.location.selected_index = Some(idx);
-        self.location.saving = true;
-        self.location.notice = None;
-        self.pending_commands.push(AppCommand::SaveLocation(
-            LocationSaveRequest::from_candidate(&cand),
-        ));
     }
 
     /// Requests a specific weekly letter by ISO week Monday date (`YYYY-MM-DD`).
@@ -1306,7 +1735,8 @@ impl GoodMorningAppState {
     }
 
     /// Toggles one of the 4 About Me extras switches (`anime_updates`, `game_sales`,
-    /// `stock_report`, `weekly_letter`).
+    /// `stock_report`, `weekly_letter`), sending strictly `"true"` or `"false"` to match
+    /// `src/goodmorning/web/about_me.py`.
     pub fn toggle_about_me_extra(&mut self, field: &str, next_enabled: bool) {
         if self
             .about_me
@@ -1324,9 +1754,9 @@ impl GoodMorningAppState {
             .push(AppCommand::SaveAboutMe(AboutMePatchRequest {
                 field: field.to_string(),
                 value: if next_enabled {
-                    "on".to_string()
+                    "true".to_string()
                 } else {
-                    "off".to_string()
+                    "false".to_string()
                 },
                 revision: None,
             }));
@@ -1359,13 +1789,48 @@ impl GoodMorningAppState {
         self.pending_commands.push(AppCommand::SignOut);
     }
 
-    /// Toggles push notification subscription state and emits [`AppCommand::TogglePushNotifications`].
+    /// Toggles push notification subscription state with pending/rollback support and emits
+    /// [`AppCommand::TogglePushNotifications`].
     pub fn toggle_push_notifications(&mut self) {
-        self.settings.push_enabled = !self.settings.push_enabled;
+        if self.settings.push_pending {
+            return;
+        }
+        let next = !self.settings.push_enabled;
+        self.settings.push_enabled = next;
+        self.settings.push_pending = true;
+        self.settings.push_feedback = Some((tr_or(self.locale, "Saving…", "正在保存…"), false));
         self.pending_commands
-            .push(AppCommand::TogglePushNotifications(
-                self.settings.push_enabled,
-            ));
+            .push(AppCommand::TogglePushNotifications(next));
+    }
+
+    /// Confirms push notification subscription state after host subscription succeeds.
+    pub fn apply_push_saved(&mut self, enabled: bool) {
+        self.settings.push_enabled = enabled;
+        self.settings.confirmed_push_enabled = enabled;
+        self.settings.push_pending = false;
+        self.settings.push_feedback = Some((
+            if enabled {
+                tr_or(
+                    self.locale,
+                    "Push notifications enabled.",
+                    "已开启推送提醒。",
+                )
+            } else {
+                tr_or(
+                    self.locale,
+                    "Push notifications disabled.",
+                    "已关闭推送提醒。",
+                )
+            },
+            false,
+        ));
+    }
+
+    /// Rolls back push notification toggle on failure and reports error feedback.
+    pub fn apply_push_failed(&mut self, error: impl Into<String>) {
+        self.settings.push_enabled = self.settings.confirmed_push_enabled;
+        self.settings.push_pending = false;
+        self.settings.push_feedback = Some((error.into(), true));
     }
 
     // -----------------------------------------------------------------------
@@ -1373,22 +1838,12 @@ impl GoodMorningAppState {
     // -----------------------------------------------------------------------
 
     /// Applies `GET /api/ui/bootstrap` to synchronize appearance, locale, secretary identity,
-    /// location, release badge, push capability, and initial route readiness.
+    /// location, release badge, push capability, clock day/night state, and setup lifecycle.
     pub fn apply_bootstrap(&mut self, resp: BootstrapResponse) {
         let appearance = resp.appearance.current();
         self.set_appearance(appearance, false);
         self.set_locale(resp.language, false);
-
-        if !matches!(
-            self.route,
-            AppRoute::Morning
-                | AppRoute::Evening
-                | AppRoute::Offline(EditionKind::Gm)
-                | AppRoute::Offline(EditionKind::Gn)
-        ) {
-            self.is_night = resp.secretary.theme.is_night();
-            self.schedule.clock_theme = resp.secretary.theme;
-        }
+        self.set_clock_is_night(resp.secretary.theme.is_night());
 
         let avatar = secretary_avatar_from_id(&resp.secretary.avatar);
         self.schedule
@@ -1406,10 +1861,22 @@ impl GoodMorningAppState {
             self.patch_notes.selected_version = Some(latest);
         }
         self.settings.push_enabled = resp.gateway.push.enabled;
+        self.settings.confirmed_push_enabled = resp.gateway.push.enabled;
+        self.settings.push_pending = false;
 
-        // If the account is not yet initialized and the user is on a standard route, show Initialize
-        if !resp.initialized && !self.is_offline_route() {
-            self.route = AppRoute::Initialize;
+        // First-time setup lifecycle:
+        // - Uninitialized accounts show `AppRoute::Initialize` unless the user is already inside
+        //   the active setup chat (`initialize_chat_active`) or viewing an offline snapshot.
+        // - Once `initialized` becomes `true`, exit `AppRoute::Initialize` automatically.
+        if !resp.initialized {
+            if !self.is_offline_route() && !self.initialize_chat_active {
+                self.route = AppRoute::Initialize;
+            }
+        } else {
+            self.initialize_chat_active = false;
+            if self.route == AppRoute::Initialize {
+                self.route = AppRoute::Morning;
+            }
         }
 
         self.maintenance = None;
@@ -1426,6 +1893,7 @@ impl GoodMorningAppState {
         target.appearance = self.appearance;
         target.locale = self.locale;
         target.set_temperature_unit(self.temp_unit);
+        target.render_backdrop = false;
         target.set_source(BriefingSource::Edition(Box::new(resp)));
     }
 
@@ -1438,25 +1906,36 @@ impl GoodMorningAppState {
         target.appearance = self.appearance;
         target.locale = self.locale;
         target.set_temperature_unit(self.temp_unit);
+        target.render_backdrop = false;
         target.set_source(BriefingSource::LivePreview(Box::new(resp)));
     }
 
-    /// Applies a read-only `OfflineSnapshotResponse` to `offline` and switches to `Offline(kind)`.
+    /// Applies a read-only `OfflineSnapshotResponse` into its per-edition slot (`offline_morning`
+    /// or `offline_evening`). Drops late responses if a different offline edition was requested.
     pub fn apply_offline(&mut self, resp: OfflineSnapshotResponse) {
+        if let Some(expected) = self.requested_offline_edition
+            && resp.kind != expected
+        {
+            return;
+        }
         let kind = resp.kind;
-        self.offline = BriefingViewState::from_offline(resp, self.locale);
-        self.offline.appearance = self.appearance;
-        self.offline.set_temperature_unit(self.temp_unit);
-        self.offline.reduced_motion_override = Some(self.prefers_reduced_motion);
+        let mut next = BriefingViewState::from_offline(resp, self.locale);
+        next.appearance = self.appearance;
+        next.set_temperature_unit(self.temp_unit);
+        next.reduced_motion_override = Some(self.prefers_reduced_motion);
+        next.render_backdrop = false;
+        *self.offline_for_mut(kind) = next;
+        self.requested_offline_edition = Some(kind);
         self.route = AppRoute::Offline(kind);
-        self.is_night = kind.is_night();
         self.overlay = ActiveOverlay::None;
         self.chat.quick_chat_open = false;
     }
 
-    /// Applies a fetched `ScheduleResponse`.
+    /// Applies a fetched `ScheduleResponse` and synchronizes `clock_is_night`.
     pub fn apply_schedule(&mut self, resp: ScheduleResponse) {
+        let theme_is_night = resp.theme.is_night();
         self.schedule.set_schedule(resp);
+        self.set_clock_is_night(theme_is_night);
     }
 
     /// Applies a confirmed schedule tick response.
@@ -1523,12 +2002,17 @@ impl GoodMorningAppState {
         self.activity.apply_queue(resp);
     }
 
-    /// Applies `GET /api/location/search`.
+    /// Applies `GET /api/location/search` (dropped automatically if stale).
     pub fn apply_location_search(&mut self, resp: LocationSearchResponse) {
         self.location.apply_search_results(resp);
     }
 
-    /// Applies a location search error.
+    /// Applies `GET /api/location/search` tagged with the query that produced it (dropped if stale).
+    pub fn apply_location_search_for(&mut self, query: &str, resp: LocationSearchResponse) {
+        self.location.apply_search_results_for(query, resp);
+    }
+
+    /// Applies a location search error (dropped automatically if stale).
     pub fn apply_location_search_error(&mut self, error: impl Into<String>) {
         self.location.apply_search_error(error);
     }
@@ -1546,7 +2030,10 @@ impl GoodMorningAppState {
         };
         self.location.results.clear();
         self.location.selected_index = None;
+        self.location.results_for_query = None;
+        self.location.in_flight_search = None;
         self.location.query = TextEdit::new("");
+        self.location.last_observed_query.clear();
         self.location.notice = Some((tr(self.locale, "Location saved."), false));
 
         if let Some(bs) = self.bootstrap.as_mut() {
@@ -1558,12 +2045,7 @@ impl GoodMorningAppState {
             about.profile.city = resp.city.clone();
             about.profile.timezone = resp.timezone.clone();
         }
-        if !matches!(
-            self.route,
-            AppRoute::Morning | AppRoute::Evening | AppRoute::Offline(_)
-        ) {
-            self.set_is_night(resp.theme.is_night());
-        }
+        self.set_clock_is_night(resp.theme.is_night());
     }
 
     /// Applies a failed `POST /api/location` response.
@@ -1600,19 +2082,25 @@ impl GoodMorningAppState {
     }
 
     /// Applies a global [`ApiError`] to surface HTTP 401/403 authentication prompts or HTTP 503
-    /// maintenance overlays cleanly.
+    /// maintenance overlays cleanly, closing any lower overlays so clicks/Tab/Enter cannot leak.
     pub fn apply_api_error(&mut self, err: &ApiError) {
         match err {
             ApiError::Unauthorized => {
+                self.overlay = ActiveOverlay::None;
+                self.chat.quick_chat_open = false;
                 self.auth_required = Some(AuthPromptKind::Unauthorized);
             }
             ApiError::PasswordChangeRequired => {
+                self.overlay = ActiveOverlay::None;
+                self.chat.quick_chat_open = false;
                 self.auth_required = Some(AuthPromptKind::PasswordChangeRequired);
             }
             ApiError::Maintenance {
                 retry_after,
                 message,
             } => {
+                self.overlay = ActiveOverlay::None;
+                self.chat.quick_chat_open = false;
                 self.maintenance = Some(MaintenanceOverlay {
                     message: message.clone(),
                     retry_after: *retry_after,
@@ -1674,7 +2162,7 @@ mod tests {
     }
 
     #[test]
-    fn location_debounce_fires_after_350ms_and_resets_on_empty() {
+    fn location_debounce_and_stale_response_guard() {
         let mut app = GoodMorningAppState::default();
         app.location.query = TextEdit::new("Ed");
         app.location.on_query_changed();
@@ -1690,13 +2178,40 @@ mod tests {
             }]
         );
         assert!(app.location.searching);
+
+        // User edits query before "Ed" response arrives -> stale response MUST be ignored!
+        app.location.query = TextEdit::new("Tokyo");
+        app.apply_location_search(LocationSearchResponse {
+            results: vec![LocationSearchResult {
+                city: "Edinburgh, GB".into(),
+                label: "Edinburgh".into(),
+                name: "Edinburgh".into(),
+                admin1: "Scotland".into(),
+                country: "UK".into(),
+                country_code: "GB".into(),
+                region: "global".into(),
+                timezone: "Europe/London".into(),
+                offset: "UTC+01:00".into(),
+                latitude: 55.9,
+                longitude: -3.1,
+                population: 500_000,
+            }],
+        });
+        assert!(
+            app.location.results.is_empty(),
+            "stale Edinburgh search response must be dropped after typing Tokyo"
+        );
     }
 
     #[test]
-    fn api_error_maps_401_403_and_503_overlays() {
+    fn api_error_maps_401_403_and_503_overlays_and_closes_lower_modals() {
         let mut app = GoodMorningAppState::default();
+        app.open_settings();
+        assert_eq!(app.overlay, ActiveOverlay::Settings);
+
         app.apply_api_error(&ApiError::Unauthorized);
         assert_eq!(app.auth_required, Some(AuthPromptKind::Unauthorized));
+        assert_eq!(app.overlay, ActiveOverlay::None);
 
         app.apply_api_error(&ApiError::PasswordChangeRequired);
         assert_eq!(

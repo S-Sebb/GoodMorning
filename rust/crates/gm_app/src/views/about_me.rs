@@ -13,13 +13,13 @@
 use gm_core::appearance::Locale;
 use gm_core::secondary::{AboutMeResponse, HolidayRegionChoice};
 use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
-use gm_ui::theme::{Locale as UiLocale, Theme};
+use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton,
     PortraitAvatar, SectionHeaderIcon, SpeechBubbleCard, SurfaceCard, TactileButton, TactileSwitch,
-    TextInputBox, ThemedScrollPane,
+    ThemedScrollPane, attach_notched_frame,
 };
-use rune::{El, col, row, spacer, text};
+use rune::{El, col, row, spacer, text, text_input};
 
 use crate::shell::DESKTOP_NAV_BREAKPOINT;
 use crate::state::{AboutMeFieldStatus, AppCommand, GoodMorningAppState};
@@ -443,6 +443,7 @@ fn render_editable_field_row(
             render_gender_editor(
                 data,
                 &edit.selected_choice,
+                !pending,
                 theme,
                 locale,
                 ui_locale,
@@ -450,19 +451,70 @@ fn render_editable_field_row(
             )
         } else {
             let input_key = format!("about-input-{field_id}");
-            let placeholder = tr_or(locale, "Type a new value…", "输入新内容…");
-            let mut box_builder =
-                TextInputBox::new(&input_key, label, &placeholder, &edit.text, theme);
-            if multiline {
-                box_builder = box_builder.multiline();
+            let placeholder = if field_id == "birthday" {
+                tr_or(
+                    locale,
+                    "MM-DD (leave blank to clear)",
+                    "MM-DD（留空则清除）",
+                )
+            } else {
+                tr_or(locale, "Type a new value…", "输入新内容…")
+            };
+            let mut input = text_input(&edit.text, theme.font_body())
+                .key(input_key)
+                .label(label.to_string())
+                .placeholder(placeholder, theme.placeholder)
+                .color(if pending { theme.muted } else { theme.ink })
+                .no_focus_ring()
+                .w_full()
+                .min_h(if multiline { 64.0 } else { 20.0 })
+                .on_edit_opt(|s: &mut GoodMorningAppState| {
+                    let active = s.about_me.active_edit.as_mut()?;
+                    if matches!(active.status, AboutMeFieldStatus::Pending) {
+                        None
+                    } else {
+                        Some(&mut active.text)
+                    }
+                });
+            if !multiline {
+                input = input.single_line();
             }
-            box_builder.build(|s: &mut GoodMorningAppState| {
-                if let Some(active) = s.about_me.active_edit.as_mut() {
-                    &mut active.text
-                } else {
-                    &mut s.location.query
-                }
-            })
+            let min_h = if multiline { 84.0 } else { 40.0 };
+            let inner = row()
+                .key("input-content")
+                .w_full()
+                .items_center()
+                .child(input);
+            match theme.style {
+                StyleKind::Soft => row()
+                    .w_full()
+                    .min_h(min_h)
+                    .items_center()
+                    .px(12.0)
+                    .py(8.0)
+                    .fill(theme.field)
+                    .border(1.0, theme.line)
+                    .radius(theme.control_radius)
+                    .focus_within_ring(2.0, 1.0, theme.focus_ring)
+                    .child(inner),
+                StyleKind::Pixel => attach_notched_frame(
+                    row()
+                        .w_full()
+                        .min_h(min_h)
+                        .items_center()
+                        .px(12.0 + theme.pixel_unit)
+                        .py(7.0 + theme.pixel_unit),
+                    theme.field,
+                    theme.bevel_low,
+                    theme.field,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    false,
+                )
+                .focus_within_ring(2.0, 1.0, theme.focus_ring)
+                .child(inner),
+            }
         };
 
         let save_lbl = if pending {
@@ -500,14 +552,20 @@ fn render_editable_field_row(
                 .build(|s: &mut GoodMorningAppState| s.about_me.cancel_edit()),
             );
 
-        container = container
-            .child(
-                text(label)
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.accent_badge_ink),
-            )
-            .child(editor)
-            .child(actions);
+        container = container.child(
+            col()
+                .key(format!("about-row-edit-{field_id}"))
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(
+                    text(label)
+                        .font(theme.font_eyebrow(ui_locale))
+                        .color(theme.accent_badge_ink),
+                )
+                .child(editor)
+                .child(actions),
+        );
     } else {
         let val_node = if display_value.trim().is_empty() {
             text(tr_or(
@@ -568,6 +626,7 @@ fn render_editable_field_row(
 
         if is_desktop {
             let mut r = row()
+                .key(format!("about-row-view-{field_id}"))
                 .w_full()
                 .min_w(0.0)
                 .items_center()
@@ -589,7 +648,15 @@ fn render_editable_field_row(
             if let Some(btn) = action_btn {
                 top = top.child(btn);
             }
-            container = container.child(top).child(value_col);
+            container = container.child(
+                col()
+                    .key(format!("about-row-view-{field_id}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .child(top)
+                    .child(value_col),
+            );
         }
     }
 
@@ -617,6 +684,7 @@ fn render_editable_field_row(
 fn render_gender_editor(
     data: &AboutMeResponse,
     selected: &str,
+    enabled: bool,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
@@ -652,9 +720,12 @@ fn render_gender_editor(
                     ButtonKind::Secondary
                 })
                 .active(active)
+                .enabled(enabled)
                 .reduced_motion(reduced_motion)
                 .build(move |s: &mut GoodMorningAppState| {
-                    if let Some(edit) = s.about_me.active_edit.as_mut() {
+                    if let Some(edit) = s.about_me.active_edit.as_mut()
+                        && !matches!(edit.status, AboutMeFieldStatus::Pending)
+                    {
                         edit.selected_choice = v.clone();
                     }
                 }),
@@ -1147,8 +1218,8 @@ fn render_calendar_card(
 
     if editing_holidays && let Some(edit) = state.about_me.active_edit.as_ref() {
         let pending = matches!(edit.status, AboutMeFieldStatus::Pending);
-        let mut grid = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
-        for region in cal.holiday_regions.iter().take(16) {
+        let mut grid = row().w_full().min_w(0.0).pr(14.0).flex_wrap().gap(6.0);
+        for region in &cal.holiday_regions {
             let active = edit.selected_codes.contains(&region.code);
             let lbl = format_holiday_region(region, locale);
             let code_owned = region.code.clone();
@@ -1165,9 +1236,11 @@ fn render_calendar_card(
                     ButtonKind::Compact
                 })
                 .active(active)
+                .enabled(!pending)
                 .reduced_motion(reduced_motion)
                 .build(move |s: &mut GoodMorningAppState| {
                     if let Some(ed) = s.about_me.active_edit.as_mut()
+                        && !matches!(ed.status, AboutMeFieldStatus::Pending)
                         && !ed.selected_codes.remove(&code_owned)
                     {
                         ed.selected_codes.insert(code_owned.clone());
@@ -1175,36 +1248,42 @@ fn render_calendar_card(
                 }),
             );
         }
-        hol_box = hol_box.child(grid).child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    TactileButton::new(
-                        "about-save-holidays",
-                        &tr(locale, "Save"),
-                        theme,
-                        ui_locale,
+        hol_box = hol_box
+            .child(
+                ThemedScrollPane::new("about-holidays-scroll", theme)
+                    .max_h(220.0)
+                    .build(grid),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        TactileButton::new(
+                            "about-save-holidays",
+                            &tr(locale, "Save"),
+                            theme,
+                            ui_locale,
+                        )
+                        .kind(ButtonKind::Primary)
+                        .enabled(!pending)
+                        .reduced_motion(reduced_motion)
+                        .build(|s: &mut GoodMorningAppState| s.submit_about_me_edit()),
                     )
-                    .kind(ButtonKind::Primary)
-                    .enabled(!pending)
-                    .reduced_motion(reduced_motion)
-                    .build(|s: &mut GoodMorningAppState| s.submit_about_me_edit()),
-                )
-                .child(
-                    TactileButton::new(
-                        "about-cancel-holidays",
-                        &tr(locale, "Cancel"),
-                        theme,
-                        ui_locale,
-                    )
-                    .kind(ButtonKind::Secondary)
-                    .enabled(!pending)
-                    .reduced_motion(reduced_motion)
-                    .build(|s: &mut GoodMorningAppState| s.about_me.cancel_edit()),
-                ),
-        );
+                    .child(
+                        TactileButton::new(
+                            "about-cancel-holidays",
+                            &tr(locale, "Cancel"),
+                            theme,
+                            ui_locale,
+                        )
+                        .kind(ButtonKind::Secondary)
+                        .enabled(!pending)
+                        .reduced_motion(reduced_motion)
+                        .build(|s: &mut GoodMorningAppState| s.about_me.cancel_edit()),
+                    ),
+            );
     } else if cal.holiday_countries.codes.is_empty() {
         let empty_msg = if cal.holiday_countries.declined {
             tr_or(locale, "No public holidays", "不显示法定节假日")

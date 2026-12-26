@@ -117,10 +117,11 @@ where
         .w_full()
         .h_full()
         .min_w(0.0)
-        .min_h(0.0)
-        .fill(t.canvas)
-        .child(scene_backdrop(t, props.assets))
-        .child(layout);
+        .min_h(0.0);
+    if chat.render_backdrop {
+        root = root.fill(t.canvas).child(scene_backdrop(t, props.assets));
+    }
+    root = root.child(layout);
 
     if !is_desktop && chat.mobile_sidebar_open {
         let drawer_title = tr(l, "Conversations");

@@ -876,6 +876,9 @@ pub struct BriefingViewState {
     pub toast: Option<(String, BadgeTone)>,
     /// Optional override for `prefers_reduced_motion` (useful in deterministic tests).
     pub reduced_motion_override: Option<bool>,
+    /// Whether `briefing_view` paints its own full-bleed `SceneBackdrop` (default `true` for
+    /// standalone use; set to `false` when embedded inside `gm_app`'s shared backdrop).
+    pub render_backdrop: bool,
 }
 
 impl BriefingViewState {
@@ -907,6 +910,7 @@ impl BriefingViewState {
             pending_action: None,
             toast: None,
             reduced_motion_override: None,
+            render_backdrop: true,
         };
         state.sync_checkin_draft();
         state.sync_job_forms();

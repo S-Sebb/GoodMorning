@@ -231,6 +231,19 @@ pub fn settings_modal(
         );
     }
 
+    if let Some((msg, is_err)) = state.settings.language_feedback.as_ref() {
+        content = content.child(
+            text(msg)
+                .key("settings-language-feedback")
+                .font(theme.font_caption())
+                .color(if *is_err {
+                    theme.danger
+                } else {
+                    theme.accent_badge_ink
+                }),
+        );
+    }
+
     // 6. Quick Links (Letters, About Me, Location) + Push Notifications + Account actions
     let loc_summary = state.location.current_summary();
     let loc_sub = if loc_summary.is_empty() {
@@ -335,15 +348,28 @@ pub fn settings_modal(
         );
     links = links.child(push_row);
 
-    // Hosted account actions (`Change Password`, `Sign Out`)
+    if let Some((msg, is_err)) = state.settings.push_feedback.as_ref() {
+        links = links.child(
+            text(msg)
+                .key("settings-push-feedback")
+                .font(theme.font_caption())
+                .color(if *is_err {
+                    theme.danger
+                } else {
+                    theme.accent_badge_ink
+                }),
+        );
+    }
+
+    // Hosted account actions (`Change Password`, `Sign Out`) — strictly hidden in local standalone mode
     let can_change_pw = state
         .bootstrap
         .as_ref()
-        .is_none_or(|b| b.gateway.can_change_password || !b.gateway.hosted);
+        .is_some_and(|b| b.gateway.hosted && b.gateway.can_change_password);
     let can_logout = state
         .bootstrap
         .as_ref()
-        .is_none_or(|b| b.gateway.can_logout || !b.gateway.hosted);
+        .is_some_and(|b| b.gateway.hosted && b.gateway.can_logout);
 
     if can_change_pw || can_logout {
         let mut acct_row = row().w_full().flex_wrap().gap(8.0).pt(4.0);

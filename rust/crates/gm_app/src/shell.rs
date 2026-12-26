@@ -128,11 +128,12 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
             && !state.is_quick_chat_open()
             && state.overlay == ActiveOverlay::None
         {
-            root = root.child(quick_chat_launcher(
-                &state.chat,
-                qc_props,
-                |s: &mut GoodMorningAppState| &mut s.chat,
-            ));
+            root = root.child(
+                quick_chat_launcher(&state.chat, qc_props, |s: &mut GoodMorningAppState| {
+                    &mut s.chat
+                })
+                .transition(rune::Transition::none()),
+            );
         }
         if state.is_quick_chat_open() {
             root = root.child(quick_chat_drawer(
@@ -145,43 +146,46 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     }
 
     // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`)
-    match state.overlay {
-        ActiveOverlay::None => {}
-        ActiveOverlay::Settings => {
-            root = root.child(settings_modal(
-                state,
-                &theme,
-                assets,
-                viewport,
-                reduced_motion,
-            ));
-        }
-        ActiveOverlay::Activity => {
-            root = root.child(activity_drawer(
-                state,
-                &theme,
-                assets,
-                viewport,
-                reduced_motion,
-            ));
-        }
-        ActiveOverlay::Location => {
-            root = root.child(location_modal(
-                state,
-                &theme,
-                assets,
-                viewport,
-                reduced_motion,
-            ));
-        }
-        ActiveOverlay::PatchNotes => {
-            root = root.child(patch_notes_modal(
-                state,
-                &theme,
-                assets,
-                viewport,
-                reduced_motion,
-            ));
+    // Suppressed whenever a blocking global overlay (Maintenance 503 or Auth 401/403) is active.
+    if !state.has_blocking_overlay() {
+        match state.overlay {
+            ActiveOverlay::None => {}
+            ActiveOverlay::Settings => {
+                root = root.child(settings_modal(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+            ActiveOverlay::Activity => {
+                root = root.child(activity_drawer(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+            ActiveOverlay::Location => {
+                root = root.child(location_modal(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+            ActiveOverlay::PatchNotes => {
+                root = root.child(patch_notes_modal(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
         }
     }
 
@@ -247,11 +251,11 @@ fn render_active_route(
             |s: &mut GoodMorningAppState| &mut s.evening,
             |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
         ),
-        AppRoute::Offline(_) => briefing_view(
-            &state.offline,
+        AppRoute::Offline(kind) => briefing_view(
+            state.offline_for(kind),
             assets,
             cx,
-            |s: &mut GoodMorningAppState| &mut s.offline,
+            move |s: &mut GoodMorningAppState| s.offline_for_mut(kind),
             |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
         ),
         AppRoute::Schedule => schedule_view(&state.schedule, cx, assets, |s| &mut s.schedule),
@@ -1232,7 +1236,7 @@ fn render_initialize_view(
                         .kind(ButtonKind::Primary)
                         .reduced_motion(reduced_motion)
                         .build(|s: &mut GoodMorningAppState| {
-                            s.navigate(AppRoute::Chat);
+                            s.start_initialize_chat();
                         }),
                 )
                 .child(
@@ -1365,12 +1369,13 @@ fn render_maintenance_overlay(
         .elevated(true)
         .accent_bar(theme.warning)
         .build_with(content)
+        .role("alertdialog")
+        .label(tr_or(locale, "Maintenance pause", "系统维护提示"))
+        .modal(true, |_: &mut GoodMorningAppState| {})
         .w_full()
         .max_w(460.0);
 
     el().key("maintenance-overlay")
-        .role("alertdialog")
-        .label(tr_or(locale, "Maintenance pause", "系统维护提示"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(theme.scrim)
         .center()
@@ -1470,12 +1475,13 @@ fn render_auth_overlay(
         .elevated(true)
         .accent_bar(theme.danger)
         .build_with(content)
+        .role("alertdialog")
+        .label(title)
+        .modal(true, |_: &mut GoodMorningAppState| {})
         .w_full()
         .max_w(460.0);
 
     el().key("auth-overlay")
-        .role("alertdialog")
-        .label(title)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(theme.scrim)
         .center()
