@@ -17,10 +17,11 @@ use gm_core::briefing::CheckinState;
 use gm_core::chat::{
     PermissionDecision, PermissionRequest, QuestionField, QuestionForm, QuestionOption,
 };
+use gm_ui::assets::AssetRegistry;
 use gm_ui::theme::Theme;
 use gm_ui::widgets::{
-    Badge, BadgeTone, BentoCard, ButtonKind, FilterPill, SurfaceCard, TactileButton, TactileSwitch,
-    TextInputBox,
+    Badge, BadgeTone, BentoCard, ButtonKind, FilterPill, PortraitAvatar, SpeechBubbleCard,
+    SpeechTailSide, SurfaceCard, TactileButton, TactileSwitch, TextInputBox,
 };
 use rune::{El, col, el, row, text};
 
@@ -30,10 +31,13 @@ use crate::state::{
 };
 
 /// Renders the interactive Evening Check-in card (structured or generic).
+#[allow(clippy::too_many_arguments)]
 pub fn render_checkin_card<S: 'static>(
     checkin: &CheckinState,
     state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -60,7 +64,70 @@ pub fn render_checkin_card<S: 'static>(
         .key("briefing-checkin-card-body")
         .w_full()
         .min_w(0.0)
-        .gap(14.0);
+        .gap(11.0);
+
+    // Cozy opening speech bubble paired with the smiling secretary avatar
+    if !matches!(draft.status, SubmissionStatus::Succeeded) {
+        let prompt_copy = tr_or(
+            locale,
+            "How did today feel? Tick off what you finished and I’ll weave it into tonight’s note.",
+            "今天过得怎么样？勾一下完成的事项，我来帮你写进今晚的晚报里。",
+        );
+        let bubble = SpeechBubbleCard::new(theme)
+            .key("checkin-secretary-bubble")
+            .tail_side(if is_desktop && assets.is_some() {
+                SpeechTailSide::Left
+            } else {
+                SpeechTailSide::Top
+            })
+            .pointer_x(26.0)
+            .pointer_y(14.0)
+            .padding(10.0)
+            .build(
+                col().w_full().min_w(0.0).child(
+                    text(prompt_copy)
+                        .w_full()
+                        .font(theme.font_commentary(ui_locale))
+                        .color(theme.ink)
+                        .wrap(),
+                ),
+            );
+        if let Some(reg) = assets {
+            let avatar = PortraitAvatar::new(
+                reg,
+                state.secretary_avatar,
+                if is_desktop { 44.0 } else { 38.0 },
+                theme,
+            )
+            .ring(theme.line)
+            .build()
+            .a11y_hidden();
+            if is_desktop {
+                stack = stack.child(
+                    row()
+                        .key("checkin-secretary-intro")
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(10.0)
+                        .child(avatar)
+                        .child(col().grow(1.0).min_w(0.0).child(bubble)),
+                );
+            } else {
+                stack = stack.child(
+                    col()
+                        .key("checkin-secretary-intro")
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .child(avatar)
+                        .child(bubble),
+                );
+            }
+        } else {
+            stack = stack.child(bubble);
+        }
+    }
 
     // Optional recovery strip: label the button with `checkin.recovery` (e.g. "Refresh task list"),
     // NEVER with internal `recovery_action` ("refresh").
@@ -75,7 +142,7 @@ pub fn render_checkin_card<S: 'static>(
         let translated_btn = tr(locale, rec_label);
         stack = stack.child(
             SurfaceCard::new(theme)
-                .padding(10.0)
+                .padding(8.0)
                 .shadow(false)
                 .build_with(
                     row()
@@ -584,12 +651,12 @@ fn render_structured_evening_body<S: 'static>(
                     .w_full()
                     .flex_wrap()
                     .items_center()
-                    .gap(8.0)
-                    .px(10.0)
-                    .py(8.0)
+                    .gap(10.0)
+                    .px(14.0)
+                    .py(9.0)
                     .fill(theme.field)
                     .border(1.0, theme.line)
-                    .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+                    .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
                     .child(item_info)
                     .child(buttons),
             );
@@ -777,7 +844,7 @@ fn render_structured_evening_body<S: 'static>(
             tidy_col = tidy_col.child(
                 SurfaceCard::new(theme)
                     .key(&format!("checkin-tidy-card-{t_idx}"))
-                    .padding(10.0)
+                    .padding(8.0)
                     .shadow(false)
                     .build_with(item_box)
                     .w_full(),
@@ -786,15 +853,39 @@ fn render_structured_evening_body<S: 'static>(
         stack = stack.child(tidy_col);
     }
 
-    // 4. Free-text details + description + live summary + Submit button
-    let details_title = details_field
+    // 4. Free-text details: merge optional reflection + "Anything else?" into ONE inviting prompt
+    let raw_details_title = details_field
         .and_then(|f| f.title.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| tr_or(locale, "Anything else", "还有其他想补充的吗？"));
-    let details_desc = details_field
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_details_desc = details_field
         .and_then(|f| f.description.as_deref())
-        .filter(|s| !s.trim().is_empty());
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let merged_details_label = match (raw_details_title, raw_details_desc) {
+        (Some(t), Some(d))
+            if t.eq_ignore_ascii_case("anything else?")
+                || t.eq_ignore_ascii_case("anything else") =>
+        {
+            if d.to_ascii_lowercase().starts_with("optional") {
+                tr_or(
+                    locale,
+                    "Anything else for tonight’s note? (optional)",
+                    "还有想写进今晚晚报的话吗？（可选）",
+                )
+            } else {
+                format!("{} — {}", tr(locale, t), tr(locale, d))
+            }
+        }
+        (Some(t), Some(d)) => format!("{} · {}", tr(locale, t), tr(locale, d)),
+        (Some(t), None) => tr(locale, t),
+        (None, Some(d)) => tr(locale, d),
+        (None, None) => tr_or(
+            locale,
+            "Anything else for tonight’s note? (optional)",
+            "还有想写进今晚晚报的话吗？（可选）",
+        ),
+    };
     let details_placeholder = details_field
         .and_then(|f| f.placeholder.as_deref())
         .filter(|s| !s.trim().is_empty())
@@ -807,25 +898,16 @@ fn render_structured_evening_body<S: 'static>(
             )
         });
 
-    let mut details_col = col().w_full().min_w(0.0).gap(4.0);
-    if let Some(desc) = details_desc {
-        details_col = details_col.child(
-            text(desc)
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-        );
-    }
     let l_details = lens.clone();
-    details_col = details_col.child(
+    let details_col = col().w_full().min_w(0.0).gap(6.0).child(
         TextInputBox::new(
             "checkin-details-input",
-            &details_title,
+            &merged_details_label,
             &details_placeholder,
             &state.checkin_details_edit,
             theme,
         )
-        .field_label(&details_title)
+        .field_label(&merged_details_label)
         .multiline()
         .build(move |s: &mut S| &mut l_details(s).checkin_details_edit),
     );

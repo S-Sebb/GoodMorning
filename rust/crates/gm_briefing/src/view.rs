@@ -21,14 +21,14 @@ use gm_core::appearance::{EditionKind, Locale};
 use gm_core::briefing::{
     BriefingJob, BriefingSection, PreviewPlanItem, SectionLayoutHint, WeekDayChip,
 };
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, SecretaryAvatar};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
 use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme, rgb_hex};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, DrawerSheet, EditorialSectionHeader, EmptyState, HeroSkyEmblem,
-    LoadingSkeleton, PortraitAvatar, ProgressBar, QuickChatPill, SectionHeaderIcon,
-    SpeechBubbleCard, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
-    attach_flat_notched_frame, attach_notched_frame, scene_backdrop,
+    LoadingSkeleton, ProgressBar, QuickChatPill, SectionHeaderIcon, SpeechBubbleCard,
+    SpeechTailSide, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
+    attach_flat_notched_frame, attach_notched_frame, scene_backdrop, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
@@ -165,10 +165,157 @@ fn render_anchor_pill_icon(
     }
 }
 
+/// Localizes standard briefing section headings and anchor chip labels to the active `Locale`
+/// (`en` vs `zh-CN`), keeping short chips (`"Weather"` / `"天气"`, `"News"` / `"新闻"`) while
+/// preserving `"Tomorrow's weather"` / `"明日天气"` on evening forecast card headings and
+/// `"Reminders"` / `"提醒"` for reminder sections.
+fn localize_section_title(
+    section: &BriefingSection,
+    edition_kind: EditionKind,
+    locale: Locale,
+    for_chip: bool,
+) -> String {
+    let raw_full = section.title.trim();
+    let raw_base = if !section.title_base.trim().is_empty() {
+        section.title_base.trim()
+    } else {
+        raw_full
+            .split_once(" — ")
+            .or_else(|| raw_full.split_once("—"))
+            .map_or(raw_full, |(head, _)| head.trim())
+    };
+    let raw_base_lc = raw_base.to_ascii_lowercase();
+
+    let standard_base: Option<&str> = match section.section_type.as_str() {
+        "weather" => Some(if !for_chip && edition_kind.is_night() {
+            match locale {
+                Locale::En => "Tomorrow's weather",
+                Locale::ZhCn => "明日天气",
+            }
+        } else {
+            match locale {
+                Locale::En => "Weather",
+                Locale::ZhCn => "天气",
+            }
+        }),
+        "news" => Some(match locale {
+            Locale::En => "News",
+            Locale::ZhCn => "新闻",
+        }),
+        "schedule" => Some(match locale {
+            Locale::En => "Schedule",
+            Locale::ZhCn => "日程",
+        }),
+        "tasks" => Some(match locale {
+            Locale::En => "Tasks",
+            Locale::ZhCn => "任务",
+        }),
+        "nice-to-do" => Some(match locale {
+            Locale::En => "Nice to do",
+            Locale::ZhCn => "有空再做",
+        }),
+        "stocks" => Some(match locale {
+            Locale::En => "Stocks",
+            Locale::ZhCn => "行情",
+        }),
+        "celebration" => Some(match locale {
+            Locale::En => "Celebrations",
+            Locale::ZhCn => "纪念日",
+        }),
+        "letter" | "letters" => Some(match locale {
+            Locale::En => "Weekly letter",
+            Locale::ZhCn => "每周来信",
+        }),
+        "episodes" | "anime" => Some(match locale {
+            Locale::En => "Anime",
+            Locale::ZhCn => "追番",
+        }),
+        "deals" | "games" => Some(match locale {
+            Locale::En => "Game deals",
+            Locale::ZhCn => "游戏折扣",
+        }),
+        "attention" => {
+            if raw_base_lc == "reminders" || raw_base == "提醒" {
+                Some(match locale {
+                    Locale::En => "Reminders",
+                    Locale::ZhCn => "提醒",
+                })
+            } else {
+                Some(match locale {
+                    Locale::En => "Attention",
+                    Locale::ZhCn => "留意",
+                })
+            }
+        }
+        "decisions" => Some(match locale {
+            Locale::En => "Decisions",
+            Locale::ZhCn => "待定事项",
+        }),
+        "reminders" => Some(match locale {
+            Locale::En => "Reminders",
+            Locale::ZhCn => "提醒",
+        }),
+        "today" => Some(match locale {
+            Locale::En => "Today",
+            Locale::ZhCn => "今日",
+        }),
+        _ => None,
+    };
+
+    let base_localized = standard_base
+        .map(str::to_string)
+        .unwrap_or_else(|| tr(locale, raw_base));
+
+    if for_chip {
+        return base_localized;
+    }
+
+    // Preserve any "as of HH:MM" / "截至 HH:MM" suffix inside section card headers (e.g. News).
+    if section.section_type == "news"
+        && let Some((_, tail)) = raw_full
+            .split_once(" — ")
+            .or_else(|| raw_full.split_once(" · "))
+    {
+        let tail_trimmed = tail.trim();
+        let time_part = tail_trimmed
+            .strip_prefix("as of ")
+            .or_else(|| tail_trimmed.strip_prefix("截至 "))
+            .or_else(|| tail_trimmed.strip_prefix("截至"));
+        if let Some(hhmm) = time_part.map(str::trim).filter(|s| !s.is_empty()) {
+            return match locale {
+                Locale::En => format!("{base_localized} — as of {hhmm}"),
+                Locale::ZhCn => format!("{base_localized} · 截至 {hhmm}"),
+            };
+        }
+    }
+
+    base_localized
+}
+
 /// Renders the complete Morning, Evening, Live Preview, Waiting Room, or Offline Briefing view.
 pub fn briefing_view<S: 'static>(
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
+    cx: &mut Cx<S>,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
+    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
+) -> El {
+    briefing_view_with_chrome(
+        state,
+        assets,
+        !state.hide_floating_controls,
+        cx,
+        lens,
+        on_action,
+    )
+}
+
+/// Renders the complete Briefing view with explicit control over whether floating bottom controls
+/// (`Sections` / `Ask {name}`) are visible (hidden automatically while overlays or Quick Chat open).
+pub fn briefing_view_with_chrome<S: 'static>(
+    state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
+    show_floating_controls: bool,
     cx: &mut Cx<S>,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -349,7 +496,9 @@ pub fn briefing_view<S: 'static>(
         doc = doc.child(render_checkin_card(
             checkin,
             state,
+            assets,
             &theme,
+            is_desktop,
             reduced_motion,
             lens.clone(),
             on_action.clone(),
@@ -420,9 +569,9 @@ pub fn briefing_view<S: 'static>(
     }
 
     // Generous bottom clearance so floating bottom-right QuickChatPill and bottom-left mobile
-    // Sections FAB never cover the last card or closing commentary note.
+    // Sections FAB never cover the last card, Evening Check-in CTA, or closing commentary note.
     if !is_offline || (!is_desktop && show_section_picker) {
-        doc = doc.child(el().h(76.0).w_full().a11y_hidden());
+        doc = doc.child(el().h(108.0).w_full().a11y_hidden());
     }
 
     // Scrollable viewport bound directly to `state.reading_progress` via `on_scroll_offset_state`
@@ -438,6 +587,7 @@ pub fn briefing_view<S: 'static>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_margin(16.0)
         .on_scroll_offset_state(move |s: &mut S, pos: ScrollPos, _tx: &mut rune::Tx| {
             let max_y = pos.max[1];
             let frac = if max_y > 1.0 {
@@ -490,13 +640,21 @@ pub fn briefing_view<S: 'static>(
     }
     root = root.child(main_shell);
 
-    // Floating Mobile Section Picker trigger — pinned bottom-left (matching `morning-mobile.png`)
-    if show_section_picker && !state.section_picker_open && !is_desktop {
+    // Floating Mobile Section Picker trigger — hidden while the top chip strip is in view
+    // (`reading_progress <= 0.08`) or when Quick Chat / any overlay is open, appearing only after
+    // scrolling past the hero chips so there is never a duplicate floating pill at the top.
+    if show_floating_controls
+        && show_section_picker
+        && !state.section_picker_open
+        && !is_desktop
+        && state.reading_progress > 0.08
+    {
         let l_open = lens.clone();
         let jump_lbl = format!("{} ({})", tr(locale, "Sections"), sections.len());
         root = root.child(
             el().key("briefing-mobile-jump-wrap")
                 .pin(Some(14.0), None, None, Some(14.0))
+                .transition(rune::Transition::none())
                 .child(
                     TactileButton::new(
                         "briefing-mobile-sections-fab",
@@ -514,34 +672,28 @@ pub fn briefing_view<S: 'static>(
         );
     }
 
-    // Floating Cute Quick Chat Pill (`Ask secretary` with smiling cropped `SecretaryAvatar`
-    // portrait!) pinned bottom-right — STRICTLY HIDDEN when Offline!
-    if !is_offline && !state.section_picker_open {
-        let chat_label = tr_or(locale, "Ask secretary", "问问秘书");
+    // Floating Cute Quick Chat control (`Ask {secretary_name}` / compact circular portrait orb on
+    // phone `< 840pt` and narrow desktop `< 960pt`) pinned bottom-right — STRICTLY HIDDEN when
+    // Offline, when Section Picker is open, or when Quick Chat / another modal is open!
+    if show_floating_controls && !is_offline && !state.section_picker_open {
+        let chat_label = match state.secretary_name.as_deref() {
+            Some(name) => tr_args(locale, "Ask {name}", &[("name", name)]),
+            None => tr_or(locale, "Ask secretary", "问问秘书"),
+        };
+        let use_orb = !is_desktop || vw < 960.0;
         let cb_chat = on_action.clone();
         let qc_widget = if let Some(reg) = assets {
-            if is_desktop {
-                QuickChatPill::new(
-                    "briefing-quick-chat-btn",
-                    reg,
-                    SecretaryAvatar::F1,
-                    &chat_label,
-                    &theme,
-                    ui_locale,
-                )
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
-            } else {
-                // Compact circular portrait FAB on narrow phones matching `morning-mobile.png`!
-                render_mobile_quick_chat_orb(
-                    "briefing-quick-chat-btn",
-                    reg,
-                    &chat_label,
-                    &theme,
-                    reduced_motion,
-                    move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }),
-                )
-            }
+            QuickChatPill::new(
+                "briefing-quick-chat-btn",
+                reg,
+                state.secretary_avatar,
+                &chat_label,
+                &theme,
+                ui_locale,
+            )
+            .compact_orb(use_orb)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
         } else {
             TactileButton::new("briefing-quick-chat-btn", &chat_label, &theme, ui_locale)
                 .kind(ButtonKind::Secondary)
@@ -553,6 +705,7 @@ pub fn briefing_view<S: 'static>(
         root = root.child(
             el().key("briefing-quick-chat-wrap")
                 .pin(None, None, Some(inset), Some(inset))
+                .transition(rune::Transition::none())
                 .child(qc_widget),
         );
     }
@@ -571,75 +724,6 @@ pub fn briefing_view<S: 'static>(
     }
 
     root
-}
-
-/// Compact circular smiling-secretary floating button for narrow phones (`morning-mobile.png`).
-fn render_mobile_quick_chat_orb<S: 'static>(
-    key: &str,
-    assets: &AssetRegistry,
-    a11y_label: &str,
-    theme: &Theme,
-    reduced_motion: bool,
-    on_click: impl Fn(&mut S) + Clone + 'static,
-) -> El {
-    let avatar_el = PortraitAvatar::new(assets, SecretaryAvatar::F1, 44.0, theme)
-        .ring(theme.line)
-        .build();
-    let press_cb = on_click.clone();
-    let a11y_cb = on_click;
-
-    let mut base = el()
-        .key(key)
-        .role("button")
-        .label(a11y_label.to_string())
-        .focusable(true)
-        .size(52.0, 52.0)
-        .center()
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.05)
-        .press_brightness(0.95)
-        .focus_ring(2.0, 2.0, theme.focus_ring);
-
-    base = match theme.style {
-        StyleKind::Soft => base
-            .fill(theme.surface_elevated)
-            .border(1.5, theme.line)
-            .radius(999.0)
-            .box_shadow(theme.card_shadow()),
-        StyleKind::Pixel => attach_notched_frame(
-            base,
-            theme.button_fill,
-            theme.button_high,
-            theme.button_low,
-            theme.outline,
-            theme.drop_shadow,
-            theme.pixel_unit,
-            true,
-        ),
-    };
-
-    if reduced_motion {
-        base = base
-            .instant_changes()
-            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
-            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
-    } else {
-        base = base
-            .press_offset(0.0, 2.0)
-            .press_motion(motion::PRESS_DOWN, motion::SNAP);
-    }
-
-    base.on_press(move |s: &mut S| press_cb(s))
-        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
-            if action == A11yAction::Click {
-                a11y_cb(s);
-                true
-            } else {
-                false
-            }
-        })
-        .child(avatar_el)
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,12 +1122,31 @@ fn render_open_air_hero<S: 'static>(
         }
     }
 
-    let eyebrow_el = text(eyebrow_parts.join(" · "))
+    let eyebrow_txt = text(eyebrow_parts.join(" · "))
         .font(theme.font_eyebrow(ui_locale))
         .color(theme.muted)
         .grow(1.0)
         .min_w(0.0)
         .wrap();
+
+    let eyebrow_el = if theme.is_pixel()
+        && let Some(reg) = assets
+    {
+        let gen_ic = if is_night {
+            GenIcon::DeskEvening
+        } else {
+            GenIcon::DeskMorning
+        };
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .child(assets::gen_icon_el(reg, gen_ic, 14.0).a11y_hidden())
+            .child(eyebrow_txt)
+    } else {
+        eyebrow_txt
+    };
 
     let greeting_text = {
         let g = state.greeting().trim();
@@ -1065,23 +1168,28 @@ fn render_open_air_hero<S: 'static>(
 
     let opening = state.opening().trim();
     let speech_bubble_opt = (!opening.is_empty()).then(|| {
-        SpeechBubbleCard::new(theme)
+        let mut builder = SpeechBubbleCard::new(theme)
             .key("briefing-opening-bubble")
-            .pointer_x(if is_desktop { 34.0 } else { 48.0 })
-            .padding(if is_desktop { 14.0 } else { 12.0 })
-            .build(
-                col().w_full().min_w(0.0).child(
-                    text(opening)
-                        .key("briefing-opening")
-                        .w_full()
-                        .font(theme.font_commentary(ui_locale))
-                        .color(theme.ink)
-                        .wrap(),
-                ),
-            )
+            .padding(if is_desktop { 14.0 } else { 12.0 });
+        if is_desktop {
+            builder = builder.tail_side(SpeechTailSide::Left).pointer_y(16.0);
+        } else {
+            builder = builder.tail_side(SpeechTailSide::Top).pointer_x(48.0);
+        }
+        builder.build(
+            col().w_full().min_w(0.0).child(
+                text(opening)
+                    .key("briefing-opening")
+                    .w_full()
+                    .font(theme.font_commentary(ui_locale))
+                    .color(theme.ink)
+                    .wrap(),
+            ),
+        )
     });
 
-    // Open-air scenic hero arrangement (NO white box around the secretary!)
+    // Open-air scenic hero arrangement (with warm cream backing panel on Grass Block Day so text
+    // never sits directly on dark brown dirt!)
     let mut hero_stack = col()
         .key("briefing-hero-card")
         .w_full()
@@ -1091,12 +1199,18 @@ fn render_open_air_hero<S: 'static>(
 
     if is_desktop {
         let desk_el = render_open_air_desk_secretary(assets, is_night, 144.0, theme, ui_locale);
-        let mut center_col = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
-            .child(eyebrow_el)
-            .child(greeting_el);
+        let title_block = scenic_header_panel(
+            "briefing-hero-backing",
+            theme,
+            14.0,
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .child(eyebrow_el)
+                .child(greeting_el),
+        );
+        let mut center_col = col().grow(1.0).min_w(0.0).gap(10.0).child(title_block);
         if let Some(bubble) = speech_bubble_opt {
             center_col = center_col.child(el().w_full().max_w(580.0).child(bubble));
         }
@@ -1120,20 +1234,27 @@ fn render_open_air_hero<S: 'static>(
         // Below: full-width SpeechBubbleCard with upward pointer aligned under the secretary!
         let desk_el = render_open_air_desk_secretary(assets, is_night, 96.0, theme, ui_locale);
         let emblem = HeroSkyEmblem::new(theme, is_night).size(66.0, 48.0).build();
-        let top_right = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .items_center()
-                    .gap(4.0)
-                    .child(eyebrow_el)
-                    .child(emblem),
-            )
-            .child(greeting_el);
+        let top_right = scenic_header_panel(
+            "briefing-hero-backing",
+            theme,
+            10.0,
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(4.0)
+                        .child(eyebrow_el)
+                        .child(emblem),
+                )
+                .child(greeting_el),
+        )
+        .grow(1.0)
+        .min_w(0.0);
 
         hero_stack = hero_stack.child(
             row()
@@ -1149,26 +1270,15 @@ fn render_open_air_hero<S: 'static>(
         }
     }
 
-    // Below hero: cute icon section anchor pills (`DeskIcon` / `GenIcon` + section title)
-    // plus subtle secondary `Regenerate` / `Generate` / `Recover` / `Sections` controls!
+    // Below hero: cute icon section anchor pills (`DeskIcon` / `GenIcon` + concise localized title)
+    // - On phone (`< 840pt`): ONE clean horizontally scrollable single-row chip strip (zero 3-row wrap!)
+    // - On desktop (`>= 840pt`): wrapping bar paired with subtle right-aligned secondary controls.
     let sections = state.sections();
-    let mut nav_bar = row()
-        .key("briefing-anchor-bar")
-        .w_full()
-        .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(8.0);
-    let mut has_nav_items = false;
+    let mut section_pills: Vec<El> = Vec::with_capacity(sections.len());
 
     for (pos, sec) in sections.iter().enumerate() {
-        has_nav_items = true;
         let is_active = state.current_section == sec.index;
-        let pill_lbl = if !sec.title_base.trim().is_empty() {
-            sec.title_base.as_str()
-        } else {
-            sec.title.as_str()
-        };
+        let pill_lbl = localize_section_title(sec, kind, locale, true);
         let sec_idx = sec.index;
         let sec_key = format!("briefing-section-{sec_idx}");
         let total = sections.len().max(1);
@@ -1181,9 +1291,9 @@ fn render_open_air_hero<S: 'static>(
         let cb_jump = on_action.clone();
         let icon_opt = render_anchor_pill_icon(sec, assets, theme);
 
-        nav_bar = nav_bar.child(render_section_anchor_pill(
+        section_pills.push(render_section_anchor_pill(
             &format!("briefing-anchor-{sec_idx}"),
-            pill_lbl,
+            &pill_lbl,
             icon_opt,
             is_active,
             theme,
@@ -1199,7 +1309,7 @@ fn render_open_air_hero<S: 'static>(
         ));
     }
 
-    // Subtle secondary controls (right-pushed on desktop, wrapped cleanly on phone)
+    // Subtle secondary controls (right-pushed on desktop, compact row on phone)
     let show_header_sections_btn = is_desktop && show_section_picker;
     let mut secondary_controls: Vec<El> = Vec::new();
 
@@ -1278,18 +1388,54 @@ fn render_open_air_hero<S: 'static>(
         );
     }
 
-    if !secondary_controls.is_empty() {
-        has_nav_items = true;
-        if is_desktop {
-            nav_bar = nav_bar.child(spacer());
+    if is_desktop {
+        if !section_pills.is_empty() || !secondary_controls.is_empty() {
+            let mut nav_bar = row()
+                .key("briefing-anchor-bar")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .gap(8.0);
+            for pill in section_pills {
+                nav_bar = nav_bar.child(pill);
+            }
+            if !secondary_controls.is_empty() {
+                nav_bar = nav_bar.child(spacer());
+                for ctrl in secondary_controls {
+                    nav_bar = nav_bar.child(ctrl);
+                }
+            }
+            hero_stack = hero_stack.child(nav_bar);
         }
-        for ctrl in secondary_controls {
-            nav_bar = nav_bar.child(ctrl);
+    } else {
+        if !section_pills.is_empty() {
+            let mut strip_row = row().key("briefing-anchor-bar").items_center().gap(6.0);
+            for pill in section_pills {
+                strip_row = strip_row.child(pill);
+            }
+            let scroll_strip = el()
+                .key("briefing-anchor-scroll")
+                .w_full()
+                .min_w(0.0)
+                .scroll_x()
+                .scroll_edge_fade(16.0)
+                .child(strip_row);
+            hero_stack = hero_stack.child(scroll_strip);
         }
-    }
-
-    if has_nav_items {
-        hero_stack = hero_stack.child(nav_bar);
+        if !secondary_controls.is_empty() {
+            let mut sec_row = row()
+                .key("briefing-secondary-controls")
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .items_center()
+                .gap(6.0);
+            for ctrl in secondary_controls {
+                sec_row = sec_row.child(ctrl);
+            }
+            hero_stack = hero_stack.child(sec_row);
+        }
     }
 
     hero_stack
@@ -1514,10 +1660,13 @@ fn render_waiting_room<S: 'static>(
         let mut plan_row = row().w_full().flex_wrap().items_center().gap(6.0);
         for item in plan {
             let (sym, tone) = match item.state.as_str() {
-                "ready" => ("✓", BadgeTone::Success),
+                "ready" => (
+                    if theme.is_pixel() { "OK" } else { "✓" },
+                    BadgeTone::Success,
+                ),
                 "failed" | "error" => ("!", BadgeTone::Danger),
-                "skipped" => ("–", BadgeTone::Neutral),
-                _ => ("…", BadgeTone::Accent),
+                "skipped" => ("-", BadgeTone::Neutral),
+                _ => ("...", BadgeTone::Accent),
             };
             let lbl = format!("{sym} {}", item.title);
             plan_row = plan_row.child(Badge::new(&lbl, theme, ui_locale).tone(tone).build());
@@ -1663,8 +1812,9 @@ fn render_single_section_card<S: 'static>(
     }
     let sub_joined = sub_parts.join(" · ");
 
+    let display_title = localize_section_title(section, state.edition_kind(), locale, false);
     let mut header_builder =
-        EditorialSectionHeader::new(&num_str, &section.title, header_icon, theme, ui_locale)
+        EditorialSectionHeader::new(&num_str, &display_title, header_icon, theme, ui_locale)
             .tint(tint);
     if !sub_joined.is_empty() {
         header_builder = header_builder.subtitle(&sub_joined);
@@ -1775,36 +1925,48 @@ fn render_bento_sections<S: 'static>(
             ));
         } else if let Some(left) = pending_col.take() {
             band_idx += 1;
-            let paired_row = el()
+            let paired_row = row()
                 .key(format!("briefing-bento-pair-{band_idx}"))
                 .w_full()
                 .min_w(0.0)
-                .equal_columns(2)
+                .items_start()
                 .gap(gap)
-                .child(render_single_section_card(
-                    left,
-                    state,
-                    assets,
-                    theme,
-                    true,
-                    wide_weather,
-                    reduced_motion,
-                    progressive,
-                    lens.clone(),
-                    on_action.clone(),
-                ))
-                .child(render_single_section_card(
-                    section,
-                    state,
-                    assets,
-                    theme,
-                    true,
-                    wide_weather,
-                    reduced_motion,
-                    progressive,
-                    lens.clone(),
-                    on_action.clone(),
-                ));
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(render_single_section_card(
+                            left,
+                            state,
+                            assets,
+                            theme,
+                            true,
+                            wide_weather,
+                            reduced_motion,
+                            progressive,
+                            lens.clone(),
+                            on_action.clone(),
+                        )),
+                )
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(render_single_section_card(
+                            section,
+                            state,
+                            assets,
+                            theme,
+                            true,
+                            wide_weather,
+                            reduced_motion,
+                            progressive,
+                            lens.clone(),
+                            on_action.clone(),
+                        )),
+                );
             grid = grid.child(paired_row);
         } else {
             pending_col = Some(section);
@@ -1860,9 +2022,10 @@ fn render_section_picker_drawer<S: 'static>(
             pos as f32 / (total - 1) as f32
         };
 
+        let sec_title = localize_section_title(sec, state.edition_kind(), locale, true);
         let btn = TactileButton::new(
             &format!("section-picker-item-{sec_idx}"),
-            &sec.title,
+            &sec_title,
             theme,
             ui_locale,
         )

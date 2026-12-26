@@ -12,4 +12,4 @@ pub use state::{
     ScheduleAction, ScheduleViewState, canonical_task_id, is_weekend_iso, resolve_theme,
     to_ui_day_scheme, to_ui_locale, to_ui_night_scheme, to_ui_style,
 };
-pub use view::{schedule_view, view};
+pub use view::{schedule_view, schedule_view_with_chrome, view};

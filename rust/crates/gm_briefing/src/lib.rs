@@ -23,4 +23,4 @@ pub use state::{
     is_safe_external_url, resolve_theme, section_scope_key, to_ui_appearance, to_ui_day_scheme,
     to_ui_locale, to_ui_night_scheme, to_ui_style, tr, tr_args, tr_or,
 };
-pub use view::{DESKTOP_BREAKPOINT, briefing_view};
+pub use view::{DESKTOP_BREAKPOINT, briefing_view, briefing_view_with_chrome};

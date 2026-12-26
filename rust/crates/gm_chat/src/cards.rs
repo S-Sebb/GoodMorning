@@ -11,7 +11,6 @@
 //!   `used`/`failed`/`stale` rendering, WCAG AA confirmation copy).
 
 use std::collections::BTreeMap;
-use std::f32::consts::FRAC_PI_4;
 
 use gm_core::chat::{
     ChatActionReceipt, PermissionDecision, PermissionRequest, QuestionField, QuestionForm,
@@ -24,7 +23,7 @@ use gm_ui::widgets::{
     attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, El, TextEdit, col, el, row, text};
+use rune::{Color, Cursor, El, LineCap, Shape, TextEdit, canvas_with, col, el, row, text};
 use serde_json::Value;
 
 use crate::state::{
@@ -317,11 +316,12 @@ where
     speech_bubble_frame(
         &format!("{prefix}-q-{req_id}"),
         SpeechBubbleStyle {
-            fill: special_card_bg(t, special),
-            border: special_card_border(t, special),
+            fill: t.chat.bubble,
+            border: t.chat.bubble_line,
             border_width: 1.25,
             padding: if props.compact { 12.0 } else { 15.0 },
             compact: props.compact,
+            fill_width: true,
         },
         t,
         body,
@@ -371,7 +371,7 @@ where
     if field.tidy {
         title_row = title_row.child(
             Badge::new(l.pick("Tidy up", "整理清理"), t, l)
-                .tone(BadgeTone::Warning)
+                .tone(BadgeTone::Neutral)
                 .build(),
         );
     }
@@ -380,26 +380,37 @@ where
         && min_n > 0
         && field.field_type.as_deref() == Some("multiselect")
     {
-        let hint = match field.max_items {
-            Some(max_n) if max_n == min_n => {
+        // Include custom text entry (+1 capacity) when capping `max_items`, and always preserve
+        // validation's real `min_items` floor instead of silently displaying a smaller minimum.
+        let max_capacity = field
+            .options
+            .as_ref()
+            .map(|opts| opts.len().saturating_add(usize::from(field.custom)));
+        let eff_max = field.max_items.map(|m| match max_capacity {
+            Some(cap) if cap > 0 => m.min(cap),
+            _ => m,
+        });
+        let eff_min = min_n;
+        let hint = match eff_max {
+            Some(max_n) if max_n <= eff_min => {
                 if l == Locale::Zh {
-                    format!("选 {min_n} 项")
+                    format!("选 {eff_min} 项")
                 } else {
-                    format!("Pick {min_n}")
+                    format!("Pick {eff_min}")
                 }
             }
             Some(max_n) => {
                 if l == Locale::Zh {
-                    format!("选 {min_n}–{max_n} 项")
+                    format!("选 {eff_min}–{max_n} 项")
                 } else {
-                    format!("Pick {min_n}–{max_n}")
+                    format!("Pick {eff_min}–{max_n}")
                 }
             }
             None => {
                 if l == Locale::Zh {
-                    format!("至少选 {min_n} 项")
+                    format!("至少选 {eff_min} 项")
                 } else {
-                    format!("Min {min_n}")
+                    format!("Min {eff_min}")
                 }
             }
         };
@@ -632,16 +643,17 @@ fn drawn_checkmark(t: &Theme) -> El {
         }
         grid
     } else {
-        el().key("chk-soft")
-            .a11y_hidden()
-            .size(12.0, 12.0)
-            .center()
-            .child(
-                el().size(5.0, 9.0)
-                    .border_sides([0.0, 2.0, 2.0, 0.0], fg)
-                    .rotate(FRAC_PI_4)
-                    .offset(0.0, -1.5),
+        canvas_with(move |_, _| {
+            Shape::with_capacity(2).view_box(12.0, 12.0).stroke_svg(
+                "M2.4 6.4 L4.9 9.0 L9.8 3.2",
+                1.9,
+                LineCap::Round,
+                fg,
             )
+        })
+        .key("chk-soft")
+        .a11y_hidden()
+        .size(12.0, 12.0)
     }
 }
 
@@ -1014,11 +1026,12 @@ where
     speech_bubble_frame(
         &format!("{prefix}-perm-{req_id}"),
         SpeechBubbleStyle {
-            fill: special_card_bg(t, special),
-            border: special_card_border(t, special),
+            fill: t.chat.bubble,
+            border: t.chat.bubble_line,
             border_width: 1.25,
             padding: if props.compact { 12.0 } else { 15.0 },
             compact: props.compact,
+            fill_width: true,
         },
         t,
         body,
@@ -1205,14 +1218,29 @@ where
         }
     }
 
+    let is_resolved = matches!(
+        status,
+        SettingClaimStatus::Claimed(_)
+            | SettingClaimStatus::UsedElsewhere
+            | SettingClaimStatus::NotChanged
+    );
+    let (card_fill, card_border) = if is_resolved {
+        (t.wash.alpha(0.72), t.line)
+    } else if matches!(status, SettingClaimStatus::Failed(_)) {
+        (t.chat.bubble, t.danger.alpha(0.55))
+    } else {
+        (t.chat.bubble, t.chat.bubble_line)
+    };
+
     speech_bubble_frame(
         &format!("{prefix}-setting-{seq}"),
         SpeechBubbleStyle {
-            fill: special_card_bg(t, special),
-            border: special_card_border(t, special),
-            border_width: 1.25,
+            fill: card_fill,
+            border: card_border,
+            border_width: if is_resolved { 1.0 } else { 1.25 },
             padding: if props.compact { 10.0 } else { 12.0 },
             compact: props.compact,
+            fill_width: true,
         },
         t,
         body,

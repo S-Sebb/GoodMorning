@@ -47,43 +47,124 @@ fn localize_due_label(locale: Locale, raw: &str) -> String {
     }
 }
 
-/// Returns true if `shared_due` (e.g. `"Due: Mon, Oct 12"`) already describes `due_date` (`"2026-10-12"`).
-fn shared_due_matches_date(shared_due: &str, due_date: &str) -> bool {
-    let shared = shared_due.trim();
-    if shared.is_empty() || due_date.trim().is_empty() {
+/// Returns true if `haystack` (e.g. `shared_due` or `item.detail`) already displays `due_date`
+/// (`"2026-10-12"` in ISO, `"Oct 12"`, or `"10月12日"` form).
+fn text_already_mentions_date(haystack: &str, due_date: &str) -> bool {
+    let text = haystack.trim();
+    let due = due_date.trim();
+    if text.is_empty() || due.is_empty() {
         return false;
     }
-    if shared.contains(due_date) {
+    if contains_bounded_token(text, due) {
         return true;
     }
-    // Compare month+day when ISO date is YYYY-MM-DD and shared_due contains English month/day
-    let parts: Vec<&str> = due_date.split('-').collect();
+    // Compare complete bounded month+day tokens when ISO date is YYYY-MM-DD so unrelated numbers
+    // (like "Meeting Oct 12" for due date "2026-10-01") never suppress the deadline badge.
+    let parts: Vec<&str> = due.split('-').collect();
     if parts.len() == 3 {
-        let month_abbr = match parts[1] {
-            "01" => "Jan",
-            "02" => "Feb",
-            "03" => "Mar",
-            "04" => "Apr",
-            "05" => "May",
-            "06" => "Jun",
-            "07" => "Jul",
-            "08" => "Aug",
-            "09" => "Sep",
-            "10" => "Oct",
-            "11" => "Nov",
-            "12" => "Dec",
-            _ => "",
+        let month_padded = parts[1];
+        let day_padded = parts[2];
+        let month_num = month_padded.trim_start_matches('0');
+        let day_num = day_padded.trim_start_matches('0');
+        let (month_abbr, month_full) = match month_padded {
+            "01" => ("Jan", "January"),
+            "02" => ("Feb", "February"),
+            "03" => ("Mar", "March"),
+            "04" => ("Apr", "April"),
+            "05" => ("May", "May"),
+            "06" => ("Jun", "June"),
+            "07" => ("Jul", "July"),
+            "08" => ("Aug", "August"),
+            "09" => ("Sep", "September"),
+            "10" => ("Oct", "October"),
+            "11" => ("Nov", "November"),
+            "12" => ("Dec", "December"),
+            _ => ("", ""),
         };
-        let day_num = parts[2].trim_start_matches('0');
-        if !month_abbr.is_empty()
-            && !day_num.is_empty()
-            && shared.contains(month_abbr)
-            && shared.contains(day_num)
-        {
-            return true;
+        if !month_abbr.is_empty() && !day_num.is_empty() {
+            let candidates = [
+                format!("{month_abbr} {day_num}"),
+                format!("{month_abbr} {day_padded}"),
+                format!("{month_abbr}. {day_num}"),
+                format!("{month_abbr}. {day_padded}"),
+                format!("{month_full} {day_num}"),
+                format!("{month_full} {day_padded}"),
+                format!("{day_num} {month_abbr}"),
+                format!("{day_padded} {month_abbr}"),
+                format!("{day_num} {month_full}"),
+                format!("{day_padded} {month_full}"),
+                format!("{month_num}/{day_num}"),
+                format!("{month_padded}/{day_padded}"),
+            ];
+            if candidates
+                .iter()
+                .any(|tok| contains_bounded_token(text, tok))
+            {
+                return true;
+            }
+        }
+        if !month_num.is_empty() && !day_num.is_empty() {
+            let zh_tokens = [
+                format!("{month_num}月{day_num}日"),
+                format!("{month_padded}月{day_padded}日"),
+                format!("{month_num}月{day_num}号"),
+                format!("{month_padded}月{day_padded}号"),
+            ];
+            if zh_tokens.iter().any(|tok| text.contains(tok)) {
+                return true;
+            }
         }
     }
     false
+}
+
+/// Case-insensitive whole-token substring search ensuring neither boundary joins another ASCII
+/// alphanumeric character (so `"Oct 1"` does NOT match `"Oct 12"`).
+fn contains_bounded_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let hay_lc = haystack.to_ascii_lowercase();
+    let ndl_lc = needle.to_ascii_lowercase();
+    let mut start = 0;
+    while let Some(rel) = hay_lc[start..].find(&ndl_lc) {
+        let idx = start + rel;
+        let end = idx + ndl_lc.len();
+        let before_ok = hay_lc[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = hay_lc[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+/// Returns true when an internal day banner (e.g. `"Today"` / `"今天"`) duplicates the enclosing
+/// section heading (e.g. section `"Today"` / `"今日"`).
+fn day_banner_duplicates_section(day_label: &str, section: &BriefingSection) -> bool {
+    let day_norm = day_label.trim();
+    if day_norm.is_empty() {
+        return false;
+    }
+    let is_today_day =
+        day_norm.eq_ignore_ascii_case("today") || day_norm == "今天" || day_norm == "今日";
+    let is_today_sec = section.section_type == "today"
+        || section.title_base.trim().eq_ignore_ascii_case("today")
+        || section.title.trim().eq_ignore_ascii_case("today")
+        || section.title_base.trim() == "今天"
+        || section.title_base.trim() == "今日";
+    if is_today_day && is_today_sec {
+        return true;
+    }
+    day_norm.eq_ignore_ascii_case(section.title_base.trim())
+        || day_norm.eq_ignore_ascii_case(section.title.trim())
 }
 
 /// Renders a warm `--wash` tinted editorial commentary note with a left vertical accent bar and
@@ -236,6 +317,7 @@ pub fn render_section_blocks<S: 'static>(
                 stack = stack.child(render_actions_block(
                     &block_key,
                     act,
+                    section,
                     state,
                     assets,
                     theme,
@@ -250,12 +332,12 @@ pub fn render_section_blocks<S: 'static>(
             }
             BriefingBlock::Flexible(flex) => {
                 stack = stack.child(render_flexible_block(
-                    &block_key, flex, assets, theme, locale, ui_locale,
+                    &block_key, flex, section, assets, theme, locale, ui_locale,
                 ));
             }
             BriefingBlock::Events(events) => {
                 stack = stack.child(render_events_block(
-                    &block_key, events, theme, locale, ui_locale,
+                    &block_key, events, section, theme, locale, ui_locale,
                 ));
             }
             BriefingBlock::Agenda(agenda) => {
@@ -559,6 +641,7 @@ fn render_news_story<S: 'static>(
                 body
             },
         )
+        .transition(rune::Transition::none())
 }
 
 /// Renders a cached image using its decoded Rune [`Image`] when loaded, or a clean subtle frame
@@ -713,9 +796,11 @@ fn render_day_banner(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_actions_block<S: 'static>(
     key_prefix: &str,
     block: &ActionsBlock,
+    section: &BriefingSection,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
@@ -727,6 +812,7 @@ fn render_actions_block<S: 'static>(
         stack = stack.child(render_action_day(
             &format!("{key_prefix}-day-{d_idx}"),
             day,
+            section,
             state,
             assets,
             theme,
@@ -737,9 +823,11 @@ fn render_actions_block<S: 'static>(
     stack
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_action_day<S: 'static>(
     key_prefix: &str,
     day: &ActionDayGroup,
+    section: &BriefingSection,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
@@ -784,6 +872,13 @@ fn render_action_day<S: 'static>(
                 move |s: &mut S| l(s).toggle_day(key_owned.clone(), false),
                 build_projects_col,
             )
+    } else if day_banner_duplicates_section(&day.label, section) {
+        col()
+            .key(key_prefix)
+            .w_full()
+            .min_w(0.0)
+            .gap(10.0)
+            .child(build_projects_col())
     } else {
         col()
             .key(key_prefix)
@@ -864,11 +959,12 @@ fn render_action_item_row(
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    // Omit duplicate per-item due badge when the enclosing project group already displays the same due date
-    let show_due = item
-        .due_date
-        .as_deref()
-        .filter(|d| !shared_due_matches_date(group_shared_due, d));
+    // Omit duplicate per-item due badge when the enclosing project group or item detail already
+    // displays the same due date.
+    let show_due = item.due_date.as_deref().filter(|d| {
+        !text_already_mentions_date(group_shared_due, d)
+            && !text_already_mentions_date(&item.detail, d)
+    });
     render_task_like_row(
         key,
         &item.status,
@@ -938,7 +1034,9 @@ fn render_task_like_row(
         has_badges = true;
         badges = badges.child(Badge::new(proj, theme, ui_locale).build());
     }
-    if let Some(due) = due_date.filter(|d| !d.trim().is_empty()) {
+    if let Some(due) =
+        due_date.filter(|d| !d.trim().is_empty() && !text_already_mentions_date(detail, d))
+    {
         has_badges = true;
         let lbl = if due_soft {
             tr_args(locale, "Soft target: {date}", &[("date", due)])
@@ -1049,6 +1147,7 @@ fn render_tasks_block(
 fn render_flexible_block(
     key_prefix: &str,
     block: &FlexibleBlock,
+    section: &BriefingSection,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
@@ -1057,7 +1156,7 @@ fn render_flexible_block(
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
     for (d_idx, day) in block.days.iter().enumerate() {
         let mut day_col = col().w_full().min_w(0.0).gap(8.0);
-        if !day.label.trim().is_empty() {
+        if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
             day_col = day_col.child(render_day_banner(
                 &localize_day_label(locale, &day.label),
                 theme,
@@ -1095,6 +1194,7 @@ fn render_flexible_block(
 fn render_events_block(
     key_prefix: &str,
     block: &EventsBlock,
+    section: &BriefingSection,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
@@ -1118,7 +1218,7 @@ fn render_events_block(
 
     for (d_idx, day) in block.days.iter().enumerate() {
         let mut day_col = col().w_full().min_w(0.0).gap(6.0);
-        if !day.label.trim().is_empty() {
+        if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
             day_col = day_col.child(
                 text(localize_day_label(locale, &day.label))
                     .font(theme.font_eyebrow(ui_locale))
@@ -2249,4 +2349,38 @@ fn render_unknown_block(
                 ),
         )
         .w_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_already_mentions_date;
+
+    #[test]
+    fn date_mention_uses_complete_date_tokens_not_substring_fragments() {
+        // Task due Oct 1 whose detail mentions "Meeting Oct 12" must NOT lose its Oct 1 badge!
+        assert!(!text_already_mentions_date("Meeting Oct 12", "2026-10-01"));
+        assert!(!text_already_mentions_date(
+            "Prepare slides for Oct 14",
+            "2026-10-01"
+        ));
+        assert!(!text_already_mentions_date(
+            "Oct review — 1 item left",
+            "2026-10-01"
+        ));
+
+        // Exact English, ISO, numeric, and Chinese date mentions SHOULD match.
+        assert!(text_already_mentions_date("Due: Thu, Oct 1", "2026-10-01"));
+        assert!(text_already_mentions_date(
+            "Submit on Oct 01 before noon",
+            "2026-10-01"
+        ));
+        assert!(text_already_mentions_date(
+            "October 1 deadline",
+            "2026-10-01"
+        ));
+        assert!(text_already_mentions_date("1 Oct target", "2026-10-01"));
+        assert!(text_already_mentions_date("2026-10-01", "2026-10-01"));
+        assert!(text_already_mentions_date("10月1日截止", "2026-10-01"));
+        assert!(!text_already_mentions_date("10月12日开会", "2026-10-01"));
+    }
 }

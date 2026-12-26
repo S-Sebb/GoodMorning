@@ -339,6 +339,7 @@ pub fn location_modal(
 
     DrawerSheet::new("location-modal", &title, theme, ui_locale)
         .max_w(max_w)
+        .centered(viewport.0 >= 840.0)
         .focus_return("top-settings-btn")
         .reduced_motion(reduced_motion)
         .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)

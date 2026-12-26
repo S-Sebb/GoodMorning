@@ -828,8 +828,9 @@ impl ChatViewState {
         self.restore_draft(&None);
     }
 
-    /// Applies a `GET /api/chats` response.
-    pub fn apply_list(&mut self, list: ChatListResponse) {
+    /// Applies a `GET /api/chats` response, sorting conversations newest-first by activity time.
+    pub fn apply_list(&mut self, mut list: ChatListResponse) {
+        list.chats.sort_by(|a, b| b.active.total_cmp(&a.active));
         self.custom_avatar_is_photo = list.avatar == "custom";
         self.list = list;
     }

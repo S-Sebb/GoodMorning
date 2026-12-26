@@ -598,11 +598,15 @@ pub struct AssetRegistry {
     pub desk_apng_day: Option<Image>,
     pub desk_apng_night: Option<Image>,
 
-    // 4 cropped smiling secretary portraits
+    // 4 cropped smiling secretary portraits (full-res + smooth pre-scaled small mips for 28–48pt)
     pub portrait_f1: Image,
     pub portrait_f2: Image,
     pub portrait_m1: Image,
     pub portrait_m2: Image,
+    pub portrait_f1_sm: Image,
+    pub portrait_f2_sm: Image,
+    pub portrait_m1_sm: Image,
+    pub portrait_m2_sm: Image,
 
     // Person pixel icons
     pub person_woman: Image,
@@ -679,6 +683,10 @@ pub struct AssetRegistry {
     portrait_f2: WebAssetSlot,
     portrait_m1: WebAssetSlot,
     portrait_m2: WebAssetSlot,
+    portrait_f1_sm: WebAssetSlot,
+    portrait_f2_sm: WebAssetSlot,
+    portrait_m1_sm: WebAssetSlot,
+    portrait_m2_sm: WebAssetSlot,
 
     person_woman: WebAssetSlot,
     person_man: WebAssetSlot,
@@ -757,6 +765,10 @@ impl AssetRegistry {
                 portrait_f2: cache.load(bundled::PORTRAIT_F2),
                 portrait_m1: cache.load(bundled::PORTRAIT_M1),
                 portrait_m2: cache.load(bundled::PORTRAIT_M2),
+                portrait_f1_sm: cache.load_scaled(bundled::PORTRAIT_F1, 44.0, 2.0),
+                portrait_f2_sm: cache.load_scaled(bundled::PORTRAIT_F2, 44.0, 2.0),
+                portrait_m1_sm: cache.load_scaled(bundled::PORTRAIT_M1, 44.0, 2.0),
+                portrait_m2_sm: cache.load_scaled(bundled::PORTRAIT_M2, 44.0, 2.0),
                 person_woman: cache.load(bundled::PIXEL_PERSON_WOMAN),
                 person_man: cache.load(bundled::PIXEL_PERSON_MAN),
                 person_neutral: cache.load(bundled::PIXEL_PERSON_NEUTRAL),
@@ -837,6 +849,10 @@ impl AssetRegistry {
                 portrait_f2: WebAssetSlot::new(),
                 portrait_m1: WebAssetSlot::new(),
                 portrait_m2: WebAssetSlot::new(),
+                portrait_f1_sm: WebAssetSlot::new(),
+                portrait_f2_sm: WebAssetSlot::new(),
+                portrait_m1_sm: WebAssetSlot::new(),
+                portrait_m2_sm: WebAssetSlot::new(),
                 person_woman: WebAssetSlot::new(),
                 person_man: WebAssetSlot::new(),
                 person_neutral: WebAssetSlot::new(),
@@ -915,6 +931,10 @@ impl AssetRegistry {
                 portrait_f2: cache.file(path(SecretaryAvatar::F2.path()), 96.0, 2.0),
                 portrait_m1: cache.file(path(SecretaryAvatar::M1.path()), 96.0, 2.0),
                 portrait_m2: cache.file(path(SecretaryAvatar::M2.path()), 96.0, 2.0),
+                portrait_f1_sm: cache.file(path(SecretaryAvatar::F1.path()), 44.0, 2.0),
+                portrait_f2_sm: cache.file(path(SecretaryAvatar::F2.path()), 44.0, 2.0),
+                portrait_m1_sm: cache.file(path(SecretaryAvatar::M1.path()), 44.0, 2.0),
+                portrait_m2_sm: cache.file(path(SecretaryAvatar::M2.path()), 44.0, 2.0),
                 person_woman: cache.file(path(PixelIcon::PersonWoman.path()), 48.0, 2.0),
                 person_man: cache.file(path(PixelIcon::PersonMan.path()), 48.0, 2.0),
                 person_neutral: cache.file(path(PixelIcon::PersonNeutral.path()), 48.0, 2.0),
@@ -1055,6 +1075,31 @@ impl AssetRegistry {
             SecretaryAvatar::F2 => &self.portrait_f2,
             SecretaryAvatar::M1 => &self.portrait_m1,
             SecretaryAvatar::M2 => &self.portrait_m2,
+        }
+    }
+
+    /// Returns a pre-scaled smooth portrait when rendered small (`<= 48pt`) so the smiling mouth
+    /// stays crisp and cheerful at 28–44px without aliasing into a worried dot.
+    pub fn secretary_avatar_for_size(&self, avatar: SecretaryAvatar, size_pt: f32) -> &Image {
+        if size_pt > 48.0 {
+            return self.secretary_avatar(avatar);
+        }
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            let slot = match avatar {
+                SecretaryAvatar::F1 => &self.portrait_f1_sm,
+                SecretaryAvatar::F2 => &self.portrait_f2_sm,
+                SecretaryAvatar::M1 => &self.portrait_m1_sm,
+                SecretaryAvatar::M2 => &self.portrait_m2_sm,
+            };
+            self.lazy_file(slot, avatar.path(), 44.0)
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
+        match avatar {
+            SecretaryAvatar::F1 => &self.portrait_f1_sm,
+            SecretaryAvatar::F2 => &self.portrait_f2_sm,
+            SecretaryAvatar::M1 => &self.portrait_m1_sm,
+            SecretaryAvatar::M2 => &self.portrait_m2_sm,
         }
     }
 
@@ -1242,6 +1287,7 @@ impl AssetRegistry {
         }
         for avatar in SecretaryAvatar::ALL {
             let _ = self.secretary_avatar(avatar).wait();
+            let _ = self.secretary_avatar_for_size(avatar, 36.0).wait();
         }
         for icon in PixelIcon::ALL {
             let _ = self.pixel_icon(icon).wait();

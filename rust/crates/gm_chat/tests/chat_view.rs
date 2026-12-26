@@ -452,7 +452,150 @@ fn interactive_form_permission_lock_and_chat_settings_contract() {
         }]
     );
 
-    // 2. QuestionForm validation + submit + failure recovery
+    // 2. QuestionForm validation + capacity-aware "Pick min–max" range + submit + failure recovery
+    let has_text = |needle: &str| {
+        h.runtime().elements().iter().any(|e| {
+            !e.exiting
+                && (e.text.as_deref().is_some_and(|t| t.contains(needle))
+                    || e.label.as_deref().is_some_and(|l| l.contains(needle))
+                    || e.accessible_name
+                        .as_deref()
+                        .is_some_and(|n| n.contains(needle)))
+        })
+    };
+    // `done_tasks` has 2 preset options + `custom: true` (+1 capacity = 3), so `max_items=3` stays `Pick 1–3`.
+    assert!(
+        has_text("Pick 1–3"),
+        "QuestionForm with 2 options + custom:true and max_items=3 must allow 'Pick 1–3'"
+    );
+
+    // When `custom: false` with only 2 options, `max_items=3` caps cleanly at `Pick 1–2`.
+    let mut non_custom_chat = fixture_chat_state();
+    if let Some(detail) = non_custom_chat.detail.as_mut() {
+        detail.forms = vec![QuestionForm {
+            id: "frm_cap".into(),
+            title: Some("Cap check".into()),
+            fields: vec![
+                QuestionField {
+                    key: "two_only".into(),
+                    field_type: Some("multiselect".into()),
+                    title: Some("Pick from two".into()),
+                    description: None,
+                    placeholder: None,
+                    format: None,
+                    required: true,
+                    hidden: false,
+                    custom: false,
+                    custom_first: false,
+                    tidy: false,
+                    default: None,
+                    min_items: Some(1),
+                    max_items: Some(3),
+                    min_length: None,
+                    max_length: None,
+                    minimum: None,
+                    maximum: None,
+                    options: Some(vec![
+                        QuestionOption {
+                            value: "a".into(),
+                            label: "Alpha".into(),
+                            description: None,
+                            group: None,
+                            rest: false,
+                        },
+                        QuestionOption {
+                            value: "b".into(),
+                            label: "Beta".into(),
+                            description: None,
+                            group: None,
+                            rest: false,
+                        },
+                    ]),
+                    when: Vec::new(),
+                },
+                QuestionField {
+                    key: "floor_check".into(),
+                    field_type: Some("multiselect".into()),
+                    title: Some("Floor check".into()),
+                    description: None,
+                    placeholder: None,
+                    format: None,
+                    required: true,
+                    hidden: false,
+                    custom: false,
+                    custom_first: false,
+                    tidy: false,
+                    default: None,
+                    min_items: Some(3),
+                    max_items: Some(4),
+                    min_length: None,
+                    max_length: None,
+                    minimum: None,
+                    maximum: None,
+                    options: Some(vec![
+                        QuestionOption {
+                            value: "x".into(),
+                            label: "X".into(),
+                            description: None,
+                            group: None,
+                            rest: false,
+                        },
+                        QuestionOption {
+                            value: "y".into(),
+                            label: "Y".into(),
+                            description: None,
+                            group: None,
+                            rest: false,
+                        },
+                    ]),
+                    when: Vec::new(),
+                },
+            ],
+            setup: None,
+            checkin: false,
+            metadata: None,
+        }];
+    }
+    non_custom_chat.form_drafts.clear();
+    if let Some(detail) = non_custom_chat.detail.clone() {
+        assert!(non_custom_chat.set_detail(detail));
+    }
+    let mut cap_h = UiTestHarness::layout_only(
+        build_app(
+            HostAppState {
+                chat: non_custom_chat,
+                ..HostAppState::default()
+            },
+            (1280.0, 900.0),
+        ),
+        HarnessConfig::default()
+            .size(1280.0, 900.0)
+            .reduced_motion(true),
+    );
+    cap_h.settle(8);
+    let cap_has_text = |needle: &str| {
+        cap_h.runtime().elements().iter().any(|e| {
+            !e.exiting
+                && (e.text.as_deref().is_some_and(|t| t.contains(needle))
+                    || e.label.as_deref().is_some_and(|l| l.contains(needle))
+                    || e.accessible_name
+                        .as_deref()
+                        .is_some_and(|n| n.contains(needle)))
+        })
+    };
+    assert!(
+        cap_has_text("Pick 1–2"),
+        "custom:false with 2 options and max_items=3 must cap at 'Pick 1–2'"
+    );
+    assert!(
+        !cap_has_text("Pick 1–3"),
+        "custom:false with 2 options must never display 'Pick 1–3'"
+    );
+    assert!(
+        cap_has_text("Pick 3"),
+        "min_items=3 must preserve validation minimum rather than silently lowering it"
+    );
+
     assert!(h.a11y_click("chat-q-frm_evening-submit"));
     assert!(h.state().chat.pending_actions.is_empty());
 
@@ -847,6 +990,8 @@ fn theme_sweep_soft_morning_en_pixel_grass_zh_soft_starry_and_pixel_night() {
 
 #[test]
 fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
+    // 1. On phone (`390x844`) with active messages, the intro prompt & "What can I ask?" pill
+    //    collapse so messages start higher above the fold, while Jump to latest works cleanly.
     let mut chat = fixture_chat_state();
     chat.transcript_scrolled_up = true;
     let state = HostAppState {
@@ -866,25 +1011,9 @@ fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
     );
     h.settle(10);
 
-    // Help pill & Jump to latest pill render cleanly on Warm phone layout
-    assert!(h.presented("chat-help-btn").is_some());
-    assert!(h.presented("chat-help-guide").is_none());
+    assert!(h.presented("chat-help-btn").is_none());
     assert!(h.presented("chat-jump-latest").is_some());
     h.assert_a11y_no_horizontal_overflow();
-
-    // Toggling (? What can I ask?) reveals the inline guide with starter chips
-    assert!(h.a11y_click("chat-help-btn"));
-    h.settle(6);
-    assert!(h.state().chat.help_guide_open);
-    assert!(h.presented("chat-help-guide").is_some());
-    assert!(h.presented("chat-guide-starter-0").is_some());
-    h.assert_a11y_no_horizontal_overflow();
-
-    // Clicking a guide starter populates composer and closes the guide
-    assert!(h.a11y_click("chat-guide-starter-0"));
-    h.settle(6);
-    assert!(!h.state().chat.help_guide_open);
-    assert_eq!(h.state().chat.composer.text, "Plan my day");
 
     // Clicking Jump to latest dismisses the pill cleanly
     h.click_by_key("chat-jump-latest");
@@ -892,10 +1021,46 @@ fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
     assert!(!h.state().chat.transcript_scrolled_up);
     assert!(
         h.presented("chat-jump-latest").is_none(),
-        "expected chat-jump-latest gone, got {:?} (help_guide={:?})",
+        "expected chat-jump-latest gone, got {:?}",
         h.presented("chat-jump-latest"),
-        h.presented("chat-help-guide"),
     );
+
+    // 2. On phone with an empty conversation (and on desktop), (? What can I ask?) renders,
+    //    reveals starter chips, and clicking a starter populates composer and closes the guide.
+    let mut empty_chat = ChatViewState::new();
+    empty_chat.list.connected = true;
+    let empty_state = HostAppState {
+        style: StyleKind::Soft,
+        day: DayScheme::Warm,
+        night: NightScheme::Starry,
+        is_night: false,
+        locale: Locale::En,
+        chat: empty_chat,
+        ..HostAppState::default()
+    };
+    let mut eh = UiTestHarness::layout_only(
+        build_app(empty_state, (390.0, 844.0)),
+        HarnessConfig::default()
+            .size(390.0, 844.0)
+            .reduced_motion(true),
+    );
+    eh.settle(10);
+
+    assert!(eh.presented("chat-help-btn").is_some());
+    assert!(eh.presented("chat-help-guide").is_none());
+    eh.assert_a11y_no_horizontal_overflow();
+
+    assert!(eh.a11y_click("chat-help-btn"));
+    eh.settle(6);
+    assert!(eh.state().chat.help_guide_open);
+    assert!(eh.presented("chat-help-guide").is_some());
+    assert!(eh.presented("chat-guide-starter-0").is_some());
+    eh.assert_a11y_no_horizontal_overflow();
+
+    assert!(eh.a11y_click("chat-guide-starter-0"));
+    eh.settle(6);
+    assert!(!eh.state().chat.help_guide_open);
+    assert_eq!(eh.state().chat.composer.text, "Plan my day");
 }
 
 #[test]

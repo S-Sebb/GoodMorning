@@ -15,19 +15,20 @@
 //! - Global HTTP 503 Maintenance and HTTP 401/403 Auth overlays, plus a cozy desk-secretary
 //!   Initialize welcome screen.
 
-use gm_briefing::briefing_view;
+use gm_briefing::briefing_view_with_chrome;
 use gm_chat::{FullChatView, QuickChatView, quick_chat_drawer, quick_chat_launcher};
 use gm_core::appearance::{AppRoute, EditionKind, Locale};
-use gm_schedule::schedule_view;
+use gm_schedule::schedule_view_with_chrome;
 use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, SceneBackdrop, SpeechBubbleCard, SurfaceCard, TactileButton,
-    attach_notched_frame,
+    Badge, BadgeTone, ButtonKind, DrawerSheet, PortraitAvatar, SceneBackdrop, SpeechBubbleCard,
+    SurfaceCard, TactileButton, attach_flat_notched_frame, attach_notched_frame,
+    disclosure_chevron, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, Cx, El, SurfaceFit, col, el, row, spacer, text};
+use rune::{Color, Cursor, Cx, El, Shape, SurfaceFit, canvas_with, col, el, row, spacer, text};
 
 use crate::state::{ActiveOverlay, AuthPromptKind, GoodMorningAppState, MaintenanceOverlay};
 use crate::views::{
@@ -116,6 +117,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     //   `AboutMe`, and `Initialize` (never double-rendering two overlapping pills!).
     // - Whenever Quick Chat is opened from ANY non-Chat/non-Offline route, `gm_app` mounts the
     //   single shared `quick_chat_drawer` modal above the shell.
+    let phone_more_active = !is_desktop && state.phone_more_open;
     if !is_offline && state.route != AppRoute::Chat {
         let qc_props = QuickChatView::new(&theme, ui_locale, viewport)
             .assets(assets)
@@ -127,6 +129,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         if !route_owns_launcher
             && !state.is_quick_chat_open()
             && state.overlay == ActiveOverlay::None
+            && !phone_more_active
         {
             root = root.child(
                 quick_chat_launcher(&state.chat, qc_props, |s: &mut GoodMorningAppState| {
@@ -145,9 +148,20 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         }
     }
 
-    // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`)
+    // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`, Phone `More`)
     // Suppressed whenever a blocking global overlay (Maintenance 503 or Auth 401/403) is active.
     if !state.has_blocking_overlay() {
+        if phone_more_active {
+            root = root.child(render_phone_more_drawer(
+                state,
+                &theme,
+                locale,
+                ui_locale,
+                assets,
+                viewport,
+                reduced_motion,
+            ));
+        }
         match state.overlay {
             ActiveOverlay::None => {}
             ActiveOverlay::Settings => {
@@ -236,29 +250,42 @@ fn render_active_route(
     viewport: (f32, f32),
     reduced_motion: bool,
 ) -> El {
+    let phone_more_active = viewport.0 < DESKTOP_NAV_BREAKPOINT && state.phone_more_open;
+    let show_floating_controls = !state.is_quick_chat_open()
+        && state.overlay == ActiveOverlay::None
+        && !phone_more_active
+        && !state.has_blocking_overlay();
+
     match state.route {
-        AppRoute::Morning => briefing_view(
+        AppRoute::Morning => briefing_view_with_chrome(
             &state.morning,
             assets,
+            show_floating_controls,
             cx,
             |s: &mut GoodMorningAppState| &mut s.morning,
             |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
         ),
-        AppRoute::Evening => briefing_view(
+        AppRoute::Evening => briefing_view_with_chrome(
             &state.evening,
             assets,
+            show_floating_controls,
             cx,
             |s: &mut GoodMorningAppState| &mut s.evening,
             |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
         ),
-        AppRoute::Offline(kind) => briefing_view(
+        AppRoute::Offline(kind) => briefing_view_with_chrome(
             state.offline_for(kind),
             assets,
+            false,
             cx,
             move |s: &mut GoodMorningAppState| s.offline_for_mut(kind),
             |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
         ),
-        AppRoute::Schedule => schedule_view(&state.schedule, cx, assets, |s| &mut s.schedule),
+        AppRoute::Schedule => {
+            schedule_view_with_chrome(&state.schedule, cx, assets, show_floating_controls, |s| {
+                &mut s.schedule
+            })
+        }
         AppRoute::Chat => {
             // Adjust height passed to FullChatView for top chrome while keeping viewport width exact
             let chat_vp = (viewport.0, (viewport.1 - 116.0).max(320.0));
@@ -295,8 +322,8 @@ fn render_top_chrome(
     reduced_motion: bool,
 ) -> El {
     let is_offline = state.is_offline_route();
-    let max_w = 1240.0;
-    let pad_x = if is_desktop { 24.0 } else { 12.0 };
+    let max_w = 1180.0;
+    let pad_x = if is_desktop { 28.0 } else { 12.0 };
 
     let mut inner = col()
         .key("gm-top-chrome-inner")
@@ -309,7 +336,7 @@ fn render_top_chrome(
         .gap(6.0);
 
     if is_desktop {
-        // Row 1: Right-aligned subtle utility pills (Activity, EN/中文, ⚙ Settings ▾, ✦ What's new)
+        // Row 1: Right-aligned calm utility pills (Activity, Settings, compact What's new icon)
         let mut util_row = row()
             .key("gm-utility-row")
             .w_full()
@@ -339,14 +366,6 @@ fn render_top_chrome(
                     false,
                     reduced_motion,
                 ))
-                .child(render_quick_lang_pill(
-                    locale,
-                    theme,
-                    ui_locale,
-                    assets,
-                    false,
-                    reduced_motion,
-                ))
                 .child(render_settings_pill(
                     theme,
                     locale,
@@ -365,25 +384,30 @@ fn render_top_chrome(
                 ));
         }
 
-        // Row 2: Open-air brand left + kawaii icon nav pills right
-        let brand = col()
-            .key("gm-brand")
-            .min_w(0.0)
-            .gap(2.0)
-            .child(
-                text("GoodMorning")
-                    .font(theme.font_wordmark(ui_locale))
-                    .color(theme.ink),
-            )
-            .child(
-                text(tr_or(
-                    locale,
-                    "A personal secretary just for you",
-                    "专属你的温暖私人秘书",
-                ))
-                .font(theme.font_subtitle(ui_locale))
-                .color(theme.muted),
-            );
+        // Row 2: Open-air brand left (backed on Grass Block Day for >= 7:1 contrast) + nav pills right
+        let brand = scenic_header_panel(
+            "gm-brand-backing",
+            theme,
+            10.0,
+            col()
+                .key("gm-brand")
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("GoodMorning")
+                        .font(theme.font_wordmark(ui_locale))
+                        .color(theme.ink),
+                )
+                .child(
+                    text(tr_or(
+                        locale,
+                        "A personal secretary just for you",
+                        "专属你的温暖私人秘书",
+                    ))
+                    .font(theme.font_subtitle(ui_locale))
+                    .color(theme.muted),
+                ),
+        );
 
         let nav_row = if is_offline {
             render_offline_edition_pills(
@@ -418,18 +442,28 @@ fn render_top_chrome(
 
         inner = inner.child(util_row).child(brand_and_nav);
     } else {
-        // Phone (`< 760pt`, matching `morning-mobile.png` & `secretary-mobile.png`):
-        // Row 1: Right-aligned utility pills (`Activity`, `Settings ▾`, `What's new`)
-        let mut util_row = row()
-            .key("gm-phone-utility-row")
+        // Phone (`< 760pt`): ONE crisp top header row (brand logo + compact What's new & Settings
+        // icon buttons), followed by the compact icon nav bar — saving substantial above-the-fold height!
+        let brand = scenic_header_panel(
+            "gm-phone-brand-backing",
+            theme,
+            8.0,
+            text("GoodMorning")
+                .font(theme.font_display(ui_locale, if theme.is_pixel() { 20.0 } else { 23.0 }))
+                .color(theme.ink),
+        );
+
+        let mut header_row = row()
+            .key("gm-phone-brand-row")
             .w_full()
             .min_w(0.0)
             .items_center()
             .gap(6.0)
+            .child(brand)
             .child(spacer());
 
         if is_offline {
-            util_row = util_row.child(
+            header_row = header_row.child(
                 Badge::new(
                     &tr_or(locale, "Offline snapshot", "离线快照"),
                     theme,
@@ -440,7 +474,7 @@ fn render_top_chrome(
             );
         } else {
             if state.activity.total_active() > 0 {
-                util_row = util_row.child(render_activity_pill(
+                header_row = header_row.child(render_activity_pill(
                     state,
                     theme,
                     locale,
@@ -450,15 +484,7 @@ fn render_top_chrome(
                     reduced_motion,
                 ));
             }
-            util_row = util_row
-                .child(render_settings_pill(
-                    theme,
-                    locale,
-                    ui_locale,
-                    assets,
-                    true,
-                    reduced_motion,
-                ))
+            header_row = header_row
                 .child(render_whats_new_pill(
                     state,
                     theme,
@@ -466,35 +492,17 @@ fn render_top_chrome(
                     ui_locale,
                     true,
                     reduced_motion,
+                ))
+                .child(render_settings_pill(
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    true,
+                    reduced_motion,
                 ));
         }
 
-        // Row 2: Serif `GoodMorning` wordmark + compact `EN/中` toggle on phone
-        let mut wordmark_row = row()
-            .key("gm-phone-brand-row")
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .gap(8.0)
-            .child(
-                text("GoodMorning")
-                    .font(theme.font_display(ui_locale, 24.0))
-                    .color(theme.ink),
-            )
-            .child(spacer());
-
-        if !is_offline {
-            wordmark_row = wordmark_row.child(render_quick_lang_pill(
-                locale,
-                theme,
-                ui_locale,
-                assets,
-                true,
-                reduced_motion,
-            ));
-        }
-
-        // Row 3: 4-column kawaii icon pill row (`Morning`, `Evening`, `Schedule`, `Secretary`)
         let nav_bar = if is_offline {
             render_offline_edition_pills(
                 state.route,
@@ -508,7 +516,7 @@ fn render_top_chrome(
             render_phone_nav_bar(state, theme, locale, ui_locale, assets, reduced_motion)
         };
 
-        inner = inner.child(util_row).child(wordmark_row).child(nav_bar);
+        inner = inner.child(header_row).child(nav_bar);
     }
 
     col()
@@ -528,11 +536,8 @@ fn utility_pill_frame(
     min_h: f32,
     reduced_motion: bool,
     content: El,
-    on_click: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
+    on_click: impl Fn(&mut GoodMorningAppState) + 'static,
 ) -> El {
-    let cb_press = on_click.clone();
-    let cb_a11y = on_click;
-
     let mut base = el()
         .key(key)
         .role("button")
@@ -581,18 +586,10 @@ fn utility_pill_frame(
         ),
     };
 
+    // Omit `.on_a11y_action` so Rune's web a11y mirror emits a native `<button>` wired directly
+    // to `on_press` in `[data-rune-a11y]`.
     framed
-        .on_press(move |s: &mut GoodMorningAppState| cb_press(s))
-        .on_a11y_action(
-            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    cb_a11y(s);
-                    true
-                } else {
-                    false
-                }
-            },
-        )
+        .on_press(move |s: &mut GoodMorningAppState| on_click(s))
         .child(content)
 }
 
@@ -661,41 +658,39 @@ fn render_activity_pill(
     )
 }
 
-fn render_quick_lang_pill(
-    locale: Locale,
-    theme: &Theme,
-    ui_locale: UiLocale,
-    assets: Option<&AssetRegistry>,
-    is_phone: bool,
-    reduced_motion: bool,
-) -> El {
-    let next = locale.other();
-    let display = match locale {
-        Locale::En => "中文",
-        Locale::ZhCn => "EN",
-    };
-    let a11y = match next {
-        Locale::ZhCn => "Switch website language to Simplified Chinese".to_string(),
-        Locale::En => "切换界面语言为英文".to_string(),
-    };
-    let mut content = row().items_center().gap(5.0);
-    if let Some(reg) = assets {
-        content = content.child(assets::desk_icon_el(reg, DeskIcon::Language, 15.0));
-    }
-    content = content.child(
-        text(display)
-            .font(theme.font_button(ui_locale, true))
-            .color(theme.ink),
-    );
-    utility_pill_frame(
-        "top-lang-toggle",
-        a11y,
-        theme,
-        if is_phone { 44.0 } else { 32.0 },
-        reduced_motion,
-        content,
-        move |s| s.set_locale(next, true),
-    )
+/// Crisp sparkle vector/pixel icon for the compact "What's new" utility button (never relies
+/// on Unicode `✦` which renders as a tofu box in Pixel fonts).
+fn sparkle_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(6)
+                .view_box(16.0, 16.0)
+                .rect([7.0, 2.0, 2.0, 12.0], color)
+                .rect([2.0, 7.0, 12.0, 2.0], color)
+                .rect([5.0, 5.0, 6.0, 6.0], color)
+        } else {
+            Shape::with_capacity(2).view_box(16.0, 16.0).fill_svg(
+                "M8 1.5 Q8.8 6.4 14.5 8 Q8.8 9.6 8 14.5 Q7.2 9.6 1.5 8 Q7.2 6.4 8 1.5 Z",
+                color,
+            )
+        }
+    })
+    .a11y_hidden()
+    .size(15.0, 15.0)
+}
+
+/// Crisp 3-dot overflow icon for the Phone "More" nav tab (zero font-glyph dependency).
+fn more_dots_icon(color: Color, is_pixel: bool) -> El {
+    let r = if is_pixel { 0.0 } else { 999.0 };
+    row()
+        .a11y_hidden()
+        .size(18.0, 18.0)
+        .center()
+        .items_center()
+        .gap(2.5)
+        .child(el().size(3.5, 3.5).fill(color).radius(r))
+        .child(el().size(3.5, 3.5).fill(color).radius(r))
+        .child(el().size(3.5, 3.5).fill(color).radius(r))
 }
 
 fn render_settings_pill(
@@ -707,21 +702,24 @@ fn render_settings_pill(
     reduced_motion: bool,
 ) -> El {
     let label = tr_or(locale, "Settings", "设置");
-    let display = format!("{label} ▾");
     let mut content = row().items_center().gap(6.0);
     if let Some(reg) = assets {
-        content = content.child(assets::desk_icon_el(reg, DeskIcon::Appearance, 16.0));
+        content = content.child(assets::desk_icon_el(reg, DeskIcon::Appearance, 17.0));
     }
-    content = content.child(
-        text(display)
-            .font(theme.font_button(ui_locale, true))
-            .color(theme.ink),
-    );
+    if !is_phone {
+        content = content
+            .child(
+                text(label.clone())
+                    .font(theme.font_button(ui_locale, true))
+                    .color(theme.ink),
+            )
+            .child(disclosure_chevron(true, theme));
+    }
     utility_pill_frame(
         "top-settings-btn",
         label,
         theme,
-        if is_phone { 44.0 } else { 32.0 },
+        if is_phone { 40.0 } else { 32.0 },
         reduced_motion,
         content,
         |s| s.open_settings(),
@@ -736,36 +734,32 @@ fn render_whats_new_pill(
     is_phone: bool,
     reduced_motion: bool,
 ) -> El {
-    let label = tr_or(locale, "What’s new", "更新日志");
+    let label = tr_or(locale, "What's new", "更新日志");
     let has_unseen = state.patch_notes.release_status.has_unseen;
-    let mut content = row().items_center().gap(5.0).child(
-        text("✦")
-            .font(theme.font_button(ui_locale, true))
-            .color(if has_unseen {
-                theme.accent
-            } else {
-                theme.muted
-            }),
-    );
-    content = content.child(
-        text(label.clone())
-            .font(theme.font_button(ui_locale, true))
-            .color(theme.ink),
-    );
+    let icon_color = if has_unseen {
+        theme.accent
+    } else {
+        theme.muted
+    };
+    let mut content = row()
+        .items_center()
+        .gap(5.0)
+        .child(sparkle_icon(icon_color, theme.is_pixel()));
     if has_unseen {
         content = content.child(
             el().key("top-whats-new-dot")
                 .a11y_hidden()
-                .size(8.0, 8.0)
+                .size(7.5, 7.5)
                 .fill(theme.accent)
                 .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
         );
     }
+    let _ = ui_locale;
     utility_pill_frame(
         "top-whats-new-btn",
         label,
         theme,
-        if is_phone { 44.0 } else { 32.0 },
+        if is_phone { 40.0 } else { 32.0 },
         reduced_motion,
         content,
         |s| s.open_patch_notes(),
@@ -804,11 +798,12 @@ fn nav_item_icon(
             }
         }
         AppRoute::Chat | AppRoute::Initialize => {
-            if pixel {
-                assets::gen_icon_el(reg, GenIcon::Tasks, size)
-            } else {
-                assets::desk_icon_el(reg, DeskIcon::Secretary, size)
-            }
+            // Distinct smiling secretary portrait in BOTH Soft and Pixel modes so Secretary
+            // never shares the notebook/tasks clipboard icon with Activity or Tasks.
+            PortraitAvatar::new(reg, state.secretary_avatar(), size, theme)
+                .ring(theme.line)
+                .build()
+                .a11y_hidden()
         }
         AppRoute::Letters => {
             if pixel {
@@ -1007,9 +1002,9 @@ fn render_desktop_nav_pill(
         .child(inner)
 }
 
-/// Phone 4-column kawaii icon pill bar (`Morning`, `Evening`, `Schedule`, `Secretary`) matching
-/// `assets/readme/morning-mobile.png` and `assets/readme/secretary-mobile.png`, with `>= 44pt`
-/// touch targets and zero horizontal overflow at `390×844`.
+/// Phone 5-column kawaii icon pill bar (`Morning`, `Evening`, `Schedule`, `Secretary`, `More`)
+/// keeping `Letters`, `About me`, and `Activity` one tap away on mobile with `>= 44pt` touch
+/// targets and zero horizontal overflow at `390×844`.
 fn render_phone_nav_bar(
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -1029,7 +1024,7 @@ fn render_phone_nav_bar(
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(4.0);
+        .gap(3.0);
 
     for target in routes {
         let active = state.route == target
@@ -1056,7 +1051,7 @@ fn render_phone_nav_bar(
             .focusable(true)
             .grow(1.0)
             .min_w(0.0)
-            .min_h(48.0)
+            .min_h(46.0)
             .center()
             .hit()
             .cursor(Cursor::Pointer)
@@ -1077,14 +1072,14 @@ fn render_phone_nav_bar(
 
         let styled = match (theme.style, active) {
             (StyleKind::Soft, true) => base
-                .px(4.0)
+                .px(3.0)
                 .py(5.0)
                 .fill(theme.key)
-                .radius(24.0)
+                .radius(22.0)
                 .box_shadow(theme.button_shadow(false)),
-            (StyleKind::Soft, false) => base.px(4.0).py(5.0).radius(24.0),
+            (StyleKind::Soft, false) => base.px(3.0).py(5.0).radius(22.0),
             (StyleKind::Pixel, true) => attach_notched_frame(
-                base.px(4.0 + theme.pixel_unit).py(4.0 + theme.pixel_unit),
+                base.px(3.0 + theme.pixel_unit).py(4.0 + theme.pixel_unit),
                 theme.key,
                 theme.key_high,
                 theme.key_low,
@@ -1093,7 +1088,15 @@ fn render_phone_nav_bar(
                 theme.pixel_unit,
                 true,
             ),
-            (StyleKind::Pixel, false) => base.px(4.0).py(5.0),
+            (StyleKind::Pixel, false) if theme.needs_scenic_text_backing() => {
+                attach_flat_notched_frame(
+                    base.px(3.0 + theme.pixel_unit).py(4.0 + theme.pixel_unit),
+                    theme.button_fill.alpha(0.92),
+                    theme.outline,
+                    theme.pixel_unit,
+                )
+            }
+            (StyleKind::Pixel, false) => base.px(3.0).py(5.0),
         };
 
         let item = styled
@@ -1113,7 +1116,235 @@ fn render_phone_nav_bar(
         bar = bar.child(item);
     }
 
-    bar
+    // 5th compact "More" button surfacing Letters, About me, Activity & Location in 1 tap.
+    let more_active =
+        state.phone_more_open || matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+    let more_label = tr_or(locale, "More", "更多");
+    let more_ink = if more_active {
+        theme.key_ink
+    } else {
+        theme.ink
+    };
+    let more_stack = col()
+        .items_center()
+        .gap(2.0)
+        .child(more_dots_icon(more_ink, theme.is_pixel()))
+        .child(
+            text(more_label.clone())
+                .font(theme.font_badge(ui_locale))
+                .color(more_ink),
+        );
+
+    let mut more_base = el()
+        .key("nav-more")
+        .role("button")
+        .label(more_label)
+        .expanded(state.phone_more_open)
+        .focusable(true)
+        .grow(0.85)
+        .min_w(46.0)
+        .min_h(46.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .press_brightness(0.94)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+    if reduced_motion {
+        more_base = more_base.instant_changes();
+    } else {
+        more_base = more_base
+            .press_offset(0.0, 1.0)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
+    }
+
+    let more_styled = match (theme.style, more_active) {
+        (StyleKind::Soft, true) => more_base
+            .px(3.0)
+            .py(5.0)
+            .fill(theme.key)
+            .radius(22.0)
+            .box_shadow(theme.button_shadow(false)),
+        (StyleKind::Soft, false) => more_base.px(3.0).py(5.0).radius(22.0),
+        (StyleKind::Pixel, true) => attach_notched_frame(
+            more_base
+                .px(3.0 + theme.pixel_unit)
+                .py(4.0 + theme.pixel_unit),
+            theme.key,
+            theme.key_high,
+            theme.key_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            true,
+        ),
+        (StyleKind::Pixel, false) if theme.needs_scenic_text_backing() => {
+            attach_flat_notched_frame(
+                more_base
+                    .px(3.0 + theme.pixel_unit)
+                    .py(4.0 + theme.pixel_unit),
+                theme.button_fill.alpha(0.92),
+                theme.outline,
+                theme.pixel_unit,
+            )
+        }
+        (StyleKind::Pixel, false) => more_base.px(3.0).py(5.0),
+    };
+
+    // Omit `.on_a11y_action` so Rune emits a native `<button>` for More in `[data-rune-a11y]`.
+    bar.child(
+        more_styled
+            .on_press(|s: &mut GoodMorningAppState| s.open_phone_more())
+            .child(more_stack),
+    )
+}
+
+fn render_phone_more_drawer(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    viewport: (f32, f32),
+    reduced_motion: bool,
+) -> El {
+    let max_w = (viewport.0 - 24.0).clamp(260.0, 440.0);
+    let title = tr_or(locale, "More", "更多页面");
+    let loc_summary = state.location.current_summary();
+    let loc_sub = if loc_summary.is_empty() {
+        tr_or(locale, "Set city & time zone", "设置城市与时区")
+    } else {
+        loc_summary
+    };
+    let active_count = state.activity.total_active();
+    let act_sub = if active_count > 0 {
+        match locale {
+            Locale::En => format!("{active_count} active right now"),
+            Locale::ZhCn => format!("{active_count} 项任务正在运行"),
+        }
+    } else {
+        tr_or(locale, "Active briefings & queue", "查看进行中的简报与排队")
+    };
+
+    let make_row = |key: &str,
+                    item_title: String,
+                    subtitle: String,
+                    icon: Option<El>,
+                    on_click: fn(&mut GoodMorningAppState)| {
+        let mut inner = row().w_full().min_w(0.0).items_center().gap(10.0);
+        if let Some(ic) = icon {
+            inner = inner.child(ic);
+        }
+        inner = inner.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(item_title.clone())
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(
+                    text(subtitle)
+                        .font(theme.font_caption())
+                        .color(theme.muted)
+                        .wrap(),
+                ),
+        );
+        let mut base = el()
+            .key(key)
+            .role("button")
+            .label(item_title)
+            .focusable(true)
+            .w_full()
+            .min_h(50.0)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 2.0, theme.focus_ring);
+        if reduced_motion {
+            base = base.instant_changes();
+        }
+        let styled = match theme.style {
+            StyleKind::Soft => base
+                .px(12.0)
+                .py(10.0)
+                .fill(theme.field)
+                .border(1.0, theme.line)
+                .radius(12.0),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                base.px(12.0 + theme.pixel_unit).py(9.0 + theme.pixel_unit),
+                theme.field,
+                theme.outline,
+                theme.pixel_unit,
+            ),
+        };
+        styled
+            .on_press(move |s: &mut GoodMorningAppState| on_click(s))
+            .on_a11y_action(
+                move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                    if action == A11yAction::Click {
+                        on_click(s);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
+            .child(inner)
+    };
+
+    let body = col()
+        .key("phone-more-list")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(make_row(
+            "phone-more-letters",
+            tr_or(locale, "Weekly letters", "每周来信"),
+            tr_or(locale, "Read Sunday recap letters", "阅读往期周记来信"),
+            nav_item_icon(AppRoute::Letters, state, theme, assets, 20.0),
+            |s| s.navigate(AppRoute::Letters),
+        ))
+        .child(make_row(
+            "phone-more-about-me",
+            tr_or(locale, "About me", "关于我"),
+            tr_or(
+                locale,
+                "Profile, memory, extras & holidays",
+                "资料、记忆与拓展",
+            ),
+            nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0),
+            |s| s.navigate(AppRoute::AboutMe),
+        ))
+        .child(make_row(
+            "phone-more-activity",
+            tr_or(locale, "Activity", "动态"),
+            act_sub,
+            assets.map(|r| {
+                if theme.is_pixel() {
+                    assets::gen_icon_el(r, GenIcon::ActivityDesk, 20.0)
+                } else {
+                    assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)
+                }
+            }),
+            |s| s.open_activity_from("nav-more"),
+        ))
+        .child(make_row(
+            "phone-more-location",
+            tr_or(locale, "Location", "位置与时区"),
+            loc_sub,
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Location, 20.0)),
+            |s| s.open_location(),
+        ));
+
+    DrawerSheet::new("phone-more-drawer", &title, theme, ui_locale)
+        .max_w(max_w)
+        .focus_return("nav-more")
+        .reduced_motion(reduced_motion)
+        .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)
 }
 
 fn render_offline_edition_pills(

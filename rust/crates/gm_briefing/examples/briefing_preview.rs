@@ -6,7 +6,7 @@
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_briefing \
-//!     --features tooling --example briefing_preview -- /home/tony/t3-apps/GoodMorning/scratch/phase3-cute-previews
+//!     --features tooling --example briefing_preview -- ./previews/briefing
 
 use std::path::{Path, PathBuf};
 
@@ -467,9 +467,7 @@ fn main() {
     let out_dir = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from("/home/tony/t3-apps/GoodMorning/scratch/phase3-cute-previews")
-        });
+        .unwrap_or_else(|| std::env::temp_dir().join("gm-briefing-previews"));
     std::fs::create_dir_all(&out_dir).expect("create output directory");
 
     let morning_en = build_cute_morning_en();

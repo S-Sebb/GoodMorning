@@ -1158,9 +1158,9 @@ impl RawPalette {
                 ink: rgb_hex(0x4A2F22),
                 muted: rgb_hex(0x684936),
                 placeholder: rgb_hex(0x684936),
-                accent: rgb_hex(0xB8445F),
+                accent: rgb_hex(0xAE3B56),
                 accent_high: rgb_hex(0xE8778F),
-                accent_low: rgb_hex(0x92384E),
+                accent_low: rgb_hex(0x842A40),
                 accent_wash: rgb_hex(0xFDE0E6),
                 accent_ink: rgb_hex(0xFFFFFF),
                 accent_badge_ink: rgb_hex(0x7D263C),
@@ -1555,9 +1555,9 @@ impl Theme {
                         rgb_hex(0xFFFFFF),
                     ),
                     DayScheme::Picnic => (
-                        rgb_hex(0xC2506A),
+                        rgb_hex(0xAE3B56),
                         rgb_hex(0xE8778F),
-                        rgb_hex(0x92384E),
+                        rgb_hex(0x842A40),
                         rgb_hex(0xFFFFFF),
                     ),
                     _ => (raw.accent, raw.accent_high, raw.accent_low, raw.accent_ink),
@@ -1661,6 +1661,13 @@ impl Theme {
         matches!(self.style, StyleKind::Pixel)
     }
 
+    /// Returns `true` when open-air headers and hero copy sit over high-contrast scenic artwork
+    /// (such as Grass Block Day's brown dirt & green hills) and therefore need a warm cream
+    /// backing panel to guarantee >= 7:1 WCAG AAA text legibility.
+    pub const fn needs_scenic_text_backing(&self) -> bool {
+        matches!(self.scene, SceneKind::GrassBlockDay)
+    }
+
     /// Card elevation shadow adapting cleanly to Soft vs. Pixel chrome.
     pub const fn card_shadow(&self) -> Shadow {
         match self.style {
@@ -1760,7 +1767,9 @@ impl Theme {
                 if size >= 28.0 {
                     TextStyle::new(size.min(38.0), 400.0).family(FAMILY_JERSEY10)
                 } else {
-                    TextStyle::new(size.clamp(14.0, 24.0), 400.0).family(FAMILY_PIXELIFY)
+                    TextStyle::new(size.clamp(14.0, 24.0), 400.0)
+                        .family(FAMILY_PIXELIFY)
+                        .features("'liga' 0, 'clig' 0, 'dlig' 0")
                 }
             }
             (StyleKind::Pixel, Locale::Zh) => {
@@ -1814,7 +1823,9 @@ impl Theme {
                 TextStyle::new(15.5, 400.0).italic().family(FAMILY_LORA)
             }
             (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.5, 400.0).family(FAMILY_SANS),
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0).family(FAMILY_PIXELIFY),
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0)
+                .family(FAMILY_PIXELIFY)
+                .features("'liga' 0, 'clig' 0, 'dlig' 0"),
             (StyleKind::Pixel, Locale::Zh) => TextStyle::new(14.0, 400.0).family(FAMILY_SANS),
         }
     }
@@ -1904,6 +1915,7 @@ mod tests {
             ("ink on surface", t.ink, t.surface),
             ("ink on field", t.ink, t.field),
             ("muted on surface", t.muted, t.surface),
+            ("muted on wash", t.muted, t.wash),
             ("key_ink on key", t.key_ink, t.key),
             ("danger_ink on danger", t.danger_ink, t.danger),
             ("button_ink on button_fill", t.button_ink, t.button_fill),
