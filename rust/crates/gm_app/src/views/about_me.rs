@@ -1,0 +1,1332 @@
+//! Cozy About Me profile, memory, news countries, extras, and holiday settings view
+//! (`gm_app::views::about_me`).
+//!
+//! Full parity with `assets/web/about-me.js`:
+//! - Welcoming secretary greeting header (`PortraitAvatar` + warm serif heading + italic greeting),
+//! - `01 Profile`: in-place field editor emitting `AppCommand::SaveAboutMe`, showing pending/saved/
+//!   error status and preserving unsaved edits when a save fails,
+//! - `02 Memory`: editable prose `parts` carrying `memory.revision` + `projects` with open-todo counts,
+//! - `03 News & Extras`: news countries chips + 4 `TactileSwitch` toggles (`anime_updates`,
+//!   `game_sales`, `stock_report` with holdings preview, `weekly_letter`),
+//! - `04 Calendar & Holidays`: calendar link badge + holiday countries chips & inline region picker.
+
+use gm_core::appearance::Locale;
+use gm_core::secondary::{AboutMeResponse, HolidayRegionChoice};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
+use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
+use gm_ui::widgets::{
+    Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton,
+    PortraitAvatar, SectionHeaderIcon, SpeechBubbleCard, SurfaceCard, TactileButton, TactileSwitch,
+    ThemedScrollPane, attach_notched_frame,
+};
+use rune::{El, col, row, spacer, text, text_input};
+
+use crate::shell::DESKTOP_NAV_BREAKPOINT;
+use crate::state::{AboutMeFieldStatus, AppCommand, GoodMorningAppState};
+use crate::{tr, tr_or};
+
+/// Renders the About Me route inside the unified GoodMorning shell.
+pub fn about_me_view(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    assets: Option<&AssetRegistry>,
+    viewport: (f32, f32),
+    reduced_motion: bool,
+) -> El {
+    let locale = state.locale;
+    let ui_locale = state.ui_locale();
+    let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
+    let pad_x = if is_desktop { 28.0 } else { 14.0 };
+
+    let mut page = col()
+        .key("about-me-page")
+        .w_full()
+        .max_w(1140.0)
+        .min_w(0.0)
+        .pl(pad_x)
+        .pr(pad_x + 14.0)
+        .pt(if is_desktop { 14.0 } else { 10.0 })
+        .pb(96.0)
+        .gap(if is_desktop { 20.0 } else { 14.0 });
+
+    if state.about_me.loading && state.about_me.data.is_none() {
+        page = page.child(
+            SurfaceCard::new(theme)
+                .key("about-me-loading")
+                .padding(24.0)
+                .build_with(LoadingSkeleton::new("about-me-skel", 6, theme).build()),
+        );
+    } else if let Some(data) = state.about_me.data.as_ref() {
+        // 0. Open-air secretary greeting banner
+        page = page.child(render_greeting_hero(
+            data, state, theme, locale, ui_locale, assets, is_desktop,
+        ));
+
+        if data.readonly {
+            page = page.child(
+                SurfaceCard::new(theme)
+                    .key("about-me-readonly-note")
+                    .padding(14.0)
+                    .accent_bar(theme.warning)
+                    .build_with(
+                        text(tr_or(
+                            locale,
+                            "Setup is not finished yet, so this page is currently read-only.",
+                            "初始化尚未完成，当前页面为只读预览状态。",
+                        ))
+                        .font(theme.font_body())
+                        .color(theme.muted)
+                        .wrap(),
+                    ),
+            );
+        }
+
+        // 1. Profile card
+        page = page.child(render_profile_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            reduced_motion,
+        ));
+
+        // 2. Memory card (parts + projects with open todo counts)
+        page = page.child(render_memory_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            reduced_motion,
+        ));
+
+        // 3. News countries & Extras toggles
+        page = page.child(render_news_and_extras_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            reduced_motion,
+        ));
+
+        // 4. Calendar & Holiday countries/regions
+        page = page.child(render_calendar_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            reduced_motion,
+        ));
+    } else {
+        page = page.child(
+            EmptyState::new(
+                "about-me-empty",
+                &tr_or(locale, "About me", "关于我"),
+                &tr_or(
+                    locale,
+                    "Load your profile, secretary memory, news countries, and briefing extras.",
+                    "加载你的个人资料、秘书记忆、新闻国家和简报拓展设置。",
+                ),
+                theme,
+                ui_locale,
+            )
+            .build(
+                assets.map(|r| assets::desk_icon_el(r, DeskIcon::Secretary, 36.0)),
+                Some(
+                    TactileButton::new(
+                        "about-me-load-btn",
+                        &tr_or(locale, "Load profile", "加载资料"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Primary)
+                    .reduced_motion(reduced_motion)
+                    .build(|s: &mut GoodMorningAppState| {
+                        s.about_me.loading = true;
+                        s.push_command(AppCommand::FetchAboutMe);
+                    }),
+                ),
+            ),
+        );
+    }
+
+    let centered = col()
+        .key("about-me-center")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .child(page);
+
+    ThemedScrollPane::new("about-me-scroll", theme).build(centered)
+}
+
+fn render_greeting_hero(
+    data: &AboutMeResponse,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_desktop: bool,
+) -> El {
+    let heading = if !data.secretary.heading.trim().is_empty() {
+        tr(locale, &data.secretary.heading)
+    } else {
+        tr_or(
+            locale,
+            "What your secretary remembers about you",
+            "秘书为你记住的关于你",
+        )
+    };
+    let greeting = if !data.secretary.greeting.trim().is_empty() {
+        tr(locale, &data.secretary.greeting)
+    } else {
+        tr_or(
+            locale,
+            "Edit any line in place — every change saves right away without losing your notes.",
+            "每一项都可以直接就地编辑，修改会即时保存，安心顺手。",
+        )
+    };
+
+    let mut hero = row()
+        .key("about-me-hero")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(if is_desktop { 18.0 } else { 12.0 });
+
+    if let Some(reg) = assets {
+        hero = hero.child(
+            PortraitAvatar::new(
+                reg,
+                state.secretary_avatar(),
+                if is_desktop { 64.0 } else { 52.0 },
+                theme,
+            )
+            .ring(theme.line)
+            .build(),
+        );
+    }
+
+    let text_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .child(
+            text(heading)
+                .font(theme.font_display(ui_locale, if is_desktop { 26.0 } else { 21.0 }))
+                .color(theme.ink)
+                .wrap(),
+        )
+        .child(
+            SpeechBubbleCard::new(theme)
+                .key("about-me-greeting-bubble")
+                .pointer_x(28.0)
+                .padding(14.0)
+                .build(
+                    text(greeting)
+                        .font(theme.font_commentary(ui_locale))
+                        .color(theme.ink)
+                        .wrap(),
+                )
+                .w_full(),
+        );
+
+    hero.child(text_col)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_profile_card(
+    data: &AboutMeResponse,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_desktop: bool,
+    reduced_motion: bool,
+) -> El {
+    let icon = assets.map(|r| {
+        if theme.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::ActivityDesk))
+        } else {
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Secretary))
+        }
+    });
+
+    let p = &data.profile;
+    let rows: Vec<(&str, String, String, bool)> = vec![
+        (
+            "secretary_name",
+            tr_or(locale, "Secretary name", "秘书名字"),
+            p.secretary_name.clone(),
+            false,
+        ),
+        (
+            "user_name",
+            tr_or(locale, "Your name", "你的称呼"),
+            p.user_name.clone(),
+            false,
+        ),
+        (
+            "birthday",
+            tr_or(locale, "Birthday", "生日"),
+            if !p.birthday.label.is_empty() {
+                p.birthday.label.clone()
+            } else {
+                p.birthday.value.clone()
+            },
+            false,
+        ),
+        (
+            "gender",
+            tr_or(locale, "Gender", "性别"),
+            if !p.gender.label.is_empty() {
+                tr(locale, &p.gender.label)
+            } else {
+                p.gender.value.clone()
+            },
+            false,
+        ),
+        ("city", tr_or(locale, "City", "城市"), p.city.clone(), false),
+        (
+            "timezone",
+            tr_or(locale, "Time zone", "时区"),
+            p.timezone.clone(),
+            false,
+        ),
+        (
+            "work_days",
+            tr_or(locale, "Work days", "工作日"),
+            p.work_days.clone(),
+            false,
+        ),
+        (
+            "work_hours",
+            tr_or(locale, "Work hours", "工作时间"),
+            p.work_hours.clone(),
+            false,
+        ),
+        (
+            "sleep_time",
+            tr_or(locale, "Sleep time", "就寝时间"),
+            p.sleep_time.clone(),
+            false,
+        ),
+        (
+            "secretary_tone",
+            tr_or(locale, "Secretary tone", "秘书语气"),
+            p.secretary_tone.clone(),
+            false,
+        ),
+        (
+            "occupations",
+            tr_or(locale, "Occupations", "职业"),
+            p.occupations.clone(),
+            false,
+        ),
+        (
+            "industry",
+            tr_or(locale, "Industry", "行业"),
+            p.industry.clone(),
+            false,
+        ),
+        (
+            "special_needs",
+            tr_or(locale, "Special notes", "特别偏好"),
+            p.special_needs.clone(),
+            true,
+        ),
+    ];
+
+    let mut content = col().w_full().min_w(0.0).gap(14.0).child(
+        EditorialSectionHeader::new(
+            "01",
+            &tr_or(locale, "Profile", "个人资料"),
+            icon,
+            theme,
+            ui_locale,
+        )
+        .tint(theme.section_tints.weather)
+        .build(),
+    );
+
+    let mut list = col().w_full().min_w(0.0).gap(8.0);
+    for (field_id, label, value, multiline) in rows {
+        let field_def = data.fields.iter().find(|f| f.field == field_id);
+        let editable = !data.readonly && field_def.is_none_or(|f| f.editable);
+        let max_len = field_def.and_then(|f| f.max_length);
+        let raw_val = match field_id {
+            "birthday" => p.birthday.value.clone(),
+            "gender" => p.gender.value.clone(),
+            _ => value.clone(),
+        };
+        list = list.child(render_editable_field_row(
+            field_id,
+            &label,
+            &value,
+            &raw_val,
+            editable,
+            multiline,
+            max_len,
+            false,
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            is_desktop,
+            reduced_motion,
+        ));
+    }
+
+    content = content.child(list);
+
+    SurfaceCard::new(theme)
+        .key("about-profile-card")
+        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .elevated(true)
+        .build_with(content)
+        .w_full()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_editable_field_row(
+    field_id: &str,
+    label: &str,
+    display_value: &str,
+    raw_value: &str,
+    editable: bool,
+    multiline: bool,
+    max_length: Option<usize>,
+    requires_revision: bool,
+    data: &AboutMeResponse,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
+) -> El {
+    let is_editing = state
+        .about_me
+        .active_edit
+        .as_ref()
+        .is_some_and(|e| e.field == field_id);
+    let feedback = state.about_me.field_feedback.get(field_id);
+
+    let mut container = col()
+        .key(format!("about-row-{field_id}"))
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .fill(theme.field)
+        .border(1.0, theme.line)
+        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+
+    if is_editing && let Some(edit) = state.about_me.active_edit.as_ref() {
+        let pending = matches!(edit.status, AboutMeFieldStatus::Pending);
+        let editor = if field_id == "gender" {
+            render_gender_editor(
+                data,
+                &edit.selected_choice,
+                !pending,
+                theme,
+                locale,
+                ui_locale,
+                reduced_motion,
+            )
+        } else {
+            let input_key = format!("about-input-{field_id}");
+            let placeholder = if field_id == "birthday" {
+                tr_or(
+                    locale,
+                    "MM-DD (leave blank to clear)",
+                    "MM-DD（留空则清除）",
+                )
+            } else {
+                tr_or(locale, "Type a new value…", "输入新内容…")
+            };
+            let mut input = text_input(&edit.text, theme.font_body())
+                .key(input_key)
+                .label(label.to_string())
+                .placeholder(placeholder, theme.placeholder)
+                .color(if pending { theme.muted } else { theme.ink })
+                .no_focus_ring()
+                .w_full()
+                .min_h(if multiline { 64.0 } else { 20.0 })
+                .on_edit_opt(|s: &mut GoodMorningAppState| {
+                    let active = s.about_me.active_edit.as_mut()?;
+                    if matches!(active.status, AboutMeFieldStatus::Pending) {
+                        None
+                    } else {
+                        Some(&mut active.text)
+                    }
+                });
+            if !multiline {
+                input = input.single_line();
+            }
+            let min_h = if multiline { 84.0 } else { 40.0 };
+            let inner = row()
+                .key("input-content")
+                .w_full()
+                .items_center()
+                .child(input);
+            match theme.style {
+                StyleKind::Soft => row()
+                    .w_full()
+                    .min_h(min_h)
+                    .items_center()
+                    .px(12.0)
+                    .py(8.0)
+                    .fill(theme.field)
+                    .border(1.0, theme.line)
+                    .radius(theme.control_radius)
+                    .focus_within_ring(2.0, 1.0, theme.focus_ring)
+                    .child(inner),
+                StyleKind::Pixel => attach_notched_frame(
+                    row()
+                        .w_full()
+                        .min_h(min_h)
+                        .items_center()
+                        .px(12.0 + theme.pixel_unit)
+                        .py(7.0 + theme.pixel_unit),
+                    theme.field,
+                    theme.bevel_low,
+                    theme.field,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    false,
+                )
+                .focus_within_ring(2.0, 1.0, theme.focus_ring)
+                .child(inner),
+            }
+        };
+
+        let save_lbl = if pending {
+            tr_or(locale, "Saving…", "正在保存…")
+        } else {
+            tr(locale, "Save")
+        };
+
+        let actions = row()
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .child(
+                TactileButton::new(
+                    &format!("about-save-{field_id}"),
+                    &save_lbl,
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Primary)
+                .enabled(!pending)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| s.submit_about_me_edit()),
+            )
+            .child(
+                TactileButton::new(
+                    &format!("about-cancel-{field_id}"),
+                    &tr(locale, "Cancel"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Secondary)
+                .enabled(!pending)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| s.about_me.cancel_edit()),
+            );
+
+        container = container.child(
+            col()
+                .key(format!("about-row-edit-{field_id}"))
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(
+                    text(label)
+                        .font(theme.font_eyebrow(ui_locale))
+                        .color(theme.accent_badge_ink),
+                )
+                .child(editor)
+                .child(actions),
+        );
+    } else {
+        let val_node = if display_value.trim().is_empty() {
+            text(tr_or(
+                locale,
+                "Your secretary doesn’t know yet",
+                "秘书还不清楚这一项",
+            ))
+            .font(theme.font_body())
+            .color(theme.muted)
+            .wrap()
+        } else {
+            text(display_value)
+                .font(theme.font_body())
+                .color(theme.ink)
+                .wrap()
+        };
+
+        let label_col = col().min_w(if is_desktop { 148.0 } else { 0.0 }).child(
+            text(label)
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.muted),
+        );
+
+        let value_col = col().grow(1.0).min_w(0.0).child(val_node);
+
+        let action_btn = if editable {
+            let f_id = field_id.to_string();
+            let raw = raw_value.to_string();
+            Some(
+                TactileButton::new(
+                    &format!("about-edit-{field_id}"),
+                    &tr(locale, "Edit"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Compact)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut GoodMorningAppState| {
+                    s.about_me
+                        .begin_edit(&f_id, &raw, multiline, max_length, requires_revision);
+                }),
+            )
+        } else if field_id == "city" || field_id == "timezone" {
+            Some(
+                TactileButton::new(
+                    &format!("about-loc-{field_id}"),
+                    &tr_or(locale, "Change location", "修改位置"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Compact)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| s.open_location()),
+            )
+        } else {
+            None
+        };
+
+        if is_desktop {
+            let mut r = row()
+                .key(format!("about-row-view-{field_id}"))
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(12.0)
+                .child(label_col)
+                .child(value_col);
+            if let Some(btn) = action_btn {
+                r = r.child(btn);
+            }
+            container = container.child(r);
+        } else {
+            let mut top = row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .child(label_col)
+                .child(spacer());
+            if let Some(btn) = action_btn {
+                top = top.child(btn);
+            }
+            container = container.child(
+                col()
+                    .key(format!("about-row-view-{field_id}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .child(top)
+                    .child(value_col),
+            );
+        }
+    }
+
+    if let Some(status) = feedback {
+        let (msg, color) = match status {
+            AboutMeFieldStatus::Idle => (String::new(), theme.muted),
+            AboutMeFieldStatus::Pending => (tr_or(locale, "Saving…", "正在保存…"), theme.muted),
+            AboutMeFieldStatus::Saved(m) => (m.clone(), theme.accent_badge_ink),
+            AboutMeFieldStatus::Failed(m) => (m.clone(), theme.danger),
+        };
+        if !msg.is_empty() {
+            container = container.child(
+                text(msg)
+                    .key(format!("about-feedback-{field_id}"))
+                    .font(theme.font_caption())
+                    .color(color)
+                    .wrap(),
+            );
+        }
+    }
+
+    container
+}
+
+fn render_gender_editor(
+    data: &AboutMeResponse,
+    selected: &str,
+    enabled: bool,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+) -> El {
+    let options: Vec<(String, String)> = if !data.profile.gender.options.is_empty() {
+        data.profile
+            .gender
+            .options
+            .iter()
+            .map(|o| (o.value.clone(), tr(locale, &o.label)))
+            .collect()
+    } else {
+        vec![
+            ("woman".to_string(), tr_or(locale, "Woman", "女性")),
+            ("man".to_string(), tr_or(locale, "Man", "男性")),
+            (
+                "unspecified".to_string(),
+                tr_or(locale, "Prefer not to say", "暂不填写"),
+            ),
+        ]
+    };
+
+    let mut r = row().w_full().flex_wrap().gap(8.0);
+    for (val, lbl) in options {
+        let active = selected == val;
+        let v = val.clone();
+        r = r.child(
+            TactileButton::new(&format!("about-gender-{val}"), &lbl, theme, ui_locale)
+                .kind(if active {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                })
+                .active(active)
+                .enabled(enabled)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut GoodMorningAppState| {
+                    if let Some(edit) = s.about_me.active_edit.as_mut()
+                        && !matches!(edit.status, AboutMeFieldStatus::Pending)
+                    {
+                        edit.selected_choice = v.clone();
+                    }
+                }),
+        );
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_memory_card(
+    data: &AboutMeResponse,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_desktop: bool,
+    reduced_motion: bool,
+) -> El {
+    let icon = assets.map(|r| {
+        if theme.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Attention))
+        } else {
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Idea))
+        }
+    });
+
+    let mut content = col().w_full().min_w(0.0).gap(14.0).child(
+        EditorialSectionHeader::new(
+            "02",
+            &tr_or(locale, "Memory & projects", "秘书记忆与项目"),
+            icon,
+            theme,
+            ui_locale,
+        )
+        .subtitle(&tr_or(
+            locale,
+            "Long-term context your secretary uses to tailor briefings, schedules, and suggestions.",
+            "秘书长期为你保存的背景脉络与项目进度，用于定制更贴心的简报与建议。",
+        ))
+        .tint(theme.section_tints.attention)
+        .build(),
+    );
+
+    if !data.memory.parts.is_empty() {
+        let mut parts_col = col().w_full().min_w(0.0).gap(8.0);
+        for part in &data.memory.parts {
+            parts_col = parts_col.child(render_editable_field_row(
+                &part.field,
+                &tr(locale, &part.label),
+                &part.value,
+                &part.value,
+                !data.readonly,
+                true,
+                Some(data.memory.max_note_length),
+                true,
+                data,
+                state,
+                theme,
+                locale,
+                ui_locale,
+                is_desktop,
+                reduced_motion,
+            ));
+        }
+        content = content.child(parts_col);
+    }
+
+    if !data.memory.projects.is_empty() {
+        let mut proj_col = col().w_full().min_w(0.0).gap(8.0).child(
+            text(tr_or(locale, "ACTIVE PROJECTS", "进行中的项目"))
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.muted),
+        );
+        for proj in &data.memory.projects {
+            let todo_lbl = match locale {
+                Locale::En => format!("{} open", proj.open_todos),
+                Locale::ZhCn => format!("{} 项待办", proj.open_todos),
+            };
+            let mut p_head = row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(&proj.name)
+                        .font(theme.font_body_strong())
+                        .color(theme.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                )
+                .child(
+                    Badge::new(&todo_lbl, theme, ui_locale)
+                        .tone(if proj.open_todos > 0 {
+                            BadgeTone::Accent
+                        } else {
+                            BadgeTone::Success
+                        })
+                        .build(),
+                );
+            if !proj.updated_label.is_empty() {
+                p_head = p_head.child(
+                    text(&proj.updated_label)
+                        .font(theme.font_caption())
+                        .color(theme.muted),
+                );
+            }
+            let mut p_card = col()
+                .w_full()
+                .min_w(0.0)
+                .padding(12.0)
+                .gap(6.0)
+                .fill(theme.wash)
+                .border(1.0, theme.line)
+                .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
+                .child(p_head);
+            if !proj.note.trim().is_empty() {
+                p_card = p_card.child(
+                    text(&proj.note)
+                        .font(theme.font_body())
+                        .color(theme.muted)
+                        .wrap(),
+                );
+            }
+            proj_col = proj_col.child(p_card);
+        }
+        content = content.child(proj_col);
+    }
+
+    SurfaceCard::new(theme)
+        .key("about-memory-card")
+        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .elevated(true)
+        .build_with(content)
+        .w_full()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_news_and_extras_card(
+    data: &AboutMeResponse,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_desktop: bool,
+    reduced_motion: bool,
+) -> El {
+    let icon = assets.map(|r| {
+        if theme.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::News))
+        } else {
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Tag))
+        }
+    });
+
+    let mut content = col().w_full().min_w(0.0).gap(14.0).child(
+        EditorialSectionHeader::new(
+            "03",
+            &tr_or(locale, "News & briefing extras", "新闻与简报拓展"),
+            icon,
+            theme,
+            ui_locale,
+        )
+        .tint(theme.section_tints.news)
+        .build(),
+    );
+
+    // News countries chips
+    let mut news_block = col().w_full().gap(6.0).child(
+        text(tr_or(locale, "NEWS COUNTRIES", "关注的新闻国家/地区"))
+            .font(theme.font_eyebrow(ui_locale))
+            .color(theme.muted),
+    );
+    if data.news.countries.is_empty() {
+        news_block = news_block.child(
+            text(tr_or(
+                locale,
+                "No countries selected yet.",
+                "尚未选择新闻国家或地区。",
+            ))
+            .font(theme.font_body())
+            .color(theme.muted),
+        );
+    } else {
+        let mut chips = row().w_full().flex_wrap().gap(6.0);
+        for code in &data.news.countries {
+            chips = chips.child(
+                Badge::new(code, theme, ui_locale)
+                    .tone(BadgeTone::Accent)
+                    .build(),
+            );
+        }
+        news_block = news_block.child(chips);
+    }
+    content = content.child(news_block);
+
+    // 4 Extras toggles (`anime_updates`, `game_sales`, `stock_report`, `weekly_letter`)
+    let extras = &data.extras;
+    let extra_rows: [(&str, String, String, bool, Option<El>); 4] = [
+        (
+            "anime_updates",
+            tr_or(locale, "Anime updates", "追番更新"),
+            if extras.anime_updates.titles_count > 0 {
+                match locale {
+                    Locale::En => format!("{} titles tracked", extras.anime_updates.titles_count),
+                    Locale::ZhCn => format!("已关注 {} 部作品", extras.anime_updates.titles_count),
+                }
+            } else {
+                tr_or(
+                    locale,
+                    "New episodes in your briefings",
+                    "在简报中提醒新番更新",
+                )
+            },
+            extras.anime_updates.enabled,
+            assets.map(|r| {
+                if theme.is_pixel() {
+                    assets::gen_icon_el(r, GenIcon::Anime, 20.0)
+                } else {
+                    assets::desk_icon_el(r, DeskIcon::Tv, 20.0)
+                }
+            }),
+        ),
+        (
+            "game_sales",
+            tr_or(locale, "Game sales", "游戏折扣"),
+            if extras.game_sales.titles_count > 0 {
+                match locale {
+                    Locale::En => format!("{} wishlist games", extras.game_sales.titles_count),
+                    Locale::ZhCn => format!("关注 {} 款愿望单游戏", extras.game_sales.titles_count),
+                }
+            } else {
+                tr_or(
+                    locale,
+                    "Steam & store discount alerts",
+                    "愿望单折扣与史低提醒",
+                )
+            },
+            extras.game_sales.enabled,
+            assets.map(|r| {
+                if theme.is_pixel() {
+                    assets::gen_icon_el(r, GenIcon::Games, 20.0)
+                } else {
+                    assets::desk_icon_el(r, DeskIcon::Tag, 20.0)
+                }
+            }),
+        ),
+        (
+            "stock_report",
+            tr_or(locale, "Stock report", "自选行情"),
+            if !extras.stock_report.holdings.is_empty() {
+                let symbols: Vec<&str> = extras
+                    .stock_report
+                    .holdings
+                    .iter()
+                    .take(4)
+                    .map(|h| h.symbol.as_str())
+                    .collect();
+                symbols.join(" · ")
+            } else {
+                tr_or(
+                    locale,
+                    "Daily portfolio & market moves",
+                    "每日持仓与市场行情速览",
+                )
+            },
+            extras.stock_report.enabled,
+            assets.map(|r| {
+                if theme.is_pixel() {
+                    assets::gen_icon_el(r, GenIcon::Stocks, 20.0)
+                } else {
+                    assets::desk_icon_el(r, DeskIcon::Stocks, 20.0)
+                }
+            }),
+        ),
+        (
+            "weekly_letter",
+            tr_or(locale, "Weekly letter", "每周来信"),
+            tr_or(
+                locale,
+                "Warm Sunday recap letter from your secretary",
+                "每周日由秘书写下的温暖周记回顾",
+            ),
+            extras.weekly_letter.enabled,
+            assets.map(|r| {
+                if theme.is_pixel() {
+                    assets::gen_icon_el(r, GenIcon::Letter, 20.0)
+                } else {
+                    assets::desk_icon_el(r, DeskIcon::Letters, 20.0)
+                }
+            }),
+        ),
+    ];
+
+    let mut toggles_col = col().w_full().min_w(0.0).gap(8.0);
+    for (field, title, sub, enabled, ic) in extra_rows {
+        let mut r = row()
+            .key(format!("about-extra-{field}"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(10.0)
+            .px(12.0)
+            .py(10.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+        if let Some(icon_el) = ic {
+            r = r.child(icon_el);
+        }
+        r = r.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(title.clone())
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(
+                    text(sub)
+                        .font(theme.font_caption())
+                        .color(theme.muted)
+                        .wrap(),
+                ),
+        );
+        if !data.readonly {
+            let f_owned = field.to_string();
+            let next_val = !enabled;
+            r = r.child(
+                TactileSwitch::new(&format!("about-switch-{field}"), &title, enabled, theme)
+                    .mobile_touch(!is_desktop)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut GoodMorningAppState| {
+                        s.toggle_about_me_extra(&f_owned, next_val);
+                    }),
+            );
+        } else {
+            let status_lbl = if enabled {
+                tr_or(locale, "On", "开启")
+            } else {
+                tr_or(locale, "Off", "关闭")
+            };
+            r = r.child(
+                Badge::new(&status_lbl, theme, ui_locale)
+                    .tone(if enabled {
+                        BadgeTone::Success
+                    } else {
+                        BadgeTone::Neutral
+                    })
+                    .build(),
+            );
+        }
+        toggles_col = toggles_col.child(r);
+    }
+
+    content = content.child(toggles_col);
+
+    // Preserve any pending extra feedback
+    for (field, status) in &state.about_me.field_feedback {
+        if matches!(
+            field.as_str(),
+            "anime_updates" | "game_sales" | "stock_report" | "weekly_letter"
+        ) {
+            let (msg, color) = match status {
+                AboutMeFieldStatus::Saved(m) => (m.as_str(), theme.accent_badge_ink),
+                AboutMeFieldStatus::Failed(m) => (m.as_str(), theme.danger),
+                _ => ("", theme.muted),
+            };
+            if !msg.is_empty() {
+                content = content.child(text(msg).font(theme.font_caption()).color(color).wrap());
+            }
+        }
+    }
+
+    SurfaceCard::new(theme)
+        .key("about-extras-card")
+        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .elevated(true)
+        .build_with(content)
+        .w_full()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_calendar_card(
+    data: &AboutMeResponse,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_desktop: bool,
+    reduced_motion: bool,
+) -> El {
+    let icon = assets.map(|r| {
+        if theme.is_pixel() {
+            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Schedule))
+        } else {
+            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Schedule))
+        }
+    });
+
+    let cal = &data.calendar;
+    let mut content = col().w_full().min_w(0.0).gap(14.0).child(
+        EditorialSectionHeader::new(
+            "04",
+            &tr_or(locale, "Calendar & holidays", "日历与节假日"),
+            icon,
+            theme,
+            ui_locale,
+        )
+        .tint(theme.section_tints.schedule)
+        .build(),
+    );
+
+    // Calendar linked status
+    let linked_lbl = if cal.linked {
+        tr_or(locale, "Linked", "已连接")
+    } else {
+        tr_or(locale, "Not linked", "未连接")
+    };
+    content = content.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .px(12.0)
+            .py(10.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
+            .child(
+                text(tr_or(locale, "External calendar", "外部日历同步"))
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                Badge::new(&linked_lbl, theme, ui_locale)
+                    .tone(if cal.linked {
+                        BadgeTone::Success
+                    } else {
+                        BadgeTone::Neutral
+                    })
+                    .build(),
+            ),
+    );
+
+    // Holiday countries / regions display or inline editor
+    let editing_holidays = state
+        .about_me
+        .active_edit
+        .as_ref()
+        .is_some_and(|e| e.field == "holiday_countries");
+
+    let mut hol_box = col()
+        .w_full()
+        .min_w(0.0)
+        .padding(12.0)
+        .gap(10.0)
+        .fill(theme.field)
+        .border(1.0, theme.line)
+        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+
+    let mut hol_head = row().w_full().items_center().gap(8.0).child(
+        text(tr_or(locale, "PUBLIC HOLIDAYS", "法定节假日地区"))
+            .font(theme.font_eyebrow(ui_locale))
+            .color(theme.muted)
+            .grow(1.0)
+            .min_w(0.0),
+    );
+
+    if !data.readonly && !editing_holidays && !cal.holiday_regions.is_empty() {
+        let current_csv = cal.holiday_countries.codes.join(", ");
+        hol_head = hol_head.child(
+            TactileButton::new("about-edit-holidays", &tr(locale, "Edit"), theme, ui_locale)
+                .kind(ButtonKind::Compact)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut GoodMorningAppState| {
+                    s.about_me
+                        .begin_edit("holiday_countries", &current_csv, false, None, false);
+                }),
+        );
+    }
+    hol_box = hol_box.child(hol_head);
+
+    if editing_holidays && let Some(edit) = state.about_me.active_edit.as_ref() {
+        let pending = matches!(edit.status, AboutMeFieldStatus::Pending);
+        let mut grid = row().w_full().min_w(0.0).pr(14.0).flex_wrap().gap(6.0);
+        for region in &cal.holiday_regions {
+            let active = edit.selected_codes.contains(&region.code);
+            let lbl = format_holiday_region(region, locale);
+            let code_owned = region.code.clone();
+            grid = grid.child(
+                TactileButton::new(
+                    &format!("about-hol-{}", region.code),
+                    &lbl,
+                    theme,
+                    ui_locale,
+                )
+                .kind(if active {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Compact
+                })
+                .active(active)
+                .enabled(!pending)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut GoodMorningAppState| {
+                    if let Some(ed) = s.about_me.active_edit.as_mut()
+                        && !matches!(ed.status, AboutMeFieldStatus::Pending)
+                        && !ed.selected_codes.remove(&code_owned)
+                    {
+                        ed.selected_codes.insert(code_owned.clone());
+                    }
+                }),
+            );
+        }
+        hol_box = hol_box
+            .child(
+                ThemedScrollPane::new("about-holidays-scroll", theme)
+                    .max_h(220.0)
+                    .build(grid),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        TactileButton::new(
+                            "about-save-holidays",
+                            &tr(locale, "Save"),
+                            theme,
+                            ui_locale,
+                        )
+                        .kind(ButtonKind::Primary)
+                        .enabled(!pending)
+                        .reduced_motion(reduced_motion)
+                        .build(|s: &mut GoodMorningAppState| s.submit_about_me_edit()),
+                    )
+                    .child(
+                        TactileButton::new(
+                            "about-cancel-holidays",
+                            &tr(locale, "Cancel"),
+                            theme,
+                            ui_locale,
+                        )
+                        .kind(ButtonKind::Secondary)
+                        .enabled(!pending)
+                        .reduced_motion(reduced_motion)
+                        .build(|s: &mut GoodMorningAppState| s.about_me.cancel_edit()),
+                    ),
+            );
+    } else if cal.holiday_countries.codes.is_empty() {
+        let empty_msg = if cal.holiday_countries.declined {
+            tr_or(locale, "No public holidays", "不显示法定节假日")
+        } else {
+            tr_or(
+                locale,
+                "No holiday regions chosen yet.",
+                "尚未选择节假日地区。",
+            )
+        };
+        hol_box = hol_box.child(text(empty_msg).font(theme.font_body()).color(theme.muted));
+    } else {
+        let mut chips = row().w_full().flex_wrap().gap(6.0);
+        for code in &cal.holiday_countries.codes {
+            let label = cal
+                .holiday_regions
+                .iter()
+                .find(|r| r.code == *code)
+                .map(|r| format_holiday_region(r, locale))
+                .unwrap_or_else(|| code.clone());
+            chips = chips.child(
+                Badge::new(&label, theme, ui_locale)
+                    .tone(BadgeTone::Accent)
+                    .build(),
+            );
+        }
+        hol_box = hol_box.child(chips);
+    }
+
+    content = content.child(hol_box);
+
+    SurfaceCard::new(theme)
+        .key("about-calendar-card")
+        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .elevated(true)
+        .build_with(content)
+        .w_full()
+}
+
+fn format_holiday_region(region: &HolidayRegionChoice, locale: Locale) -> String {
+    let idx = if locale == Locale::ZhCn { 1 } else { 0 };
+    match &region.region {
+        Some(sub) => format!("{} — {}", region.country[idx], sub[idx]),
+        None => region.country[idx].clone(),
+    }
+}

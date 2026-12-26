@@ -1,0 +1,46 @@
+[package]
+name = "gm_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Unified GoodMorning Rune application shell, open-air navigation chrome, and cozy secondary views"
+
+[features]
+default = ["embedded-assets", "headless"]
+# Embed GoodMorning fonts & visual assets for hermetic headless tests and preview renders.
+# Excluded under `--no-default-features` for lean wasm32 and Android builds.
+embedded-assets = [
+    "gm_ui/embedded-assets",
+    "gm_briefing/embedded-assets",
+    "gm_chat/embedded-assets",
+]
+# Enable headless UI testing support on host targets.
+headless = [
+    "gm_ui/headless",
+    "gm_briefing/headless",
+    "gm_chat/headless",
+]
+# Enable 2x HiDPI offscreen PNG preview rendering via `examples/app_preview.rs`.
+tooling = [
+    "headless",
+    "embedded-assets",
+    "gm_ui/tooling",
+    "gm_briefing/tooling",
+    "gm_schedule/tooling",
+    "gm_chat/tooling",
+]
+
+[dependencies]
+gm_core = { path = "../gm_core" }
+gm_ui = { path = "../gm_ui", default-features = false }
+gm_briefing = { path = "../gm_briefing", default-features = false }
+gm_schedule = { path = "../gm_schedule", default-features = false }
+gm_chat = { path = "../gm_chat", default-features = false }
+rune = { workspace = true }
+serde_json = { workspace = true }
+
+[[example]]
+name = "app_preview"
+path = "examples/app_preview.rs"
+required-features = ["tooling"]

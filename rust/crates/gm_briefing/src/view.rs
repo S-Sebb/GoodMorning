@@ -480,14 +480,15 @@ pub fn briefing_view<S: 'static>(
 
     main_shell = main_shell.child(scroll_pane);
 
-    // Full-bleed atmospheric `scene_backdrop` behind the entire briefing!
-    let mut root = el()
-        .key("briefing-root")
-        .w_full()
-        .h_full()
-        .fill(theme.canvas)
-        .child(scene_backdrop(&theme, assets))
-        .child(main_shell);
+    // Full-bleed atmospheric `scene_backdrop` behind the entire briefing (omitted when embedded
+    // inside `gm_app`'s single continuous backdrop to eliminate any horizontal seam).
+    let mut root = el().key("briefing-root").w_full().h_full();
+    if state.render_backdrop {
+        root = root
+            .fill(theme.canvas)
+            .child(scene_backdrop(&theme, assets));
+    }
+    root = root.child(main_shell);
 
     // Floating Mobile Section Picker trigger — pinned bottom-left (matching `morning-mobile.png`)
     if show_section_picker && !state.section_picker_open && !is_desktop {

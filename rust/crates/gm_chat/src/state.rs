@@ -658,6 +658,9 @@ pub struct ChatViewState {
     pub avatar_variant_images: HashMap<(DeskVariant, bool), Image>,
     pub attachment_thumbnails: BTreeMap<String, Image>,
     pub error_banner: Option<String>,
+    /// Whether `full_chat_view` paints its own full-bleed `SceneBackdrop` (default `true` for
+    /// standalone use; set to `false` when embedded inside `gm_app`'s shared backdrop).
+    pub render_backdrop: bool,
     pub pending_actions: Vec<ChatAction>,
     pub(crate) in_flight_send_chat: Option<Option<String>>,
     pub(crate) empty_edit: TextEdit,
@@ -725,6 +728,7 @@ impl ChatViewState {
             avatar_variant_images: HashMap::new(),
             attachment_thumbnails: BTreeMap::new(),
             error_banner: None,
+            render_backdrop: true,
             pending_actions: Vec::new(),
             in_flight_send_chat: None,
             empty_edit: TextEdit::new(""),

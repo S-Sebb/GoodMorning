@@ -1,0 +1,1490 @@
+//! Unified open-air GoodMorning Rune application shell (`gm_app::shell`).
+//!
+//! Matches GoodMorning's authentic top chrome across desktop (`assets/readme/weekly-schedule.png`,
+//! `assets/readme/evening.png`) and phone (`assets/readme/morning-mobile.png`,
+//! `assets/readme/secretary-mobile.png`):
+//! - Open-air warm editorial serif `GoodMorning` wordmark + italic `Lora` subtitle directly on
+//!   the scenic sky/parchment/cosmos backdrop (no cold grey header box),
+//! - Subtle top-right utility pills (`Activity`, `EN / 中文`, `⚙ Settings ▾`, `✦ What's new`)
+//!   with unseen/active dots,
+//! - Cute kawaii icon navigation pills (`Morning`, `Evening`, `Schedule`, `Secretary`, plus
+//!   `Letters` and `About Me` on desktop and in Settings on phone),
+//! - Solid 100%-opacity zero-ghosting `gm_ui::motion::screen_enter` route transitions,
+//! - Single shared `SceneBackdrop` and coordinated Floating Quick Chat (never double-rendering
+//!   overlapping `QuickChatPill`s, and hiding mutating chrome & Quick Chat on `Offline` routes),
+//! - Global HTTP 503 Maintenance and HTTP 401/403 Auth overlays, plus a cozy desk-secretary
+//!   Initialize welcome screen.
+
+use gm_briefing::briefing_view;
+use gm_chat::{FullChatView, QuickChatView, quick_chat_drawer, quick_chat_launcher};
+use gm_core::appearance::{AppRoute, EditionKind, Locale};
+use gm_schedule::schedule_view;
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon};
+use gm_ui::motion;
+use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
+use gm_ui::widgets::{
+    Badge, BadgeTone, ButtonKind, SceneBackdrop, SpeechBubbleCard, SurfaceCard, TactileButton,
+    attach_notched_frame,
+};
+use rune::a11y::Action as A11yAction;
+use rune::{Cursor, Cx, El, SurfaceFit, col, el, row, spacer, text};
+
+use crate::state::{ActiveOverlay, AuthPromptKind, GoodMorningAppState, MaintenanceOverlay};
+use crate::views::{
+    about_me_view, activity_drawer, letters_view, location_modal, patch_notes_modal, settings_modal,
+};
+use crate::{tr, tr_or};
+
+/// Viewport width (logical points) separating desktop open-air nav chrome from phone 4-col bar.
+pub const DESKTOP_NAV_BREAKPOINT: f32 = 760.0;
+
+/// Renders the complete unified GoodMorning Rune application.
+pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -> El {
+    let viewport = cx.window_size();
+    let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
+    let reduced_motion = state.prefers_reduced_motion || cx.is_reduced_motion();
+    let theme = state.resolved_theme();
+    let locale = state.locale;
+    let ui_locale = state.ui_locale();
+    let assets = state.assets.as_ref();
+    let is_offline = state.is_offline_route();
+
+    if reduced_motion && let Some(reg) = assets {
+        reg.desk_anim.pause();
+    }
+
+    cx.foreground(theme.ink);
+    cx.focus_ring(2.0, 2.0, theme.focus_ring);
+    cx.press_on_return();
+
+    // 1. Open-air top chrome (brand + utility pills + kawaii nav pills)
+    let top_chrome = render_top_chrome(
+        state,
+        &theme,
+        locale,
+        ui_locale,
+        assets,
+        is_desktop,
+        viewport.0,
+        reduced_motion,
+    );
+
+    // 2. Active route body wrapped in zero-ghosting solid-opacity `screen_enter` transition
+    let route_key = route_container_key(state.route);
+    let route_body = render_active_route(state, cx, &theme, assets, viewport, reduced_motion);
+    let route_slot = col()
+        .key(route_key)
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .transition(motion::screen_enter(state.transition_dir, reduced_motion))
+        .child(route_body);
+
+    let main_shell = col()
+        .key("gm-app-shell")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(top_chrome)
+        .child(route_slot);
+
+    let is_briefing_route = matches!(
+        state.route,
+        AppRoute::Morning | AppRoute::Evening | AppRoute::Offline(_)
+    );
+    let mut root = el()
+        .key("gm-app-root")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(theme.canvas)
+        .child(
+            SceneBackdrop::new(&theme, assets)
+                .briefing_sky(is_briefing_route)
+                .build(),
+        )
+        .child(main_shell);
+
+    // 3. Coordinated Floating Quick Chat:
+    // - Hidden on Chat and Offline routes.
+    // - `Morning`/`Evening` (`gm_briefing`) and `Schedule` (`gm_schedule`) already render their
+    //   own single floating pill, so `gm_app` mounts `quick_chat_launcher` ONLY on `Letters`,
+    //   `AboutMe`, and `Initialize` (never double-rendering two overlapping pills!).
+    // - Whenever Quick Chat is opened from ANY non-Chat/non-Offline route, `gm_app` mounts the
+    //   single shared `quick_chat_drawer` modal above the shell.
+    if !is_offline && state.route != AppRoute::Chat {
+        let qc_props = QuickChatView::new(&theme, ui_locale, viewport)
+            .assets(assets)
+            .reduced_motion(reduced_motion);
+        let route_owns_launcher = matches!(
+            state.route,
+            AppRoute::Morning | AppRoute::Evening | AppRoute::Schedule
+        );
+        if !route_owns_launcher
+            && !state.is_quick_chat_open()
+            && state.overlay == ActiveOverlay::None
+        {
+            root = root.child(
+                quick_chat_launcher(&state.chat, qc_props, |s: &mut GoodMorningAppState| {
+                    &mut s.chat
+                })
+                .transition(rune::Transition::none()),
+            );
+        }
+        if state.is_quick_chat_open() {
+            root = root.child(quick_chat_drawer(
+                &state.chat,
+                qc_props,
+                |s: &mut GoodMorningAppState| &mut s.chat,
+                |s: &mut GoodMorningAppState, act| s.handle_chat_action(act),
+            ));
+        }
+    }
+
+    // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`)
+    // Suppressed whenever a blocking global overlay (Maintenance 503 or Auth 401/403) is active.
+    if !state.has_blocking_overlay() {
+        match state.overlay {
+            ActiveOverlay::None => {}
+            ActiveOverlay::Settings => {
+                root = root.child(settings_modal(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+            ActiveOverlay::Activity => {
+                root = root.child(activity_drawer(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+            ActiveOverlay::Location => {
+                root = root.child(location_modal(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+            ActiveOverlay::PatchNotes => {
+                root = root.child(patch_notes_modal(
+                    state,
+                    &theme,
+                    assets,
+                    viewport,
+                    reduced_motion,
+                ));
+            }
+        }
+    }
+
+    // 5. Global HTTP 503 Maintenance overlay
+    if let Some(maint) = state.maintenance.as_ref() {
+        root = root.child(render_maintenance_overlay(
+            maint,
+            &theme,
+            locale,
+            ui_locale,
+            reduced_motion,
+        ));
+    }
+
+    // 6. Global HTTP 401/403 Auth required overlay
+    if let Some(auth) = state.auth_required {
+        root = root.child(render_auth_overlay(
+            auth,
+            &theme,
+            locale,
+            ui_locale,
+            reduced_motion,
+        ));
+    }
+
+    root
+}
+
+fn route_container_key(route: AppRoute) -> &'static str {
+    match route {
+        AppRoute::Morning => "route-morning",
+        AppRoute::Evening => "route-evening",
+        AppRoute::Schedule => "route-schedule",
+        AppRoute::Chat => "route-chat",
+        AppRoute::Letters => "route-letters",
+        AppRoute::AboutMe => "route-about-me",
+        AppRoute::Initialize => "route-initialize",
+        AppRoute::Offline(EditionKind::Gm) => "route-offline-gm",
+        AppRoute::Offline(EditionKind::Gn) => "route-offline-gn",
+    }
+}
+
+fn render_active_route(
+    state: &GoodMorningAppState,
+    cx: &mut Cx<GoodMorningAppState>,
+    theme: &Theme,
+    assets: Option<&AssetRegistry>,
+    viewport: (f32, f32),
+    reduced_motion: bool,
+) -> El {
+    match state.route {
+        AppRoute::Morning => briefing_view(
+            &state.morning,
+            assets,
+            cx,
+            |s: &mut GoodMorningAppState| &mut s.morning,
+            |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
+        ),
+        AppRoute::Evening => briefing_view(
+            &state.evening,
+            assets,
+            cx,
+            |s: &mut GoodMorningAppState| &mut s.evening,
+            |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
+        ),
+        AppRoute::Offline(kind) => briefing_view(
+            state.offline_for(kind),
+            assets,
+            cx,
+            move |s: &mut GoodMorningAppState| s.offline_for_mut(kind),
+            |s: &mut GoodMorningAppState, act| s.handle_briefing_action(act),
+        ),
+        AppRoute::Schedule => schedule_view(&state.schedule, cx, assets, |s| &mut s.schedule),
+        AppRoute::Chat => {
+            // Adjust height passed to FullChatView for top chrome while keeping viewport width exact
+            let chat_vp = (viewport.0, (viewport.1 - 116.0).max(320.0));
+            FullChatView::new(theme, state.ui_locale(), chat_vp)
+                .assets(assets)
+                .reduced_motion(reduced_motion)
+                .build(
+                    &state.chat,
+                    |s: &mut GoodMorningAppState| &mut s.chat,
+                    |s: &mut GoodMorningAppState, act| s.handle_chat_action(act),
+                )
+        }
+        AppRoute::Letters => letters_view(state, theme, assets, viewport, reduced_motion),
+        AppRoute::AboutMe => about_me_view(state, theme, assets, viewport, reduced_motion),
+        AppRoute::Initialize => {
+            render_initialize_view(state, theme, assets, viewport, reduced_motion)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Authentic Cute Open-Air Top Chrome (Desktop & Phone)
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_top_chrome(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_desktop: bool,
+    viewport_w: f32,
+    reduced_motion: bool,
+) -> El {
+    let is_offline = state.is_offline_route();
+    let max_w = 1240.0;
+    let pad_x = if is_desktop { 24.0 } else { 12.0 };
+
+    let mut inner = col()
+        .key("gm-top-chrome-inner")
+        .w_full()
+        .max_w(max_w)
+        .min_w(0.0)
+        .px(pad_x)
+        .pt(if is_desktop { 10.0 } else { 8.0 })
+        .pb(6.0)
+        .gap(6.0);
+
+    if is_desktop {
+        // Row 1: Right-aligned subtle utility pills (Activity, EN/中文, ⚙ Settings ▾, ✦ What's new)
+        let mut util_row = row()
+            .key("gm-utility-row")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .child(spacer());
+
+        if is_offline {
+            util_row = util_row.child(
+                Badge::new(
+                    &tr_or(locale, "Offline snapshot", "离线快照"),
+                    theme,
+                    ui_locale,
+                )
+                .tone(BadgeTone::Warning)
+                .build(),
+            );
+        } else {
+            util_row = util_row
+                .child(render_activity_pill(
+                    state,
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    false,
+                    reduced_motion,
+                ))
+                .child(render_quick_lang_pill(
+                    locale,
+                    theme,
+                    ui_locale,
+                    assets,
+                    false,
+                    reduced_motion,
+                ))
+                .child(render_settings_pill(
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    false,
+                    reduced_motion,
+                ))
+                .child(render_whats_new_pill(
+                    state,
+                    theme,
+                    locale,
+                    ui_locale,
+                    false,
+                    reduced_motion,
+                ));
+        }
+
+        // Row 2: Open-air brand left + kawaii icon nav pills right
+        let brand = col()
+            .key("gm-brand")
+            .min_w(0.0)
+            .gap(2.0)
+            .child(
+                text("GoodMorning")
+                    .font(theme.font_wordmark(ui_locale))
+                    .color(theme.ink),
+            )
+            .child(
+                text(tr_or(
+                    locale,
+                    "A personal secretary just for you",
+                    "专属你的温暖私人秘书",
+                ))
+                .font(theme.font_subtitle(ui_locale))
+                .color(theme.muted),
+            );
+
+        let nav_row = if is_offline {
+            render_offline_edition_pills(
+                state.route,
+                theme,
+                locale,
+                ui_locale,
+                assets,
+                reduced_motion,
+            )
+        } else {
+            render_desktop_nav_pills(
+                state,
+                theme,
+                locale,
+                ui_locale,
+                assets,
+                viewport_w,
+                reduced_motion,
+            )
+        };
+
+        let brand_and_nav = row()
+            .key("gm-brand-nav-row")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(12.0)
+            .child(brand)
+            .child(spacer())
+            .child(nav_row);
+
+        inner = inner.child(util_row).child(brand_and_nav);
+    } else {
+        // Phone (`< 760pt`, matching `morning-mobile.png` & `secretary-mobile.png`):
+        // Row 1: Right-aligned utility pills (`Activity`, `Settings ▾`, `What's new`)
+        let mut util_row = row()
+            .key("gm-phone-utility-row")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .child(spacer());
+
+        if is_offline {
+            util_row = util_row.child(
+                Badge::new(
+                    &tr_or(locale, "Offline snapshot", "离线快照"),
+                    theme,
+                    ui_locale,
+                )
+                .tone(BadgeTone::Warning)
+                .build(),
+            );
+        } else {
+            if state.activity.total_active() > 0 {
+                util_row = util_row.child(render_activity_pill(
+                    state,
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    true,
+                    reduced_motion,
+                ));
+            }
+            util_row = util_row
+                .child(render_settings_pill(
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    true,
+                    reduced_motion,
+                ))
+                .child(render_whats_new_pill(
+                    state,
+                    theme,
+                    locale,
+                    ui_locale,
+                    true,
+                    reduced_motion,
+                ));
+        }
+
+        // Row 2: Serif `GoodMorning` wordmark + compact `EN/中` toggle on phone
+        let mut wordmark_row = row()
+            .key("gm-phone-brand-row")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .child(
+                text("GoodMorning")
+                    .font(theme.font_display(ui_locale, 24.0))
+                    .color(theme.ink),
+            )
+            .child(spacer());
+
+        if !is_offline {
+            wordmark_row = wordmark_row.child(render_quick_lang_pill(
+                locale,
+                theme,
+                ui_locale,
+                assets,
+                true,
+                reduced_motion,
+            ));
+        }
+
+        // Row 3: 4-column kawaii icon pill row (`Morning`, `Evening`, `Schedule`, `Secretary`)
+        let nav_bar = if is_offline {
+            render_offline_edition_pills(
+                state.route,
+                theme,
+                locale,
+                ui_locale,
+                assets,
+                reduced_motion,
+            )
+        } else {
+            render_phone_nav_bar(state, theme, locale, ui_locale, assets, reduced_motion)
+        };
+
+        inner = inner.child(util_row).child(wordmark_row).child(nav_bar);
+    }
+
+    col()
+        .key("gm-top-chrome")
+        .role("navigation")
+        .label(tr_or(locale, "GoodMorning navigation", "GoodMorning 导航"))
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .child(inner)
+}
+
+fn utility_pill_frame(
+    key: &str,
+    a11y_label: String,
+    theme: &Theme,
+    min_h: f32,
+    reduced_motion: bool,
+    content: El,
+    on_click: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
+) -> El {
+    let cb_press = on_click.clone();
+    let cb_a11y = on_click;
+
+    let mut base = el()
+        .key(key)
+        .role("button")
+        .label(a11y_label)
+        .focusable(true)
+        .min_h(min_h)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+
+    if reduced_motion {
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        base = base
+            .press_offset(0.0, 1.0)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
+    }
+
+    let framed = match theme.style {
+        StyleKind::Soft => base
+            .px(12.0)
+            .py(6.0)
+            .fill(if theme.is_night {
+                theme.surface.alpha(0.76)
+            } else {
+                theme.surface_elevated.alpha(0.86)
+            })
+            .border(1.0, theme.line)
+            .radius(theme.pill_radius)
+            .box_shadow(theme.button_shadow(false)),
+        StyleKind::Pixel => attach_notched_frame(
+            base.px(10.0 + theme.pixel_unit).py(5.0 + theme.pixel_unit),
+            theme.button_fill,
+            theme.button_high,
+            theme.button_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            true,
+        ),
+    };
+
+    framed
+        .on_press(move |s: &mut GoodMorningAppState| cb_press(s))
+        .on_a11y_action(
+            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    cb_a11y(s);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        .child(content)
+}
+
+fn render_activity_pill(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let count = state.activity.total_active();
+    let label = tr_or(locale, "Activity", "动态");
+    let a11y = if count > 0 {
+        format!("{label} ({count})")
+    } else {
+        label.clone()
+    };
+
+    let mut content = row().items_center().gap(6.0);
+    if let Some(reg) = assets {
+        let icon = if theme.is_pixel() {
+            assets::gen_icon_el(reg, GenIcon::ActivityDesk, 16.0)
+        } else {
+            assets::desk_icon_el(reg, DeskIcon::Secretary, 16.0)
+        };
+        content = content.child(icon);
+    }
+    if !is_phone {
+        content = content.child(
+            text(label)
+                .font(theme.font_button(ui_locale, true))
+                .color(theme.ink),
+        );
+    }
+    if count > 0 {
+        let dot_color = if state.activity.has_waiting() {
+            theme.warm
+        } else {
+            theme.accent
+        };
+        content = content.child(
+            el().key("top-activity-dot")
+                .a11y_hidden()
+                .px(5.0)
+                .py(1.0)
+                .fill(dot_color)
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                .child(
+                    text(count.to_string())
+                        .font(theme.font_badge(ui_locale))
+                        .color(theme.accent_ink),
+                ),
+        );
+    }
+
+    utility_pill_frame(
+        "top-activity-btn",
+        a11y,
+        theme,
+        if is_phone { 44.0 } else { 32.0 },
+        reduced_motion,
+        content,
+        |s| s.open_activity(),
+    )
+}
+
+fn render_quick_lang_pill(
+    locale: Locale,
+    theme: &Theme,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let next = locale.other();
+    let display = match locale {
+        Locale::En => "中文",
+        Locale::ZhCn => "EN",
+    };
+    let a11y = match next {
+        Locale::ZhCn => "Switch website language to Simplified Chinese".to_string(),
+        Locale::En => "切换界面语言为英文".to_string(),
+    };
+    let mut content = row().items_center().gap(5.0);
+    if let Some(reg) = assets {
+        content = content.child(assets::desk_icon_el(reg, DeskIcon::Language, 15.0));
+    }
+    content = content.child(
+        text(display)
+            .font(theme.font_button(ui_locale, true))
+            .color(theme.ink),
+    );
+    utility_pill_frame(
+        "top-lang-toggle",
+        a11y,
+        theme,
+        if is_phone { 44.0 } else { 32.0 },
+        reduced_motion,
+        content,
+        move |s| s.set_locale(next, true),
+    )
+}
+
+fn render_settings_pill(
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let label = tr_or(locale, "Settings", "设置");
+    let display = format!("{label} ▾");
+    let mut content = row().items_center().gap(6.0);
+    if let Some(reg) = assets {
+        content = content.child(assets::desk_icon_el(reg, DeskIcon::Appearance, 16.0));
+    }
+    content = content.child(
+        text(display)
+            .font(theme.font_button(ui_locale, true))
+            .color(theme.ink),
+    );
+    utility_pill_frame(
+        "top-settings-btn",
+        label,
+        theme,
+        if is_phone { 44.0 } else { 32.0 },
+        reduced_motion,
+        content,
+        |s| s.open_settings(),
+    )
+}
+
+fn render_whats_new_pill(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let label = tr_or(locale, "What’s new", "更新日志");
+    let has_unseen = state.patch_notes.release_status.has_unseen;
+    let mut content = row().items_center().gap(5.0).child(
+        text("✦")
+            .font(theme.font_button(ui_locale, true))
+            .color(if has_unseen {
+                theme.accent
+            } else {
+                theme.muted
+            }),
+    );
+    content = content.child(
+        text(label.clone())
+            .font(theme.font_button(ui_locale, true))
+            .color(theme.ink),
+    );
+    if has_unseen {
+        content = content.child(
+            el().key("top-whats-new-dot")
+                .a11y_hidden()
+                .size(8.0, 8.0)
+                .fill(theme.accent)
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
+        );
+    }
+    utility_pill_frame(
+        "top-whats-new-btn",
+        label,
+        theme,
+        if is_phone { 44.0 } else { 32.0 },
+        reduced_motion,
+        content,
+        |s| s.open_patch_notes(),
+    )
+}
+
+fn nav_item_icon(
+    route: AppRoute,
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    assets: Option<&AssetRegistry>,
+    size: f32,
+) -> Option<El> {
+    let reg = assets?;
+    let pixel = theme.is_pixel();
+    Some(match route {
+        AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => {
+            if pixel {
+                assets::gen_icon_el(reg, GenIcon::DeskMorning, size)
+            } else {
+                assets::desk_icon_el(reg, DeskIcon::Morning, size)
+            }
+        }
+        AppRoute::Evening | AppRoute::Offline(EditionKind::Gn) => {
+            if pixel {
+                assets::gen_icon_el(reg, GenIcon::DeskEvening, size)
+            } else {
+                assets::desk_icon_el(reg, DeskIcon::Evening, size)
+            }
+        }
+        AppRoute::Schedule => {
+            if pixel {
+                assets::gen_icon_el(reg, GenIcon::Schedule, size)
+            } else {
+                assets::desk_icon_el(reg, DeskIcon::Schedule, size)
+            }
+        }
+        AppRoute::Chat | AppRoute::Initialize => {
+            if pixel {
+                assets::gen_icon_el(reg, GenIcon::Tasks, size)
+            } else {
+                assets::desk_icon_el(reg, DeskIcon::Secretary, size)
+            }
+        }
+        AppRoute::Letters => {
+            if pixel {
+                assets::gen_icon_el(reg, GenIcon::Letter, size)
+            } else {
+                assets::desk_icon_el(reg, DeskIcon::Letters, size)
+            }
+        }
+        AppRoute::AboutMe => {
+            let person = state
+                .bootstrap
+                .as_ref()
+                .map(|b| b.secretary.person_icon.as_str())
+                .unwrap_or("neutral");
+            if pixel {
+                let p_icon = match person {
+                    "woman" => PixelIcon::PersonWoman,
+                    "man" => PixelIcon::PersonMan,
+                    _ => PixelIcon::PersonNeutral,
+                };
+                el().size(size, size).child(assets::pixel_image_el(
+                    reg.pixel_icon(p_icon).pixels(),
+                    SurfaceFit::Fit,
+                ))
+            } else {
+                assets::desk_icon_el(reg, DeskIcon::Idea, size)
+            }
+        }
+    })
+}
+
+fn nav_label(route: AppRoute, locale: Locale) -> String {
+    match route {
+        AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => tr_or(locale, "Morning", "早报"),
+        AppRoute::Evening | AppRoute::Offline(EditionKind::Gn) => tr_or(locale, "Evening", "晚报"),
+        AppRoute::Schedule => tr_or(locale, "Schedule", "日程"),
+        AppRoute::Chat | AppRoute::Initialize => tr_or(locale, "Secretary", "秘书"),
+        AppRoute::Letters => tr_or(locale, "Letters", "来信"),
+        AppRoute::AboutMe => tr_or(locale, "About me", "关于我"),
+    }
+}
+
+fn nav_key(route: AppRoute) -> &'static str {
+    match route {
+        AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => "nav-morning",
+        AppRoute::Evening | AppRoute::Offline(EditionKind::Gn) => "nav-evening",
+        AppRoute::Schedule => "nav-schedule",
+        AppRoute::Chat | AppRoute::Initialize => "nav-chat",
+        AppRoute::Letters => "nav-letters",
+        AppRoute::AboutMe => "nav-about-me",
+    }
+}
+
+fn render_desktop_nav_pills(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    viewport_w: f32,
+    reduced_motion: bool,
+) -> El {
+    let show_secondary_in_bar = viewport_w >= 1020.0;
+    let routes: &[AppRoute] = if show_secondary_in_bar {
+        &[
+            AppRoute::Morning,
+            AppRoute::Evening,
+            AppRoute::Schedule,
+            AppRoute::Chat,
+            AppRoute::Letters,
+            AppRoute::AboutMe,
+        ]
+    } else {
+        &[
+            AppRoute::Morning,
+            AppRoute::Evening,
+            AppRoute::Schedule,
+            AppRoute::Chat,
+        ]
+    };
+
+    let mut bar = row()
+        .key("gm-desktop-nav-pills")
+        .items_center()
+        .gap(if show_secondary_in_bar { 6.0 } else { 4.0 });
+
+    for &target in routes {
+        let active = state.route == target
+            || (target == AppRoute::Chat && state.route == AppRoute::Initialize);
+        let label = nav_label(target, locale);
+        let key = nav_key(target);
+        let icon = nav_item_icon(target, state, theme, assets, 19.0);
+        bar = bar.child(render_desktop_nav_pill(
+            key,
+            &label,
+            icon,
+            active,
+            theme,
+            ui_locale,
+            reduced_motion,
+            target,
+        ));
+    }
+    bar
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_desktop_nav_pill(
+    key: &str,
+    label: &str,
+    icon: Option<El>,
+    active: bool,
+    theme: &Theme,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+    target: AppRoute,
+) -> El {
+    let ink = if active { theme.key_ink } else { theme.ink };
+    let mut inner = row().items_center().gap(7.0);
+    if let Some(ic) = icon {
+        inner = inner.child(ic);
+    }
+    inner = inner.child(
+        text(label)
+            .font(theme.font_button(ui_locale, false))
+            .color(ink),
+    );
+
+    let mut base = el()
+        .key(key)
+        .role("tab")
+        .label(label.to_string())
+        .checked(active)
+        .focusable(true)
+        .min_h(38.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(if active { 1.04 } else { 1.06 })
+        .press_brightness(0.94)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+
+    if reduced_motion {
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        base = base
+            .press_offset(0.0, 1.5)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
+    }
+
+    let styled = match (theme.style, active) {
+        (StyleKind::Soft, true) => base
+            .px(15.0)
+            .py(7.0)
+            .fill(theme.key)
+            .radius(theme.pill_radius)
+            .box_shadow(theme.button_shadow(false)),
+        (StyleKind::Soft, false) => base.px(12.0).py(7.0).radius(theme.pill_radius),
+        (StyleKind::Pixel, true) => attach_notched_frame(
+            base.px(12.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
+            theme.key,
+            theme.key_high,
+            theme.key_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            true,
+        ),
+        (StyleKind::Pixel, false) => attach_notched_frame(
+            base.px(10.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
+            theme.button_fill.alpha(0.88),
+            theme.button_high,
+            theme.button_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            false,
+        ),
+    };
+
+    styled
+        .on_press(move |s: &mut GoodMorningAppState| s.navigate(target))
+        .on_a11y_action(
+            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    s.navigate(target);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        .child(inner)
+}
+
+/// Phone 4-column kawaii icon pill bar (`Morning`, `Evening`, `Schedule`, `Secretary`) matching
+/// `assets/readme/morning-mobile.png` and `assets/readme/secretary-mobile.png`, with `>= 44pt`
+/// touch targets and zero horizontal overflow at `390×844`.
+fn render_phone_nav_bar(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    reduced_motion: bool,
+) -> El {
+    let routes = [
+        AppRoute::Morning,
+        AppRoute::Evening,
+        AppRoute::Schedule,
+        AppRoute::Chat,
+    ];
+    let mut bar = row()
+        .key("gm-phone-nav-bar")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(4.0);
+
+    for target in routes {
+        let active = state.route == target
+            || (target == AppRoute::Chat && state.route == AppRoute::Initialize);
+        let label = nav_label(target, locale);
+        let key = nav_key(target);
+        let ink = if active { theme.key_ink } else { theme.ink };
+
+        let mut stack = col().items_center().gap(2.0);
+        if let Some(ic) = nav_item_icon(target, state, theme, assets, 18.0) {
+            stack = stack.child(ic);
+        }
+        stack = stack.child(
+            text(label.clone())
+                .font(theme.font_badge(ui_locale))
+                .color(ink),
+        );
+
+        let mut base = el()
+            .key(key)
+            .role("tab")
+            .label(label)
+            .checked(active)
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(48.0)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.94)
+            .focus_ring(2.0, 2.0, theme.focus_ring);
+
+        if reduced_motion {
+            base = base
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            base = base
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        let styled = match (theme.style, active) {
+            (StyleKind::Soft, true) => base
+                .px(4.0)
+                .py(5.0)
+                .fill(theme.key)
+                .radius(24.0)
+                .box_shadow(theme.button_shadow(false)),
+            (StyleKind::Soft, false) => base.px(4.0).py(5.0).radius(24.0),
+            (StyleKind::Pixel, true) => attach_notched_frame(
+                base.px(4.0 + theme.pixel_unit).py(4.0 + theme.pixel_unit),
+                theme.key,
+                theme.key_high,
+                theme.key_low,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                true,
+            ),
+            (StyleKind::Pixel, false) => base.px(4.0).py(5.0),
+        };
+
+        let item = styled
+            .on_press(move |s: &mut GoodMorningAppState| s.navigate(target))
+            .on_a11y_action(
+                move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                    if action == A11yAction::Click {
+                        s.navigate(target);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
+            .child(stack);
+
+        bar = bar.child(item);
+    }
+
+    bar
+}
+
+fn render_offline_edition_pills(
+    current: AppRoute,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    reduced_motion: bool,
+) -> El {
+    let mut bar = row().key("gm-offline-nav").items_center().gap(6.0);
+    for (route, desk, gen_ic, label) in [
+        (
+            AppRoute::Offline(EditionKind::Gm),
+            DeskIcon::Morning,
+            GenIcon::DeskMorning,
+            tr_or(locale, "Morning", "早报"),
+        ),
+        (
+            AppRoute::Offline(EditionKind::Gn),
+            DeskIcon::Evening,
+            GenIcon::DeskEvening,
+            tr_or(locale, "Evening", "晚报"),
+        ),
+    ] {
+        let icon = assets.map(|reg| {
+            if theme.is_pixel() {
+                assets::gen_icon_el(reg, gen_ic, 18.0)
+            } else {
+                assets::desk_icon_el(reg, desk, 18.0)
+            }
+        });
+        bar = bar.child(render_desktop_nav_pill(
+            nav_key(route),
+            &label,
+            icon,
+            current == route,
+            theme,
+            ui_locale,
+            reduced_motion,
+            route,
+        ));
+    }
+    bar
+}
+
+// ---------------------------------------------------------------------------
+// Welcoming Cute Desk-Secretary Initialize Screen
+// ---------------------------------------------------------------------------
+
+fn render_initialize_view(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    assets: Option<&AssetRegistry>,
+    viewport: (f32, f32),
+    reduced_motion: bool,
+) -> El {
+    let locale = state.locale;
+    let ui_locale = state.ui_locale();
+    let is_phone = viewport.0 < DESKTOP_NAV_BREAKPOINT;
+
+    let heading = tr_or(locale, "Welcome to GoodMorning", "欢迎来到 GoodMorning");
+    let intro = tr_or(
+        locale,
+        "Let’s set up your desk together — your city, schedule rhythm, and how you’d like your personal secretary to write.",
+        "让我们一起布置你的专属书桌——设定所在城市、作息节奏，以及你喜欢的私人秘书风格。",
+    );
+    let cta_label = tr_or(
+        locale,
+        "Start setup with your secretary",
+        "与秘书开始初始化设置",
+    );
+
+    let mut hero = col().w_full().min_w(0.0).items_center().gap(16.0);
+
+    if let Some(reg) = assets
+        && let Some(apng) = reg.desk_apng(theme.is_night)
+    {
+        let sz = if is_phone { 128.0 } else { 156.0 };
+        hero = hero.child(el().size(sz, sz).child(assets::animated_apng_el(
+            apng,
+            &reg.desk_anim,
+            SurfaceFit::Fit,
+        )));
+    }
+
+    hero = hero
+        .child(
+            text(heading)
+                .font(theme.font_display(ui_locale, if is_phone { 26.0 } else { 32.0 }))
+                .color(theme.ink)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            SpeechBubbleCard::new(theme)
+                .key("init-speech-bubble")
+                .pointer_x(if is_phone { 120.0 } else { 220.0 })
+                .padding(18.0)
+                .build(
+                    text(intro)
+                        .font(theme.font_commentary(ui_locale))
+                        .color(theme.ink)
+                        .w_full()
+                        .wrap(),
+                )
+                .w_full()
+                .min_w(0.0)
+                .max_w(520.0),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .flex_wrap()
+                .child(
+                    TactileButton::new("init-start-btn", &cta_label, theme, ui_locale)
+                        .kind(ButtonKind::Primary)
+                        .reduced_motion(reduced_motion)
+                        .build(|s: &mut GoodMorningAppState| {
+                            s.start_initialize_chat();
+                        }),
+                )
+                .child(
+                    TactileButton::new(
+                        "init-location-btn",
+                        &tr_or(locale, "Set location first", "先设置城市与时区"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Secondary)
+                    .reduced_motion(reduced_motion)
+                    .build(|s: &mut GoodMorningAppState| s.open_location()),
+                ),
+        );
+
+    let card = SurfaceCard::new(theme)
+        .key("initialize-welcome-card")
+        .padding(if is_phone { 20.0 } else { 32.0 })
+        .elevated(true)
+        .build_with(hero)
+        .w_full()
+        .min_w(0.0)
+        .max_w(640.0);
+
+    col()
+        .key("initialize-page")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .items_center()
+        .padding(if is_phone { 14.0 } else { 28.0 })
+        .child(card)
+}
+
+// ---------------------------------------------------------------------------
+// Global Maintenance (503) & Auth Required (401/403) Overlays
+// ---------------------------------------------------------------------------
+
+fn render_maintenance_overlay(
+    maint: &MaintenanceOverlay,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+) -> El {
+    let title = tr_or(
+        locale,
+        "Taking a brief maintenance pause",
+        "系统正在短暂维护",
+    );
+    let body = maint
+        .message
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            tr_or(
+                locale,
+                "GoodMorning is momentarily unavailable while updates finish. Your saved records are safe.",
+                "GoodMorning 正在完成更新，暂时无法访问，你的记录安全无虞。",
+            )
+        });
+
+    let mut content = col().w_full().gap(12.0).child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .child(
+                Badge::new("HTTP 503", theme, ui_locale)
+                    .tone(BadgeTone::Warning)
+                    .build(),
+            )
+            .child(
+                text(title)
+                    .font(theme.font_heading(ui_locale, 19.0))
+                    .color(theme.ink)
+                    .wrap(),
+            ),
+    );
+
+    content = content.child(text(body).font(theme.font_body()).color(theme.muted).wrap());
+
+    if let Some(secs) = maint.retry_after {
+        let retry_str = match locale {
+            Locale::En => format!("Suggested retry in ~{secs}s."),
+            Locale::ZhCn => format!("建议约 {secs} 秒后重试。"),
+        };
+        content = content.child(
+            text(retry_str)
+                .font(theme.font_caption())
+                .color(theme.accent_badge_ink),
+        );
+    }
+
+    content = content.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .child(
+                TactileButton::new(
+                    "maintenance-retry-btn",
+                    &tr_or(locale, "Try again", "重新连接"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Primary)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| s.retry_from_maintenance()),
+            )
+            .child(
+                TactileButton::new(
+                    "maintenance-dismiss-btn",
+                    &tr(locale, "Dismiss"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Secondary)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| {
+                    s.maintenance = None;
+                }),
+            ),
+    );
+
+    let card = SurfaceCard::new(theme)
+        .key("maintenance-overlay-card")
+        .padding(22.0)
+        .elevated(true)
+        .accent_bar(theme.warning)
+        .build_with(content)
+        .role("alertdialog")
+        .label(tr_or(locale, "Maintenance pause", "系统维护提示"))
+        .modal(true, |_: &mut GoodMorningAppState| {})
+        .w_full()
+        .max_w(460.0);
+
+    el().key("maintenance-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(theme.scrim)
+        .center()
+        .padding(16.0)
+        .child(card)
+}
+
+fn render_auth_overlay(
+    auth: AuthPromptKind,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+) -> El {
+    let (badge, title, detail, cta_lbl, target_route) = match auth {
+        AuthPromptKind::Unauthorized => (
+            "HTTP 401",
+            tr_or(locale, "Sign in to continue", "请重新登录以继续"),
+            tr_or(
+                locale,
+                "Your session has expired. Sign back in to keep reading briefings and chatting with your secretary.",
+                "当前登录状态已过期，请重新登录以继续查看简报和与秘书对话。",
+            ),
+            tr_or(locale, "Sign in", "前往登录"),
+            "/login",
+        ),
+        AuthPromptKind::PasswordChangeRequired => (
+            "HTTP 403",
+            tr_or(locale, "Password update required", "请先修改临时密码"),
+            tr_or(
+                locale,
+                "Please replace your temporary password before opening your personal secretary workspace.",
+                "在继续使用私人秘书空间前，请先更新你的临时密码。",
+            ),
+            tr_or(locale, "Change password", "修改密码"),
+            "/change-password",
+        ),
+    };
+
+    let content = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    Badge::new(badge, theme, ui_locale)
+                        .tone(BadgeTone::Danger)
+                        .build(),
+                )
+                .child(
+                    text(title.clone())
+                        .font(theme.font_heading(ui_locale, 19.0))
+                        .color(theme.ink)
+                        .wrap(),
+                ),
+        )
+        .child(
+            text(detail)
+                .font(theme.font_body())
+                .color(theme.muted)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(
+                    TactileButton::new("auth-action-btn", &cta_lbl, theme, ui_locale)
+                        .kind(ButtonKind::Primary)
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut GoodMorningAppState| {
+                            let _ = s.open_auth_route(target_route);
+                        }),
+                )
+                .child(
+                    TactileButton::new(
+                        "auth-dismiss-btn",
+                        &tr(locale, "Dismiss"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Secondary)
+                    .reduced_motion(reduced_motion)
+                    .build(|s: &mut GoodMorningAppState| {
+                        s.auth_required = None;
+                    }),
+                ),
+        );
+
+    let card = SurfaceCard::new(theme)
+        .key("auth-overlay-card")
+        .padding(22.0)
+        .elevated(true)
+        .accent_bar(theme.danger)
+        .build_with(content)
+        .role("alertdialog")
+        .label(title)
+        .modal(true, |_: &mut GoodMorningAppState| {})
+        .w_full()
+        .max_w(460.0);
+
+    el().key("auth-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(theme.scrim)
+        .center()
+        .padding(16.0)
+        .child(card)
+}

@@ -1,0 +1,842 @@
+//! Headless E2E tests for the unified GoodMorning Rune app shell and secondary views (`gm_app`).
+//!
+//! Uses real `gm_core/tests/fixtures/` JSON payloads with `gm_ui::testing::UiTestHarness` to
+//! verify multi-route switching, zero horizontal overflow on desktop (`1280×900`) and phone
+//! (`390×844`), live EN ↔ `zh-CN` / Soft ↔ Pixel / Day ↔ Night / `°C` ↔ `°F` switching without
+//! reload, Activity / Queue in-app jumps, Settings / Patch Notes / Location modals (`Escape`
+//! dismiss, real typing debounce, stale-response guard, `MarkReleaseSeen`), About Me in-place
+//! edits (birthday update/clear, extras `"true"`/`"false"`, captured memory revision, draft
+//! preservation & pending edit lock), single authoritative `AppCommand` emission, true modal
+//! Maintenance/Auth trapping, Initialize lifecycle, consistent clock theme, and per-edition
+//! Offline snapshots.
+
+#![cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "headless"
+))]
+
+use gm_app::{
+    ActiveOverlay, AppCommand, AuthPromptKind, GoodMorningAppState, app_view, build_app_spec,
+};
+use gm_briefing::BriefingAction;
+use gm_core::appearance::{
+    AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
+};
+use gm_core::bootstrap::BootstrapResponse;
+use gm_core::briefing::{EditionResponse, OfflineSnapshotResponse};
+use gm_core::chat::{ChatDetailResponse, ChatListResponse};
+use gm_core::client::ApiError;
+use gm_core::format::TemperatureUnit;
+use gm_core::schedule::{ScheduleMode, ScheduleResponse};
+use gm_core::secondary::{
+    AboutMePatchResponse, AboutMeResponse, ActivityItem, ActivityResponse, LettersResponse,
+    LocationSaveRequest, LocationSaveResponse, LocationSearchResponse, LocationSearchResult,
+    QueueItem, QueueStatusResponse,
+};
+use gm_ui::testing::{HarnessConfig, UiTestHarness};
+use rune::{App, Ime, Key, TextEdit};
+
+const BOOTSTRAP_GM_JSON: &str = include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json");
+const MORNING_EN_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_morning_en.json");
+const EVENING_ZH_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_evening_zh.json");
+const OFFLINE_GM_JSON: &str = include_str!("../../gm_core/tests/fixtures/offline_morning.json");
+const SCHEDULE_WEEK_JSON: &str = include_str!("../../gm_core/tests/fixtures/schedule_week.json");
+const CHAT_LIST_JSON: &str = include_str!("../../gm_core/tests/fixtures/chat_list.json");
+const CHAT_DETAIL_JSON: &str = include_str!("../../gm_core/tests/fixtures/chat_detail.json");
+const LETTERS_JSON: &str = include_str!("../../gm_core/tests/fixtures/letters.json");
+const ABOUT_ME_JSON: &str = include_str!("../../gm_core/tests/fixtures/about_me.json");
+const LOCATION_SEARCH_JSON: &str =
+    include_str!("../../gm_core/tests/fixtures/location_search.json");
+
+fn populated_state() -> GoodMorningAppState {
+    let mut state = GoodMorningAppState::new(
+        AppRoute::Morning,
+        Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry),
+        Locale::En,
+    );
+    state.set_reduced_motion(true);
+
+    let mut bootstrap: BootstrapResponse =
+        serde_json::from_str(BOOTSTRAP_GM_JSON).expect("bootstrap_gm.json");
+    bootstrap.secretary.name = Some("Aria".to_string());
+    bootstrap.appearance.day = DayScheme::Warm;
+    bootstrap.release.latest = Some("0.89.0".to_string());
+    bootstrap.release.has_unseen = true;
+    bootstrap.release.seen_enabled = true;
+    bootstrap.gateway.hosts = vec!["https://gm.example.test".to_string()];
+    state.apply_bootstrap(bootstrap);
+
+    let morning: EditionResponse =
+        serde_json::from_str(MORNING_EN_JSON).expect("edition_morning_en.json");
+    let evening: EditionResponse =
+        serde_json::from_str(EVENING_ZH_JSON).expect("edition_evening_zh.json");
+    let schedule: ScheduleResponse =
+        serde_json::from_str(SCHEDULE_WEEK_JSON).expect("schedule_week.json");
+    let chat_list: ChatListResponse = serde_json::from_str(CHAT_LIST_JSON).expect("chat_list.json");
+    let chat_detail: ChatDetailResponse =
+        serde_json::from_str(CHAT_DETAIL_JSON).expect("chat_detail.json");
+    let letters: LettersResponse = serde_json::from_str(LETTERS_JSON).expect("letters.json");
+    let about_me: AboutMeResponse = serde_json::from_str(ABOUT_ME_JSON).expect("about_me.json");
+
+    state.apply_edition(morning);
+    state.apply_edition(evening);
+    state.apply_schedule(schedule);
+    state.apply_chat_list(chat_list);
+    state.apply_chat_detail(chat_detail);
+    state.apply_letters(letters);
+    state.apply_about_me(about_me);
+    state.apply_activity(ActivityResponse {
+        activity: vec![
+            ActivityItem {
+                mode: "secretary".to_string(),
+                state: "working".to_string(),
+                url: "https://gm.example.test/chat?id=0123456789abcdef0123456789abcdef".to_string(),
+            },
+            ActivityItem {
+                mode: "gn".to_string(),
+                state: "working".to_string(),
+                url: "/d/2026-10-12/gn".to_string(),
+            },
+        ],
+    });
+    state.apply_queue(QueueStatusResponse {
+        queue: vec![QueueItem {
+            work: "secretary".to_string(),
+            position: 1,
+            chat: Some("abcdef0123456789abcdef0123456789".to_string()),
+            job: None,
+            date: Some("2026-10-10".to_string()),
+            edition: None,
+            previous: None,
+        }],
+        depth: 1,
+        active: Some(true),
+    });
+    let _ = state.drain_commands();
+    state
+}
+
+fn make_harness(size: (f32, f32)) -> UiTestHarness<GoodMorningAppState> {
+    let spec = build_app_spec("GoodMorning App Test", size, GoodMorningAppState::default);
+    let app = App::new(spec).init(populated_state);
+    let mut h = UiTestHarness::layout_only(
+        app,
+        HarnessConfig::default()
+            .size(size.0, size.1)
+            .reduced_motion(true),
+    );
+    h.step_frames(2);
+    h
+}
+
+#[test]
+fn desktop_and_phone_route_switching_has_zero_overflow_and_no_duplicate_quick_chat() {
+    for &(w, h) in &[(1280.0, 900.0), (390.0, 844.0)] {
+        let mut harness = make_harness((w, h));
+        let routes = [
+            AppRoute::Morning,
+            AppRoute::Evening,
+            AppRoute::Schedule,
+            AppRoute::Chat,
+            AppRoute::Letters,
+            AppRoute::AboutMe,
+            AppRoute::Initialize,
+        ];
+
+        for route in routes {
+            harness.update(|s, _| s.navigate(route));
+            harness.step_frames(3);
+            harness.assert_a11y_no_horizontal_overflow();
+
+            // Sub-views hosted inside gm_app must never render a duplicate scene backdrop.
+            assert!(!harness.state().morning.render_backdrop);
+            assert!(!harness.state().evening.render_backdrop);
+            assert!(!harness.state().schedule.render_backdrop);
+            assert!(!harness.state().chat.render_backdrop);
+
+            // Verify at most ONE floating Quick Chat launcher pill is ever rendered
+            let qc_keys = [
+                "briefing-quick-chat-btn",
+                "schedule-quick-chat-pill",
+                "quick-chat-launcher",
+            ];
+            let visible_pills = qc_keys
+                .iter()
+                .filter(|k| harness.presented(k).is_some())
+                .count();
+            if route == AppRoute::Chat {
+                assert_eq!(
+                    visible_pills, 0,
+                    "Chat route must not render floating Quick Chat pill"
+                );
+            } else {
+                assert!(
+                    visible_pills <= 1,
+                    "route {route:?} at {w}x{h} rendered {visible_pills} overlapping Quick Chat pills!"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding() {
+    let mut harness = make_harness((1280.0, 900.0));
+
+    // Clock starts Day; visiting Evening forces Night on Evening only and does NOT clobber clock_is_night!
+    assert!(!harness.state().clock_is_night);
+    harness.click_by_key("nav-evening");
+    assert_eq!(harness.state().route, AppRoute::Evening);
+    assert!(harness.state().effective_is_night());
+    assert!(!harness.state().clock_is_night);
+
+    harness.click_by_key("nav-schedule");
+    assert_eq!(harness.state().route, AppRoute::Schedule);
+    assert!(
+        !harness.state().effective_is_night(),
+        "Schedule must follow clock_is_night (Day), not the previously visited Evening route"
+    );
+
+    harness.click_by_key("nav-chat");
+    assert_eq!(harness.state().route, AppRoute::Chat);
+
+    harness.click_by_key("nav-letters");
+    assert_eq!(harness.state().route, AppRoute::Letters);
+
+    harness.click_by_key("nav-about-me");
+    assert_eq!(harness.state().route, AppRoute::AboutMe);
+    let _ = harness.state_mut().drain_commands();
+
+    // Live EN -> zh-CN switch via top quick toggle (pending until confirmed)
+    harness.click_by_key("top-lang-toggle");
+    assert_eq!(harness.state().locale, Locale::ZhCn);
+    assert!(harness.state().settings.language_pending);
+    assert_eq!(harness.state().morning.locale, Locale::ZhCn);
+    assert_eq!(harness.state().schedule.locale, Locale::ZhCn);
+    let cmds = harness.state_mut().drain_commands();
+    assert_eq!(cmds, vec![AppCommand::SaveLanguage(Locale::ZhCn)]);
+    harness.update(|s, _| s.apply_language_saved(Locale::ZhCn));
+    assert!(!harness.state().settings.language_pending);
+
+    // Open Settings modal: in local standalone mode (hosted=false), Change password & Sign out MUST stay hidden!
+    harness.click_by_key("top-settings-btn");
+    assert_eq!(harness.state().overlay, ActiveOverlay::Settings);
+    assert!(harness.presented("settings-change-password-btn").is_none());
+    assert!(harness.presented("settings-sign-out-btn").is_none());
+    harness.assert_a11y_no_horizontal_overflow();
+
+    harness.click_by_key("settings-style-control-1");
+    assert_eq!(harness.state().appearance.style, StyleKind::Pixel);
+    assert!(harness.state().settings.appearance_pending);
+    assert_eq!(harness.state().morning.appearance.style, StyleKind::Pixel);
+
+    harness.click_by_key("swatch-day-picnic");
+    assert_eq!(harness.state().appearance.day, DayScheme::Picnic);
+
+    harness.click_by_key("swatch-night-city-lights");
+    assert_eq!(harness.state().appearance.night, NightScheme::CityLights);
+
+    harness.click_by_key("settings-temp-unit-control-1");
+    assert_eq!(harness.state().temp_unit, TemperatureUnit::Fahrenheit);
+    assert_eq!(
+        harness.state().morning.temperature_unit,
+        TemperatureUnit::Fahrenheit
+    );
+    assert_eq!(
+        harness.state().evening.temperature_unit,
+        TemperatureUnit::Fahrenheit
+    );
+    assert_eq!(
+        harness.state().offline_morning.temperature_unit,
+        TemperatureUnit::Fahrenheit
+    );
+    assert_eq!(
+        harness.state().offline_evening.temperature_unit,
+        TemperatureUnit::Fahrenheit
+    );
+
+    let cmds = harness.state_mut().drain_commands();
+    assert!(cmds.iter().any(|c| matches!(
+        c,
+        AppCommand::SaveAppearance(a)
+            if a.style == StyleKind::Pixel
+                && a.day == DayScheme::Picnic
+                && a.night == NightScheme::CityLights
+    )));
+    assert!(cmds.contains(&AppCommand::SaveTemperatureUnit(
+        TemperatureUnit::Fahrenheit
+    )));
+
+    // Failure rolls back appearance cleanly to last confirmed value
+    harness.update(|s, _| s.apply_appearance_failed("Could not save"));
+    assert_eq!(harness.state().appearance.style, StyleKind::Soft);
+    assert_eq!(harness.state().appearance.day, DayScheme::Warm);
+
+    // Push toggle rollback on error
+    harness.update(|s, _| s.toggle_push_notifications());
+    assert!(harness.state().settings.push_enabled);
+    assert!(harness.state().settings.push_pending);
+    harness.update(|s, _| s.apply_push_failed("Permission denied"));
+    assert!(!harness.state().settings.push_enabled);
+    assert!(!harness.state().settings.push_pending);
+
+    // Escape dismisses Settings modal
+    harness.press_key(Key::Escape);
+    assert_eq!(harness.state().overlay, ActiveOverlay::None);
+}
+
+#[test]
+fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
+    let mut harness = make_harness((1280.0, 900.0));
+
+    // 1. Activity drawer opens, fetches activity/queue, and jumps to own-origin chat ID in-app!
+    harness.click_by_key("top-activity-btn");
+    assert_eq!(harness.state().overlay, ActiveOverlay::Activity);
+    assert!(harness.presented("activity-item-0").is_some());
+    assert!(harness.presented("activity-item-1").is_some());
+    assert!(harness.presented("queue-item-0").is_some());
+    assert!(harness.presented("queue-open-0").is_some());
+    let cmds = harness.state_mut().drain_commands();
+    assert!(cmds.contains(&AppCommand::FetchActivity));
+    assert!(cmds.contains(&AppCommand::FetchQueue));
+
+    // Clicking activity item 0 (`https://gm.example.test/chat?id=0123...`) opens chat in-app!
+    harness.click_by_key("activity-open-0");
+    assert_eq!(harness.state().overlay, ActiveOverlay::None);
+    assert_eq!(harness.state().route, AppRoute::Chat);
+    assert_eq!(
+        harness.state().chat.active_chat_id.as_deref(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+    let cmds = harness.state_mut().drain_commands();
+    assert_eq!(
+        cmds,
+        vec![AppCommand::OpenChat {
+            chat_id: "0123456789abcdef0123456789abcdef".to_string()
+        }],
+        "own-origin /chat?id=... must emit OpenChat and NEVER OpenExternalUrl"
+    );
+
+    // Re-open Activity and click `/d/2026-10-12/gn` -> Evening edition fetch
+    harness.click_by_key("top-activity-btn");
+    let _ = harness.state_mut().drain_commands();
+    harness.click_by_key("activity-open-1");
+    assert_eq!(harness.state().route, AppRoute::Evening);
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::FetchEdition {
+            date: Some("2026-10-12".to_string()),
+            kind: EditionKind::Gn,
+        }]
+    );
+
+    // Re-open Activity and click Queue row jump button -> OpenChat with queued chat ID
+    harness.click_by_key("top-activity-btn");
+    let _ = harness.state_mut().drain_commands();
+    harness.click_by_key("queue-open-0");
+    assert_eq!(harness.state().route, AppRoute::Chat);
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::OpenChat {
+            chat_id: "abcdef0123456789abcdef0123456789".to_string()
+        }]
+    );
+
+    // 2. Patch Notes opens, emits MarkReleaseSeen for unseen release, and closes on Escape
+    assert!(harness.state().patch_notes.release_status.has_unseen);
+    harness.click_by_key("top-whats-new-btn");
+    assert_eq!(harness.state().overlay, ActiveOverlay::PatchNotes);
+    assert!(!harness.state().patch_notes.release_status.has_unseen);
+    let cmds = harness.state_mut().drain_commands();
+    assert!(cmds.contains(&AppCommand::MarkReleaseSeen {
+        version: "0.89.0".to_string()
+    }));
+    harness.press_key(Key::Escape);
+    assert_eq!(harness.state().overlay, ActiveOverlay::None);
+}
+
+#[test]
+fn location_real_typing_debounce_invalidates_stale_selection_and_drops_stale_responses() {
+    let mut harness = make_harness((1280.0, 900.0));
+    harness.update(|s, _| s.open_location());
+    harness.step_frames(2);
+    assert_eq!(harness.state().overlay, ActiveOverlay::Location);
+
+    // Click the real input box and type "Edinburgh" via IME commit (real text_input path)
+    harness.click_by_key("location-search-input");
+    harness.ime(Ime::Commit("Edinburgh".to_string()));
+    harness.step_frames(1);
+    assert_eq!(harness.state().location.query.text, "Edinburgh");
+
+    // Advance 350ms debounce -> emits SearchLocation { query: "Edinburgh" }
+    harness.update(|s, _| s.tick_location_debounce(350));
+    let cmds = harness.state_mut().drain_commands();
+    assert_eq!(
+        cmds,
+        vec![AppCommand::SearchLocation {
+            query: "Edinburgh".to_string()
+        }]
+    );
+
+    let edinburgh_resp: LocationSearchResponse =
+        serde_json::from_str(LOCATION_SEARCH_JSON).expect("location_search.json");
+    harness.update(|s, _| s.apply_location_search(edinburgh_resp.clone()));
+    harness.step_frames(2);
+    assert!(harness.presented("location-candidate-0").is_some());
+    assert_eq!(harness.state().location.selected_index, Some(0));
+
+    // Now user edits the input to "Tokyo" -> Edinburgh candidate MUST disappear immediately and
+    // NEVER be saved when clicking Save!
+    harness.update(|s, _| {
+        s.location.query = TextEdit::new("Tokyo");
+    });
+    harness.step_frames(1);
+    assert!(
+        harness.presented("location-candidate-0").is_none(),
+        "stale Edinburgh candidate must hide immediately once query changes to Tokyo"
+    );
+
+    // Late Edinburgh response arriving after typing Tokyo MUST be ignored!
+    harness.update(|s, _| s.apply_location_search_for("Edinburgh", edinburgh_resp));
+    assert!(harness.state().location.results.is_empty());
+
+    // Debounce fires search for Tokyo
+    harness.update(|s, _| s.tick_location_debounce(350));
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::SearchLocation {
+            query: "Tokyo".to_string()
+        }]
+    );
+
+    // Apply Tokyo search result & click Save -> saves Tokyo (never Edinburgh!)
+    harness.update(|s, _| {
+        s.apply_location_search(LocationSearchResponse {
+            results: vec![LocationSearchResult {
+                city: "Tokyo, JP".into(),
+                label: "Tokyo, Japan".into(),
+                name: "Tokyo".into(),
+                admin1: "Tokyo".into(),
+                country: "Japan".into(),
+                country_code: "JP".into(),
+                region: "global".into(),
+                timezone: "Asia/Tokyo".into(),
+                offset: "UTC+09:00".into(),
+                latitude: 35.6762,
+                longitude: 139.6503,
+                population: 13_960_000,
+            }],
+        });
+    });
+    harness.step_frames(2);
+    assert!(harness.presented("location-candidate-0").is_some());
+
+    harness.click_by_key("location-save-btn");
+    let cmds = harness.state_mut().drain_commands();
+    assert!(matches!(
+        cmds.as_slice(),
+        [AppCommand::SaveLocation(LocationSaveRequest::Candidate { city, timezone, .. })]
+            if city == "Tokyo, JP" && timezone == "Asia/Tokyo"
+    ));
+
+    harness.update(|s, _| {
+        s.apply_location_saved(LocationSaveResponse {
+            city: "Tokyo, JP".to_string(),
+            region: "global".to_string(),
+            timezone: "Asia/Tokyo".to_string(),
+            offset: "UTC+09:00".to_string(),
+            date: "2026-10-10".to_string(),
+            theme: EditionKind::Gn,
+        });
+    });
+    assert_eq!(
+        harness.state().location.current.city.as_deref(),
+        Some("Tokyo, JP")
+    );
+    assert!(harness.state().clock_is_night);
+}
+
+#[test]
+fn about_me_extras_birthday_memory_revision_and_pending_edit_lock() {
+    let mut harness = make_harness((1280.0, 900.0));
+    harness.update(|s, _| {
+        if let Some(d) = s.about_me.data.as_mut() {
+            d.readonly = false;
+            d.profile.birthday.value = "07-15".to_string();
+            d.profile.birthday.raw = "07-15".to_string();
+            d.profile.birthday.label = "July 15".to_string();
+            d.memory.revision = 7;
+        }
+        s.navigate(AppRoute::AboutMe);
+    });
+    harness.step_frames(2);
+    let _ = harness.state_mut().drain_commands();
+
+    // 1. Extras switches MUST send strictly "true" / "false" (never "on" / "off")!
+    harness.update(|s, _| s.toggle_about_me_extra("anime_updates", true));
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::SaveAboutMe(
+            gm_core::secondary::AboutMePatchRequest {
+                field: "anime_updates".to_string(),
+                value: "true".to_string(),
+                revision: None,
+            }
+        )]
+    );
+    harness.update(|s, _| {
+        s.apply_about_me_saved(AboutMePatchResponse {
+            field: "anime_updates".to_string(),
+            value: "true".to_string(),
+            revision: None,
+        });
+    });
+    assert!(
+        harness
+            .state()
+            .about_me
+            .data
+            .as_ref()
+            .unwrap()
+            .extras
+            .anime_updates
+            .enabled
+    );
+
+    harness.update(|s, _| s.toggle_about_me_extra("anime_updates", false));
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::SaveAboutMe(
+            gm_core::secondary::AboutMePatchRequest {
+                field: "anime_updates".to_string(),
+                value: "false".to_string(),
+                revision: None,
+            }
+        )]
+    );
+    harness.update(|s, _| {
+        s.apply_about_me_saved(AboutMePatchResponse {
+            field: "anime_updates".to_string(),
+            value: "false".to_string(),
+            revision: None,
+        });
+    });
+    assert!(
+        !harness
+            .state()
+            .about_me
+            .data
+            .as_ref()
+            .unwrap()
+            .extras
+            .anime_updates
+            .enabled
+    );
+
+    // 2. Birthday edits use `edit.text` as single source of truth: change "07-15" -> "10-24", then clear -> ""
+    harness.click_by_key("about-edit-birthday");
+    harness.update(|s, _| {
+        s.about_me.active_edit.as_mut().unwrap().text = TextEdit::new("10-24");
+    });
+    harness.step_frames(1);
+    harness.click_by_key("about-save-birthday");
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::SaveAboutMe(
+            gm_core::secondary::AboutMePatchRequest {
+                field: "birthday".to_string(),
+                value: "10-24".to_string(),
+                revision: None,
+            }
+        )]
+    );
+    harness.update(|s, _| {
+        s.apply_about_me_saved(AboutMePatchResponse {
+            field: "birthday".to_string(),
+            value: "10-24".to_string(),
+            revision: None,
+        });
+    });
+    harness.step_frames(1);
+    assert_eq!(
+        harness
+            .state()
+            .about_me
+            .data
+            .as_ref()
+            .unwrap()
+            .profile
+            .birthday
+            .value,
+        "10-24"
+    );
+
+    // Clear birthday to ""
+    harness.click_by_key("about-edit-birthday");
+    harness.update(|s, _| {
+        s.about_me.active_edit.as_mut().unwrap().text = TextEdit::new("");
+    });
+    harness.step_frames(1);
+    harness.click_by_key("about-save-birthday");
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::SaveAboutMe(
+            gm_core::secondary::AboutMePatchRequest {
+                field: "birthday".to_string(),
+                value: String::new(),
+                revision: None,
+            }
+        )]
+    );
+    harness.update(|s, _| {
+        s.apply_about_me_saved(AboutMePatchResponse {
+            field: "birthday".to_string(),
+            value: String::new(),
+            revision: None,
+        });
+    });
+    assert_eq!(
+        harness
+            .state()
+            .about_me
+            .data
+            .as_ref()
+            .unwrap()
+            .profile
+            .birthday
+            .value,
+        ""
+    );
+
+    // 3. Memory edit captures revision=7 at edit start, sends revision=7 even if background refresh
+    // bumps memory.revision to 8, and locks typing while pending!
+    let first_mem_field = harness
+        .state()
+        .about_me
+        .data
+        .as_ref()
+        .unwrap()
+        .memory
+        .parts
+        .first()
+        .map(|p| p.field.clone())
+        .unwrap_or_else(|| "memory:notes".to_string());
+    harness.update(|s, _| {
+        s.about_me
+            .begin_edit(&first_mem_field, "Initial note", true, Some(500), true);
+        // Simulate background refresh advancing server revision from 7 -> 8 while editing!
+        s.about_me.data.as_mut().unwrap().memory.revision = 8;
+        s.about_me.active_edit.as_mut().unwrap().text = TextEdit::new("Updated note by Sam");
+    });
+    harness.step_frames(1);
+    harness.update(|s, _| s.submit_about_me_edit());
+
+    let cmds = harness.state_mut().drain_commands();
+    assert_eq!(
+        cmds,
+        vec![AppCommand::SaveAboutMe(
+            gm_core::secondary::AboutMePatchRequest {
+                field: first_mem_field.clone(),
+                value: "Updated note by Sam".to_string(),
+                revision: Some(7),
+            }
+        )],
+        "memory save must send the revision captured at edit start (7), not bumped background revision (8)"
+    );
+
+    // While pending, typing into the input or switching fields MUST be blocked!
+    harness.update(|s, _| {
+        s.about_me
+            .begin_edit("user_name", "Alex", false, None, false);
+    });
+    assert_eq!(
+        harness
+            .state()
+            .about_me
+            .active_edit
+            .as_ref()
+            .map(|e| e.field.as_str()),
+        Some(first_mem_field.as_str()),
+        "cannot switch active edit while save is in flight"
+    );
+
+    // Failure preserves unsaved edit & unlocks retry
+    harness.update(|s, _| s.apply_about_me_failed(&first_mem_field, "Conflict 409"));
+    assert_eq!(
+        harness
+            .state()
+            .about_me
+            .active_edit
+            .as_ref()
+            .map(|e| e.text.text.as_str()),
+        Some("Updated note by Sam")
+    );
+
+    // Switching fields after failure stashes unsaved draft and restores it when returning
+    harness.update(|s, _| {
+        s.about_me
+            .begin_edit("user_name", "Sam", false, None, false);
+    });
+    assert_eq!(
+        harness
+            .state()
+            .about_me
+            .saved_drafts
+            .get(&first_mem_field)
+            .map(String::as_str),
+        Some("Updated note by Sam")
+    );
+}
+
+#[test]
+fn single_command_emission_initialize_lifecycle_offline_editions_and_modal_blocking() {
+    let mut harness = make_harness((1280.0, 900.0));
+
+    // 1. Single authoritative AppCommand per user action (zero duplicate commands!)
+    harness.update(|s, _| {
+        s.schedule.on_mode_selected(ScheduleMode::Day);
+    });
+    let cmds = harness.state_mut().drain_commands();
+    assert_eq!(
+        cmds,
+        vec![AppCommand::FetchSchedule {
+            mode: ScheduleMode::Day,
+            offset: 0,
+        }]
+    );
+
+    harness.update(|s, _| {
+        s.handle_briefing_action(BriefingAction::SelectWeekDay {
+            date: "2026-10-09".to_string(),
+            kind: EditionKind::Gm,
+        });
+    });
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::FetchEdition {
+            date: Some("2026-10-09".to_string()),
+            kind: EditionKind::Gm,
+        }]
+    );
+
+    // 2. Initialize lifecycle: StartInitializeChat + mid-setup bootstrap refresh stays in Chat +
+    // initialized=true automatically leaves AppRoute::Initialize!
+    let mut uninit_bs: BootstrapResponse =
+        serde_json::from_str(BOOTSTRAP_GM_JSON).expect("bootstrap_gm.json");
+    uninit_bs.initialized = false;
+    harness.update(|s, _| s.apply_bootstrap(uninit_bs.clone()));
+    harness.step_frames(2);
+    assert_eq!(harness.state().route, AppRoute::Initialize);
+
+    harness.click_by_key("init-start-btn");
+    assert_eq!(harness.state().route, AppRoute::Chat);
+    assert!(harness.state().initialize_chat_active);
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::StartInitializeChat]
+    );
+
+    // Mid-setup bootstrap refresh (still initialized=false) MUST keep active setup chat open!
+    harness.update(|s, _| s.apply_bootstrap(uninit_bs));
+    assert_eq!(harness.state().route, AppRoute::Chat);
+
+    // Back on Initialize, once bootstrap.initialized becomes true -> leaves Initialize automatically!
+    harness.update(|s, _| {
+        s.initialize_chat_active = false;
+        s.navigate(AppRoute::Initialize);
+    });
+    let mut ready_bs: BootstrapResponse =
+        serde_json::from_str(BOOTSTRAP_GM_JSON).expect("bootstrap_gm.json");
+    ready_bs.initialized = true;
+    harness.update(|s, _| s.apply_bootstrap(ready_bs));
+    assert_eq!(harness.state().route, AppRoute::Morning);
+
+    // 3. Per-edition Offline snapshots + late non-requested edition dropped!
+    let mut snap_gm: OfflineSnapshotResponse =
+        serde_json::from_str(OFFLINE_GM_JSON).expect("offline_morning.json");
+    snap_gm.kind = EditionKind::Gm;
+    let mut snap_gn = snap_gm.clone();
+    snap_gn.kind = EditionKind::Gn;
+
+    harness.update(|s, _| s.navigate(AppRoute::Offline(EditionKind::Gm)));
+    let _ = harness.state_mut().drain_commands();
+    // Late Evening snapshot arrives while Morning was requested -> dropped!
+    harness.update(|s, _| s.apply_offline(snap_gn.clone()));
+    assert_eq!(harness.state().route, AppRoute::Offline(EditionKind::Gm));
+
+    // Matching Morning snapshot applies cleanly and hides mutating chrome + Quick Chat
+    harness.update(|s, _| s.apply_offline(snap_gm));
+    harness.step_frames(2);
+    harness.assert_a11y_no_horizontal_overflow();
+    assert!(harness.presented("top-settings-btn").is_none());
+    assert!(harness.presented("top-activity-btn").is_none());
+    assert!(harness.presented("top-lang-toggle").is_none());
+    assert!(harness.presented("quick-chat-launcher").is_none());
+    assert!(harness.presented("briefing-quick-chat-btn").is_none());
+
+    // Switch back online to Morning and test TRUE MODAL blocking on Maintenance 503 & Auth 401!
+    harness.update(|s, _| s.navigate(AppRoute::Morning));
+    harness.step_frames(2);
+    let _ = harness.state_mut().drain_commands();
+
+    let (sched_x, sched_y) = harness
+        .find_key("nav-schedule")
+        .expect("nav-schedule visible before maintenance");
+    let (settings_x, settings_y) = harness
+        .find_key("top-settings-btn")
+        .expect("top-settings-btn visible before maintenance");
+
+    // Open Maintenance 503 modal -> clicks behind it MUST NOT change route or open Settings!
+    harness.update(|s, _| {
+        s.apply_api_error(&ApiError::Maintenance {
+            retry_after: Some(30),
+            message: Some("Deploying update".to_string()),
+        });
+    });
+    harness.step_frames(2);
+    assert!(harness.presented("maintenance-overlay").is_some());
+    harness.click_point(sched_x, sched_y);
+    harness.click_point(settings_x, settings_y);
+    assert_eq!(
+        harness.state().route,
+        AppRoute::Morning,
+        "clicks behind Maintenance modal must not navigate!"
+    );
+    assert_eq!(
+        harness.state().overlay,
+        ActiveOverlay::None,
+        "clicks behind Maintenance modal must not open Settings!"
+    );
+    harness.click_by_key("maintenance-retry-btn");
+    assert!(harness.state().maintenance.is_none());
+    assert!(
+        harness
+            .state_mut()
+            .drain_commands()
+            .iter()
+            .any(|c| matches!(c, AppCommand::FetchBootstrap { .. }))
+    );
+
+    // Open Auth 401 modal -> clicks behind it MUST NOT change route or open Settings!
+    harness.update(|s, _| s.apply_api_error(&ApiError::Unauthorized));
+    harness.step_frames(2);
+    assert_eq!(
+        harness.state().auth_required,
+        Some(AuthPromptKind::Unauthorized)
+    );
+    assert!(harness.presented("auth-overlay").is_some());
+    harness.click_point(sched_x, sched_y);
+    harness.click_point(settings_x, settings_y);
+    assert_eq!(harness.state().route, AppRoute::Morning);
+    assert_eq!(harness.state().overlay, ActiveOverlay::None);
+
+    harness.click_by_key("auth-action-btn");
+    assert!(
+        harness
+            .state_mut()
+            .drain_commands()
+            .contains(&AppCommand::OpenAuthRoute("/login".to_string()))
+    );
+
+    let _ = app_view as fn(&GoodMorningAppState, &mut rune::Cx<GoodMorningAppState>) -> rune::El;
+}
