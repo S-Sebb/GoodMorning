@@ -1,0 +1,1438 @@
+{
+  "meta": {
+    "git_head": "db9b216",
+    "timestamp_utc": "2026-12-26T11:38:42Z",
+    "platform": "Linux-7.3.8-201.nobara.fc44.x86_64-x86_64-with-glibc2.43",
+    "python_version": "3.14.8",
+    "cpu_count": 16,
+    "reproduce_command": "uv run --no-project --with 'Pillow>=10,<13' --with 'cryptography>=44' --with 'fonttools[woff]' --with 'brotli' --with 'playwright' python benchmarks/ui_baseline.py"
+  },
+  "web_assets": {
+    "total": {
+      "count": 127,
+      "raw": 17595109,
+      "gzip": 16107497,
+      "brotli": 15006272
+    },
+    "by_category": {
+      "css": {
+        "count": 13,
+        "raw": 311974,
+        "gzip": 69711,
+        "brotli": 58367
+      },
+      "js": {
+        "count": 25,
+        "raw": 387275,
+        "gzip": 116617,
+        "brotli": 100330
+      },
+      "data_json": {
+        "count": 3,
+        "raw": 241497,
+        "gzip": 75747,
+        "brotli": 62376
+      },
+      "media_svg": {
+        "count": 34,
+        "raw": 655736,
+        "gzip": 70425,
+        "brotli": 57630
+      },
+      "media_apng": {
+        "count": 8,
+        "raw": 8417792,
+        "gzip": 8228053,
+        "brotli": 7185426
+      },
+      "media_png_static": {
+        "count": 12,
+        "raw": 6705276,
+        "gzip": 6707193,
+        "brotli": 6705332
+      },
+      "html_manifest": {
+        "count": 3,
+        "raw": 7722,
+        "gzip": 3387,
+        "brotli": 2564
+      },
+      "font_licenses": {
+        "count": 2,
+        "raw": 32779,
+        "gzip": 5420,
+        "brotli": 3830
+      },
+      "fonts": {
+        "count": 5,
+        "raw": 298200,
+        "gzip": 297535,
+        "brotli": 297586
+      },
+      "media_png_icons": {
+        "count": 20,
+        "raw": 487430,
+        "gzip": 484105,
+        "brotli": 483643
+      },
+      "media_webp": {
+        "count": 2,
+        "raw": 49428,
+        "gzip": 49304,
+        "brotli": 49188
+      }
+    },
+    "page_bundles": {
+      "briefing_core_js_css_data": {
+        "files": [
+          "briefing.css",
+          "briefing.js",
+          "pixel.css",
+          "language.js",
+          "page-bar.js",
+          "network.js",
+          "scroll-rails.css",
+          "scroll-rails.js",
+          "update.css",
+          "update.js",
+          "quick-chat.css",
+          "quick-chat.js",
+          "markdown.js",
+          "marked.js",
+          "translations.json"
+        ],
+        "missing": [],
+        "count": 15,
+        "raw": 397021,
+        "gzip": 108982,
+        "brotli": 92308
+      },
+      "chat_core_js_css_data": {
+        "files": [
+          "briefing.css",
+          "chat.css",
+          "chat.js",
+          "pixel.css",
+          "language.js",
+          "page-bar.js",
+          "network.js",
+          "scroll-rails.css",
+          "scroll-rails.js",
+          "update.css",
+          "update.js",
+          "markdown.js",
+          "marked.js",
+          "questions.js",
+          "idea-cards.js",
+          "translations.json"
+        ],
+        "missing": [],
+        "count": 16,
+        "raw": 429612,
+        "gzip": 115517,
+        "brotli": 97764
+      },
+      "schedule_core_js_css_data": {
+        "files": [
+          "briefing.css",
+          "schedule.css",
+          "schedule.js",
+          "schedule-mode.js",
+          "pixel.css",
+          "language.js",
+          "page-bar.js",
+          "network.js",
+          "update.css",
+          "update.js",
+          "quick-chat.css",
+          "quick-chat.js",
+          "translations.json"
+        ],
+        "missing": [],
+        "count": 13,
+        "raw": 362822,
+        "gzip": 96299,
+        "brotli": 80645
+      }
+    },
+    "font_woff2_vs_sfnt": [
+      {
+        "file": "fusion-pixel-zh.woff2",
+        "family": "Fusion Pixel 12px Prop zh-Hans",
+        "decoded_format": "otf",
+        "glyph_count": 6663,
+        "unicode_codepoints": 6662,
+        "ascii_glyphs": 0,
+        "cjk_unified_glyphs": 6635,
+        "woff2_raw": 173040,
+        "decoded_raw": 943908,
+        "decoded_gzip": 245394,
+        "decoded_brotli": 173328,
+        "expansion_ratio_raw": 5.45
+      },
+      {
+        "file": "jersey-10.woff2",
+        "family": "Jersey 10",
+        "decoded_format": "ttf",
+        "glyph_count": 228,
+        "unicode_codepoints": 206,
+        "ascii_glyphs": 95,
+        "cjk_unified_glyphs": 0,
+        "woff2_raw": 13276,
+        "decoded_raw": 45140,
+        "decoded_gzip": 17222,
+        "decoded_brotli": 14998,
+        "expansion_ratio_raw": 3.4
+      },
+      {
+        "file": "lora-italic.woff2",
+        "family": "Lora",
+        "decoded_format": "ttf",
+        "glyph_count": 889,
+        "unicode_codepoints": 778,
+        "ascii_glyphs": 95,
+        "cjk_unified_glyphs": 0,
+        "woff2_raw": 91464,
+        "decoded_raw": 221232,
+        "decoded_gzip": 115039,
+        "decoded_brotli": 97002,
+        "expansion_ratio_raw": 2.42
+      },
+      {
+        "file": "pixelify-sans.woff2",
+        "family": "Pixelify Sans",
+        "decoded_format": "ttf",
+        "glyph_count": 239,
+        "unicode_codepoints": 217,
+        "ascii_glyphs": 95,
+        "cjk_unified_glyphs": 0,
+        "woff2_raw": 12016,
+        "decoded_raw": 37160,
+        "decoded_gzip": 15410,
+        "decoded_brotli": 13434,
+        "expansion_ratio_raw": 3.09
+      },
+      {
+        "file": "silkscreen.woff2",
+        "family": "Silkscreen",
+        "decoded_format": "ttf",
+        "glyph_count": 218,
+        "unicode_codepoints": 215,
+        "ascii_glyphs": 95,
+        "cjk_unified_glyphs": 0,
+        "woff2_raw": 8404,
+        "decoded_raw": 29272,
+        "decoded_gzip": 10666,
+        "decoded_brotli": 9420,
+        "expansion_ratio_raw": 3.48
+      }
+    ],
+    "files": [
+      {
+        "path": "about-me.css",
+        "category": "css",
+        "raw": 12181,
+        "gzip": 3292,
+        "brotli": 2770
+      },
+      {
+        "path": "about-me.js",
+        "category": "js",
+        "raw": 18073,
+        "gzip": 4669,
+        "brotli": 4029
+      },
+      {
+        "path": "activity.css",
+        "category": "css",
+        "raw": 9313,
+        "gzip": 2195,
+        "brotli": 1860
+      },
+      {
+        "path": "activity.js",
+        "category": "js",
+        "raw": 10077,
+        "gzip": 3403,
+        "brotli": 2883
+      },
+      {
+        "path": "app.js",
+        "category": "js",
+        "raw": 17745,
+        "gzip": 5182,
+        "brotli": 4391
+      },
+      {
+        "path": "assetlinks.json",
+        "category": "data_json",
+        "raw": 289,
+        "gzip": 236,
+        "brotli": 205
+      },
+      {
+        "path": "auth.css",
+        "category": "css",
+        "raw": 6481,
+        "gzip": 2115,
+        "brotli": 1764
+      },
+      {
+        "path": "auth.js",
+        "category": "js",
+        "raw": 4474,
+        "gzip": 1712,
+        "brotli": 1365
+      },
+      {
+        "path": "avatar.css",
+        "category": "css",
+        "raw": 2433,
+        "gzip": 811,
+        "brotli": 654
+      },
+      {
+        "path": "avatar.js",
+        "category": "js",
+        "raw": 9804,
+        "gzip": 3235,
+        "brotli": 2726
+      },
+      {
+        "path": "briefing.css",
+        "category": "css",
+        "raw": 139980,
+        "gzip": 28793,
+        "brotli": 23703
+      },
+      {
+        "path": "briefing.js",
+        "category": "js",
+        "raw": 17641,
+        "gzip": 5765,
+        "brotli": 4920
+      },
+      {
+        "path": "browser.js",
+        "category": "js",
+        "raw": 56692,
+        "gzip": 14907,
+        "brotli": 13008
+      },
+      {
+        "path": "chat-settings.js",
+        "category": "js",
+        "raw": 20215,
+        "gzip": 6442,
+        "brotli": 5514
+      },
+      {
+        "path": "chat.css",
+        "category": "css",
+        "raw": 28249,
+        "gzip": 6304,
+        "brotli": 5432
+      },
+      {
+        "path": "chat.js",
+        "category": "js",
+        "raw": 61618,
+        "gzip": 16373,
+        "brotli": 14025
+      },
+      {
+        "path": "city-lights.svg",
+        "category": "media_svg",
+        "raw": 14507,
+        "gzip": 4706,
+        "brotli": 3886
+      },
+      {
+        "path": "color-schemes.css",
+        "category": "css",
+        "raw": 39680,
+        "gzip": 8497,
+        "brotli": 7187
+      },
+      {
+        "path": "color-schemes.js",
+        "category": "js",
+        "raw": 3364,
+        "gzip": 1279,
+        "brotli": 1058
+      },
+      {
+        "path": "desk-secretary-animated.png",
+        "category": "media_apng",
+        "raw": 1138447,
+        "gzip": 1088328,
+        "brotli": 998425,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 54,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-day-animated.png",
+        "category": "media_apng",
+        "raw": 936240,
+        "gzip": 879847,
+        "brotli": 767536,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 54,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-day.png",
+        "category": "media_png_static",
+        "raw": 678812,
+        "gzip": 679040,
+        "brotli": 678817
+      },
+      {
+        "path": "desk-secretary-f2-animated.png",
+        "category": "media_apng",
+        "raw": 1170862,
+        "gzip": 1169954,
+        "brotli": 1025383,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 46,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-f2-day-animated.png",
+        "category": "media_apng",
+        "raw": 747027,
+        "gzip": 747275,
+        "brotli": 747032,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 3,
+        "frame_duration_ms": 1600.0
+      },
+      {
+        "path": "desk-secretary-f2-day.png",
+        "category": "media_png_static",
+        "raw": 723285,
+        "gzip": 723528,
+        "brotli": 723290
+      },
+      {
+        "path": "desk-secretary-f2-profile.png",
+        "category": "media_png_static",
+        "raw": 64307,
+        "gzip": 64243,
+        "brotli": 64311
+      },
+      {
+        "path": "desk-secretary-f2.png",
+        "category": "media_png_static",
+        "raw": 923265,
+        "gzip": 923568,
+        "brotli": 923270
+      },
+      {
+        "path": "desk-secretary-m1-animated.png",
+        "category": "media_apng",
+        "raw": 1279968,
+        "gzip": 1276292,
+        "brotli": 983804,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 54,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-m1-day-animated.png",
+        "category": "media_apng",
+        "raw": 1024712,
+        "gzip": 1022767,
+        "brotli": 809808,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 46,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-m1-day.png",
+        "category": "media_png_static",
+        "raw": 700740,
+        "gzip": 700973,
+        "brotli": 700745
+      },
+      {
+        "path": "desk-secretary-m1-profile.png",
+        "category": "media_png_static",
+        "raw": 58689,
+        "gzip": 58651,
+        "brotli": 58693
+      },
+      {
+        "path": "desk-secretary-m1.png",
+        "category": "media_png_static",
+        "raw": 830505,
+        "gzip": 830778,
+        "brotli": 830510
+      },
+      {
+        "path": "desk-secretary-m2-animated.png",
+        "category": "media_apng",
+        "raw": 1130787,
+        "gzip": 1093340,
+        "brotli": 997480,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 54,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-m2-day-animated.png",
+        "category": "media_apng",
+        "raw": 989749,
+        "gzip": 950250,
+        "brotli": 855958,
+        "dimensions": [
+          1024,
+          1024
+        ],
+        "frames": 54,
+        "frame_duration_ms": 200.0
+      },
+      {
+        "path": "desk-secretary-m2-day.png",
+        "category": "media_png_static",
+        "raw": 773900,
+        "gzip": 774158,
+        "brotli": 773905
+      },
+      {
+        "path": "desk-secretary-m2-profile.png",
+        "category": "media_png_static",
+        "raw": 61629,
+        "gzip": 61592,
+        "brotli": 61633
+      },
+      {
+        "path": "desk-secretary-m2.png",
+        "category": "media_png_static",
+        "raw": 915322,
+        "gzip": 915620,
+        "brotli": 915327
+      },
+      {
+        "path": "desk-secretary-profile.png",
+        "category": "media_png_static",
+        "raw": 54608,
+        "gzip": 54525,
+        "brotli": 54612
+      },
+      {
+        "path": "desk-secretary.png",
+        "category": "media_png_static",
+        "raw": 920214,
+        "gzip": 920517,
+        "brotli": 920219
+      },
+      {
+        "path": "edition.html",
+        "category": "html_manifest",
+        "raw": 1686,
+        "gzip": 841,
+        "brotli": 620
+      },
+      {
+        "path": "first-light.svg",
+        "category": "media_svg",
+        "raw": 4058,
+        "gzip": 1539,
+        "brotli": 1317
+      },
+      {
+        "path": "fonts/OFL.txt",
+        "category": "font_licenses",
+        "raw": 4423,
+        "gzip": 1972,
+        "brotli": 1433
+      },
+      {
+        "path": "fonts/fusion-pixel-zh.woff2",
+        "category": "fonts",
+        "raw": 173040,
+        "gzip": 172834,
+        "brotli": 173045
+      },
+      {
+        "path": "fonts/jersey-10.woff2",
+        "category": "fonts",
+        "raw": 13276,
+        "gzip": 13299,
+        "brotli": 13280
+      },
+      {
+        "path": "fonts/lora-italic.woff2",
+        "category": "fonts",
+        "raw": 91464,
+        "gzip": 90936,
+        "brotli": 90834
+      },
+      {
+        "path": "fonts/pixel-fonts-OFL.txt",
+        "category": "font_licenses",
+        "raw": 28356,
+        "gzip": 3448,
+        "brotli": 2397
+      },
+      {
+        "path": "fonts/pixelify-sans.woff2",
+        "category": "fonts",
+        "raw": 12016,
+        "gzip": 12039,
+        "brotli": 12019
+      },
+      {
+        "path": "fonts/silkscreen.woff2",
+        "category": "fonts",
+        "raw": 8404,
+        "gzip": 8427,
+        "brotli": 8408
+      },
+      {
+        "path": "grass-block-day.svg",
+        "category": "media_svg",
+        "raw": 277314,
+        "gzip": 23823,
+        "brotli": 19221
+      },
+      {
+        "path": "grass-block-night.svg",
+        "category": "media_svg",
+        "raw": 280953,
+        "gzip": 24223,
+        "brotli": 19489
+      },
+      {
+        "path": "grass-block-stone-day.svg",
+        "category": "media_svg",
+        "raw": 26982,
+        "gzip": 2457,
+        "brotli": 2027
+      },
+      {
+        "path": "grass-block-stone-night.svg",
+        "category": "media_svg",
+        "raw": 26982,
+        "gzip": 2462,
+        "brotli": 2039
+      },
+      {
+        "path": "icons/app-192.png",
+        "category": "media_png_icons",
+        "raw": 36445,
+        "gzip": 36420,
+        "brotli": 36449
+      },
+      {
+        "path": "icons/app-32.png",
+        "category": "media_png_icons",
+        "raw": 2973,
+        "gzip": 2996,
+        "brotli": 2977
+      },
+      {
+        "path": "icons/app-512.png",
+        "category": "media_png_icons",
+        "raw": 118710,
+        "gzip": 117961,
+        "brotli": 117975
+      },
+      {
+        "path": "icons/app-maskable-512.png",
+        "category": "media_png_icons",
+        "raw": 105377,
+        "gzip": 103888,
+        "brotli": 103844
+      },
+      {
+        "path": "icons/desk-appearance.svg",
+        "category": "media_svg",
+        "raw": 353,
+        "gzip": 227,
+        "brotli": 200
+      },
+      {
+        "path": "icons/desk-done.svg",
+        "category": "media_svg",
+        "raw": 393,
+        "gzip": 258,
+        "brotli": 235
+      },
+      {
+        "path": "icons/desk-evening.svg",
+        "category": "media_svg",
+        "raw": 402,
+        "gzip": 256,
+        "brotli": 226
+      },
+      {
+        "path": "icons/desk-gift.svg",
+        "category": "media_svg",
+        "raw": 423,
+        "gzip": 260,
+        "brotli": 220
+      },
+      {
+        "path": "icons/desk-habit.svg",
+        "category": "media_svg",
+        "raw": 536,
+        "gzip": 249,
+        "brotli": 217
+      },
+      {
+        "path": "icons/desk-idea.svg",
+        "category": "media_svg",
+        "raw": 424,
+        "gzip": 248,
+        "brotli": 225
+      },
+      {
+        "path": "icons/desk-language.svg",
+        "category": "media_svg",
+        "raw": 634,
+        "gzip": 343,
+        "brotli": 314
+      },
+      {
+        "path": "icons/desk-letters.svg",
+        "category": "media_svg",
+        "raw": 478,
+        "gzip": 273,
+        "brotli": 248
+      },
+      {
+        "path": "icons/desk-location.svg",
+        "category": "media_svg",
+        "raw": 386,
+        "gzip": 247,
+        "brotli": 217
+      },
+      {
+        "path": "icons/desk-morning.svg",
+        "category": "media_svg",
+        "raw": 498,
+        "gzip": 277,
+        "brotli": 255
+      },
+      {
+        "path": "icons/desk-notifications.svg",
+        "category": "media_svg",
+        "raw": 404,
+        "gzip": 223,
+        "brotli": 191
+      },
+      {
+        "path": "icons/desk-person-man.png",
+        "category": "media_png_icons",
+        "raw": 2639,
+        "gzip": 2166,
+        "brotli": 2121
+      },
+      {
+        "path": "icons/desk-person-neutral.png",
+        "category": "media_png_icons",
+        "raw": 2869,
+        "gzip": 2443,
+        "brotli": 2393
+      },
+      {
+        "path": "icons/desk-person-woman.png",
+        "category": "media_png_icons",
+        "raw": 2708,
+        "gzip": 2205,
+        "brotli": 2164
+      },
+      {
+        "path": "icons/desk-phone.svg",
+        "category": "media_svg",
+        "raw": 394,
+        "gzip": 222,
+        "brotli": 188
+      },
+      {
+        "path": "icons/desk-schedule.svg",
+        "category": "media_svg",
+        "raw": 552,
+        "gzip": 279,
+        "brotli": 252
+      },
+      {
+        "path": "icons/desk-secretary.svg",
+        "category": "media_svg",
+        "raw": 458,
+        "gzip": 269,
+        "brotli": 238
+      },
+      {
+        "path": "icons/desk-stocks.svg",
+        "category": "media_svg",
+        "raw": 484,
+        "gzip": 240,
+        "brotli": 198
+      },
+      {
+        "path": "icons/desk-tag.svg",
+        "category": "media_svg",
+        "raw": 282,
+        "gzip": 206,
+        "brotli": 181
+      },
+      {
+        "path": "icons/desk-tv.svg",
+        "category": "media_svg",
+        "raw": 399,
+        "gzip": 228,
+        "brotli": 199
+      },
+      {
+        "path": "icons/gen-activity-desk.png",
+        "category": "media_png_icons",
+        "raw": 17991,
+        "gzip": 18019,
+        "brotli": 17990
+      },
+      {
+        "path": "icons/gen-anime.png",
+        "category": "media_png_icons",
+        "raw": 18606,
+        "gzip": 18634,
+        "brotli": 18610
+      },
+      {
+        "path": "icons/gen-attention.png",
+        "category": "media_png_icons",
+        "raw": 17095,
+        "gzip": 17123,
+        "brotli": 17099
+      },
+      {
+        "path": "icons/gen-desk-evening.png",
+        "category": "media_png_icons",
+        "raw": 15386,
+        "gzip": 15409,
+        "brotli": 15390
+      },
+      {
+        "path": "icons/gen-desk-morning.png",
+        "category": "media_png_icons",
+        "raw": 15733,
+        "gzip": 15756,
+        "brotli": 15737
+      },
+      {
+        "path": "icons/gen-games.png",
+        "category": "media_png_icons",
+        "raw": 18092,
+        "gzip": 18120,
+        "brotli": 18096
+      },
+      {
+        "path": "icons/gen-letter.png",
+        "category": "media_png_icons",
+        "raw": 17844,
+        "gzip": 17872,
+        "brotli": 17848
+      },
+      {
+        "path": "icons/gen-news.png",
+        "category": "media_png_icons",
+        "raw": 15071,
+        "gzip": 15094,
+        "brotli": 15075
+      },
+      {
+        "path": "icons/gen-schedule.png",
+        "category": "media_png_icons",
+        "raw": 18704,
+        "gzip": 18732,
+        "brotli": 18708
+      },
+      {
+        "path": "icons/gen-stocks.png",
+        "category": "media_png_icons",
+        "raw": 17731,
+        "gzip": 17759,
+        "brotli": 17735
+      },
+      {
+        "path": "icons/gen-tasks.png",
+        "category": "media_png_icons",
+        "raw": 12731,
+        "gzip": 12754,
+        "brotli": 12735
+      },
+      {
+        "path": "icons/gen-today.png",
+        "category": "media_png_icons",
+        "raw": 15328,
+        "gzip": 15334,
+        "brotli": 15296
+      },
+      {
+        "path": "icons/gen-weather.png",
+        "category": "media_png_icons",
+        "raw": 15397,
+        "gzip": 15420,
+        "brotli": 15401
+      },
+      {
+        "path": "icons/todo-deadline.svg",
+        "category": "media_svg",
+        "raw": 278,
+        "gzip": 192,
+        "brotli": 167
+      },
+      {
+        "path": "icons/todo-oneoff.svg",
+        "category": "media_svg",
+        "raw": 274,
+        "gzip": 194,
+        "brotli": 181
+      },
+      {
+        "path": "icons/todo-prep.svg",
+        "category": "media_svg",
+        "raw": 391,
+        "gzip": 230,
+        "brotli": 208
+      },
+      {
+        "path": "icons/todo-project.svg",
+        "category": "media_svg",
+        "raw": 281,
+        "gzip": 210,
+        "brotli": 178
+      },
+      {
+        "path": "icons/todo-routine.svg",
+        "category": "media_svg",
+        "raw": 343,
+        "gzip": 216,
+        "brotli": 186
+      },
+      {
+        "path": "idea-cards.js",
+        "category": "js",
+        "raw": 2948,
+        "gzip": 1276,
+        "brotli": 1084
+      },
+      {
+        "path": "language.js",
+        "category": "js",
+        "raw": 6425,
+        "gzip": 2134,
+        "brotli": 1782
+      },
+      {
+        "path": "letters.js",
+        "category": "js",
+        "raw": 4186,
+        "gzip": 1669,
+        "brotli": 1385
+      },
+      {
+        "path": "location.js",
+        "category": "js",
+        "raw": 9260,
+        "gzip": 2596,
+        "brotli": 2170
+      },
+      {
+        "path": "maintenance.css",
+        "category": "css",
+        "raw": 2585,
+        "gzip": 1022,
+        "brotli": 831
+      },
+      {
+        "path": "maintenance.html",
+        "category": "html_manifest",
+        "raw": 5477,
+        "gzip": 2294,
+        "brotli": 1735
+      },
+      {
+        "path": "manifest.webmanifest",
+        "category": "html_manifest",
+        "raw": 559,
+        "gzip": 252,
+        "brotli": 209
+      },
+      {
+        "path": "markdown.js",
+        "category": "js",
+        "raw": 4049,
+        "gzip": 1352,
+        "brotli": 1108
+      },
+      {
+        "path": "marked.js",
+        "category": "js",
+        "raw": 47956,
+        "gzip": 14528,
+        "brotli": 13301
+      },
+      {
+        "path": "morning-clouds-continuation.webp",
+        "category": "media_webp",
+        "raw": 35180,
+        "gzip": 35055,
+        "brotli": 34977
+      },
+      {
+        "path": "morning-clouds.webp",
+        "category": "media_webp",
+        "raw": 14248,
+        "gzip": 14249,
+        "brotli": 14211
+      },
+      {
+        "path": "morning-sky-briefing-phone.svg",
+        "category": "media_svg",
+        "raw": 782,
+        "gzip": 386,
+        "brotli": 341
+      },
+      {
+        "path": "morning-sky-briefing.svg",
+        "category": "media_svg",
+        "raw": 779,
+        "gzip": 383,
+        "brotli": 321
+      },
+      {
+        "path": "morning-sky.svg",
+        "category": "media_svg",
+        "raw": 750,
+        "gzip": 373,
+        "brotli": 311
+      },
+      {
+        "path": "network.js",
+        "category": "js",
+        "raw": 883,
+        "gzip": 446,
+        "brotli": 345
+      },
+      {
+        "path": "page-bar.js",
+        "category": "js",
+        "raw": 4148,
+        "gzip": 1771,
+        "brotli": 1460
+      },
+      {
+        "path": "patch-notes.json",
+        "category": "data_json",
+        "raw": 163246,
+        "gzip": 48256,
+        "brotli": 39496
+      },
+      {
+        "path": "picnic-day.svg",
+        "category": "media_svg",
+        "raw": 1148,
+        "gzip": 276,
+        "brotli": 226
+      },
+      {
+        "path": "picnic-night.svg",
+        "category": "media_svg",
+        "raw": 705,
+        "gzip": 260,
+        "brotli": 221
+      },
+      {
+        "path": "pixel.css",
+        "category": "css",
+        "raw": 20776,
+        "gzip": 4157,
+        "brotli": 3558
+      },
+      {
+        "path": "questions.js",
+        "category": "js",
+        "raw": 8630,
+        "gzip": 2625,
+        "brotli": 2187
+      },
+      {
+        "path": "quick-chat.css",
+        "category": "css",
+        "raw": 15340,
+        "gzip": 4011,
+        "brotli": 3393
+      },
+      {
+        "path": "quick-chat.js",
+        "category": "js",
+        "raw": 35873,
+        "gzip": 10267,
+        "brotli": 8959
+      },
+      {
+        "path": "schedule-mode.js",
+        "category": "js",
+        "raw": 412,
+        "gzip": 288,
+        "brotli": 214
+      },
+      {
+        "path": "schedule.css",
+        "category": "css",
+        "raw": 28013,
+        "gzip": 6332,
+        "brotli": 5436
+      },
+      {
+        "path": "schedule.js",
+        "category": "js",
+        "raw": 15066,
+        "gzip": 5029,
+        "brotli": 4276
+      },
+      {
+        "path": "scroll-rails.css",
+        "category": "css",
+        "raw": 1574,
+        "gzip": 562,
+        "brotli": 443
+      },
+      {
+        "path": "scroll-rails.js",
+        "category": "js",
+        "raw": 6470,
+        "gzip": 2125,
+        "brotli": 1817
+      },
+      {
+        "path": "starry-sky.svg",
+        "category": "media_svg",
+        "raw": 11709,
+        "gzip": 4190,
+        "brotli": 3507
+      },
+      {
+        "path": "sw.js",
+        "category": "js",
+        "raw": 8691,
+        "gzip": 3348,
+        "brotli": 2815
+      },
+      {
+        "path": "translations.json",
+        "category": "data_json",
+        "raw": 77962,
+        "gzip": 27255,
+        "brotli": 22675
+      },
+      {
+        "path": "update.css",
+        "category": "css",
+        "raw": 5369,
+        "gzip": 1620,
+        "brotli": 1336
+      },
+      {
+        "path": "update.js",
+        "category": "js",
+        "raw": 12575,
+        "gzip": 4196,
+        "brotli": 3508
+      }
+    ]
+  },
+  "backend_rendering": {
+    "fixture": {
+      "source": "tests/browser/readme_demo.py::fixture",
+      "day": "2026-10-13",
+      "section_count": 5,
+      "document_json_bytes": 3019
+    },
+    "briefing_web_edition_html": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 18068,
+      "wall_ms": {
+        "mean": 1.0811,
+        "p50": 1.0009,
+        "p95": 1.3762,
+        "p99": 1.4468,
+        "min": 0.8441,
+        "max": 1.4472
+      },
+      "cpu_ms": {
+        "mean": 1.0752,
+        "p50": 0.9963,
+        "p95": 1.3663
+      }
+    },
+    "briefing_web_preview_shell_html": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 5268,
+      "wall_ms": {
+        "mean": 0.0304,
+        "p50": 0.0248,
+        "p95": 0.042,
+        "p99": 0.0567,
+        "min": 0.023,
+        "max": 0.057
+      },
+      "cpu_ms": {
+        "mean": 0.0298,
+        "p50": 0.0242,
+        "p95": 0.0414
+      }
+    },
+    "briefing_document_render_blocks_html": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 17598,
+      "wall_ms": {
+        "mean": 0.531,
+        "p50": 0.4689,
+        "p95": 0.7527,
+        "p99": 0.7977,
+        "min": 0.4277,
+        "max": 0.7985
+      },
+      "cpu_ms": {
+        "mean": 0.527,
+        "p50": 0.465,
+        "p95": 0.7464
+      }
+    },
+    "schedule_snapshot_week_html": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 18150,
+      "wall_ms": {
+        "mean": 7.5113,
+        "p50": 7.4978,
+        "p95": 7.6903,
+        "p99": 7.8138,
+        "min": 7.2833,
+        "max": 8.1348
+      },
+      "cpu_ms": {
+        "mean": 7.4476,
+        "p50": 7.4349,
+        "p95": 7.6051
+      }
+    },
+    "schedule_snapshot_day_html": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 9875,
+      "wall_ms": {
+        "mean": 4.6493,
+        "p50": 4.6299,
+        "p95": 4.8283,
+        "p99": 4.8939,
+        "min": 4.4896,
+        "max": 4.9477
+      },
+      "cpu_ms": {
+        "mean": 4.6067,
+        "p50": 4.5905,
+        "p95": 4.7804
+      }
+    },
+    "schedule_page_week_html": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 38513,
+      "wall_ms": {
+        "mean": 18.2065,
+        "p50": 18.0415,
+        "p95": 20.8492,
+        "p99": 21.745,
+        "min": 17.2087,
+        "max": 24.5104
+      },
+      "cpu_ms": {
+        "mean": 18.1327,
+        "p50": 17.9538,
+        "p95": 20.7335
+      }
+    },
+    "schedule_compact_json": {
+      "iterations": 100,
+      "warmup": 10,
+      "output_bytes": 2590,
+      "wall_ms": {
+        "mean": 3.5143,
+        "p50": 3.454,
+        "p95": 3.7787,
+        "p99": 4.1152,
+        "min": 3.2467,
+        "max": 4.1585
+      },
+      "cpu_ms": {
+        "mean": 3.4844,
+        "p50": 3.4242,
+        "p95": 3.7568
+      }
+    }
+  },
+  "playwright_baseline": {
+    "inventory": {
+      "suite_file_count": 47,
+      "total_lines": 21335,
+      "total_bytes": 982992
+    },
+    "skipped": false,
+    "subset_count": 4,
+    "subset_passed": 4,
+    "subset_total_wall_s": 163.517,
+    "subset_peak_rss_mb": 217.85,
+    "runs": [
+      {
+        "command": [
+          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
+          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/letters.py"
+        ],
+        "returncode": 0,
+        "wall_s": 1.359,
+        "peak_rss_mb": 129.99,
+        "stderr_tail": "",
+        "suite": "tests/browser/letters.py"
+      },
+      {
+        "command": [
+          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
+          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/desk_icons.py"
+        ],
+        "returncode": 0,
+        "wall_s": 115.618,
+        "peak_rss_mb": 217.85,
+        "stderr_tail": "",
+        "suite": "tests/browser/desk_icons.py"
+      },
+      {
+        "command": [
+          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
+          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/weather_chart.py"
+        ],
+        "returncode": 0,
+        "wall_s": 6.163,
+        "peak_rss_mb": 146.9,
+        "stderr_tail": "",
+        "suite": "tests/browser/weather_chart.py"
+      },
+      {
+        "command": [
+          "/home/s_sebb/.cache/uv/builds-v0/.tmpTWSJf6/bin/python",
+          "/mnt/Storage/worktrees/GoodMorning/t3-a65cd0a8-f4979ce237cdda3e/tests/browser/schedule.py"
+        ],
+        "returncode": 0,
+        "wall_s": 40.377,
+        "peak_rss_mb": 145.79,
+        "stderr_tail": "",
+        "suite": "tests/browser/schedule.py"
+      }
+    ]
+  },
+  "android_apk": {
+    "command": [
+      "./gradlew",
+      "assembleDebug",
+      "assembleRelease",
+      "--no-daemon"
+    ],
+    "java_home": "/home/s_sebb/.local/share/goodmorning-android/toolchain/jdk",
+    "android_home": "/home/s_sebb/Android/Sdk",
+    "returncode": 0,
+    "build_wall_s": 15.661,
+    "debug_apk": {
+      "path": "android/app/build/outputs/apk/debug/app-debug.apk",
+      "size_bytes": 1483728,
+      "size_kib": 1448.95,
+      "zip_breakdown": {
+        "meta_inf": {
+          "entries": 1,
+          "compressed": 51,
+          "uncompressed": 56
+        },
+        "dex": {
+          "entries": 4,
+          "compressed": 987365,
+          "uncompressed": 2840456
+        },
+        "other": {
+          "entries": 9,
+          "compressed": 15022,
+          "uncompressed": 65473
+        },
+        "res": {
+          "entries": 159,
+          "compressed": 386951,
+          "uncompressed": 589323
+        },
+        "resources_arsc": {
+          "entries": 1,
+          "compressed": 65540,
+          "uncompressed": 65540
+        }
+      }
+    },
+    "release_apk": {
+      "path": "android/app/build/outputs/apk/release/app-release.apk",
+      "size_bytes": 543487,
+      "size_kib": 530.75,
+      "zip_breakdown": {
+        "meta_inf": {
+          "entries": 2,
+          "compressed": 99,
+          "uncompressed": 102
+        },
+        "dex": {
+          "entries": 1,
+          "compressed": 70933,
+          "uncompressed": 141632
+        },
+        "other": {
+          "entries": 9,
+          "compressed": 14935,
+          "uncompressed": 65117
+        },
+        "res": {
+          "entries": 157,
+          "compressed": 374701,
+          "uncompressed": 576815
+        },
+        "resources_arsc": {
+          "entries": 1,
+          "compressed": 61648,
+          "uncompressed": 61648
+        }
+      }
+    }
+  }
+}
