@@ -897,3 +897,157 @@ fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
         h.presented("chat-help-guide"),
     );
 }
+
+#[test]
+fn secretary_speech_bubble_tails_render_for_messages_forms_permissions_and_cards_without_overflow()
+{
+    let build_rich_chat = || {
+        let mut chat = fixture_chat_state();
+        if let Some(d) = chat.detail.as_mut() {
+            d.messages.push(ChatMessage {
+                id: "act_task_1".into(),
+                role: ChatRole::Assistant,
+                text: "Prepare Atlas slides".into(),
+                kind: Some(ChatMessageKind::Action),
+                language: None,
+                attachments: Vec::new(),
+                turn: None,
+                from_turn: Some("t1".into()),
+                reason: None,
+                action: Some(ChatActionReceipt {
+                    operation: "added".into(),
+                    target: "task".into(),
+                    setting: None,
+                    value: None,
+                    seq: None,
+                    state: None,
+                    source: None,
+                    target_ref: None,
+                }),
+                at: None,
+            });
+            d.messages.push(ChatMessage {
+                id: "act_setting_4".into(),
+                role: ChatRole::Assistant,
+                text: String::new(),
+                kind: Some(ChatMessageKind::Action),
+                language: None,
+                attachments: Vec::new(),
+                turn: None,
+                from_turn: Some("t1".into()),
+                reason: None,
+                action: Some(ChatActionReceipt {
+                    operation: "updated".into(),
+                    target: "setting".into(),
+                    setting: Some("day_scheme".into()),
+                    value: Some(json!("picnic")),
+                    seq: Some(4),
+                    state: Some("saved".into()),
+                    source: None,
+                    target_ref: None,
+                }),
+                at: None,
+            });
+            d.forms = vec![QuestionForm {
+                id: "frm_tail".into(),
+                title: Some("Tidy up this week's tasks".into()),
+                fields: vec![QuestionField {
+                    key: "choice".into(),
+                    field_type: Some("select".into()),
+                    title: Some("Pick one".into()),
+                    description: None,
+                    placeholder: None,
+                    format: None,
+                    required: true,
+                    hidden: false,
+                    custom: false,
+                    custom_first: false,
+                    tidy: false,
+                    default: None,
+                    min_items: None,
+                    max_items: None,
+                    min_length: None,
+                    max_length: None,
+                    minimum: None,
+                    maximum: None,
+                    options: Some(vec![QuestionOption {
+                        value: "walk".into(),
+                        label: "Gentle walk".into(),
+                        description: None,
+                        group: None,
+                        rest: false,
+                    }]),
+                    when: Vec::new(),
+                }],
+                setup: None,
+                checkin: false,
+                metadata: None,
+            }];
+            d.permissions = vec![PermissionRequest {
+                id: "per_tail".into(),
+                action: "Add Atlas Review to your calendar".into(),
+                resources: vec!["calendar.sqlite · 2026-10-14".into()],
+            }];
+        }
+        chat
+    };
+
+    let viewports = [
+        ("soft-desktop", StyleKind::Soft, (1280.0, 900.0), false),
+        ("pixel-desktop", StyleKind::Pixel, (1280.0, 900.0), false),
+        ("soft-phone", StyleKind::Soft, (390.0, 844.0), false),
+        ("pixel-phone", StyleKind::Pixel, (390.0, 844.0), false),
+        ("soft-quick-390x480", StyleKind::Soft, (390.0, 480.0), true),
+        (
+            "pixel-quick-844x390",
+            StyleKind::Pixel,
+            (844.0, 390.0),
+            true,
+        ),
+    ];
+
+    for (label, style, size, quick) in viewports {
+        let mut chat = build_rich_chat();
+        chat.quick_chat_open = quick;
+        let prefix = if quick { "qc" } else { "chat" };
+        let state = HostAppState {
+            style,
+            day: if style == StyleKind::Pixel {
+                DayScheme::Picnic
+            } else {
+                DayScheme::Warm
+            },
+            night: NightScheme::Starry,
+            is_night: false,
+            locale: Locale::En,
+            chat,
+            show_quick_chat: quick,
+            ..HostAppState::default()
+        };
+        let mut h = UiTestHarness::layout_only(
+            build_app(state, size),
+            HarnessConfig::default()
+                .size(size.0, size.1)
+                .reduced_motion(true),
+        );
+        h.settle(10);
+        h.assert_a11y_no_horizontal_overflow();
+
+        // Avatar-paired speech-bubble rows must be mounted for QuestionForm, PermissionRequest,
+        // ChatSettings claim card, ActionReceipt card, and secretary Markdown message.
+        for key in [
+            format!("{prefix}-msg-msg_md"),
+            format!("{prefix}-action-act_task_1"),
+            format!("{prefix}-setting-4"),
+            format!("{prefix}-form-row-frm_tail"),
+            format!("{prefix}-q-frm_tail"),
+            format!("{prefix}-perm-row-per_tail"),
+            format!("{prefix}-perm-per_tail"),
+        ] {
+            assert!(
+                h.presented(&key).is_some(),
+                "{label}: expected speech-bubble element `{key}` to be presented"
+            );
+        }
+    }
+}
