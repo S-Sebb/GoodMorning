@@ -1,7 +1,11 @@
-"""Additive serving helpers for GoodMorning's Rune Web WASM shell (`gm_web`).
+"""Serving helpers for GoodMorning's Rune Web WASM shell (`gm_web`).
 
-Keeps 100% of existing HTML routes untouched unless staged `gm_web` artifacts exist AND the
-caller opts in via `?ui=rune` or `GM_UI=rune`. Static bundle files under `/rune-app/` are
+Whenever staged `gm_web` artifacts exist on disk (`dist_available()`), Rune WASM is the
+default web UI for all page routes (`/`, `/gm`, `/gn`, `/d/...`, `/schedule`, `/chat`,
+`/letters`, `/about-me`, `/initialize`) unless `GM_UI=legacy` (or `html`) or `?ui=legacy`
+(or `?ui=html`) is explicitly requested. `/offline/gm` and `/offline/gn` remain self-contained
+offline HTML by default unless `?ui=rune` is explicitly requested, and bare checkouts without
+staged WASM fall back gracefully to legacy HTML. Static bundle files under `/rune-app/` are
 validated strictly against traversal, served directly from disk (including in the hosted
 gateway so large `.wasm` modules bypass the 4 MB backend proxy cap), and prefer build-time
 precompressed `.br` / `.gz` sidecars for zero on-the-fly compression latency.
@@ -114,7 +118,7 @@ def dist_dir() -> Path:
     return (ASSETS.parents[1] / "rust" / "web-dist" / "app").resolve()
 
 
-def is_available() -> bool:
+def dist_available() -> bool:
     """True when staged `gm_web` artifacts (`index.html` + `manifest.json`) exist safely on disk."""
     root = dist_dir()
     index = root / "index.html"
@@ -129,27 +133,42 @@ def is_available() -> bool:
     )
 
 
-def wants_rune_ui(query_string: str, *, is_offline: bool = False) -> bool:
+is_available = dist_available
+
+
+def wants_rune_ui(
+    path: str, query_string: str = "", *, is_offline: bool = False
+) -> bool:
     """True when the request should render the Rune Web WASM shell instead of legacy HTML.
 
-    Because `sw.js` caches self-contained HTML snapshots for `/offline/gm` and `/offline/gn`
-    without caching the WASM bundle + `/api/offline/*` JSON, offline routes stay on legacy HTML
-    under `GM_UI=rune` unless `?ui=rune` is explicitly requested in the query string.
+    Whenever staged `gm_web` artifacts are available on disk (`dist_available()`), Rune WASM
+    is the default web UI for all `RUNE_PAGE_ROUTES` unless `GM_UI=legacy` (or `html`) or
+    `?ui=legacy` (or `?ui=html`) is explicitly requested.
+
+    Safety invariants:
+    - `/offline/gm` and `/offline/gn` continue serving self-contained offline HTML by default
+      (even when `dist_available()` is `True` or `GM_UI=rune`) unless `?ui=rune` is explicitly
+      requested in the query string.
+    - When `dist_available()` is `False` (e.g. bare checkout running Python unit tests without
+      pre-built WASM), requests gracefully fall back to legacy HTML.
     """
+    if not RUNE_PAGE_ROUTES.fullmatch(path):
+        return False
+    offline = is_offline or path.startswith("/offline/")
     query = parse_qs(query_string, keep_blank_values=True)
     explicit = query.get("ui")
     if explicit:
         choice = explicit[0].strip().lower()
-        if choice == "html":
+        if choice in ("legacy", "html"):
             return False
         if choice == "rune":
-            return is_available()
-    if is_offline:
+            return dist_available()
+    if offline:
         return False
     env_mode = os.environ.get("GM_UI", "").strip().lower()
-    if env_mode == "rune":
-        return is_available()
-    return False
+    if env_mode in ("legacy", "html"):
+        return False
+    return dist_available()
 
 
 def accepts_encoding(header: str, name: str) -> bool:

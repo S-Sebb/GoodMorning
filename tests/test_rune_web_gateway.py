@@ -206,7 +206,8 @@ class RuneWebGatewayTests(GatewayFixture):
             encoding="utf-8",
         )
 
-        status, headers, body = self.request("/?ui=rune")
+        # Default `/` (no `?ui=rune` query!) serves Rune shell when dist is staged on disk.
+        status, headers, body = self.request("/")
         self.assertEqual(status, 200)
         self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
         self.assertEqual(headers["Content-Security-Policy"], rune_app.RUNE_SHELL_CSP)
@@ -215,7 +216,84 @@ class RuneWebGatewayTests(GatewayFixture):
         self.assertIn(f'name="briefing-csrf" content="{self.csrf}"', html_text)
         self.assertIn('name="gm-default-route" content="/gm"', html_text)
 
-    def test_offline_route_stays_legacy_html_under_gm_ui_rune_unless_explicit_query(
+        # Explicit `?ui=legacy` escape hatch falls back to legacy HTML.
+        status, headers, body = self.request("/?ui=legacy")
+        self.assertEqual(status, 200)
+        self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
+        self.assertNotEqual(
+            headers.get("Content-Security-Policy"), rune_app.RUNE_SHELL_CSP
+        )
+        self.assertNotIn(b"Rune shell", body)
+
+        # Explicit `?ui=rune` also continues to serve the Rune shell.
+        status, headers, body = self.request("/?ui=rune")
+        self.assertEqual(status, 200)
+        self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
+        self.assertEqual(headers["Content-Security-Policy"], rune_app.RUNE_SHELL_CSP)
+
+    def test_default_rune_cutover_escape_hatches_and_missing_dist_fallback(self):
+        # 1. When dist is staged on disk, Rune is the default across all page routes.
+        default_routes = (
+            "/",
+            "/index.html",
+            "/gm",
+            "/gn",
+            "/d/2026-10-13/gm",
+            "/d/2026-10-13/gn",
+            "/schedule",
+            "/chat",
+            "/letters",
+            "/letters/2026-10-12",
+            "/about-me",
+            "/initialize",
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GM_UI", None)
+            self.assertTrue(rune_app.dist_available())
+            for route in default_routes:
+                self.assertTrue(
+                    rune_app.wants_rune_ui(route, ""),
+                    f"Expected Rune default for {route}",
+                )
+                self.assertFalse(
+                    rune_app.wants_rune_ui(route, "ui=legacy"),
+                    f"Expected ?ui=legacy escape hatch for {route}",
+                )
+                self.assertFalse(
+                    rune_app.wants_rune_ui(route, "ui=html"),
+                    f"Expected ?ui=html escape hatch for {route}",
+                )
+
+            # Non-page routes never route to Rune shell.
+            for non_page in ("/login", "/password", "/api/ui/bootstrap", "/sw.js"):
+                self.assertFalse(rune_app.wants_rune_ui(non_page, ""))
+
+            # Offline snapshots stay self-contained HTML by default unless `?ui=rune` is explicit.
+            for offline_route in ("/offline/gm", "/offline/gn"):
+                self.assertFalse(rune_app.wants_rune_ui(offline_route, ""))
+                self.assertFalse(
+                    rune_app.wants_rune_ui(offline_route, "", is_offline=True)
+                )
+                self.assertTrue(
+                    rune_app.wants_rune_ui(offline_route, "ui=rune", is_offline=True)
+                )
+
+        # 2. `GM_UI=legacy` (and `GM_UI=html`) disable Rune by default while `?ui=rune` overrides it.
+        for legacy_val in ("legacy", "html"):
+            with patch.dict(os.environ, {"GM_UI": legacy_val}):
+                self.assertFalse(rune_app.wants_rune_ui("/gm", ""))
+                self.assertFalse(rune_app.wants_rune_ui("/schedule", ""))
+                self.assertTrue(rune_app.wants_rune_ui("/gm", "ui=rune"))
+
+        # 3. Bare checkout without staged dist falls back gracefully to legacy HTML.
+        missing_dir = self.dist_root / "does-not-exist"
+        with patch.dict(os.environ, {"GM_RUNE_APP_DIR": str(missing_dir)}):
+            os.environ.pop("GM_UI", None)
+            self.assertFalse(rune_app.dist_available())
+            self.assertFalse(rune_app.wants_rune_ui("/gm", ""))
+            self.assertFalse(rune_app.wants_rune_ui("/gm", "ui=rune"))
+
+    def test_server_default_rune_legacy_escape_and_offline_html_default(
         self,
     ):
         runtime = self.root / "local-runtime"
@@ -233,17 +311,39 @@ class RuneWebGatewayTests(GatewayFixture):
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}"
 
-        with patch.dict(os.environ, {"GM_UI": "rune"}):
-            # Regular `/gm` uses Rune shell under GM_UI=rune.
+        # With dist staged and GM_UI unset: `/gm` defaults to Rune, `/gm?ui=legacy` serves HTML,
+        # and `/offline/gm` stays self-contained offline HTML unless `?ui=rune` is passed.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GM_UI", None)
             with urlopen(base + "/gm") as resp:
                 self.assertIn(b"Rune shell", resp.read())
-            # `/offline/gm` stays self-contained legacy HTML under GM_UI=rune.
+            with urlopen(base + "/gm?ui=legacy") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
             with urlopen(base + "/offline/gm") as resp:
-                offline_body = resp.read()
-                self.assertNotIn(b"Rune shell", offline_body)
-            # Explicit `?ui=rune` still opts in.
+                self.assertNotIn(b"Rune shell", resp.read())
             with urlopen(base + "/offline/gm?ui=rune") as resp:
                 self.assertIn(b"Rune shell", resp.read())
+
+        # `GM_UI=legacy` restores legacy HTML on `/gm` without touching `?ui=rune`.
+        with patch.dict(os.environ, {"GM_UI": "legacy"}):
+            with urlopen(base + "/gm") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
+            with urlopen(base + "/gm?ui=rune") as resp:
+                self.assertIn(b"Rune shell", resp.read())
+
+        # Missing dist falls back cleanly to legacy HTML on `/gm`.
+        with (
+            patch.dict(
+                os.environ, {"GM_RUNE_APP_DIR": str(self.dist_root / "missing-dist")}
+            ),
+            urlopen(base + "/gm") as resp,
+        ):
+            self.assertNotIn(b"Rune shell", resp.read())
+
+        # `/offline/gm` still stays legacy HTML under `GM_UI=rune`.
+        with patch.dict(os.environ, {"GM_UI": "rune"}):
+            with urlopen(base + "/offline/gm") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
 
     def test_gateway_logout_requires_valid_csrf_and_invalidates_session(self):
         self.permanent()

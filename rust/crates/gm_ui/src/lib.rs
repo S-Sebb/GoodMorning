@@ -26,8 +26,7 @@ pub mod widgets;
 pub mod testing;
 
 pub use assets::{
-    AssetRegistry, DeskIcon, DeskVariant, GenIcon, PixelIcon, SceneArt, SecretaryAvatar, SvgIcon,
-    TodoIcon,
+    AssetRegistry, DeskIcon, DeskVariant, GenIcon, PixelIcon, SceneArt, SecretaryAvatar, TodoIcon,
 };
 pub use theme::{
     Appearance, ChartTokens, ChatPaletteTokens, DayScheme, Locale, NightScheme, SceneKind,

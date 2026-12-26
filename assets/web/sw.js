@@ -3,6 +3,9 @@
 // as soon as the site answers for nobody, or for another account; auth.js also deletes it at sign-out.
 const COPIES = ['/offline/gm', '/offline/gn'];
 const PREFIX = 'offline-';
+const RUNE_CACHE = 'rune-app-v1';
+const RUNE_IMMUTABLE_RE = /^\/rune-app\/([0-9a-f]{16})\/.+$/;
+let activeRuneHash = null;
 let refreshing = null;
 let again = false;
 let quiet = null;
@@ -19,13 +22,19 @@ self.addEventListener('message', event => {
 
 self.addEventListener('fetch', event => {
   const request = event.request;
-  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  const runeMatch = RUNE_IMMUTABLE_RE.exec(url.pathname);
+  if (runeMatch) {
+    event.respondWith(runeAsset(request, runeMatch[1], event));
+    return;
+  }
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then(response => {
       if (failed(response)) return offline(request, response);
       // The sign-in page means nobody is signed in here; the password page may mean a password change is due.
       // Neither waits, so a connection lost right after never leaves the copies behind.
-      const path = new URL(request.url).pathname;
+      const path = url.pathname;
       event.waitUntil(response.ok && path === '/login' ? forgetAll() : response.ok && path === '/password' ? update() : updateWhenQuiet());
       return response;
     }, () => offline(request)));
@@ -35,6 +44,46 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(request).then(response => failed(response) ? keptFile(response) : response, () => keptFile(Response.error())));
   }
 });
+
+// Cache-first immutable storage for content-hashed `/rune-app/<16-hex-hash>/*` assets.
+// Automatically prunes entries from superseded bundle hashes whenever a newer hash is observed.
+async function pruneRuneCache(cache, keepHash) {
+  for (const entry of await cache.keys()) {
+    const match = RUNE_IMMUTABLE_RE.exec(new URL(entry.url).pathname);
+    if (!match || match[1] !== keepHash) await cache.delete(entry);
+  }
+}
+
+async function runeAsset(request, hash, event) {
+  const cache = await caches.open(RUNE_CACHE);
+  const hit = await cache.match(request, {ignoreVary: true});
+  if (hit) {
+    if (activeRuneHash !== hash) {
+      activeRuneHash = hash;
+      event.waitUntil(pruneRuneCache(cache, hash).catch(() => {}));
+    }
+    return hit;
+  }
+  const response = await fetch(request);
+  const finalPath = response.url ? new URL(response.url).pathname : '';
+  if (
+    response.status === 200 &&
+    response.type === 'basic' &&
+    !response.redirected &&
+    finalPath === new URL(request.url).pathname &&
+    (response.headers.get('Cache-Control') || '').includes('immutable')
+  ) {
+    const copy = response.clone();
+    event.waitUntil((async () => {
+      await cache.put(request, copy);
+      if (activeRuneHash !== hash) {
+        activeRuneHash = hash;
+        await pruneRuneCache(cache, hash);
+      }
+    })().catch(() => {}));
+  }
+  return response;
+}
 
 // NGINX in front of a stopped gateway, a deployment pause or an unavailable secretary: the server, not the connection.
 function failed(response) {

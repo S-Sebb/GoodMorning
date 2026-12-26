@@ -145,10 +145,6 @@ pub struct LettersResponse {
     pub letter: Option<WeeklyLetter>,
 }
 
-/// Backwards-compatible alias for list vs single-letter responses (same server payload shape).
-pub type LettersListResponse = LettersResponse;
-pub type LetterResponse = LettersResponse;
-
 // ---------------------------------------------------------------------------
 // About Me (`GET /api/about-me`, `POST /api/about-me`)
 // ---------------------------------------------------------------------------

@@ -541,35 +541,6 @@ impl TodoIcon {
     }
 }
 
-/// Legacy subset of desk SVG icons kept for backward compatibility; prefer [`DeskIcon`] for new
-/// call sites.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SvgIcon {
-    Morning,
-    Evening,
-    Schedule,
-    Letters,
-    Secretary,
-    Appearance,
-}
-
-impl SvgIcon {
-    pub const fn path(self) -> &'static str {
-        self.into_desk_icon().path()
-    }
-
-    pub const fn into_desk_icon(self) -> DeskIcon {
-        match self {
-            Self::Morning => DeskIcon::Morning,
-            Self::Evening => DeskIcon::Evening,
-            Self::Schedule => DeskIcon::Schedule,
-            Self::Letters => DeskIcon::Letters,
-            Self::Secretary => DeskIcon::Secretary,
-            Self::Appearance => DeskIcon::Appearance,
-        }
-    }
-}
-
 /// All 13 atmospheric scene & backdrop assets (WebP + SVG) across GoodMorning's 12 color schemes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SceneArt {
@@ -1294,11 +1265,6 @@ impl AssetRegistry {
             TodoIcon::Project => &self.todo_project,
             TodoIcon::Routine => &self.todo_routine,
         }
-    }
-
-    /// Legacy accessor for [`SvgIcon`]; delegates to [`Self::desk_icon`].
-    pub fn svg_icon(&self, icon: SvgIcon) -> &Image {
-        self.desk_icon(icon.into_desk_icon())
     }
 
     /// Returns any of the 13 atmospheric scenery SVGs & WebPs.

@@ -2387,12 +2387,10 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         else "no-cache",
                     )
                 is_offline = path.startswith("/offline/")
-                if (
-                    rune_app.RUNE_PAGE_ROUTES.fullmatch(path)
-                    and rune_app.wants_rune_ui(parsed.query, is_offline=is_offline)
-                    and not (
-                        is_offline and ui_json.wants_json(parsed.query, self.headers)
-                    )
+                if rune_app.wants_rune_ui(
+                    path, parsed.query, is_offline=is_offline
+                ) and not (
+                    is_offline and ui_json.wants_json(parsed.query, self.headers)
                 ):
                     return self.respond(
                         rune_app.render_shell(

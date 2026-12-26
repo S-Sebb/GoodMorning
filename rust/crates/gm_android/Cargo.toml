@@ -14,7 +14,6 @@ crate-type = ["cdylib", "rlib"]
 gm_core = { path = "../gm_core" }
 gm_ui = { path = "../gm_ui", default-features = false, features = ["embedded-assets"] }
 gm_briefing = { path = "../gm_briefing", default-features = false, features = ["embedded-assets"] }
-gm_schedule = { path = "../gm_schedule", default-features = false }
 gm_chat = { path = "../gm_chat", default-features = false, features = ["embedded-assets"] }
 gm_app = { path = "../gm_app", default-features = false, features = ["embedded-assets"] }
 rune = { workspace = true, features = [

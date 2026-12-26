@@ -7,7 +7,6 @@ members = [
     "crates/gm_chat",
     "crates/gm_core",
     "crates/gm_schedule",
-    "crates/gm_spike",
     "crates/gm_ui",
     "crates/gm_web",
 ]
