@@ -68,6 +68,47 @@ pub(crate) fn success_text_color(theme: &Theme) -> Color {
     }
 }
 
+/// Linearly blends `tint` onto `base` by `weight` (`0.0..=1.0`), producing an opaque color.
+#[inline]
+pub(crate) fn mix_color(base: Color, tint: Color, weight: f32) -> Color {
+    let w = weight.clamp(0.0, 1.0);
+    let inv = 1.0 - w;
+    Color {
+        r: (base.r * inv + tint.r * w).clamp(0.0, 1.0),
+        g: (base.g * inv + tint.g * w).clamp(0.0, 1.0),
+        b: (base.b * inv + tint.b * w).clamp(0.0, 1.0),
+        a: 1.0,
+    }
+}
+
+/// Softly tinted background fill for special interactive chat cards matching `assets/web/chat.css`
+/// (`color-mix(in srgb, var(--special-color) 8%, var(--bubble))`), keeping WCAG AA contrast high.
+#[inline]
+pub(crate) fn special_card_bg(theme: &Theme, special: Color) -> Color {
+    let weight = if theme.is_night { 0.11 } else { 0.075 };
+    mix_color(theme.chat.bubble, special, weight)
+}
+
+/// Softly tinted border for special interactive chat cards (`35%` special over `bubble_line`).
+#[inline]
+pub(crate) fn special_card_border(theme: &Theme, special: Color) -> Color {
+    mix_color(theme.chat.bubble_line, special, 0.36)
+}
+
+/// High-contrast special label ink (mixed gently toward `theme.ink`) so colored headings
+/// and badges clear WCAG AA `>= 4.5:1` on tinted cards across all 12 Day & Night themes.
+#[inline]
+pub(crate) fn special_label_ink(theme: &Theme, special: Color) -> Color {
+    mix_color(special, theme.ink, if theme.is_night { 0.28 } else { 0.32 })
+}
+
+/// Pastel icon-tile fill inside special interactive chat cards and action receipts.
+#[inline]
+pub(crate) fn special_icon_bg(theme: &Theme, special: Color) -> Color {
+    let weight = if theme.is_night { 0.22 } else { 0.15 };
+    mix_color(theme.chat.bubble, special, weight)
+}
+
 /// Formats an attachment byte size cleanly (`420 B`, `12 KB`, `2.4 MB`).
 pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
@@ -290,6 +331,51 @@ pub(crate) fn format_iso_date_friendly(iso: &str, locale: Locale) -> Option<Stri
         Locale::Zh => {
             const DAYS_ZH: [&str; 7] = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
             Some(format!("{month}月{day}日 {}", DAYS_ZH[weekday]))
+        }
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use gm_ui::theme::{DayScheme, NightScheme, StyleKind, Theme, contrast_ratio};
+
+    use super::{special_card_bg, special_label_ink};
+
+    fn check_palette(label: &str, t: Theme) {
+        let specials = [
+            ("question", t.chat.special_question),
+            ("answer", t.chat.special_answer),
+            ("added", t.chat.special_added),
+            ("updated", t.chat.special_updated),
+            ("cancelled", t.chat.special_cancelled),
+            ("outreach", t.chat.special_outreach),
+        ];
+        for (name, sp) in specials {
+            let bg = special_card_bg(&t, sp);
+            let body_cr = contrast_ratio(t.ink, bg);
+            assert!(
+                body_cr >= 4.5,
+                "{label} ({name}): body ink on special_card_bg contrast {body_cr:.2} < 4.5"
+            );
+            let lbl_cr = contrast_ratio(special_label_ink(&t, sp), bg);
+            assert!(
+                lbl_cr >= 4.5,
+                "{label} ({name}): special_label_ink on special_card_bg contrast {lbl_cr:.2} < 4.5"
+            );
+        }
+    }
+
+    #[test]
+    fn special_cards_maintain_wcag_aa_contrast_across_all_12_themes() {
+        for style in StyleKind::ALL {
+            for day in DayScheme::ALL {
+                let t = Theme::resolve(style, day, NightScheme::Starry, false);
+                check_palette(&format!("day {day:?} ({style:?})"), t);
+            }
+            for night in NightScheme::ALL {
+                let t = Theme::resolve(style, DayScheme::Warm, night, true);
+                check_palette(&format!("night {night:?} ({style:?})"), t);
+            }
         }
     }
 }

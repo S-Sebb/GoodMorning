@@ -11,7 +11,7 @@ use gm_core::chat::{
     ChatUploadResponse, DEFAULT_CHAT_LIMIT, MAX_CHAT_LIMIT, PermissionDecision, QuestionField,
     QuestionForm,
 };
-use gm_ui::assets::DeskVariant;
+use gm_ui::assets::{DeskVariant, SecretaryAvatar};
 use gm_ui::theme::Locale;
 use rune::{Image, TextEdit};
 use serde_json::Value;
@@ -52,6 +52,12 @@ pub fn desk_variant_from_avatar_id(avatar: &str) -> DeskVariant {
         "m2" => DeskVariant::M2,
         _ => DeskVariant::Default,
     }
+}
+
+/// Maps a GoodMorning avatar ID (`"f1"`, `"f2"`, `"m1"`, `"m2"`) to its cropped smiling close-up
+/// [`SecretaryAvatar`].
+pub fn secretary_avatar_from_id(avatar: &str) -> SecretaryAvatar {
+    desk_variant_from_avatar_id(avatar).portrait()
 }
 
 /// Active turn / streaming / queue lifecycle state for the currently displayed conversation.
@@ -643,6 +649,8 @@ pub struct ChatViewState {
     pub quick_chat_open: bool,
     pub quick_chat_unread: bool,
     pub starter_prompts: Vec<String>,
+    pub help_guide_open: bool,
+    pub transcript_scrolled_up: bool,
     pub mobile_sidebar_open: bool,
     pub desktop_sidebar_collapsed: bool,
     pub custom_avatar_is_photo: bool,
@@ -708,6 +716,8 @@ impl ChatViewState {
             quick_chat_open: false,
             quick_chat_unread: false,
             starter_prompts: Vec::new(),
+            help_guide_open: false,
+            transcript_scrolled_up: false,
             mobile_sidebar_open: false,
             desktop_sidebar_collapsed: false,
             custom_avatar_is_photo: false,
@@ -784,6 +794,7 @@ impl ChatViewState {
         self.active_queued = None;
         self.activities.clear();
         self.expanded_activities.clear();
+        self.transcript_scrolled_up = false;
         self.error_banner = None;
         let key = self.active_chat_id.clone();
         self.restore_draft(&key);
@@ -808,6 +819,7 @@ impl ChatViewState {
         self.active_queued = None;
         self.activities.clear();
         self.expanded_activities.clear();
+        self.transcript_scrolled_up = false;
         self.error_banner = None;
         self.restore_draft(&None);
     }
@@ -985,6 +997,8 @@ impl ChatViewState {
         let still_on_origin = self.active_chat_id == origin_key
             || (origin_key.is_none() && self.active_chat_id.is_none());
         if still_on_origin {
+            self.transcript_scrolled_up = false;
+            self.help_guide_open = false;
             if !receipt.chat.is_empty() {
                 self.active_chat_id = Some(receipt.chat.clone());
             }

@@ -844,3 +844,56 @@ fn theme_sweep_soft_morning_en_pixel_grass_zh_soft_starry_and_pixel_night() {
         h.assert_a11y_no_horizontal_overflow();
     }
 }
+
+#[test]
+fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
+    let mut chat = fixture_chat_state();
+    chat.transcript_scrolled_up = true;
+    let state = HostAppState {
+        style: StyleKind::Soft,
+        day: DayScheme::Warm,
+        night: NightScheme::Starry,
+        is_night: false,
+        locale: Locale::En,
+        chat,
+        ..HostAppState::default()
+    };
+    let mut h = UiTestHarness::layout_only(
+        build_app(state, (390.0, 844.0)),
+        HarnessConfig::default()
+            .size(390.0, 844.0)
+            .reduced_motion(true),
+    );
+    h.settle(10);
+
+    // Help pill & Jump to latest pill render cleanly on Warm phone layout
+    assert!(h.presented("chat-help-btn").is_some());
+    assert!(h.presented("chat-help-guide").is_none());
+    assert!(h.presented("chat-jump-latest").is_some());
+    h.assert_a11y_no_horizontal_overflow();
+
+    // Toggling (? What can I ask?) reveals the inline guide with starter chips
+    assert!(h.a11y_click("chat-help-btn"));
+    h.settle(6);
+    assert!(h.state().chat.help_guide_open);
+    assert!(h.presented("chat-help-guide").is_some());
+    assert!(h.presented("chat-guide-starter-0").is_some());
+    h.assert_a11y_no_horizontal_overflow();
+
+    // Clicking a guide starter populates composer and closes the guide
+    assert!(h.a11y_click("chat-guide-starter-0"));
+    h.settle(6);
+    assert!(!h.state().chat.help_guide_open);
+    assert_eq!(h.state().chat.composer.text, "Plan my day");
+
+    // Clicking Jump to latest dismisses the pill cleanly
+    h.click_by_key("chat-jump-latest");
+    h.settle(6);
+    assert!(!h.state().chat.transcript_scrolled_up);
+    assert!(
+        h.presented("chat-jump-latest").is_none(),
+        "expected chat-jump-latest gone, got {:?} (help_guide={:?})",
+        h.presented("chat-jump-latest"),
+        h.presented("chat-help-guide"),
+    );
+}
