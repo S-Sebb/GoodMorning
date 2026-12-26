@@ -1,0 +1,51 @@
+[package]
+name = "gm_briefing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GoodMorning Rune Morning/Evening/Offline Briefing view, native hourly weather chart, and evening check-in form"
+
+[features]
+default = ["embedded-assets", "headless"]
+# Embed GoodMorning fonts & visual assets for hermetic headless tests and preview renders.
+embedded-assets = ["gm_ui/embedded-assets"]
+# Enable headless UI testing support on host targets (excluded under --no-default-features).
+headless = ["gm_ui/headless", "rune/headless", "rune/devtools"]
+# Enable offscreen PNG preview rendering via `examples/briefing_preview.rs`.
+tooling = ["headless", "gm_ui/tooling", "rune/tooling"]
+
+[dependencies]
+gm_core = { path = "../gm_core" }
+gm_ui = { path = "../gm_ui", default-features = false }
+rune = { workspace = true, features = [
+    "full-runtime",
+    "a11y-tree",
+    "text-full",
+    "text-edit",
+    "png",
+    "webp",
+    "animated",
+    "svg",
+    "json",
+] }
+rune-kit = { workspace = true, features = ["markdown"] }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { workspace = true, features = ["web-browser"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = [
+    "accessibility",
+    "embedded-sans",
+    "wgsl-compiler",
+] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_arch = "wasm32"))))'.dependencies]
+rune = { workspace = true, features = ["x11"] }
+
+[[example]]
+name = "briefing_preview"
+path = "examples/briefing_preview.rs"
+required-features = ["tooling"]
