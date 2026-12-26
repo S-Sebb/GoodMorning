@@ -145,6 +145,14 @@ class ResourceTests(unittest.TestCase):
         ):
             self.assertEqual(loader_scene(layout), expected)
 
+    def test_svg_resources_are_precompressed_with_gzip(self):
+        resources = Resources(web.ASSETS)
+        grass = resources.alias("/grass-block-day.svg")
+        self.assertIsNotNone(grass)
+        self.assertEqual(grass.mime, "image/svg+xml")
+        self.assertLess(len(grass.compressed), len(grass.data) // 4)
+        self.assertEqual(gzip.decompress(grass.compressed), grass.data)
+
 
 class TransportTests(HTTPFixture):
     def test_assets_compress_and_revalidate_without_caching_private_pages(self):
@@ -192,6 +200,68 @@ class TransportTests(HTTPFixture):
         ) as response:
             self.assertIsNone(response.headers.get("Content-Encoding"))
             self.assertIn(self.csrf, response.read().decode())
+
+    def test_briefing_server_serves_http11_content_length_gzip_svg_and_bounded_queue(
+        self,
+    ):
+        import socket
+        from urllib.parse import urlsplit
+
+        from goodmorning.web.briefing_server import ThreadingHTTPServer
+
+        self.assertGreaterEqual(ThreadingHTTPServer.request_queue_size, 64)
+
+        parsed = urlsplit(self.address)
+        with socket.create_connection(
+            (parsed.hostname, parsed.port), timeout=5
+        ) as sock:
+            sock.sendall(
+                f"GET /grass-block-day.svg HTTP/1.1\r\n"
+                f"Host: {parsed.netloc}\r\n"
+                f"Accept-Encoding: gzip\r\n\r\n".encode()
+            )
+            chunks = []
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        raw = b"".join(chunks)
+        head, body = raw.split(b"\r\n\r\n", 1)
+        lines = head.decode("iso-8859-1").split("\r\n")
+        self.assertTrue(lines[0].startswith("HTTP/1.1 200 "), lines[0])
+        headers = {
+            name.lower(): value.strip()
+            for line in lines[1:]
+            for name, _, value in [line.partition(":")]
+        }
+        self.assertEqual(headers["content-type"], "image/svg+xml")
+        self.assertEqual(headers["content-encoding"], "gzip")
+        self.assertEqual(int(headers["content-length"]), len(body))
+        self.assertEqual(headers["connection"].lower(), "close")
+        self.assertTrue(gzip.decompress(body).startswith(b"<svg"))
+
+        # Verify bounded concurrency returns 503 cleanly when all worker slots are busy.
+        from http.server import BaseHTTPRequestHandler
+
+        bounded = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.addCleanup(bounded.server_close)
+        bounded.request_wait_seconds = 0
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        with (
+            patch.object(bounded, "slots") as slots,
+            patch.object(bounded, "finish_request") as dispatch,
+        ):
+            slots.acquire.return_value = False
+            bounded.process_request(left, ("127.0.0.1", 12345))
+            overload = right.recv(2048)
+            self.assertIn(b"HTTP/1.1 503 Service Unavailable", overload)
+            self.assertIn(b"Retry-After: 1", overload)
+            slots.acquire.assert_called_once_with(timeout=0)
+            slots.release.assert_not_called()
+            dispatch.assert_not_called()
 
 
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "Optional Pillow dependency")

@@ -272,11 +272,11 @@ class Resources:
                         )
             digest = hashlib.sha256(data).hexdigest()
             path = f"/assets/{digest}/{name}"
-            compressed = (
-                gzip.compress(data, compresslevel=6, mtime=0)
-                if mime.startswith("text/")
-                else data
-            )
+            if mime.startswith("text/") or mime == "image/svg+xml":
+                candidate = gzip.compress(data, compresslevel=6, mtime=0)
+                compressed = candidate if len(candidate) < len(data) else data
+            else:
+                compressed = data
             self.paths[path] = Resource(data, mime, '"' + digest + '"', compressed)
             self.urls[name] = path
 

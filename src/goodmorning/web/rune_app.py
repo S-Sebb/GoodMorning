@@ -13,10 +13,13 @@ import hashlib
 import html
 import os
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from goodmorning.briefings.briefing_web import ASSETS
+from goodmorning.web.briefing_resources import ByteCache
 
 RUNE_APP_ROUTE = re.compile(
     r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json))"
@@ -55,6 +58,30 @@ _MIME_BY_SUFFIX = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
 }
+
+# Bounded thread-safe caches keyed by `(resolved_path, st_ino, st_mtime_ns, st_ctime_ns, st_size, encoding)`.
+# Hot precompressed assets (e.g. ~4-6 MB `.wasm.br`, JS/CSS sidecars) share a single immutable
+# `bytes` object across concurrent requests instead of allocating a fresh copy and re-hashing
+# SHA-256 on every request.
+_MAX_ASSET_CACHE_BYTES = 24 * 1024 * 1024
+_MAX_ASSET_ENTRY_BYTES = 12 * 1024 * 1024
+_MAX_ASSET_CACHE_ENTRIES = 64
+_MAX_ETAG_CACHE_ENTRIES = 128
+
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_ASSET_CACHE = ByteCache(_MAX_ASSET_CACHE_BYTES, _MAX_ASSET_CACHE_ENTRIES)
+_STATIC_ETAG_CACHE: OrderedDict[tuple[str, int, int, int, int, str | None], str] = (
+    OrderedDict()
+)
+_STATIC_INFLIGHT: dict[tuple[str, int, int, int, int, str | None], threading.Event] = {}
+
+
+def clear_static_asset_cache() -> None:
+    """Clears cached Rune static asset bytes and ETags."""
+    with _STATIC_CACHE_LOCK:
+        _STATIC_ASSET_CACHE.items.clear()
+        _STATIC_ASSET_CACHE.size = 0
+        _STATIC_ETAG_CACHE.clear()
 
 
 def dist_dir() -> Path:
@@ -205,8 +232,74 @@ def read_static_asset(
                 encoding = enc
                 break
 
-    data = served_path.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()[:32]
-    suffix = f"-{encoding}" if encoding else ""
-    etag = f'"{digest}{suffix}"'
-    return data, mime, is_immutable, encoding, etag
+    try:
+        st = served_path.stat()
+    except OSError:
+        return None
+    cache_key = (
+        str(served_path),
+        st.st_ino,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+        st.st_size,
+        encoding,
+    )
+
+    while True:
+        with _STATIC_CACHE_LOCK:
+            cached = _STATIC_ASSET_CACHE.get(cache_key)
+            if cached is not None:
+                data, etag = cached
+                return data, mime, is_immutable, encoding, etag
+            inflight = _STATIC_INFLIGHT.get(cache_key)
+            if inflight is None:
+                event = threading.Event()
+                _STATIC_INFLIGHT[cache_key] = event
+                cached_etag = _STATIC_ETAG_CACHE.get(cache_key)
+                if cached_etag is not None:
+                    _STATIC_ETAG_CACHE.move_to_end(cache_key)
+                break
+        inflight.wait()
+
+    try:
+        try:
+            data = served_path.read_bytes()
+        except OSError:
+            return None
+        if cached_etag is not None and len(data) == st.st_size:
+            etag = cached_etag
+        else:
+            digest = hashlib.sha256(data).hexdigest()[:32]
+            suffix = f"-{encoding}" if encoding else ""
+            etag = f'"{digest}{suffix}"'
+        with _STATIC_CACHE_LOCK:
+            # Drop stale versions of the same file path so rebuilds don't linger in RAM.
+            path_str = str(served_path)
+            for old_key in [
+                key
+                for key in list(_STATIC_ASSET_CACHE.items)
+                if key[0] == path_str and key != cache_key
+            ]:
+                old = _STATIC_ASSET_CACHE.items.pop(old_key, None)
+                if old is not None:
+                    _STATIC_ASSET_CACHE.size -= old[1]
+            for old_key in [
+                key
+                for key in list(_STATIC_ETAG_CACHE)
+                if key[0] == path_str and key != cache_key
+            ]:
+                _STATIC_ETAG_CACHE.pop(old_key, None)
+
+            if len(data) == st.st_size:
+                _STATIC_ETAG_CACHE[cache_key] = etag
+                _STATIC_ETAG_CACHE.move_to_end(cache_key)
+                while len(_STATIC_ETAG_CACHE) > _MAX_ETAG_CACHE_ENTRIES:
+                    _STATIC_ETAG_CACHE.popitem(last=False)
+                if len(data) <= _MAX_ASSET_ENTRY_BYTES:
+                    _STATIC_ASSET_CACHE.put(cache_key, (data, etag), len(data))
+        return data, mime, is_immutable, encoding, etag
+    finally:
+        with _STATIC_CACHE_LOCK:
+            done = _STATIC_INFLIGHT.pop(cache_key, None)
+            if done is not None:
+                done.set()

@@ -251,6 +251,89 @@ class RuneWebGatewayTests(GatewayFixture):
         status, headers, _ = self.request("/gm")
         self.assertEqual((status, headers["Location"]), (302, "/login"))
 
+    def test_rune_static_asset_cache_reuses_bytes_and_invalidates_on_change(self):
+        rel = f"{self.bundle_hash}/gm_web_bg.wasm"
+        br_path = self.dist_root / self.bundle_hash / "gm_web_bg.wasm.br"
+        rune_app.clear_static_asset_cache()
+
+        with patch.object(
+            rune_app.hashlib, "sha256", wraps=rune_app.hashlib.sha256
+        ) as spy_hash:
+            first = rune_app.read_static_asset(rel, "gzip, br")
+            second = rune_app.read_static_asset(rel, "br")
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            self.assertIs(first[0], second[0])
+            self.assertEqual(first[4], second[4])
+            self.assertEqual(spy_hash.call_count, 1)
+
+            # Updating file size/content invalidates the cached bytes and ETag.
+            updated = self.wasm_br + b"-v2"
+            br_path.write_bytes(updated)
+            third = rune_app.read_static_asset(rel, "br")
+            self.assertIsNotNone(third)
+            self.assertEqual(third[0], updated)
+            self.assertNotEqual(third[4], first[4])
+            self.assertEqual(spy_hash.call_count, 2)
+
+            # Touching mtime with identical size also invalidates the cache entry.
+            st = br_path.stat()
+            os.utime(br_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            fourth = rune_app.read_static_asset(rel, "br")
+            self.assertIsNotNone(fourth)
+            self.assertEqual(fourth[0], updated)
+            self.assertEqual(fourth[4], third[4])
+            self.assertEqual(spy_hash.call_count, 3)
+
+    def test_gateway_backends_json_cache_reuses_and_invalidates_on_change(self):
+        backends_path = self.root / "backends.json"
+        with patch.object(
+            Path, "read_text", autospec=True, wraps=Path.read_text
+        ) as spy_read:
+            first = self.gateway.backend(self.id)
+            second = self.gateway.backend(self.id)
+            self.assertEqual(first, second)
+            self.assertEqual(
+                sum(
+                    1
+                    for call in spy_read.call_args_list
+                    if call.args[0] == backends_path
+                ),
+                1,
+            )
+
+            # Modify backends.json -> cache must invalidate and return the new port.
+            updated_port = first["port"] + 1 if first["port"] < 65535 else 1024
+            backends_path.write_text(
+                json.dumps({self.id: {"port": updated_port, "key": self.key}}),
+                encoding="utf-8",
+            )
+            third = self.gateway.backend(self.id)
+            self.assertEqual(third["port"], updated_port)
+            self.assertEqual(
+                sum(
+                    1
+                    for call in spy_read.call_args_list
+                    if call.args[0] == backends_path
+                ),
+                2,
+            )
+
+            # Removing backends.json must not serve stale cached entries.
+            backends_path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                self.gateway.backend(self.id)
+
+    def test_gateway_serves_precompressed_svg_resources(self):
+        status, headers, body = self.request(
+            "/grass-block-day.svg", headers={"Accept-Encoding": "gzip"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/svg+xml")
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        self.assertTrue(headers["ETag"].endswith('-gzip"'))
+        self.assertTrue(gzip.decompress(body).startswith(b"<svg"))
+
 
 if __name__ == "__main__":
     unittest.main()

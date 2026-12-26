@@ -32,6 +32,59 @@ RUST_DIR = ROOT / "rust"
 WEB_SRC_DIR = RUST_DIR / "crates" / "gm_web" / "web"
 
 COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css"}
+WASM_OPT_FEATURE_FLAGS = [
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-simd",
+    "--enable-reference-types",
+]
+# LLVM `wasm-size` (`opt-level="z"`, `lto="fat"`) already shrinks individual functions heavily.
+# Binaryen `-Oz` trims ~10.7% raw bytes via aggressive local/instruction reordering, but that
+# raises bytecode entropy and inflates brotli-11 (+3.1%) and gzip-9 (+1.9%) wire transfers.
+# `-O1` + duplicate/similar-function merging strictly shrinks raw (-7.4%), gzip-9 (-1.9%),
+# and brotli-11 (-1.4%) together in ~4s. `--wasm-opt-level Oz` stays available if raw size
+# alone is preferred over compressed transfer size.
+WASM_OPT_PROFILES: dict[str, list[str]] = {
+    "O1": [
+        "-O1",
+        "--duplicate-function-elimination",
+        "--merge-similar-functions",
+        "--strip-debug",
+        "--strip-producers",
+        *WASM_OPT_FEATURE_FLAGS,
+    ],
+    "Oz": [
+        "-Oz",
+        *WASM_OPT_FEATURE_FLAGS,
+    ],
+}
+
+
+def find_wasm_opt() -> str | None:
+    override = os.environ.get("WASM_OPT", "").strip()
+    if override:
+        resolved = shutil.which(override)
+        if not resolved:
+            raise FileNotFoundError(f"WASM_OPT executable not found: {override}")
+        return resolved
+    return shutil.which("wasm-opt")
+
+
+def optimize_wasm(
+    wasm_file: Path, wasm_opt_bin: str, flags: list[str]
+) -> tuple[int, int]:
+    before_size = wasm_file.stat().st_size
+    optimized = wasm_file.with_name(wasm_file.name + ".opt")
+    try:
+        run([wasm_opt_bin, *flags, str(wasm_file), "-o", str(optimized)])
+        optimized.replace(wasm_file)
+    except Exception:
+        optimized.unlink(missing_ok=True)
+        raise
+    after_size = wasm_file.stat().st_size
+    return before_size, after_size
 
 
 def run(
@@ -136,6 +189,17 @@ def main() -> int:
         action="store_true",
         help="Reuse existing compiled gm_web.wasm without invoking cargo build",
     )
+    parser.add_argument(
+        "--no-wasm-opt",
+        action="store_true",
+        help="Skip wasm-opt optimization even when wasm-opt is available",
+    )
+    parser.add_argument(
+        "--wasm-opt-level",
+        choices=("O1", "Oz"),
+        default="O1",
+        help="wasm-opt preset: O1 (default, shrinks raw + gzip + brotli) or Oz (smallest raw)",
+    )
     args = parser.parse_args()
 
     out_dir = args.out if args.out.is_absolute() else (ROOT / args.out)
@@ -192,6 +256,26 @@ def main() -> int:
             shutil.rmtree(stage_tmp, ignore_errors=True)
             return 1
 
+    wasm_opt_info: dict[str, object]
+    wasm_bg = raw_bundle / "gm_web_bg.wasm"
+    if args.no_wasm_opt:
+        wasm_opt_info = {"applied": False, "reason": "disabled"}
+    else:
+        wasm_opt_bin = find_wasm_opt()
+        if wasm_opt_bin is None:
+            wasm_opt_info = {"applied": False, "reason": "not_found"}
+        else:
+            wasm_opt_flags = WASM_OPT_PROFILES[args.wasm_opt_level]
+            before_raw, after_raw = optimize_wasm(wasm_bg, wasm_opt_bin, wasm_opt_flags)
+            wasm_opt_info = {
+                "applied": True,
+                "level": args.wasm_opt_level,
+                "flags": wasm_opt_flags,
+                "raw_before": before_raw,
+                "raw_after": after_raw,
+                "raw_saved": before_raw - after_raw,
+            }
+
     shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
     shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
 
@@ -234,6 +318,7 @@ def main() -> int:
         "profile": args.profile,
         "bundle_hash": bundle_hash,
         "jspi_suspending_count": 0,
+        "wasm_opt": wasm_opt_info,
         "assets": {
             name: f"{bundle_hash}/{name}"
             for name in (
@@ -260,9 +345,20 @@ def main() -> int:
             f"raw {metrics['raw']:,} B | gzip-9 {metrics['gzip9']:,} B | brotli-11 {br}"
         )
 
+    if wasm_opt_info.get("applied"):
+        before_raw = int(wasm_opt_info["raw_before"])
+        after_raw = int(wasm_opt_info["raw_after"])
+        saved_pct = (
+            ((before_raw - after_raw) / before_raw * 100.0) if before_raw else 0.0
+        )
+        wasm_opt_line = f"-{wasm_opt_info['level']} raw {before_raw:,} B -> {after_raw:,} B (-{saved_pct:.1f}%)"
+    else:
+        wasm_opt_line = f"skipped ({wasm_opt_info.get('reason', 'unavailable')})"
+
     print(
         f"Staged live GoodMorning Web WASM app in {out_dir} (bundle {bundle_hash})\n"
         f"  gm_web_bg.wasm:   {fmt(asset_metrics['gm_web_bg.wasm'])}\n"
+        f"  wasm-opt:         {wasm_opt_line}\n"
         f"  gm_web.js:        {fmt(asset_metrics['gm_web.js'])}\n"
         f"  gm_web_bridge.js: {fmt(asset_metrics['gm_web_bridge.js'])}\n"
         f"  precompressed:    {sidecar_count} .br/.gz sidecars written\n"
