@@ -47,13 +47,25 @@ def _create_fake_rune_dist(
     (bundle_dir / "gm_web.js.gz").write_bytes(
         gzip.compress(b"export default function init() {}\n", mtime=0)
     )
+    media_dir = bundle_dir / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    # Synthetic 384x384 APNG payload staged inside `<bundle_hash>/media/`.
+    (media_dir / "desk-secretary-day-animated.png").write_bytes(
+        b"\x89PNG\r\n\x1a\nFAKE-SCALED-384-APNG"
+    )
     (snippet_dir / "helper.js").write_text(
         "export const ok = true;\n", encoding="utf-8"
     )
     # Unhashed top-level file to verify it does NOT get `immutable` caching.
     (root / "manifest.json").write_text(
         json.dumps(
-            {"bundle_hash": bundle_hash, "wasm": f"{bundle_hash}/gm_web_bg.wasm"}
+            {
+                "bundle_hash": bundle_hash,
+                "wasm": f"{bundle_hash}/gm_web_bg.wasm",
+                "media": {
+                    "desk-secretary-day-animated.png": f"{bundle_hash}/media/desk-secretary-day-animated.png"
+                },
+            }
         ),
         encoding="utf-8",
     )
@@ -62,6 +74,8 @@ def _create_fake_rune_dist(
         '<meta name="briefing-csrf" content="__GM_CSRF__" />'
         '<meta name="gm-appearance" content="__GM_APPEARANCE__" />'
         '<meta name="gm-default-route" content="__GM_DEFAULT_ROUTE__" />'
+        '<meta name="gm-asset-urls" content="__GM_ASSET_URLS__" />'
+        '<link rel="icon" type="image/png" sizes="32x32" href="/icons/app-32.png" />'
         f'<link rel="preload" href="/rune-app/{bundle_hash}/gm_web_bg.wasm" as="fetch" crossorigin />'
         "</head><body>Rune shell</body></html>",
         encoding="utf-8",
@@ -385,6 +399,122 @@ class RuneWebGatewayTests(GatewayFixture):
         self.assertEqual(headers.get("Content-Encoding"), "gzip")
         self.assertTrue(headers["ETag"].endswith('-gzip"'))
         self.assertTrue(gzip.decompress(body).startswith(b"<svg"))
+
+    def test_rune_shell_embeds_immutable_asset_urls_and_serves_scaled_media_apngs(self):
+        import html as html_mod
+        import re
+
+        from goodmorning.security.briefing_gateway import GET_ROUTES
+
+        self.permanent()
+
+        # Staged 384x384 media APNG under `/rune-app/<bundle_hash>/media/` is served directly
+        # from disk with `immutable` caching and never proxies to the backend.
+        media_path = (
+            f"/rune-app/{self.bundle_hash}/media/desk-secretary-day-animated.png"
+        )
+        status, headers, body = self.request(
+            media_path, headers={"Accept-Encoding": "identity"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertTrue(body.startswith(b"\x89PNG"))
+        self.assertEqual(self.received, [])
+
+        # Render shell with live Resources.urls -> verify hashed asset map + 384px APNG override + favicon.
+        rendered = rune_app.render_shell(
+            self.csrf,
+            "en",
+            asset_urls=self.gateway.icons.urls,
+        ).decode("utf-8")
+        match = re.search(r'<meta name="gm-asset-urls" content="([^"]+)"', rendered)
+        self.assertIsNotNone(match)
+        asset_map = json.loads(html_mod.unescape(match[1]))
+
+        # Staged 384x384 APNG overrides the 1024x1024 original.
+        self.assertEqual(asset_map["desk-secretary-day-animated.png"], media_path)
+        # Favicon in `<link rel="icon">` is rewritten to its immutable `/assets/<sha256>/...` URL.
+        self.assertIn(self.gateway.icons.urls["icons/app-32.png"], rendered)
+
+        # Every static asset mapped for `gm_web` (fonts, icons, portraits, scenery, APNGs) must
+        # match `briefing_gateway.GET_ROUTES` and serve with `public, max-age=31536000, immutable`.
+        expected_samples = (
+            "fonts/lora-italic.woff2",
+            "fonts/pixelify-sans.woff2",
+            "fonts/silkscreen.woff2",
+            "fonts/jersey-10.woff2",
+            "fonts/fusion-pixel-zh.woff2",
+            "desk-secretary-profile.png",
+            "icons/desk-morning.svg",
+            "icons/desk-done.svg",
+            "icons/todo-project.svg",
+            "icons/todo-oneoff.svg",
+            "icons/gen-news.png",
+            "icons/desk-person-woman.png",
+            "morning-clouds.webp",
+            "morning-clouds-continuation.webp",
+            "morning-sky-briefing.svg",
+            "grass-block-day.svg",
+            "picnic-night.svg",
+            "starry-sky.svg",
+        )
+        for rel in expected_samples:
+            hashed_url = asset_map.get(rel)
+            self.assertIsNotNone(hashed_url, f"Missing {rel} in gm-asset-urls")
+            self.assertTrue(hashed_url.startswith("/assets/"), hashed_url)
+            self.assertIsNotNone(
+                GET_ROUTES.fullmatch(hashed_url),
+                f"GET_ROUTES must allow {hashed_url}",
+            )
+            status, headers, _ = self.request(hashed_url)
+            self.assertEqual(status, 200, f"Failed to fetch {hashed_url}")
+            self.assertIn("immutable", headers["Cache-Control"])
+
+    def test_stale_hashed_static_asset_falls_back_with_no_cache_across_deploys(self):
+        # A stale 64-hex hash for a known static asset serves the current bytes with `no-cache`
+        # (never `immutable` and never 404) on both briefing_gateway.py and briefing_server.py.
+        stale_hash = "0" * 64
+        stale_url = f"/assets/{stale_hash}/fonts/lora-italic.woff2"
+        current_url = self.gateway.icons.urls["fonts/lora-italic.woff2"]
+        self.assertNotEqual(stale_url, current_url)
+
+        status, headers, stale_body = self.request(stale_url)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/woff2")
+        self.assertEqual(headers["Cache-Control"], "public, no-cache")
+        self.assertNotIn("immutable", headers["Cache-Control"])
+
+        _, current_headers, current_body = self.request(current_url)
+        self.assertIn("immutable", current_headers["Cache-Control"])
+        self.assertEqual(stale_body, current_body)
+
+        # Unknown filenames under a 64-hex hash are rejected by gateway (403) and 404 on server.
+        self.permanent()
+        status, _, _ = self.request(f"/assets/{stale_hash}/does-not-exist.svg")
+        self.assertEqual(status, 403)
+
+        # Standalone briefing_server.py also serves stale hashes with `no-cache` and 404s unknown names.
+        from urllib.error import HTTPError
+
+        runtime = self.root / "stale-asset-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(base + stale_url) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+            self.assertEqual(resp.read(), current_body)
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(base + f"/assets/{stale_hash}/does-not-exist.svg")
+        self.assertEqual(ctx.exception.code, 404)
 
 
 if __name__ == "__main__":

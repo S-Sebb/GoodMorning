@@ -26,9 +26,14 @@ pub use state::{
     is_safe_auth_route, is_safe_external_url,
 };
 
-/// Embedded `assets/web/patch-notes.json` used as the default release history before live fetches
-/// complete and in offline/preview environments.
+/// Embedded `assets/web/patch-notes.json` used as the default release history on native/Android
+/// and in offline/preview environments. On `wasm32`, patch notes are lazy-fetched via
+/// `GET /api/release` when opening "What's new" so the WASM binary omits 163 KB of static JSON.
+#[cfg(not(target_arch = "wasm32"))]
 pub const EMBEDDED_PATCH_NOTES_JSON: &str = include_str!("../../../../assets/web/patch-notes.json");
+
+#[cfg(target_arch = "wasm32")]
+pub const EMBEDDED_PATCH_NOTES_JSON: &str = r#"{"notes":[]}"#;
 
 /// Converts a `gm_core` [`Locale`] into [`gm_ui::theme::Locale`].
 #[inline]

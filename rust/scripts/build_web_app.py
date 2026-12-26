@@ -32,6 +32,7 @@ RUST_DIR = ROOT / "rust"
 WEB_SRC_DIR = RUST_DIR / "crates" / "gm_web" / "web"
 
 COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css"}
+WEB_APNG_SIZE = (384, 384)
 WASM_OPT_FEATURE_FLAGS = [
     "--enable-bulk-memory",
     "--enable-nontrapping-float-to-int",
@@ -133,6 +134,60 @@ def write_sidecars_and_measure(path: Path) -> dict[str, int | None]:
         "gzip9": len(gz),
         "brotli11": len(br) if br is not None else None,
     }
+
+
+def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
+    """Pre-scales GoodMorning's 1024x1024 desk secretary APNGs to crisp 384x384 web copies.
+
+    Originals under `assets/web/` stay untouched; the scaled copies are staged under
+    `<bundle_hash>/media/` so they inherit content-addressed immutable caching across both
+    `briefing_server.py` and `briefing_gateway.py`.
+    """
+    assets_dir = ROOT / "assets" / "web"
+    sources = sorted(assets_dir.glob("desk-secretary*-animated.png"))
+    if not sources:
+        return {}
+    try:
+        from PIL import Image, ImageSequence  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pillow is required to generate 384x384 web APNGs "
+            "(run with `--with 'Pillow>=10,<13'`)"
+        ) from exc
+
+    media_dir.mkdir(parents=True, exist_ok=True)
+    sizes: dict[str, dict[str, int]] = {}
+    for src in sources:
+        with Image.open(src) as im:
+            loop = int(im.info.get("loop", 0) or 0)
+            frames = []
+            durations = []
+            for frame in ImageSequence.Iterator(im):
+                durations.append(int(round(frame.info.get("duration", 200))))
+                rgba = frame.convert("RGBA")
+                if rgba.size != WEB_APNG_SIZE:
+                    rgba = rgba.resize(WEB_APNG_SIZE, Image.Resampling.LANCZOS)
+                frames.append(rgba)
+        if not frames:
+            continue
+        dst = media_dir / src.name
+        frames[0].save(
+            dst,
+            format="PNG",
+            save_all=True,
+            append_images=frames[1:],
+            duration=durations,
+            loop=loop,
+            optimize=True,
+        )
+        sizes[src.name] = {
+            "source_raw": src.stat().st_size,
+            "scaled_raw": dst.stat().st_size,
+            "frames": len(frames),
+            "width": WEB_APNG_SIZE[0],
+            "height": WEB_APNG_SIZE[1],
+        }
+    return sizes
 
 
 def compute_directory_hash(bundle_dir: Path) -> str:
@@ -278,9 +333,11 @@ def main() -> int:
 
     shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
     shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
+    media_metrics = generate_scaled_web_apngs(raw_bundle / "media")
 
-    # Content-address the entire bundle (including wasm-bindgen `snippets/...`) under one
-    # immutable directory `<bundle_hash>/` so every file can safely carry `immutable` caching.
+    # Content-address the entire bundle (including wasm-bindgen `snippets/...` and pre-scaled
+    # 384x384 web APNGs under `media/...`) under one immutable directory `<bundle_hash>/` so every
+    # file can safely carry `immutable` caching.
     bundle_hash = compute_directory_hash(raw_bundle)
     bundle_dir = stage_tmp / bundle_hash
     raw_bundle.rename(bundle_dir)
@@ -328,6 +385,10 @@ def main() -> int:
                 "gm_web_shell.css",
             )
         },
+        "media": {
+            name: f"{bundle_hash}/media/{name}" for name in sorted(media_metrics)
+        },
+        "media_sizes": media_metrics,
         "sizes": asset_metrics,
         "precompressed_sidecars": sidecar_count,
     }
@@ -355,12 +416,15 @@ def main() -> int:
     else:
         wasm_opt_line = f"skipped ({wasm_opt_info.get('reason', 'unavailable')})"
 
+    media_total_src = sum(m["source_raw"] for m in media_metrics.values())
+    media_total_scaled = sum(m["scaled_raw"] for m in media_metrics.values())
     print(
         f"Staged live GoodMorning Web WASM app in {out_dir} (bundle {bundle_hash})\n"
         f"  gm_web_bg.wasm:   {fmt(asset_metrics['gm_web_bg.wasm'])}\n"
         f"  wasm-opt:         {wasm_opt_line}\n"
         f"  gm_web.js:        {fmt(asset_metrics['gm_web.js'])}\n"
         f"  gm_web_bridge.js: {fmt(asset_metrics['gm_web_bridge.js'])}\n"
+        f"  384x384 APNGs:    {len(media_metrics)} files ({media_total_src:,} B -> {media_total_scaled:,} B)\n"
         f"  precompressed:    {sidecar_count} .br/.gz sidecars written\n"
         f"  cargo tree guard: OK (0 jspi, 0 wgsl-compiler)\n"
         f"  JSPI glue guard:  OK (0 WebAssembly.Suspending)"

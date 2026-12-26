@@ -32,8 +32,8 @@ use gm_ui::widgets::{
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, Cx, El, ScrollPos, ScrollSpec, Shape, SurfaceFit, canvas_with, col, el, row,
-    spacer, text,
+    Color, Cursor, Cx, El, IntersectionEntry, IntersectionSpec, ScrollPos, ScrollSpec, Shape,
+    SurfaceFit, canvas_with, col, el, row, spacer, text,
 };
 
 use crate::blocks::{render_commentary_note, render_section_blocks};
@@ -333,7 +333,9 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let show_section_picker = sections.len() >= 2;
     let is_offline = state.is_offline();
 
-    if reduced_motion && let Some(reg) = assets {
+    if (reduced_motion || !state.is_desk_hero_visible())
+        && let Some(reg) = assets
+    {
         reg.desk_anim.pause();
     }
 
@@ -588,16 +590,27 @@ pub fn briefing_view_with_chrome<S: 'static>(
             stick_bottom: false,
         })
         .scroll_margin(16.0)
-        .on_scroll_offset_state(move |s: &mut S, pos: ScrollPos, _tx: &mut rune::Tx| {
+        .on_scroll_offset_state(move |s: &mut S, pos: ScrollPos, tx: &mut rune::Tx| {
+            let offset_y = pos.offset[1].max(0.0);
             let max_y = pos.max[1];
             let frac = if max_y > 1.0 {
-                (pos.offset[1] / max_y).clamp(0.0, 1.0)
+                (offset_y / max_y).clamp(0.0, 1.0)
             } else {
                 0.0
             };
+            let viewport_w = pos.viewport[0].max(0.0);
             let st = l_scroll(s);
-            if (st.reading_progress - frac).abs() > 0.005 {
-                st.set_reading_progress(frac);
+            let bar_was_shown = st.reading_progress > 0.005;
+            let bar_now_shown = frac > 0.005;
+            let fab_was_shown = st.reading_progress > 0.08;
+            let fab_now_shown = frac > 0.08;
+            if bar_was_shown != bar_now_shown || fab_was_shown != fab_now_shown {
+                st.set_scroll_progress(frac, viewport_w);
+            } else {
+                let fill_w = (viewport_w * frac).clamp(0.0, viewport_w);
+                st.reading_progress_rect_live.set([0.0, 0.0, fill_w, 3.0]);
+                st.reading_progress_pct_live.set((frac * 100.0).round());
+                tx.live_only();
             }
         })
         .child(centered_doc);
@@ -612,17 +625,26 @@ pub fn briefing_view_with_chrome<S: 'static>(
 
     if state.reading_progress > 0.005 {
         let pct = f64::from((state.reading_progress * 100.0).round());
+        if state.reading_progress_rect_live.get()[2] <= 0.0 {
+            state.reading_progress_rect_live.set([
+                0.0,
+                0.0,
+                (vw * state.reading_progress).clamp(0.0, vw),
+                3.0,
+            ]);
+        }
         main_shell = main_shell.child(
             el().key("briefing-reading-progress")
                 .role("progressbar")
                 .label(tr_or(locale, "Reading progress", "阅读进度"))
                 .range_value(pct, 0.0, 100.0)
+                .live_range_value(&state.reading_progress_pct_live)
                 .w_full()
                 .h(3.0)
                 .fill(theme.line.alpha(0.35))
                 .child(
-                    el().w_frac(state.reading_progress.clamp(0.0, 1.0))
-                        .h_full()
+                    el().absolute(0.0, 0.0)
+                        .live_rect(&state.reading_progress_rect_live)
                         .fill(theme.accent),
                 ),
         );
@@ -1030,13 +1052,16 @@ fn render_floating_day_tiles<S: 'static>(
 // ---------------------------------------------------------------------------
 
 /// Renders the frameless 54-frame desk secretary APNG with a soft diffused lamp/sky glow vignette
-/// directly on the open-air scene backdrop (matching `morning-mobile.png` and `evening.png`).
-fn render_open_air_desk_secretary(
+/// directly on the open-air scene backdrop (matching `morning-mobile.png` and `evening.png`),
+/// observing real viewport intersection via Rune's `on_intersection` so playback pauses as soon
+/// as the hero scrolls completely out of view.
+fn render_open_air_desk_secretary<S: 'static>(
     assets: Option<&AssetRegistry>,
     is_night: bool,
     size: f32,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
     let glow_canvas = canvas_with(move |[w, h], _| {
         if w <= 0.0 || h <= 0.0 {
@@ -1081,6 +1106,12 @@ fn render_open_air_desk_secretary(
 
     el().key("briefing-desk-scene")
         .size(size, size)
+        .on_intersection(
+            IntersectionSpec::new(),
+            move |s: &mut S, entry: IntersectionEntry, _tx: &mut rune::Tx| {
+                lens(s).set_desk_hero_visible(entry.is_intersecting);
+            },
+        )
         .child(glow_canvas)
         .child(inner)
 }
@@ -1198,7 +1229,8 @@ fn render_open_air_hero<S: 'static>(
         .gap(if is_desktop { 16.0 } else { 12.0 });
 
     if is_desktop {
-        let desk_el = render_open_air_desk_secretary(assets, is_night, 144.0, theme, ui_locale);
+        let desk_el =
+            render_open_air_desk_secretary(assets, is_night, 144.0, theme, ui_locale, lens.clone());
         let title_block = scenic_header_panel(
             "briefing-hero-backing",
             theme,
@@ -1232,7 +1264,8 @@ fn render_open_air_hero<S: 'static>(
         // Phone layout matching `assets/readme/morning-mobile.png`:
         // Top row: Secretary desk (left) + Eyebrow & Greeting (center) + petite Sky Emblem (top-right)
         // Below: full-width SpeechBubbleCard with upward pointer aligned under the secretary!
-        let desk_el = render_open_air_desk_secretary(assets, is_night, 96.0, theme, ui_locale);
+        let desk_el =
+            render_open_air_desk_secretary(assets, is_night, 96.0, theme, ui_locale, lens.clone());
         let emblem = HeroSkyEmblem::new(theme, is_night).size(66.0, 48.0).build();
         let top_right = scenic_header_panel(
             "briefing-hero-backing",

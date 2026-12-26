@@ -19,7 +19,7 @@ use gm_ui::theme::{
     NightScheme as UiNightScheme, StyleKind as UiStyleKind, Theme,
 };
 use gm_ui::widgets::BadgeTone;
-use rune::{Image, TextEdit};
+use rune::{Image, Live, TextEdit};
 
 // ---------------------------------------------------------------------------
 // Theme / Locale conversion helpers (`gm_core` <-> `gm_ui`)
@@ -849,6 +849,15 @@ pub struct BriefingViewState {
     pub failed_ideas: BTreeMap<String, String>,
     /// Scroll/reading progress in `0.0..=1.0` (0.0 when at top or non-scrollable).
     pub reading_progress: f32,
+    /// Real viewport visibility of the desk secretary hero (`briefing-desk-scene`), driven by
+    /// Rune's `on_intersection` observer so the APNG animates whenever any part of the hero is
+    /// visible on screen and pauses cleanly once scrolled fully out of view.
+    pub desk_hero_visible: bool,
+    /// Live rect (`[x, y, width, height]`) driving the 3px hairline reading progress fill without
+    /// rebuilding the full briefing view tree on every scroll wheel tick.
+    pub reading_progress_rect_live: Live<[f32; 4]>,
+    /// Live percentage (`0.0..=100.0`) bound to the reading progress bar's accessible range value.
+    pub reading_progress_pct_live: Live<f32>,
     /// Currently highlighted section index for the section picker.
     pub current_section: usize,
     /// Whether the section jump `DrawerSheet` is open.
@@ -903,6 +912,9 @@ impl BriefingViewState {
             closed_ideas: BTreeSet::new(),
             failed_ideas: BTreeMap::new(),
             reading_progress: 0.0,
+            desk_hero_visible: true,
+            reading_progress_rect_live: Live::new([0.0, 0.0, 0.0, 3.0]),
+            reading_progress_pct_live: Live::new(0.0),
             current_section: 0,
             section_picker_open: false,
             checkin_draft: None,
@@ -1012,6 +1024,9 @@ impl BriefingViewState {
             self.closed_ideas.clear();
             self.failed_ideas.clear();
             self.reading_progress = 0.0;
+            self.desk_hero_visible = true;
+            self.reading_progress_rect_live.set([0.0, 0.0, 0.0, 3.0]);
+            self.reading_progress_pct_live.set(0.0);
             self.current_section = 0;
             self.section_picker_open = false;
         }
@@ -1341,12 +1356,37 @@ impl BriefingViewState {
         self.expanded_days.insert(key, !current);
     }
 
+    /// Updates whether the desk secretary hero (`briefing-desk-scene`) currently intersects the
+    /// visible scroll viewport.
+    pub fn set_desk_hero_visible(&mut self, visible: bool) {
+        self.desk_hero_visible = visible;
+    }
+
+    /// Returns `true` when the desk secretary APNG hero is currently visible on screen.
+    pub fn is_desk_hero_visible(&self) -> bool {
+        self.desk_hero_visible
+    }
+
     pub fn set_reading_progress(&mut self, progress: f32) {
-        self.reading_progress = if progress.is_finite() {
+        let clamped = if progress.is_finite() {
             progress.clamp(0.0, 1.0)
         } else {
             0.0
         };
+        self.reading_progress = clamped;
+        self.reading_progress_pct_live
+            .set((clamped * 100.0).round());
+    }
+
+    /// Updates normalized reading progress and synchronizes the live hairline progress bar rect.
+    pub fn set_scroll_progress(&mut self, progress: f32, viewport_w: f32) {
+        self.set_reading_progress(progress);
+        let fill_w = if viewport_w.is_finite() && viewport_w > 0.0 {
+            (viewport_w * self.reading_progress).clamp(0.0, viewport_w)
+        } else {
+            0.0
+        };
+        self.reading_progress_rect_live.set([0.0, 0.0, fill_w, 3.0]);
     }
 
     /// Returns a mutable reference to the text editor for a check-in field key.

@@ -4,6 +4,8 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use std::collections::HashMap;
+
 use gm_core::appearance::{APPEARANCE_COOKIE_NAME, Appearance, EditionKind, Locale};
 use gm_core::bootstrap::BootstrapResponse;
 use gm_core::briefing::OfflineSnapshotResponse;
@@ -157,6 +159,41 @@ pub fn read_default_route_hint() -> Option<String> {
     }
 }
 
+/// Reads `<meta name="gm-asset-urls" content="...">` stamped by GoodMorning's server, returning a
+/// sanitized map of relative static asset paths to content-hashed immutable same-origin URLs.
+pub fn read_asset_url_map() -> HashMap<String, String> {
+    let Some(content) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector(r#"meta[name="gm-asset-urls"]"#)
+                .ok()
+                .flatten()
+        })
+        .and_then(|el| el.get_attribute("content"))
+    else {
+        return HashMap::new();
+    };
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(parsed) = serde_json::from_str::<HashMap<String, String>>(trimmed) else {
+        return HashMap::new();
+    };
+    parsed
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let key = k.trim_start_matches('/').to_string();
+            let val = v.trim().to_string();
+            if !key.is_empty() && gm_ui::assets::is_safe_same_origin_asset_url(&val) {
+                Some((key, val))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// Reads `window.location.pathname` and `window.location.search`.
 pub fn current_pathname_and_search() -> (String, String) {
     let Some(window) = web_sys::window() else {
@@ -173,6 +210,18 @@ pub fn is_document_hidden() -> bool {
     web_sys::window()
         .and_then(|w| w.document())
         .is_some_and(|d| d.hidden())
+}
+
+/// Returns whether the user's browser/OS requests reduced motion
+/// (`window.matchMedia("(prefers-reduced-motion: reduce)").matches`).
+pub fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| {
+            w.match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|mql| mql.matches())
 }
 
 /// Updates `document.title`, `<html lang="...">`, and `<html data-edition="...">`.

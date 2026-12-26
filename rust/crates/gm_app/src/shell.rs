@@ -43,16 +43,16 @@ pub const DESKTOP_NAV_BREAKPOINT: f32 = 760.0;
 pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -> El {
     let viewport = cx.window_size();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
-    let reduced_motion = state.prefers_reduced_motion || cx.is_reduced_motion();
+    let system_reduced = cx.is_reduced_motion();
+    state.sync_system_reduced_motion(system_reduced);
+    let reduced_motion = state.effective_reduced_motion();
     let theme = state.resolved_theme();
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let assets = state.assets.as_ref();
     let is_offline = state.is_offline_route();
 
-    if reduced_motion && let Some(reg) = assets {
-        reg.desk_anim.pause();
-    }
+    state.sync_desk_animation(reduced_motion);
 
     cx.foreground(theme.ink);
     cx.focus_ring(2.0, 2.0, theme.focus_ring);

@@ -32,6 +32,7 @@ mod wasm_entry {
     #[wasm_bindgen(start)]
     pub fn start() {
         browser::record_metric_mark("wasm_start");
+        assets::register_asset_urls(browser::read_asset_url_map());
         let (pathname, search) = browser::current_pathname_and_search();
         let default_route_hint = browser::read_default_route_hint();
         let initial_loc =
@@ -59,6 +60,7 @@ mod wasm_entry {
             .init(move || {
                 let mut state =
                     GoodMorningAppState::new(initial_route, initial_appearance, initial_locale);
+                state.set_reduced_motion(browser::prefers_reduced_motion());
                 state.set_temperature_unit(initial_temp_unit, false);
                 if let Some(mode) = initial_loc.schedule_mode {
                     state.schedule.mode = mode;

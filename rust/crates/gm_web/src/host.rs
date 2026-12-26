@@ -102,6 +102,7 @@ struct WebHost {
     offline_cache: HashMap<EditionKind, (Option<String>, OfflineSnapshotResponse)>,
     loaded_apng: HashSet<(DeskVariant, bool)>,
     in_flight_apng: HashSet<(DeskVariant, bool)>,
+    failed_apng: HashSet<(DeskVariant, bool)>,
 }
 
 impl Default for WebHost {
@@ -144,6 +145,7 @@ impl Default for WebHost {
             offline_cache: HashMap::new(),
             loaded_apng: HashSet::new(),
             in_flight_apng: HashSet::new(),
+            failed_apng: HashSet::new(),
         }
     }
 }
@@ -369,13 +371,12 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
         !prev && visible
     });
 
-    if let Some(reg) = state.assets.as_ref() {
-        if !visible || state.prefers_reduced_motion {
-            reg.desk_anim.pause();
-        } else {
-            reg.desk_anim.play();
-        }
+    state.host_visible = visible;
+    let reduced = browser::prefers_reduced_motion();
+    if state.prefers_reduced_motion != reduced {
+        state.set_reduced_motion(reduced);
     }
+    state.sync_desk_animation(state.effective_reduced_motion());
 
     if became_visible {
         maybe_schedule_preview_poll();
@@ -449,8 +450,14 @@ pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool
     // 6. Lazily load Pixel display fonts (and `fusion-pixel-zh.woff2` ONLY for Pixel + zh-CN).
     ensure_active_style_fonts(state);
 
-    // 7. Lazily load ONLY the active desk secretary APNG when a desk scene is visible.
+    // 7. Lazily load ONLY the active desk secretary APNG when a desk scene is visible, and keep
+    // reduced-motion & playback state synchronized with the browser media query.
+    let reduced = browser::prefers_reduced_motion();
+    if state.prefers_reduced_motion != reduced {
+        state.set_reduced_motion(reduced);
+    }
     maybe_load_active_desk_apng(state);
+    state.sync_desk_animation(state.effective_reduced_motion());
 
     // 8. Keep `document.title` and `<html lang data-edition>` synchronized.
     sync_document_title_and_meta(state);
@@ -727,6 +734,9 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
         }
         AppCommand::SaveTemperatureUnit(unit) => {
             browser::write_temp_unit(unit);
+        }
+        AppCommand::FetchReleaseInfo => {
+            spawn_fetch_release_info();
         }
         AppCommand::MarkReleaseSeen { version } => {
             spawn_mark_release_seen(version);
@@ -2532,6 +2542,30 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
     });
 }
 
+fn spawn_fetch_release_info() {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.release_info().await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_release_info(resp);
+                    true
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_release_info_failed(err.to_string());
+                    true
+                });
+            }
+        }
+    });
+}
+
 fn spawn_mark_release_seen(version: String) {
     let Some(handle) = current_handle() else {
         return;
@@ -2556,22 +2590,26 @@ fn route_needs_desk_apng(state: &GoodMorningAppState) -> bool {
     if !bootstrap_loaded {
         return false;
     }
+    let chat_is_empty = state
+        .chat
+        .detail
+        .as_ref()
+        .is_none_or(|d| d.messages.is_empty());
+    if state.is_quick_chat_open() && chats_loaded && chat_is_empty {
+        return true;
+    }
     match state.route {
         AppRoute::Initialize | AppRoute::Morning | AppRoute::Evening => true,
-        AppRoute::Chat => {
-            chats_loaded
-                && state
-                    .chat
-                    .detail
-                    .as_ref()
-                    .is_none_or(|d| d.messages.is_empty())
-        }
+        AppRoute::Chat => chats_loaded && chat_is_empty,
         _ => false,
     }
 }
 
 /// Fetches ONLY the active `(DeskVariant, is_night)` 54-frame APNG when a desk scene is visible
 /// and decodes it in pure Rust via `AssetRegistry::install_apng_bytes_scaled`.
+/// If a content-hashed `/rune-app/<bundle_hash>/media/...` URL fails (e.g. across a deploy),
+/// retries ONCE with the unhashed fallback path; if that also fails, marks the variant permanently
+/// failed for this session so polls never retry infinitely.
 fn maybe_load_active_desk_apng(state: &GoodMorningAppState) {
     if !route_needs_desk_apng(state) {
         return;
@@ -2586,7 +2624,10 @@ fn maybe_load_active_desk_apng(state: &GoodMorningAppState) {
     let key = (variant, is_night);
 
     let should_fetch = with_host(|h| {
-        if h.loaded_apng.contains(&key) || h.in_flight_apng.contains(&key) {
+        if h.loaded_apng.contains(&key)
+            || h.in_flight_apng.contains(&key)
+            || h.failed_apng.contains(&key)
+        {
             return false;
         }
         h.in_flight_apng.insert(key);
@@ -2600,13 +2641,25 @@ fn maybe_load_active_desk_apng(state: &GoodMorningAppState) {
         return;
     };
     let avatar_id_owned = avatar_id.to_string();
-    let asset_path = format!("/{}", variant.animated_apng_path(is_night));
+    let rel = variant.animated_apng_path(is_night);
+    let primary_path = assets::resolve_asset_url("/", rel);
+    let fallback_path = assets::join_asset_prefix("/", rel);
     spawn_local(async move {
-        let fetched = browser::fetch_bytes_same_origin(&asset_path).await;
+        let fetched = match browser::fetch_bytes_same_origin(&primary_path).await {
+            Ok(bytes) => Ok(bytes),
+            Err(first_err) if primary_path != fallback_path => {
+                browser::fetch_bytes_same_origin(&fallback_path)
+                    .await
+                    .map_err(|_| first_err)
+            }
+            Err(err) => Err(err),
+        };
         with_host(|h| {
             h.in_flight_apng.remove(&key);
             if fetched.is_ok() {
                 h.loaded_apng.insert(key);
+            } else {
+                h.failed_apng.insert(key);
             }
         });
         if let Ok(bytes) = fetched {

@@ -1189,6 +1189,22 @@ fn dispatch_command(
         AppCommand::SaveTemperatureUnit(unit) => {
             save_temperature_unit(app_files_dir().as_deref(), unit);
         }
+        AppCommand::FetchReleaseInfo => match block_on_immediate(client.release_info()) {
+            Ok(resp) => {
+                handle.update_if(move |s, _| {
+                    s.apply_release_info(resp);
+                    true
+                });
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    s.apply_release_info_failed(msg);
+                    true
+                });
+            }
+        },
         AppCommand::MarkReleaseSeen { version } => {
             if let Ok(resp) = block_on_immediate(client.acknowledge_release(&version)) {
                 handle.update_if(move |s, _| {

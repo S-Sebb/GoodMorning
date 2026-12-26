@@ -3,8 +3,11 @@
 import base64
 import gzip
 import hashlib
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
+
+_HASHED_ASSET_RE = re.compile(r"^/assets/[a-f0-9]{64}/(.+)$")
 
 # One tab icon on every page, made from the default secretary portrait (assets/app_icons.py).
 ICON_TYPES = {f"icons/app-{size}.png": "image/png" for size in ("32", "192")}
@@ -287,5 +290,9 @@ class Resources:
         return text
 
     def alias(self, path):
-        url = self.urls.get(path.lstrip("/"))
+        name = path.lstrip("/")
+        match = _HASHED_ASSET_RE.fullmatch(path)
+        if match:
+            name = match[1]
+        url = self.urls.get(name)
         return self.paths.get(url)
