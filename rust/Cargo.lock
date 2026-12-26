@@ -67,6 +67,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gm_ui"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -405,6 +413,7 @@ dependencies = [
  "rune-objc",
  "rune-svg",
  "rune-vector",
+ "rune-webp",
  "rune-win32",
  "wasm-bindgen",
 ]
@@ -817,6 +826,11 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-webp"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
 
 [[package]]
 name = "rune-wgsl"

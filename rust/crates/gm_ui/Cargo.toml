@@ -1,0 +1,56 @@
+[package]
+name = "gm_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GoodMorning Rune theme system, tactile Soft/Pixel widgets, spring motion, asset registry, and headless test harness"
+
+[features]
+default = ["embedded-assets", "headless"]
+# Embed GoodMorning WOFF2 fonts, desk APNG, WebP clouds, pixel icons, and SVGs for hermetic
+# headless tests and gallery renders. Disabled on lean `wasm32` and `android` builds.
+embedded-assets = []
+# Enable the headless visual & AccessKit test harness (`gm_ui::testing`) on host platforms.
+# Excluded cleanly under `--no-default-features` for lean runtime builds.
+headless = ["rune/headless", "rune/devtools"]
+# Enable `rune/tooling` for `examples/design_gallery.rs` offscreen PNG showcase renders.
+tooling = ["headless", "rune/tooling"]
+
+[dependencies]
+rune = { workspace = true, features = [
+    "full-runtime",
+    "a11y-tree",
+    "text-full",
+    "text-edit",
+    "woff2",
+    "cpu-boot",
+    "partial-damage",
+    "retained-paint",
+    "uber-shaders",
+    "layer-effects",
+    "png",
+    "webp",
+    "animated",
+    "svg",
+    "json",
+] }
+rune-kit = { workspace = true, features = ["markdown"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { workspace = true, features = ["web-browser"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = [
+    "accessibility",
+    "embedded-sans",
+    "wgsl-compiler",
+] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_arch = "wasm32"))))'.dependencies]
+rune = { workspace = true, features = ["x11"] }
+
+[[example]]
+name = "design_gallery"
+path = "examples/design_gallery.rs"
+required-features = ["tooling"]

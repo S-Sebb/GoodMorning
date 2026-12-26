@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gm_core",
     "crates/gm_spike",
+    "crates/gm_ui",
 ]
 
 [workspace.package]
