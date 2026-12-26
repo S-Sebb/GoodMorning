@@ -23,7 +23,10 @@ use gm_ui::widgets::{
     attach_notched_frame, portrait_avatar,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, ImageFilter, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
+use rune::{
+    Color, Cursor, El, ImageFilter, LineCap, Shape, SurfaceFit, TextEdit, Tx, canvas_with, col, el,
+    row, spacer, text,
+};
 use rune_kit::{Markdown, MarkdownStyle};
 
 use crate::cards::{
@@ -77,6 +80,181 @@ pub struct TranscriptProps<'a> {
     pub locale: Locale,
     pub theme: &'a Theme,
     pub assets: Option<&'a AssetRegistry>,
+}
+
+/// Styling parameters for [`speech_bubble_frame`], rendering a left-pointing secretary speech
+/// bubble whose tail aligns cleanly with the center-upper side of the adjacent portrait avatar.
+#[derive(Clone, Copy)]
+pub(crate) struct SpeechBubbleStyle {
+    pub fill: Color,
+    pub border: Color,
+    pub border_width: f32,
+    pub padding: f32,
+    pub compact: bool,
+}
+
+/// Renders a secretary speech bubble (text message or interactive card) with a crisp left-pointing
+/// tail that fuses seamlessly into the left bubble wall:
+/// - **Soft style:** Smoothly curved vector speech-bubble tail matching exact `fill` and `border`
+///   stroke with zero seam across the left border.
+/// - **Pixel style:** Stepped pixel-art RPG dialogue tail aligned to `theme.pixel_unit`, cleanly
+///   bridging across `attach_notched_frame`'s left `outline` and `bevel_high`.
+pub(crate) fn speech_bubble_frame(key: &str, style: SpeechBubbleStyle, t: &Theme, body: El) -> El {
+    let fill = style.fill;
+    let border = style.border;
+    let bw = style.border_width.max(1.0);
+
+    match t.style {
+        StyleKind::Soft => {
+            let tail_w: f32 = if style.compact { 7.0 } else { 8.0 };
+            let tail_top: f32 = if style.compact { 10.0 } else { 12.0 };
+            let corners = if style.compact {
+                [10.0, 16.0, 16.0, 12.0]
+            } else {
+                [12.0, 18.0, 18.0, 14.0]
+            };
+
+            let body_card = el()
+                .key("speech-body")
+                .w_full()
+                .min_w(0.0)
+                .padding(style.padding)
+                .fill(fill)
+                .border(bw, border)
+                .corners(corners)
+                .child(body);
+
+            let canvas_w = tail_w + bw + 3.5;
+            let tail = canvas_with(move |_, _| {
+                // `body_card` sits at x = tail_w; its inset border spans [tail_w, tail_w + bw]
+                // with centerline at `x_line`. Fill overlaps safely past the inner border edge
+                // into the bubble interior so there is zero seam at any DPI scale.
+                let x_line = tail_w + bw * 0.5;
+                let x_inner = tail_w + bw + 2.0;
+                let c1x = tail_w * 0.66;
+                let c2x = tail_w * 0.62;
+                let tip_top_x = 1.2;
+                let tip_apex_x = 0.35;
+                let tip_bot_x = 1.3;
+
+                let stroke_d = format!(
+                    "M {x_line:.2} 2.0 Q {c1x:.2} 5.2 {tip_top_x:.2} 6.8 Q {tip_apex_x:.2} 7.35 {tip_bot_x:.2} 8.0 Q {c2x:.2} 10.6 {x_line:.2} 13.5"
+                );
+                let fill_d = format!(
+                    "M {x_inner:.2} 2.0 L {x_line:.2} 2.0 Q {c1x:.2} 5.2 {tip_top_x:.2} 6.8 Q {tip_apex_x:.2} 7.35 {tip_bot_x:.2} 8.0 Q {c2x:.2} 10.6 {x_line:.2} 13.5 L {x_inner:.2} 13.5 Z"
+                );
+
+                Shape::with_capacity(4)
+                    .fill_svg(&fill_d, fill)
+                    .stroke_svg(&stroke_d, bw, LineCap::Round, border)
+            })
+            .key("speech-tail")
+            .a11y_hidden()
+            .pin(Some(0.0), Some(tail_top), None, None)
+            .size(canvas_w, 16.0);
+
+            el().key(key)
+                .w_full()
+                .min_w(0.0)
+                .pl(tail_w)
+                .child(body_card)
+                .child(tail)
+        }
+        StyleKind::Pixel => {
+            let px = t.pixel_unit.max(1.0);
+            let steps: f32 = if style.compact { 3.0 } else { 4.0 };
+            let tail_w = steps * px;
+            let tail_top = 5.0 * px;
+            let outline = t.outline;
+
+            let body_card = attach_notched_frame(
+                el().key("speech-body")
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(style.padding + px),
+                fill,
+                t.bevel_high,
+                t.bevel_low,
+                outline,
+                t.drop_shadow,
+                px,
+                false,
+            )
+            .child(body);
+
+            let canvas_w = (steps + 3.0) * px;
+            let canvas_h = (steps * 2.0 + 1.0) * px;
+            let tail = canvas_with(move |_, _| {
+                // `body_card` sits at x = steps*px: `px-out-l` is at [steps*px..(steps+1)*px] and
+                // `px-hi-l` is at [(steps+1)*px..(steps+2)*px]. Erase both across the mouth rows
+                // and step the crisp RPG pixel beak out to the left tip at (0, steps*px).
+                let mouth_h = (steps * 2.0 - 1.0) * px;
+                let mut s =
+                    Shape::with_capacity(14).rect([steps * px, px, 2.5 * px, mouth_h], fill);
+                let step_count = steps as i32;
+                for i in 1..step_count {
+                    let f = i as f32;
+                    let col_x = (steps - f) * px;
+                    let row_y = (f + 1.0) * px;
+                    let col_h = ((step_count - i) * 2 - 1) as f32 * px;
+                    s = s.rect([col_x, row_y, px, col_h], fill);
+                }
+                for i in 0..step_count {
+                    let f = i as f32;
+                    let col_x = f * px;
+                    let top_y = (steps - f) * px;
+                    let bot_y = (steps + f) * px;
+                    s = s.rect([col_x, top_y, px, px], outline);
+                    if i > 0 {
+                        s = s.rect([col_x, bot_y, px, px], outline);
+                    }
+                }
+                s
+            })
+            .key("speech-tail")
+            .a11y_hidden()
+            .pin(Some(0.0), Some(tail_top), None, None)
+            .size(canvas_w, canvas_h);
+
+            el().key(key)
+                .w_full()
+                .min_w(0.0)
+                .pl(tail_w)
+                .child(body_card)
+                .child(tail)
+        }
+    }
+}
+
+/// Pairs the secretary's smiling portrait avatar on the left with a speech-bubble message or
+/// interactive card so the bubble's left-pointing tail emerges directly from the avatar.
+fn secretary_speech_row(
+    chat: &ChatViewState,
+    props: TranscriptProps<'_>,
+    row_key: String,
+    max_w: f32,
+    bubble: El,
+) -> El {
+    let t = props.theme;
+    let l = props.locale;
+    let avatar_sz = if props.compact { 34.0 } else { 40.0 };
+    let gap = if t.is_pixel() {
+        2.0 * t.pixel_unit.max(1.0)
+    } else if props.compact {
+        2.0
+    } else {
+        3.0
+    };
+    row()
+        .key(row_key)
+        .w_full()
+        .min_w(0.0)
+        .gap(gap)
+        .child(
+            el().pt(2.0)
+                .child(secretary_avatar(chat, t, l, props.assets, avatar_sz)),
+        )
+        .child(el().grow(1.0).min_w(0.0).max_w(max_w).child(bubble))
 }
 
 /// Renders the secretary's cropped smiling close-up portrait (`desk-secretary-profile.png` /
@@ -294,27 +472,43 @@ where
             ));
         }
 
-        // 5. Interactive QuestionForm cards
+        let card_max_w = if props.compact { 330.0 } else { 640.0 };
+
+        // 5. Interactive QuestionForm cards (paired with secretary portrait + speech-bubble tail)
         for form in forms {
-            feed = feed.child(question_form_card(
+            let card = question_form_card(
                 chat,
                 detail_chat_id,
                 form,
                 card_props,
                 lens.clone(),
                 emit.clone(),
+            );
+            feed = feed.child(secretary_speech_row(
+                chat,
+                props,
+                format!("{prefix}-form-row-{}", form.id),
+                card_max_w,
+                card,
             ));
         }
 
-        // 6. Interactive PermissionRequest cards
+        // 6. Interactive PermissionRequest cards (paired with secretary portrait + speech-bubble tail)
         for perm in permissions {
-            feed = feed.child(permission_request_card(
+            let card = permission_request_card(
                 chat,
                 detail_chat_id,
                 perm,
                 card_props,
                 lens.clone(),
                 emit.clone(),
+            );
+            feed = feed.child(secretary_speech_row(
+                chat,
+                props,
+                format!("{prefix}-perm-row-{}", perm.id),
+                card_max_w,
+                card,
             ));
         }
     } else if !chat.activities.is_empty() {
@@ -592,7 +786,6 @@ where
 
     // Standalone setting card or action receipt message (`[data-special="action"]` in chat.css)
     if let [ChatMessagePart::ActionChip { receipt, title }] = parts.as_slice() {
-        let avatar_sz = if props.compact { 34.0 } else { 40.0 };
         let card = if receipt.target == "setting" {
             setting_claim_card(
                 chat,
@@ -607,24 +800,26 @@ where
             )
         } else {
             let special = action_receipt_special_color(receipt, t);
-            special_card_frame(
+            speech_bubble_frame(
                 &format!("{prefix}-action-{}", msg.id),
-                special,
-                if props.compact { 10.0 } else { 12.0 },
+                SpeechBubbleStyle {
+                    fill: special_card_bg(t, special),
+                    border: special_card_border(t, special),
+                    border_width: 1.25,
+                    padding: if props.compact { 10.0 } else { 12.0 },
+                    compact: props.compact,
+                },
                 t,
                 render_action_receipt(receipt, title, props.assets, t, l),
             )
         };
-        return row()
-            .key(format!("{prefix}-msg-{}", msg.id))
-            .w_full()
-            .min_w(0.0)
-            .gap(if props.compact { 8.0 } else { 10.0 })
-            .child(
-                el().pt(4.0)
-                    .child(secretary_avatar(chat, t, l, props.assets, avatar_sz)),
-            )
-            .child(el().grow(1.0).min_w(0.0).max_w(460.0).child(card));
+        return secretary_speech_row(
+            chat,
+            props,
+            format!("{prefix}-msg-{}", msg.id),
+            if props.compact { 330.0 } else { 460.0 },
+            card,
+        );
     }
 
     let mut content = col().key("msg-content").w_full().min_w(0.0).gap(8.0);
@@ -700,45 +895,37 @@ where
         (t.chat.bubble, t.chat.bubble_line)
     };
 
-    let soft_corners = if is_user {
-        if props.compact {
+    if is_user {
+        let user_corners = if props.compact {
             [18.0, 18.0, 5.0, 18.0]
         } else {
             [20.0, 20.0, 6.0, 20.0]
-        }
-    } else if props.compact {
-        [18.0, 18.0, 18.0, 5.0]
-    } else {
-        [20.0, 20.0, 20.0, 6.0]
-    };
-
-    let bubble = match t.style {
-        StyleKind::Soft => el()
-            .key("msg-bubble")
-            .w_full()
-            .min_w(0.0)
-            .padding(bubble_pad)
-            .fill(bg)
-            .border(1.0, border_c)
-            .corners(soft_corners)
-            .child(content),
-        StyleKind::Pixel => attach_notched_frame(
-            el().key("msg-bubble")
+        };
+        let bubble = match t.style {
+            StyleKind::Soft => el()
+                .key("msg-bubble")
                 .w_full()
                 .min_w(0.0)
-                .padding(bubble_pad + t.pixel_unit),
-            bg,
-            t.bevel_high,
-            t.bevel_low,
-            t.outline,
-            t.drop_shadow,
-            t.pixel_unit,
-            false,
-        )
-        .child(content),
-    };
-
-    if is_user {
+                .padding(bubble_pad)
+                .fill(bg)
+                .border(1.0, border_c)
+                .corners(user_corners)
+                .child(content),
+            StyleKind::Pixel => attach_notched_frame(
+                el().key("msg-bubble")
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(bubble_pad + t.pixel_unit),
+                bg,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            )
+            .child(content),
+        };
         row()
             .key(format!("{prefix}-msg-{}", msg.id))
             .w_full()
@@ -751,22 +938,25 @@ where
                     .child(bubble),
             )
     } else {
-        let avatar_sz = if props.compact { 34.0 } else { 40.0 };
-        row()
-            .key(format!("{prefix}-msg-{}", msg.id))
-            .w_full()
-            .min_w(0.0)
-            .gap(if props.compact { 8.0 } else { 10.0 })
-            .child(
-                el().pt(4.0)
-                    .child(secretary_avatar(chat, t, l, props.assets, avatar_sz)),
-            )
-            .child(
-                el().grow(1.0)
-                    .min_w(0.0)
-                    .max_w(if props.compact { 330.0 } else { 640.0 })
-                    .child(bubble),
-            )
+        let bubble = speech_bubble_frame(
+            "msg-bubble",
+            SpeechBubbleStyle {
+                fill: bg,
+                border: border_c,
+                border_width: if special_accent.is_some() { 1.25 } else { 1.0 },
+                padding: bubble_pad,
+                compact: props.compact,
+            },
+            t,
+            content,
+        );
+        secretary_speech_row(
+            chat,
+            props,
+            format!("{prefix}-msg-{}", msg.id),
+            if props.compact { 330.0 } else { 640.0 },
+            bubble,
+        )
     }
 }
 

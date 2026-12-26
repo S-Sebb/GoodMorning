@@ -30,6 +30,7 @@ use serde_json::Value;
 use crate::state::{
     ChatAction, ChatViewState, FormDraft, SettingClaimStatus, is_single_select, is_supported_field,
 };
+use crate::transcript::{SpeechBubbleStyle, speech_bubble_frame};
 use crate::{
     format_iso_date_friendly, special_card_bg, special_card_border, special_icon_bg,
     special_label_ink, tr, tr_args,
@@ -313,10 +314,15 @@ where
             .child(submit_btn),
     );
 
-    special_card_frame(
+    speech_bubble_frame(
         &format!("{prefix}-q-{req_id}"),
-        special,
-        if props.compact { 12.0 } else { 15.0 },
+        SpeechBubbleStyle {
+            fill: special_card_bg(t, special),
+            border: special_card_border(t, special),
+            border_width: 1.25,
+            padding: if props.compact { 12.0 } else { 15.0 },
+            compact: props.compact,
+        },
         t,
         body,
     )
@@ -1005,10 +1011,15 @@ where
 
     body = body.child(actions);
 
-    special_card_frame(
+    speech_bubble_frame(
         &format!("{prefix}-perm-{req_id}"),
-        special,
-        if props.compact { 12.0 } else { 15.0 },
+        SpeechBubbleStyle {
+            fill: special_card_bg(t, special),
+            border: special_card_border(t, special),
+            border_width: 1.25,
+            padding: if props.compact { 12.0 } else { 15.0 },
+            compact: props.compact,
+        },
         t,
         body,
     )
@@ -1194,7 +1205,18 @@ where
         }
     }
 
-    special_card_frame(&format!("{prefix}-setting-{seq}"), special, 12.0, t, body)
+    speech_bubble_frame(
+        &format!("{prefix}-setting-{seq}"),
+        SpeechBubbleStyle {
+            fill: special_card_bg(t, special),
+            border: special_card_border(t, special),
+            border_width: 1.25,
+            padding: if props.compact { 10.0 } else { 12.0 },
+            compact: props.compact,
+        },
+        t,
+        body,
+    )
 }
 
 fn format_setting_title(receipt: &ChatActionReceipt, fallback: &str, locale: Locale) -> String {
