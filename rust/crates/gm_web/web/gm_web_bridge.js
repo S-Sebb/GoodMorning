@@ -69,7 +69,16 @@ if ('serviceWorker' in navigator) {
 const banner = document.getElementById('gm-fatal-banner');
 function showFatalBanner(message) {
   if (!banner) return;
-  banner.textContent = message;
+  banner.textContent = '';
+  const text = document.createElement('span');
+  text.textContent = `${message} `;
+  const link = document.createElement('a');
+  const fallbackUrl = new URL(window.location.href);
+  fallbackUrl.searchParams.set('ui', 'legacy');
+  link.href = `${fallbackUrl.pathname}${fallbackUrl.search}${fallbackUrl.hash}`;
+  link.textContent = 'Open classic HTML view';
+  banner.appendChild(text);
+  banner.appendChild(link);
   banner.hidden = false;
 }
 

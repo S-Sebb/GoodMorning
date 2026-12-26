@@ -2,8 +2,8 @@
 
 - **Issue:** #504 (Migrate UI to Rust + Rune everywhere appropriate)
 - **Baseline reference:** [`benchmarks/baseline-before.md`](baseline-before.md) (browser-measured on synthetic `readme_demo` saved briefing)
-- **Spike crate:** [`rust/crates/gm_spike/`](../rust/crates/gm_spike/)
-- **Web staging script:** [`rust/scripts/stage_web_spike.py`](../rust/scripts/stage_web_spike.py)
+- **Spike crate:** `rust/crates/gm_spike/` *(retired and removed in Phase 5 after `gm_app`/`gm_web`/`gm_android` replaced it)*
+- **Web staging script:** `rust/scripts/stage_web_spike.py` *(retired in Phase 5; superseded by [`rust/scripts/build_web_app.py`](../rust/scripts/build_web_app.py))*
 - **Measured on:** `x86_64-unknown-linux-gnu` build host, Android NDK `28.2.13676358` (`minSdk 26` / `aarch64-linux-android26-clang`), headless Chromium (`Playwright 1.65.3`)
 
 ---

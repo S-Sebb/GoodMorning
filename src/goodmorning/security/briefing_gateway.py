@@ -350,6 +350,9 @@ class Gateway:
             else:
                 forwarded["Content-Type"] = "application/json"
         # Never forward cookies, user-provided proxy headers or credentials.
+        ui_pref = rune_app.parse_ui_cookie(headers.get("Cookie", ""))
+        if ui_pref is not None:
+            forwarded[rune_app.UI_PREF_HEADER] = ui_pref
         if headers.get("If-None-Match"):
             forwarded["If-None-Match"] = headers["If-None-Match"][:256]
         if method in ("GET", "HEAD") and headers.get("Accept"):
@@ -2948,6 +2951,7 @@ def handler_for(gateway):
             etag=None,
             language_cookie=None,
             color_cookie=None,
+            ui_cookie=None,
             app_cookie=None,
             link_cookie=None,
             resource=None,
@@ -3063,6 +3067,11 @@ def handler_for(gateway):
                     + value
                     + "; Path=/; Secure; SameSite=Lax; Max-Age=31536000"
                     + domain,
+                )
+            if ui_cookie is not None:
+                self.send_header(
+                    "Set-Cookie",
+                    rune_app.ui_cookie_header(ui_cookie, secure=True),
                 )
             if app_cookie is not None:
                 # Which app build shows this site, so the page can offer the app's own updates.
@@ -3751,6 +3760,15 @@ def handler_for(gateway):
                 )
                 if status >= 500 and PAGE_ROUTES.fullmatch(path):
                     return self.unavailable(session, host)
+                explicit_ui = (
+                    rune_app.parse_ui_query(urlsplit(self.path).query)
+                    if (
+                        PAGE_ROUTES.fullmatch(path)
+                        and not path.startswith("/offline/")
+                        and 200 <= status < 400
+                    )
+                    else None
+                )
                 mime = headers.get("Content-Type", "application/json")
                 if mime.startswith("text/html") and any(
                     k.lower() == rune_app.RUNE_SHELL_HEADER.lower() and v == "1"
@@ -3770,6 +3788,7 @@ def handler_for(gateway):
                         mime,
                         cache="no-store",
                         csp=rune_app.RUNE_SHELL_CSP,
+                        ui_cookie=explicit_ui,
                     )
                 if mime.startswith("text/html"):
                     cache_key = (
@@ -3785,7 +3804,7 @@ def handler_for(gateway):
                     with gateway.html_lock:
                         cached = gateway.html_cache.get(cache_key)
                     if cached is not None:
-                        return self.respond(cached, status, mime)
+                        return self.respond(cached, status, mime, ui_cookie=explicit_ui)
                     # Replace backend-wide CSRF with the authenticated session's CSRF.
                     text = data.decode()
                     text = re.sub(
@@ -3833,6 +3852,7 @@ def handler_for(gateway):
                     if static
                     else "no-store",
                     etag=headers.get("ETag") if static else None,
+                    ui_cookie=explicit_ui if mime.startswith("text/html") else None,
                     vary=headers.get("Vary"),
                 )
             except Limited as error:

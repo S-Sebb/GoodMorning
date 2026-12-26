@@ -18,31 +18,9 @@ tooling = ["headless", "gm_ui/tooling", "rune/tooling"]
 [dependencies]
 gm_core = { path = "../gm_core" }
 gm_ui = { path = "../gm_ui", default-features = false }
-rune = { workspace = true, features = [
-    "full-runtime",
-    "a11y-tree",
-    "text-full",
-    "text-edit",
-    "png",
-    "animated",
-    "svg",
-] }
+rune = { workspace = true }
 rune-kit = { workspace = true, features = ["markdown"] }
 serde_json = { workspace = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-rune = { workspace = true, features = ["web-browser"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rune = { workspace = true, features = [
-    "accessibility",
-    "embedded-sans",
-    "webp",
-    "wgsl-compiler",
-] }
-
-[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_arch = "wasm32"))))'.dependencies]
-rune = { workspace = true, features = ["x11"] }
 
 [[example]]
 name = "briefing_preview"

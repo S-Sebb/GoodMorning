@@ -2317,6 +2317,14 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             if extra_headers:
                 for header_name, header_val in extra_headers.items():
                     self.send_header(header_name, header_val)
+            pending_ui_cookie = getattr(self, "_pending_ui_cookie", None)
+            if (
+                pending_ui_cookie
+                and content_type.startswith("text/html")
+                and 200 <= status < 400
+            ):
+                self.send_header("Set-Cookie", pending_ui_cookie)
+                self._pending_ui_cookie = None
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Referrer-Policy",
@@ -2387,12 +2395,34 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         else "no-cache",
                     )
                 is_offline = path.startswith("/offline/")
-                if (
-                    rune_app.RUNE_PAGE_ROUTES.fullmatch(path)
-                    and rune_app.wants_rune_ui(parsed.query, is_offline=is_offline)
-                    and not (
-                        is_offline and ui_json.wants_json(parsed.query, self.headers)
+                explicit_ui = (
+                    rune_app.parse_ui_query(parsed.query)
+                    if rune_app.RUNE_PAGE_ROUTES.fullmatch(path) and not is_offline
+                    else None
+                )
+                self._pending_ui_cookie = (
+                    rune_app.ui_cookie_header(
+                        explicit_ui,
+                        secure=self.headers.get("X-Forwarded-Proto", "").lower()
+                        == "https",
                     )
+                    if explicit_ui is not None and not gateway_key
+                    else None
+                )
+                ui_cookie = (
+                    rune_app.normalize_ui_mode(
+                        self.headers.get(rune_app.UI_PREF_HEADER, "")
+                    )
+                    if gateway_key
+                    else rune_app.parse_ui_cookie(self.headers.get("Cookie", ""))
+                )
+                if rune_app.wants_rune_ui(
+                    path,
+                    parsed.query,
+                    is_offline=is_offline,
+                    cookie_value=ui_cookie,
+                ) and not (
+                    is_offline and ui_json.wants_json(parsed.query, self.headers)
                 ):
                     return self.respond(
                         rune_app.render_shell(

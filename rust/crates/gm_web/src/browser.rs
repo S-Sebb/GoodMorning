@@ -259,14 +259,7 @@ pub fn set_timeout(delay_ms: i32, callback: impl FnOnce() + 'static) {
 /// Validates a same-origin static asset path and fetches its raw bytes (used for pure-Rust
 /// scaled APNG decoding via `ImageCache::load_scaled_with_limits`).
 pub async fn fetch_bytes_same_origin(path: &str) -> Result<Vec<u8>, String> {
-    if path.is_empty()
-        || !path.starts_with('/')
-        || path.starts_with("//")
-        || path.contains("://")
-        || path.contains("..")
-        || path.contains('\r')
-        || path.contains('\n')
-    {
+    if !gm_ui::assets::is_safe_same_origin_asset_url(path) {
         return Err(format!("Refused invalid asset path: {path}"));
     }
     let window = web_sys::window().ok_or_else(|| "No browser Window available".to_string())?;

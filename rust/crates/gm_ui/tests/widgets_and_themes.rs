@@ -1,7 +1,7 @@
 //! Comprehensive headless UI, interaction, modal trap, entrance animation, theme, asset, and
 //! reduced-motion test suite for `gm_ui` (Phase 2B).
 
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon, SecretaryAvatar, SvgIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon, SecretaryAvatar};
 use gm_ui::testing::{HarnessConfig, PixelRect, UiTestHarness, assert_region_pixels_differ};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -835,7 +835,7 @@ fn asset_registry_decodes_54f_apng_webp_clouds_all_scenes_svg_and_nearest_icons(
     assert!(icon_sz[0] > 0 && icon_sz[1] > 0);
 
     let svg_sz = reg
-        .svg_icon(SvgIcon::Morning)
+        .desk_icon(DeskIcon::Morning)
         .size()
         .expect("SVG icon decoded");
     assert!(svg_sz[0] > 0 && svg_sz[1] > 0);

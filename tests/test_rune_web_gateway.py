@@ -99,6 +99,7 @@ class RuneWebGatewayTests(GatewayFixture):
         ) = _create_fake_rune_dist(self.dist_root)
         env_patch = patch.dict(os.environ, {"GM_RUNE_APP_DIR": str(self.dist_root)})
         env_patch.start()
+        os.environ.pop("GM_UI", None)
         self.addCleanup(env_patch.stop)
 
     def test_unauthenticated_and_temporary_password_cannot_read_rune_app_assets(self):
@@ -206,7 +207,8 @@ class RuneWebGatewayTests(GatewayFixture):
             encoding="utf-8",
         )
 
-        status, headers, body = self.request("/?ui=rune")
+        # Default `/` (no `?ui=rune` query!) serves Rune shell when dist is staged on disk.
+        status, headers, body = self.request("/")
         self.assertEqual(status, 200)
         self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
         self.assertEqual(headers["Content-Security-Policy"], rune_app.RUNE_SHELL_CSP)
@@ -215,7 +217,350 @@ class RuneWebGatewayTests(GatewayFixture):
         self.assertIn(f'name="briefing-csrf" content="{self.csrf}"', html_text)
         self.assertIn('name="gm-default-route" content="/gm"', html_text)
 
-    def test_offline_route_stays_legacy_html_under_gm_ui_rune_unless_explicit_query(
+        # Explicit `?ui=legacy` escape hatch falls back to legacy HTML and sets sticky cookie.
+        status, headers, body = self.request("/?ui=legacy")
+        self.assertEqual(status, 200)
+        self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
+        self.assertNotEqual(
+            headers.get("Content-Security-Policy"), rune_app.RUNE_SHELL_CSP
+        )
+        self.assertNotIn(b"Rune shell", body)
+        set_cookie = headers.get("Set-Cookie", "")
+        self.assertIn("GoodMorningUI=legacy", set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("Secure", set_cookie)
+        self.assertIn("SameSite=Lax", set_cookie)
+
+        # Follow-up navigation with sticky `GoodMorningUI=legacy` cookie stays on legacy HTML.
+        sticky_headers = {"Cookie": f"{self.cookie}; GoodMorningUI=legacy"}
+        for next_path in ("/gn", "/schedule"):
+            status, headers, body = self.request(next_path, headers=sticky_headers)
+            self.assertEqual(status, 200)
+            self.assertNotIn(b"Rune shell", body)
+
+        # Explicit `?ui=rune` returns immediately to Rune and clears the sticky cookie.
+        status, headers, body = self.request("/?ui=rune", headers=sticky_headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn(rune_app.RUNE_SHELL_HEADER, headers)
+        self.assertEqual(headers["Content-Security-Policy"], rune_app.RUNE_SHELL_CSP)
+        clear_cookie = headers.get("Set-Cookie", "")
+        self.assertIn("GoodMorningUI=;", clear_cookie)
+        self.assertIn("Max-Age=0", clear_cookie)
+
+    def test_briefing_runtime_forwards_validated_gm_ui_and_rune_app_dir(self):
+        from goodmorning.security import briefing_runtime
+
+        forwarded = briefing_runtime.forwarded_ui_env(
+            {
+                "GM_UI": " LEGACY ",
+                "GM_RUNE_APP_DIR": str(self.dist_root),
+                "UNRELATED_SECRET": "drop-me",
+            }
+        )
+        self.assertEqual(
+            forwarded,
+            {"GM_UI": "legacy", "GM_RUNE_APP_DIR": str(self.dist_root)},
+        )
+        # Invalid GM_UI values are dropped rather than forwarded.
+        self.assertEqual(
+            briefing_runtime.forwarded_ui_env({"GM_UI": "evil-mode"}),
+            {},
+        )
+
+        # Viewer running with the forwarded `GM_UI=legacy` serves legacy HTML even with dist staged.
+        runtime = self.root / "runtime-env-check"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime, now=lambda: datetime(2026, 10, 13, 10, 0, tzinfo=UTC))
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        with patch.dict(os.environ, forwarded, clear=False):
+            with urlopen(base + "/gm") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
+
+    def test_sticky_ui_cookie_precedence_and_standalone_server_roundtrip(self):
+        from urllib.request import Request
+
+        # Strict precedence: ?ui=... > GM_UI env > GoodMorningUI cookie > default.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GM_UI", None)
+            self.assertFalse(rune_app.wants_rune_ui("/gm", "", cookie_value="legacy"))
+            self.assertTrue(
+                rune_app.wants_rune_ui("/gm", "ui=rune", cookie_value="legacy")
+            )
+        with patch.dict(os.environ, {"GM_UI": "rune"}):
+            self.assertTrue(rune_app.wants_rune_ui("/gm", "", cookie_value="legacy"))
+            self.assertFalse(
+                rune_app.wants_rune_ui("/gm", "ui=legacy", cookie_value="rune")
+            )
+        with patch.dict(os.environ, {"GM_UI": "legacy"}):
+            self.assertFalse(rune_app.wants_rune_ui("/gm", "", cookie_value="rune"))
+            self.assertTrue(
+                rune_app.wants_rune_ui("/gm", "ui=rune", cookie_value="legacy")
+            )
+
+        # Standalone server sets GoodMorningUI=legacy on `?ui=legacy`, respects it on `/schedule`,
+        # and clears it on `?ui=rune`.
+        runtime = self.root / "sticky-local"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime, now=lambda: datetime(2026, 10, 13, 10, 0, tzinfo=UTC))
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        with urlopen(base + "/gm?ui=legacy") as resp:
+            self.assertNotIn(b"Rune shell", resp.read())
+            self.assertIn("GoodMorningUI=legacy", resp.headers.get("Set-Cookie", ""))
+
+        req = Request(base + "/schedule", headers={"Cookie": "GoodMorningUI=legacy"})
+        with urlopen(req) as resp:
+            self.assertNotIn(b"Rune shell", resp.read())
+
+        req = Request(
+            base + "/schedule?ui=rune", headers={"Cookie": "GoodMorningUI=legacy"}
+        )
+        with urlopen(req) as resp:
+            self.assertIn(b"Rune shell", resp.read())
+            cleared = resp.headers.get("Set-Cookie", "")
+            self.assertIn("GoodMorningUI=;", cleared)
+            self.assertIn("Max-Age=0", cleared)
+
+    def test_service_worker_rune_cache_handles_storage_errors_and_out_of_order_hashes(
+        self,
+    ):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is required for sw.js sandbox test")
+        sw_path = Path(__file__).resolve().parents[1] / "assets" / "web" / "sw.js"
+        script = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+
+const swCode = fs.readFileSync(process.argv[1], 'utf8');
+
+function runHarness(opts = {}) {
+  const listeners = {};
+  const stores = new Map();
+  let fetchCount = 0;
+
+  function makeStore(name) {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const map = stores.get(name);
+    return {
+      async match(req) {
+        if (opts.throwOnMatch) throw new Error('QuotaExceededError');
+        const key = typeof req === 'string' ? req : req.url;
+        return map.get(key) || undefined;
+      },
+      async put(req, resp) {
+        if (opts.throwOnPut) throw new Error('QuotaExceededError');
+        const key = typeof req === 'string' ? req : req.url;
+        map.set(key, resp);
+      },
+      async keys() {
+        return [...map.keys()].map((url) => ({ url }));
+      },
+      async delete(req) {
+        const key = typeof req === 'string' ? req : req.url;
+        return map.delete(key);
+      },
+    };
+  }
+
+  const caches = {
+    async open(name) {
+      if (opts.throwOnOpen) throw new Error('SecurityError');
+      return makeStore(name);
+    },
+    async keys() { return [...stores.keys()]; },
+    async delete(name) { return stores.delete(name); },
+  };
+
+  function makeResp(url, body, { status = 200, type = 'basic', redirected = false, cc = 'public, max-age=31536000, immutable' } = {}) {
+    return {
+      url,
+      status,
+      ok: status >= 200 && status < 300,
+      type,
+      redirected,
+      headers: { get: (k) => (k.toLowerCase() === 'cache-control' ? cc : null) },
+      body,
+      clone() { return makeResp(url, body, { status, type, redirected, cc }); },
+    };
+  }
+
+  const sandbox = {
+    URL,
+    Promise,
+    Set,
+    Map,
+    Response: { error: () => ({ status: 0, ok: false }) },
+    caches,
+    location: { origin: 'https://gm.example.test' },
+    self: null,
+    clients: { claim: async () => {}, matchAll: async () => [] },
+    setTimeout,
+    clearTimeout,
+    fetch: async (req) => {
+      fetchCount++;
+      const url = typeof req === 'string' ? req : req.url;
+      if (opts.customFetch) return opts.customFetch(url, makeResp);
+      return makeResp(url, `net:${url}`);
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.addEventListener = (type, fn) => { listeners[type] = fn; };
+  vm.runInNewContext(swCode, sandbox);
+
+  async function dispatchFetch(pathname) {
+    const url = 'https://gm.example.test' + pathname;
+    let responded = null;
+    const waits = [];
+    listeners.fetch({
+      request: { method: 'GET', url, mode: 'cors', destination: '' },
+      respondWith: (p) => { responded = p; },
+      waitUntil: (p) => { waits.push(p); },
+    });
+    const resp = responded ? await responded : null;
+    await Promise.all(waits);
+    return resp;
+  }
+
+  return { dispatchFetch, stores, getFetchCount: () => fetchCount };
+}
+
+(async () => {
+  // 1. Storage failure fallback (caches.open throws): still returns network response cleanly.
+  const broken = runHarness({ throwOnOpen: true });
+  const r0 = await broken.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
+  assert.equal(r0.status, 200);
+  assert.equal(broken.getFetchCount(), 1);
+
+  // 2. Out-of-order late response from older tab H1 must NEVER evict newer bundle H2;
+  //    loading H3 prunes H1 while retaining {H2, H3}; pre-existing disk hash H0 is pruned on H1.
+  const h = runHarness();
+  const cacheMap = new Map();
+  h.stores.set('rune-app-v1', cacheMap);
+  cacheMap.set('https://gm.example.test/rune-app/0000000000000000/old.wasm', { status: 200 });
+
+  await h.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
+  assert.ok(!cacheMap.has('https://gm.example.test/rune-app/0000000000000000/old.wasm'), 'H0 pruned');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 cached');
+
+  // Repeat H1 fetch is cache-first (no extra network fetch).
+  const beforeHit = h.getFetchCount();
+  await h.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
+  assert.equal(h.getFetchCount(), beforeHit);
+
+  // New tab loads H2 -> keeps {H1, H2}.
+  await h.dispatchFetch('/rune-app/2222222222222222/gm_web_bg.wasm');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'));
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'));
+
+  // Late response from old tab H1 arrives after H2 -> MUST NOT evict H2!
+  await h.dispatchFetch('/rune-app/1111111111111111/media/late.png');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 preserved');
+
+  // Deploy 3 (H3) arrives -> prunes oldest H1, retains {H2, H3}.
+  await h.dispatchFetch('/rune-app/3333333333333333/gm_web_bg.wasm');
+  assert.ok(!cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 pruned on H3');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 retained');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/3333333333333333/gm_web_bg.wasm'), 'H3 cached');
+
+  // Redirected / non-immutable responses are never cached.
+  const redir = runHarness({
+    customFetch: (url, makeResp) => makeResp('https://gm.example.test/login', 'login', { redirected: true }),
+  });
+  await redir.dispatchFetch('/rune-app/4444444444444444/gm_web_bg.wasm');
+  assert.equal((redir.stores.get('rune-app-v1') || new Map()).size, 0);
+})();
+"""
+        proc = subprocess.run(
+            [node, "-e", script, str(sw_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_default_rune_cutover_escape_hatches_and_missing_dist_fallback(self):
+        # 1. When dist is staged on disk, Rune is the default across all page routes.
+        default_routes = (
+            "/",
+            "/index.html",
+            "/gm",
+            "/gn",
+            "/d/2026-10-13/gm",
+            "/d/2026-10-13/gn",
+            "/schedule",
+            "/chat",
+            "/letters",
+            "/letters/2026-10-12",
+            "/about-me",
+            "/initialize",
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GM_UI", None)
+            self.assertTrue(rune_app.dist_available())
+            for route in default_routes:
+                self.assertTrue(
+                    rune_app.wants_rune_ui(route, ""),
+                    f"Expected Rune default for {route}",
+                )
+                self.assertFalse(
+                    rune_app.wants_rune_ui(route, "ui=legacy"),
+                    f"Expected ?ui=legacy escape hatch for {route}",
+                )
+                self.assertFalse(
+                    rune_app.wants_rune_ui(route, "ui=html"),
+                    f"Expected ?ui=html escape hatch for {route}",
+                )
+
+            # Non-page routes never route to Rune shell.
+            for non_page in ("/login", "/password", "/api/ui/bootstrap", "/sw.js"):
+                self.assertFalse(rune_app.wants_rune_ui(non_page, ""))
+
+            # Offline snapshots stay self-contained HTML by default unless `?ui=rune` is explicit.
+            for offline_route in ("/offline/gm", "/offline/gn"):
+                self.assertFalse(rune_app.wants_rune_ui(offline_route, ""))
+                self.assertFalse(
+                    rune_app.wants_rune_ui(offline_route, "", is_offline=True)
+                )
+                self.assertTrue(
+                    rune_app.wants_rune_ui(offline_route, "ui=rune", is_offline=True)
+                )
+
+        # 2. `GM_UI=legacy` (and `GM_UI=html`) disable Rune by default while `?ui=rune` overrides it.
+        for legacy_val in ("legacy", "html"):
+            with patch.dict(os.environ, {"GM_UI": legacy_val}):
+                self.assertFalse(rune_app.wants_rune_ui("/gm", ""))
+                self.assertFalse(rune_app.wants_rune_ui("/schedule", ""))
+                self.assertTrue(rune_app.wants_rune_ui("/gm", "ui=rune"))
+
+        # 3. Bare checkout without staged dist falls back gracefully to legacy HTML.
+        missing_dir = self.dist_root / "does-not-exist"
+        with patch.dict(os.environ, {"GM_RUNE_APP_DIR": str(missing_dir)}):
+            os.environ.pop("GM_UI", None)
+            self.assertFalse(rune_app.dist_available())
+            self.assertFalse(rune_app.wants_rune_ui("/gm", ""))
+            self.assertFalse(rune_app.wants_rune_ui("/gm", "ui=rune"))
+
+    def test_server_default_rune_legacy_escape_and_offline_html_default(
         self,
     ):
         runtime = self.root / "local-runtime"
@@ -233,17 +578,39 @@ class RuneWebGatewayTests(GatewayFixture):
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}"
 
-        with patch.dict(os.environ, {"GM_UI": "rune"}):
-            # Regular `/gm` uses Rune shell under GM_UI=rune.
+        # With dist staged and GM_UI unset: `/gm` defaults to Rune, `/gm?ui=legacy` serves HTML,
+        # and `/offline/gm` stays self-contained offline HTML unless `?ui=rune` is passed.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GM_UI", None)
             with urlopen(base + "/gm") as resp:
                 self.assertIn(b"Rune shell", resp.read())
-            # `/offline/gm` stays self-contained legacy HTML under GM_UI=rune.
+            with urlopen(base + "/gm?ui=legacy") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
             with urlopen(base + "/offline/gm") as resp:
-                offline_body = resp.read()
-                self.assertNotIn(b"Rune shell", offline_body)
-            # Explicit `?ui=rune` still opts in.
+                self.assertNotIn(b"Rune shell", resp.read())
             with urlopen(base + "/offline/gm?ui=rune") as resp:
                 self.assertIn(b"Rune shell", resp.read())
+
+        # `GM_UI=legacy` restores legacy HTML on `/gm` without touching `?ui=rune`.
+        with patch.dict(os.environ, {"GM_UI": "legacy"}):
+            with urlopen(base + "/gm") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
+            with urlopen(base + "/gm?ui=rune") as resp:
+                self.assertIn(b"Rune shell", resp.read())
+
+        # Missing dist falls back cleanly to legacy HTML on `/gm`.
+        with (
+            patch.dict(
+                os.environ, {"GM_RUNE_APP_DIR": str(self.dist_root / "missing-dist")}
+            ),
+            urlopen(base + "/gm") as resp,
+        ):
+            self.assertNotIn(b"Rune shell", resp.read())
+
+        # `/offline/gm` still stays legacy HTML under `GM_UI=rune`.
+        with patch.dict(os.environ, {"GM_UI": "rune"}):
+            with urlopen(base + "/offline/gm") as resp:
+                self.assertNotIn(b"Rune shell", resp.read())
 
     def test_gateway_logout_requires_valid_csrf_and_invalidates_session(self):
         self.permanent()
