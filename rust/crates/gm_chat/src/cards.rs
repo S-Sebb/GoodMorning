@@ -17,19 +17,23 @@ use gm_core::chat::{
     ChatActionReceipt, PermissionDecision, PermissionRequest, QuestionField, QuestionForm,
     QuestionOption,
 };
+use gm_ui::assets::{AssetRegistry, DeskIcon, desk_icon_el};
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, FilterPill, SurfaceCard, TactileButton, TactileSwitch,
-    TextInputBox, attach_notched_frame,
+    Badge, BadgeTone, ButtonKind, FilterPill, TactileButton, TactileSwitch, TextInputBox,
+    attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, TextEdit, col, el, row, text};
+use rune::{Color, Cursor, El, TextEdit, col, el, row, text};
 use serde_json::Value;
 
 use crate::state::{
     ChatAction, ChatViewState, FormDraft, SettingClaimStatus, is_single_select, is_supported_field,
 };
-use crate::{format_iso_date_friendly, tr, tr_args};
+use crate::{
+    format_iso_date_friendly, special_card_bg, special_card_border, special_icon_bg,
+    special_label_ink, tr, tr_args,
+};
 
 /// Shared rendering options for dynamic chat cards.
 #[derive(Clone, Copy)]
@@ -39,6 +43,106 @@ pub struct CardProps<'a> {
     pub reduced_motion: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
+    pub assets: Option<&'a AssetRegistry>,
+}
+
+/// Renders a cute pastel-tinted icon tile (`DeskIcon`) matching GoodMorning's `.chat-special-icon`.
+pub(crate) fn special_icon_tile(
+    assets: Option<&AssetRegistry>,
+    icon: DeskIcon,
+    special: Color,
+    t: &Theme,
+    size: f32,
+) -> El {
+    let bg = special_icon_bg(t, special);
+    let border = special_card_border(t, special);
+    let inner = if let Some(reg) = assets {
+        desk_icon_el(reg, icon, (size * 0.66).round())
+    } else {
+        el().size((size * 0.34).round(), (size * 0.34).round())
+            .fill(special)
+            .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+    };
+
+    match t.style {
+        StyleKind::Soft => el()
+            .a11y_hidden()
+            .size(size, size)
+            .center()
+            .fill(bg)
+            .border(1.0, border)
+            .radius(10.0)
+            .child(inner),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            el().a11y_hidden().size(size, size).center(),
+            bg,
+            t.outline,
+            t.pixel_unit,
+        )
+        .child(inner),
+    }
+}
+
+/// Renders GoodMorning's cozy tinted special-card container (`[data-special]` in `chat.css`) with
+/// a pastel wash over `theme.chat.bubble` and a crisp left accent stripe in `special`.
+pub(crate) fn special_card_frame(
+    key: &str,
+    special: Color,
+    padding: f32,
+    t: &Theme,
+    body: El,
+) -> El {
+    let bg = special_card_bg(t, special);
+    let border = special_card_border(t, special);
+    match t.style {
+        StyleKind::Soft => el()
+            .key(key)
+            .w_full()
+            .min_w(0.0)
+            .pl(padding + 5.0)
+            .pr(padding)
+            .py(padding)
+            .fill(bg)
+            .border(1.25, border)
+            .radius(18.0)
+            .clip_rounded(18.0)
+            .child(
+                el().key("special-accent-bar")
+                    .a11y_hidden()
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(4.0)
+                    .fill(special),
+            )
+            .child(body),
+        StyleKind::Pixel => attach_notched_frame(
+            el().key(key)
+                .w_full()
+                .min_w(0.0)
+                .pl(padding + t.pixel_unit + 5.0)
+                .pr(padding + t.pixel_unit)
+                .py(padding + t.pixel_unit),
+            bg,
+            t.bevel_high,
+            t.bevel_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            false,
+        )
+        .child(
+            el().key("special-accent-bar")
+                .a11y_hidden()
+                .pin(
+                    Some(t.pixel_unit),
+                    Some(t.pixel_unit),
+                    None,
+                    Some(t.pixel_unit),
+                )
+                .w(4.0)
+                .fill(special),
+        )
+        .child(body),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -74,19 +178,43 @@ where
         raw_title.to_owned()
     };
 
+    let special = t.chat.special_question;
+    let special_ink = special_label_ink(t, special);
+    let icon = if form.setup.is_some() {
+        DeskIcon::Secretary
+    } else {
+        DeskIcon::Idea
+    };
+
     let mut header = row()
         .key("q-header")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(8.0)
+        .gap(10.0)
+        .child(special_icon_tile(
+            props.assets,
+            icon,
+            special,
+            t,
+            if props.compact { 28.0 } else { 32.0 },
+        ))
         .child(
-            text(heading)
-                .font(t.font_heading(l, if props.compact { 15.0 } else { 16.5 }))
-                .color(t.ink)
+            col()
                 .grow(1.0)
                 .min_w(0.0)
-                .wrap(),
+                .gap(2.0)
+                .child(
+                    text(tr(l, "Question for you"))
+                        .font(t.font_eyebrow(l))
+                        .color(special_ink),
+                )
+                .child(
+                    text(heading)
+                        .font(t.font_display(l, if props.compact { 16.5 } else { 18.5 }))
+                        .color(t.ink)
+                        .wrap(),
+                ),
         );
 
     if form.setup.is_some() {
@@ -185,13 +313,13 @@ where
             .child(submit_btn),
     );
 
-    SurfaceCard::new(t)
-        .key(&format!("{prefix}-q-{req_id}"))
-        .padding(if props.compact { 12.0 } else { 15.0 })
-        .gap(10.0)
-        .accent_bar(t.warm)
-        .build_with(body)
-        .w_full()
+    special_card_frame(
+        &format!("{prefix}-q-{req_id}"),
+        special,
+        if props.compact { 12.0 } else { 15.0 },
+        t,
+        body,
+    )
 }
 
 fn render_question_field<S, L>(
@@ -698,6 +826,20 @@ pub(crate) fn format_permission_resource(raw: &str, locale: Locale) -> (String, 
     }
 }
 
+fn permission_icon(resources: &[String]) -> DeskIcon {
+    for raw in resources {
+        let head = raw.split(" · ").next().unwrap_or(raw).trim();
+        match head {
+            "calendar.sqlite" | "calendar" => return DeskIcon::Schedule,
+            "tasks.sqlite" | "tasks" | "inbox.sqlite" | "inbox" => return DeskIcon::Done,
+            "preferences.json" | "settings.json" => return DeskIcon::Appearance,
+            "memory.md" => return DeskIcon::Letters,
+            _ => {}
+        }
+    }
+    DeskIcon::Secretary
+}
+
 /// Renders an interactive [`PermissionRequest`] card with `Allow once` (primary) and `Decline`
 /// (neutral secondary) buttons emitting [`ChatAction::SubmitPermissionReply`] with
 /// [`PermissionDecision`], disabling both buttons while a reply is in-flight.
@@ -720,20 +862,39 @@ where
     let req_id = perm.id.as_str();
     let submitting = chat.permission_submitting.contains(req_id);
     let perm_error = chat.permission_errors.get(req_id);
+    let special = t.chat.special_answer;
+    let special_ink = special_label_ink(t, special);
+    let icon = permission_icon(&perm.resources);
 
     let header = row()
         .key("perm-header")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(8.0)
+        .gap(10.0)
+        .child(special_icon_tile(
+            props.assets,
+            icon,
+            special,
+            t,
+            if props.compact { 28.0 } else { 32.0 },
+        ))
         .child(
-            text(tr(l, "Permission needed"))
-                .font(t.font_heading(l, if props.compact { 15.0 } else { 16.5 }))
-                .color(t.ink)
+            col()
                 .grow(1.0)
                 .min_w(0.0)
-                .wrap(),
+                .gap(2.0)
+                .child(
+                    text(l.pick("Approval", "确认请求"))
+                        .font(t.font_eyebrow(l))
+                        .color(special_ink),
+                )
+                .child(
+                    text(tr(l, "Permission needed"))
+                        .font(t.font_display(l, if props.compact { 16.5 } else { 18.5 }))
+                        .color(t.ink)
+                        .wrap(),
+                ),
         );
 
     let mut body = col()
@@ -844,13 +1005,27 @@ where
 
     body = body.child(actions);
 
-    SurfaceCard::new(t)
-        .key(&format!("{prefix}-perm-{req_id}"))
-        .padding(if props.compact { 12.0 } else { 15.0 })
-        .gap(10.0)
-        .accent_bar(t.warning)
-        .build_with(body)
-        .w_full()
+    special_card_frame(
+        &format!("{prefix}-perm-{req_id}"),
+        special,
+        if props.compact { 12.0 } else { 15.0 },
+        t,
+        body,
+    )
+}
+
+fn setting_icon(setting: &str) -> DeskIcon {
+    match setting {
+        "style" | "day_scheme" | "night_scheme" | "widget_theme" => DeskIcon::Appearance,
+        "link_phone" | "unlink_phone" => DeskIcon::Phone,
+        "language" => DeskIcon::Language,
+        "location" | "timezone" => DeskIcon::Location,
+        "notifications" | "notifications_here" | "device_notifications_off" => {
+            DeskIcon::Notifications
+        }
+        "avatar" | "avatar_upload" | "sign_out" => DeskIcon::Secretary,
+        _ => DeskIcon::Appearance,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -902,12 +1077,26 @@ where
         SettingClaimStatus::Failed(_) => (l.pick("Failed", "失败"), BadgeTone::Danger),
     };
 
+    let special = match &status {
+        SettingClaimStatus::Claimed(_) => t.chat.special_added,
+        SettingClaimStatus::Failed(_) => t.chat.special_cancelled,
+        SettingClaimStatus::AwaitingTap => t.chat.special_question,
+        _ => t.chat.special_updated,
+    };
+
     let header = row()
         .key("setting-header")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(8.0)
+        .gap(9.0)
+        .child(special_icon_tile(
+            props.assets,
+            setting_icon(setting_name),
+            special,
+            t,
+            30.0,
+        ))
         .child(
             text(title)
                 .font(t.font_body_strong())
@@ -1005,21 +1194,7 @@ where
         }
     }
 
-    let accent = match &status {
-        SettingClaimStatus::Claimed(_) => t.success,
-        SettingClaimStatus::Failed(_) => t.danger,
-        SettingClaimStatus::AwaitingTap => t.warning,
-        _ => t.accent,
-    };
-
-    SurfaceCard::new(t)
-        .key(&format!("{prefix}-setting-{seq}"))
-        .padding(12.0)
-        .gap(8.0)
-        .shadow(false)
-        .accent_bar(accent)
-        .build_with(body)
-        .w_full()
+    special_card_frame(&format!("{prefix}-setting-{seq}"), special, 12.0, t, body)
 }
 
 fn format_setting_title(receipt: &ChatActionReceipt, fallback: &str, locale: Locale) -> String {

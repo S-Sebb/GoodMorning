@@ -15,24 +15,27 @@ use gm_core::chat::{
     ChatActionReceipt, ChatAttachment, ChatMessage, ChatMessageKind, ChatMessagePart, ChatRole,
     ChatRunState,
 };
-use gm_ui::assets::{self, AssetRegistry, DeskVariant, PixelIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, DeskVariant};
 use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, ButtonKind, SurfaceCard, TactileButton, ThemedScrollPane,
-    attach_notched_frame,
+    attach_notched_frame, portrait_avatar,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, ImageFilter, SurfaceFit, TextEdit, col, el, row, spacer, text};
-use rune_kit::Markdown;
+use rune::{Cursor, El, ImageFilter, SurfaceFit, TextEdit, Tx, col, el, row, spacer, text};
+use rune_kit::{Markdown, MarkdownStyle};
 
-use crate::cards::{CardProps, permission_request_card, question_form_card, setting_claim_card};
+use crate::cards::{
+    CardProps, permission_request_card, question_form_card, setting_claim_card, special_card_frame,
+    special_icon_tile,
+};
 use crate::composer::file_extension_tag;
 use crate::state::{
     ActivityKind, ActivityPill, ChatAction, ChatTurnStatus, ChatViewState,
-    desk_variant_from_avatar_id,
+    desk_variant_from_avatar_id, secretary_avatar_from_id,
 };
-use crate::{format_bytes, tr, tr_args};
+use crate::{format_bytes, special_card_bg, special_card_border, special_label_ink, tr, tr_args};
 
 /// Validates a Markdown link URL against GoodMorning's link policy (`assets/web/markdown.js:69`):
 /// allows ONLY `http:`, `https:`, and `mailto:` without embedded credentials (`user:pass@`),
@@ -76,9 +79,9 @@ pub struct TranscriptProps<'a> {
     pub assets: Option<&'a AssetRegistry>,
 }
 
-/// Renders the secretary avatar cleanly with `ImageFilter::Linear` for custom photos and
-/// `ImageFilter::Nearest` for built-in pixel art, respecting `ChatListResponse.avatar`
-/// (`f1`, `f2`, `m1`, `m2`, or `custom`).
+/// Renders the secretary's cropped smiling close-up portrait (`desk-secretary-profile.png` /
+/// `f2` / `m1` / `m2`) via [`gm_ui::widgets::portrait_avatar`], or the user's custom uploaded
+/// photo (`ImageFilter::Linear` / `ImageFilter::Nearest`).
 pub fn secretary_avatar(
     chat: &ChatViewState,
     theme: &Theme,
@@ -86,78 +89,87 @@ pub fn secretary_avatar(
     assets: Option<&AssetRegistry>,
     size: f32,
 ) -> El {
-    let radius = if theme.is_pixel() { 0.0 } else { 999.0 };
-    let border_w = if theme.is_pixel() {
-        theme.pixel_unit
-    } else {
-        1.0
-    };
-    let border_c = if theme.is_pixel() {
-        theme.outline
-    } else {
-        theme.line
-    };
-
-    let variant = desk_variant_from_avatar_id(&chat.list.avatar);
-
-    let content = if let Some(custom) = &chat.custom_avatar_image {
+    if let Some(custom) = &chat.custom_avatar_image {
+        let radius = if theme.is_pixel() { 0.0 } else { 999.0 };
+        let border_w = if theme.is_pixel() {
+            theme.pixel_unit
+        } else {
+            1.5
+        };
+        let border_c = if theme.is_pixel() {
+            theme.outline
+        } else {
+            theme.chat.chat_border
+        };
         let filter = if chat.custom_avatar_is_photo {
             ImageFilter::Linear
         } else {
             ImageFilter::Nearest
         };
-        el().w_full()
-            .h_full()
-            .pixels_fit(custom.pixels(), SurfaceFit::Fill)
-            .image_filter(filter)
-    } else if let Some(variant_img) = chat.avatar_variant_images.get(&(variant, theme.is_night)) {
-        assets::pixel_image_el(variant_img.pixels(), SurfaceFit::Fill)
-    } else if let Some(reg) = assets {
-        match variant {
-            DeskVariant::Default => {
-                if let Some(apng) = reg.desk_apng(theme.is_night) {
-                    assets::animated_apng_el(apng, &reg.desk_anim, SurfaceFit::Fill)
-                } else {
-                    assets::pixel_image_el(
-                        reg.pixel_icon(PixelIcon::PersonWoman).pixels(),
-                        SurfaceFit::Fit,
-                    )
-                }
-            }
-            DeskVariant::F2 => assets::pixel_image_el(
-                reg.pixel_icon(PixelIcon::PersonWoman).pixels(),
-                SurfaceFit::Fit,
-            ),
-            DeskVariant::M1 => assets::pixel_image_el(
-                reg.pixel_icon(PixelIcon::PersonMan).pixels(),
-                SurfaceFit::Fit,
-            ),
-            DeskVariant::M2 => assets::pixel_image_el(
-                reg.pixel_icon(PixelIcon::PersonNeutral).pixels(),
-                SurfaceFit::Fit,
-            ),
-        }
-    } else {
-        let initial = chat
-            .secretary_display_name(locale)
-            .chars()
-            .next()
-            .unwrap_or('S')
-            .to_string();
-        el().w_full().h_full().center().child(
-            text(initial)
-                .font(theme.font_heading(locale, (size * 0.45).clamp(11.0, 18.0)))
-                .color(theme.accent_badge_ink),
-        )
-    };
+        return el()
+            .a11y_hidden()
+            .size(size, size)
+            .fill(theme.wash)
+            .border(border_w, border_c)
+            .radius(radius)
+            .clip_rounded(radius)
+            .child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(custom.pixels(), SurfaceFit::Fill)
+                    .image_filter(filter),
+            );
+    }
 
+    if let Some(reg) = assets {
+        let avatar = secretary_avatar_from_id(&chat.list.avatar);
+        return portrait_avatar(reg, avatar, size, theme).a11y_hidden();
+    }
+
+    let radius = if theme.is_pixel() { 0.0 } else { 999.0 };
+    let border_w = if theme.is_pixel() {
+        theme.pixel_unit
+    } else {
+        1.5
+    };
+    let border_c = if theme.is_pixel() {
+        theme.outline
+    } else {
+        theme.chat.chat_border
+    };
+    let initial = chat
+        .secretary_display_name(locale)
+        .chars()
+        .next()
+        .unwrap_or('S')
+        .to_string();
     el().a11y_hidden()
         .size(size, size)
         .fill(theme.accent_wash)
         .border(border_w, border_c)
         .radius(radius)
         .clip_rounded(radius)
-        .child(content)
+        .center()
+        .child(
+            text(initial)
+                .font(theme.font_display(locale, (size * 0.46).clamp(12.0, 20.0)))
+                .color(theme.accent_badge_ink),
+        )
+}
+
+/// Builds a GoodMorning chat Markdown style pairing warm editorial serif headings
+/// (`Theme::font_display`) in Soft mode / crisp pixel headings in Pixel mode with readable sans
+/// body copy.
+fn chat_markdown_style(t: &Theme, l: Locale) -> MarkdownStyle {
+    let h3 = if t.is_pixel() && l == Locale::Zh {
+        rune::tok::TextStyle::new(16.0, 600.0).family(gm_ui::theme::FAMILY_SANS)
+    } else {
+        t.font_display(l, 16.5)
+    };
+    t.markdown_style()
+        .heading_font(1, t.font_display(l, 21.0))
+        .heading_font(2, t.font_display(l, 18.5))
+        .heading_font(3, h3)
 }
 
 /// Renders the scrollable chat transcript pane including pagination, messages, activity pills,
@@ -255,6 +267,7 @@ where
             reduced_motion: props.reduced_motion,
             locale: l,
             theme: t,
+            assets: props.assets,
         };
 
         // 3. Messages
@@ -323,7 +336,117 @@ where
     if let Some(mh) = props.max_h {
         pane = pane.max_h(mh);
     }
-    pane.build(feed)
+
+    let mut wrap = col()
+        .key(format!("{prefix}-transcript-wrap"))
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0);
+    if let Some(mh) = props.max_h {
+        wrap = wrap.max_h(mh);
+    } else {
+        wrap = wrap.grow(1.0);
+    }
+    wrap = wrap.child(pane.build(feed));
+
+    // Floating "Jump to latest" pill when scrolled up (matching assets/readme/secretary-mobile.png)
+    if chat.transcript_scrolled_up && !is_empty {
+        wrap = wrap.child(render_jump_to_latest_pill(
+            &format!("{prefix}-jump-latest"),
+            &scroll_key,
+            props,
+            lens,
+        ));
+    }
+
+    wrap
+}
+
+fn render_jump_to_latest_pill<S, L>(
+    key: &str,
+    scroll_key: &str,
+    props: TranscriptProps<'_>,
+    lens: L,
+) -> El
+where
+    S: 'static,
+    L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
+{
+    let t = props.theme;
+    let l = props.locale;
+    let label = tr(l, "Jump to latest");
+    let scroll_key_p = scroll_key.to_owned();
+    let lens_p = lens.clone();
+
+    let mut base = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .min_h(36.0)
+        .px(16.0)
+        .py(7.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, t.focus_ring);
+
+    if props.reduced_motion {
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        base = base
+            .press_offset(0.0, 1.5)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
+    }
+
+    let pill = match t.style {
+        StyleKind::Soft => base
+            .fill(t.surface_elevated)
+            .border(1.25, t.chat.chat_border)
+            .radius(999.0)
+            .box_shadow(t.card_shadow()),
+        StyleKind::Pixel => attach_notched_frame(
+            base,
+            t.surface_elevated,
+            t.bevel_high,
+            t.bevel_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            true,
+        ),
+    }
+    .on_press(move |s: &mut S, tx: &mut Tx| {
+        lens_p(s).transcript_scrolled_up = false;
+        tx.scroll_to_bottom(&scroll_key_p);
+    })
+    .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
+        if action == A11yAction::Click {
+            lens(s).transcript_scrolled_up = false;
+            true
+        } else {
+            false
+        }
+    })
+    .child(text(label).font(t.font_button(l, true)).color(t.ink));
+
+    let mut anchor = row()
+        .key(format!("{key}-anchor"))
+        .pin(Some(0.0), None, Some(0.0), Some(10.0))
+        .items_center()
+        .transition(motion::inline_reveal(props.reduced_motion))
+        .child(spacer())
+        .child(pill)
+        .child(spacer());
+    if props.reduced_motion {
+        anchor = anchor.mount_whole().instant_changes();
+    }
+    anchor
 }
 
 fn empty_greeting<S, L>(chat: &ChatViewState, props: TranscriptProps<'_>, lens: L) -> El
@@ -430,13 +553,17 @@ where
         .child(desk_art)
         .child(
             text(welcome)
-                .font(t.font_heading(l, if props.compact { 17.0 } else { 20.0 }))
+                .font(t.font_display(l, if props.compact { 20.0 } else { 26.0 }))
                 .color(t.ink)
                 .wrap(),
         )
         .child(
-            el().max_w(420.0)
-                .child(text(subtitle).font(t.font_body()).color(t.muted).wrap()),
+            el().max_w(420.0).child(
+                text(subtitle)
+                    .font(t.font_subtitle(l))
+                    .color(t.muted)
+                    .wrap(),
+            ),
         )
         .child(el().w_full().max_w(520.0).pt(4.0).child(chips))
 }
@@ -463,53 +590,69 @@ where
     let is_user = msg.role == ChatRole::User;
     let parts = msg.parts();
 
-    // Standalone setting card message
-    if let [ChatMessagePart::ActionChip { receipt, title }] = parts.as_slice()
-        && receipt.target == "setting"
-    {
+    // Standalone setting card or action receipt message (`[data-special="action"]` in chat.css)
+    if let [ChatMessagePart::ActionChip { receipt, title }] = parts.as_slice() {
+        let avatar_sz = if props.compact { 34.0 } else { 40.0 };
+        let card = if receipt.target == "setting" {
+            setting_claim_card(
+                chat,
+                detail_chat_id,
+                receipt,
+                msg.from_turn.as_deref(),
+                conversation_finished,
+                title,
+                card_props,
+                lens,
+                emit,
+            )
+        } else {
+            let special = action_receipt_special_color(receipt, t);
+            special_card_frame(
+                &format!("{prefix}-action-{}", msg.id),
+                special,
+                if props.compact { 10.0 } else { 12.0 },
+                t,
+                render_action_receipt(receipt, title, props.assets, t, l),
+            )
+        };
         return row()
             .key(format!("{prefix}-msg-{}", msg.id))
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
-            .child(secretary_avatar(
-                chat,
-                t,
-                l,
-                props.assets,
-                if props.compact { 28.0 } else { 34.0 },
-            ))
+            .gap(if props.compact { 8.0 } else { 10.0 })
             .child(
-                el().grow(1.0)
-                    .min_w(0.0)
-                    .max_w(460.0)
-                    .child(setting_claim_card(
-                        chat,
-                        detail_chat_id,
-                        receipt,
-                        msg.from_turn.as_deref(),
-                        conversation_finished,
-                        title,
-                        card_props,
-                        lens,
-                        emit,
-                    )),
-            );
+                el().pt(4.0)
+                    .child(secretary_avatar(chat, t, l, props.assets, avatar_sz)),
+            )
+            .child(el().grow(1.0).min_w(0.0).max_w(460.0).child(card));
     }
 
     let mut content = col().key("msg-content").w_full().min_w(0.0).gap(8.0);
+    let special_accent = msg.kind.as_ref().and_then(|k| match k {
+        ChatMessageKind::Outreach => Some(t.chat.special_outreach),
+        ChatMessageKind::Question => Some(t.chat.special_question),
+        ChatMessageKind::Answer => Some(t.chat.special_answer),
+        ChatMessageKind::Undelivered => Some(t.chat.special_cancelled),
+        _ => None,
+    });
 
     if let Some(kind) = msg.kind.as_ref()
-        && let Some((badge_key, tone)) = special_kind_badge(kind)
+        && let Some((badge_key, icon, special_c)) = special_kind_style(kind, t)
     {
         content = content.child(
             row()
                 .items_center()
-                .gap(6.0)
-                .child(Badge::new(&tr(l, badge_key), t, l).tone(tone).build()),
+                .gap(8.0)
+                .child(special_icon_tile(props.assets, icon, special_c, t, 24.0))
+                .child(
+                    text(tr(l, badge_key))
+                        .font(t.font_eyebrow(l))
+                        .color(special_label_ink(t, special_c)),
+                ),
         );
     }
 
+    let md_style = chat_markdown_style(t, l);
     for (p_idx, part) in parts.iter().enumerate() {
         match part {
             ChatMessagePart::MarkdownText(src) => {
@@ -528,12 +671,12 @@ where
                                     emit_link(s, ChatAction::OpenExternalUrl(url.to_owned()));
                                 }
                             })
-                            .render(&t.markdown_style()),
+                            .render(&md_style),
                     );
                 }
             }
             ChatMessagePart::ActionChip { receipt, title } => {
-                content = content.child(render_action_receipt(receipt, title, t, l));
+                content = content.child(render_action_receipt(receipt, title, props.assets, t, l));
             }
             ChatMessagePart::Notice {
                 kind,
@@ -548,11 +691,25 @@ where
         }
     }
 
-    let bubble_pad = if props.compact { 10.0 } else { 13.0 };
-    let (bg, border_c) = if is_user {
-        (t.your_bubble, t.your_line)
+    let bubble_pad = if props.compact { 11.0 } else { 15.0 };
+    let (bg, border_c) = if let Some(sp) = special_accent {
+        (special_card_bg(t, sp), special_card_border(t, sp))
+    } else if is_user {
+        (t.chat.your_bubble, t.chat.your_line)
     } else {
-        (t.surface, t.line)
+        (t.chat.bubble, t.chat.bubble_line)
+    };
+
+    let soft_corners = if is_user {
+        if props.compact {
+            [18.0, 18.0, 5.0, 18.0]
+        } else {
+            [20.0, 20.0, 6.0, 20.0]
+        }
+    } else if props.compact {
+        [18.0, 18.0, 18.0, 5.0]
+    } else {
+        [20.0, 20.0, 20.0, 6.0]
     };
 
     let bubble = match t.style {
@@ -563,7 +720,7 @@ where
             .padding(bubble_pad)
             .fill(bg)
             .border(1.0, border_c)
-            .radius(if props.compact { 14.0 } else { t.card_radius })
+            .corners(soft_corners)
             .child(content),
         StyleKind::Pixel => attach_notched_frame(
             el().key("msg-bubble")
@@ -594,13 +751,16 @@ where
                     .child(bubble),
             )
     } else {
-        let avatar_sz = if props.compact { 28.0 } else { 34.0 };
+        let avatar_sz = if props.compact { 34.0 } else { 40.0 };
         row()
             .key(format!("{prefix}-msg-{}", msg.id))
             .w_full()
             .min_w(0.0)
             .gap(if props.compact { 8.0 } else { 10.0 })
-            .child(secretary_avatar(chat, t, l, props.assets, avatar_sz))
+            .child(
+                el().pt(4.0)
+                    .child(secretary_avatar(chat, t, l, props.assets, avatar_sz)),
+            )
             .child(
                 el().grow(1.0)
                     .min_w(0.0)
@@ -610,20 +770,47 @@ where
     }
 }
 
-fn special_kind_badge(kind: &ChatMessageKind) -> Option<(&'static str, BadgeTone)> {
+fn special_kind_style(
+    kind: &ChatMessageKind,
+    t: &Theme,
+) -> Option<(&'static str, DeskIcon, rune::Color)> {
     match kind {
-        ChatMessageKind::Outreach => Some(("Your secretary reached out", BadgeTone::Accent)),
-        ChatMessageKind::Question => Some(("Question for you", BadgeTone::Warning)),
-        ChatMessageKind::Answer => Some(("Your answer", BadgeTone::Success)),
+        ChatMessageKind::Outreach => Some((
+            "Your secretary reached out",
+            DeskIcon::Letters,
+            t.chat.special_outreach,
+        )),
+        ChatMessageKind::Question => {
+            Some(("Question for you", DeskIcon::Idea, t.chat.special_question))
+        }
+        ChatMessageKind::Answer => Some(("Your answer", DeskIcon::Done, t.chat.special_answer)),
         _ => None,
     }
 }
 
-fn render_action_receipt(receipt: &ChatActionReceipt, title: &str, t: &Theme, l: Locale) -> El {
-    let tone = match receipt.operation.as_str() {
-        "added" | "completed" | "approved" => BadgeTone::Success,
-        "cancelled" | "declined" => BadgeTone::Danger,
-        _ => BadgeTone::Accent,
+fn action_receipt_special_color(receipt: &ChatActionReceipt, t: &Theme) -> rune::Color {
+    match receipt.operation.as_str() {
+        "added" | "completed" | "approved" => t.chat.special_added,
+        "cancelled" | "declined" => t.chat.special_cancelled,
+        _ => t.chat.special_updated,
+    }
+}
+
+fn render_action_receipt(
+    receipt: &ChatActionReceipt,
+    title: &str,
+    assets: Option<&AssetRegistry>,
+    t: &Theme,
+    l: Locale,
+) -> El {
+    let special = action_receipt_special_color(receipt, t);
+    let icon = match receipt.target.as_str() {
+        "event" | "draft" | "custom" => DeskIcon::Schedule,
+        "idea" => DeskIcon::Idea,
+        "memory" => DeskIcon::Letters,
+        "task" if receipt.operation == "completed" => DeskIcon::Done,
+        "task" => DeskIcon::Tag,
+        _ => DeskIcon::Done,
     };
 
     let op_label = if receipt.target == "memory" {
@@ -650,16 +837,21 @@ fn render_action_receipt(receipt: &ChatActionReceipt, title: &str, t: &Theme, l:
         tr_args(l, op_key, &[("target", &target_t)])
     };
 
-    let mut box_el = col().w_full().min_w(0.0).gap(4.0).child(
-        row()
-            .items_center()
-            .gap(6.0)
-            .child(Badge::new(&op_label, t, l).tone(tone).build()),
+    let mut details = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        text(op_label)
+            .font(t.font_eyebrow(l))
+            .color(special_label_ink(t, special)),
     );
     if !title.trim().is_empty() {
-        box_el = box_el.child(text(title).font(t.font_body_strong()).color(t.ink).wrap());
+        details = details.child(text(title).font(t.font_body_strong()).color(t.ink).wrap());
     }
-    box_el
+    row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(9.0)
+        .child(special_icon_tile(assets, icon, special, t, 28.0))
+        .child(details)
 }
 
 fn render_notice_part(
@@ -969,18 +1161,29 @@ fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Optio
                 }
                 Locale::Zh => "你的消息已安全进入队列，当前任务完成后会自动开始处理。",
             };
-            Some(
-                SurfaceCard::new(t)
-                    .key(&format!("{prefix}-queued-banner"))
-                    .padding(12.0)
-                    .gap(6.0)
-                    .shadow(false)
-                    .accent_bar(t.warning)
-                    .build_with(
+            let special = t.chat.special_question;
+            Some(special_card_frame(
+                &format!("{prefix}-queued-banner"),
+                special,
+                12.0,
+                t,
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(10.0)
+                    .child(special_icon_tile(
+                        props.assets,
+                        DeskIcon::Schedule,
+                        special,
+                        t,
+                        30.0,
+                    ))
+                    .child(
                         col()
-                            .w_full()
+                            .grow(1.0)
                             .min_w(0.0)
-                            .gap(4.0)
+                            .gap(3.0)
                             .child(
                                 row()
                                     .w_full()
@@ -1001,9 +1204,8 @@ fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Optio
                                     ),
                             )
                             .child(text(note).font(t.font_caption()).color(t.muted).wrap()),
-                    )
-                    .w_full(),
-            )
+                    ),
+            ))
         }
         ChatTurnStatus::Running { label } => {
             let status_text = label
@@ -1011,52 +1213,55 @@ fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Optio
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| tr(l, "Your secretary is working"));
+            let special = t.chat.special_answer;
 
             let dots = row()
                 .a11y_hidden()
                 .items_center()
                 .gap(4.0)
-                .child(el().size(6.0, 6.0).fill(t.accent).radius(if t.is_pixel() {
+                .child(el().size(6.0, 6.0).fill(special).radius(if t.is_pixel() {
                     0.0
                 } else {
                     999.0
                 }))
                 .child(
                     el().size(6.0, 6.0)
-                        .fill(t.accent.alpha(0.65))
+                        .fill(special.alpha(0.65))
                         .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
                 )
                 .child(
                     el().size(6.0, 6.0)
-                        .fill(t.accent.alpha(0.35))
+                        .fill(special.alpha(0.35))
                         .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
                 );
 
-            Some(
-                SurfaceCard::new(t)
-                    .key(&format!("{prefix}-streaming-indicator"))
-                    .padding(11.0)
-                    .gap(8.0)
-                    .shadow(false)
-                    .accent_bar(t.accent)
-                    .build_with(
-                        row()
-                            .w_full()
+            Some(special_card_frame(
+                &format!("{prefix}-streaming-indicator"),
+                special,
+                11.0,
+                t,
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(10.0)
+                    .child(special_icon_tile(
+                        props.assets,
+                        DeskIcon::Secretary,
+                        special,
+                        t,
+                        28.0,
+                    ))
+                    .child(dots)
+                    .child(
+                        text(status_text)
+                            .font(t.font_body_strong())
+                            .color(t.ink)
+                            .grow(1.0)
                             .min_w(0.0)
-                            .items_center()
-                            .gap(10.0)
-                            .child(dots)
-                            .child(
-                                text(status_text)
-                                    .font(t.font_body_strong())
-                                    .color(t.ink)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .wrap(),
-                            ),
-                    )
-                    .w_full(),
-            )
+                            .wrap(),
+                    ),
+            ))
         }
         ChatTurnStatus::Waiting { label } => {
             let status_text = label

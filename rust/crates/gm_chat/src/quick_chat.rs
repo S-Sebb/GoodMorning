@@ -14,13 +14,13 @@ use gm_ui::assets::AssetRegistry;
 use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, ButtonKind, TactileButton, attach_notched_frame,
+    ActionChip, Badge, BadgeTone, ButtonKind, QuickChatPill, TactileButton, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Cursor, El, TextEdit, col, el, row, spacer, text};
 
 use crate::composer::{ComposerProps, composer_bar};
-use crate::state::{ChatAction, ChatViewState};
+use crate::state::{ChatAction, ChatViewState, secretary_avatar_from_id};
 use crate::transcript::{TranscriptProps, secretary_avatar, transcript_view};
 use crate::{tr, tr_args};
 
@@ -92,104 +92,136 @@ where
     } else if chat.turn_status.is_busy() {
         Some(t.accent)
     } else if chat.quick_chat_unread {
-        Some(t.warning)
+        Some(t.chat.special_outreach)
     } else {
         None
     };
 
-    let mut avatar_slot = el()
-        .key("qc-avatar-slot")
-        .size(38.0, 38.0)
-        .child(secretary_avatar(chat, t, l, props.assets, 38.0));
-
-    if let Some(dot_c) = dot_color {
-        avatar_slot = avatar_slot.child(
-            el().key("quick-chat-dot")
-                .a11y_hidden()
-                .size(11.0, 11.0)
-                .fill(dot_c)
-                .border(2.0, t.surface_elevated)
-                .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-                .pin(None, Some(-1.0), Some(-1.0), None),
-        );
-    }
-
-    let mut content = row()
-        .key("qc-launcher-content")
-        .items_center()
-        .gap(9.0)
-        .px(if narrow { 8.0 } else { 12.0 })
-        .py(7.0)
-        .child(avatar_slot);
-
-    if !narrow {
-        content = content.child(
-            text(ask_label.clone())
-                .font(t.font_button(l, true))
-                .color(t.ink),
-        );
-    }
-
-    let mut base = el()
-        .key("quick-chat-launcher")
-        .role("button")
-        .label(ask_label)
-        .focusable(true)
-        .min_h(52.0)
-        .center()
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.06)
-        .press_brightness(0.94)
-        .focus_ring(2.0, 2.0, t.focus_ring);
-
-    if props.reduced_motion {
-        base = base
-            .instant_changes()
-            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
-            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
-    } else {
-        base = base
-            .press_offset(0.0, 2.0)
-            .press_motion(motion::PRESS_DOWN, motion::SNAP);
-    }
-
-    let framed = match t.style {
-        StyleKind::Soft => base
-            .fill(t.surface_elevated)
-            .border(1.0, t.line)
-            .radius(t.pill_radius)
-            .box_shadow(t.card_shadow()),
-        StyleKind::Pixel => attach_notched_frame(
-            base.padding(t.pixel_unit),
-            t.surface_elevated,
-            t.bevel_high,
-            t.bevel_low,
-            t.outline,
-            t.drop_shadow,
-            t.pixel_unit,
-            true,
-        ),
-    };
-
-    let lens_p = lens.clone();
-    let button = framed
-        .on_press(move |s: &mut S| {
-            let st = lens_p(s);
-            st.quick_chat_open = true;
-            st.quick_chat_unread = false;
-        })
-        .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
-            if action == A11yAction::Click {
-                let st = lens(s);
+    // On wide screens with bundled portrait assets (and no custom avatar override), use
+    // `gm_ui::widgets::QuickChatPill` directly so the floating "Ask Aria" pill matches
+    // `assets/readme/weekly-schedule.png` & `evening.png` verbatim.
+    let button = if !narrow
+        && chat.custom_avatar_image.is_none()
+        && let Some(reg) = props.assets
+    {
+        let avatar = secretary_avatar_from_id(&chat.list.avatar);
+        let lens_p = lens.clone();
+        let mut pill = QuickChatPill::new("quick-chat-launcher", reg, avatar, &ask_label, t, l)
+            .unread(false)
+            .reduced_motion(props.reduced_motion)
+            .build(move |s: &mut S| {
+                let st = lens_p(s);
                 st.quick_chat_open = true;
                 st.quick_chat_unread = false;
-                true
-            } else {
-                false
-            }
-        })
-        .child(content);
+            });
+        if let Some(dot_c) = dot_color {
+            pill = pill.child(
+                el().key("quick-chat-dot")
+                    .a11y_hidden()
+                    .size(11.0, 11.0)
+                    .fill(dot_c)
+                    .border(2.0, t.surface_elevated)
+                    .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+                    .pin(Some(32.0), Some(5.0), None, None),
+            );
+        }
+        pill
+    } else {
+        let mut avatar_slot = el()
+            .key("qc-avatar-slot")
+            .size(38.0, 38.0)
+            .child(secretary_avatar(chat, t, l, props.assets, 38.0));
+
+        if let Some(dot_c) = dot_color {
+            avatar_slot = avatar_slot.child(
+                el().key("quick-chat-dot")
+                    .a11y_hidden()
+                    .size(11.0, 11.0)
+                    .fill(dot_c)
+                    .border(2.0, t.surface_elevated)
+                    .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+                    .pin(None, Some(-1.0), Some(-1.0), None),
+            );
+        }
+
+        let mut content = row()
+            .key("qc-launcher-content")
+            .items_center()
+            .gap(9.0)
+            .pl(7.0)
+            .pr(if narrow { 7.0 } else { 16.0 })
+            .py(6.0)
+            .child(avatar_slot);
+
+        if !narrow {
+            content = content.child(
+                text(ask_label.clone())
+                    .font(t.font_button(l, true))
+                    .color(t.ink),
+            );
+        }
+
+        let mut base = el()
+            .key("quick-chat-launcher")
+            .role("button")
+            .label(ask_label)
+            .focusable(true)
+            .min_h(50.0)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.06)
+            .press_brightness(0.94)
+            .focus_ring(2.0, 2.0, t.focus_ring);
+
+        if props.reduced_motion {
+            base = base
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            base = base
+                .press_offset(0.0, 2.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        let framed = match t.style {
+            StyleKind::Soft => base
+                .fill(t.surface_elevated)
+                .border(1.25, t.chat.chat_border)
+                .radius(t.pill_radius)
+                .box_shadow(t.card_shadow()),
+            StyleKind::Pixel => attach_notched_frame(
+                base.padding(t.pixel_unit),
+                t.surface_elevated,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                true,
+            ),
+        };
+
+        let lens_p = lens.clone();
+        framed
+            .on_press(move |s: &mut S| {
+                let st = lens_p(s);
+                st.quick_chat_open = true;
+                st.quick_chat_unread = false;
+            })
+            .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    let st = lens(s);
+                    st.quick_chat_open = true;
+                    st.quick_chat_unread = false;
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(content)
+    };
 
     el().key("quick-chat-launcher-anchor")
         .pin(None, None, Some(16.0), Some(16.0))
@@ -281,14 +313,14 @@ where
         close_btn
     };
 
-    // Single merged header row: Avatar + Title/Secretary + Offline badge + New + Close
+    // Single merged header row: Smiling portrait + warm serif Title/Secretary + Offline badge + New + Close
     let mut header = row()
         .key("qc-header")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(8.0)
-        .child(secretary_avatar(chat, t, l, props.assets, 34.0))
+        .gap(9.0)
+        .child(secretary_avatar(chat, t, l, props.assets, 36.0))
         .child(
             col()
                 .grow(1.0)
@@ -296,7 +328,7 @@ where
                 .gap(1.0)
                 .child(
                     text(title.clone())
-                        .font(t.font_heading(l, 15.5))
+                        .font(t.font_display(l, 17.5))
                         .color(t.ink)
                         .wrap(),
                 )
@@ -313,31 +345,48 @@ where
 
     header = header.child(new_btn).child(close_btn);
 
-    let transcript_well = col()
-        .key("qc-transcript-well")
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(t.canvas_alt)
-        .border(
-            if t.is_pixel() { t.pixel_unit } else { 1.0 },
-            if t.is_pixel() { t.outline } else { t.line },
+    let qc_transcript = transcript_view(
+        chat,
+        TranscriptProps {
+            key_prefix: "qc",
+            compact: true,
+            max_h: Some(transcript_max_h),
+            reduced_motion: props.reduced_motion,
+            locale: l,
+            theme: t,
+            assets: props.assets,
+        },
+        lens.clone(),
+        emit.clone(),
+    );
+    let transcript_well = match t.style {
+        StyleKind::Soft => col()
+            .key("qc-transcript-well")
+            .w_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .fill(t.chat.chat_paper)
+            .border(1.5, t.chat.chat_border)
+            .radius(16.0)
+            .clip_rounded(16.0)
+            .child(qc_transcript),
+        StyleKind::Pixel => attach_notched_frame(
+            col()
+                .key("qc-transcript-well")
+                .w_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .padding(t.pixel_unit),
+            t.chat.chat_paper,
+            t.bevel_low,
+            t.bevel_high,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            false,
         )
-        .radius(if t.is_pixel() { 0.0 } else { 12.0 })
-        .child(transcript_view(
-            chat,
-            TranscriptProps {
-                key_prefix: "qc",
-                compact: true,
-                max_h: Some(transcript_max_h),
-                reduced_motion: props.reduced_motion,
-                locale: l,
-                theme: t,
-                assets: props.assets,
-            },
-            lens.clone(),
-            emit.clone(),
-        ));
+        .child(qc_transcript),
+    };
 
     let mut panel_inner = col()
         .key("drawer-content")
@@ -414,8 +463,8 @@ where
         StyleKind::Soft => panel_base
             .padding(panel_pad)
             .fill(t.surface_elevated)
-            .border(1.0, t.line)
-            .radius(t.card_radius + 4.0)
+            .border(2.0, t.chat.chat_border)
+            .radius(24.0)
             .box_shadow(t.card_shadow())
             .child(panel_inner),
         StyleKind::Pixel => attach_notched_frame(
