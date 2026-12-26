@@ -3,9 +3,9 @@
 //!
 //! Renders [`WeatherBlock`] and [`OutlookBlock`] as GoodMorning's signature 3-column pastel
 //! card grid (Temperature sky-blue/apricot, Precipitation pastel-lavender, Air Quality pastel-mint)
-//! stacking cleanly to 1 column on narrow phones (`< 760pt`), while keeping a clean `°C | °F`
-//! `SegmentedControl`, exact x-scale alignment, dashed past hours, night shading, sunrise/sunset
-//! markers, and 3-period daypart footers across both Soft and Pixel chrome styles.
+//! stacking cleanly to 1 column on narrow phones (`< 760pt`), driven by the user's Account Settings
+//! [`TemperatureUnit`] with exact x-scale alignment, dashed past hours, night shading,
+//! sunrise/sunset markers, and 3-period daypart footers across both Soft and Pixel chrome styles.
 
 use gm_core::appearance::Locale;
 use gm_core::briefing::{OutlookBlock, WeatherBlock, WeatherCard, WeatherHourly, WeatherSource};
@@ -15,13 +15,12 @@ use gm_core::format::{
 };
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme, WeatherTileKind};
 use gm_ui::widgets::{
-    Badge, BadgeTone, SegmentOption, SegmentedControl, SurfaceCard, attach_flat_notched_frame,
-    attach_notched_frame,
+    Badge, BadgeTone, SurfaceCard, attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text};
 
-use crate::state::{BriefingAction, BriefingViewState, is_safe_external_url, tr, tr_or};
+use crate::state::{BriefingAction, is_safe_external_url, tr, tr_or};
 
 /// Viewport breakpoint (logical points) where the 3 pastel weather cards stack to 1 column.
 pub const WEATHER_GRID_BREAKPOINT: f32 = 760.0;
@@ -168,33 +167,12 @@ fn compact_hour_label(time: &str) -> String {
     }
 }
 
-/// Renders the clean weather toolbar row (`°C | °F` `SegmentedControl` + quiet forecast timestamp).
-fn render_weather_toolbar<S: 'static>(
+/// Renders the quiet forecast / AQI freshness caption when timestamps are present.
+fn render_weather_as_of(
     hourly: Option<&WeatherHourly>,
-    unit: TemperatureUnit,
     theme: &Theme,
     locale: Locale,
-    ui_locale: UiLocale,
-    reduced_motion: bool,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
-) -> El {
-    let unit_opts = [
-        SegmentOption::new("°C", TemperatureUnit::Celsius),
-        SegmentOption::new("°F", TemperatureUnit::Fahrenheit),
-    ];
-    let unit_toggle = SegmentedControl::new(
-        "weather-unit",
-        &tr_or(locale, "Temperature unit", "温度单位"),
-        &unit_opts,
-        unit,
-        theme,
-        ui_locale,
-    )
-    .reduced_motion(reduced_motion)
-    .build(move |s: &mut S, selected_unit| {
-        lens(s).set_temperature_unit(selected_unit);
-    });
-
+) -> Option<El> {
     let mut meta_parts = Vec::new();
     if let Some(h) = hourly {
         if let Some(fc) = &h.as_of.forecast {
@@ -220,24 +198,22 @@ fn render_weather_toolbar<S: 'static>(
         }
     }
 
-    let mut bar = row().w_full().flex_wrap().items_center().gap(8.0);
-    if !meta_parts.is_empty() {
-        bar = bar.child(
-            text(meta_parts.join(" · "))
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
-    } else {
-        bar = bar.child(spacer());
+    if meta_parts.is_empty() {
+        return None;
     }
-    bar.child(unit_toggle)
+
+    Some(
+        text(meta_parts.join(" · "))
+            .font(theme.font_caption())
+            .color(theme.muted)
+            .w_full()
+            .min_w(0.0)
+            .wrap(),
+    )
 }
 
 /// Renders a Morning [`WeatherBlock`] as GoodMorning's 3 lush pastel weather cards, each with its
-/// own dedicated hourly mini-chart, plus deduplicated extreme warning banner and `°C | °F` toggle.
+/// own dedicated hourly mini-chart, plus deduplicated extreme warning banner.
 #[allow(clippy::too_many_arguments)]
 pub fn render_weather_block<S: 'static>(
     key_prefix: &str,
@@ -248,7 +224,6 @@ pub fn render_weather_block<S: 'static>(
     ui_locale: UiLocale,
     wide_grid: bool,
     reduced_motion: bool,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
@@ -329,16 +304,10 @@ pub fn render_weather_block<S: 'static>(
         );
     }
 
-    // Toolbar with °C | °F SegmentedControl
-    stack = stack.child(render_weather_toolbar(
-        block.hourly.as_ref(),
-        unit,
-        theme,
-        locale,
-        ui_locale,
-        reduced_motion,
-        lens,
-    ));
+    // Optional quiet forecast / AQI freshness caption
+    if let Some(meta) = render_weather_as_of(block.hourly.as_ref(), theme, locale) {
+        stack = stack.child(meta);
+    }
 
     // 3-column pastel weather card grid (>= 760pt) or 1-column stack (< 760pt)
     if !visible_cards.is_empty() {
@@ -377,7 +346,7 @@ pub fn render_weather_block<S: 'static>(
 }
 
 /// Renders an Evening [`OutlookBlock`] styled with the exact same 3 lush pastel weather mini-cards
-/// (Temperature, Precipitation, Air Quality) + `°C | °F` toggle and alert banner!
+/// (Temperature, Precipitation, Air Quality) and alert banner.
 #[allow(clippy::too_many_arguments)]
 pub fn render_outlook_block<S: 'static>(
     key_prefix: &str,
@@ -388,7 +357,6 @@ pub fn render_outlook_block<S: 'static>(
     ui_locale: UiLocale,
     wide_grid: bool,
     reduced_motion: bool,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
@@ -425,16 +393,10 @@ pub fn render_outlook_block<S: 'static>(
         );
     }
 
-    // Toolbar with °C | °F SegmentedControl
-    stack = stack.child(render_weather_toolbar(
-        block.hourly.as_ref(),
-        unit,
-        theme,
-        locale,
-        ui_locale,
-        reduced_motion,
-        lens,
-    ));
+    // Optional quiet forecast / AQI freshness caption
+    if let Some(meta) = render_weather_as_of(block.hourly.as_ref(), theme, locale) {
+        stack = stack.child(meta);
+    }
 
     let forecast_src = block
         .hourly

@@ -285,7 +285,45 @@ fn news_category_filter_pill_is_section_scoped_and_clears_on_edition_switch() {
 }
 
 #[test]
-fn temperature_unit_segmented_control_updates_rendered_chart_and_card_labels() {
+fn temperature_unit_state_updates_rendered_chart_and_card_labels_without_on_page_toggle() {
+    let assert_no_unit_switch_control = |h: &UiTestHarness<TestHost>| {
+        assert!(
+            h.presented("weather-unit").is_none()
+                && h.presented("weather-unit-0").is_none()
+                && h.presented("weather-unit-1").is_none(),
+            "on-page weather-unit SegmentedControl must not be rendered"
+        );
+        for forbidden in ["°C", "°F", "Temperature unit", "温度单位"] {
+            assert!(
+                h.find_by_name(forbidden).is_empty(),
+                "no on-page `{forbidden}` unit-switch control should appear in the accessibility tree"
+            );
+        }
+        let has_unit_control_role =
+            h.runtime()
+                .accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    let is_control = matches!(
+                        node.role(),
+                        Role::RadioGroup | Role::RadioButton | Role::Button | Role::Switch
+                    );
+                    is_control
+                        && node.label().is_some_and(|label| {
+                            label == "°C"
+                                || label == "°F"
+                                || label.contains("Temperature unit")
+                                || label.contains("温度单位")
+                        })
+                });
+        assert!(
+            !has_unit_control_role,
+            "no interactive °C/°F unit-switch control should exist in the accessibility tree"
+        );
+    };
+
+    // Morning WeatherBlock
     let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
     let state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
     let mut h = build_harness(state, (1280.0, 1000.0));
@@ -295,33 +333,79 @@ fn temperature_unit_segmented_control_updates_rendered_chart_and_card_labels() {
         TemperatureUnit::Celsius
     );
     assert!(
+        has_visible_text(&h, "20°"),
+        "expected 20° card headline in Celsius mode"
+    );
+    assert!(
+        has_visible_text(&h, "Today's high · low 12°"),
+        "expected Celsius card subline in Celsius mode"
+    );
+    assert!(
         has_visible_text(&h, "20°C"),
-        "expected 20°C y-axis label in Celsius mode"
+        "expected 20°C peak temperature label in Celsius mode"
     );
     assert!(
         has_visible_text(&h, "65%"),
         "expected peak precipitation % annotation on chart"
     );
+    assert_no_unit_switch_control(&h);
 
-    // Click °F segment (`weather-unit-1`)
-    scroll_and_click(&mut h, "weather-unit-1");
+    // Account Settings drives temperature_unit -> Fahrenheit
+    h.update(|s, _| {
+        s.briefing.set_temperature_unit(TemperatureUnit::Fahrenheit);
+    });
+    h.step_frames(1);
     assert_eq!(
         h.state().briefing.temperature_unit,
         TemperatureUnit::Fahrenheit
     );
     assert!(
         !has_visible_text(&h, "20°C"),
-        "Celsius y-axis tick should disappear in Fahrenheit mode"
+        "Celsius peak temperature label should disappear in Fahrenheit mode"
     );
-    let has_fahrenheit = h
-        .runtime()
-        .elements()
-        .iter()
-        .any(|e| !e.exiting && e.label.as_deref().is_some_and(|l| l.ends_with("°F")));
+    assert!(
+        has_visible_text(&h, "68°"),
+        "expected 68° card headline in Fahrenheit mode"
+    );
+    assert!(
+        has_visible_text(&h, "Today's high · low 54°"),
+        "expected Fahrenheit card subline in Fahrenheit mode"
+    );
+    let has_fahrenheit = h.runtime().elements().iter().any(|e| {
+        !e.exiting
+            && [e.label.as_deref(), e.accessible_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|t| t.ends_with("°F"))
+    });
     assert!(
         has_fahrenheit,
-        "expected Fahrenheit temperature labels after selecting °F"
+        "expected Fahrenheit temperature labels after setting temperature_unit to Fahrenheit"
     );
+    assert_no_unit_switch_control(&h);
+
+    // Evening OutlookBlock also renders without on-page °C/°F toggle and respects temperature_unit
+    let evening: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+    let state_zh = BriefingViewState::from_edition(evening, Appearance::default(), Locale::ZhCn);
+    let mut h_zh = build_harness(state_zh, (1280.0, 1000.0));
+    assert_no_unit_switch_control(&h_zh);
+
+    h_zh.update(|s, _| {
+        s.briefing.temperature_unit = TemperatureUnit::Fahrenheit;
+    });
+    h_zh.step_frames(1);
+    let has_outlook_fahrenheit = h_zh.runtime().elements().iter().any(|e| {
+        !e.exiting
+            && [e.label.as_deref(), e.accessible_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|t| t.contains("°F"))
+    });
+    assert!(
+        has_outlook_fahrenheit,
+        "expected OutlookBlock temperature labels to update to °F when temperature_unit is Fahrenheit"
+    );
+    assert_no_unit_switch_control(&h_zh);
 }
 
 #[test]

@@ -216,7 +216,6 @@ pub fn render_section_blocks<S: 'static>(
                     ui_locale,
                     wide_weather,
                     reduced_motion,
-                    lens.clone(),
                     on_action.clone(),
                 ));
             }
@@ -230,7 +229,6 @@ pub fn render_section_blocks<S: 'static>(
                     ui_locale,
                     wide_weather,
                     reduced_motion,
-                    lens.clone(),
                     on_action.clone(),
                 ));
             }
