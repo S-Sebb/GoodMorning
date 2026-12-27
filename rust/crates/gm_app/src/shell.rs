@@ -999,21 +999,24 @@ fn render_desktop_nav_pills(
                 tx.live_only();
             }
         });
-    if is_scenic {
-        bar = match theme.style {
-            StyleKind::Soft => bar
-                .padding(3.0)
-                .fill(theme.surface.alpha(0.55))
-                .border(1.0, theme.line)
-                .radius(theme.pill_radius),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                bar.padding(3.0 + theme.pixel_unit),
-                theme.surface.alpha(0.55),
-                theme.line,
-                theme.pixel_unit,
-            ),
-        };
-    }
+    bar = match theme.style {
+        StyleKind::Soft if is_scenic => bar
+            .padding(3.0)
+            .fill(theme.surface.alpha(0.55))
+            .border(1.0, theme.line)
+            .radius(theme.pill_radius),
+        StyleKind::Soft => bar,
+        StyleKind::Pixel => attach_flat_notched_frame(
+            bar.padding(3.0 + theme.pixel_unit),
+            if theme.needs_scenic_text_backing() {
+                theme.surface
+            } else {
+                theme.surface.alpha(0.88)
+            },
+            theme.outline,
+            theme.pixel_unit,
+        ),
+    };
 
     if pill_ready && active_in_bar {
         let mut pill = el()
@@ -1151,20 +1154,15 @@ fn render_desktop_nav_pill(
             theme.pixel_unit,
             true,
         ),
-        (StyleKind::Pixel, false) if active && glide_active => base
+        (StyleKind::Pixel, false) => base
             .px(12.0 + theme.pixel_unit)
             .py(7.0 + theme.pixel_unit)
-            .fill(Color::TRANSPARENT),
-        (StyleKind::Pixel, false) => attach_notched_frame(
-            base.px(12.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
-            theme.button_fill.alpha(0.88),
-            theme.button_high,
-            theme.button_low,
-            theme.outline,
-            theme.drop_shadow,
-            theme.pixel_unit,
-            false,
-        ),
+            .fill(Color::TRANSPARENT)
+            .hover_fill(if active {
+                Color::TRANSPARENT
+            } else {
+                theme.wash.alpha(0.75)
+            }),
     };
 
     styled
@@ -1542,6 +1540,18 @@ fn render_offline_edition_pills(
     reduced_motion: bool,
 ) -> El {
     let mut bar = row().key("gm-offline-nav").items_center().gap(6.0);
+    if theme.is_pixel() {
+        bar = attach_flat_notched_frame(
+            bar.padding(3.0 + theme.pixel_unit),
+            if theme.needs_scenic_text_backing() {
+                theme.surface
+            } else {
+                theme.surface.alpha(0.88)
+            },
+            theme.outline,
+            theme.pixel_unit,
+        );
+    }
     for (route, desk, label) in [
         (
             AppRoute::Offline(EditionKind::Gm),
