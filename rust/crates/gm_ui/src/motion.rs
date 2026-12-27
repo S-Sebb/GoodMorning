@@ -72,7 +72,7 @@ pub fn screen_enter_xy(dx: f32, dy: f32, reduced_motion: bool) -> Transition {
         return Transition::none();
     }
     Transition::asymmetric(
-        Transition::offset(dx, dy).springs(SpringPair::new(SNAP, SNAP_EXIT)),
+        Transition::offset(dx, dy).springs(SpringPair::new(SNAP, Spring::NONE)),
         Transition::none(),
     )
 }
@@ -155,11 +155,13 @@ mod tests {
         assert_eq!(enter.insertion.opacity, 1.0);
         assert_eq!(enter.insertion.offset, Vec2::new(18.0, 0.0));
         assert_eq!(enter.removal, Effect::IDENTITY);
+        assert_eq!(enter.springs.exit, Spring::NONE);
 
         let inline = inline_reveal(false);
         assert_eq!(inline.insertion.opacity, 1.0);
         assert_eq!(inline.insertion.offset, Vec2::new(0.0, 8.0));
         assert_eq!(inline.removal, Effect::IDENTITY);
+        assert_eq!(inline.springs.exit, Spring::NONE);
 
         let toast = toast_pop(false);
         assert_eq!(toast.insertion.opacity, 1.0);

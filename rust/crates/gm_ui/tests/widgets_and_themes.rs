@@ -820,7 +820,12 @@ fn asset_registry_decodes_54f_apng_webp_clouds_all_scenes_svg_and_nearest_icons(
     let day_apng = reg.desk_apng(false).expect("day APNG loaded");
     assert!(day_apng.is_animated());
     assert_eq!(day_apng.frame_count(), 54);
-    assert_eq!(day_apng.size(), Some([1024, 1024]));
+    assert_eq!(day_apng.size(), Some([336, 336]));
+
+    let night_apng = reg.desk_apng(true).expect("night APNG loaded");
+    assert!(night_apng.is_animated());
+    assert_eq!(night_apng.frame_count(), 54);
+    assert_eq!(night_apng.size(), Some([336, 336]));
 
     let clouds_sz = reg
         .morning_clouds
