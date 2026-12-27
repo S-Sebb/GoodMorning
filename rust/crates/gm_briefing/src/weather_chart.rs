@@ -10,8 +10,7 @@
 use gm_core::appearance::Locale;
 use gm_core::briefing::{OutlookBlock, WeatherBlock, WeatherCard, WeatherHourly, WeatherSource};
 use gm_core::format::{
-    TemperatureUnit, celsius_to_fahrenheit, compute_weather_y_scale, format_temperature,
-    normalize_weather_y,
+    TemperatureUnit, celsius_to_fahrenheit, compute_weather_y_scale, normalize_weather_y,
 };
 use gm_ui::motion;
 use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme, WeatherTileKind};
@@ -55,19 +54,22 @@ pub fn convert_degree_copy(input: &str, unit: TemperatureUnit) -> String {
                 i += 1;
             }
             if i < chars.len() && chars[i] == '°' {
-                let num_str: String = chars[start..i]
-                    .iter()
-                    .map(|&ch| if ch == '\u{2212}' { '-' } else { ch })
-                    .collect();
-                if let Ok(c_val) = num_str.parse::<f64>() {
-                    let f_val = celsius_to_fahrenheit(c_val).round_ties_even() as i32;
-                    out.push_str(&format!("{f_val}°"));
-                    i += 1;
-                    if i < chars.len() && chars[i] == 'C' {
-                        out.push('F');
+                let already_f = i + 1 < chars.len() && chars[i + 1] == 'F';
+                if !already_f {
+                    let num_str: String = chars[start..i]
+                        .iter()
+                        .map(|&ch| if ch == '\u{2212}' { '-' } else { ch })
+                        .collect();
+                    if let Ok(c_val) = num_str.parse::<f64>() {
+                        let f_val = celsius_to_fahrenheit(c_val).round_ties_even() as i32;
+                        out.push_str(&format!("{f_val}°"));
                         i += 1;
+                        if i < chars.len() && chars[i] == 'C' {
+                            out.push('F');
+                            i += 1;
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
             for &ch in &chars[start..i] {
@@ -509,38 +511,7 @@ pub fn render_outlook_block<S: 'static>(
                 .is_some_and(|e| e.stale),
         });
 
-    let high_str = format_temperature(block.high_c, unit);
-    let low_str = format_temperature(block.low_c, unit);
-    let temp_sub = format!(
-        "{} · {} {low_str}",
-        tr_or(locale, "High", "最高"),
-        tr_or(locale, "low", "最低")
-    );
-    let mut temp_detail_parts = Vec::new();
-    if !block.sky_text.trim().is_empty() {
-        temp_detail_parts.push(block.sky_text.trim().to_string());
-    }
-    if !block.compare_text.trim().is_empty() {
-        temp_detail_parts.push(block.compare_text.trim().to_string());
-    }
-    let temp_card = WeatherCard {
-        kind: "temperature".to_string(),
-        label: tr_or(locale, "Temperature", "气温"),
-        icon: "thermometer".to_string(),
-        style: if block.tone.eq_ignore_ascii_case("warm") {
-            "temperature warm".to_string()
-        } else {
-            "temperature cool".to_string()
-        },
-        value: Some(high_str),
-        sub: Some(temp_sub),
-        raw_value: None,
-        detail: temp_detail_parts.join(" · "),
-        aqi_level: None,
-        aqi_label: None,
-        aqi_now: None,
-        source: forecast_src.clone(),
-    };
+    let temp_card = build_outlook_temp_card(block, locale, forecast_src.clone());
 
     let bring_detail: String = block
         .bring
@@ -756,20 +727,99 @@ fn format_weather_sub(kind: &str, raw: &str, unit: TemperatureUnit, locale: Loca
     base.trim().to_string()
 }
 
-/// Joins a high (`18°`) and the low named in its subtitle (`High · low 11°`) into `18° / 11°`.
-fn high_low_range(value: &str, sub: &str, unit: TemperatureUnit) -> Option<String> {
-    let head = &sub[..sub.rfind('°')?];
-    let start = head
-        .rfind(|c: char| !c.is_ascii_digit() && c != '-' && c != '\u{2212}')
-        .map_or(0, |i| {
-            i + head[i..].chars().next().map_or(1, char::len_utf8)
-        });
-    let low = &head[start..];
-    if low.is_empty() || !value.contains('°') {
+fn build_outlook_temp_card(
+    block: &OutlookBlock,
+    locale: Locale,
+    forecast_src: Option<WeatherSource>,
+) -> WeatherCard {
+    let high_c = block.high_c.round_ties_even() as i32;
+    let low_c = block.low_c.round_ties_even() as i32;
+    let temp_sub = format!(
+        "{} · {} {low_c}°",
+        tr_or(locale, "High", "最高"),
+        tr_or(locale, "low", "最低")
+    );
+    let mut temp_detail_parts = Vec::new();
+    if !block.sky_text.trim().is_empty() {
+        temp_detail_parts.push(block.sky_text.trim().to_string());
+    }
+    if !block.compare_text.trim().is_empty() {
+        temp_detail_parts.push(block.compare_text.trim().to_string());
+    }
+    WeatherCard {
+        kind: "temperature".to_string(),
+        label: tr_or(locale, "Temperature", "气温"),
+        icon: "thermometer".to_string(),
+        style: if block.tone.eq_ignore_ascii_case("warm") {
+            "temperature warm".to_string()
+        } else {
+            "temperature cool".to_string()
+        },
+        value: Some(format!("{high_c}°")),
+        sub: Some(temp_sub),
+        raw_value: None,
+        detail: temp_detail_parts.join(" · "),
+        aqi_level: None,
+        aqi_label: None,
+        aqi_now: None,
+        source: forecast_src,
+    }
+}
+
+fn parse_single_celsius_temp(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('F') {
         return None;
     }
-    let high = value.trim().trim_end_matches(['C', 'F']);
-    Some(convert_degree_copy(&format!("{high} / {low}°"), unit))
+    let without_c = trimmed.strip_suffix('C').unwrap_or(trimmed);
+    let num = without_c.strip_suffix('°')?;
+    let digits = num
+        .strip_prefix('-')
+        .or_else(|| num.strip_prefix('\u{2212}'))
+        .unwrap_or(num);
+    let mut seen_dot = false;
+    let mut int_digits = 0usize;
+    let mut frac_digits = 0usize;
+    for ch in digits.chars() {
+        if ch.is_ascii_digit() {
+            if seen_dot {
+                frac_digits += 1;
+            } else {
+                int_digits += 1;
+            }
+        } else if ch == '.' && !seen_dot {
+            seen_dot = true;
+        } else {
+            return None;
+        }
+    }
+    if int_digits == 0 || (seen_dot && frac_digits == 0) {
+        return None;
+    }
+    Some(num)
+}
+
+/// Joins a high (`18°`) and the low named in a known high/low subtitle (`Today's high · low 11°`,
+/// `High · low 11°`, `今日最高 · 最低 11°`, `最高 · 最低 11°`) into `18° / 11°`.
+fn high_low_range(value: &str, sub: &str, unit: TemperatureUnit) -> Option<String> {
+    let high_num = parse_single_celsius_temp(value)?;
+    let trimmed_sub = sub.trim();
+    let rest = ["今日最高 · 最低 ", "最高 · 最低 "]
+        .into_iter()
+        .find_map(|prefix| trimmed_sub.strip_prefix(prefix))
+        .or_else(|| {
+            ["today's high · low ", "high · low "]
+                .into_iter()
+                .find_map(|prefix| {
+                    let (head, tail) = trimmed_sub.split_at_checked(prefix.len())?;
+                    head.eq_ignore_ascii_case(prefix).then_some(tail)
+                })
+        })?;
+    let low_num = parse_single_celsius_temp(rest)?;
+    Some(convert_degree_copy(
+        &format!("{high_num}° / {low_num}°"),
+        unit,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1866,7 +1916,11 @@ fn render_sun_hour_axis(
 
 #[cfg(test)]
 mod tests {
-    use super::{convert_degree_copy, pick_hourly_label_indices};
+    use super::{
+        build_outlook_temp_card, convert_degree_copy, high_low_range, pick_hourly_label_indices,
+    };
+    use gm_core::appearance::Locale;
+    use gm_core::briefing::OutlookBlock;
     use gm_core::format::TemperatureUnit;
 
     #[test]
@@ -1886,6 +1940,86 @@ mod tests {
         assert_eq!(
             convert_degree_copy("−5°C", TemperatureUnit::Celsius),
             "−5°C"
+        );
+    }
+
+    #[test]
+    fn convert_degree_copy_preserves_already_fahrenheit_strings() {
+        assert_eq!(
+            convert_degree_copy("68°F", TemperatureUnit::Fahrenheit),
+            "68°F"
+        );
+        assert_eq!(
+            convert_degree_copy("High 68°F / Low 50°F", TemperatureUnit::Fahrenheit),
+            "High 68°F / Low 50°F"
+        );
+    }
+
+    #[test]
+    fn high_low_range_combines_known_high_low_subtitles_only() {
+        assert_eq!(
+            high_low_range("18°", "Today's high · low 11°", TemperatureUnit::Celsius).as_deref(),
+            Some("18° / 11°")
+        );
+        assert_eq!(
+            high_low_range("18°", "Today's high · low 11°", TemperatureUnit::Fahrenheit).as_deref(),
+            Some("64° / 52°")
+        );
+        assert_eq!(
+            high_low_range("18°", "今日最高 · 最低 11°", TemperatureUnit::Celsius).as_deref(),
+            Some("18° / 11°")
+        );
+        assert_eq!(
+            high_low_range("18°", "High · low −5°", TemperatureUnit::Fahrenheit).as_deref(),
+            Some("64° / 23°")
+        );
+        assert_eq!(
+            high_low_range("16°C", "(14.5–20.4°C)", TemperatureUnit::Celsius),
+            None
+        );
+        assert_eq!(
+            high_low_range(
+                "14°",
+                "Today's high · low 10° · Mild.",
+                TemperatureUnit::Celsius
+            ),
+            None
+        );
+        assert_eq!(
+            high_low_range("18°", "Feels like 14°", TemperatureUnit::Celsius),
+            None
+        );
+    }
+
+    #[test]
+    fn evening_weather_outlook_converts_fahrenheit_once() {
+        let block = OutlookBlock {
+            low_c: 10.0,
+            high_c: 20.0,
+            unit: "°C".to_string(),
+            tone: "cool".to_string(),
+            icon: "sun".to_string(),
+            sky: Vec::new(),
+            sky_text: "Clear".to_string(),
+            compare: None,
+            compare_text: String::new(),
+            alert: None,
+            alert_text: String::new(),
+            bring: Vec::new(),
+            hourly: None,
+            rain_summary: None,
+            air_summary: None,
+        };
+        let card = build_outlook_temp_card(&block, Locale::En, None);
+        let value = card.value.as_deref().expect("outlook value");
+        let sub = card.sub.as_deref().expect("outlook sub");
+        assert_eq!(
+            high_low_range(value, sub, TemperatureUnit::Celsius).as_deref(),
+            Some("20° / 10°")
+        );
+        assert_eq!(
+            high_low_range(value, sub, TemperatureUnit::Fahrenheit).as_deref(),
+            Some("68° / 50°")
         );
     }
 
