@@ -47,7 +47,7 @@ pub fn letters_view(
         .min_w(0.0)
         .px(pad_x)
         .pt(if is_desktop { 14.0 } else { 10.0 })
-        .pb(108.0)
+        .pb(136.0)
         .gap(if is_desktop { 18.0 } else { 12.0 });
 
     page = page.child(scenic_header_panel(
@@ -178,7 +178,16 @@ pub fn letters_view(
             );
 
             let letter_sheet = if let Some(letter) = data.letter.as_ref() {
-                render_letter_sheet(letter, state, theme, locale, ui_locale, assets, is_desktop)
+                render_letter_sheet(
+                    letter,
+                    state,
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    is_desktop,
+                    data.weeks.is_empty(),
+                )
             } else {
                 SurfaceCard::new(theme)
                     .key("letters-sheet-loading")
@@ -442,6 +451,7 @@ fn render_week_selector(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_letter_sheet(
     letter: &WeeklyLetter,
     state: &GoodMorningAppState,
@@ -450,6 +460,7 @@ fn render_letter_sheet(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    show_range_in_sheet: bool,
 ) -> El {
     let name = letter.names.for_locale(locale);
     let range = letter.ranges.for_locale(locale);
@@ -460,19 +471,17 @@ fn render_letter_sheet(
         .min_w(0.0)
         .gap(16.0);
 
-    // Stationery masthead: title + muted date range (no "LETTER NO. 02" eyebrow)
-    body = body.child(
-        col()
-            .w_full()
-            .gap(3.0)
-            .child(
-                text(name)
-                    .font(theme.font_display(ui_locale, if is_desktop { 26.0 } else { 21.0 }))
-                    .color(theme.ink)
-                    .wrap(),
-            )
-            .child(text(range).font(theme.font_caption()).color(theme.muted)),
+    // Stationery masthead: title (+ muted date range only when archive selector isn't already showing it)
+    let mut masthead = col().w_full().gap(3.0).child(
+        text(name)
+            .font(theme.font_display(ui_locale, if is_desktop { 26.0 } else { 21.0 }))
+            .color(theme.ink)
+            .wrap(),
     );
+    if show_range_in_sheet {
+        masthead = masthead.child(text(range).font(theme.font_caption()).color(theme.muted));
+    }
+    body = body.child(masthead);
 
     // Aria portrait + tailed speech bubble for the opening note
     if !letter.opening.trim().is_empty() {

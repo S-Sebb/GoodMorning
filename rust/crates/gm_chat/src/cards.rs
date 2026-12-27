@@ -873,12 +873,11 @@ where
     let submitting = chat.permission_submitting.contains(req_id);
     let perm_error = chat.permission_errors.get(req_id);
     let special = t.chat.special_answer;
+    let special_ink = special_label_ink(t, special);
     let icon = permission_icon(&perm.resources);
-    let headline = if !perm.action.trim().is_empty() {
-        perm.action.trim().to_owned()
-    } else if icon == DeskIcon::Schedule {
-        l.pick("Add to your calendar?", "添加到你的日历吗？")
-            .to_owned()
+    let action_text = perm.action.trim();
+    let headline = if !action_text.is_empty() {
+        action_text.to_owned()
     } else {
         tr(l, "Permission needed")
     };
@@ -897,12 +896,21 @@ where
             if props.compact { 28.0 } else { 32.0 },
         ))
         .child(
-            text(headline)
-                .font(t.font_display(l, if props.compact { 16.0 } else { 18.0 }))
-                .color(t.ink)
+            col()
                 .grow(1.0)
                 .min_w(0.0)
-                .wrap(),
+                .gap(2.0)
+                .child(
+                    text(tr(l, "Permission needed"))
+                        .font(t.font_eyebrow(l))
+                        .color(special_ink),
+                )
+                .child(
+                    text(headline)
+                        .font(t.font_display(l, if props.compact { 16.0 } else { 18.0 }))
+                        .color(t.ink)
+                        .wrap(),
+                ),
         );
 
     let mut body = col()

@@ -8,7 +8,7 @@
 //! in place while Undo is active, non-fade upward scale-pop Undo [`ToastBanner`], and non-blocking
 //! 409 conflict rollback banners.
 
-use gm_core::appearance::{EditionKind, Locale as CoreLocale};
+use gm_core::appearance::Locale as CoreLocale;
 use gm_core::i18n::Translator;
 use gm_core::schedule::{
     ScheduleDay, ScheduleEvent, ScheduleHoliday, ScheduleMode, SchedulePlanError, ScheduleResponse,
@@ -555,11 +555,6 @@ fn build_header<S: 'static>(
         .reduced_motion(reduced_motion)
         .build(move |s: &mut S| l_next(s).on_navigate_next());
 
-    // Keep clock pill ONLY when server timezone differs from local / explicit mismatch!
-    let clock_pill_opt = state
-        .show_timezone_clock
-        .then(|| build_clock_pill(state, t, core_locale, ui_locale, assets, is_phone));
-
     let l_refresh = lens;
     let refresh_btn = if is_phone {
         build_phone_refresh_icon_button(
@@ -588,7 +583,7 @@ fn build_header<S: 'static>(
         .child(today_btn)
         .child(next_btn);
 
-    // In Day view, omit duplicate top totals line (the Day panel already shows the slim progress bar!)
+    // In Day view, omit duplicate top totals line (the Day panel already shows the progress bar + count!)
     let totals_strip = if transitioning || state.mode == ScheduleMode::Day {
         row().key("schedule-totals")
     } else {
@@ -597,14 +592,9 @@ fn build_header<S: 'static>(
 
     if is_phone {
         // 2 tidy equal-height rows on phone:
-        // Row 1: `Oct 12–18` (or `Tue, Oct 13`) + optional mismatched clock + compact Refresh icon
+        // Row 1: `Oct 12–18` (or `Tue, Oct 13`) + compact Refresh icon
         // Row 2: `Week | Day` on left + `‹ Today ›` on right
         // Followed by ONE muted summary line!
-        let mut phone_right_tools = row().items_center().gap(6.0);
-        if let Some(cp) = clock_pill_opt {
-            phone_right_tools = phone_right_tools.child(cp);
-        }
-        phone_right_tools = phone_right_tools.child(refresh_btn);
         col()
             .key("schedule-header")
             .w_full()
@@ -617,7 +607,7 @@ fn build_header<S: 'static>(
                     .items_center()
                     .gap(8.0)
                     .child(title_group)
-                    .child(phone_right_tools),
+                    .child(refresh_btn),
             )
             .child(
                 row()
@@ -630,7 +620,7 @@ fn build_header<S: 'static>(
             )
             .child(totals_strip)
     } else {
-        let mut right_toolbar = row()
+        let right_toolbar = row()
             .key("schedule-toolbar-right")
             .items_center()
             .flex_wrap()
@@ -643,11 +633,8 @@ fn build_header<S: 'static>(
                     .w(1.0)
                     .h(22.0)
                     .fill(t.line),
-            );
-        if let Some(cp) = clock_pill_opt {
-            right_toolbar = right_toolbar.child(cp);
-        }
-        right_toolbar = right_toolbar.child(refresh_btn);
+            )
+            .child(refresh_btn);
 
         col()
             .key("schedule-header")
@@ -754,101 +741,6 @@ fn build_phone_refresh_icon_button<S: 'static>(
         styled.on_press(move |s: &mut S| on_click(s)).child(icon)
     } else {
         styled.child(icon)
-    }
-}
-
-fn build_clock_pill(
-    state: &ScheduleViewState,
-    t: &Theme,
-    core_locale: CoreLocale,
-    ui_locale: UiLocale,
-    assets: Option<&AssetRegistry>,
-    is_phone: bool,
-) -> El {
-    let tz = state
-        .schedule
-        .as_ref()
-        .and_then(|s| s.timezone.as_deref())
-        .filter(|z| !z.is_empty());
-    let is_night = state.clock_theme == EditionKind::Gn;
-
-    let icon_el = if let Some(reg) = assets {
-        desk_icon_el(
-            reg,
-            if is_night {
-                DeskIcon::Evening
-            } else {
-                DeskIcon::Morning
-            },
-            18.0,
-        )
-        .key("clock-theme-icon")
-        .a11y_hidden()
-    } else {
-        el().key("clock-theme-pip")
-            .a11y_hidden()
-            .size(10.0, 10.0)
-            .fill(if is_night { t.accent } else { t.warm })
-            .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-    };
-
-    let mode_lbl = match (is_night, core_locale) {
-        (false, CoreLocale::En) => "Day",
-        (false, CoreLocale::ZhCn) => "日间",
-        (true, CoreLocale::En) => "Night",
-        (true, CoreLocale::ZhCn) => "夜间",
-    };
-
-    let clock_text = if state.clock_display.is_empty() {
-        mode_lbl.to_string()
-    } else {
-        state.clock_display.clone()
-    };
-
-    let mut inner = row()
-        .key("clock-pill-inner")
-        .items_center()
-        .gap(6.0)
-        .child(icon_el)
-        .child(text(clock_text).font(t.font_badge(ui_locale)).color(t.ink));
-
-    // Show concise timezone on desktop Soft when room allows; keep phone & Pixel compact.
-    if !is_phone
-        && !t.is_pixel()
-        && let Some(zone) = tz
-    {
-        let short_zone = zone.rsplit('/').next().unwrap_or(zone).replace('_', " ");
-        inner = inner.child(
-            text(format!("· {short_zone}"))
-                .font(t.font_caption())
-                .color(t.muted),
-        );
-    }
-
-    let a11y_label = match tz {
-        Some(zone) => format!("{mode_lbl} · {} · {zone}", state.clock_display),
-        None => format!("{mode_lbl} · {}", state.clock_display),
-    };
-
-    let base = el()
-        .key("schedule-clock-pill")
-        .label(a11y_label)
-        .px(11.0)
-        .py(5.0);
-
-    match t.style {
-        StyleKind::Soft => base
-            .fill(t.surface.alpha(0.86))
-            .border(1.0, t.line)
-            .radius(t.pill_radius)
-            .child(inner),
-        StyleKind::Pixel => attach_flat_notched_frame(
-            base.px(10.0 + t.pixel_unit).py(5.0 + t.pixel_unit),
-            t.surface,
-            t.outline,
-            t.pixel_unit,
-        )
-        .child(inner),
     }
 }
 
@@ -2771,15 +2663,33 @@ fn build_day_tasks_panel<S: 'static>(
                 )
             };
             let fraction = prog.required_done as f32 / prog.required_total as f32;
+            let count_txt = if let Some(opt_lbl) = format_optional_chip_label(prog, core_locale) {
+                format!("{prog_label} · {opt_lbl}")
+            } else {
+                prog_label.clone()
+            };
             content = content.child(
-                col().key("day-progress").w_full().gap(4.0).child(
-                    ProgressBar::flex(fraction, t)
-                        .key("day-progress-bar")
-                        .label(&prog_label)
-                        .height(6.0)
-                        .fill_color(if all_done { t.success } else { t.key })
-                        .build(),
-                ),
+                row()
+                    .key("day-progress")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(10.0)
+                    .child(
+                        col().grow(1.0).min_w(0.0).child(
+                            ProgressBar::flex(fraction, t)
+                                .key("day-progress-bar")
+                                .label(&prog_label)
+                                .height(6.0)
+                                .fill_color(if all_done { t.success } else { t.key })
+                                .build(),
+                        ),
+                    )
+                    .child(text(count_txt).font(t.font_caption()).color(if all_done {
+                        t.success
+                    } else {
+                        t.muted
+                    })),
             );
             if all_done && day.is_today && checklist_tasks.iter().any(|task| task.kind == "routine")
             {
@@ -3135,62 +3045,6 @@ fn chip_colors(tone: BadgeTone, t: &Theme) -> (Color, Color, Color) {
         BadgeTone::Warning => (t.warning.alpha(0.20), t.ink, t.warning),
         BadgeTone::Danger => (t.danger.alpha(0.20), t.ink, t.danger),
         BadgeTone::Rain => (t.rain.alpha(0.22), t.ink, t.rain),
-    }
-}
-
-/// Compact badge for user-authored labels (such as project names) that preserves original mixed
-/// case in Pixel mode instead of forcing Silkscreen ALL-CAPS.
-#[allow(dead_code)]
-fn build_user_label_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiLocale) -> El {
-    if !t.is_pixel() {
-        return Badge::new(label, t, ui_locale).tone(tone).build();
-    }
-    let (bg, fg, _border_c) = chip_colors(tone, t);
-    attach_flat_notched_frame(
-        el().px(7.0 + t.pixel_unit).py(2.5 + t.pixel_unit),
-        bg,
-        t.line,
-        t.pixel_unit,
-    )
-    .child(text(label).font(t.font_caption()).color(fg))
-}
-
-/// Full-width wrapping chip for narrow columns & event cards (zero horizontal overflow).
-#[allow(dead_code)]
-fn build_full_width_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiLocale) -> El {
-    let (bg, fg, border_c) = chip_colors(tone, t);
-    let chip_font = if t.is_pixel() {
-        t.font_caption()
-    } else {
-        t.font_badge(ui_locale)
-    };
-    let chip_text = text(label)
-        .font(chip_font)
-        .color(fg)
-        .w_full()
-        .min_w(0.0)
-        .wrap();
-    match t.style {
-        StyleKind::Soft => col()
-            .w_full()
-            .min_w(0.0)
-            .px(8.0)
-            .py(3.0)
-            .fill(bg)
-            .border(1.0, border_c)
-            .radius(8.0)
-            .child(chip_text),
-        StyleKind::Pixel => attach_flat_notched_frame(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .px(8.0 + t.pixel_unit)
-                .py(3.0 + t.pixel_unit),
-            bg,
-            t.line,
-            t.pixel_unit,
-        )
-        .child(chip_text),
     }
 }
 

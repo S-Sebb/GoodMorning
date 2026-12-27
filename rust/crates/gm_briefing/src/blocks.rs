@@ -458,21 +458,6 @@ fn country_flag(code: &str) -> String {
     format!("{c1}{c2}")
 }
 
-/// Truncates prose cleanly to ~2 lines (`max_chars`) with an ellipsis when needed.
-fn clamp_two_lines(raw: &str, max_chars: usize) -> String {
-    let trimmed = raw.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let cut: String = trimmed.chars().take(max_chars).collect();
-    if let Some((head, _)) = cut.rsplit_once(' ')
-        && head.chars().count() >= max_chars / 2
-    {
-        return format!("{head}…");
-    }
-    format!("{cut}…")
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_news_blocks<S: 'static>(
     section_scope: &str,
@@ -487,9 +472,16 @@ fn render_news_blocks<S: 'static>(
     let ui_locale = state.ui_locale();
     let total_stories: usize = news_blocks.iter().map(|b| b.stories.len()).sum();
 
-    let active_cat: Option<&str> = state
-        .active_news_category(section_scope)
-        .filter(|cat| news_blocks.iter().any(|b| b.category == *cat));
+    // Hide category filter chips when < 6 stories AND ignore any stale category filter so
+    // refreshing below 6 stories can never leave the list stuck filtered.
+    let show_filter_chips = news_blocks.len() > 1 && total_stories >= 6;
+    let active_cat: Option<&str> = if show_filter_chips {
+        state
+            .active_news_category(section_scope)
+            .filter(|cat| news_blocks.iter().any(|b| b.category == *cat))
+    } else {
+        None
+    };
 
     let mut stack = col()
         .key(format!("news-{section_scope}"))
@@ -497,8 +489,7 @@ fn render_news_blocks<S: 'static>(
         .min_w(0.0)
         .gap(8.0);
 
-    // Hide category filter chips when < 6 stories!
-    if news_blocks.len() > 1 && total_stories >= 6 {
+    if show_filter_chips {
         let mut pills = row().w_full().flex_wrap().items_center().gap(6.0);
         let all_selected = active_cat.is_none();
         let l_all = lens.clone();
@@ -683,9 +674,8 @@ fn render_news_story<S: 'static>(
             story_body = story_body.child(render_cached_image(img, loaded_img, theme));
         }
         if !story.summary.trim().is_empty() {
-            let summary_txt = clamp_two_lines(&story.summary, 175);
             story_body = story_body.child(
-                text(summary_txt)
+                text(story.summary.trim())
                     .font(theme.font_caption())
                     .color(theme.muted)
                     .wrap(),
@@ -1205,14 +1195,27 @@ fn render_task_like_row(
     }
 
     if !detail.trim().is_empty() {
-        let clamped = clamp_two_lines(&tr(locale, detail), 150);
         text_col = text_col.child(
-            text(clamped)
+            text(tr(locale, detail))
                 .font(theme.font_caption())
                 .color(theme.muted)
                 .wrap(),
         );
     }
+
+    let marker_wrap = match marker_status {
+        TaskMarkerStatus::Partial => el()
+            .pt(2.0)
+            .role("img")
+            .label(tr_or(locale, "In progress", "部分完成"))
+            .child(task_check_marker(marker_status, theme)),
+        TaskMarkerStatus::Blocked => el()
+            .pt(2.0)
+            .role("img")
+            .label(tr_or(locale, "Blocked", "已阻塞"))
+            .child(task_check_marker(marker_status, theme)),
+        _ => el().pt(2.0).child(task_check_marker(marker_status, theme)),
+    };
 
     let mut row_el = row()
         .key(key)
@@ -1221,7 +1224,7 @@ fn render_task_like_row(
         .items_start()
         .gap(10.0)
         .py(8.0)
-        .child(el().pt(2.0).child(task_check_marker(marker_status, theme)))
+        .child(marker_wrap)
         .child(text_col);
     if show_divider {
         row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));

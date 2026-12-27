@@ -4,6 +4,7 @@ import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -26,6 +27,7 @@ import java.util.Set;
 import java.util.function.Function;
 
 import dev.rune.RuneActivity;
+import dev.rune.RuneView;
 
 /**
  * Native Rune activity hosting GoodMorning's Rust UI (`libgoodmorning_android.so`) while
@@ -97,6 +99,14 @@ public class WebActivity extends RuneActivity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (lastLightSystemBars != null) {
+            applyLightSystemBars(lastLightSystemBars);
+        }
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -153,12 +163,17 @@ public class WebActivity extends RuneActivity {
     }
 
     /**
-     * Updates status-bar and navigation-bar icon polarity on the UI thread so dark Night themes
-     * display crisp white system icons while light Day themes display dark system icons.
+     * Updates status-bar and navigation-bar icon polarity on the UI thread via {@link RuneView}
+     * (so configuration changes/rotations stay in sync) with a direct Window fallback, ensuring
+     * dark Night themes show crisp white system icons and light Day themes show dark icons.
      */
     @SuppressWarnings("deprecation")
     void applyLightSystemBars(boolean light) {
         lastLightSystemBars = light;
+        RuneView view = getRuneView();
+        if (view != null) {
+            view.setColorScheme(light ? RuneView.COLOR_SCHEME_LIGHT : RuneView.COLOR_SCHEME_DARK);
+        }
         Window window = getWindow();
         if (window == null) return;
         View decor = window.getDecorView();

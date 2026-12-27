@@ -557,18 +557,25 @@ fn render_structured_evening_body<S: 'static>(
     let details_field = checkin.fields.iter().find(|f| f.key == "details");
 
     // 1. Due today verdicts: plain text header (`Due today · 0 of 2`) + hairline-divided rows
-    //    with equal-width Done / Not done buttons below title on phone!
+    //    with equal-width >= 44pt Done / Not done buttons below title on phone!
+    let due_field = checkin.fields.iter().find(|f| f.key == "completed");
     if !due_items.is_empty() {
         let answered_due = due_items
             .iter()
             .filter(|o| draft.verdicts.contains_key(&o.value))
             .count();
+        let due_title = due_field
+            .and_then(|f| f.title.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| tr(locale, t))
+            .unwrap_or_else(|| tr_or(locale, "Due today", "今日到期"));
         let due_head_txt = match locale {
             gm_core::appearance::Locale::En => {
-                format!("Due today · {answered_due} of {}", due_items.len())
+                format!("{due_title} · {answered_due} of {}", due_items.len())
             }
             gm_core::appearance::Locale::ZhCn => {
-                format!("今日到期 · 已选 {answered_due}/{}", due_items.len())
+                format!("{due_title} · 已选 {answered_due}/{}", due_items.len())
             }
         };
         let mut due_col = col().w_full().min_w(0.0).child(
@@ -576,6 +583,18 @@ fn render_structured_evening_body<S: 'static>(
                 .font(theme.font_eyebrow(ui_locale))
                 .color(theme.muted),
         );
+        if let Some(desc) = due_field
+            .and_then(|f| f.description.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            due_col = due_col.child(
+                text(tr(locale, desc))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+            );
+        }
 
         let total_due = due_items.len();
         for (idx, opt) in due_items.iter().enumerate() {
@@ -662,8 +681,8 @@ fn render_structured_evening_body<S: 'static>(
                             .w_full()
                             .items_center()
                             .gap(8.0)
-                            .child(done_btn.w(0.0).grow(1.0).min_h(38.0))
-                            .child(not_done_btn.w(0.0).grow(1.0).min_h(38.0)),
+                            .child(done_btn.w(0.0).grow(1.0).min_h(44.0))
+                            .child(not_done_btn.w(0.0).grow(1.0).min_h(44.0)),
                     )
             };
             if idx + 1 < total_due {
@@ -674,52 +693,112 @@ fn render_structured_evening_body<S: 'static>(
         stack = stack.child(due_col);
     }
 
-    // 2. Compact tappable `"Anything extra?"` chips (wrapping row!)
+    // 2. Compact tappable extras chips/rows preserving server field title/description, project
+    //    grouping, and option descriptions.
     if let Some(early) = early_field
         && let Some(opts) = early.options.as_deref()
         && !opts.is_empty()
     {
-        let heading = tr_or(locale, "Anything extra?", "有额外完成的内容吗？");
-        let mut chips = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
-        for (idx, opt) in opts.iter().enumerate() {
-            let checked = draft.early.contains(&opt.value);
-            let val = opt.value.clone();
-            let ci = checkin.clone();
-            let l = lens.clone();
-            let chip_lbl = if opt.rest {
-                format!("{} · {}", opt.label, tr_or(locale, "Rest day", "休息日"))
-            } else {
-                opt.label.clone()
-            };
-            chips = chips.child(
-                FilterPill::new(
-                    &format!("checkin-early-{idx}"),
-                    &chip_lbl,
-                    checked,
-                    theme,
-                    ui_locale,
-                )
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| {
-                    let d = ensure_checkin_draft(l(s), &ci);
-                    if !matches!(d.status, SubmissionStatus::Pending) && !d.early.remove(&val) {
-                        d.early.insert(val.clone());
-                    }
-                }),
+        let heading = early
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| tr(locale, t))
+            .unwrap_or_else(|| tr_or(locale, "Anything extra?", "有额外完成的内容吗？"));
+        let mut early_col = col().w_full().min_w(0.0).gap(6.0).child(
+            text(&heading)
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.muted),
+        );
+        if let Some(desc) = early
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            early_col = early_col.child(
+                text(tr(locale, desc))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
             );
         }
-        stack = stack.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .child(
-                    text(&heading)
-                        .font(theme.font_eyebrow(ui_locale))
+
+        // Partition by optional project `group`, preserving server order.
+        let mut group_order: Vec<Option<&str>> = Vec::new();
+        for opt in opts {
+            let g = opt
+                .group
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if !group_order.contains(&g) {
+                group_order.push(g);
+            }
+        }
+        let has_groups = group_order.iter().any(Option::is_some);
+
+        for grp in group_order {
+            if has_groups && let Some(g_name) = grp {
+                early_col = early_col.child(
+                    text(tr(locale, g_name))
+                        .font(theme.font_caption())
                         .color(theme.muted),
-                )
-                .child(chips),
-        );
+                );
+            }
+            let mut chips = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
+            let mut extra_descs: Vec<String> = Vec::new();
+            for (idx, opt) in opts.iter().enumerate() {
+                let opt_grp = opt
+                    .group
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if opt_grp != grp {
+                    continue;
+                }
+                let checked = draft.early.contains(&opt.value);
+                let val = opt.value.clone();
+                let ci = checkin.clone();
+                let l = lens.clone();
+                let chip_lbl = if opt.rest {
+                    format!("{} · {}", opt.label, tr_or(locale, "Rest day", "休息日"))
+                } else {
+                    opt.label.clone()
+                };
+                if let Some(d) = opt
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    extra_descs.push(format!("{} — {d}", opt.label));
+                }
+                chips = chips.child(
+                    FilterPill::new(
+                        &format!("checkin-early-{idx}"),
+                        &chip_lbl,
+                        checked,
+                        theme,
+                        ui_locale,
+                    )
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut S| {
+                        let d = ensure_checkin_draft(l(s), &ci);
+                        if !matches!(d.status, SubmissionStatus::Pending) && !d.early.remove(&val) {
+                            d.early.insert(val.clone());
+                        }
+                    }),
+                );
+            }
+            early_col = early_col.child(chips);
+            for d in extra_descs {
+                early_col =
+                    early_col.child(text(d).font(theme.font_caption()).color(theme.muted).wrap());
+            }
+        }
+        stack = stack.child(early_col);
     }
 
     // 3. Stale-task Tidy-up collapsed behind `"N older task(s) to tidy up ›"` by default!
@@ -747,7 +826,7 @@ fn render_structured_evening_body<S: 'static>(
             .expanded(open)
             .focusable(true)
             .w_full()
-            .min_h(32.0)
+            .min_h(if is_desktop { 34.0 } else { 44.0 })
             .items_center()
             .gap(6.0)
             .py(4.0)
@@ -863,12 +942,24 @@ fn render_structured_evening_body<S: 'static>(
         stack = stack.child(tidy_col);
     }
 
-    // 4. Compact 2-line note field
-    let details_label = tr_or(
-        locale,
-        "Note for tonight (optional)",
-        "给今晚晚报的补充说明（可选）",
-    );
+    // 4. Compact 2-line note field (preserving server title & description when present)
+    let details_label = details_field
+        .and_then(|f| f.title.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|t| tr(locale, t))
+        .unwrap_or_else(|| {
+            tr_or(
+                locale,
+                "Note for tonight (optional)",
+                "给今晚晚报的补充说明（可选）",
+            )
+        });
+    let details_desc = details_field
+        .and_then(|f| f.description.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|d| tr(locale, d));
     let details_placeholder = details_field
         .and_then(|f| f.placeholder.as_deref())
         .filter(|s| !s.trim().is_empty())
@@ -919,18 +1010,20 @@ fn render_structured_evening_body<S: 'static>(
         .focus_within_ring(2.0, 1.0, theme.focus_ring)
         .child(note_input),
     };
-    stack = stack.child(
-        col()
-            .w_full()
-            .min_w(0.0)
-            .gap(4.0)
-            .child(
-                text(&details_label)
-                    .font(theme.font_caption())
-                    .color(theme.muted),
-            )
-            .child(note_frame),
+    let mut details_block = col().w_full().min_w(0.0).gap(4.0).child(
+        text(&details_label)
+            .font(theme.font_caption())
+            .color(theme.muted),
     );
+    if let Some(desc) = details_desc {
+        details_block = details_block.child(
+            text(desc)
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
+        );
+    }
+    stack = stack.child(details_block.child(note_frame));
 
     // Live completion summary — omit premature "A quiet day. Thanks for checking in."!
     let done_count = due_items

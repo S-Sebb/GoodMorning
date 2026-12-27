@@ -34,6 +34,7 @@ pub struct FullChatView<'a> {
     pub assets: Option<&'a AssetRegistry>,
     pub reduced_motion: bool,
     pub viewport: (f32, f32),
+    pub today_iso: Option<&'a str>,
 }
 
 impl<'a> FullChatView<'a> {
@@ -44,6 +45,7 @@ impl<'a> FullChatView<'a> {
             assets: None,
             reduced_motion: false,
             viewport,
+            today_iso: None,
         }
     }
 
@@ -54,6 +56,13 @@ impl<'a> FullChatView<'a> {
 
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    /// Sets the current local ISO date (`YYYY-MM-DD`) used to decide whether sidebar timestamps
+    /// display `HH:MM` (today) vs `Oct 9` (earlier days).
+    pub fn today_iso(mut self, today: Option<&'a str>) -> Self {
+        self.today_iso = today;
         self
     }
 
@@ -459,13 +468,11 @@ where
     } else {
         let mut ordered: Vec<&ChatSummary> = chat.list.chats.iter().collect();
         ordered.sort_by(|a, b| b.active.total_cmp(&a.active));
-        let ref_epoch = ordered.first().map(|c| c.active).unwrap_or(0.0);
         for summary in ordered {
             let is_active = chat.active_chat_id.as_deref() == Some(summary.id.as_str());
             list_items = list_items.child(render_chat_summary_row(
                 chat,
                 summary,
-                ref_epoch,
                 is_active,
                 close_mobile_on_select,
                 props,
@@ -499,7 +506,6 @@ where
 fn render_chat_summary_row<S, L, E>(
     chat: &ChatViewState,
     summary: &ChatSummary,
-    ref_epoch: f64,
     is_active: bool,
     close_mobile: bool,
     props: FullChatView<'_>,
@@ -523,8 +529,12 @@ where
     } else {
         summary.title.clone()
     };
-    let time_str =
-        format_epoch_sidebar(summary.active, ref_epoch, chat.list.timezone.as_deref(), l);
+    let time_str = format_epoch_sidebar(
+        summary.active,
+        props.today_iso,
+        chat.list.timezone.as_deref(),
+        l,
+    );
 
     // Plain borderless sidebar rows: only active conversation is filled; short timestamp right-aligned.
     let mut title_row = row().w_full().min_w(0.0).items_center().gap(7.0);

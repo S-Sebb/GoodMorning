@@ -47,7 +47,7 @@ pub fn about_me_view(
         .min_w(0.0)
         .px(pad_x)
         .pt(if is_desktop { 14.0 } else { 10.0 })
-        .pb(108.0)
+        .pb(136.0)
         .gap(if is_desktop { 18.0 } else { 12.0 });
 
     if state.about_me.loading && state.about_me.data.is_none() {
@@ -374,73 +374,6 @@ fn edit_pencil_icon(color: Color, is_pixel: bool) -> El {
     })
     .a11y_hidden()
     .size(13.0, 13.0)
-}
-
-#[allow(dead_code)]
-fn compact_edit_button(
-    key: &str,
-    label: &str,
-    theme: &Theme,
-    ui_locale: UiLocale,
-    reduced_motion: bool,
-    on_click: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
-) -> El {
-    let cb_p = on_click.clone();
-    let content = row()
-        .items_center()
-        .gap(5.0)
-        .child(edit_pencil_icon(theme.muted, theme.is_pixel()))
-        .child(
-            text(label)
-                .font(theme.font_button(ui_locale, true))
-                .color(theme.ink),
-        );
-    let mut base = el()
-        .key(key)
-        .role("button")
-        .label(label.to_string())
-        .focusable(true)
-        .min_h(32.0)
-        .px(10.0)
-        .py(5.0)
-        .center()
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.04)
-        .press_brightness(0.95)
-        .focus_ring(2.0, 2.0, theme.focus_ring);
-    if reduced_motion {
-        base = base.instant_changes();
-    }
-    let styled = match theme.style {
-        StyleKind::Soft => base
-            .fill(theme.wash.alpha(0.65))
-            .border(1.0, theme.line)
-            .radius(theme.control_radius),
-        StyleKind::Pixel => attach_notched_frame(
-            base.px(9.0 + theme.pixel_unit).py(4.0 + theme.pixel_unit),
-            theme.button_fill,
-            theme.button_high,
-            theme.button_low,
-            theme.outline,
-            theme.drop_shadow,
-            theme.pixel_unit,
-            false,
-        ),
-    };
-    styled
-        .on_press(move |s: &mut GoodMorningAppState| cb_p(s))
-        .on_a11y_action(
-            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    on_click(s);
-                    true
-                } else {
-                    false
-                }
-            },
-        )
-        .child(content)
 }
 
 #[allow(clippy::too_many_arguments)]

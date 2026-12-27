@@ -248,8 +248,6 @@ pub struct ScheduleViewState {
     pub conflict_notice: Option<String>,
     pub clock_display: String,
     pub clock_theme: EditionKind,
-    /// Only show the schedule clock pill when the server timezone differs from the device timezone.
-    pub show_timezone_clock: bool,
     /// Optional secretary display name shown on the floating Quick Chat pill (e.g. `"Aria"`).
     pub secretary_name: Option<String>,
     /// Secretary close-up portrait shown on the floating Quick Chat pill.
@@ -320,7 +318,6 @@ impl ScheduleViewState {
             conflict_notice: None,
             clock_display,
             clock_theme,
-            show_timezone_clock: false,
             secretary_name: None,
             secretary_avatar: SecretaryAvatar::F1,
             render_backdrop: true,

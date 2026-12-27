@@ -88,11 +88,16 @@ where
     let input_key = format!("{prefix}-input");
     let input_a11y = tr(l, "Message");
     let placeholder = if chat.has_pending_permission() {
-        l.pick(
-            "Respond to the permission request above first…",
-            "请先处理上方的权限确认…",
-        )
-        .to_owned()
+        if props.compact {
+            l.pick("Reply to request above…", "请先回应上方请求…")
+                .to_owned()
+        } else {
+            l.pick(
+                "Respond to the permission request above first…",
+                "请先处理上方的权限确认…",
+            )
+            .to_owned()
+        }
     } else if !chat.list.connected {
         l.pick("Reconnecting to your secretary…", "正在重新连接秘书…")
             .to_owned()

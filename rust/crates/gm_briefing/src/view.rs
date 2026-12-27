@@ -577,10 +577,54 @@ pub fn briefing_view_with_chrome<S: 'static>(
         );
     }
 
+    // Quiet phone footer Regenerate button (keeps the opening phone viewport free of a standalone
+    // 44pt button row above Weather while keeping Regenerate one easy tap away!).
+    if !is_desktop
+        && !is_offline
+        && !sections.is_empty()
+        && let BriefingSource::Edition(ed) = &state.source
+        && ed.can_regenerate
+    {
+        let date_owned = ed.date.clone();
+        let kind = ed.kind;
+        let cb = on_action.clone();
+        doc = doc.child(
+            row()
+                .key("briefing-phone-footer-actions")
+                .w_full()
+                .items_center()
+                .pt(2.0)
+                .child(
+                    TactileButton::new(
+                        "briefing-regenerate-btn",
+                        &tr_or(locale, "Regenerate", "重新生成"),
+                        &theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Compact)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut S| {
+                        cb(
+                            s,
+                            BriefingAction::Regenerate {
+                                date: date_owned.clone(),
+                                kind,
+                            },
+                        );
+                    })
+                    .min_h(44.0),
+                ),
+        );
+    }
+
     // Generous bottom clearance so floating bottom-right QuickChatPill and bottom-left mobile
     // Sections FAB never cover chart labels, Evening Check-in CTA, or the last card row.
     if !is_offline || (!is_desktop && show_section_picker) {
-        doc = doc.child(el().h(124.0).w_full().a11y_hidden());
+        doc = doc.child(
+            el().h(if is_desktop { 124.0 } else { 140.0 })
+                .w_full()
+                .a11y_hidden(),
+        );
     }
 
     // Scrollable viewport bound directly to `state.reading_progress` via `on_scroll_offset_state`
@@ -1223,7 +1267,7 @@ fn render_open_air_hero<S: 'static>(
                 "briefing-hero-backing",
                 theme,
                 8.0,
-                col().w_full().min_w(0.0).pr(42.0).child(greeting_el),
+                col().w_full().min_w(0.0).pr(56.0).child(greeting_el),
             ));
 
         hero_stack = hero_stack.child(
@@ -1299,7 +1343,7 @@ fn render_open_air_hero<S: 'static>(
                 .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
             );
         }
-        if ed.can_regenerate {
+        if ed.can_regenerate && (is_desktop || sections.is_empty()) {
             let date_owned = ed.date.clone();
             let cb = on_action.clone();
             secondary_controls.push(

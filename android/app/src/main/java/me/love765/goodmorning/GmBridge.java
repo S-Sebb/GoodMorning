@@ -20,12 +20,21 @@ final class GmBridge {
     private static volatile boolean loaded;
     private static volatile Context appContext;
     private static volatile WebActivity activeActivity;
+    private static volatile Boolean lastLightSystemBars;
 
     private GmBridge() {}
 
     static void attach(WebActivity activity) {
         appContext = activity.getApplicationContext();
         activeActivity = activity;
+        Boolean light = lastLightSystemBars;
+        if (light != null) {
+            MAIN.post(() -> {
+                if (activeActivity == activity && !activity.isFinishing() && !activity.isDestroyed()) {
+                    activity.applyLightSystemBars(light);
+                }
+            });
+        }
     }
 
     static void detach(WebActivity activity) {
@@ -187,6 +196,7 @@ final class GmBridge {
      *              for dark Night themes (crisp white status/nav bar icons).
      */
     static void setLightSystemBars(boolean light) {
+        lastLightSystemBars = light;
         MAIN.post(() -> {
             WebActivity activity = activeActivity;
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;

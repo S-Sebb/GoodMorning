@@ -56,6 +56,20 @@ pub fn activity_drawer(
         for (idx, item) in state.activity.items.iter().enumerate() {
             let mode_lbl = activity_mode_label(&item.mode, locale);
             let state_lbl = activity_state_label(&item.state, locale);
+            let is_waiting = item.state == "waiting";
+            let is_alert = matches!(item.state.as_str(), "uncertain" | "unavailable");
+            let state_color = if is_waiting {
+                theme.warning
+            } else if is_alert {
+                theme.danger
+            } else {
+                theme.muted
+            };
+            let state_font = if is_waiting || is_alert {
+                theme.font_body_strong()
+            } else {
+                theme.font_caption()
+            };
             let url = item.url.clone();
             let url_a = url.clone();
             let row_label = format!("{mode_lbl} · {state_lbl}");
@@ -101,8 +115,8 @@ pub fn activity_drawer(
                         .child(text("·").font(theme.font_caption()).color(theme.muted))
                         .child(
                             text(state_lbl)
-                                .font(theme.font_caption())
-                                .color(theme.muted)
+                                .font(state_font)
+                                .color(state_color)
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .wrap(),

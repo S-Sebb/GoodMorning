@@ -95,16 +95,10 @@ fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_o
         assert!(harness.presented("schedule-header").is_some());
         assert!(
             harness.presented("schedule-clock-pill").is_none(),
-            "redundant clock pill is hidden unless server timezone differs"
+            "redundant clock pill is removed in decluttered header"
         );
         assert!(harness.presented("schedule-warnings-banner").is_some());
         assert!(harness.presented("schedule-unlisted-holidays").is_some());
-
-        let mut tz_state =
-            ScheduleViewState::new(Some(week.clone()), Locale::En, Appearance::default());
-        tz_state.show_timezone_clock = true;
-        let tz_harness = make_harness(tz_state, size, false, false);
-        assert!(tz_harness.presented("schedule-clock-pill").is_some());
 
         let day_keys: Vec<String> = week
             .days

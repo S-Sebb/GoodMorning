@@ -301,9 +301,24 @@ fn render_active_route(
         AppRoute::Chat => {
             // Adjust height passed to FullChatView for top chrome while keeping viewport width exact
             let chat_vp = (viewport.0, (viewport.1 - 116.0).max(320.0));
+            let today_iso = state
+                .schedule
+                .schedule
+                .as_ref()
+                .and_then(|s| s.today.as_deref())
+                .filter(|d| !d.is_empty())
+                .or_else(|| {
+                    let d = state.morning.date();
+                    (!d.is_empty()).then_some(d)
+                })
+                .or_else(|| {
+                    let d = state.evening.date();
+                    (!d.is_empty()).then_some(d)
+                });
             FullChatView::new(theme, state.ui_locale(), chat_vp)
                 .assets(assets)
                 .reduced_motion(reduced_motion)
+                .today_iso(today_iso)
                 .build(
                     &state.chat,
                     |s: &mut GoodMorningAppState| &mut s.chat,

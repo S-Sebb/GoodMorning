@@ -771,6 +771,25 @@ fn main() {
                 builder,
             );
         }
+        render_preview(
+            &out_dir,
+            &format!("{prefix}-schedule-day-phone.png"),
+            (390.0, 844.0),
+            false,
+            || {
+                let mut s = state_declutter_schedule_week();
+                let mut sched: ScheduleResponse = serde_json::from_str(SCHEDULE_WEEK_JSON).unwrap();
+                sched.mode = gm_core::schedule::ScheduleMode::Day;
+                if let Some(today_day) = sched.days.iter().find(|d| d.is_today).cloned() {
+                    sched.heading = Some("Sat, Oct 10".to_string());
+                    sched.days = vec![today_day];
+                }
+                s.schedule.mode = gm_core::schedule::ScheduleMode::Day;
+                s.apply_schedule(sched);
+                let _ = s.drain_commands();
+                s
+            },
+        );
         return;
     }
 
