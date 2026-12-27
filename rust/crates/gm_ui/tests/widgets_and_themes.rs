@@ -1,7 +1,7 @@
 //! Comprehensive headless UI, interaction, modal trap, entrance animation, theme, asset, and
 //! reduced-motion test suite for `gm_ui` (Phase 2B).
 
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, PixelIcon, SecretaryAvatar};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, PixelIcon, SceneArt, SecretaryAvatar};
 use gm_ui::testing::{HarnessConfig, PixelRect, UiTestHarness, assert_region_pixels_differ};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -820,15 +820,15 @@ fn asset_registry_decodes_54f_apng_webp_clouds_all_scenes_svg_and_nearest_icons(
     let day_apng = reg.desk_apng(false).expect("day APNG loaded");
     assert!(day_apng.is_animated());
     assert_eq!(day_apng.frame_count(), 54);
-    assert_eq!(day_apng.size(), Some([336, 336]));
+    assert_eq!(day_apng.size(), Some([240, 240]));
 
     let night_apng = reg.desk_apng(true).expect("night APNG loaded");
     assert!(night_apng.is_animated());
     assert_eq!(night_apng.frame_count(), 54);
-    assert_eq!(night_apng.size(), Some([336, 336]));
+    assert_eq!(night_apng.size(), Some([240, 240]));
 
     let clouds_sz = reg
-        .morning_clouds
+        .scene_art(SceneArt::MorningCloudsWebp)
         .size()
         .expect("morning-clouds.webp decoded via rune-webp");
     assert!(clouds_sz[0] > 0 && clouds_sz[1] > 0);
@@ -845,16 +845,17 @@ fn asset_registry_decodes_54f_apng_webp_clouds_all_scenes_svg_and_nearest_icons(
         .expect("SVG icon decoded");
     assert!(svg_sz[0] > 0 && svg_sz[1] > 0);
 
-    for (name, img) in [
-        ("first-light.svg", &reg.scene_first_light),
-        ("starry-sky.svg", &reg.scene_starry),
-        ("city-lights.svg", &reg.scene_city_lights),
-        ("grass-block-day.svg", &reg.scene_grass_block_day),
-        ("grass-block-night.svg", &reg.scene_grass_block_night),
-        ("picnic-day.svg", &reg.scene_picnic_day),
-        ("picnic-night.svg", &reg.scene_picnic_night),
+    for (name, art) in [
+        ("first-light.svg", SceneArt::FirstLightSvg),
+        ("starry-sky.svg", SceneArt::StarrySkySvg),
+        ("city-lights.svg", SceneArt::CityLightsSvg),
+        ("grass-block-day.svg", SceneArt::GrassBlockDaySvg),
+        ("grass-block-night.svg", SceneArt::GrassBlockNightSvg),
+        ("picnic-day.svg", SceneArt::PicnicDaySvg),
+        ("picnic-night.svg", SceneArt::PicnicNightSvg),
     ] {
-        let sz = img
+        let sz = reg
+            .scene_art(art)
             .size()
             .unwrap_or_else(|| panic!("{name} must decode cleanly"));
         assert!(sz[0] > 0 && sz[1] > 0, "{name} has zero size: {sz:?}");
