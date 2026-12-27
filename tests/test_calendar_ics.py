@@ -801,15 +801,25 @@ class FeedTests(unittest.TestCase):
         )
 
     def test_fetch_requires_public_https_pins_ip_and_validates_redirects(self):
+        import gzip
+
         for bad_url in (
             "http://calendar.example.test/a.ics",
             "file:///etc/passwd",
             "https://user:pass@calendar.example.test/a.ics",
             "https://:secret@calendar.example.test/a.ics",
             "https://calendar.example.test:8443/a.ics",
+            "https://8.8.8.8/a.ics",
+            "https://[2001:4860:4860::8888]/a.ics",
+            "https://[::ffff:8.8.8.8]/a.ics",
         ):
-            with self.subTest(url=bad_url), self.assertRaises(ValueError):
+            with (
+                self.subTest(url=bad_url),
+                patch.object(calendar_ics.socket, "getaddrinfo") as resolve,
+                self.assertRaises(ValueError),
+            ):
                 calendar_ics.public_target(bad_url)
+            resolve.assert_not_called()
         for addr in (
             "127.0.0.1",
             "10.0.0.2",
@@ -818,6 +828,7 @@ class FeedTests(unittest.TestCase):
             "224.0.0.1",
             "::1",
             "::ffff:127.0.0.1",
+            "::ffff:8.8.8.8",
         ):
             answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, 443))]
             with (
@@ -828,8 +839,34 @@ class FeedTests(unittest.TestCase):
                 calendar_ics.public_target("https://calendar.example.test/a.ics")
 
         public_answer = [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1::1", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
         ]
+        # Multi-IP fallback: PinnedHTTPS falls back to the next validated IP when IPv6 connect fails.
+        fake_sock = Mock()
+        wrapped_sock = Mock()
+        with (
+            patch.object(
+                calendar_ics.socket,
+                "create_connection",
+                side_effect=[OSError("ENETUNREACH"), fake_sock],
+            ) as dial,
+            patch.object(
+                calendar_ics.ssl,
+                "create_default_context",
+                return_value=Mock(wrap_socket=Mock(return_value=wrapped_sock)),
+            ),
+        ):
+            pinned = calendar_ics.PinnedHTTPS(
+                "calendar.example.test", ["2606:2800:220:1::1", "93.184.216.34"], 8
+            )
+            pinned.connect()
+            self.assertEqual(
+                [call.args[0] for call in dial.call_args_list],
+                [("2606:2800:220:1::1", 443), ("93.184.216.34", 443)],
+            )
+            self.assertIs(pinned.sock, wrapped_sock)
+
         # Redirect to private/non-HTTPS host is blocked before any second connection opens.
         redir = Mock(status=302)
         redir.getheader.side_effect = lambda name, default=None: (
@@ -847,7 +884,8 @@ class FeedTests(unittest.TestCase):
                 calendar_ics.fetch("https://calendar.example.test/a.ics")
             self.assertEqual(ctor.call_count, 1)
             self.assertEqual(
-                ctor.call_args.args[:2], ("calendar.example.test", "93.184.216.34")
+                ctor.call_args.args[:2],
+                ("calendar.example.test", ["2606:2800:220:1::1", "93.184.216.34"]),
             )
 
         # Redirect chains exceeding MAX_REDIRECTS fail cleanly.
@@ -889,6 +927,62 @@ class FeedTests(unittest.TestCase):
                 calendar_ics.fetch("https://calendar.example.test/a.ics"),
             )
             self.assertEqual(ctor.call_count, 2)
+
+        # Gzip-encoded ICS feed decompresses cleanly.
+        gz_payload = gzip.compress(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
+        )
+        gz_resp = Mock(status=200)
+        gz_resp.getheader.side_effect = lambda name, default=None: (
+            "gzip" if name == "Content-Encoding" else default
+        )
+        gz_resp.read.side_effect = io.BytesIO(gz_payload).read
+        gz_conn = Mock()
+        gz_conn.getresponse.return_value = gz_resp
+        with (
+            patch.object(
+                calendar_ics.socket, "getaddrinfo", return_value=public_answer
+            ),
+            patch.object(calendar_ics, "PinnedHTTPS", return_value=gz_conn),
+        ):
+            self.assertIn(
+                "BEGIN:VCALENDAR",
+                calendar_ics.fetch("https://calendar.example.test/icloud.ics"),
+            )
+
+        # Gzip bomb exceeding MAX_BYTES decompressed is rejected without blowing memory.
+        bomb_payload = gzip.compress(b"A" * 2048)
+        bomb_resp = Mock(status=200)
+        bomb_resp.getheader.side_effect = lambda name, default=None: (
+            "gzip" if name == "Content-Encoding" else default
+        )
+        bomb_resp.read.side_effect = io.BytesIO(bomb_payload).read
+        bomb_conn = Mock()
+        bomb_conn.getresponse.return_value = bomb_resp
+        with (
+            patch.object(calendar_ics, "MAX_BYTES", 512),
+            patch.object(
+                calendar_ics.socket, "getaddrinfo", return_value=public_answer
+            ),
+            patch.object(calendar_ics, "PinnedHTTPS", return_value=bomb_conn),
+            self.assertRaisesRegex(ValueError, "too large"),
+        ):
+            calendar_ics.fetch("https://calendar.example.test/bomb.ics")
+
+        # Non-VCALENDAR response is rejected so an unreadable body cannot wipe events.
+        html_resp = Mock(status=200)
+        html_resp.getheader.return_value = None
+        html_resp.read.return_value = b"<html><body>sign in</body></html>"
+        html_conn = Mock()
+        html_conn.getresponse.return_value = html_resp
+        with (
+            patch.object(
+                calendar_ics.socket, "getaddrinfo", return_value=public_answer
+            ),
+            patch.object(calendar_ics, "PinnedHTTPS", return_value=html_conn),
+            self.assertRaisesRegex(ValueError, "not a valid ICS calendar"),
+        ):
+            calendar_ics.fetch("https://calendar.example.test/login.ics")
 
     def test_negative_duration_and_nested_valarm_do_not_corrupt_events(self):
         self.assertEqual(calendar_ics.duration("-PT15M"), timedelta(minutes=-15))

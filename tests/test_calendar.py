@@ -106,6 +106,18 @@ class StoreTests(unittest.TestCase):
             "Join [protected link omitted; use original invitation].",
         )
         self.assertEqual(
+            safe_text("Join 'HTTPS://MEET.GOOGLE.COM/ABC-DEFG-HIJ'"),
+            "Join '[protected link omitted; use original invitation]'",
+        )
+        self.assertEqual(
+            safe_text("Join “HTTPS://MEET.GOOGLE.COM/ABC-DEFG-HIJ”"),
+            "Join “[protected link omitted; use original invitation]”",
+        )
+        self.assertEqual(
+            safe_text("Join 「https://meet.google.com/abc-defg-hij」"),
+            "Join 「[protected link omitted; use original invitation]」",
+        )
+        self.assertEqual(
             safe_text("Link (https://zoom.us/j/123456789)!"),
             "Link ([protected link omitted; use original invitation])!",
         )
@@ -113,6 +125,14 @@ class StoreTests(unittest.TestCase):
             safe_text("Doc HTTPS://example.org/x?token=secret,"),
             "Doc [protected link omitted; use original invitation],",
         )
+        pw_link = "Password: https://zoom.us/j/123?pwd=x"
+        redacted_pw_link = safe_text(pw_link)
+        self.assertEqual(
+            redacted_pw_link, "Password: [omitted; use original invitation]"
+        )
+        self.assertEqual(safe_text(redacted_pw_link), redacted_pw_link)
+        self.assertEqual(clean_preparation(pw_link), "")
+        self.assertEqual(clean_preparation(clean_preparation(pw_link)), "")
         self.assertEqual(
             clean_preparation("Bring slides.\nHTTPS://aka.ms/JoinTeamsMeeting."),
             "Bring slides.",

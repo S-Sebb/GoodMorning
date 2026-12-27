@@ -21,7 +21,7 @@ SECRET_KEYS = {
 }
 
 
-_TRAILING_URL_PUNCT = '.,;:!?)"]'
+_TRAILING_URL_PUNCT = ".,;:!?)\"'’”」』）》]"
 
 
 def safe_text(text):
@@ -70,7 +70,7 @@ def safe_text(text):
     text = re.sub(r"https?://[^\s<>]+", link, text, flags=re.IGNORECASE)
     return re.sub(
         r"(?i)(\b(?:passcode|password|pin|token|authorization|access[_ -]?token|api[_ -]?key)\s*[:=][ \t]*)"
-        r"(\[omitted; use original invitation\]|\"[^\"]*\"|'[^']*'|[^\s<]+)",
+        r"(\[(?:protected link )?omitted; use original invitation\]|\"[^\"]*\"|'[^']*'|[^\s<]+)",
         r"\1[omitted; use original invitation]",
         text,
     )

@@ -10,6 +10,7 @@ import json
 import re
 import socket
 import ssl
+import zlib
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,10 +40,24 @@ class Item:
     status: str
 
 
+def _is_ip_literal(hostname):
+    candidate = hostname.split("%", 1)[0]
+    try:
+        ipaddress.ip_address(candidate)
+        return True
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(candidate)
+        return True
+    except OSError:
+        return False
+
+
 def _is_public_ip(raw_ip):
     ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+        return False
     return (
         ip.is_global
         and not ip.is_private
@@ -68,32 +83,86 @@ def public_target(url):
         or parts.username is not None
         or parts.password is not None
         or port not in (None, 443)
+        or _is_ip_literal(parts.hostname)
     ):
         raise ValueError("calendar feed needs a public https link")
     addresses = socket.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not _is_public_ip(item[4][0]) for item in addresses):
         raise ValueError("private or non-global calendar feed destination refused")
-    return parts, addresses[0][4][0]
+    validated = list(dict.fromkeys(item[4][0] for item in addresses))
+    return parts, validated
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, address, timeout):
+    def __init__(self, host, addresses, timeout):
         super().__init__(host, timeout=timeout, context=ssl.create_default_context())
-        self.address = address
+        self.addresses = (
+            (addresses,) if isinstance(addresses, str) else tuple(addresses)
+        )
 
     def connect(self):
-        connection = socket.create_connection((self.address, 443), self.timeout)
-        try:
-            self.sock = self._context.wrap_socket(connection, server_hostname=self.host)
-        except Exception:
-            connection.close()
-            raise
+        last_error = None
+        for address in self.addresses:
+            try:
+                connection = socket.create_connection((address, 443), self.timeout)
+            except OSError as exc:
+                last_error = exc
+                continue
+            try:
+                self.sock = self._context.wrap_socket(
+                    connection, server_hostname=self.host
+                )
+                return
+            except Exception:
+                connection.close()
+                raise
+        if last_error is not None:
+            raise last_error
+        raise OSError("no validated calendar feed address available")
+
+
+def _read_body(response):
+    encoding = (response.getheader("Content-Encoding") or "").strip().lower()
+    if encoding in ("", "identity"):
+        data = response.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError("calendar feed is too large; nothing imported")
+        return data
+    if encoding != "gzip":
+        raise ValueError(
+            f"unsupported calendar feed encoding {encoding!r}; nothing imported"
+        )
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    compressed_total = 0
+    try:
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            compressed_total += len(chunk)
+            if compressed_total > MAX_BYTES:
+                raise ValueError("calendar feed is too large; nothing imported")
+            remaining = MAX_BYTES - len(out)
+            out.extend(decompressor.decompress(chunk, remaining + 1))
+            if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
+                raise ValueError("calendar feed is too large; nothing imported")
+        out.extend(decompressor.flush(MAX_BYTES - len(out) + 1))
+        if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
+            raise ValueError("calendar feed is too large; nothing imported")
+    except zlib.error as exc:
+        raise ValueError(
+            "calendar feed gzip body is invalid; nothing imported"
+        ) from exc
+    if not decompressor.eof:
+        raise ValueError("calendar feed gzip stream is incomplete; nothing imported")
+    return bytes(out)
 
 
 def fetch(url):
     for _ in range(MAX_REDIRECTS + 1):
-        parts, address = public_target(url)
-        connection = PinnedHTTPS(parts.hostname, address, timeout=8)
+        parts, addresses = public_target(url)
+        connection = PinnedHTTPS(parts.hostname, addresses, timeout=8)
         try:
             path = parts.path or "/"
             if parts.query:
@@ -103,7 +172,7 @@ def fetch(url):
                 path,
                 headers={
                     "User-Agent": "GoodMorning calendar sync",
-                    "Accept-Encoding": "identity",
+                    "Accept-Encoding": "gzip, identity",
                 },
             )
             response = connection.getresponse()
@@ -127,12 +196,15 @@ def fetch(url):
                     parsed_length = None
                 if parsed_length is not None and parsed_length > MAX_BYTES:
                     raise ValueError("calendar feed is too large; nothing imported")
-            data = response.read(MAX_BYTES + 1)
+            data = _read_body(response)
         finally:
             connection.close()
-        if len(data) > MAX_BYTES:
-            raise ValueError("calendar feed is too large; nothing imported")
-        return data.decode("utf-8", "replace")
+        text = data.decode("utf-8-sig", "replace")
+        if not re.search(r"(?im)^BEGIN:VCALENDAR\r?$", text):
+            raise ValueError(
+                "calendar feed is not a valid ICS calendar; nothing imported"
+            )
+        return text
     raise ValueError("too many calendar feed redirects; nothing imported")
 
 
