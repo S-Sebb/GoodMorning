@@ -1,9 +1,119 @@
 :root {
   color-scheme: light dark;
   --rune-sans: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --rune-serif: Georgia, "Noto Serif SC", "Songti SC", serif;
   --rune-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
   --rune-selection: rgba(47, 112, 154, 0.24);
   --rune-focus: #2f709a;
+
+  /* Default Morning Sky day palette matching gm_ui::theme */
+  --gm-canvas: #f3f8f9;
+  --gm-surface: #ffffff;
+  --gm-line: #d6e4eb;
+  --gm-ink: #1f3340;
+  --gm-muted: #4b6575;
+  --gm-skeleton: #dce8ee;
+  --gm-radius: 16px;
+}
+
+/* Day scheme canvas & surface tokens */
+html[data-day-scheme="classic"] {
+  --gm-canvas: #f4f2ec;
+  --gm-surface: #fffefa;
+  --gm-line: #d8dfd4;
+  --gm-ink: #233c36;
+  --gm-muted: #4e6058;
+  --gm-skeleton: #dde4d8;
+}
+html[data-day-scheme="warm"] {
+  --gm-canvas: #f6eee3;
+  --gm-surface: #fffbf5;
+  --gm-line: #e4d5c3;
+  --gm-ink: #554032;
+  --gm-muted: #6b5646;
+  --gm-skeleton: #e4d3be;
+}
+html[data-day-scheme="morning-sky"] {
+  --gm-canvas: #f3f8f9;
+  --gm-surface: #ffffff;
+  --gm-line: #d6e4eb;
+  --gm-ink: #1f3340;
+  --gm-muted: #4b6575;
+  --gm-skeleton: #dce8ee;
+}
+html[data-day-scheme="first-light"] {
+  --gm-canvas: #f3ede2;
+  --gm-surface: #fffcf6;
+  --gm-line: #e4d7c4;
+  --gm-ink: #3c2e24;
+  --gm-muted: #685546;
+  --gm-skeleton: #e5d8c6;
+}
+html[data-day-scheme="grass-block"] {
+  --gm-canvas: #cfe6f7;
+  --gm-surface: #f7f4ea;
+  --gm-line: #b8c9b4;
+  --gm-ink: #273223;
+  --gm-muted: #4b5946;
+  --gm-skeleton: #c3d6c8;
+}
+html[data-day-scheme="picnic"] {
+  --gm-canvas: #fbe9d6;
+  --gm-surface: #fffaf2;
+  --gm-line: #e4cbb0;
+  --gm-ink: #4a3123;
+  --gm-muted: #70503e;
+  --gm-skeleton: #ebd4bc;
+}
+
+/* Night scheme canvas & surface tokens (zero white flash on Night routes) */
+html[data-edition="gn"] {
+  --gm-canvas: #080f20;
+  --gm-surface: #121c33;
+  --gm-line: #233354;
+  --gm-ink: #edf2fb;
+  --gm-muted: #9eb0cf;
+  --gm-skeleton: #1b2a47;
+}
+html[data-edition="gn"][data-night-scheme="classic"] {
+  --gm-canvas: #111c2a;
+  --gm-surface: #182638;
+  --gm-line: #293c52;
+  --gm-skeleton: #22344a;
+}
+html[data-edition="gn"][data-night-scheme="starry"] {
+  --gm-canvas: #080f20;
+  --gm-surface: #121c33;
+  --gm-line: #233354;
+  --gm-skeleton: #1b2a47;
+}
+html[data-edition="gn"][data-night-scheme="city-lights"] {
+  --gm-canvas: #0b1020;
+  --gm-surface: #141c33;
+  --gm-line: #273457;
+  --gm-skeleton: #1e2845;
+}
+html[data-edition="gn"][data-night-scheme="midnight-violet"] {
+  --gm-canvas: #1f2029;
+  --gm-surface: #292a36;
+  --gm-line: #3d3e4f;
+  --gm-skeleton: #333445;
+}
+html[data-edition="gn"][data-night-scheme="grass-block"] {
+  --gm-canvas: #141a38;
+  --gm-surface: #1e274d;
+  --gm-line: #334073;
+  --gm-skeleton: #283360;
+}
+html[data-edition="gn"][data-night-scheme="picnic"] {
+  --gm-canvas: #271d3a;
+  --gm-surface: #33274a;
+  --gm-line: #4b3a69;
+  --gm-skeleton: #3e3059;
+}
+
+html[data-style="pixel"] {
+  --gm-radius: 0px;
 }
 
 html,
@@ -13,13 +123,183 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #f5efe6;
+  background: var(--gm-canvas);
+  color: var(--gm-ink);
   font-family: var(--rune-sans);
 }
 
-html[data-edition="gn"],
-html[data-edition="gn"] body {
-  background: #131c31;
+/* Instant progressive HTML loading shell: fades out smoothly on `first_frame`. */
+.gm-boot-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  justify-content: center;
+  background: var(--gm-canvas);
+  color: var(--gm-ink);
+  opacity: 1;
+  transition: opacity 180ms ease-out;
+  pointer-events: none;
+}
+
+.gm-boot-shell.gm-boot-shell-done {
+  opacity: 0;
+}
+
+.gm-boot-inner {
+  width: 100%;
+  max-width: 1180px;
+  padding: 20px 28px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.gm-boot-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.gm-boot-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gm-boot-wordmark {
+  font-family: var(--rune-serif);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--gm-ink);
+}
+
+.gm-boot-subtitle {
+  font-family: var(--rune-serif);
+  font-style: italic;
+  font-size: 13px;
+  color: var(--gm-muted);
+}
+
+.gm-boot-pills {
+  display: flex;
+  gap: 10px;
+}
+
+.gm-boot-pill {
+  width: 82px;
+  height: 32px;
+  border-radius: var(--gm-radius);
+  background: var(--gm-skeleton);
+}
+
+.gm-boot-hero {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 8px 0;
+}
+
+.gm-boot-avatar {
+  width: 112px;
+  height: 112px;
+  flex: 0 0 auto;
+  border-radius: var(--gm-radius);
+  background: var(--gm-skeleton);
+}
+
+.gm-boot-hero-lines {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 520px;
+}
+
+.gm-boot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 18px;
+}
+
+.gm-boot-card {
+  padding: 18px;
+  border-radius: var(--gm-radius);
+  background: var(--gm-surface);
+  border: 1px solid var(--gm-line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gm-boot-line {
+  height: 14px;
+  border-radius: 6px;
+  background: var(--gm-skeleton);
+}
+
+.gm-boot-line-lg {
+  height: 24px;
+  width: 68%;
+}
+
+.gm-boot-line-md {
+  width: 78%;
+}
+
+.gm-boot-line-sm {
+  width: 36%;
+}
+
+.gm-boot-line-full {
+  width: 100%;
+}
+
+.gm-boot-status {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--gm-muted);
+}
+
+@keyframes gm-boot-pulse {
+  0%, 100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+.gm-boot-shimmer {
+  animation: gm-boot-pulse 1.6s ease-in-out infinite;
+}
+
+@media (max-width: 759px) {
+  .gm-boot-inner {
+    padding: 14px;
+    gap: 14px;
+  }
+  .gm-boot-avatar {
+    width: 72px;
+    height: 72px;
+  }
+  .gm-boot-pills {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gm-boot-shell {
+    transition: none;
+  }
+  .gm-boot-shimmer {
+    animation: none;
+    opacity: 0.8;
+  }
 }
 
 #gm-fatal-banner {

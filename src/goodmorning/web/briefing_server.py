@@ -2151,6 +2151,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def setup(self):
             super().setup()
@@ -2264,16 +2265,14 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 encoded = False
                 content_encoding = precompressed_encoding
             else:
-                compressed = (
-                    resource.compressed
-                    if resource
-                    else gzip.compress(data, compresslevel=6, mtime=0)
-                    if compress
-                    else data
-                )
-                encoded = len(compressed) < len(data) and accepts_gzip(
-                    self.headers.get("Accept-Encoding", "")
-                )
+                wants_gzip = accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                if wants_gzip and resource is not None:
+                    compressed = resource.compressed
+                elif wants_gzip and compress:
+                    compressed = gzip.compress(data, compresslevel=6, mtime=0)
+                else:
+                    compressed = data
+                encoded = wants_gzip and len(compressed) < len(data)
                 content_encoding = "gzip" if encoded else None
             tag = (
                 etag
@@ -2373,27 +2372,47 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             parsed = urlsplit(self.path)
             path = parsed.path
             try:
-                self.select_language()
-                self.select_color_schemes()
+                # Fast path for immutable/static `/rune-app/` and `/assets/` hits:
+                # they never depend on per-request language or color-scheme files on disk.
                 rune_asset = rune_app.RUNE_APP_ROUTE.fullmatch(path)
                 if rune_asset:
                     found = rune_app.read_static_asset(
                         rune_asset[1], self.headers.get("Accept-Encoding", "")
                     )
-                    if found is None:
-                        return self.respond({"error": "Not found"}, 404)
-                    data, mime, is_immutable, pre_enc, asset_etag = found
-                    return self.respond(
-                        data,
-                        content_type=mime,
-                        compress=pre_enc is None,
-                        precompressed_encoding=pre_enc,
-                        vary="Accept-Encoding",
-                        etag=asset_etag,
-                        cache="public, max-age=31536000, immutable"
-                        if is_immutable
-                        else "no-cache",
-                    )
+                    if found is not None:
+                        data, mime, is_immutable, pre_enc, asset_etag = found
+                        return self.respond(
+                            data,
+                            content_type=mime,
+                            compress=pre_enc is None,
+                            precompressed_encoding=pre_enc,
+                            vary="Accept-Encoding",
+                            etag=asset_etag,
+                            cache="public, max-age=31536000, immutable"
+                            if is_immutable
+                            else "no-cache",
+                        )
+                    self.select_language()
+                    return self.respond({"error": "Not found"}, 404)
+                if path.startswith("/assets/"):
+                    resource = app.resources.paths.get(path)
+                    if resource:
+                        return self.respond(
+                            resource.data,
+                            content_type=resource.mime,
+                            resource=resource,
+                            cache="public, max-age=31536000, immutable",
+                        )
+                    resource = app.resources.alias(path)
+                    if resource:
+                        return self.respond(
+                            resource.data,
+                            content_type=resource.mime,
+                            resource=resource,
+                            cache="no-cache",
+                        )
+                self.select_language()
+                self.select_color_schemes()
                 is_offline = path.startswith("/offline/")
                 explicit_ui = (
                     rune_app.parse_ui_query(parsed.query)

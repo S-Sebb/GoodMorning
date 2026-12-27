@@ -89,7 +89,10 @@ def optimize_wasm(
 
 
 def run(
-    cmd: list[str], cwd: Path = ROOT, capture: bool = False
+    cmd: list[str],
+    cwd: Path = ROOT,
+    capture: bool = False,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     print("+", " ".join(cmd), flush=True)
     return subprocess.run(
@@ -98,7 +101,19 @@ def run(
         check=True,
         text=True,
         capture_output=capture,
+        env=env,
     )
+
+
+def wasm_build_env() -> dict[str, str]:
+    """Returns build environment with `-C target-feature=+simd128` enabled for `wasm32`."""
+    env = os.environ.copy()
+    existing = env.get("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", "").strip()
+    if "+simd128" not in existing:
+        env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS"] = (
+            f"{existing} -C target-feature=+simd128".strip()
+        )
+    return env
 
 
 def compress_brotli_11(data: bytes) -> bytes | None:
@@ -264,6 +279,12 @@ def main() -> int:
     check_no_jspi_or_wgsl()
 
     if not args.skip_build:
+        build_env = wasm_build_env()
+        print(
+            "+ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="
+            + build_env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS"],
+            flush=True,
+        )
         run(
             [
                 "cargo",
@@ -277,7 +298,8 @@ def main() -> int:
                 "--profile",
                 args.profile,
                 "--no-default-features",
-            ]
+            ],
+            env=build_env,
         )
 
     if not wasm_path.is_file():
@@ -374,6 +396,7 @@ def main() -> int:
     manifest = {
         "profile": args.profile,
         "bundle_hash": bundle_hash,
+        "simd128": True,
         "jspi_suspending_count": 0,
         "wasm_opt": wasm_opt_info,
         "assets": {

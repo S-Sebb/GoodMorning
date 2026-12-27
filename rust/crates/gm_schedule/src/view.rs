@@ -103,7 +103,9 @@ pub fn schedule_view_with_chrome<S: 'static>(
     show_floating_controls: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
-    let t = state.theme();
+    let t = state
+        .theme()
+        .with_cpu_painter(gm_ui::theme::is_wasm_cpu_painter(cx));
     let core_locale = state.locale;
     let ui_locale = to_ui_locale(core_locale);
     let tr = Translator::embedded();

@@ -7,9 +7,50 @@ const metrics = {
   bootStartMs,
   marks: {},
   gpuFallback: null,
+  adapterProbe: null,
   panics: [],
 };
 window.__gmWebMetrics = metrics;
+
+// Read-only parallel WebGPU adapter diagnostic probe (never touches or locks any canvas).
+if (typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+  const probeStart = performance.now();
+  navigator.gpu
+    .requestAdapter()
+    .then((adapter) => {
+      const durationMs = Math.round((performance.now() - probeStart) * 10) / 10;
+      if (!adapter) {
+        metrics.adapterProbe = { supported: true, available: false, durationMs };
+        return;
+      }
+      const rawInfo = adapter.info || null;
+      metrics.adapterProbe = {
+        supported: true,
+        available: true,
+        isFallbackAdapter:
+          typeof adapter.isFallbackAdapter === 'boolean' ? adapter.isFallbackAdapter : null,
+        info: rawInfo
+          ? {
+              vendor: rawInfo.vendor || '',
+              architecture: rawInfo.architecture || '',
+              device: rawInfo.device || '',
+              description: rawInfo.description || '',
+            }
+          : null,
+        durationMs,
+      };
+    })
+    .catch((err) => {
+      metrics.adapterProbe = {
+        supported: true,
+        available: false,
+        durationMs: Math.round((performance.now() - probeStart) * 10) / 10,
+        error: String(err),
+      };
+    });
+} else {
+  metrics.adapterProbe = { supported: false, available: false, durationMs: 0 };
+}
 
 const params = new URLSearchParams(window.location.search);
 if (params.get('cpu') === '1') {
@@ -61,13 +102,49 @@ if (initialBootstrapPage) {
   };
 }
 
-// Register GoodMorning's offline + Web Push Service Worker (graceful no-op if unsupported).
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+// Defer Service Worker registration until after `first_frame` / idle so cold load
+// never contends with SW script evaluation & precache fetches.
+let swRegistrationScheduled = false;
+function scheduleServiceWorkerRegistration() {
+  if (swRegistrationScheduled || !('serviceWorker' in navigator)) return;
+  swRegistrationScheduled = true;
+  const doRegister = () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(doRegister, { timeout: 2500 });
+  } else {
+    window.setTimeout(doRegister, 1500);
+  }
+}
+// Safety net in case first_frame is delayed by an error or slow network.
+window.setTimeout(scheduleServiceWorkerRegistration, 6000);
+
+let bootShellDismissed = false;
+function dismissBootShell() {
+  if (bootShellDismissed) return;
+  bootShellDismissed = true;
+  const shell = document.getElementById('gm-boot-shell');
+  if (!shell) return;
+  shell.setAttribute('aria-busy', 'false');
+  shell.classList.add('gm-boot-shell-done');
+  const reduced =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const hide = () => {
+    shell.hidden = true;
+    shell.remove();
+  };
+  if (reduced) {
+    hide();
+  } else {
+    window.setTimeout(hide, 220);
+  }
 }
 
 const banner = document.getElementById('gm-fatal-banner');
 function showFatalBanner(message) {
+  dismissBootShell();
   if (!banner) return;
   banner.textContent = '';
   const text = document.createElement('span');
@@ -207,6 +284,10 @@ const bridge = {
   mark(name) {
     if (!metrics.marks[name]) {
       metrics.marks[name] = Math.round((performance.now() - bootStartMs) * 10) / 10;
+    }
+    if (name === 'first_frame' || name === 'route_data_ready') {
+      dismissBootShell();
+      scheduleServiceWorkerRegistration();
     }
   },
 

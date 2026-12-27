@@ -29,6 +29,7 @@ pub struct QuickChatView<'a> {
     pub locale: Locale,
     pub assets: Option<&'a AssetRegistry>,
     pub reduced_motion: bool,
+    pub overlay_covering: bool,
     pub viewport: (f32, f32),
 }
 
@@ -39,6 +40,7 @@ impl<'a> QuickChatView<'a> {
             locale,
             assets: None,
             reduced_motion: false,
+            overlay_covering: false,
             viewport,
         }
     }
@@ -50,6 +52,11 @@ impl<'a> QuickChatView<'a> {
 
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn overlay_covering(mut self, covering: bool) -> Self {
+        self.overlay_covering = covering;
         self
     }
 
@@ -420,6 +427,7 @@ where
             compact: true,
             max_h: Some(transcript_max_h),
             reduced_motion: props.reduced_motion,
+            overlay_covering: props.overlay_covering,
             locale: l,
             theme: t,
             assets: props.assets,

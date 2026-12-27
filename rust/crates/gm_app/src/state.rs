@@ -1068,6 +1068,9 @@ pub struct GoodMorningAppState {
     /// Latest OS/browser reduced-motion signal observed from `Cx::is_reduced_motion()` so `poll`
     /// and `visibilitychange` hooks never unpause animations when system reduced motion is active.
     system_reduced_motion: Cell<bool>,
+    /// Tracks the last `(asset_registry_ptr, playing)` state sent to `desk_anim` so
+    /// `sync_desk_animation` only acquires the animation mutex on actual state transitions.
+    last_desk_anim_playing: Cell<Option<(usize, bool)>>,
     /// Whether the host window/tab is currently visible (`!document.hidden` on web).
     pub host_visible: bool,
     pub route: AppRoute,
@@ -1182,6 +1185,7 @@ impl GoodMorningAppState {
             clock_is_night,
             prefers_reduced_motion: false,
             system_reduced_motion: Cell::new(false),
+            last_desk_anim_playing: Cell::new(None),
             host_visible: true,
             route,
             transition_dir: SlideDirection::None,
@@ -1888,14 +1892,23 @@ impl GoodMorningAppState {
         }
     }
 
-    /// Synchronizes `AssetRegistry::desk_anim` playback state (O(1) no-op when already matching).
+    /// Synchronizes `AssetRegistry::desk_anim` playback state on state transitions only
+    /// (zero mutex locking on steady-state frames).
     pub fn sync_desk_animation(&self, reduced_motion: bool) {
-        if let Some(reg) = self.assets.as_ref() {
-            if self.should_play_desk_animation(reduced_motion) {
-                reg.desk_anim.play();
-            } else {
-                reg.desk_anim.pause();
-            }
+        let Some(reg) = self.assets.as_ref() else {
+            self.last_desk_anim_playing.set(None);
+            return;
+        };
+        let should_play = self.should_play_desk_animation(reduced_motion);
+        let key = (reg as *const AssetRegistry as usize, should_play);
+        if self.last_desk_anim_playing.get() == Some(key) {
+            return;
+        }
+        self.last_desk_anim_playing.set(Some(key));
+        if should_play {
+            reg.desk_anim.play();
+        } else {
+            reg.desk_anim.pause();
         }
     }
 

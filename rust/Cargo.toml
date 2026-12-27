@@ -37,6 +37,15 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Hot CPU rasterization & glyph outline loops contain handwritten `wasm32::simd128` kernels;
+# compile them at `opt-level = 3` so LLVM vectorizes & inlines tight scanline loops while the
+# rest of the workspace stays `opt-level = "z"` for compact transfer size.
+[profile.wasm-size.package.rune-cpu-boot]
+opt-level = 3
+
+[profile.wasm-size.package.rune-text-raster]
+opt-level = 3
+
 [profile.android-release]
 inherits = "release"
 opt-level = "z"

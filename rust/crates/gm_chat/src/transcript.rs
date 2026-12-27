@@ -77,6 +77,7 @@ pub struct TranscriptProps<'a> {
     pub compact: bool,
     pub max_h: Option<f32>,
     pub reduced_motion: bool,
+    pub overlay_covering: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
     pub assets: Option<&'a AssetRegistry>,
@@ -823,9 +824,18 @@ where
                 variant_img.pixels(),
                 SurfaceFit::Fill,
             ))
-    } else if variant == DeskVariant::Default
-        && let Some(reg) = props.assets
-        && let Some(apng) = reg.desk_apng(t.is_night)
+    } else if let Some(reg) = props.assets
+        && (cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets")))
+            || variant == DeskVariant::Default)
+        && let Some(desk_el) = reg.desk_scene_el(
+            variant,
+            t.is_night,
+            SurfaceFit::Fill,
+            !props.reduced_motion
+                && !props.overlay_covering
+                && !chat.help_guide_open
+                && !chat.mobile_sidebar_open,
+        )
     {
         el().size(scene_sz, scene_sz)
             .fill(t.wash)
@@ -835,11 +845,7 @@ where
             )
             .radius(radius)
             .clip_rounded(radius)
-            .child(assets::animated_apng_el(
-                apng,
-                &reg.desk_anim,
-                SurfaceFit::Fill,
-            ))
+            .child(desk_el)
     } else {
         secretary_avatar(chat, t, l, props.assets, scene_sz * 0.68)
     };
