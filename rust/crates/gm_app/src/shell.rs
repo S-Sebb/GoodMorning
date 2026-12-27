@@ -141,7 +141,9 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
             .assets(assets)
             .reduced_motion(reduced_motion)
             .overlay_covering(
-                state.overlay != ActiveOverlay::None || state.has_blocking_overlay(),
+                state.overlay != ActiveOverlay::None
+                    || state.has_blocking_overlay()
+                    || state.is_overlay_closing(),
             )
             .avatar_ready(state.is_desk_avatar_ready(theme.is_night));
         let route_owns_launcher = matches!(
@@ -276,7 +278,8 @@ fn render_active_route(
     let overlay_covering = state.is_quick_chat_open()
         || state.overlay != ActiveOverlay::None
         || phone_more_active
-        || state.has_blocking_overlay();
+        || state.has_blocking_overlay()
+        || state.is_overlay_closing();
     let show_floating_controls = !overlay_covering;
 
     match state.route {
@@ -368,8 +371,14 @@ fn render_top_chrome(
     reduced_motion: bool,
 ) -> El {
     let is_offline = state.is_offline_route();
-    let max_w = 1180.0;
-    let pad_x = if is_desktop { 28.0 } else { 12.0 };
+    let max_w = 1360.0;
+    let pad_x = if viewport_w >= 1200.0 {
+        48.0
+    } else if is_desktop {
+        32.0
+    } else {
+        16.0
+    };
 
     let mut inner = col()
         .key("gm-top-chrome-inner")
@@ -377,9 +386,9 @@ fn render_top_chrome(
         .max_w(max_w)
         .min_w(0.0)
         .px(pad_x)
-        .pt(if is_desktop { 10.0 } else { 8.0 })
-        .pb(6.0)
-        .gap(6.0);
+        .pt(if is_desktop { 14.0 } else { 8.0 })
+        .pb(if is_desktop { 8.0 } else { 6.0 })
+        .gap(if is_desktop { 8.0 } else { 6.0 });
 
     if is_desktop {
         // Row 1: Right-aligned calm utility pills (Activity, Settings, compact What's new icon)
@@ -430,17 +439,31 @@ fn render_top_chrome(
                 ));
         }
 
-        // Row 2: Open-air brand left (backed on Grass Block Day for >= 7:1 contrast) + nav pills right.
-        // Desktop tagline ("A personal secretary just for you") is shown only on the Initialize screen.
+        // Row 2: Open-air brand left (warm editorial serif wordmark + subtle italic tagline on
+        // desktop matching `evening.png`, backed on Grass Block Day for >= 7:1 contrast) + nav pills right.
+        let tagline = tr_or(
+            locale,
+            "A personal secretary just for you",
+            "专属你的温暖私人秘书",
+        );
         let brand = scenic_header_panel(
             "gm-brand-backing",
             theme,
             10.0,
-            col().key("gm-brand").min_w(0.0).child(
-                text("GoodMorning")
-                    .font(theme.font_wordmark(ui_locale))
-                    .color(theme.ink),
-            ),
+            col()
+                .key("gm-brand")
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("GoodMorning")
+                        .font(theme.font_wordmark(ui_locale))
+                        .color(theme.ink),
+                )
+                .child(
+                    text(tagline)
+                        .font(theme.font_subtitle(ui_locale))
+                        .color(theme.muted),
+                ),
         );
 
         let nav_row = if is_offline {
@@ -553,16 +576,18 @@ fn render_top_chrome(
         inner = inner.child(header_row).child(nav_bar);
     }
 
-    col()
+    let mut top_chrome = col()
         .key("gm-top-chrome")
-        .instant_changes()
-        .motion(rune::Spring::NONE)
         .role("navigation")
         .label(tr_or(locale, "GoodMorning navigation", "GoodMorning 导航"))
         .w_full()
         .min_w(0.0)
         .items_center()
-        .child(inner)
+        .child(inner);
+    if reduced_motion {
+        top_chrome = top_chrome.instant_changes().motion(rune::Spring::NONE);
+    }
+    top_chrome
 }
 
 fn utility_pill_frame(
@@ -594,7 +619,10 @@ fn utility_pill_frame(
             .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
     } else {
         base = base
-            .press_offset(0.0, 1.0)
+            .hover_scale(1.02)
+            .hover_border(theme.accent)
+            .hover_motion(motion::SNAP, motion::SNAP)
+            .press_offset(0.0, 1.5)
             .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
 
@@ -946,7 +974,7 @@ fn render_desktop_nav_pills(
             || (target == AppRoute::Chat && state.route == AppRoute::Initialize);
         let label = nav_label(target, locale);
         let key = nav_key(target);
-        let icon = nav_item_icon(target, state, theme, assets, 19.0);
+        let icon = nav_item_icon(target, state, theme, assets, 20.0);
         bar = bar.child(render_desktop_nav_pill(
             key,
             &label,
@@ -957,6 +985,9 @@ fn render_desktop_nav_pills(
             reduced_motion,
             target,
         ));
+    }
+    if !reduced_motion {
+        bar = bar.animated_changes().motion(motion::SWITCH);
     }
     bar
 }
@@ -985,7 +1016,7 @@ fn render_desktop_nav_pill(
         .label(label.to_string())
         .checked(active)
         .focusable(true)
-        .min_h(38.0)
+        .min_h(40.0)
         .center()
         .hit()
         .cursor(Cursor::Pointer)
@@ -1000,20 +1031,29 @@ fn render_desktop_nav_pill(
             .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
     } else {
         base = base
+            .animated_changes()
+            .motion(motion::SWITCH)
+            .hover_scale(1.02)
+            .hover_motion(motion::SNAP, motion::SNAP)
             .press_offset(0.0, 1.5)
             .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
 
     let styled = match (theme.style, active) {
         (StyleKind::Soft, true) => base
-            .px(15.0)
-            .py(7.0)
+            .px(16.0)
+            .py(8.0)
             .fill(theme.key)
             .radius(theme.pill_radius)
             .box_shadow(theme.button_shadow(false)),
-        (StyleKind::Soft, false) => base.px(12.0).py(7.0).radius(theme.pill_radius),
+        (StyleKind::Soft, false) => base
+            .px(14.0)
+            .py(8.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(theme.surface.alpha(0.55))
+            .radius(theme.pill_radius),
         (StyleKind::Pixel, true) => attach_notched_frame(
-            base.px(12.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
+            base.px(14.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
             theme.key,
             theme.key_high,
             theme.key_low,
@@ -1023,7 +1063,7 @@ fn render_desktop_nav_pill(
             true,
         ),
         (StyleKind::Pixel, false) => attach_notched_frame(
-            base.px(10.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
+            base.px(12.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
             theme.button_fill.alpha(0.88),
             theme.button_high,
             theme.button_low,
@@ -1036,13 +1076,17 @@ fn render_desktop_nav_pill(
 
     styled
         .on_press(move |s: &mut GoodMorningAppState, tx: &mut rune::Tx| {
-            tx.color_motion(rune::Spring::NONE);
+            if reduced_motion {
+                tx.color_motion(rune::Spring::NONE);
+            }
             s.navigate(target);
         })
         .on_a11y_action(
             move |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut rune::Tx| {
                 if action == A11yAction::Click {
-                    tx.color_motion(rune::Spring::NONE);
+                    if reduced_motion {
+                        tx.color_motion(rune::Spring::NONE);
+                    }
                     s.navigate(target);
                     true
                 } else {

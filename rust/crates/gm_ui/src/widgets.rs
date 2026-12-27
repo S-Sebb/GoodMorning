@@ -1038,6 +1038,8 @@ impl<'a> FilterPill<'a> {
                 .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
             pill = pill
+                .hover_scale(1.02)
+                .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.5)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
@@ -1123,6 +1125,8 @@ impl<'a> ActionChip<'a> {
                 .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
             chip = chip
+                .hover_scale(1.02)
+                .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.5)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
@@ -2101,14 +2105,9 @@ impl<'a> DrawerSheet<'a> {
         if self.reduced_motion {
             overlay = overlay.mount_whole().instant_changes();
         } else {
-            let exit_anim = if cfg!(target_arch = "wasm32") {
-                rune::Anim::INSTANT
-            } else {
-                rune::Anim::from(motion::EXIT_TWEEN)
-            };
             overlay = overlay
                 .animated_changes()
-                .transition_motion(motion::POP, exit_anim);
+                .transition_motion(motion::POP, rune::Anim::from(motion::EXIT_TWEEN));
         }
 
         let mut sheet_host = col()
@@ -3338,6 +3337,7 @@ pub struct EditorialSectionHeader<'a> {
     pub icon: Option<SectionHeaderIcon<'a>>,
     pub icon_tint: Option<Color>,
     pub show_rule: bool,
+    pub compact: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
 }
@@ -3357,6 +3357,7 @@ impl<'a> EditorialSectionHeader<'a> {
             icon,
             icon_tint: None,
             show_rule: true,
+            compact: false,
             locale,
             theme,
         }
@@ -3378,13 +3379,23 @@ impl<'a> EditorialSectionHeader<'a> {
         self
     }
 
+    /// Uses phone-sized heading (`22pt`) and tighter bottom spacing when `true`; desktop editorial
+    /// scale (`29pt` serif heading + `24pt` icon + `16pt` rule breathing room) when `false`.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
     pub fn build(self) -> El {
         let t = self.theme;
         let _ = (self.number, self.icon_tint);
+        let title_size = if self.compact { 22.0 } else { 29.0 };
+        let desk_sz = if self.compact { 20.0 } else { 24.0 };
+        let gen_sz = if self.compact { 22.0 } else { 26.0 };
 
         let mut title_block = col().grow(1.0).min_w(0.0).gap(2.0).child(
             text(self.title)
-                .font(t.font_display(self.locale, 21.0))
+                .font(t.font_display(self.locale, title_size))
                 .color(t.ink)
                 .wrap(),
         );
@@ -3392,18 +3403,21 @@ impl<'a> EditorialSectionHeader<'a> {
             title_block = title_block.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
         }
 
-        let mut top_row = row().w_full().items_center().gap(9.0);
+        let mut top_row = row()
+            .w_full()
+            .items_center()
+            .gap(if self.compact { 10.0 } else { 12.0 });
         if let Some(ic) = self.icon {
             let icon_inner = match ic {
                 SectionHeaderIcon::Desk(img) => el()
                     .key("sec-icon")
                     .a11y_hidden()
-                    .size(22.0, 22.0)
+                    .size(desk_sz, desk_sz)
                     .child(assets::smooth_image_el(img.pixels(), SurfaceFit::Fit)),
                 SectionHeaderIcon::Gen(img) => el()
                     .key("sec-icon")
                     .a11y_hidden()
-                    .size(24.0, 24.0)
+                    .size(gen_sz, gen_sz)
                     .child(assets::pixel_image_el(img.pixels(), SurfaceFit::Fit)),
                 SectionHeaderIcon::Custom(custom) => {
                     el().key("sec-icon").a11y_hidden().child(custom)
@@ -3413,14 +3427,17 @@ impl<'a> EditorialSectionHeader<'a> {
         }
         top_row = top_row.child(title_block);
 
-        let mut header = col().w_full().gap(10.0).child(top_row);
+        let mut header = col()
+            .w_full()
+            .gap(if self.compact { 12.0 } else { 16.0 })
+            .child(top_row);
         if self.show_rule {
             header = header.child(
                 el().key("sec-rule")
                     .a11y_hidden()
                     .w_full()
                     .h(if t.is_pixel() { 2.0 } else { 1.0 })
-                    .fill(t.line.alpha(if t.is_pixel() { 1.0 } else { 0.7 })),
+                    .fill(t.line.alpha(if t.is_pixel() { 1.0 } else { 0.85 })),
             );
         }
         header

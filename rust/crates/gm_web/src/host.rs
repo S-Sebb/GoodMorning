@@ -84,6 +84,7 @@ struct WebHost {
     last_title: String,
     last_font_key: Option<(StyleKind, Locale)>,
     location_debounce_armed: bool,
+    overlay_close_timer_armed: bool,
     preview_poll_gen: u64,
     preview_poll_job: Option<PreviewPollState>,
     preview_poll_scheduled: bool,
@@ -125,6 +126,7 @@ impl Default for WebHost {
             last_title: String::new(),
             last_font_key: None,
             location_debounce_armed: false,
+            overlay_close_timer_armed: false,
             preview_poll_gen: 0,
             preview_poll_job: None,
             preview_poll_scheduled: false,
@@ -414,8 +416,9 @@ pub fn on_app_quit(state: &mut GoodMorningAppState, _tx: &mut Tx) {
 /// Main Rune `AppSpec::poll` hook: drains `GoodMorningAppState` commands, runs location debounce
 /// arming, updates `beforeunload` unsent-draft protection, lazily triggers Pixel/CJK fonts and
 /// active desk APNG load, and syncs document title/metadata.
-pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    state.host_now_ms = now * 1000.0;
 
     // 1. Live typing inside Location modal arms the real browser 350ms debounce timer.
     if state.overlay == ActiveOverlay::Location {
@@ -427,15 +430,22 @@ pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool
         }
     }
 
-    // 2. Auto-load chats when Quick Chat drawer opens for the first time.
+    // 2. Auto-load chats when Quick Chat drawer opens for the first time, and note smooth close.
     let qc_open = state.is_quick_chat_open();
-    let opened_qc = with_host(|h| {
+    let (opened_qc, closed_qc) = with_host(|h| {
         let opened = qc_open && !h.quick_chat_was_open;
+        let closed = !qc_open && h.quick_chat_was_open;
         h.quick_chat_was_open = qc_open;
-        opened
+        (opened, closed)
     });
     if opened_qc && !with_host(|h| h.chats_loaded) {
         spawn_fetch_chats(None);
+    }
+    if closed_qc {
+        state.note_overlay_closed();
+    }
+    if state.is_overlay_closing() {
+        arm_overlay_close_timer();
     }
 
     // 3. Drain and execute every typed `AppCommand`.
@@ -2956,6 +2966,32 @@ fn spawn_fetch_queue() {
                 true
             });
         }
+    });
+}
+
+fn arm_overlay_close_timer() {
+    let should_arm = with_host(|h| {
+        if h.overlay_close_timer_armed {
+            return false;
+        }
+        h.overlay_close_timer_armed = true;
+        true
+    });
+    if !should_arm {
+        return;
+    }
+    browser::set_timeout(235, || {
+        with_host(|h| h.overlay_close_timer_armed = false);
+        let Some(handle) = current_handle() else {
+            return;
+        };
+        handle.update_if(|state, _tx| {
+            if state.overlay_closing_until_ms <= 0.0 {
+                return false;
+            }
+            state.overlay_closing_until_ms = 0.0;
+            true
+        });
     });
 }
 

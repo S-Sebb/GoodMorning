@@ -46,8 +46,8 @@ pub fn settings_modal(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let is_phone = viewport.0 < 560.0;
-    let max_w = (viewport.0 - 24.0).clamp(280.0, 560.0);
-    let body_max_h = (viewport.1 - 180.0).clamp(220.0, 620.0);
+    let max_w = (viewport.0 - 24.0).clamp(280.0, 640.0);
+    let body_max_h = (viewport.1 - 160.0).clamp(240.0, 680.0);
 
     let title = tr_or(locale, "Settings", "设置");
     let tabs = state.visible_settings_tabs();
@@ -174,9 +174,16 @@ fn render_tab_bar(
         }
 
         if reduced_motion {
-            btn = btn.instant_changes();
+            btn = btn
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
             btn = btn
+                .animated_changes()
+                .motion(motion::SWITCH)
+                .hover_scale(1.015)
+                .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.0)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
@@ -264,7 +271,7 @@ fn render_tab_bar(
 }
 
 // ---------------------------------------------------------------------------
-// Tab 1 — Appearance (`Style`, 6 Day swatches, 6 Night swatches, Android Widget Theme)
+// Tab 1 — Appearance (`Style`, 6 Day thumbnails, 6 Night thumbnails, Android Widget Theme)
 // ---------------------------------------------------------------------------
 
 fn render_appearance_tab(
@@ -276,55 +283,38 @@ fn render_appearance_tab(
     reduced_motion: bool,
 ) -> El {
     let app = state.appearance;
-    let style_soft_lbl = tr_or(locale, "Soft", "柔和");
-    let style_pixel_lbl = tr_or(locale, "Pixel", "像素");
-    let style_seg_opts = [
-        SegmentOption::new(&style_soft_lbl, StyleKind::Soft),
-        SegmentOption::new(&style_pixel_lbl, StyleKind::Pixel),
-    ];
 
     let mut content = col()
         .key("settings-tab-body-appearance")
         .w_full()
         .min_w(0.0)
         .pr(18.0)
-        .pb(10.0)
-        .gap(16.0);
+        .pb(12.0)
+        .gap(18.0);
 
-    // 1. Style row
+    // 1. Style visual mini-page preview cards (`Soft` / `Pixel`, drawn in active theme colors!)
     content = content.child(
-        row()
+        col()
             .key("settings-style-section")
             .w_full()
             .min_w(0.0)
-            .items_center()
-            .gap(12.0)
-            .child(
-                text(tr_or(locale, "Style", "样式"))
-                    .font(theme.font_body_strong())
-                    .color(theme.ink)
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .child(
-                SegmentedControl::new(
-                    "settings-style-control",
-                    &tr_or(locale, "Style", "样式"),
-                    &style_seg_opts,
-                    app.style,
-                    theme,
-                    ui_locale,
-                )
-                .reduced_motion(reduced_motion)
-                .build(|s: &mut GoodMorningAppState, chosen: StyleKind| {
-                    let mut next = s.appearance;
-                    next.style = chosen;
-                    s.set_appearance(next, true);
-                }),
-            ),
+            .gap(8.0)
+            .child(section_heading(
+                &tr_or(locale, "STYLE", "样式"),
+                theme,
+                ui_locale,
+            ))
+            .child(render_style_preview_section(
+                app,
+                theme,
+                locale,
+                ui_locale,
+                is_phone,
+                reduced_motion,
+            )),
     );
 
-    // 2. Day color scheme (4 standard + quiet "Pixel themes" label for Grass Block & Picnic)
+    // 2. Day color scheme (6 visual 16:10 mini-page preview thumbnails)
     content = content.child(
         col()
             .key("settings-day-schemes")
@@ -346,7 +336,7 @@ fn render_appearance_tab(
             )),
     );
 
-    // 3. Night color scheme (4 standard + quiet "Pixel themes" label for Grass Block & Picnic)
+    // 3. Night color scheme (6 visual 16:10 mini-page preview thumbnails)
     content = content.child(
         col()
             .key("settings-night-schemes")
@@ -393,6 +383,69 @@ fn render_appearance_tab(
     content
 }
 
+fn render_style_preview_section(
+    current: Appearance,
+    host_theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let soft_preview = resolve_theme(
+        Appearance::new(StyleKind::Soft, current.day, current.night),
+        host_theme.is_night,
+    );
+    let pixel_preview = resolve_theme(
+        Appearance::new(StyleKind::Pixel, current.day, current.night),
+        host_theme.is_night,
+    );
+
+    let soft_lbl = tr_or(locale, "Soft", "柔和");
+    let pixel_lbl = tr_or(locale, "Pixel", "像素");
+
+    row()
+        .key("settings-style-control")
+        .role("radiogroup")
+        .label(tr_or(locale, "Style", "样式"))
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_phone { 10.0 } else { 12.0 })
+        .child(render_mini_page_swatch(
+            "settings-style-control-0",
+            &soft_lbl,
+            None,
+            &soft_preview,
+            false,
+            current.style == StyleKind::Soft,
+            host_theme,
+            ui_locale,
+            if is_phone { 58.0 } else { 70.0 },
+            reduced_motion,
+            |s: &mut GoodMorningAppState| {
+                let mut next = s.appearance;
+                next.style = StyleKind::Soft;
+                s.set_appearance(next, true);
+            },
+        ))
+        .child(render_mini_page_swatch(
+            "settings-style-control-1",
+            &pixel_lbl,
+            None,
+            &pixel_preview,
+            true,
+            current.style == StyleKind::Pixel,
+            host_theme,
+            ui_locale,
+            if is_phone { 58.0 } else { 70.0 },
+            reduced_motion,
+            |s: &mut GoodMorningAppState| {
+                let mut next = s.appearance;
+                next.style = StyleKind::Pixel;
+                s.set_appearance(next, true);
+            },
+        ))
+}
+
 fn render_day_scheme_section(
     current: Appearance,
     locale: Locale,
@@ -401,30 +454,45 @@ fn render_day_scheme_section(
     is_phone: bool,
     reduced_motion: bool,
 ) -> El {
-    let standard = [
-        DayScheme::Classic,
-        DayScheme::Warm,
-        DayScheme::MorningSky,
-        DayScheme::FirstLight,
+    let all = [
+        (DayScheme::Classic, false),
+        (DayScheme::Warm, false),
+        (DayScheme::MorningSky, false),
+        (DayScheme::FirstLight, false),
+        (DayScheme::GrassBlock, true),
+        (DayScheme::Picnic, true),
     ];
-    let pixel_only = [DayScheme::GrassBlock, DayScheme::Picnic];
 
-    let cols = if is_phone { 2 } else { 4 };
-    let mut wrap = col().w_full().min_w(0.0).gap(8.0);
+    let cols = if is_phone { 2 } else { 3 };
+    let thumb_h = if is_phone { 56.0 } else { 66.0 };
+    let pixel_tag = tr_or(locale, "Pixel", "像素");
+    let mut wrap = col().w_full().min_w(0.0).gap(10.0);
 
-    for chunk in standard.chunks(cols) {
-        let mut r = row().w_full().min_w(0.0).gap(8.0);
-        for &scheme in chunk {
+    for chunk in all.chunks(cols) {
+        let mut r = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(if is_phone { 8.0 } else { 10.0 });
+        for &(scheme, is_pixel_scene) in chunk {
+            let preview_style = if is_pixel_scene {
+                StyleKind::Pixel
+            } else {
+                current.style
+            };
             let preview_theme =
-                resolve_theme(Appearance::new(current.style, scheme, current.night), false);
+                resolve_theme(Appearance::new(preview_style, scheme, current.night), false);
             let label = to_ui_day_scheme(scheme).label(ui_locale);
-            r = r.child(render_clean_swatch(
+            let tag = is_pixel_scene.then_some(pixel_tag.as_str());
+            r = r.child(render_mini_page_swatch(
                 &format!("swatch-day-{}", scheme.as_str()),
                 label,
+                tag,
                 &preview_theme,
+                preview_style == StyleKind::Pixel,
                 current.day == scheme,
                 theme,
                 ui_locale,
+                thumb_h,
                 reduced_motion,
                 move |s: &mut GoodMorningAppState| {
                     let mut next = s.appearance;
@@ -436,47 +504,7 @@ fn render_day_scheme_section(
         wrap = wrap.child(r);
     }
 
-    let mut pixel_row = row().w_full().min_w(0.0).gap(8.0);
-    for scheme in pixel_only {
-        let preview_theme = resolve_theme(
-            Appearance::new(StyleKind::Pixel, scheme, current.night),
-            false,
-        );
-        let label = to_ui_day_scheme(scheme).label(ui_locale);
-        pixel_row = pixel_row.child(render_clean_swatch(
-            &format!("swatch-day-{}", scheme.as_str()),
-            label,
-            &preview_theme,
-            current.day == scheme,
-            theme,
-            ui_locale,
-            reduced_motion,
-            move |s: &mut GoodMorningAppState| {
-                let mut next = s.appearance;
-                next.day = scheme;
-                s.set_appearance(next, true);
-            },
-        ));
-    }
-    if !is_phone {
-        pixel_row = pixel_row
-            .child(el().grow(1.0).min_w(0.0))
-            .child(el().grow(1.0).min_w(0.0));
-    }
-
-    wrap.child(
-        col()
-            .w_full()
-            .min_w(0.0)
-            .pt(2.0)
-            .gap(6.0)
-            .child(
-                text(tr_or(locale, "Pixel themes", "像素主题"))
-                    .font(theme.font_caption())
-                    .color(theme.muted),
-            )
-            .child(pixel_row),
-    )
+    wrap
 }
 
 fn render_night_scheme_section(
@@ -487,30 +515,45 @@ fn render_night_scheme_section(
     is_phone: bool,
     reduced_motion: bool,
 ) -> El {
-    let standard = [
-        NightScheme::Classic,
-        NightScheme::Starry,
-        NightScheme::CityLights,
-        NightScheme::MidnightViolet,
+    let all = [
+        (NightScheme::Classic, false),
+        (NightScheme::Starry, false),
+        (NightScheme::CityLights, false),
+        (NightScheme::MidnightViolet, false),
+        (NightScheme::GrassBlock, true),
+        (NightScheme::Picnic, true),
     ];
-    let pixel_only = [NightScheme::GrassBlock, NightScheme::Picnic];
 
-    let cols = if is_phone { 2 } else { 4 };
-    let mut wrap = col().w_full().min_w(0.0).gap(8.0);
+    let cols = if is_phone { 2 } else { 3 };
+    let thumb_h = if is_phone { 56.0 } else { 66.0 };
+    let pixel_tag = tr_or(locale, "Pixel", "像素");
+    let mut wrap = col().w_full().min_w(0.0).gap(10.0);
 
-    for chunk in standard.chunks(cols) {
-        let mut r = row().w_full().min_w(0.0).gap(8.0);
-        for &scheme in chunk {
+    for chunk in all.chunks(cols) {
+        let mut r = row()
+            .w_full()
+            .min_w(0.0)
+            .gap(if is_phone { 8.0 } else { 10.0 });
+        for &(scheme, is_pixel_scene) in chunk {
+            let preview_style = if is_pixel_scene {
+                StyleKind::Pixel
+            } else {
+                current.style
+            };
             let preview_theme =
-                resolve_theme(Appearance::new(current.style, current.day, scheme), true);
+                resolve_theme(Appearance::new(preview_style, current.day, scheme), true);
             let label = to_ui_night_scheme(scheme).label(ui_locale);
-            r = r.child(render_clean_swatch(
+            let tag = is_pixel_scene.then_some(pixel_tag.as_str());
+            r = r.child(render_mini_page_swatch(
                 &format!("swatch-night-{}", scheme.as_str()),
                 label,
+                tag,
                 &preview_theme,
+                preview_style == StyleKind::Pixel,
                 current.night == scheme,
                 theme,
                 ui_locale,
+                thumb_h,
                 reduced_motion,
                 move |s: &mut GoodMorningAppState| {
                     let mut next = s.appearance;
@@ -522,149 +565,95 @@ fn render_night_scheme_section(
         wrap = wrap.child(r);
     }
 
-    let mut pixel_row = row().w_full().min_w(0.0).gap(8.0);
-    for scheme in pixel_only {
-        let preview_theme =
-            resolve_theme(Appearance::new(StyleKind::Pixel, current.day, scheme), true);
-        let label = to_ui_night_scheme(scheme).label(ui_locale);
-        pixel_row = pixel_row.child(render_clean_swatch(
-            &format!("swatch-night-{}", scheme.as_str()),
-            label,
-            &preview_theme,
-            current.night == scheme,
-            theme,
-            ui_locale,
-            reduced_motion,
-            move |s: &mut GoodMorningAppState| {
-                let mut next = s.appearance;
-                next.night = scheme;
-                s.set_appearance(next, true);
-            },
-        ));
-    }
-    if !is_phone {
-        pixel_row = pixel_row
-            .child(el().grow(1.0).min_w(0.0))
-            .child(el().grow(1.0).min_w(0.0));
-    }
-
-    wrap.child(
-        col()
-            .w_full()
-            .min_w(0.0)
-            .pt(2.0)
-            .gap(6.0)
-            .child(
-                text(tr_or(locale, "Pixel themes", "像素主题"))
-                    .font(theme.font_caption())
-                    .color(theme.muted),
-            )
-            .child(pixel_row),
-    )
+    wrap
 }
 
+/// Renders a 16:10 visual mini-page preview thumbnail matching `assets/web/color-schemes.css:256-297`:
+/// real miniature scenery + top header bar (wordmark + accent pill) + 2 headline lines + subtitle
+/// speech bubble + bottom section card with hairline divider, plus crisp top-left active check badge.
 #[allow(clippy::too_many_arguments)]
-fn render_clean_swatch(
+fn render_mini_page_swatch(
     key: &str,
     label: &str,
+    sub_tag: Option<&str>,
     swatch_theme: &Theme,
+    pixel_preview: bool,
     active: bool,
     host_theme: &Theme,
     ui_locale: UiLocale,
+    thumb_h: f32,
     reduced_motion: bool,
     on_pick: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
 ) -> El {
-    // Clean swatch tile directly without redundant outer card box clutter:
-    // scenic color preview + crisp active accent border, with quiet label + check beneath.
-    let mini_radius = if host_theme.is_pixel() { 0.0 } else { 10.0 };
-    let border_w = if active { 2.0 } else { 1.0 };
+    let mini_radius = if pixel_preview || host_theme.is_pixel() {
+        0.0
+    } else {
+        8.0
+    };
+    let border_w = if active { 2.5 } else { 1.0 };
     let border_c = if active {
         host_theme.accent
     } else {
         swatch_theme.line
     };
 
-    let mini_preview = el()
+    let mut preview_box = el()
         .a11y_hidden()
         .w_full()
-        .h(34.0)
+        .h(thumb_h)
         .fill(swatch_theme.canvas)
         .border(border_w, border_c)
         .radius(mini_radius)
         .clip_rounded(mini_radius)
-        .child(swatch_scenery_overlay(swatch_theme))
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(6.0)
-                .py(5.0)
-                .items_center()
-                .gap(5.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .h_full()
-                        .px(4.0)
-                        .py(3.0)
-                        .gap(2.5)
-                        .fill(swatch_theme.surface.alpha(0.94))
-                        .border(1.0, swatch_theme.line)
-                        .radius(if host_theme.is_pixel() { 0.0 } else { 4.0 })
-                        .child(
-                            el().w_frac(0.68)
-                                .h(3.5)
-                                .fill(swatch_theme.ink.alpha(0.78))
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 2.0 }),
-                        )
-                        .child(
-                            el().w_frac(0.45)
-                                .h(2.5)
-                                .fill(swatch_theme.muted.alpha(0.65))
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 2.0 }),
-                        ),
-                )
-                .child(
-                    col()
-                        .items_center()
-                        .gap(3.0)
-                        .child(
-                            el().size(7.5, 7.5)
-                                .fill(swatch_theme.key)
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 999.0 }),
-                        )
-                        .child(
-                            el().size(6.0, 6.0)
-                                .fill(swatch_theme.warm)
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 999.0 }),
-                        ),
-                ),
+        .child(mini_page_preview_canvas(swatch_theme, pixel_preview));
+
+    if active {
+        let badge_r = if host_theme.is_pixel() { 0.0 } else { 999.0 };
+        preview_box = preview_box.child(
+            el().key("swatch-active-check")
+                .a11y_hidden()
+                .pin(Some(4.0), Some(4.0), None, None)
+                .size(16.0, 16.0)
+                .center()
+                .fill(host_theme.accent)
+                .border(1.0, host_theme.surface_elevated)
+                .radius(badge_r)
+                .child(settings_check_icon(
+                    host_theme.accent_ink,
+                    host_theme.is_pixel(),
+                )),
         );
+    }
 
     let mut lbl_row = row().w_full().min_w(0.0).items_center().gap(4.0).child(
         text(label)
-            .font(host_theme.font_badge(ui_locale))
-            .color(if active {
-                host_theme.accent_badge_ink
+            .font(if active {
+                host_theme.font_label(ui_locale)
             } else {
+                host_theme.font_caption()
+            })
+            .color(if active {
                 host_theme.ink
+            } else {
+                host_theme.muted
             })
             .grow(1.0)
             .min_w(0.0)
             .wrap(),
     );
-    if active {
-        lbl_row = lbl_row.child(settings_check_icon(
-            host_theme.accent,
-            host_theme.is_pixel(),
-        ));
+    if let Some(tag) = sub_tag {
+        lbl_row = lbl_row.child(
+            text(tag)
+                .font(host_theme.font_badge(ui_locale))
+                .color(host_theme.muted),
+        );
     }
 
     let inner = col()
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
-        .child(mini_preview)
+        .gap(5.0)
+        .child(preview_box)
         .child(lbl_row);
 
     let mut base = el()
@@ -675,23 +664,27 @@ fn render_clean_swatch(
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .min_h(52.0)
-        .padding(3.0)
+        .padding(4.0)
         .radius(if host_theme.is_pixel() { 0.0 } else { 10.0 })
         .hit()
         .cursor(Cursor::Pointer)
         .hover_brightness(1.04)
-        .press_brightness(0.95)
+        .press_brightness(0.96)
         .focus_ring(2.0, 2.0, host_theme.focus_ring);
 
     if active {
-        base = base.fill(host_theme.accent_wash.alpha(0.65));
+        base = base.fill(host_theme.accent_wash.alpha(0.55));
     }
     if reduced_motion {
-        base = base.instant_changes();
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
     } else {
         base = base
-            .press_offset(0.0, 1.0)
+            .hover_scale(1.02)
+            .hover_motion(motion::SNAP, motion::SNAP)
+            .press_offset(0.0, 1.5)
             .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
 
@@ -717,27 +710,27 @@ fn render_widget_theme_section(
     ui_locale: UiLocale,
     reduced_motion: bool,
 ) -> El {
-    let options: [(WidgetTheme, String); 4] = [
-        (
-            WidgetTheme::Clock,
-            tr_or(locale, "Day and night by the clock", "按时间切换日夜"),
-        ),
-        (
-            WidgetTheme::Phone,
-            tr_or(locale, "Follow phone's dark mode", "跟随手机的深色模式"),
-        ),
-        (
-            WidgetTheme::Day,
-            tr_or(locale, "Always day", "始终使用日间配色"),
-        ),
-        (
-            WidgetTheme::Night,
-            tr_or(locale, "Always night", "始终使用夜间配色"),
-        ),
+    let rows: [[(WidgetTheme, String); 2]; 2] = [
+        [
+            (WidgetTheme::Day, tr_or(locale, "Day", "日间")),
+            (WidgetTheme::Night, tr_or(locale, "Night", "夜间")),
+        ],
+        [
+            (
+                WidgetTheme::Clock,
+                tr_or(locale, "Follow system clock", "跟随系统时间"),
+            ),
+            (
+                WidgetTheme::Phone,
+                tr_or(locale, "Follow system theme", "跟随系统主题"),
+            ),
+        ],
     ];
 
-    let mut list = col()
+    let mut section = col()
         .key("settings-widget-theme-section")
+        .role("radiogroup")
+        .label(tr_or(locale, "Android widget theme", "小组件主题"))
         .w_full()
         .min_w(0.0)
         .gap(8.0)
@@ -747,88 +740,107 @@ fn render_widget_theme_section(
             ui_locale,
         ));
 
-    let mut group = col().w_full().min_w(0.0);
-    let total = options.len();
-    for (idx, (wt, lbl)) in options.into_iter().enumerate() {
-        let selected = state.settings.widget_theme == wt;
-        let key = format!("settings-widget-theme-{}", wt.as_str());
-        let mut r = el()
-            .key(key)
-            .role("radio")
-            .label(lbl.clone())
-            .checked(selected)
-            .focusable(true)
-            .w_full()
-            .min_h(42.0)
-            .px(10.0)
-            .py(9.0)
-            .hit()
-            .cursor(Cursor::Pointer)
-            .hover_brightness(1.03)
-            .press_brightness(0.96)
-            .focus_ring(2.0, 1.0, theme.focus_ring);
-        if reduced_motion {
-            r = r.instant_changes();
-        }
-        if selected {
-            r = r
-                .fill(theme.accent_wash)
-                .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
-        } else if idx + 1 < total {
-            r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-        }
-
-        let mut inner = row().w_full().min_w(0.0).items_center().gap(8.0).child(
-            text(lbl)
-                .font(if selected {
-                    theme.font_body_strong()
-                } else {
-                    theme.font_body()
-                })
-                .color(if selected {
-                    theme.accent_badge_ink
-                } else {
-                    theme.ink
-                })
+    let mut grid = col().w_full().min_w(0.0).gap(8.0);
+    for pair in rows {
+        let mut r = row().w_full().min_w(0.0).gap(8.0);
+        for (wt, lbl) in pair {
+            let selected = state.settings.widget_theme == wt;
+            let key = format!("settings-widget-theme-{}", wt.as_str());
+            let mut btn = el()
+                .key(key)
+                .role("radio")
+                .label(lbl.clone())
+                .checked(selected)
+                .focusable(true)
                 .grow(1.0)
                 .min_w(0.0)
-                .wrap(),
-        );
-        if selected {
-            inner = inner.child(settings_check_icon(theme.accent, theme.is_pixel()));
-        }
+                .min_h(42.0)
+                .px(12.0)
+                .py(8.0)
+                .center()
+                .hit()
+                .cursor(Cursor::Pointer)
+                .hover_brightness(1.04)
+                .press_brightness(0.95)
+                .focus_ring(2.0, 1.0, theme.focus_ring);
+            if reduced_motion {
+                btn = btn
+                    .instant_changes()
+                    .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                    .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+            } else {
+                btn = btn
+                    .hover_scale(1.015)
+                    .hover_motion(motion::SNAP, motion::SNAP)
+                    .press_offset(0.0, 1.0)
+                    .press_motion(motion::PRESS_DOWN, motion::SNAP);
+            }
 
-        group = group.child(
-            r.on_press(move |s: &mut GoodMorningAppState| s.select_widget_theme(wt))
-                .on_a11y_action(
-                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                        if action == A11yAction::Click {
-                            s.select_widget_theme(wt);
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                )
-                .child(inner),
-        );
+            let styled = match (theme.style, selected) {
+                (UiStyleKind::Soft, true) => btn
+                    .fill(theme.accent_wash)
+                    .border(1.5, theme.accent)
+                    .radius(10.0),
+                (UiStyleKind::Soft, false) => {
+                    btn.fill(theme.field).border(1.0, theme.line).radius(10.0)
+                }
+                (UiStyleKind::Pixel, true) => attach_notched_frame(
+                    btn,
+                    theme.accent_wash,
+                    theme.accent_high,
+                    theme.accent_low,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    false,
+                ),
+                (UiStyleKind::Pixel, false) => {
+                    attach_flat_notched_frame(btn, theme.field, theme.outline, theme.pixel_unit)
+                }
+            };
+
+            let mut chip_content = row().items_center().gap(6.0).child(
+                text(lbl)
+                    .font(if selected {
+                        theme.font_label(ui_locale)
+                    } else {
+                        theme.font_caption()
+                    })
+                    .color(if selected {
+                        theme.accent_badge_ink
+                    } else {
+                        theme.ink
+                    })
+                    .wrap(),
+            );
+            if selected {
+                chip_content =
+                    chip_content.child(settings_check_icon(theme.accent, theme.is_pixel()));
+            }
+
+            r = r.child(
+                styled
+                    .on_press(move |s: &mut GoodMorningAppState| s.select_widget_theme(wt))
+                    .on_a11y_action(
+                        move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                            if action == A11yAction::Click {
+                                s.select_widget_theme(wt);
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                    .child(chip_content),
+            );
+        }
+        grid = grid.child(r);
     }
 
-    list = list.child(group).child(
-        text(tr_or(
-            locale,
-            "For this phone's home screen widgets. Clock mode switches at 06:00 and 18:00.",
-            "作用于这台手机的主屏幕小组件。按时间切换时会在 06:00 和 18:00 切换。",
-        ))
-        .w_full()
-        .min_w(0.0)
-        .font(theme.font_caption())
-        .color(theme.muted)
-        .wrap(),
-    );
+    section = section.child(grid);
 
     if let Some((msg, is_err)) = state.settings.widget_theme_feedback.as_ref() {
-        list = list.child(feedback_text(
+        section = section.child(feedback_text(
             "settings-widget-theme-feedback",
             msg,
             *is_err,
@@ -836,7 +848,7 @@ fn render_widget_theme_section(
         ));
     }
 
-    list
+    section
 }
 
 // ---------------------------------------------------------------------------
@@ -1892,9 +1904,16 @@ fn render_avatar_section(
             .press_brightness(0.95)
             .focus_ring(2.0, 2.0, theme.focus_ring);
         if reduced_motion {
-            btn = btn.instant_changes();
+            btn = btn
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
             btn = btn
+                .animated_changes()
+                .motion(motion::SWITCH)
+                .hover_scale(1.015)
+                .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.0)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
@@ -1983,9 +2002,16 @@ fn render_avatar_section(
             .press_brightness(0.95)
             .focus_ring(2.0, 1.0, theme.focus_ring);
         if reduced_motion {
-            btn = btn.instant_changes();
+            btn = btn
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
             btn = btn
+                .animated_changes()
+                .motion(motion::SWITCH)
+                .hover_scale(1.015)
+                .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.0)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
@@ -2219,88 +2245,314 @@ fn format_unix_date(ts: f64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
-/// Paints subtle miniature scenery cues behind a scheme swatch (clouds/sun, grass+dirt strata,
-/// gingham picnic checks, starry twinkles, city lights, or midnight violet glow).
-fn swatch_scenery_overlay(swatch: &Theme) -> El {
+/// Paints a complete miniature GoodMorning page preview matching `assets/web/color-schemes.css`:
+/// authentic scheme scenery (clouds/sun, sunrise ridge, grass+dirt strata, picnic gingham,
+/// starry cosmos + moon, city lights skyline, midnight violet dusk) layered beneath a miniature
+/// header bar (wordmark + accent pill), 2 headline lines, subtitle bubble, and bottom section card
+/// with hairline divider — adapting cleanly between Soft rounded geometry and Pixel sharp borders
+/// with hard drop shadows.
+fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
     let scene = swatch.scene;
-    let accent = swatch.accent;
-    let warm = swatch.warm;
-    let key = swatch.key;
+    let is_night = swatch.is_night;
+    let sw_bg = swatch.canvas;
+    let sw_surface = swatch.surface;
+    let sw_ink = swatch.ink;
+    let sw_accent = swatch.accent;
+    let sw_key = swatch.key;
+    let sw_line = swatch.line;
+    let sw_warm = swatch.warm;
     canvas_with(move |[w, h], _| {
-        let mut s = Shape::with_capacity(14);
+        if w <= 2.0 || h <= 2.0 {
+            return Shape::new();
+        }
+        let mut s = Shape::with_capacity(48);
         let dot = |sh: Shape, cx: f32, cy: f32, r: f32, col: Color| {
             sh.rounded_rect([cx - r, cy - r, r * 2.0, r * 2.0], r, col)
         };
+
+        // 1. Scheme backdrop scenery
         match scene {
+            SceneKind::ClassicDay | SceneKind::WarmDay => {
+                s = s.rect([0.0, 0.0, w, h * 0.44], sw_warm.alpha(0.08));
+            }
+            SceneKind::ClassicNight => {
+                s = s.rect([0.0, 0.0, w, h * 0.48], sw_accent.alpha(0.07));
+            }
             SceneKind::MorningSky => {
-                s = s.rect(
-                    [0.0, 0.0, w, h * 0.48],
-                    Color::srgb_u8(0xCB, 0xE3, 0xFA).alpha(0.65),
-                );
-                s = dot(s, w - 14.0, 7.0, 4.0, warm.alpha(0.85));
-                s = dot(s, 16.0, 10.0, 5.0, Color::WHITE.alpha(0.75));
-                s = dot(s, 23.0, 9.0, 6.0, Color::WHITE.alpha(0.8));
+                s = s
+                    .rect(
+                        [0.0, 0.0, w, h * 0.56],
+                        Color::srgb_u8(0xC6, 0xE2, 0xF8).alpha(0.78),
+                    )
+                    .rect(
+                        [0.0, 0.0, w, h * 0.30],
+                        Color::srgb_u8(0xA6, 0xD2, 0xF5).alpha(0.50),
+                    );
+                // Warm sun glow upper right
+                s = dot(s, w * 0.80, h * 0.25, h * 0.14, sw_warm.alpha(0.28));
+                s = dot(s, w * 0.80, h * 0.25, h * 0.08, sw_warm.alpha(0.92));
+                // Soft fluffy clouds
+                s = dot(s, w * 0.68, h * 0.44, h * 0.11, Color::WHITE.alpha(0.86));
+                s = dot(s, w * 0.77, h * 0.42, h * 0.14, Color::WHITE.alpha(0.90));
+                s = dot(s, w * 0.86, h * 0.46, h * 0.10, Color::WHITE.alpha(0.84));
+                s = dot(s, w * 0.20, h * 0.52, h * 0.09, Color::WHITE.alpha(0.72));
+                s = dot(s, w * 0.28, h * 0.50, h * 0.11, Color::WHITE.alpha(0.76));
             }
             SceneKind::FirstLight => {
-                s = s.rect(
-                    [0.0, 0.0, w, h * 0.45],
-                    Color::srgb_u8(0xFA, 0xD9, 0xC2).alpha(0.55),
+                s = s
+                    .rect(
+                        [0.0, 0.0, w, h * 0.58],
+                        Color::srgb_u8(0xFA, 0xD6, 0xBC).alpha(0.72),
+                    )
+                    .rect(
+                        [0.0, 0.0, w, h * 0.30],
+                        Color::srgb_u8(0xF6, 0xBA, 0x99).alpha(0.45),
+                    );
+                // Warm sunrise sun + horizon glow
+                s = dot(s, w * 0.72, h * 0.34, h * 0.18, sw_warm.alpha(0.28));
+                s = dot(s, w * 0.72, h * 0.34, h * 0.095, sw_warm.alpha(0.88));
+                // Soft layered dawn hill silhouettes
+                s = s.rounded_rect(
+                    [w * 0.38, h * 0.52, w * 0.72, h * 0.36],
+                    h * 0.18,
+                    Color::srgb_u8(0xC9, 0x9E, 0x82).alpha(0.35),
                 );
-                s = dot(s, w * 0.72, 9.0, 5.5, warm.alpha(0.75));
+                s = s.rounded_rect(
+                    [-w * 0.06, h * 0.56, w * 0.62, h * 0.34],
+                    h * 0.16,
+                    Color::srgb_u8(0xB4, 0x85, 0x6A).alpha(0.30),
+                );
             }
             SceneKind::GrassBlockDay => {
+                let sky_h = (h * 0.44).round();
+                let grass_h = (h * 0.15).max(7.0).round();
                 s = s
-                    .rect([0.0, 0.0, w, 6.0], Color::srgb_u8(0x6F, 0xAF, 0x3A))
+                    .rect([0.0, 0.0, w, sky_h], Color::srgb_u8(0x9C, 0xCB, 0xF3))
+                    // Square pixel sun + white pixel cloud
                     .rect(
-                        [0.0, 6.0, w, h - 6.0],
-                        Color::srgb_u8(0x8B, 0x5A, 0x2B).alpha(0.45),
+                        [w - 22.0, 6.0, 10.0, 10.0],
+                        Color::srgb_u8(0xFF, 0xE1, 0x69),
+                    )
+                    .rect([w * 0.52, 8.0, 18.0, 6.0], Color::WHITE.alpha(0.88))
+                    // Grass turf top + stepped turf overhangs
+                    .rect([0.0, sky_h, w, grass_h], Color::srgb_u8(0x5E, 0xA8, 0x3A))
+                    .rect(
+                        [0.0, sky_h + grass_h, w, h - sky_h - grass_h],
+                        Color::srgb_u8(0x8B, 0x5A, 0x2B),
                     );
+                let mut gx = 0.0;
+                while gx < w {
+                    s = s.rect(
+                        [gx, sky_h + grass_h, 6.0, 4.0],
+                        Color::srgb_u8(0x4C, 0x8F, 0x2E),
+                    );
+                    gx += 14.0;
+                }
             }
             SceneKind::GrassBlockNight => {
+                let sky_h = (h * 0.46).round();
+                let grass_h = (h * 0.14).max(6.0).round();
                 s = s
-                    .rect([0.0, 0.0, w, 6.0], Color::srgb_u8(0x3B, 0x66, 0x33))
+                    .rect([0.0, 0.0, w, sky_h], Color::srgb_u8(0x14, 0x1A, 0x38))
+                    // Square pixel moon + stars
+                    .rect([w - 22.0, 6.0, 9.0, 9.0], Color::srgb_u8(0xFF, 0xE8, 0xA3))
+                    .rect([w * 0.56, 9.0, 2.0, 2.0], Color::WHITE.alpha(0.85))
+                    .rect([w * 0.66, 15.0, 2.0, 2.0], sw_warm.alpha(0.85))
+                    .rect([0.0, sky_h, w, grass_h], Color::srgb_u8(0x36, 0x62, 0x38))
                     .rect(
-                        [0.0, 6.0, w, h - 6.0],
-                        Color::srgb_u8(0x2B, 0x21, 0x18).alpha(0.55),
+                        [0.0, sky_h + grass_h, w, h - sky_h - grass_h],
+                        Color::srgb_u8(0x2D, 0x26, 0x3A),
                     );
             }
             SceneKind::PicnicDay | SceneKind::PicnicNight => {
-                let stripe = key.alpha(0.24);
-                s = s
-                    .rect([0.0, 0.0, w, 5.0], stripe)
-                    .rect([0.0, 10.0, w, 5.0], stripe)
-                    .rect([8.0, 0.0, 6.0, h], stripe)
-                    .rect([24.0, 0.0, 6.0, h], stripe);
-            }
-            SceneKind::Starry => {
-                for (px, py, r) in [
-                    (10.0, 6.0, 1.4),
-                    (w * 0.45, 5.0, 1.2),
-                    (w - 12.0, 7.0, 1.8),
-                    (w * 0.72, 14.0, 1.1),
-                ] {
-                    s = dot(s, px, py, r, warm.alpha(0.9));
+                let cell = 10.0_f32;
+                let stripe_a = sw_key.alpha(if is_night { 0.24 } else { 0.18 });
+                let stripe_b = sw_warm.alpha(if is_night { 0.16 } else { 0.14 });
+                let mut y = 0.0;
+                let mut row_i = 0;
+                while y < h {
+                    if row_i % 2 == 0 {
+                        s = s.rect([0.0, y, w, cell], stripe_a);
+                    }
+                    y += cell;
+                    row_i += 1;
+                }
+                let mut x = 0.0;
+                let mut col_i = 0;
+                while x < w {
+                    if col_i % 2 == 0 {
+                        s = s.rect([x, 0.0, cell, h], stripe_b);
+                    }
+                    x += cell;
+                    col_i += 1;
+                }
+                if is_night {
+                    for (px, py) in [
+                        (w * 0.72, h * 0.24),
+                        (w * 0.85, h * 0.42),
+                        (w * 0.60, h * 0.36),
+                    ] {
+                        s = s.rect([px, py, 2.0, 2.0], sw_warm.alpha(0.9));
+                    }
                 }
             }
+            SceneKind::Starry => {
+                // Soft nebula glow + crisp stars + warm crescent moon
+                s = dot(
+                    s,
+                    w * 0.66,
+                    h * 0.20,
+                    h * 0.42,
+                    Color::srgb_u8(0x24, 0x38, 0x5B).alpha(0.55),
+                );
+                for (fx, fy, r) in [
+                    (0.18, 0.28, 1.3),
+                    (0.46, 0.18, 1.1),
+                    (0.62, 0.34, 1.4),
+                    (0.74, 0.16, 1.5),
+                    (0.88, 0.44, 1.2),
+                    (0.32, 0.56, 1.0),
+                ] {
+                    s = dot(s, w * fx, h * fy, r, Color::WHITE.alpha(0.88));
+                }
+                // Warm moon glow on right
+                s = dot(s, w * 0.82, h * 0.30, h * 0.10, sw_warm.alpha(0.90));
+                s = dot(s, w * 0.85, h * 0.27, h * 0.085, sw_bg);
+            }
             SceneKind::CityLights => {
-                s = s
-                    .rect(
-                        [4.0, h - 10.0, 7.0, 10.0],
-                        Color::srgb_u8(0x16, 0x1E, 0x2E).alpha(0.65),
-                    )
-                    .rect(
-                        [13.0, h - 14.0, 8.0, 14.0],
-                        Color::srgb_u8(0x1B, 0x25, 0x38).alpha(0.65),
-                    )
-                    .rect([6.0, h - 7.0, 2.0, 2.0], warm.alpha(0.9))
-                    .rect([16.0, h - 11.0, 2.0, 2.0], accent.alpha(0.9));
+                // Warm twilight horizon + dark skyline silhouette + lit golden windows
+                s = s.rect([0.0, h * 0.56, w, h * 0.44], sw_warm.alpha(0.12));
+                let towers: [(f32, f32, f32); 9] = [
+                    (0.03, 0.10, 0.32),
+                    (0.14, 0.09, 0.42),
+                    (0.24, 0.11, 0.26),
+                    (0.37, 0.09, 0.36),
+                    (0.48, 0.10, 0.48),
+                    (0.60, 0.09, 0.34),
+                    (0.70, 0.11, 0.52),
+                    (0.82, 0.08, 0.38),
+                    (0.91, 0.07, 0.28),
+                ];
+                let tower_col = Color::srgb_u8(0x16, 0x1E, 0x34);
+                for (tx, tw, th) in towers {
+                    let bx = w * tx;
+                    let bw = w * tw;
+                    let bh = h * th;
+                    let by = h - bh;
+                    s = s.rect([bx, by, bw, bh], tower_col);
+                    // Lit warm windows
+                    s = s
+                        .rect([bx + bw * 0.22, by + 4.0, 2.5, 2.5], sw_warm.alpha(0.92))
+                        .rect([bx + bw * 0.58, by + 9.0, 2.5, 2.5], sw_accent.alpha(0.88))
+                        .rect([bx + bw * 0.30, by + 15.0, 2.5, 2.5], sw_warm.alpha(0.75));
+                }
             }
             SceneKind::MidnightViolet => {
-                s = s.rect([0.0, 0.0, w, h * 0.5], accent.alpha(0.24));
-                s = dot(s, w - 12.0, 7.0, 3.5, warm.alpha(0.75));
+                s = dot(s, w * 0.78, h * 0.24, h * 0.38, sw_accent.alpha(0.22));
+                s = dot(s, w * 0.82, h * 0.28, h * 0.075, sw_warm.alpha(0.85));
             }
-            _ => {}
         }
+
+        // 2. Miniature GoodMorning page UI (matching `color-schemes.css:256-297`)
+        let r_sm = if pixel_preview { 0.0 } else { 2.0 };
+        let r_card = if pixel_preview { 0.0 } else { 4.0 };
+        let px_shadow = sw_ink.alpha(0.24);
+
+        // Header bar: wordmark (left) + active pill (right)
+        let hdr_y = h * 0.10;
+        let hdr_h = (h * 0.07).max(3.5);
+        s = s
+            .rounded_rect(
+                [w * 0.07, hdr_y, w * 0.26, hdr_h * 0.75],
+                r_sm,
+                sw_ink.alpha(0.82),
+            )
+            .rounded_rect(
+                [w * 0.76, hdr_y - 0.5, w * 0.17, hdr_h],
+                if pixel_preview { 0.0 } else { hdr_h * 0.5 },
+                sw_key,
+            );
+
+        // 2 headline lines
+        let h1_y = h * 0.26;
+        let h1_h = (h * 0.07).max(3.5);
+        if pixel_preview {
+            s = s
+                .rect([w * 0.08 + 1.5, h1_y + 1.5, w * 0.46, h1_h], px_shadow)
+                .rect(
+                    [w * 0.08 + 1.5, h1_y + h1_h + 4.5, w * 0.32, h1_h],
+                    px_shadow,
+                );
+        }
+        s = s
+            .rounded_rect([w * 0.08, h1_y, w * 0.46, h1_h], r_sm, sw_ink.alpha(0.90))
+            .rounded_rect(
+                [w * 0.08, h1_y + h1_h + 3.0, w * 0.32, h1_h],
+                r_sm,
+                sw_ink.alpha(0.78),
+            );
+
+        // Subtitle speech bubble
+        let bub_x = w * 0.08;
+        let bub_y = h * 0.47;
+        let bub_w = w * 0.44;
+        let bub_h = (h * 0.13).max(7.0);
+        if pixel_preview {
+            s = s
+                .rect([bub_x + 2.0, bub_y + 2.0, bub_w, bub_h], px_shadow)
+                .rect([bub_x - 1.5, bub_y - 1.5, bub_w + 3.0, bub_h + 3.0], sw_ink)
+                .rect([bub_x, bub_y, bub_w, bub_h], sw_surface);
+        } else {
+            s = s
+                .rounded_rect(
+                    [bub_x, bub_y + 1.0, bub_w, bub_h],
+                    r_sm,
+                    Color::BLACK.alpha(0.10),
+                )
+                .rounded_rect([bub_x, bub_y, bub_w, bub_h], r_sm, sw_surface.alpha(0.96));
+        }
+
+        // First section card at bottom (City Lights sits lower so the harbor skyline stays visible!)
+        let card_x = w * 0.06;
+        let card_w = w * 0.88;
+        let card_y = if matches!(scene, SceneKind::CityLights) {
+            h * 0.84
+        } else {
+            h * 0.69
+        };
+        let card_h = (h - card_y + 4.0).max(10.0);
+        if pixel_preview {
+            s = s
+                .rect([card_x + 2.5, card_y + 2.5, card_w, card_h], px_shadow)
+                .rect(
+                    [card_x - 1.5, card_y - 1.5, card_w + 3.0, card_h + 3.0],
+                    sw_ink,
+                )
+                .rect([card_x, card_y, card_w, card_h], sw_surface);
+        } else {
+            s = s
+                .rounded_rect(
+                    [card_x - 1.0, card_y - 1.0, card_w + 2.0, card_h + 2.0],
+                    r_card + 0.5,
+                    sw_line,
+                )
+                .rounded_rect(
+                    [card_x, card_y, card_w, card_h],
+                    r_card,
+                    sw_surface.alpha(0.96),
+                );
+        }
+        // Mini heading bar + hairline divider inside the bottom section card
+        if card_y < h * 0.82 {
+            s = s
+                .rounded_rect(
+                    [card_x + 7.0, card_y + 5.0, card_w * 0.26, 3.0],
+                    r_sm,
+                    sw_ink.alpha(0.80),
+                )
+                .rect([card_x + 6.0, card_y + 11.0, card_w - 12.0, 1.0], sw_line);
+        }
+
         s
     })
     .a11y_hidden()

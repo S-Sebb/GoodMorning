@@ -807,6 +807,7 @@ function runHarness(opts = {}) {
         # Every static asset mapped for `gm_web` (fonts, icons, portraits, scenery, APNGs) must
         # match `briefing_gateway.GET_ROUTES` and serve with `public, max-age=31536000, immutable`.
         expected_samples = (
+            "fonts/ebgaramond-regular.woff2",
             "fonts/lora-italic.woff2",
             "fonts/pixelify-sans.woff2",
             "fonts/silkscreen.woff2",

@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RUST_DIR = ROOT / "rust"
 WEB_SRC_DIR = RUST_DIR / "crates" / "gm_web" / "web"
 
-COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css"}
+COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css", ".woff2"}
+STAGED_WEB_FONTS = ("ebgaramond-regular.woff2",)
 WEB_APNG_SIZE = (384, 384)
 WASM_OPT_FEATURE_FLAGS = [
     "--enable-bulk-memory",
@@ -197,16 +198,35 @@ def write_sidecars_and_measure(path: Path) -> dict[str, int | None]:
     raw = path.read_bytes()
     gz = gzip.compress(raw, compresslevel=9, mtime=0)
     br = compress_brotli_11(raw)
-    if path.suffix.lower() in COMPRESSIBLE_SUFFIXES:
-        if len(gz) < len(raw):
+    suffix = path.suffix.lower()
+    if suffix in COMPRESSIBLE_SUFFIXES:
+        # Always emit `.gz` / `.br` sidecars for staged `.woff2` fonts (as well as any asset
+        # where compression strictly shrinks payload) so immutable font serving can serve
+        # precompressed sidecars directly without on-the-fly work.
+        if len(gz) < len(raw) or suffix == ".woff2":
             path.with_name(path.name + ".gz").write_bytes(gz)
-        if br is not None and len(br) < len(raw):
+        if br is not None and (len(br) < len(raw) or suffix == ".woff2"):
             path.with_name(path.name + ".br").write_bytes(br)
     return {
         "raw": len(raw),
         "gzip9": len(gz),
         "brotli11": len(br) if br is not None else None,
     }
+
+
+def stage_web_fonts(fonts_dir: Path) -> dict[str, int]:
+    """Stages startup web WOFF2 fonts under `<bundle_hash>/fonts/` for immutable serving."""
+    src_dir = ROOT / "assets" / "web" / "fonts"
+    staged: dict[str, int] = {}
+    for name in STAGED_WEB_FONTS:
+        src = src_dir / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Required startup web font not found: {src}")
+        fonts_dir.mkdir(parents=True, exist_ok=True)
+        dst = fonts_dir / name
+        shutil.copy2(src, dst)
+        staged[name] = dst.stat().st_size
+    return staged
 
 
 def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
@@ -421,6 +441,7 @@ def main() -> int:
     shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
     shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
     media_metrics = generate_scaled_web_apngs(raw_bundle / "media")
+    font_metrics = stage_web_fonts(raw_bundle / "fonts")
 
     # Content-address the entire bundle (including wasm-bindgen `snippets/...` and pre-scaled
     # 384x384 web APNGs under `media/...`) under one immutable directory `<bundle_hash>/` so every
@@ -477,6 +498,11 @@ def main() -> int:
             name: f"{bundle_hash}/media/{name}" for name in sorted(media_metrics)
         },
         "media_sizes": media_metrics,
+        "fonts": {
+            f"fonts/{name}": f"{bundle_hash}/fonts/{name}"
+            for name in sorted(font_metrics)
+        },
+        "font_sizes": font_metrics,
         "sizes": asset_metrics,
         "precompressed_sidecars": sidecar_count,
     }

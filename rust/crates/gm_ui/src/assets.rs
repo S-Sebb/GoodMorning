@@ -33,6 +33,7 @@ pub const CJK_FONT_RANGES: &[RangeInclusive<u32>] =
 
 /// Relative web asset paths for GoodMorning's WOFF2 fonts (under `/fonts/`).
 pub mod font_paths {
+    pub const EB_GARAMOND_REGULAR: &str = "fonts/ebgaramond-regular.woff2";
     pub const LORA_ITALIC: &str = "fonts/lora-italic.woff2";
     pub const PIXELIFY_SANS: &str = "fonts/pixelify-sans.woff2";
     pub const SILKSCREEN: &str = "fonts/silkscreen.woff2";
@@ -44,6 +45,8 @@ pub mod font_paths {
 /// builds (`embedded-assets` feature).
 #[cfg(feature = "embedded-assets")]
 pub mod bundled {
+    pub const FONT_EB_GARAMOND_REGULAR: &[u8] =
+        include_bytes!("../../../../assets/web/fonts/ebgaramond-regular.woff2");
     pub const FONT_LORA_ITALIC: &[u8] =
         include_bytes!("../../../../assets/web/fonts/lora-italic.woff2");
     pub const FONT_PIXELIFY_SANS: &[u8] =
@@ -56,6 +59,7 @@ pub mod bundled {
         include_bytes!("../../../../assets/web/fonts/fusion-pixel-zh.woff2");
 
     pub const FONTS: &[&[u8]] = &[
+        FONT_EB_GARAMOND_REGULAR,
         FONT_LORA_ITALIC,
         FONT_PIXELIFY_SANS,
         FONT_SILKSCREEN,
@@ -261,14 +265,18 @@ pub fn join_asset_prefix(base_prefix: &str, rel: &str) -> String {
 }
 
 /// Registers first-frame WOFF2 font URLs on `wasm32` (when `embedded-assets` is disabled).
-/// Only `lora-italic.woff2` loads at startup; Pixel display faces and `fusion-pixel-zh.woff2`
-/// are fetched strictly on demand via [`ensure_web_style_fonts`] when Pixel style is active so
-/// Soft English sessions transfer 0 bytes of pixel/CJK fonts.
+/// Only `ebgaramond-regular.woff2` and `lora-italic.woff2` load at startup; Pixel display faces
+/// and `fusion-pixel-zh.woff2` are fetched strictly on demand via [`ensure_web_style_fonts`] when
+/// Pixel style is active so Soft English sessions transfer 0 bytes of pixel/CJK fonts.
 #[allow(unused_variables)]
 pub fn configure_app_fonts<S: 'static>(app: App<S>, base_prefix: &str) -> App<S> {
     #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
     {
-        app.font_url(&resolve_asset_url(base_prefix, font_paths::LORA_ITALIC))
+        app.font_url(&resolve_asset_url(
+            base_prefix,
+            font_paths::EB_GARAMOND_REGULAR,
+        ))
+        .font_url(&resolve_asset_url(base_prefix, font_paths::LORA_ITALIC))
     }
     #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
     {
@@ -1138,7 +1146,8 @@ impl AssetRegistry {
         #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
         {
             if allow_web_apng {
-                let url = resolve_asset_url(&self.base_prefix, variant.animated_apng_path(is_night));
+                let url =
+                    resolve_asset_url(&self.base_prefix, variant.animated_apng_path(is_night));
                 let key = format!("desk-web-apng-{url}");
                 // On opaque `CpuCanvas` (`suppress_under_punch == true`), Rune `fe9b5cf`'s
                 // `record_web_image` skips spilling an enclosing scroll `SpatialScope` and drops

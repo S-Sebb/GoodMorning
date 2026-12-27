@@ -6,23 +6,23 @@
 
 use rune::{Curve, Easing, Effect, Spring, SpringPair, Transition, Vec2};
 
-/// Snappy critically-damped entrance spring (0.16s, zero bounce).
-pub const SNAP: Spring = Spring::new(0.16, 0.0);
-/// Fast exit spring (0.11s, zero bounce).
-pub const SNAP_EXIT: Spring = Spring::new(0.11, 0.0);
-/// Playful upward pop spring for drawers and toasts (0.18s, slight 0.08 bounce).
-pub const POP: Spring = Spring::new(0.18, 0.08);
-/// Mechanical thumb slide spring for switches and segmented controls (0.15s, 0.06 bounce).
-pub const SWITCH: Spring = Spring::new(0.15, 0.06);
-/// Calm surface settle spring without overshoot (0.22s, zero bounce).
-pub const SETTLE: Spring = Spring::new(0.22, 0.0);
+/// Smooth critically-damped entrance & hover spring (0.22s, zero bounce).
+pub const SNAP: Spring = Spring::new(0.22, 0.0);
+/// Crisp exit spring (0.14s, zero bounce).
+pub const SNAP_EXIT: Spring = Spring::new(0.14, 0.0);
+/// Gentle upward pop spring for drawers, modals, and toasts (0.24s, subtle 0.06 bounce).
+pub const POP: Spring = Spring::new(0.24, 0.06);
+/// Fluid tab / switch / segmented control glide spring (0.20s, subtle 0.05 bounce).
+pub const SWITCH: Spring = Spring::new(0.20, 0.05);
+/// Calm surface settle spring without overshoot (0.26s, zero bounce).
+pub const SETTLE: Spring = Spring::new(0.26, 0.0);
 
-/// Fast ease-out press-down tween for tactile keycap travel (50ms).
-pub const PRESS_DOWN: Curve = Curve::tween(0.05, Easing::EASE_OUT);
-/// Standard enter tween (160ms).
-pub const ENTER_TWEEN: Curve = Curve::tween(0.16, Easing::ENTER);
-/// Standard exit tween (110ms).
-pub const EXIT_TWEEN: Curve = Curve::tween(0.11, Easing::EXIT);
+/// Fast ease-out press-down tween for tactile keycap travel (55ms).
+pub const PRESS_DOWN: Curve = Curve::tween(0.055, Easing::EASE_OUT);
+/// Smooth editorial enter tween (240ms).
+pub const ENTER_TWEEN: Curve = Curve::tween(0.24, Easing::ENTER);
+/// Smooth exit tween for drawers and overlays (180ms).
+pub const EXIT_TWEEN: Curve = Curve::tween(0.18, Easing::EXIT);
 /// Hover hint enter tween (100ms).
 pub const HINT_ENTER_TWEEN: Curve = Curve::tween(0.10, Easing::ENTER);
 /// Hover hint exit tween (70ms).
@@ -50,10 +50,10 @@ impl SlideDirection {
     /// Returns the starting `(dx, dy)` offset in logical points.
     pub const fn offset(self) -> (f32, f32) {
         match self {
-            Self::Left => (18.0, 0.0),
-            Self::Right => (-18.0, 0.0),
-            Self::Up => (0.0, 12.0),
-            Self::Down => (0.0, -12.0),
+            Self::Left => (28.0, 0.0),
+            Self::Right => (-28.0, 0.0),
+            Self::Up => (0.0, 16.0),
+            Self::Down => (0.0, -16.0),
             Self::None => (0.0, 0.0),
         }
     }
@@ -153,7 +153,7 @@ mod tests {
     fn normal_motion_preserves_solid_opacity_and_zero_ghosting_exit() {
         let enter = screen_enter(SlideDirection::Left, false);
         assert_eq!(enter.insertion.opacity, 1.0);
-        assert_eq!(enter.insertion.offset, Vec2::new(18.0, 0.0));
+        assert_eq!(enter.insertion.offset, Vec2::new(28.0, 0.0));
         assert_eq!(enter.removal, Effect::IDENTITY);
         assert_eq!(enter.springs.exit, Spring::NONE);
 

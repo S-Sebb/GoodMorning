@@ -13,9 +13,11 @@ use gm_core::format::{
     TemperatureUnit, celsius_to_fahrenheit, compute_weather_y_scale, format_temperature,
     normalize_weather_y,
 };
-use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme, WeatherTileKind};
+use gm_ui::motion;
+use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme, WeatherTileKind};
 use gm_ui::widgets::{Badge, BadgeTone, SurfaceCard};
 use rune::a11y::Action as A11yAction;
+use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text};
 
 use crate::state::{BriefingAction, is_safe_external_url, tr, tr_or};
@@ -318,9 +320,9 @@ pub fn render_weather_block<S: 'static>(
     if !visible_cards.is_empty() {
         let cols = visible_cards.len().clamp(1, 3);
         let mut grid = if wide_grid {
-            el().w_full().min_w(0.0).equal_columns(cols).gap(12.0)
+            el().w_full().min_w(0.0).equal_columns(cols).gap(16.0)
         } else {
-            col().w_full().min_w(0.0).gap(10.0)
+            col().w_full().min_w(0.0).gap(12.0)
         };
         for (idx, card) in visible_cards.iter().enumerate() {
             let tile_kind = resolve_card_tile_kind(card, block.tone.as_deref());
@@ -568,9 +570,9 @@ pub fn render_outlook_block<S: 'static>(
 
     let cols = cards.len().clamp(1, 3);
     let mut grid = if wide_grid {
-        el().w_full().min_w(0.0).equal_columns(cols).gap(12.0)
+        el().w_full().min_w(0.0).equal_columns(cols).gap(16.0)
     } else {
-        col().w_full().min_w(0.0).gap(10.0)
+        col().w_full().min_w(0.0).gap(12.0)
     };
     for (idx, (card, tile_kind, chart_kind)) in cards.iter().enumerate() {
         grid = grid.child(render_pastel_weather_card(
@@ -694,29 +696,15 @@ fn weather_card_icon(kind: &str, color: Color) -> El {
     .size(18.0, 18.0)
 }
 
-/// Shortens verbose weather sub-headlines into crisp muted metadata (`High 18° · Low 12°`,
-/// `up to 70%`, `AQI 22–35`).
-fn concise_weather_sub(kind: &str, raw: &str, unit: TemperatureUnit, locale: Locale) -> String {
+/// Formats weather sub-headlines naturally (`High · low 12°`, `Then rain likely · up to 70%`,
+/// `AQI 22–35 through the day`) with temperature unit conversion and localization.
+fn format_weather_sub(kind: &str, raw: &str, unit: TemperatureUnit, locale: Locale) -> String {
     let base = if kind == "temperature" {
         convert_degree_copy(raw, unit)
     } else {
         localize_weather_ui_token(raw, locale)
     };
-    let trimmed = base.trim();
-    if kind == "precipitation"
-        && let Some((_, tail)) = trimmed.split_once(" · ")
-        && !tail.trim().is_empty()
-    {
-        return tail.trim().to_string();
-    }
-    if kind == "air" {
-        return trimmed
-            .trim_end_matches(" through the day")
-            .trim_end_matches(" today")
-            .trim()
-            .to_string();
-    }
-    trimmed.to_string()
+    base.trim().to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -731,12 +719,16 @@ fn render_pastel_weather_card(
     locale: Locale,
     ui_locale: UiLocale,
     wide_grid: bool,
-    _reduced_motion: bool,
+    reduced_motion: bool,
 ) -> El {
     let (tile_bg, accent) = theme.weather_tiles.pair(tile_kind);
     let is_temp = card.kind == "temperature";
 
-    let mut body = col().w_full().min_w(0.0).grow(1.0).gap(6.0);
+    let mut body = col()
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .gap(if wide_grid { 10.0 } else { 8.0 });
 
     // 1. Quiet top row: drawn vector icon + localized UPPERCASE label (no loud source pill!)
     let canonical_label = match card.kind.as_str() {
@@ -753,7 +745,7 @@ fn render_pastel_weather_card(
     let top = row()
         .w_full()
         .items_center()
-        .gap(6.0)
+        .gap(8.0)
         .child(weather_card_icon(&card.kind, accent))
         .child(
             text(&label_upper)
@@ -765,14 +757,12 @@ fn render_pastel_weather_card(
         );
     body = body.child(top);
 
-    // 2. Clean inline headline (`18°` + muted `High 18° · Low 12°`, `Dry until 15:00` + `up to 70%`,
-    //    `Good` + `AQI 22–35`) so the card reads in one glance and stays compact above the fold.
-    let mut headline_row = row()
+    // 2. Hero metric on its own prominent line (`18°`, `Dry until 15:00`, `Good`), with the
+    //    subtitle stacked cleanly right underneath — matching `assets/readme/weather.png`.
+    let mut headline_col = col()
         .w_full()
         .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(8.0);
+        .gap(if wide_grid { 5.0 } else { 4.0 });
     if let Some(val) = &card.value {
         let display_val = if is_temp {
             convert_degree_copy(val, unit)
@@ -781,13 +771,15 @@ fn render_pastel_weather_card(
         };
         let char_len = display_val.chars().count();
         let display_sz = if char_len <= 5 {
-            if wide_grid { 36.0 } else { 32.0 }
+            if wide_grid { 42.0 } else { 34.0 }
         } else if char_len <= 11 {
-            28.0
+            if wide_grid { 36.0 } else { 30.0 }
+        } else if wide_grid {
+            34.0
         } else {
-            23.0
+            28.0
         };
-        headline_row = headline_row.child(
+        headline_col = headline_col.child(
             text(&display_val)
                 .key(format!("{key}-val"))
                 .font(theme.font_display(ui_locale, display_sz))
@@ -798,57 +790,73 @@ fn render_pastel_weather_card(
     if let Some(sub) = &card.sub
         && !sub.trim().is_empty()
     {
-        let display_sub = concise_weather_sub(&card.kind, sub, unit, locale);
-        headline_row = headline_row.child(
-            text(&display_sub)
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-        );
+        let display_sub = format_weather_sub(&card.kind, sub, unit, locale);
+        let sub_font = if theme.is_pixel() {
+            theme.font_label(ui_locale)
+        } else {
+            TextStyle::new(if wide_grid { 16.0 } else { 14.5 }, 500.0).family(FAMILY_SANS)
+        };
+        headline_col = headline_col.child(text(&display_sub).font(sub_font).color(accent).wrap());
     }
-    body = body.child(headline_row);
+    body = body.child(headline_col);
 
-    // 3. One crisp advice line
+    // 3. Readable advice copy (`15pt` on desktop, `14pt` on phone)
     if !card.detail.trim().is_empty() {
-        body = body.child(
-            text(&card.detail)
-                .font(theme.font_caption())
-                .color(theme.ink)
-                .wrap(),
-        );
+        let detail_font =
+            TextStyle::new(if wide_grid { 15.0 } else { 14.0 }, 400.0).family(FAMILY_SANS);
+        body = body.child(text(&card.detail).font(detail_font).color(theme.ink).wrap());
     }
 
     if wide_grid {
         body = body.child(spacer());
     }
 
-    // 4. Compact dedicated hourly mini-chart (no redundant 3-period footer row!)
+    // 4. Crisp dedicated hourly mini-chart with clear hourly labels + daypart footers
     if let (Some(h), Some(ck)) = (hourly, chart_kind)
         && !h.points.is_empty()
     {
         let mini = match ck {
-            MiniChartKind::Temperature => {
-                render_temp_mini_chart(&format!("{key}-chart"), h, unit, accent, theme, ui_locale)
-            }
-            MiniChartKind::Precipitation => {
-                render_precip_mini_chart(&format!("{key}-chart"), h, accent, theme, ui_locale)
-            }
-            MiniChartKind::AirQuality => {
-                render_aqi_mini_chart(&format!("{key}-chart"), h, accent, theme, locale, ui_locale)
-            }
+            MiniChartKind::Temperature => render_temp_mini_chart(
+                &format!("{key}-chart"),
+                h,
+                unit,
+                accent,
+                theme,
+                locale,
+                ui_locale,
+                wide_grid,
+            ),
+            MiniChartKind::Precipitation => render_precip_mini_chart(
+                &format!("{key}-chart"),
+                h,
+                accent,
+                theme,
+                locale,
+                ui_locale,
+                wide_grid,
+            ),
+            MiniChartKind::AirQuality => render_aqi_mini_chart(
+                &format!("{key}-chart"),
+                h,
+                accent,
+                theme,
+                locale,
+                ui_locale,
+                wide_grid,
+            ),
         };
         body = body.child(mini);
     }
 
-    // Two-surface rule: lush pastel tinted card with zero nested border in Soft & Pixel.
-    let pad = if wide_grid { 14.0 } else { 12.0 };
-    match theme.style {
+    let pad = if wide_grid { 22.0 } else { 16.0 };
+    let mut tile = match theme.style {
         StyleKind::Soft => col()
             .key(key)
             .w_full()
             .min_w(0.0)
             .padding(pad)
             .fill(tile_bg)
+            .border(1.0, theme.line.alpha(0.85))
             .radius(14.0)
             .child(body),
         StyleKind::Pixel => col()
@@ -857,6 +865,7 @@ fn render_pastel_weather_card(
             .min_w(0.0)
             .padding(pad)
             .fill(tile_bg)
+            .border(theme.pixel_unit, theme.line)
             .child(
                 col()
                     .key("card-body")
@@ -865,20 +874,99 @@ fn render_pastel_weather_card(
                     .grow(1.0)
                     .child(body),
             ),
+    };
+    if !reduced_motion {
+        tile = tile
+            .hover_scale(1.012)
+            .hover_border(accent.alpha(0.55))
+            .hover_motion(motion::SNAP, motion::SNAP);
     }
+    tile
+}
+
+/// Picks up to 6 non-overlapping evenly spaced hourly tick indices, prioritizing peak/low values.
+fn pick_hourly_label_indices(n: usize, priority: &[usize]) -> Vec<usize> {
+    let mut chosen: Vec<usize> = Vec::new();
+    let min_gap_frac = 0.14_f32;
+    for &idx in priority {
+        if idx < n {
+            let frac = (idx as f32 + 0.5) / n as f32;
+            if chosen
+                .iter()
+                .all(|&c| ((c as f32 + 0.5) / n as f32 - frac).abs() >= min_gap_frac)
+            {
+                chosen.push(idx);
+            }
+        }
+    }
+    for idx in (0..n).step_by(3) {
+        let frac = (idx as f32 + 0.5) / n as f32;
+        if chosen
+            .iter()
+            .all(|&c| ((c as f32 + 0.5) / n as f32 - frac).abs() >= min_gap_frac)
+        {
+            chosen.push(idx);
+        }
+    }
+    chosen.sort_unstable();
+    chosen
+}
+
+/// Renders the `This morning · This afternoon · This evening` daypart footer row under each
+/// weather chart (matching `assets/readme/weather.png`).
+fn render_daypart_periods_row(
+    key_prefix: &str,
+    hourly: &WeatherHourly,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+) -> Option<El> {
+    if hourly.periods.is_empty() {
+        return None;
+    }
+    let count = hourly.periods.len().min(3);
+    let mut strip = el()
+        .key(format!("{key_prefix}-periods"))
+        .w_full()
+        .min_w(0.0)
+        .pt(4.0)
+        .equal_columns(count);
+    for (idx, raw) in hourly.periods.iter().take(count).enumerate() {
+        let label = localize_weather_ui_token(raw, locale);
+        let mut cell = el()
+            .key(format!("{key_prefix}-per-{idx}"))
+            .w_full()
+            .min_w(0.0)
+            .px(4.0)
+            .center();
+        if idx > 0 {
+            cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.line.alpha(0.8));
+        }
+        cell = cell.child(
+            text(&label)
+                .font(theme.font_badge(ui_locale))
+                .color(theme.muted)
+                .wrap(),
+        );
+        strip = strip.child(cell);
+    }
+    Some(strip)
 }
 
 // ---------------------------------------------------------------------------
 // Dedicated Mini-Chart 1: Hourly Temperature Curve
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn render_temp_mini_chart(
     key_prefix: &str,
     hourly: &WeatherHourly,
     unit: TemperatureUnit,
     accent: Color,
     theme: &Theme,
+    locale: Locale,
     ui_locale: UiLocale,
+    wide_grid: bool,
 ) -> El {
     let n = hourly.points.len();
     let display_temps: Vec<f64> = hourly
@@ -901,22 +989,18 @@ fn render_temp_mini_chart(
         .min_by(|a, b| a.1.total_cmp(b.1))
         .map(|(i, _)| i)
         .unwrap_or(0);
-    let mut label_indices = vec![min_idx];
-    if max_idx != min_idx {
-        label_indices.push(max_idx);
-    }
-    label_indices.sort_unstable();
+    let label_indices = pick_hourly_label_indices(n, &[max_idx, min_idx]);
 
-    let mut top_labels = el().w_full().h(16.0);
+    let mut top_labels = el().w_full().h(18.0);
     for &i in &label_indices {
         let cx_frac = (i as f32 + 0.5) / n as f32;
-        let is_peak = i == max_idx;
-        let lbl = if is_peak {
+        let is_past = hourly.points[i].past;
+        let lbl = if i == max_idx {
             format!("{}{}", rounded_temps[i], unit.symbol())
         } else {
             format!("{}°", rounded_temps[i])
         };
-        let col_fg = if is_peak { accent } else { theme.muted };
+        let col_fg = if is_past { theme.muted } else { accent };
         top_labels = top_labels.child(positioned_tick_label(
             &format!("{key_prefix}-t-{i}"),
             &lbl,
@@ -938,7 +1022,7 @@ fn render_temp_mini_chart(
     let dot_indices = label_indices.clone();
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
-    let chart_h = 64.0_f32;
+    let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
         if w <= 4.0 || h <= 4.0 || points_data.is_empty() {
@@ -983,7 +1067,7 @@ fn render_temp_mini_chart(
             poly.push([slice[0][0], plot_bottom]);
             poly.extend_from_slice(slice);
             poly.push([slice[slice.len() - 1][0], plot_bottom]);
-            shape = shape.fill(poly, accent.alpha(0.07));
+            shape = shape.fill(poly, accent.alpha(0.08));
         }
 
         let cap = if is_pixel {
@@ -998,22 +1082,27 @@ fn render_temp_mini_chart(
                     shape,
                     pts[i],
                     pts[i + 1],
-                    2.0,
+                    2.2,
                     cap,
                     accent.alpha(0.48),
                     3.0,
                     3.5,
                 );
             } else {
-                shape = shape.segment(pts[i], pts[i + 1], 2.25, cap, accent);
+                shape = shape.segment(pts[i], pts[i + 1], 2.5, cap, accent);
             }
         }
 
         for &idx in &dot_indices {
             if let Some(&p) = pts.get(idx) {
-                let sz = 6.0;
+                let sz = 6.5;
                 let r = if is_pixel { 0.0 } else { sz * 0.5 };
-                shape = shape.rounded_rect([p[0] - sz * 0.5, p[1] - sz * 0.5, sz, sz], r, accent);
+                let dot_col = if points_data[idx].1 {
+                    accent.alpha(0.48)
+                } else {
+                    accent
+                };
+                shape = shape.rounded_rect([p[0] - sz * 0.5, p[1] - sz * 0.5, sz, sz], r, dot_col);
             }
         }
 
@@ -1031,28 +1120,36 @@ fn render_temp_mini_chart(
     .w_full()
     .h(chart_h);
 
-    col()
+    let mut chart_col = col()
         .key(key_prefix)
         .w_full()
         .min_w(0.0)
-        .gap(3.0)
+        .gap(4.0)
         .child(top_labels)
         .child(canvas)
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, ui_locale,
-        ))
+        ));
+    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale)
+    {
+        chart_col = chart_col.child(periods);
+    }
+    chart_col
 }
 
 // ---------------------------------------------------------------------------
 // Dedicated Mini-Chart 2: Pastel Lavender Precipitation Bars
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn render_precip_mini_chart(
     key_prefix: &str,
     hourly: &WeatherHourly,
     accent: Color,
     theme: &Theme,
+    locale: Locale,
     ui_locale: UiLocale,
+    wide_grid: bool,
 ) -> El {
     let n = hourly.points.len();
     let peak_idx = hourly
@@ -1075,7 +1172,7 @@ fn render_precip_mini_chart(
     let wet_thresh = hourly.wet_threshold_pct;
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
-    let chart_h = 64.0_f32;
+    let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
         if w <= 4.0 || h <= 4.0 || bars_data.is_empty() {
@@ -1130,35 +1227,53 @@ fn render_precip_mini_chart(
     .w_full()
     .h(chart_h);
 
-    let peak_pct = hourly.points[peak_idx].precip_prob_pct.round() as i32;
-    let cx_frac = (peak_idx as f32 + 0.5) / n as f32;
-    let pct_row = el().w_full().h(16.0).child(positioned_tick_label(
-        &format!("{key_prefix}-p-{peak_idx}"),
-        &format!("{peak_pct}%"),
-        cx_frac,
-        theme.font_badge(ui_locale),
-        accent,
-    ));
+    let mut pct_row = el().w_full().h(18.0);
+    let label_indices = pick_hourly_label_indices(n, &[peak_idx]);
+    for &i in &label_indices {
+        let pct = hourly.points[i].precip_prob_pct.round() as i32;
+        if pct < 5 && i != peak_idx {
+            continue;
+        }
+        let cx_frac = (i as f32 + 0.5) / n as f32;
+        let fg = if i == peak_idx || hourly.points[i].wet {
+            accent
+        } else {
+            theme.muted
+        };
+        pct_row = pct_row.child(positioned_tick_label(
+            &format!("{key_prefix}-p-{i}"),
+            &format!("{pct}%"),
+            cx_frac,
+            theme.font_badge(ui_locale),
+            fg,
+        ));
+    }
 
     let baseline = el().a11y_hidden().w_full().h(1.0).fill(accent.alpha(0.22));
 
-    col()
+    let mut chart_col = col()
         .key(key_prefix)
         .w_full()
         .min_w(0.0)
-        .gap(3.0)
+        .gap(4.0)
         .child(pct_row)
         .child(canvas)
         .child(baseline)
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, ui_locale,
-        ))
+        ));
+    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale)
+    {
+        chart_col = chart_col.child(periods);
+    }
+    chart_col
 }
 
 // ---------------------------------------------------------------------------
 // Dedicated Mini-Chart 3: Pastel Mint Hourly AQI Curve
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn render_aqi_mini_chart(
     key_prefix: &str,
     hourly: &WeatherHourly,
@@ -1166,6 +1281,7 @@ fn render_aqi_mini_chart(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    wide_grid: bool,
 ) -> El {
     let n = hourly.points.len();
     let has_aqi = hourly.points.iter().any(|p| p.aqi.is_some());
@@ -1208,24 +1324,25 @@ fn render_aqi_mini_chart(
         .filter_map(|(i, v)| v.map(|val| (i, val)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i);
-    let mut label_indices = Vec::new();
+    let mut prio = Vec::new();
+    if let Some(hi) = peak_idx {
+        prio.push(hi);
+    }
     if let Some(lo) = low_idx {
-        label_indices.push(lo);
+        prio.push(lo);
     }
-    if let Some(hi) = peak_idx
-        && !label_indices.contains(&hi)
-    {
-        label_indices.push(hi);
-    }
-    label_indices.sort_unstable();
+    let label_indices: Vec<usize> = pick_hourly_label_indices(n, &prio)
+        .into_iter()
+        .filter(|&i| aqi_vals[i].is_some())
+        .collect();
 
-    let mut top_labels = el().w_full().h(16.0);
+    let mut top_labels = el().w_full().h(18.0);
     for &i in &label_indices {
         if let Some(v) = aqi_vals[i] {
             let cx_frac = (i as f32 + 0.5) / n as f32;
-            let is_peak = Some(i) == peak_idx;
+            let is_past = hourly.points[i].past;
             let lbl = format!("{}", v.round() as i32);
-            let fg = if is_peak { accent } else { theme.muted };
+            let fg = if is_past { theme.muted } else { accent };
             top_labels = top_labels.child(positioned_tick_label(
                 &format!("{key_prefix}-a-{i}"),
                 &lbl,
@@ -1246,7 +1363,7 @@ fn render_aqi_mini_chart(
     let aqi_bands = theme.weather_tiles.aqi_bands;
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
-    let chart_h = 64.0_f32;
+    let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
         if w <= 4.0 || h <= 4.0 || points_data.is_empty() {
@@ -1295,9 +1412,9 @@ fn render_aqi_mini_chart(
             if let (Some(p0), Some(p1)) = (coords[i], coords[i + 1]) {
                 if points_data[i].1 {
                     shape =
-                        draw_dashed_segment(shape, p0, p1, 2.0, cap, accent.alpha(0.48), 3.0, 3.5);
+                        draw_dashed_segment(shape, p0, p1, 2.2, cap, accent.alpha(0.48), 3.0, 3.5);
                 } else {
-                    shape = shape.segment(p0, p1, 2.25, cap, accent);
+                    shape = shape.segment(p0, p1, 2.5, cap, accent);
                 }
             }
         }
@@ -1305,9 +1422,14 @@ fn render_aqi_mini_chart(
         for &idx in &dot_indices {
             if let (Some(p), Some(v)) = (coords.get(idx).copied().flatten(), points_data[idx].0) {
                 let band_col = aqi_bands[aqi_band_index(v)];
-                let sz = 6.0;
+                let sz = 6.5;
                 let r = if is_pixel { 0.0 } else { sz * 0.5 };
-                shape = shape.rounded_rect([p[0] - sz * 0.5, p[1] - sz * 0.5, sz, sz], r, band_col);
+                let dot_col = if points_data[idx].1 {
+                    band_col.alpha(0.48)
+                } else {
+                    band_col
+                };
+                shape = shape.rounded_rect([p[0] - sz * 0.5, p[1] - sz * 0.5, sz, sz], r, dot_col);
             }
         }
 
@@ -1325,16 +1447,21 @@ fn render_aqi_mini_chart(
     .w_full()
     .h(chart_h);
 
-    col()
+    let mut chart_col = col()
         .key(key_prefix)
         .w_full()
         .min_w(0.0)
-        .gap(3.0)
+        .gap(4.0)
         .child(top_labels)
         .child(canvas)
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, ui_locale,
-        ))
+        ));
+    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale)
+    {
+        chart_col = chart_col.child(periods);
+    }
+    chart_col
 }
 
 // ---------------------------------------------------------------------------
