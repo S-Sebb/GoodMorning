@@ -275,7 +275,7 @@ where
     let form_clone = form.clone();
     let chat_id_owned = detail_chat_id.to_owned();
     let req_id_owned = req_id.to_owned();
-    // A pending permission request blocks the turn, so its card keeps the only primary button.
+    // A pending permission request blocks the turn, so it has to be answered before this form.
     let after_permission = chat.has_pending_permission();
     let submit_btn = TactileButton::new(&submit_key, &submit_label, t, l)
         .kind(if after_permission {
@@ -283,10 +283,13 @@ where
         } else {
             ButtonKind::Primary
         })
-        .enabled(!draft.submitting && !has_unsupported)
+        .enabled(!draft.submitting && !has_unsupported && !after_permission)
         .reduced_motion(props.reduced_motion)
         .build(move |s: &mut S| {
             let st = lens(s);
+            if st.has_pending_permission() {
+                return;
+            }
             let draft_mut = st.form_drafts.entry(req_id_owned.clone()).or_default();
             if draft_mut.submitting {
                 return;

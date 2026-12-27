@@ -1004,7 +1004,10 @@ impl BriefingViewState {
             secretary_avatar: SecretaryAvatar::F1,
             custom_avatar_profile: None,
             custom_desk_image: None,
-            avatar_ready: !cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets"))),
+            avatar_ready: !cfg!(all(
+                target_arch = "wasm32",
+                not(feature = "embedded-assets")
+            )),
             hide_floating_controls: false,
         };
         state.sync_checkin_draft();

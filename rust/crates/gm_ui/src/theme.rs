@@ -1802,6 +1802,16 @@ impl Theme {
             .unwrap_or_else(|| self.tint_mix(self.surface, tint, 0.06, 0.12))
     }
 
+    /// `(fill, ink, line)` for amber status pills such as "TBC" and "Next up". Fixed colors, because
+    /// blending amber into the brown and green palettes turns it grey.
+    pub fn amber_pill(&self) -> (Color, Color, Color) {
+        if self.is_night {
+            (rgb_hex(0x4D3710), rgb_hex(0xFFDC9C), rgb_hex(0xA87D2F))
+        } else {
+            (rgb_hex(0xFFF0CB), rgb_hex(0x744600), rgb_hex(0xDFAE55))
+        }
+    }
+
     /// Hairline that pairs with [`Self::tint_fill`].
     pub fn tint_line(&self, tint: Color) -> Color {
         self.tint_mix(self.surface, tint, 0.40, 0.42)
@@ -2155,9 +2165,8 @@ impl Theme {
     pub const fn font_label(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Pixel, Locale::En) => TextStyle::new(18.0, 400.0).family(FAMILY_JERSEY10),
-            (StyleKind::Pixel, Locale::Zh) => {
-                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
-            }
+            // Small Chinese labels stay in the body sans: bitmap strokes clog at this size.
+            (StyleKind::Pixel, Locale::Zh) => TextStyle::new(13.5, 500.0).family(FAMILY_SANS),
             (StyleKind::Soft, _) => TextStyle::new(14.5, 600.0).family(FAMILY_SANS),
         }
     }
@@ -2183,14 +2192,11 @@ impl Theme {
         TextStyle::new(14.0, 500.0).family(FAMILY_SANS).lh(21.0)
     }
 
-    /// Compact pill / badge / numeric count text (`Jersey 10` in Pixel EN & `Fusion Pixel`
-    /// with sans numerals in Pixel `zh-CN`).
+    /// Compact pill / badge / numeric count text (`Jersey 10` in Pixel EN, sans elsewhere).
     pub const fn font_badge(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Pixel, Locale::En) => TextStyle::new(16.0, 400.0).family(FAMILY_JERSEY10),
-            (StyleKind::Pixel, Locale::Zh) => {
-                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
-            }
+            (StyleKind::Pixel, Locale::Zh) => TextStyle::new(12.5, 500.0).family(FAMILY_SANS),
             (StyleKind::Soft, _) => TextStyle::new(12.5, 600.0).family(FAMILY_SANS),
         }
     }

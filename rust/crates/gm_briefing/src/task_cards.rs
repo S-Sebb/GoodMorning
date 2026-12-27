@@ -195,10 +195,8 @@ fn strip_duplicate_flag_segments(
         if s.is_empty() {
             continue;
         }
-        let is_dup_optional =
-            optional && (s.eq_ignore_ascii_case("optional") || s == "可选");
-        let is_dup_flexible =
-            flexible && (s.eq_ignore_ascii_case("flexible") || s == "灵活");
+        let is_dup_optional = optional && (s.eq_ignore_ascii_case("optional") || s == "可选");
+        let is_dup_flexible = flexible && (s.eq_ignore_ascii_case("flexible") || s == "灵活");
         let is_dup_heads_up = heads_up
             && (s.eq_ignore_ascii_case("heads-up")
                 || s.eq_ignore_ascii_case("heads up")
@@ -224,11 +222,7 @@ fn render_quiet_pill(label: &str, theme: &Theme) -> El {
         .py(2.0)
         .fill(theme.wash)
         .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
-        .child(
-            text(label)
-                .font(theme.font_caption())
-                .color(theme.muted),
-        );
+        .child(text(label).font(theme.font_caption()).color(theme.muted));
     if theme.is_pixel() {
         pill.border(1.0, theme.line)
     } else {
@@ -618,7 +612,8 @@ fn render_task_like_card(
 
     // Strip any duplicate `· Optional` / `· Flexible` / `· Heads-up` segment from the detail text
     // so each flag appears AT MOST ONCE (as a quiet pill beside the title, never duplicated below).
-    let cleaned_detail = strip_duplicate_flag_segments(&tr(locale, detail), optional, flexible, heads_up);
+    let cleaned_detail =
+        strip_duplicate_flag_segments(&tr(locale, detail), optional, flexible, heads_up);
 
     // Build title row with optional quiet flag pills beside the title.
     let mut title_row = row()
@@ -641,7 +636,10 @@ fn render_task_like_card(
         title_row = title_row.child(render_quiet_pill(&tr_or(locale, "Flexible", "灵活"), theme));
     }
     if heads_up && !detail_mentions_flag(&cleaned_detail, "heads-up", "提前提醒") {
-        title_row = title_row.child(render_quiet_pill(&tr_or(locale, "Heads-up", "提前提醒"), theme));
+        title_row = title_row.child(render_quiet_pill(
+            &tr_or(locale, "Heads-up", "提前提醒"),
+            theme,
+        ));
     }
 
     let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(title_row);
@@ -678,8 +676,7 @@ fn render_task_like_card(
         );
     }
 
-    let marker = TaskCheckMarker::new(marker_status, theme)
-        .build();
+    let marker = TaskCheckMarker::new(marker_status, theme).build();
     let marker_wrap = match marker_status {
         TaskMarkerStatus::Partial => el()
             .pt(2.0)

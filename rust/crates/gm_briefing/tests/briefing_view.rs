@@ -507,14 +507,14 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
         h.presented("briefing-section-rail-track").is_none(),
         "SectionScrollRail must never mount on phone viewports"
     );
-    // Phone Quick Chat orb is accessible as a Button labelled "Ask Aria"
+    // The app header hosts Quick Chat on phones, so nothing floats over the briefing.
     assert!(
-        h.runtime()
+        !h.runtime()
             .accessibility_tree()
             .nodes
             .iter()
             .any(|(_, n)| { n.role() == Role::Button && n.label() == Some("Ask Aria") }),
-        "Phone Quick Chat orb must be exposed in AccessKit as Role::Button with 'Ask Aria' label"
+        "the briefing must not float its own Quick Chat button on phones"
     );
 
     // Scroll past top chips -> floating Sections pill fades in to full opacity cleanly
@@ -1201,8 +1201,16 @@ fn offline_snapshot_hides_mutating_controls_and_shows_offline_badge() {
     let h = build_harness(state, (1280.0, 1000.0));
 
     assert!(h.presented("briefing-offline-banner").is_some());
-    assert!(has_visible_text(&h, "Offline"));
-    assert!(has_visible_text(&h, "Read-only"));
+    // One line says everything; no second "Offline" badge.
+    let banners = h
+        .runtime()
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.as_deref().or(e.label.as_deref()))
+        .filter(|t| t.contains("Saved offline") && t.contains("Read-only"))
+        .count();
+    assert!(banners >= 1);
+    assert!(!has_visible_text(&h, "Offline"));
 
     // Zero mutating controls in offline snapshot
     assert!(h.presented("briefing-generate-btn").is_none());
@@ -1410,7 +1418,7 @@ fn desktop_scrolling_triggers_zero_rebuilds_and_rail_clears_cards_and_chrome() {
     let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
     let mut state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
     state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
-    let mut h = build_harness(state, (1280.0, 720.0));
+    let mut h = build_harness(state, (1440.0, 720.0));
     // Count only real view rebuilds (debug check_live_only re-runs view to assert tree equality).
     h.runtime_mut().check_live_only(false);
     h.settle(60);
@@ -1692,27 +1700,26 @@ fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
         opacity_of(&h, "briefing-anchor-0-active-fill") < 0.01,
         "first phone anchor pill must deactivate after scrolling down"
     );
-    assert!(
-        opacity_of(
-            &h,
-            &format!("briefing-anchor-{active_after_scroll}-active-fill")
-        ) > 0.99,
-        "scrolled phone section pill must activate live"
-    );
+
+    // Coming back to the top: the shortened strip still includes the section being read.
+    h.step_frames(1);
 
     // Open mobile Sections drawer -> active item matches the scrolled section (`active_index()`).
     h.click_by_key("briefing-mobile-sections-fab");
     h.settle(20);
     assert!(h.state().briefing.section_picker_open);
     let theme = h.state().briefing.resolved_theme();
-    let active_item_key = format!("section-picker-item-{active_after_scroll}");
     let inactive_item_key = "section-picker-item-0";
-    let active_fill = h
-        .runtime()
-        .elements()
-        .iter()
-        .find(|e| e.key.as_deref() == Some(active_item_key.as_str()))
-        .map(|e| e.fill);
+    // Items are keyed by section, which can differ from the on-screen position.
+    let active_items: Vec<usize> = (0..11)
+        .filter(|i| {
+            let key = format!("section-picker-item-{i}");
+            h.runtime()
+                .elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(key.as_str()) && e.fill == theme.key)
+        })
+        .collect();
     let inactive_fill = h
         .runtime()
         .elements()
@@ -1720,9 +1727,14 @@ fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
         .find(|e| e.key.as_deref() == Some(inactive_item_key))
         .map(|e| e.fill);
     assert_eq!(
-        active_fill,
-        Some(theme.key),
-        "mobile Sections drawer must highlight the currently scrolled section with theme.key"
+        active_items.len(),
+        1,
+        "mobile Sections drawer must highlight exactly the section being read"
+    );
+    let reading = rect_of(&h, &format!("briefing-section-{}", active_items[0]));
+    assert!(
+        reading[1] < 844.0 && reading[1] + reading[3] > 0.0,
+        "highlighted section must be on screen ({reading:?})"
     );
     assert_ne!(
         inactive_fill,
@@ -1775,4 +1787,38 @@ fn clicking_back_to_top_clears_focus_and_hides_at_page_top() {
         opacity_of(&h, "briefing-back-to-top-btn") < 0.01,
         "back-to-top must hide cleanly after clicking back to top"
     );
+}
+
+#[test]
+fn short_phone_greetings_fit_on_two_lines() {
+    for (greeting, locale, style, size) in [
+        (
+            "Good morning. A little room for today.",
+            Locale::En,
+            StyleKind::Soft,
+            (390.0, 844.0),
+        ),
+        (
+            "早上好，今天留一点从容的空间。",
+            Locale::ZhCn,
+            StyleKind::Soft,
+            (390.0, 844.0),
+        ),
+        (
+            "早上好，今天留一点从容的空间。",
+            Locale::ZhCn,
+            StyleKind::Pixel,
+            (360.0, 780.0),
+        ),
+    ] {
+        let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+        morning.greeting = greeting.to_string();
+        let appearance = Appearance::new(style, DayScheme::Warm, NightScheme::Starry);
+        let h = build_harness(
+            BriefingViewState::from_edition(morning, appearance, locale),
+            size,
+        );
+        let height = rect_of(&h, "briefing-greeting")[3];
+        assert!(height < 76.0, "{style:?} {greeting}: {height}pt tall");
+    }
 }

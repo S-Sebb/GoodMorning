@@ -77,8 +77,7 @@ pub fn render_checkin_card<S: 'static>(
             .font(theme.font_commentary(ui_locale))
             .color(theme.ink)
             .wrap();
-        // Phones already show the secretary right above this card, so only the words repeat.
-        if is_desktop && let Some(reg) = assets {
+        if let Some(reg) = assets {
             let bubble = SpeechBubbleCard::new(theme)
                 .key("checkin-secretary-bubble")
                 .tail_side(SpeechTailSide::Left)
@@ -86,11 +85,16 @@ pub fn render_checkin_card<S: 'static>(
                 .padding(10.0)
                 .hug(true)
                 .build(prompt);
-            let avatar = PortraitAvatar::new(reg, state.secretary_avatar, 44.0, theme)
-                .custom_image(state.custom_avatar_profile.as_ref())
-                .ring(theme.line)
-                .build()
-                .a11y_hidden();
+            let avatar = PortraitAvatar::new(
+                reg,
+                state.secretary_avatar,
+                if is_desktop { 44.0 } else { 38.0 },
+                theme,
+            )
+            .custom_image(state.custom_avatar_profile.as_ref())
+            .ring(theme.line)
+            .build()
+            .a11y_hidden();
             stack = stack.child(
                 row()
                     .key("checkin-secretary-intro")
@@ -116,38 +120,65 @@ pub fn render_checkin_card<S: 'static>(
         let job_id = checkin.job_id.clone();
         let cb = on_action.clone();
         let translated_btn = tr(locale, rec_label);
-        stack = stack.child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    text(tr_or(
-                        locale,
-                        "Your task list changed since this check-in started.",
-                        "你的任务列表已更新，可以刷新后再继续。",
-                    ))
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .shrink()
-                    .min_w(0.0)
-                    .wrap(),
-                )
-                .child(
-                    TactileButton::new("checkin-recover", &translated_btn, theme, ui_locale)
-                        .kind(ButtonKind::Ghost)
-                        .reduced_motion(reduced_motion)
-                        .build(move |s: &mut S| {
-                            cb(
-                                s,
-                                BriefingAction::Recover {
-                                    job_id: job_id.clone(),
-                                },
-                            );
-                        }),
-                ),
+        let words = text(tr_or(
+            locale,
+            "Your task list changed since this check-in started.",
+            "你的任务列表已更新，可以刷新后再继续。",
+        ))
+        .font(theme.font_caption())
+        .color(theme.ink)
+        .wrap();
+        let refresh = TactileButton::new("checkin-recover", &translated_btn, theme, ui_locale)
+            .kind(ButtonKind::Compact)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| {
+                cb(
+                    s,
+                    BriefingAction::Recover {
+                        job_id: job_id.clone(),
+                    },
+                );
+            });
+        // A lighter wash than `tint_fill`: this is a hint, not a warning.
+        let wash = if theme.is_night { 0.05 } else { 0.12 };
+        let (fill, line) = (
+            theme.surface.mix(theme.warm, wash),
+            theme.surface.mix(theme.warm, wash * 3.0),
         );
+        let notice = if is_desktop {
+            row().items_center().gap(12.0)
+        } else {
+            col().gap(9.0)
+        }
+        .key("checkin-recover-notice")
+        .w_full()
+        .min_w(0.0);
+        let notice = match theme.style {
+            StyleKind::Soft => notice
+                .px(13.0)
+                .py(10.0)
+                .fill(fill)
+                .border(1.0, line)
+                .radius(12.0),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                notice
+                    .px(13.0 + theme.pixel_unit)
+                    .py(10.0 + theme.pixel_unit),
+                fill,
+                line,
+                theme.pixel_unit,
+            ),
+        };
+        stack = stack.child(if is_desktop {
+            notice
+                .child(words.grow(1.0).min_w(0.0))
+                .child(refresh.shrink_by(0.0))
+        } else {
+            // A row keeps the button at its own width, lined up with the words.
+            notice
+                .child(words.w_full().min_w(0.0))
+                .child(row().w_full().child(refresh.min_h(44.0)))
+        });
     }
 
     match &draft.status {
@@ -547,12 +578,9 @@ fn render_structured_evening_body<S: 'static>(
             .map(|t| tr(locale, t))
             .unwrap_or_else(|| tr_or(locale, "Due today", "今日到期"));
         let total = due_items.len();
-        let count_txt = match (locale, answered_due) {
-            (_, n) if n == total => tr_or(locale, "All answered, thank you", "都答完啦，谢谢你"),
-            (gm_core::appearance::Locale::En, 0) => format!("{total} to look back on"),
-            (gm_core::appearance::Locale::En, n) => format!("{n} of {total} answered"),
-            (gm_core::appearance::Locale::ZhCn, 0) => format!("有 {total} 项等你回顾"),
-            (gm_core::appearance::Locale::ZhCn, n) => format!("已回顾 {n}/{total} 项"),
+        let count_txt = match locale {
+            gm_core::appearance::Locale::En => format!("{answered_due} of {total} reviewed"),
+            gm_core::appearance::Locale::ZhCn => format!("已回顾 {answered_due} / {total}"),
         };
         let progress_lbl = tr_or(locale, "Check-in progress", "回顾进度");
         let mut due_col = col().w_full().min_w(0.0).gap(9.0).child(
@@ -622,7 +650,11 @@ fn render_structured_evening_body<S: 'static>(
             let done_lbl = tr_or(locale, "Done", "已完成");
             let done_btn = TactileButton::new(
                 &format!("checkin-due-{idx}-done"),
-                &tr_or(locale, "✓ Done", "✓ 已完成"),
+                &if verdict == Some(true) {
+                    format!("✓ {done_lbl}")
+                } else {
+                    done_lbl.clone()
+                },
                 theme,
                 ui_locale,
             )
@@ -653,19 +685,9 @@ fn render_structured_evening_body<S: 'static>(
                 d.validation_error = None;
             });
 
-            // Until answered, Done carries a soft accent tint and Not done stays plain.
-            let done_btn = if verdict.is_none() && !theme.is_pixel() {
-                done_btn
-                    .fill(theme.tint_fill(theme.accent))
-                    .border(1.0, theme.tint_line(theme.accent))
-            } else {
-                done_btn
-            };
+            // Identical until answered; the choice then fills solid and tints its card.
             let (card_fill, card_line) = match verdict {
-                Some(true) => (
-                    theme.tint_fill(theme.success),
-                    theme.tint_line(theme.success),
-                ),
+                Some(true) => (theme.tint_fill(theme.accent), theme.tint_line(theme.accent)),
                 Some(false) => (theme.wash, theme.line),
                 None => (theme.surface_elevated, theme.line),
             };

@@ -134,7 +134,13 @@ fn make_harness(size: (f32, f32)) -> UiTestHarness<GoodMorningAppState> {
 
 #[test]
 fn desktop_and_phone_route_switching_has_zero_overflow_and_no_duplicate_quick_chat() {
-    for &(w, h) in &[(1280.0, 900.0), (390.0, 844.0)] {
+    for &(w, h) in &[
+        (1440.0, 900.0),
+        (1280.0, 900.0),
+        (840.0, 720.0),
+        (390.0, 844.0),
+        (360.0, 780.0),
+    ] {
         let mut harness = make_harness((w, h));
         let routes = [
             AppRoute::Morning,
@@ -157,8 +163,9 @@ fn desktop_and_phone_route_switching_has_zero_overflow_and_no_duplicate_quick_ch
             assert!(!harness.state().schedule.render_backdrop);
             assert!(!harness.state().chat.render_backdrop);
 
-            // Verify at most ONE floating Quick Chat launcher pill is ever rendered
+            // Exactly one way into Quick Chat: docked in the header, or floating in the wide gutter.
             let qc_keys = [
+                "top-quick-chat-btn",
                 "briefing-quick-chat-btn",
                 "schedule-quick-chat-pill",
                 "quick-chat-launcher",
@@ -170,13 +177,29 @@ fn desktop_and_phone_route_switching_has_zero_overflow_and_no_duplicate_quick_ch
             if route == AppRoute::Chat {
                 assert_eq!(
                     visible_pills, 0,
-                    "Chat route must not render floating Quick Chat pill"
+                    "Chat route must not render a Quick Chat button"
+                );
+            } else if route != AppRoute::Initialize {
+                assert_eq!(
+                    visible_pills, 1,
+                    "route {route:?} at {w}x{h} must render exactly one Quick Chat button"
+                );
+                if let (Some((pill, _)), Some((card, _))) = (
+                    harness.presented("briefing-quick-chat-btn"),
+                    harness.presented("briefing-section-0"),
+                ) {
+                    assert!(
+                        card[0] + card[2] <= pill[0],
+                        "floating Quick Chat must stay in the gutter ({card:?} vs {pill:?})"
+                    );
+                }
+                assert_eq!(
+                    harness.presented("top-quick-chat-btn").is_some(),
+                    w < 1400.0,
+                    "route {route:?} at {w}x{h} must dock Quick Chat unless the gutter has room"
                 );
             } else {
-                assert!(
-                    visible_pills <= 1,
-                    "route {route:?} at {w}x{h} rendered {visible_pills} overlapping Quick Chat pills!"
-                );
+                assert!(visible_pills <= 1);
             }
         }
     }
@@ -787,6 +810,7 @@ fn single_command_emission_initialize_lifecycle_offline_editions_and_modal_block
     assert!(harness.presented("top-activity-btn").is_none());
     assert!(harness.presented("top-lang-toggle").is_none());
     assert!(harness.presented("quick-chat-launcher").is_none());
+    assert!(harness.presented("top-quick-chat-btn").is_none());
     assert!(harness.presented("briefing-quick-chat-btn").is_none());
 
     // Switch back online to Morning and test TRUE MODAL blocking on Maintenance 503 & Auth 401!
@@ -896,8 +920,8 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
     phone.step_frames(2);
     assert!(phone.presented("top-lang-toggle").is_none());
     assert!(
-        phone.presented("briefing-quick-chat-btn").is_some(),
-        "Phone Briefing should render compact Quick Chat orb"
+        phone.presented("top-quick-chat-btn").is_some(),
+        "Phone header should dock the secretary button"
     );
     assert!(
         phone
@@ -910,12 +934,12 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
     );
 
     // Opening Quick Chat hides all floating Briefing pills (no pale sliver peeking behind drawer)
-    phone.click_by_key("briefing-quick-chat-btn");
+    phone.click_by_key("top-quick-chat-btn");
     phone.step_frames(2);
     assert!(phone.state().is_quick_chat_open());
     assert!(
-        phone.presented("briefing-quick-chat-btn").is_none(),
-        "floating Quick Chat orb must hide cleanly when Quick Chat drawer opens"
+        phone.presented("top-quick-chat-btn").is_none(),
+        "docked Quick Chat button must hide cleanly when Quick Chat drawer opens"
     );
     assert!(phone.presented("briefing-mobile-sections-fab").is_none());
     phone.press_key(Key::Escape);
@@ -957,7 +981,7 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
         "desktop viewport layout must clear stale phone_more_open"
     );
     assert!(
-        desktop.presented("briefing-quick-chat-btn").is_some(),
+        desktop.presented("top-quick-chat-btn").is_some(),
         "stale phone_more_open must never suppress Quick Chat at desktop viewport widths"
     );
 
@@ -1827,6 +1851,70 @@ fn settings_phone_360_and_390_pixel_and_soft_zero_overflow_all_four_tabs() {
             harness.update(|s, _| s.select_settings_tab(tab));
             harness.step_frames(3);
             harness.assert_a11y_no_horizontal_overflow();
+        }
+    }
+}
+
+#[test]
+fn settings_appearance_peeks_at_night_schemes_and_shows_its_scrollbar() {
+    for (w, hh) in [
+        (360.0, 780.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1440.0, 1000.0),
+    ] {
+        for style in [StyleKind::Soft, StyleKind::Pixel] {
+            let mut h = make_harness((w, hh));
+            h.update(|s, _| {
+                s.appearance = Appearance::new(style, DayScheme::Warm, NightScheme::Starry);
+                s.overlay = ActiveOverlay::Settings;
+                s.select_settings_tab(SettingsTab::Appearance);
+            });
+            h.step_frames(4);
+            let body = h.presented("settings-modal-scroll").expect("body").0;
+            let sheet = h.presented("settings-modal").expect("sheet").0;
+            assert!(body[1] + body[3] <= sheet[1] + sheet[3], "{w} {style:?}");
+            let night = h.presented("settings-night-schemes").expect("night").0;
+            let peek = body[1] + body[3] - night[1];
+            // Readable heading above the 28pt bottom fade.
+            assert!(
+                peek >= 44.0,
+                "{w}x{hh} {style:?}: night heading peeks {peek}pt"
+            );
+            let (thumb, opacity) = h
+                .presented("settings-modal-scroll-scrollbar-thumb")
+                .expect("scrollbar");
+            assert!(opacity > 0.99 && thumb[3] >= 40.0);
+            assert!(
+                thumb[0] + thumb[2] <= sheet[0] + sheet[2],
+                "{w} {style:?}: scrollbar inside the sheet"
+            );
+        }
+    }
+}
+
+#[test]
+fn phone_header_fits_docked_secretary_beside_title_at_360pt() {
+    for style in [StyleKind::Soft, StyleKind::Pixel] {
+        for language in [Locale::En, Locale::ZhCn] {
+            let mut h = make_harness((360.0, 780.0));
+            h.update(|s, _| {
+                s.appearance = Appearance::new(style, DayScheme::Warm, NightScheme::Starry);
+                s.locale = language;
+            });
+            h.step_frames(3);
+            let title = h.presented("gm-phone-brand-box").expect("brand").0;
+            let chat = h.presented("top-quick-chat-btn").expect("docked chat").0;
+            let news = h.presented("top-whats-new-btn").expect("what's new").0;
+            let settings = h.presented("top-settings-btn").expect("settings").0;
+            assert!(title[0] + title[2] + 4.0 <= chat[0], "{title:?} {chat:?}");
+            assert!(chat[0] + chat[2] <= news[0], "{chat:?} {news:?}");
+            assert!(news[0] + news[2] <= settings[0], "{news:?} {settings:?}");
+            assert!(
+                settings[0] + settings[2] <= 360.0 - 16.0 + 0.5,
+                "{settings:?}"
+            );
+            h.assert_a11y_no_horizontal_overflow();
         }
     }
 }

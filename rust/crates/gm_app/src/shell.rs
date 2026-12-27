@@ -16,15 +16,18 @@
 //!   Initialize welcome screen.
 
 use gm_briefing::briefing_view_with_chrome;
-use gm_chat::{FullChatView, QuickChatView, quick_chat_drawer, quick_chat_launcher};
+use gm_chat::{
+    FullChatView, QuickChatView, quick_chat_dot_color, quick_chat_drawer, quick_chat_label,
+    quick_chat_launcher,
+};
 use gm_core::appearance::{AppRoute, EditionKind, Locale};
 use gm_schedule::schedule_view_with_chrome;
 use gm_ui::assets::{self, AssetRegistry, DeskIcon, PixelIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, SceneKind, StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, DrawerSheet, PortraitAvatar, SceneBackdrop, SpeechBubbleCard,
-    SurfaceCard, TactileButton, attach_flat_notched_frame, attach_notched_frame,
+    ButtonKind, DrawerSheet, PortraitAvatar, QUICK_CHAT_FLOAT_MIN_W, SceneBackdrop,
+    SpeechBubbleCard, SurfaceCard, TactileButton, attach_flat_notched_frame, attach_notched_frame,
     disclosure_chevron, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
@@ -34,7 +37,7 @@ use crate::state::{ActiveOverlay, AuthPromptKind, GoodMorningAppState, Maintenan
 use crate::views::{
     about_me_view, activity_drawer, letters_view, location_modal, patch_notes_modal, settings_modal,
 };
-use crate::{tr, tr_or};
+use crate::{tr, tr_args, tr_or};
 
 /// Viewport width (logical points) separating desktop open-air nav chrome from phone 4-col bar.
 pub const DESKTOP_NAV_BREAKPOINT: f32 = 760.0;
@@ -148,7 +151,8 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         )
         .child(main_shell);
 
-    // 3. Coordinated Floating Quick Chat:
+    // 3. Coordinated Floating Quick Chat (only from `QUICK_CHAT_FLOAT_MIN_W`, where the page
+    //    gutter holds the whole portrait; narrower windows get the top-bar button instead):
     // - Hidden on Chat and Offline routes.
     // - `Morning`/`Evening` (`gm_briefing`) and `Schedule` (`gm_schedule`) already render their
     //   own single floating pill, so `gm_app` mounts `quick_chat_launcher` ONLY on `Letters`,
@@ -169,12 +173,22 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
                     || state.has_blocking_overlay()
                     || state.is_overlay_closing(),
             )
-            .avatar_ready(state.is_desk_avatar_ready(theme.is_night));
+            .avatar_ready(state.is_desk_avatar_ready(theme.is_night))
+            .launcher_key(if viewport.0 < QUICK_CHAT_FLOAT_MIN_W {
+                "top-quick-chat-btn"
+            } else {
+                match state.route {
+                    AppRoute::Morning | AppRoute::Evening => "briefing-quick-chat-btn",
+                    AppRoute::Schedule => "schedule-quick-chat-pill",
+                    _ => "quick-chat-launcher",
+                }
+            });
         let route_owns_launcher = matches!(
             state.route,
             AppRoute::Morning | AppRoute::Evening | AppRoute::Schedule
         );
-        if !route_owns_launcher
+        if viewport.0 >= QUICK_CHAT_FLOAT_MIN_W
+            && !route_owns_launcher
             && !state.is_quick_chat_open()
             && state.overlay == ActiveOverlay::None
             && !phone_more_active
@@ -414,6 +428,10 @@ fn render_top_chrome(
     reduced_motion: bool,
 ) -> El {
     let is_offline = state.is_offline_route();
+    let show_docked_chat = viewport_w < QUICK_CHAT_FLOAT_MIN_W
+        && !is_offline
+        && state.route != AppRoute::Chat
+        && !state.is_quick_chat_open();
     let max_w = 1360.0;
     let pad_x = if viewport_w >= 1200.0 {
         48.0
@@ -443,17 +461,17 @@ fn render_top_chrome(
             .gap(8.0)
             .child(spacer());
 
-        if is_offline {
-            util_row = util_row.child(
-                Badge::new(
-                    &tr_or(locale, "Offline snapshot", "离线快照"),
+        if !is_offline {
+            if show_docked_chat {
+                util_row = util_row.child(render_docked_chat_btn(
+                    state,
                     theme,
                     ui_locale,
-                )
-                .tone(BadgeTone::Warning)
-                .build(),
-            );
-        } else {
+                    assets,
+                    false,
+                    reduced_motion,
+                ));
+            }
             util_row = util_row
                 .child(render_activity_pill(
                     state,
@@ -476,7 +494,6 @@ fn render_top_chrome(
                     state,
                     theme,
                     locale,
-                    ui_locale,
                     false,
                     reduced_motion,
                 ));
@@ -546,16 +563,27 @@ fn render_top_chrome(
             .child(spacer())
             .child(nav_row);
 
-        inner = inner.child(util_row).child(brand_and_nav);
+        // Offline pages have no utilities: the banner on the page itself says it is offline.
+        if !is_offline {
+            inner = inner.child(util_row);
+        }
+        inner = inner.child(brand_and_nav);
     } else {
         // Phone (`< 760pt`): ONE crisp top header row (brand logo + compact What's new & Settings
         // icon buttons), followed by the compact icon nav bar — saving substantial above-the-fold height!
+        // Four buttons share the row while work is running, which is tight on the smallest phones.
+        let tight = viewport_w < 380.0 && state.activity.total_active() > 0;
+        let title_size = match (theme.is_pixel(), tight) {
+            (true, _) => 20.0,
+            (false, false) => 23.0,
+            (false, true) => 19.0,
+        };
         let brand = scenic_header_panel(
             "gm-phone-brand-backing",
             theme,
             8.0,
             text("GoodMorning")
-                .font(theme.font_display(ui_locale, if theme.is_pixel() { 20.0 } else { 23.0 }))
+                .font(theme.font_display(ui_locale, title_size))
                 .color(theme.ink),
         );
 
@@ -564,21 +592,21 @@ fn render_top_chrome(
             .w_full()
             .min_w(0.0)
             .items_center()
-            .gap(6.0)
-            .child(brand)
+            .gap(if tight { 3.0 } else { 6.0 })
+            .child(el().key("gm-phone-brand-box").child(brand))
             .child(spacer());
 
-        if is_offline {
-            header_row = header_row.child(
-                Badge::new(
-                    &tr_or(locale, "Offline snapshot", "离线快照"),
+        if !is_offline {
+            if show_docked_chat {
+                header_row = header_row.child(render_docked_chat_btn(
+                    state,
                     theme,
                     ui_locale,
-                )
-                .tone(BadgeTone::Warning)
-                .build(),
-            );
-        } else {
+                    assets,
+                    true,
+                    reduced_motion,
+                ));
+            }
             if state.activity.total_active() > 0 {
                 header_row = header_row.child(render_activity_pill(
                     state,
@@ -595,7 +623,6 @@ fn render_top_chrome(
                     state,
                     theme,
                     locale,
-                    ui_locale,
                     true,
                     reduced_motion,
                 ))
@@ -706,6 +733,58 @@ fn utility_pill_frame(
         .child(content)
 }
 
+/// Quick Chat portrait docked in the top bar on windows too narrow for the floating one.
+fn render_docked_chat_btn(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let size = if is_phone { 44.0 } else { 34.0 };
+    let mut face = el().size(size - 8.0, size - 8.0).center();
+    if let Some(reg) = assets {
+        face = face.child(
+            PortraitAvatar::new(reg, state.secretary_avatar(), size - 8.0, theme)
+                .custom_image(state.active_custom_avatar_profile())
+                .build()
+                .a11y_hidden(),
+        );
+    }
+    if let Some(dot) = quick_chat_dot_color(&state.chat, theme) {
+        face = face.child(corner_dot("top-quick-chat-dot", dot, theme));
+    }
+    let label = match state.secretary_name() {
+        Some(name) => tr_args(state.locale, "Ask {name}", &[("name", name)]),
+        None => quick_chat_label(&state.chat, ui_locale),
+    };
+    utility_pill_frame(
+        "top-quick-chat-btn",
+        label,
+        theme,
+        size,
+        reduced_motion,
+        face,
+        |s| s.open_quick_chat(None),
+    )
+    .px(0.0)
+    .py(0.0)
+    .w(size)
+    .shrink_by(0.0)
+}
+
+/// Small status dot overlapping the top-right corner of an icon, so it never widens the button.
+fn corner_dot(key: &str, color: Color, theme: &Theme) -> El {
+    el().key(key)
+        .a11y_hidden()
+        .size(10.0, 10.0)
+        .fill(color)
+        .border(1.5, theme.surface_elevated)
+        .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+        .pin(None, Some(-2.0), Some(-2.0), None)
+}
+
 fn render_activity_pill(
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -723,7 +802,7 @@ fn render_activity_pill(
         label.clone()
     };
 
-    let mut content = row().items_center().gap(6.0);
+    let mut content = row().items_center().gap(if is_phone { 3.0 } else { 6.0 });
     if let Some(reg) = assets {
         content = content.child(assets::desk_icon_el(reg, DeskIcon::Secretary, 16.0));
     }
@@ -755,7 +834,7 @@ fn render_activity_pill(
         );
     }
 
-    utility_pill_frame(
+    let pill = utility_pill_frame(
         "top-activity-btn",
         a11y,
         theme,
@@ -763,7 +842,12 @@ fn render_activity_pill(
         reduced_motion,
         content,
         |s| s.open_activity(),
-    )
+    );
+    if is_phone {
+        pill.px(5.0).min_w(44.0)
+    } else {
+        pill
+    }
 }
 
 /// Crisp sparkle vector/pixel icon for the compact "What's new" utility button (never relies
@@ -881,28 +965,17 @@ fn render_whats_new_pill(
     state: &GoodMorningAppState,
     theme: &Theme,
     locale: Locale,
-    ui_locale: UiLocale,
     is_phone: bool,
     reduced_motion: bool,
 ) -> El {
     let label = tr_or(locale, "What's new", "更新日志");
     let has_unseen = state.patch_notes.release_status.has_unseen;
     let icon_color = if has_unseen { theme.accent } else { theme.ink };
-    let mut content = row()
-        .items_center()
-        .gap(5.0)
-        .child(sparkle_icon(icon_color, theme.is_pixel()));
+    let mut content = el().child(sparkle_icon(icon_color, theme.is_pixel()));
     if has_unseen {
-        content = content.child(
-            el().key("top-whats-new-dot")
-                .a11y_hidden()
-                .size(7.5, 7.5)
-                .fill(theme.accent)
-                .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
-        );
+        content = content.child(corner_dot("top-whats-new-dot", theme.accent, theme));
     }
-    let _ = ui_locale;
-    utility_pill_frame(
+    let pill = utility_pill_frame(
         "top-whats-new-btn",
         label,
         theme,
@@ -910,7 +983,8 @@ fn render_whats_new_pill(
         reduced_motion,
         content,
         |s| s.open_patch_notes(),
-    )
+    );
+    if is_phone { pill.min_w(44.0) } else { pill }
 }
 
 fn nav_item_icon(
@@ -1100,8 +1174,10 @@ fn render_desktop_nav_pills(
         ));
     }
     if !show_secondary_in_bar {
-        let more_active =
-            state.desktop_more_open || matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+        // Solid only for a page that lives under More; merely open gets a light tint, so the
+        // current page stays the one filled pill.
+        let more_active = matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+        let more_open = state.desktop_more_open && !more_active;
         let more_label = tr_or(locale, "More", "更多");
         let more_ink = if more_active {
             theme.key_ink
@@ -1130,6 +1206,11 @@ fn render_desktop_nav_pills(
                         .fill(theme.key)
                         .radius(999.0)
                         .box_shadow(theme.button_shadow(false))
+                } else if more_open {
+                    more_btn
+                        .fill(theme.tint_fill(theme.key))
+                        .border(1.0, theme.tint_line(theme.key))
+                        .radius(999.0)
                 } else {
                     more_btn.radius(999.0)
                 }
@@ -1139,6 +1220,10 @@ fn render_desktop_nav_pills(
                     more_btn
                         .fill(theme.key)
                         .border(theme.pixel_unit, theme.outline)
+                } else if more_open {
+                    more_btn
+                        .fill(theme.tint_fill(theme.key))
+                        .border(theme.pixel_unit, theme.tint_line(theme.key))
                 } else {
                     more_btn
                 }
@@ -1417,8 +1502,9 @@ fn render_phone_nav_bar(
     }
 
     // 5th compact "More" button surfacing Letters, About me, Activity & Location in 1 tap.
-    let more_active =
-        state.phone_more_open || matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+    // Solid only for a page that lives under More; merely open gets a light tint.
+    let more_active = matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+    let more_open = state.phone_more_open && !more_active;
     let more_label = tr_or(locale, "More", "更多");
     let more_ink = if more_active {
         theme.key_ink
@@ -1465,6 +1551,12 @@ fn render_phone_nav_bar(
             .fill(theme.key)
             .radius(22.0)
             .box_shadow(theme.button_shadow(false)),
+        (StyleKind::Soft, false) if more_open => more_base
+            .px(3.0)
+            .py(5.0)
+            .fill(theme.tint_fill(theme.key))
+            .border(1.0, theme.tint_line(theme.key))
+            .radius(22.0),
         (StyleKind::Soft, false) => more_base.px(3.0).py(5.0).radius(22.0),
         (StyleKind::Pixel, true) => attach_notched_frame(
             more_base
@@ -1477,6 +1569,14 @@ fn render_phone_nav_bar(
             theme.drop_shadow,
             theme.pixel_unit,
             true,
+        ),
+        (StyleKind::Pixel, false) if more_open => attach_flat_notched_frame(
+            more_base
+                .px(3.0 + theme.pixel_unit)
+                .py(4.0 + theme.pixel_unit),
+            theme.tint_fill(theme.key),
+            theme.tint_line(theme.key),
+            theme.pixel_unit,
         ),
         (StyleKind::Pixel, false) if theme.needs_scenic_text_backing() => {
             attach_flat_notched_frame(
@@ -2100,8 +2200,8 @@ fn render_auth_overlay(
             tr_or(locale, "Choose your own password", "设置你自己的密码"),
             tr_or(
                 locale,
-                "You signed in with a temporary password. Change it to one of your own, then your desk is ready.",
-                "你现在用的是临时密码，换成自己的密码后就可以开始使用了。",
+                "You signed in with a temporary password. You can finish reading what's on screen first, but anything new needs a password of your own.",
+                "你现在用的是临时密码。可以先看完当前页面，不过要继续操作，需要先换成自己的密码。",
             ),
             tr_or(locale, "Change password", "修改密码"),
             "/change-password",
@@ -2118,12 +2218,17 @@ fn render_auth_overlay(
     );
     if auth != AuthPromptKind::Unauthorized {
         actions = actions.child(
-            TactileButton::new("auth-dismiss-btn", &tr(locale, "Dismiss"), theme, ui_locale)
-                .kind(ButtonKind::Secondary)
-                .reduced_motion(reduced_motion)
-                .build(|s: &mut GoodMorningAppState| {
-                    s.auth_required = None;
-                }),
+            TactileButton::new(
+                "auth-dismiss-btn",
+                &tr_or(locale, "Later", "稍后"),
+                theme,
+                ui_locale,
+            )
+            .kind(ButtonKind::Secondary)
+            .reduced_motion(reduced_motion)
+            .build(|s: &mut GoodMorningAppState| {
+                s.auth_required = None;
+            }),
         );
     }
 

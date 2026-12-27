@@ -1200,7 +1200,7 @@ impl<'a> Badge<'a> {
             BadgeTone::Neutral => (t.wash, t.muted, t.line),
             BadgeTone::Accent => (t.accent_wash, t.accent_badge_ink, t.accent),
             BadgeTone::Success => (t.success.alpha(0.18), t.ink, t.success),
-            BadgeTone::Warning => (t.warning.alpha(0.20), t.ink, t.warning),
+            BadgeTone::Warning => t.amber_pill(),
             BadgeTone::Danger => (t.danger.alpha(0.20), t.ink, t.danger),
             BadgeTone::Rain => (t.rain.alpha(0.22), t.ink, t.rain),
         };
@@ -1930,6 +1930,7 @@ pub struct DrawerSheet<'a> {
     pub max_w: f32,
     pub centered: bool,
     pub reduced_motion: bool,
+    pub body_scrolls: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
 }
@@ -1944,6 +1945,7 @@ impl<'a> DrawerSheet<'a> {
             max_w: 480.0,
             centered: false,
             reduced_motion: false,
+            body_scrolls: true,
             locale,
             theme,
         }
@@ -1973,6 +1975,13 @@ impl<'a> DrawerSheet<'a> {
 
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    /// Pass `false` when the body has its own scroll pane. Otherwise the sheet's scroll area
+    /// clips that pane's bottom edge and scrollbar.
+    pub fn body_scrolls(mut self, scrolls: bool) -> Self {
+        self.body_scrolls = scrolls;
         self
     }
 
@@ -2076,13 +2085,15 @@ impl<'a> DrawerSheet<'a> {
             )
             .child(close_btn);
 
-        let body_scroll = col()
+        let mut body_scroll = col()
             .key(format!("{}-body-scroll", self.key))
             .w_full()
             .shrink()
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(body);
+            .min_h(0.0);
+        if self.body_scrolls {
+            body_scroll = body_scroll.scroll(ScrollSpec::default());
+        }
+        let body_scroll = body_scroll.child(body);
 
         let panel_inner = col()
             .key("drawer-content")
@@ -2724,6 +2735,22 @@ impl<'a> ThemedScrollPane<'a> {
     }
 
     pub fn build(self, content: El) -> El {
+        self.build_inner(content, |viewport| viewport)
+    }
+
+    /// [`Self::build`] that also reports every scroll to the app state. Call [`Tx::live_only`]
+    /// when a report changes nothing on screen.
+    pub fn build_observed<S: 'static>(
+        self,
+        content: El,
+        on_scroll: impl Fn(&mut S, ScrollPos, &mut Tx) + 'static,
+    ) -> El {
+        self.build_inner(content, |viewport| {
+            viewport.on_scroll_offset_state(on_scroll)
+        })
+    }
+
+    fn build_inner(self, content: El, observe: impl FnOnce(El) -> El) -> El {
         let spec = ScrollSpec {
             stick_bottom: self.stick_bottom,
         };
@@ -2737,7 +2764,7 @@ impl<'a> ThemedScrollPane<'a> {
             } else {
                 vp = vp.grow(1.0).shrink().min_h(0.0);
             }
-            return vp;
+            return observe(vp);
         }
 
         let t = *self.theme;
@@ -2745,7 +2772,7 @@ impl<'a> ThemedScrollPane<'a> {
         let rest_color = if t.is_pixel() {
             t.key_high
         } else {
-            t.muted.alpha(0.42)
+            t.muted.alpha(0.62)
         };
         let active_color = if t.is_pixel() {
             t.key
@@ -2782,7 +2809,7 @@ impl<'a> ThemedScrollPane<'a> {
         if self.edge_fade > 0.0 {
             viewport = viewport.scroll_edge_fade(self.edge_fade);
         }
-        let viewport = viewport
+        let viewport = observe(viewport)
             .child(content)
             .bind_path(move |viewport_path, patch| {
                 let area_path = viewport_path.rsplit_once('/').map_or("", |(p, _)| p);
@@ -2792,7 +2819,7 @@ impl<'a> ThemedScrollPane<'a> {
 
         let mut outer = col().key(area_key).w_full();
         if let Some(mh) = self.max_h {
-            outer = outer.max_h(mh).min_h(0.0);
+            outer = outer.max_h(mh).shrink().min_h(0.0);
         } else {
             outer = outer.grow(1.0).min_h(0.0);
         }
@@ -3298,7 +3325,7 @@ const MOON_CELLS: usize = 16;
 impl SkyGrid {
     fn new([w, h]: [f32; 2], scale: f32, body_cells: usize) -> Self {
         let snap = |v: f32| (v * scale).round() / scale;
-        let cell = snap((w / 36.4).min(h / 26.4)).max(1.0 / scale);
+        let cell = snap((w / 26.0).min(h / 26.4)).max(1.0 / scale);
         let half = body_cells as f32 * 0.5;
         let center = |len: f32| snap(len * 0.5 - half * cell) + half * cell;
         Self {
@@ -4131,6 +4158,14 @@ pub fn portrait_avatar(
 ) -> El {
     PortraitAvatar::new(assets, avatar, size, theme).build()
 }
+
+/// Viewport width from which the page gutter beside the 1360pt content column is wide enough to
+/// hold the whole floating Quick Chat portrait. Narrower windows dock it in the top bar instead,
+/// so it never covers a card.
+pub const QUICK_CHAT_FLOAT_MIN_W: f32 = 1400.0;
+
+/// Distance from the window's right edge that keeps the 52pt portrait inside that gutter.
+pub const QUICK_CHAT_FLOAT_INSET: f32 = 12.0;
 
 /// GoodMorning's signature floating bottom-right `"Ask Aria"` portrait button. It stays a compact
 /// orb so it never covers content; desktop reveals its label beside it on hover or focus.

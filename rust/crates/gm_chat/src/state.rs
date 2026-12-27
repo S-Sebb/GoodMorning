@@ -1024,16 +1024,16 @@ impl ChatViewState {
             self.in_flight_send_chat = None;
         }
 
-        let clear_submitted_attachments = |attachments: &mut Vec<PendingAttachment>,
-                                           snap: Option<&InFlightSendSnapshot>| {
-            if let Some(s) = snap {
-                if !s.attachment_ids.is_empty() {
-                    attachments.retain(|a| !s.attachment_ids.iter().any(|id| id == &a.id));
+        let clear_submitted_attachments =
+            |attachments: &mut Vec<PendingAttachment>, snap: Option<&InFlightSendSnapshot>| {
+                if let Some(s) = snap {
+                    if !s.attachment_ids.is_empty() {
+                        attachments.retain(|a| !s.attachment_ids.iter().any(|id| id == &a.id));
+                    }
+                } else {
+                    attachments.retain(|a| !a.is_uploaded());
                 }
-            } else {
-                attachments.retain(|a| !a.is_uploaded());
-            }
-        };
+            };
 
         if self.active_chat_id == origin_key {
             self.sending = false;
@@ -1967,7 +1967,13 @@ mod tests {
 
         // While that send is in flight, user stages two follow-up uploads (both capture origin = None).
         st.stage_upload("up_mid_ok", "ok.png", 128, Some("image/png".into()), None);
-        st.stage_upload("up_mid_err", "bad.pdf", 256, Some("application/pdf".into()), None);
+        st.stage_upload(
+            "up_mid_err",
+            "bad.pdf",
+            256,
+            Some("application/pdf".into()),
+            None,
+        );
 
         // First send succeeds and assigns `chat_assigned` as `active_chat_id`.
         st.on_send_succeeded_for_origin(
@@ -2011,7 +2017,10 @@ mod tests {
         st.select_chat("chat_assigned");
         assert_eq!(st.pending_attachments.len(), 2);
         assert_eq!(st.pending_attachments[0].id, "up_mid_ok");
-        assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploaded
+        );
         assert_eq!(st.pending_attachments[1].id, "up_mid_err");
         assert_eq!(
             st.pending_attachments[1].state,
@@ -2030,7 +2039,13 @@ mod tests {
 
         // While that send is in flight, user stages two follow-up uploads (both capture origin = None).
         st.stage_upload("up_fresh_ok", "ok.png", 128, Some("image/png".into()), None);
-        st.stage_upload("up_fresh_err", "bad.pdf", 256, Some("application/pdf".into()), None);
+        st.stage_upload(
+            "up_fresh_err",
+            "bad.pdf",
+            256,
+            Some("application/pdf".into()),
+            None,
+        );
 
         // First send succeeds and assigns `chat_assigned` as `active_chat_id`.
         st.on_send_succeeded_for_origin(
@@ -2074,7 +2089,10 @@ mod tests {
         st.select_chat("chat_assigned");
         assert_eq!(st.pending_attachments.len(), 2);
         assert_eq!(st.pending_attachments[0].id, "up_fresh_ok");
-        assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploaded
+        );
         assert_eq!(st.pending_attachments[1].id, "up_fresh_err");
         assert_eq!(
             st.pending_attachments[1].state,

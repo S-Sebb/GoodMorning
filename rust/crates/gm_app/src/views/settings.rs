@@ -55,7 +55,14 @@ pub fn settings_modal(
     let max_w = (viewport.0 - 24.0).clamp(280.0, 640.0);
     // Compute body max height from actual window height minus DrawerSheet chrome, header,
     // shell gap, and 40pt/44pt tab bar so short tabs never show a phantom scrollbar.
+    let tabs = state.visible_settings_tabs();
+    let extra_tab_rows = if is_phone {
+        tabs.len().div_ceil(2).saturating_sub(1) as f32
+    } else {
+        0.0
+    };
     let chrome_h = if is_phone { 188.0 } else { 176.0 }
+        + extra_tab_rows * if theme.is_pixel() { 50.0 } else { 48.0 }
         + if theme.is_pixel() {
             theme.pixel_unit * 2.0 + 4.0
         } else {
@@ -64,7 +71,6 @@ pub fn settings_modal(
     let body_max_h = (viewport.1 - chrome_h).max(160.0);
 
     let title = tr_or(locale, "Settings", "设置");
-    let tabs = state.visible_settings_tabs();
     let active_tab = if tabs.contains(&state.settings.active_tab) {
         state.settings.active_tab
     } else {
@@ -90,6 +96,7 @@ pub fn settings_modal(
             ui_locale,
             is_phone,
             panel_w,
+            body_max_h,
             reduced_motion,
         ),
         SettingsTab::Notifications => {
@@ -125,7 +132,7 @@ pub fn settings_modal(
 
     let scroll = ThemedScrollPane::new("settings-modal-scroll", theme)
         .max_h(body_max_h)
-        .edge_fade(16.0)
+        .edge_fade(28.0)
         .reduced_motion(reduced_motion)
         .build(tab_slot)
         .w(sheet_inner_width(panel_w, theme) + SCROLL_GUTTER);
@@ -133,6 +140,8 @@ pub fn settings_modal(
     let sheet_body = col()
         .key("settings-modal-shell")
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .min_w(0.0)
         .gap(12.0)
         .child(tab_bar)
@@ -142,6 +151,7 @@ pub fn settings_modal(
         .max_w(max_w)
         .centered(viewport.0 >= 840.0)
         .focus_return("top-settings-btn")
+        .body_scrolls(false)
         .reduced_motion(reduced_motion)
         .build(|s: &mut GoodMorningAppState| s.close_overlay(), sheet_body)
 }
@@ -309,6 +319,30 @@ fn render_tab_bar(
 // Tab 1 — Appearance (`Style`, 6 Day thumbnails, 6 Night thumbnails, Android Widget Theme)
 // ---------------------------------------------------------------------------
 
+/// Trims the 16:10 thumbnails slightly when that lets the next part of the Appearance tab (a second
+/// row of night schemes, or else the night heading) show above the fold, so the list never looks
+/// finished at the bottom edge.
+fn appearance_thumb_h(ideal: f32, body_h: f32, cols: usize, row_gap: f32, pixel: bool) -> f32 {
+    /// Space the next part needs to be readable above the bottom fade.
+    const PEEK: f32 = 48.0;
+    let heading_h = if pixel { 27.0 } else { 24.5 };
+    let label_h = if pixel { 38.0 } else { 33.0 };
+    let day_rows = DayScheme::ALL.len().div_ceil(cols) as f32;
+    // Everything above the night heading: the style row, the day rows and two section gaps.
+    let rows = 1.0 + day_rows;
+    let above_night = 2.0 * (heading_h + 18.0) + rows * label_h + (day_rows - 1.0) * row_gap;
+    let above_second_night_row = above_night + heading_h + label_h + row_gap;
+    let second_row = (body_h - PEEK - above_second_night_row) / (rows + 1.0);
+    let heading = (body_h - PEEK - above_night) / rows;
+    for (fitted, least) in [(second_row, 0.84), (heading, 0.7)] {
+        if fitted >= ideal * least {
+            return fitted.min(ideal).floor();
+        }
+    }
+    ideal
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_appearance_tab(
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -316,6 +350,7 @@ fn render_appearance_tab(
     ui_locale: UiLocale,
     is_phone: bool,
     panel_w: f32,
+    body_h: f32,
     reduced_motion: bool,
 ) -> El {
     let app = state.appearance;
@@ -326,7 +361,13 @@ fn render_appearance_tab(
     let content_w = sheet_inner_width(panel_w, theme).max(200.0);
     let card_outer_w = (content_w - col_gap * (cols as f32 - 1.0)) / cols as f32;
     let thumb_w = (card_outer_w - 8.0).max(80.0);
-    let thumb_h = (thumb_w * 10.0 / 16.0).round();
+    let thumb_h = appearance_thumb_h(
+        (thumb_w * 10.0 / 16.0).round(),
+        body_h,
+        cols,
+        col_gap,
+        theme.is_pixel(),
+    );
 
     let mut content = col()
         .key("settings-tab-body-appearance")

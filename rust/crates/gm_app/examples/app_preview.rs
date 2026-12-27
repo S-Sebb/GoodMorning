@@ -1022,7 +1022,7 @@ fn fill_activity(state: &mut GoodMorningAppState) {
 fn set_long_location(state: &mut GoodMorningAppState) {
     state.location.current.city = Some("Comodoro Rivadavia, Chubut, AR".into());
     state.location.current.timezone = Some("America/Argentina/Comodoro_Rivadavia".into());
-    state.location.current.offset = None;
+    state.location.current.offset = Some("UTC\u{2212}03:00".into());
 }
 
 fn state_location_picker(style: StyleKind, locale: Locale) -> GoodMorningAppState {

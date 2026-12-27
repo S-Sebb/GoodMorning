@@ -17,8 +17,9 @@ use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton,
-    PortraitAvatar, SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, SurfaceCard,
-    TactileButton, TactileSwitch, ThemedScrollPane, attach_notched_frame, scenic_header_panel,
+    PortraitAvatar, QUICK_CHAT_FLOAT_MIN_W, SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide,
+    SurfaceCard, TactileButton, TactileSwitch, ThemedScrollPane, attach_notched_frame,
+    scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, text, text_input};
@@ -47,7 +48,7 @@ pub fn about_me_view(
     } else {
         16.0
     };
-    let show_qc_pill = !state.is_offline_route();
+    let show_qc_pill = !state.is_offline_route() && viewport.0 >= QUICK_CHAT_FLOAT_MIN_W;
     let pad_bottom = state.about_me_bottom_pad();
 
     let mut page = col()
@@ -474,11 +475,14 @@ fn render_profile_card(
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Secretary)));
 
     let p = &data.profile;
-    let location_combined = match (p.city.trim().is_empty(), p.timezone.trim().is_empty()) {
-        (false, false) => format!("{} · {}", p.city.trim(), p.timezone.trim()),
-        (false, true) => p.city.trim().to_string(),
-        (true, false) => p.timezone.trim().to_string(),
-        (true, true) => String::new(),
+    // City and offset; the full time zone name lives in the Location Picker.
+    let saved_place = state.location.current_summary();
+    let location_combined = if !saved_place.is_empty() {
+        saved_place
+    } else if !p.city.trim().is_empty() {
+        p.city.trim().to_string()
+    } else {
+        p.timezone.trim().to_string()
     };
     let aria_group_label = if !p.secretary_name.trim().is_empty() {
         p.secretary_name.trim().to_string()

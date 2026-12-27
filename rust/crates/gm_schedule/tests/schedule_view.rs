@@ -593,7 +593,7 @@ fn soft_pixel_day_night_and_zh_cn_themes_render_cleanly_with_navigation_actions(
 
 #[test]
 fn floating_quick_chat_pill_emits_open_action_and_clears_undo_toast_on_phone_and_desktop() {
-    for size in [(1280.0, 900.0), (390.0, 844.0)] {
+    for size in [(1440.0, 900.0), (1280.0, 900.0), (390.0, 844.0)] {
         let mut day = parse_day_fixture();
         day.days[0].tasks[0].status = "partial".to_string();
         let mut state = ScheduleViewState::new(
@@ -634,6 +634,11 @@ fn floating_quick_chat_pill_emits_open_action_and_clears_undo_toast_on_phone_and
         }
         harness.settle(20);
 
+        // Narrower windows reach Quick Chat from the app header instead.
+        if size.0 < 1400.0 {
+            assert!(harness.presented("schedule-quick-chat-pill").is_none());
+            continue;
+        }
         let pill_rect = harness
             .presented("schedule-quick-chat-pill")
             .expect("floating QuickChatPill must be presented")
@@ -925,7 +930,7 @@ fn busy_week_scrolls_and_reserves_quick_chat_clearance() {
     );
     state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
 
-    let mut harness = make_harness_with_assets(state, (1280.0, 720.0), 1.25, false, true);
+    let mut harness = make_harness_with_assets(state, (1440.0, 720.0), 1.25, false, true);
     assert!(
         harness.state().schedule.needs_extra_clearance(),
         "overflowing busy week must enable bottom clearance"

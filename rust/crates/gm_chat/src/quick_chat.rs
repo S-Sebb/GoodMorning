@@ -32,6 +32,7 @@ pub struct QuickChatView<'a> {
     pub overlay_covering: bool,
     pub avatar_ready: bool,
     pub viewport: (f32, f32),
+    pub launcher_key: &'static str,
 }
 
 impl<'a> QuickChatView<'a> {
@@ -44,6 +45,7 @@ impl<'a> QuickChatView<'a> {
             overlay_covering: false,
             avatar_ready: true,
             viewport,
+            launcher_key: "quick-chat-launcher",
         }
     }
 
@@ -67,6 +69,12 @@ impl<'a> QuickChatView<'a> {
         self
     }
 
+    /// Key of the button that opened the drawer, which gets keyboard focus back on close.
+    pub fn launcher_key(mut self, key: &'static str) -> Self {
+        self.launcher_key = key;
+        self
+    }
+
     pub fn build_overlay<S, L, E>(self, chat: &ChatViewState, lens: L, emit: E) -> El
     where
         S: 'static,
@@ -74,6 +82,34 @@ impl<'a> QuickChatView<'a> {
         E: Fn(&mut S, ChatAction) + Clone + 'static,
     {
         quick_chat_overlay(chat, self, lens, emit)
+    }
+}
+
+/// `"Ask Aria"` (or `"Ask secretary"` before a name is known).
+pub fn quick_chat_label(chat: &ChatViewState, locale: Locale) -> String {
+    match chat
+        .detail
+        .as_ref()
+        .and_then(|d| d.secretary_name.as_deref())
+        .or(chat.list.secretary_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => tr_args(locale, "Ask {name}", &[("name", name)]),
+        None => locale.pick("Ask secretary", "问问秘书").to_owned(),
+    }
+}
+
+/// Status dot on the Quick Chat button: waiting for the user, working, or unread.
+pub fn quick_chat_dot_color(chat: &ChatViewState, theme: &Theme) -> Option<Color> {
+    if chat.turn_status.is_waiting() {
+        Some(theme.warm)
+    } else if chat.turn_status.is_busy() {
+        Some(theme.accent)
+    } else if chat.quick_chat_unread {
+        Some(theme.chat.special_outreach)
+    } else {
+        None
     }
 }
 
@@ -88,27 +124,8 @@ where
     let l = props.locale;
     let narrow = props.viewport.0 < 840.0;
 
-    let ask_label = match chat
-        .detail
-        .as_ref()
-        .and_then(|d| d.secretary_name.as_deref())
-        .or(chat.list.secretary_name.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(name) => tr_args(l, "Ask {name}", &[("name", name)]),
-        None => l.pick("Ask secretary", "问问秘书").to_owned(),
-    };
-
-    let dot_color = if chat.turn_status.is_waiting() {
-        Some(t.warm)
-    } else if chat.turn_status.is_busy() {
-        Some(t.accent)
-    } else if chat.quick_chat_unread {
-        Some(t.chat.special_outreach)
-    } else {
-        None
-    };
+    let ask_label = quick_chat_label(chat, l);
+    let dot_color = quick_chat_dot_color(chat, t);
 
     // Use `gm_ui::widgets::QuickChatPill` on both desktop (avatar + "Ask {name}") and phone
     // (`compact_orb(true)` circular avatar orb) when bundled portrait assets are active.
@@ -513,7 +530,7 @@ where
             lens_modal(s).quick_chat_open = false;
             emit_modal(s, ChatAction::CloseQuickChat);
         })
-        .focus_return("quick-chat-launcher")
+        .focus_return(props.launcher_key)
         .w_full()
         .max_w(drawer_max_w)
         .max_h(drawer_max_h)

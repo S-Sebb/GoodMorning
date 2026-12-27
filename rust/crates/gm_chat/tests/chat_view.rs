@@ -596,6 +596,17 @@ fn interactive_form_permission_lock_and_chat_settings_contract() {
         "min_items=3 must preserve validation minimum rather than silently lowering it"
     );
 
+    // A waiting permission request blocks the form until it is answered.
+    assert!(!h.a11y_click("chat-q-frm_evening-submit"));
+    let waiting = h.state_mut().chat.detail.as_mut().map(|d| {
+        let permissions = std::mem::take(&mut d.permissions);
+        assert!(!permissions.is_empty());
+        permissions
+    });
+    h.update(|_, _| {});
+    h.step_frames(2);
+
+    // Without an answer the form still refuses to send.
     assert!(h.a11y_click("chat-q-frm_evening-submit"));
     assert!(h.state().chat.pending_actions.is_empty());
 
@@ -621,6 +632,12 @@ fn interactive_form_permission_lock_and_chat_settings_contract() {
     h.update(|st, _| st.chat.on_form_reply_failed("frm_evening", "Try again"));
     h.step_frames(2);
     assert!(!h.state().chat.form_drafts["frm_evening"].submitting);
+    h.update(move |st, _| {
+        if let (Some(d), Some(p)) = (st.chat.detail.as_mut(), waiting) {
+            d.permissions = p;
+        }
+    });
+    h.step_frames(2);
 
     // 3. PermissionRequest: ONLY Allow once & Decline (no Always), locks both buttons while in-flight
     assert!(h.presented("chat-perm-per_cal-once").is_some());
@@ -993,7 +1010,13 @@ fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
     // 1. On phone (`390x844`) with active messages, the intro prompt & "What can I ask?" pill
     //    collapse so messages start higher above the fold, while Jump to latest works cleanly.
     let mut chat = fixture_chat_state();
-    chat.transcript_scrolled_up = true;
+    if let Some(d) = chat.detail.as_mut() {
+        for i in 0..12 {
+            let mut m = d.messages[i % 2].clone();
+            m.id = format!("filler_{i}");
+            d.messages.insert(0, m);
+        }
+    }
     let state = HostAppState {
         style: StyleKind::Soft,
         day: DayScheme::Warm,
@@ -1012,12 +1035,21 @@ fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
     h.settle(10);
 
     assert!(h.presented("chat-help-btn").is_some());
+    assert!(
+        h.presented("chat-jump-latest").is_none(),
+        "the pill must stay away while the newest message is on screen"
+    );
+    for _ in 0..3 {
+        h.runtime_mut().wheel(195.0, 400.0, 300.0);
+        h.settle(10);
+    }
+    assert!(h.state().chat.transcript_scrolled_up);
     assert!(h.presented("chat-jump-latest").is_some());
     h.assert_a11y_no_horizontal_overflow();
 
     // Clicking Jump to latest dismisses the pill cleanly
     h.click_by_key("chat-jump-latest");
-    h.settle(6);
+    h.settle(30);
     assert!(!h.state().chat.transcript_scrolled_up);
     assert!(
         h.presented("chat-jump-latest").is_none(),
