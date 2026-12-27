@@ -104,6 +104,11 @@ public class UpdateInstallReceiverTest {
         UpdateInstallReceiver.ConfirmHolder<String> holder = new UpdateInstallReceiver.ConfirmHolder<>();
         int sessionId = 42;
 
+        // Activity recreation during an active download (empty holder) waits without abandoning the session.
+        assertEquals(
+                UpdateActivity.LaunchAction.WAIT_FOR_ACTIVE_DOWNLOAD,
+                UpdateActivity.resolveLaunchAction(sessionId, true, true, holder));
+
         // Broadcast arrives while UpdateActivity is paused -> saved in static holder.
         holder.save(sessionId, "confirm://session/42");
         assertTrue(holder.hasForSession(sessionId));
@@ -111,7 +116,7 @@ public class UpdateInstallReceiverTest {
         // UpdateActivity is destroyed (onDestroy does not clear holder) and later recreated/reopened.
         assertEquals(
                 UpdateActivity.LaunchAction.RESUME_PENDING_CONFIRM,
-                UpdateActivity.resolveLaunchAction(sessionId, true, holder));
+                UpdateActivity.resolveLaunchAction(sessionId, true, false, holder));
 
         // Recreated UpdateActivity.onResume() consumes the confirmation once.
         UpdateInstallReceiver.DeferredConfirmation<String> resumed = holder.takeForSession(sessionId);
@@ -125,20 +130,20 @@ public class UpdateInstallReceiverTest {
         holder.save(sessionId, "confirm://stale");
         assertEquals(
                 UpdateActivity.LaunchAction.CLEAR_STALE_AND_OFFER,
-                UpdateActivity.resolveLaunchAction(sessionId, false, holder));
+                UpdateActivity.resolveLaunchAction(sessionId, false, false, holder));
         assertFalse(holder.hasForSession(sessionId));
 
         // No saved session ID offers a fresh download normally.
         assertEquals(
                 UpdateActivity.LaunchAction.NORMAL_OFFER,
-                UpdateActivity.resolveLaunchAction(UpdateInstallReceiver.INVALID_SESSION_ID, false, holder));
+                UpdateActivity.resolveLaunchAction(UpdateInstallReceiver.INVALID_SESSION_ID, false, false, holder));
 
         // Live OS session with an empty holder (e.g. after process death) abandons the orphan before offering retry.
         holder.save(sessionId, "confirm://session/42");
         holder.clearForSession(sessionId);
         assertEquals(
                 UpdateActivity.LaunchAction.ABANDON_ORPHAN_AND_OFFER,
-                UpdateActivity.resolveLaunchAction(sessionId, true, holder));
+                UpdateActivity.resolveLaunchAction(sessionId, true, false, holder));
 
         holder.save(sessionId, "confirm://session/42");
         holder.clearAll();

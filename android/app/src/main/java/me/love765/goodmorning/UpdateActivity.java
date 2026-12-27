@@ -21,6 +21,7 @@ import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Offers a newer APK, downloads it and hands it to Android's installer, which asks the user to
@@ -29,6 +30,7 @@ import java.net.URL;
 public class UpdateActivity extends Activity {
     private static Handler mainHandler;
     private static WeakReference<UpdateActivity> active;
+    private static final AtomicBoolean DOWNLOAD_IN_PROGRESS = new AtomicBoolean(false);
 
     private static synchronized Handler mainHandler() {
         if (mainHandler == null) {
@@ -44,6 +46,7 @@ public class UpdateActivity extends Activity {
     }
 
     enum LaunchAction {
+        WAIT_FOR_ACTIVE_DOWNLOAD,
         RESUME_PENDING_CONFIRM,
         ABANDON_ORPHAN_AND_OFFER,
         CLEAR_STALE_AND_OFFER,
@@ -82,7 +85,11 @@ public class UpdateActivity extends Activity {
     static <T> LaunchAction resolveLaunchAction(
             int savedSessionId,
             boolean sessionExistsInInstaller,
+            boolean downloadInProgress,
             UpdateInstallReceiver.ConfirmHolder<T> holder) {
+        if (downloadInProgress) {
+            return LaunchAction.WAIT_FOR_ACTIVE_DOWNLOAD;
+        }
         if (savedSessionId == UpdateInstallReceiver.INVALID_SESSION_ID) {
             return LaunchAction.NORMAL_OFFER;
         }
@@ -188,7 +195,12 @@ public class UpdateActivity extends Activity {
         }
         boolean sessionExists = savedSessionId != UpdateInstallReceiver.INVALID_SESSION_ID
                 && getPackageManager().getPackageInstaller().getSessionInfo(savedSessionId) != null;
-        LaunchAction action = resolveLaunchAction(savedSessionId, sessionExists, UpdateInstallReceiver.PENDING_CONFIRM);
+        LaunchAction action = resolveLaunchAction(
+                savedSessionId, sessionExists, DOWNLOAD_IN_PROGRESS.get(), UpdateInstallReceiver.PENDING_CONFIRM);
+        if (action == LaunchAction.WAIT_FOR_ACTIVE_DOWNLOAD) {
+            showProgressDialog(true);
+            return;
+        }
         if (action == LaunchAction.ABANDON_ORPHAN_AND_OFFER) {
             try {
                 getPackageManager().getPackageInstaller().abandonSession(savedSessionId);
@@ -340,33 +352,41 @@ public class UpdateActivity extends Activity {
 
     private void download() {
         if (isFinishing() || isDestroyed()) return;
+        if (!DOWNLOAD_IN_PROGRESS.compareAndSet(false, true)) {
+            showProgressDialog(true);
+            return;
+        }
         showProgressDialog(false);
+        Context app = getApplicationContext();
+        String apkUrl = release.apk;
         new Thread(() -> {
             try {
-                install();
+                install(app, apkUrl);
             } catch (IOException | RuntimeException error) {
-                runOnUiThread(this::failed);
+                onInstallFailed(app);
+            } finally {
+                DOWNLOAD_IN_PROGRESS.set(false);
             }
         }).start();
     }
 
     /** Streams the APK straight into an installer session, so it never lands in shared storage. */
-    private void install() throws IOException {
-        PackageInstaller installer = getPackageManager().getPackageInstaller();
-        int previousId = UpdateInstallReceiver.getPendingSessionId(this);
+    private void install(Context app, String apkUrl) throws IOException {
+        PackageInstaller installer = app.getPackageManager().getPackageInstaller();
+        int previousId = UpdateInstallReceiver.getPendingSessionId(app);
         if (previousId != UpdateInstallReceiver.INVALID_SESSION_ID) {
             try {
                 installer.abandonSession(previousId);
             } catch (SecurityException | IllegalArgumentException ignored) {
             }
-            UpdateInstallReceiver.clearPendingSessionId(this, previousId);
+            UpdateInstallReceiver.clearPendingSessionId(app, previousId);
         }
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(getPackageName());
+        params.setAppPackageName(app.getPackageName());
         int id = installer.createSession(params);
-        UpdateInstallReceiver.setPendingSessionId(this, id);
+        UpdateInstallReceiver.setPendingSessionId(app, id);
         try (PackageInstaller.Session session = installer.openSession(id)) {
-            HttpURLConnection connection = (HttpURLConnection) new URL(release.apk).openConnection();
+            HttpURLConnection connection = (HttpURLConnection) new URL(apkUrl).openConnection();
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(30000);
             try {
@@ -380,9 +400,11 @@ public class UpdateActivity extends Activity {
                         done += n;
                         if (size > 0) {
                             int percent = (int) (done * 100 / size);
-                            runOnUiThread(() -> {
-                                if (!isFinishing() && !isDestroyed() && progress != null) {
-                                    progress.setProgress(percent);
+                            mainHandler().post(() -> {
+                                UpdateActivity cur = currentActive();
+                                if (cur != null && !cur.isFinishing() && !cur.isDestroyed() && cur.progress != null) {
+                                    cur.progress.setIndeterminate(false);
+                                    cur.progress.setProgress(percent);
                                 }
                             });
                         }
@@ -392,13 +414,13 @@ public class UpdateActivity extends Activity {
             } finally {
                 connection.disconnect();
             }
-            Intent result = new Intent(this, UpdateInstallReceiver.class)
+            Intent result = new Intent(app, UpdateInstallReceiver.class)
                     .setAction(UpdateInstallReceiver.ACTION_INSTALL_RESULT);
-            PendingIntent callback = PendingIntent.getBroadcast(this, id, result,
+            PendingIntent callback = PendingIntent.getBroadcast(app, id, result,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
             session.commit(callback.getIntentSender());
         } catch (IOException | RuntimeException error) {
-            UpdateInstallReceiver.clearPendingSessionId(this, id);
+            UpdateInstallReceiver.clearPendingSessionId(app, id);
             installer.abandonSession(id);
             throw error;
         }
