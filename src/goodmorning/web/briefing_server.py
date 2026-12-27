@@ -2236,7 +2236,6 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             content_type="application/json",
             resource=None,
             compress=False,
-            allow_html_compress=False,
             cache="no-store",
             location=None,
             vary=None,
@@ -2257,7 +2256,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         for key, value in data.items()
                     }
                 data = json.dumps(data).encode()
-            if content_type.startswith("text/html") and not allow_html_compress:
+            if content_type.startswith("text/html"):
                 compress = False
             # Unsent attachment previews are local blob: images on /chat and in the desk pages' quick chat.
             previews = content_type.startswith("text/html") and (
@@ -2488,8 +2487,6 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             now=app.now() if app.now else None,
                         ),
                         content_type="text/html; charset=utf-8",
-                        compress=True,
-                        allow_html_compress=True,
                         vary="Accept-Encoding, Cookie",
                         csp=rune_app.RUNE_SHELL_CSP,
                         extra_headers=(

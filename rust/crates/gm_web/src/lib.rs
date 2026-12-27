@@ -11,10 +11,61 @@
 
 pub mod routing;
 
+/// Compares two [`gm_core::briefing::BriefingJob`] snapshots for any visually relevant change
+/// (including `scene`, `section`, `recovery`, `forms`, and `permissions`), ignoring only the
+/// ticking `elapsed` counter so unchanged waiting/preview polls skip redundant view rebuilds.
+pub fn jobs_visually_equal(
+    a: &gm_core::briefing::BriefingJob,
+    b: &gm_core::briefing::BriefingJob,
+) -> bool {
+    let mut lhs = a.clone();
+    let mut rhs = b.clone();
+    lhs.elapsed = None;
+    rhs.elapsed = None;
+    lhs == rhs
+}
+
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
 mod host;
+
+#[cfg(test)]
+mod tests {
+    use super::jobs_visually_equal;
+    use gm_core::briefing::BriefingJob;
+
+    #[test]
+    fn jobs_visually_equal_ignores_elapsed_but_detects_scene_section_and_recovery() {
+        let base = BriefingJob {
+            id: Some("job1".to_string()),
+            state: "waiting".to_string(),
+            progress: Some(0.5),
+            label: Some("Working".to_string()),
+            scene: Some("desk".to_string()),
+            section: Some("weather".to_string()),
+            recovery: None,
+            elapsed: Some(12),
+            ..BriefingJob::default()
+        };
+
+        let mut tick = base.clone();
+        tick.elapsed = Some(14);
+        assert!(jobs_visually_equal(&base, &tick));
+
+        let mut scene_changed = base.clone();
+        scene_changed.scene = Some("coffee".to_string());
+        assert!(!jobs_visually_equal(&base, &scene_changed));
+
+        let mut section_changed = base.clone();
+        section_changed.section = Some("news".to_string());
+        assert!(!jobs_visually_equal(&base, &section_changed));
+
+        let mut recovery_changed = base.clone();
+        recovery_changed.recovery = Some("Retry in a moment.".to_string());
+        assert!(!jobs_visually_equal(&base, &recovery_changed));
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_entry {

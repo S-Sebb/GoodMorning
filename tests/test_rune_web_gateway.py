@@ -1205,7 +1205,8 @@ function runHarness(opts = {}) {
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}"
 
-        # 1. Rune HTML shell (/gm, /gn) compresses with gzip when Accept-Encoding: gzip.
+        # 1. Rune HTML shell (/gm, /gn) stays uncompressed even with Accept-Encoding: gzip
+        # (BREACH defense because <meta name="gm-csrf"> is embedded in the HTML).
         for page_path in ("/gm", "/gn"):
             with urlopen(
                 Request(base + page_path, headers={"Accept-Encoding": "identity"})
@@ -1214,15 +1215,13 @@ function runHarness(opts = {}) {
                 self.assertIsNone(raw_resp.headers.get("Content-Encoding"))
             with urlopen(
                 Request(base + page_path, headers={"Accept-Encoding": "gzip"})
-            ) as gz_resp:
-                self.assertEqual(gz_resp.status, 200)
-                self.assertEqual(gz_resp.headers.get("Content-Encoding"), "gzip")
-                self.assertEqual(gz_resp.headers.get("Cache-Control"), "no-store")
-                self.assertIn("Accept-Encoding", gz_resp.headers.get("Vary", ""))
-                self.assertIn("Cookie", gz_resp.headers.get("Vary", ""))
-                gz_body = gz_resp.read()
-                self.assertLess(len(gz_body), len(raw_html) // 2)
-                self.assertEqual(gzip.decompress(gz_body), raw_html)
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.headers.get("Content-Encoding"))
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                self.assertIn("Accept-Encoding", resp.headers.get("Vary", ""))
+                self.assertIn("Cookie", resp.headers.get("Vary", ""))
+                self.assertEqual(resp.read(), raw_html)
 
         # 2. Read-only authenticated JSON endpoints emit weak ETag, private/no-cache, Vary Cookie,
         # gzip compression when smaller, and 304 Not Modified without calling gzip.compress.

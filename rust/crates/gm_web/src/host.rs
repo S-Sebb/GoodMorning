@@ -2053,12 +2053,7 @@ fn spawn_fetch_preview(
                             && existing.closing == preview.closing
                             && existing.plan == preview.plan
                             && existing.checkin == preview.checkin
-                            && existing.job.state == preview.job.state
-                            && existing.job.progress == preview.job.progress
-                            && existing.job.label == preview.job.label
-                            && existing.job.step_label == preview.job.step_label
-                            && existing.job.forms == preview.job.forms
-                            && existing.job.permissions == preview.job.permissions
+                            && crate::jobs_visually_equal(&existing.job, &preview.job)
                 );
                 if unchanged {
                     ui_changed = false;
@@ -2092,12 +2087,7 @@ fn spawn_fetch_preview(
                         BriefingSource::WaitingRoom {
                             job: Some(existing),
                             ..
-                        } if existing.state == job.state
-                            && existing.progress == job.progress
-                            && existing.label == job.label
-                            && existing.step_label == job.step_label
-                            && existing.forms == job.forms
-                            && existing.permissions == job.permissions
+                        } if crate::jobs_visually_equal(existing, &job)
                     );
                     if same_waiting {
                         ui_changed = false;
