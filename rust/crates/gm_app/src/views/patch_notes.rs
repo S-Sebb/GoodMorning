@@ -75,14 +75,15 @@ pub fn patch_notes_modal(
                 .min_w(0.0)
                 .px(6.0)
                 .py(4.0)
+                .gap(2.0)
                 .fill(theme.wash)
                 .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
             let visible_count = notes.len().min(10);
-            for (idx, item) in notes.iter().take(visible_count).enumerate() {
+            for item in notes.iter().take(visible_count) {
                 let active = item.version == note.version;
                 let ver = item.version.clone();
                 let ver_a = ver.clone();
-                let mut opt = el()
+                let opt = el()
                     .key(format!("patch-ver-{}", item.version))
                     .role("button")
                     .label(format!("v{} · {}", item.version, item.date))
@@ -131,9 +132,6 @@ pub fn patch_notes_modal(
                                     .color(theme.muted),
                             ),
                     );
-                if idx + 1 < visible_count {
-                    opt = opt.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.45));
-                }
                 menu_list = menu_list.child(opt);
             }
             content = content.child(menu_list);

@@ -2254,7 +2254,6 @@ fn build_day_events_panel<S: 'static>(
         ui_locale,
     )
     .tint(t.section_tints.schedule)
-    .show_rule(!is_narrow)
     .build()
     .key("day-events-head");
 
@@ -2763,7 +2762,6 @@ fn build_day_tasks_panel<S: 'static>(
     let todos_title = tr.t(core_locale, "To-dos");
     let header = EditorialSectionHeader::new("02", &todos_title, header_icon, t, ui_locale)
         .tint(t.section_tints.tasks)
-        .show_rule(!is_narrow)
         .build()
         .key("day-tasks-head");
 
