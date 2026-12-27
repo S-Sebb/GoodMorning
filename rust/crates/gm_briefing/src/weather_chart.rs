@@ -511,7 +511,7 @@ pub fn render_outlook_block<S: 'static>(
                 .is_some_and(|e| e.stale),
         });
 
-    let temp_card = build_outlook_temp_card(block, locale, forecast_src.clone());
+    let temp_card = build_outlook_temp_card(block, unit, locale, forecast_src.clone());
 
     let bring_detail: String = block
         .bring
@@ -727,15 +727,28 @@ fn format_weather_sub(kind: &str, raw: &str, unit: TemperatureUnit, locale: Loca
     base.trim().to_string()
 }
 
+fn format_outlook_celsius_token(temp_c: f64, unit: TemperatureUnit) -> String {
+    let clean = if !temp_c.is_finite() || temp_c == 0.0 {
+        0.0
+    } else {
+        temp_c
+    };
+    match unit {
+        TemperatureUnit::Celsius => format!("{}°", clean.round_ties_even() as i32),
+        TemperatureUnit::Fahrenheit => format!("{clean}°"),
+    }
+}
+
 fn build_outlook_temp_card(
     block: &OutlookBlock,
+    unit: TemperatureUnit,
     locale: Locale,
     forecast_src: Option<WeatherSource>,
 ) -> WeatherCard {
-    let high_c = block.high_c.round_ties_even() as i32;
-    let low_c = block.low_c.round_ties_even() as i32;
+    let high_token = format_outlook_celsius_token(block.high_c, unit);
+    let low_token = format_outlook_celsius_token(block.low_c, unit);
     let temp_sub = format!(
-        "{} · {} {low_c}°",
+        "{} · {} {low_token}",
         tr_or(locale, "High", "最高"),
         tr_or(locale, "low", "最低")
     );
@@ -755,7 +768,7 @@ fn build_outlook_temp_card(
         } else {
             "temperature cool".to_string()
         },
-        value: Some(format!("{high_c}°")),
+        value: Some(high_token),
         sub: Some(temp_sub),
         raw_value: None,
         detail: temp_detail_parts.join(" · "),
@@ -1994,8 +2007,8 @@ mod tests {
     #[test]
     fn evening_weather_outlook_converts_fahrenheit_once() {
         let block = OutlookBlock {
-            low_c: 10.0,
-            high_c: 20.0,
+            low_c: 10.3,
+            high_c: 20.4,
             unit: "°C".to_string(),
             tone: "cool".to_string(),
             icon: "sun".to_string(),
@@ -2010,16 +2023,25 @@ mod tests {
             rain_summary: None,
             air_summary: None,
         };
-        let card = build_outlook_temp_card(&block, Locale::En, None);
-        let value = card.value.as_deref().expect("outlook value");
-        let sub = card.sub.as_deref().expect("outlook sub");
+        let card_c = build_outlook_temp_card(&block, TemperatureUnit::Celsius, Locale::En, None);
         assert_eq!(
-            high_low_range(value, sub, TemperatureUnit::Celsius).as_deref(),
+            high_low_range(
+                card_c.value.as_deref().expect("outlook value"),
+                card_c.sub.as_deref().expect("outlook sub"),
+                TemperatureUnit::Celsius,
+            )
+            .as_deref(),
             Some("20° / 10°")
         );
+        let card_f = build_outlook_temp_card(&block, TemperatureUnit::Fahrenheit, Locale::En, None);
         assert_eq!(
-            high_low_range(value, sub, TemperatureUnit::Fahrenheit).as_deref(),
-            Some("68° / 50°")
+            high_low_range(
+                card_f.value.as_deref().expect("outlook value"),
+                card_f.sub.as_deref().expect("outlook sub"),
+                TemperatureUnit::Fahrenheit,
+            )
+            .as_deref(),
+            Some("69° / 51°")
         );
     }
 
