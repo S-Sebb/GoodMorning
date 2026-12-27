@@ -43,12 +43,12 @@ pub fn letters_view(
     let mut page = col()
         .key("letters-page")
         .w_full()
-        .max_w(1180.0)
+        .max_w(1360.0)
         .min_w(0.0)
         .px(pad_x)
-        .pt(if is_desktop { 14.0 } else { 10.0 })
+        .pt(if is_desktop { 16.0 } else { 10.0 })
         .pb(136.0)
-        .gap(if is_desktop { 18.0 } else { 12.0 });
+        .gap(if is_desktop { 22.0 } else { 14.0 });
 
     page = page.child(scenic_header_panel(
         "letters-header-backing",
@@ -71,7 +71,7 @@ pub fn letters_view(
             SurfaceCard::new(theme)
                 .key("letters-error-card")
                 .accent_bar(theme.danger)
-                .padding(16.0)
+                .padding(if is_desktop { 24.0 } else { 16.0 })
                 .build_with(
                     row()
                         .w_full()
@@ -108,7 +108,7 @@ pub fn letters_view(
         page = page.child(
             SurfaceCard::new(theme)
                 .key("letters-loading")
-                .padding(22.0)
+                .padding(if is_desktop { 26.0 } else { 20.0 })
                 .build_with(LoadingSkeleton::new("letters-skel", 5, theme).build()),
         );
     } else if let Some(data) = state.letters.data.as_ref() {
@@ -186,12 +186,13 @@ pub fn letters_view(
                     ui_locale,
                     assets,
                     is_desktop,
+                    reduced_motion,
                     data.weeks.is_empty(),
                 )
             } else {
                 SurfaceCard::new(theme)
                     .key("letters-sheet-loading")
-                    .padding(24.0)
+                    .padding(if is_desktop { 28.0 } else { 22.0 })
                     .build_with(LoadingSkeleton::new("letter-body-skel", 4, theme).build())
             };
 
@@ -201,13 +202,13 @@ pub fn letters_view(
                         .key("letters-desktop-split")
                         .w_full()
                         .min_w(0.0)
-                        .gap(20.0)
+                        .gap(24.0)
                         .child(
                             col()
                                 .key("letters-archive-rail")
-                                .w(250.0)
-                                .min_w(220.0)
-                                .gap(10.0)
+                                .w(280.0)
+                                .min_w(240.0)
+                                .gap(12.0)
                                 .child(scenic_header_panel(
                                     "letters-archive-heading-backing",
                                     theme,
@@ -288,13 +289,13 @@ fn render_week_selector(
     reduced_motion: bool,
 ) -> El {
     let mut container = if vertical {
-        col().key("letters-week-list").w_full().gap(4.0)
+        col().key("letters-week-list").w_full().gap(8.0)
     } else {
         row()
             .key("letters-week-list")
             .items_center()
             .py(2.0)
-            .gap(6.0)
+            .gap(8.0)
     };
 
     for summary in weeks {
@@ -357,9 +358,13 @@ fn render_week_selector(
             base = base.w_full();
         }
         if reduced_motion {
-            base = base.instant_changes();
+            base = base
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
         } else {
             base = base
+                .hover_scale(1.01)
+                .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING)
                 .press_offset(0.0, 1.0)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
@@ -368,22 +373,27 @@ fn render_week_selector(
             if selected {
                 match theme.style {
                     StyleKind::Soft => base
-                        .px(12.0)
-                        .py(9.0)
+                        .padding(16.0)
                         .fill(theme.accent_wash)
-                        .radius(theme.control_radius),
+                        .border(1.0, theme.accent)
+                        .radius(12.0),
                     StyleKind::Pixel => base
-                        .px(12.0)
-                        .py(9.0)
+                        .padding(16.0)
                         .fill(theme.accent_wash)
                         .border(theme.pixel_unit, theme.accent),
                 }
             } else {
-                base.px(12.0).py(9.0).radius(if theme.is_pixel() {
-                    0.0
-                } else {
-                    theme.control_radius
-                })
+                match theme.style {
+                    StyleKind::Soft => base
+                        .padding(16.0)
+                        .fill(theme.surface)
+                        .border(1.0, theme.line)
+                        .radius(12.0),
+                    StyleKind::Pixel => base
+                        .padding(16.0)
+                        .fill(theme.surface)
+                        .border(theme.pixel_unit, theme.line),
+                }
             }
         } else {
             match (theme.style, selected) {
@@ -460,6 +470,7 @@ fn render_letter_sheet(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    reduced_motion: bool,
     show_range_in_sheet: bool,
 ) -> El {
     let name = letter.names.for_locale(locale);
@@ -469,7 +480,7 @@ fn render_letter_sheet(
         .key("weekly-letter-sheet-body")
         .w_full()
         .min_w(0.0)
-        .gap(16.0);
+        .gap(if is_desktop { 22.0 } else { 16.0 });
 
     // Stationery masthead: title (+ muted date range only when archive selector isn't already showing it)
     let mut masthead = col().w_full().gap(3.0).child(
@@ -526,11 +537,12 @@ fn render_letter_sheet(
         .min_w(0.0)
         .flex_wrap()
         .items_center()
-        .gap(12.0)
-        .px(12.0)
-        .py(8.0)
+        .gap(14.0)
+        .px(16.0)
+        .py(12.0)
         .fill(theme.wash.alpha(0.65))
-        .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
+        .border(1.0, theme.line)
+        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
     let count_items: [(DeskIcon, String); 3] = [
         (
             DeskIcon::Done,
@@ -574,12 +586,12 @@ fn render_letter_sheet(
     }
     body = body.child(counts_line);
 
-    // Finished tasks grouped by project (flat hairline-divided list, no nested boxes)
+    // Finished tasks grouped by project (rounded bordered item cards)
     if !letter.finished.is_empty() {
         let mut finished_col = col()
             .key("letter-finished-section")
             .w_full()
-            .gap(8.0)
+            .gap(12.0)
             .child(render_letter_subhead(
                 &tr_or(locale, "Finished this week", "本周完成"),
                 assets.map(|r| assets::desk_icon_el(r, DeskIcon::Done, 17.0)),
@@ -593,21 +605,19 @@ fn render_letter_sheet(
             } else {
                 tr(locale, &group.label)
             };
-            let mut g_col = col().w_full().min_w(0.0).child(
-                el().pt(4.0).pb(4.0).child(
+            let mut g_col = col().w_full().min_w(0.0).gap(10.0).child(
+                el().pt(4.0).pb(2.0).child(
                     text(group_label)
                         .font(theme.font_eyebrow(ui_locale))
                         .color(theme.muted),
                 ),
             );
-            let total = group.items.len();
-            for (idx, item) in group.items.iter().enumerate() {
+            for item in &group.items {
                 let mut item_row = row()
                     .w_full()
                     .min_w(0.0)
                     .items_center()
-                    .gap(8.0)
-                    .py(7.0)
+                    .gap(10.0)
                     .child(
                         TaskCheckMarker::new(TaskMarkerStatus::Done, theme)
                             .size(16.0)
@@ -628,31 +638,27 @@ fn render_letter_sheet(
                             .color(theme.muted),
                     );
                 }
-                if idx + 1 < total {
-                    item_row = item_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-                }
-                g_col = g_col.child(item_row);
+                g_col = g_col.child(letter_item_card(theme, reduced_motion).child(item_row));
             }
             finished_col = finished_col.child(g_col);
         }
         body = body.child(finished_col);
     }
 
-    // Habits (flat hairline-divided rows: `Morning park walk   5× · 3-week streak`)
+    // Habits (rounded bordered item cards)
     if !letter.habits.is_empty() {
         let mut habits_col =
             col()
                 .key("letter-habits-section")
                 .w_full()
-                .gap(4.0)
+                .gap(10.0)
                 .child(render_letter_subhead(
                     &tr_or(locale, "Habits kept", "坚持的习惯"),
                     assets.map(|r| assets::desk_icon_el(r, DeskIcon::Habit, 17.0)),
                     theme,
                     ui_locale,
                 ));
-        let total = letter.habits.len();
-        for (idx, habit) in letter.habits.iter().enumerate() {
+        for habit in &letter.habits {
             let meta = if habit.streak_weeks > 0 {
                 match locale {
                     Locale::En => format!("{}× · {}-week streak", habit.times, habit.streak_weeks),
@@ -664,12 +670,11 @@ fn render_letter_sheet(
                     Locale::ZhCn => format!("{}次", habit.times),
                 }
             };
-            let mut h_row = row()
+            let h_row = row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(10.0)
-                .py(8.0)
+                .gap(12.0)
                 .child(
                     text(&habit.title)
                         .font(theme.font_body_strong())
@@ -679,34 +684,29 @@ fn render_letter_sheet(
                         .wrap(),
                 )
                 .child(text(meta).font(theme.font_caption()).color(theme.muted));
-            if idx + 1 < total {
-                h_row = h_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-            }
-            habits_col = habits_col.child(h_row);
+            habits_col = habits_col.child(letter_item_card(theme, reduced_motion).child(h_row));
         }
         body = body.child(habits_col);
     }
 
-    // Saved Ideas (flat hairline-divided rows)
+    // Saved Ideas (rounded bordered item cards)
     if !letter.ideas.is_empty() {
         let mut ideas_col =
             col()
                 .key("letter-ideas-section")
                 .w_full()
-                .gap(4.0)
+                .gap(10.0)
                 .child(render_letter_subhead(
                     &tr_or(locale, "Ideas noted", "记下的灵感"),
                     assets.map(|r| assets::desk_icon_el(r, DeskIcon::Idea, 17.0)),
                     theme,
                     ui_locale,
                 ));
-        let total = letter.ideas.len();
-        for (idx, idea) in letter.ideas.iter().enumerate() {
-            let mut i_row = row()
+        for idea in &letter.ideas {
+            let i_row = row()
                 .w_full()
                 .min_w(0.0)
-                .gap(8.0)
-                .py(7.0)
+                .gap(10.0)
                 .child(text("•").font(theme.font_body_strong()).color(theme.accent))
                 .child(
                     text(idea)
@@ -716,41 +716,36 @@ fn render_letter_sheet(
                         .min_w(0.0)
                         .wrap(),
                 );
-            if idx + 1 < total {
-                i_row = i_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-            }
-            ideas_col = ideas_col.child(i_row);
+            ideas_col = ideas_col.child(letter_item_card(theme, reduced_motion).child(i_row));
         }
         body = body.child(ideas_col);
     }
 
-    // Looking ahead (`letter.next`, flat hairline-divided rows)
+    // Looking ahead (`letter.next`, rounded bordered item cards)
     if !letter.next.items.is_empty() {
         let mut next_col =
             col()
                 .key("letter-next-section")
                 .w_full()
-                .gap(4.0)
+                .gap(10.0)
                 .child(render_letter_subhead(
                     &tr_or(locale, "Looking ahead", "下周预告"),
                     assets.map(|r| assets::desk_icon_el(r, DeskIcon::Schedule, 17.0)),
                     theme,
                     ui_locale,
                 ));
-        let total = letter.next.items.len();
-        for (idx, item) in letter.next.items.iter().enumerate() {
+        for item in &letter.next.items {
             let time_lbl = tr(locale, &item.time_label);
             let when = if time_lbl.trim().is_empty() {
                 item.day_text.clone()
             } else {
                 format!("{} · {time_lbl}", item.day_text)
             };
-            let mut row_el = row()
+            let row_el = row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(10.0)
-                .py(8.0)
+                .gap(12.0)
                 .child(
                     text(&item.title)
                         .font(theme.font_body())
@@ -760,10 +755,7 @@ fn render_letter_sheet(
                         .wrap(),
                 )
                 .child(text(when).font(theme.font_caption()).color(theme.muted));
-            if idx + 1 < total {
-                row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-            }
-            next_col = next_col.child(row_el);
+            next_col = next_col.child(letter_item_card(theme, reduced_motion).child(row_el));
         }
         body = body.child(next_col);
     }
@@ -806,10 +798,31 @@ fn render_letter_sheet(
 
     SurfaceCard::new(theme)
         .key("weekly-letter-card")
-        .padding(if is_desktop { 24.0 } else { 16.0 })
+        .padding(if is_desktop { 28.0 } else { 18.0 })
         .elevated(true)
         .build_with(body)
         .w_full()
+}
+
+fn letter_item_card(theme: &Theme, reduced_motion: bool) -> El {
+    let mut card = el()
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .fill(theme.surface)
+        .border(if theme.is_pixel() { theme.pixel_unit } else { 1.0 }, theme.line)
+        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+    if reduced_motion {
+        card = card
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        card = card
+            .hover_brightness(1.02)
+            .hover_scale(1.008)
+            .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING);
+    }
+    card
 }
 
 fn render_letter_subhead(title: &str, icon: Option<El>, theme: &Theme, ui_locale: UiLocale) -> El {

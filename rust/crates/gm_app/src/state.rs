@@ -1075,6 +1075,18 @@ pub struct GoodMorningAppState {
     pub host_visible: bool,
     pub route: AppRoute,
     pub transition_dir: SlideDirection,
+    /// Smoothly animated local rect `[x, y, w, h]` of the floating active pill behind the
+    /// desktop navigation bar (`Morning · Evening · Schedule · Secretary · Letters · About me`).
+    pub nav_pill_rect: rune::Live<[f32; 4]>,
+    /// Whether [`Self::nav_pill_rect`] has been initialized from a real layout measurement yet
+    /// so the first frame snaps cleanly without gliding in from `[0, 0, 0, 0]`.
+    pub nav_pill_ready: Cell<bool>,
+    /// Route index (`0..6`) last applied to [`Self::nav_pill_rect`].
+    nav_pill_route_idx: Cell<Option<usize>>,
+    /// Cached window-space `[x, y, w, h]` of `gm-desktop-nav-pills`.
+    nav_bar_rect: Cell<Option<[f32; 4]>>,
+    /// Cached window-space `[x, y, w, h]` of each desktop nav tab indexed by `route_order` (`0..6`).
+    nav_tab_rects: Cell<[Option<[f32; 4]>; 6]>,
     /// `true` while the user is actively completing first-time setup in `/chat?mode=initialize`
     /// so mid-setup bootstrap refreshes do not kick them back to the Initialize welcome card.
     pub initialize_chat_active: bool,
@@ -1194,6 +1206,11 @@ impl GoodMorningAppState {
             host_visible: true,
             route,
             transition_dir: SlideDirection::None,
+            nav_pill_rect: rune::Live::new([0.0; 4]),
+            nav_pill_ready: Cell::new(false),
+            nav_pill_route_idx: Cell::new(None),
+            nav_bar_rect: Cell::new(None),
+            nav_tab_rects: Cell::new([None; 6]),
             initialize_chat_active: false,
             morning,
             evening,
@@ -1673,6 +1690,62 @@ impl GoodMorningAppState {
     // Navigation & Live Appearance / Language / Temperature Updates
     // -----------------------------------------------------------------------
 
+    fn sync_nav_pill_rect(&self, force_snap: bool) {
+        let Some(bar) = self.nav_bar_rect.get() else {
+            return;
+        };
+        let Some(idx) = active_nav_index(self.route) else {
+            return;
+        };
+        let Some(tab) = self.nav_tab_rects.get()[idx] else {
+            return;
+        };
+        let local = [tab[0] - bar[0], tab[1] - bar[1], tab[2], tab[3]];
+        if local[2] <= 0.0 || local[3] <= 0.0 {
+            return;
+        }
+        let was_ready = self.nav_pill_ready.get();
+        let route_changed = self.nav_pill_route_idx.get() != Some(idx);
+        self.nav_pill_route_idx.set(Some(idx));
+        self.nav_pill_ready.set(true);
+        if force_snap || !was_ready || !route_changed {
+            self.nav_pill_rect.snap(local);
+        } else {
+            self.nav_pill_rect.set(local);
+        }
+    }
+
+    /// Records the window-space rect of the desktop nav pill container (`gm-desktop-nav-pills`).
+    /// Returns `true` if the pill was already initialized (so callers can mark `tx.live_only()`).
+    pub fn record_nav_bar_rect(&self, rect: [f32; 4], reduced_motion: bool) -> bool {
+        let was_ready = self.nav_pill_ready.get();
+        self.nav_bar_rect.set(Some(rect));
+        let _ = reduced_motion;
+        // Snap on container resize/relayout so the pill stays glued to the active tab.
+        self.sync_nav_pill_rect(true);
+        was_ready
+    }
+
+    /// Records the window-space rect of a desktop nav tab button and updates the gliding pill.
+    /// Returns `true` if the pill was already initialized (so callers can mark `tx.live_only()`).
+    pub fn record_nav_tab_rect(
+        &self,
+        route: AppRoute,
+        rect: [f32; 4],
+        reduced_motion: bool,
+    ) -> bool {
+        let was_ready = self.nav_pill_ready.get();
+        if let Some(idx) = active_nav_index(route) {
+            let mut rects = self.nav_tab_rects.get();
+            rects[idx] = Some(rect);
+            self.nav_tab_rects.set(rects);
+            if active_nav_index(self.route) == Some(idx) {
+                self.sync_nav_pill_rect(reduced_motion);
+            }
+        }
+        was_ready
+    }
+
     fn set_route_internal(&mut self, route: AppRoute) {
         if self.route != route {
             let prev_rank = route_order(self.route);
@@ -1685,6 +1758,7 @@ impl GoodMorningAppState {
                 SlideDirection::Up
             };
             self.route = route;
+            self.sync_nav_pill_rect(self.effective_reduced_motion());
         }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
@@ -2991,12 +3065,17 @@ impl GoodMorningAppState {
         // - Once `initialized` becomes `true`, exit `AppRoute::Initialize` automatically.
         if !resp.initialized {
             if !self.is_offline_route() && !self.initialize_chat_active {
+                let changed = self.route != AppRoute::Initialize;
                 self.route = AppRoute::Initialize;
+                if changed {
+                    self.sync_nav_pill_rect(true);
+                }
             }
         } else {
             self.initialize_chat_active = false;
             if self.route == AppRoute::Initialize {
                 self.route = AppRoute::Morning;
+                self.sync_nav_pill_rect(true);
             }
         }
 
@@ -3059,7 +3138,11 @@ impl GoodMorningAppState {
         next.set_secretary(sec_name, avatar);
         *self.offline_for_mut(kind) = next;
         self.requested_offline_edition = Some(kind);
+        let route_changed = self.route != AppRoute::Offline(kind);
         self.route = AppRoute::Offline(kind);
+        if route_changed {
+            self.sync_nav_pill_rect(true);
+        }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
         self.chat.quick_chat_open = false;
@@ -3289,6 +3372,10 @@ const fn route_order(route: AppRoute) -> u8 {
         AppRoute::Letters => 4,
         AppRoute::AboutMe => 5,
     }
+}
+
+const fn active_nav_index(route: AppRoute) -> Option<usize> {
+    Some(route_order(route) as usize)
 }
 
 #[cfg(test)]

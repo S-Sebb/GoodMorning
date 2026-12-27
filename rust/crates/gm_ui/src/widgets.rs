@@ -518,6 +518,8 @@ impl<'a> TactileButton<'a> {
                     .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
             } else {
                 btn = btn
+                    .hover_scale(1.015)
+                    .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING)
                     .press_offset(0.0, 2.0)
                     .press_motion(motion::PRESS_DOWN, motion::SNAP);
             }
@@ -3380,7 +3382,7 @@ impl<'a> EditorialSectionHeader<'a> {
     }
 
     /// Uses phone-sized heading (`22pt`) and tighter bottom spacing when `true`; desktop editorial
-    /// scale (`29pt` serif heading + `24pt` icon + `16pt` rule breathing room) when `false`.
+    /// scale (`29pt` serif heading + `26pt` icon + `16pt` rule breathing room) when `false`.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -3390,7 +3392,7 @@ impl<'a> EditorialSectionHeader<'a> {
         let t = self.theme;
         let _ = (self.number, self.icon_tint);
         let title_size = if self.compact { 22.0 } else { 29.0 };
-        let desk_sz = if self.compact { 20.0 } else { 24.0 };
+        let desk_sz = if self.compact { 22.0 } else { 26.0 };
         let gen_sz = if self.compact { 22.0 } else { 26.0 };
 
         let mut title_block = col().grow(1.0).min_w(0.0).gap(2.0).child(
@@ -3406,7 +3408,8 @@ impl<'a> EditorialSectionHeader<'a> {
         let mut top_row = row()
             .w_full()
             .items_center()
-            .gap(if self.compact { 10.0 } else { 12.0 });
+            .gap(if self.compact { 10.0 } else { 14.0 })
+            .pb(if self.compact { 10.0 } else { 16.0 });
         if let Some(ic) = self.icon {
             let icon_inner = match ic {
                 SectionHeaderIcon::Desk(img) => el()
@@ -3427,10 +3430,7 @@ impl<'a> EditorialSectionHeader<'a> {
         }
         top_row = top_row.child(title_block);
 
-        let mut header = col()
-            .w_full()
-            .gap(if self.compact { 12.0 } else { 16.0 })
-            .child(top_row);
+        let mut header = col().w_full().child(top_row);
         if self.show_rule {
             header = header.child(
                 el().key("sec-rule")

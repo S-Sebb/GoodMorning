@@ -256,7 +256,8 @@ pub fn schedule_view_with_chrome<S: 'static>(
                     content_inner_w,
                     reduced_motion,
                     lens.clone(),
-                ),
+                )
+                .transition(motion::inline_reveal(reduced_motion)),
                 ScheduleMode::Day => build_day_view(
                     state,
                     sched,
@@ -269,7 +270,8 @@ pub fn schedule_view_with_chrome<S: 'static>(
                     content_inner_w,
                     reduced_motion,
                     lens.clone(),
-                ),
+                )
+                .transition(motion::inline_reveal(reduced_motion)),
             },
         }
     };
@@ -1842,8 +1844,23 @@ fn build_week_event_card<S: 'static>(
                 }
             });
         if reduced_motion {
-            card = card.instant_changes();
+            card = card
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            card = card
+                .hover_scale(1.012)
+                .hover_motion(motion::SNAP, motion::SNAP);
         }
+    } else if reduced_motion {
+        card = card
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    } else {
+        card = card
+            .hover_scale(1.012)
+            .hover_brightness(1.02)
+            .hover_motion(motion::SNAP, motion::SNAP);
     }
 
     card
@@ -2236,6 +2253,7 @@ fn build_day_events_panel<S: 'static>(
                 core_locale,
                 ui_locale,
                 tr,
+                reduced_motion,
             ));
         }
 
@@ -2277,6 +2295,7 @@ fn build_day_events_panel<S: 'static>(
                 core_locale,
                 ui_locale,
                 tr,
+                reduced_motion,
             ));
         }
         content = content.child(tbc_section);
@@ -2338,6 +2357,7 @@ fn build_day_event_card(
     core_locale: CoreLocale,
     ui_locale: UiLocale,
     tr: &Translator,
+    reduced_motion: bool,
 ) -> El {
     let is_now = ev.state == "now";
     let is_past = ev.state == "past";
@@ -2513,7 +2533,7 @@ fn build_day_event_card(
     inner = inner.child(body_col);
 
     let key = format!("day-event-{date}-{}", ev.id);
-    match t.style {
+    let card = match t.style {
         StyleKind::Soft => {
             let mut card = el()
                 .key(key)
@@ -2545,6 +2565,14 @@ fn build_day_event_card(
             is_now,
         )
         .child(inner),
+    };
+    if reduced_motion {
+        card.instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+    } else {
+        card.hover_scale(1.012)
+            .hover_brightness(1.02)
+            .hover_motion(motion::SNAP, motion::SNAP)
     }
 }
 

@@ -13,6 +13,7 @@
 use gm_core::appearance::Locale;
 use gm_core::secondary::{AboutMeResponse, HolidayRegionChoice};
 use gm_ui::assets::{self, AssetRegistry, DeskIcon};
+use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton,
@@ -43,18 +44,18 @@ pub fn about_me_view(
     let mut page = col()
         .key("about-me-page")
         .w_full()
-        .max_w(1180.0)
+        .max_w(1360.0)
         .min_w(0.0)
         .px(pad_x)
-        .pt(if is_desktop { 14.0 } else { 10.0 })
+        .pt(if is_desktop { 16.0 } else { 10.0 })
         .pb(136.0)
-        .gap(if is_desktop { 18.0 } else { 12.0 });
+        .gap(if is_desktop { 24.0 } else { 14.0 });
 
     if state.about_me.loading && state.about_me.data.is_none() {
         page = page.child(
             SurfaceCard::new(theme)
                 .key("about-me-loading")
-                .padding(24.0)
+                .padding(if is_desktop { 28.0 } else { 20.0 })
                 .build_with(LoadingSkeleton::new("about-me-skel", 6, theme).build()),
         );
     } else if let Some(data) = state.about_me.data.as_ref() {
@@ -67,7 +68,7 @@ pub fn about_me_view(
             page = page.child(
                 SurfaceCard::new(theme)
                     .key("about-me-readonly-note")
-                    .padding(14.0)
+                    .padding(if is_desktop { 18.0 } else { 14.0 })
                     .accent_bar(theme.warning)
                     .build_with(
                         text(tr_or(
@@ -499,29 +500,32 @@ fn render_profile_card(
         ),
     ];
 
-    let mut content = col().w_full().min_w(0.0).gap(12.0).child(
-        EditorialSectionHeader::new(
-            "",
-            &tr_or(locale, "Profile", "个人资料"),
-            icon,
-            theme,
-            ui_locale,
-        )
-        .show_rule(is_desktop)
-        .tint(theme.section_tints.weather)
-        .build(),
-    );
+    let mut content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_desktop { 20.0 } else { 14.0 })
+        .child(
+            EditorialSectionHeader::new(
+                "",
+                &tr_or(locale, "Profile", "个人资料"),
+                icon,
+                theme,
+                ui_locale,
+            )
+            .show_rule(is_desktop)
+            .tint(theme.section_tints.weather)
+            .build(),
+        );
 
     for (group_title, rows) in groups {
-        let total_rows = rows.len();
-        let mut group_col = col().w_full().min_w(0.0).child(
+        let mut group_col = col().w_full().min_w(0.0).gap(10.0).child(
             el().pt(4.0).pb(2.0).child(
                 text(group_title)
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             ),
         );
-        for (idx, (field_id, label, value, multiline)) in rows.into_iter().enumerate() {
+        for (field_id, label, value, multiline) in rows {
             let is_location = field_id == "location";
             let field_def = data.fields.iter().find(|f| f.field == field_id);
             let editable = !is_location && !data.readonly && field_def.is_none_or(|f| f.editable);
@@ -540,7 +544,6 @@ fn render_profile_card(
                 multiline,
                 max_len,
                 false,
-                idx + 1 < total_rows,
                 data,
                 state,
                 theme,
@@ -555,7 +558,7 @@ fn render_profile_card(
 
     SurfaceCard::new(theme)
         .key("about-profile-card")
-        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .padding(if is_desktop { 28.0 } else { 16.0 })
         .elevated(true)
         .build_with(content)
         .w_full()
@@ -571,7 +574,6 @@ fn render_editable_field_row(
     multiline: bool,
     max_length: Option<usize>,
     requires_revision: bool,
-    show_divider: bool,
     data: &AboutMeResponse,
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -591,17 +593,22 @@ fn render_editable_field_row(
         .key(format!("about-row-{field_id}"))
         .w_full()
         .min_w(0.0)
-        .px(if is_editing { 12.0 } else { 4.0 })
-        .py(if is_editing { 12.0 } else { 11.0 })
-        .gap(8.0);
-    if is_editing {
-        container = container
-            .fill(theme.wash.alpha(0.55))
-            .border(1.0, theme.line)
-            .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
-    } else if show_divider {
-        container = container.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
-    }
+        .padding(16.0)
+        .gap(8.0)
+        .fill(if is_editing {
+            theme.wash.alpha(0.55)
+        } else {
+            theme.surface
+        })
+        .border(
+            if theme.is_pixel() {
+                theme.pixel_unit
+            } else {
+                1.0
+            },
+            theme.line,
+        )
+        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
 
     if is_editing && let Some(edit) = state.about_me.active_edit.as_ref() {
         let pending = matches!(edit.status, AboutMeFieldStatus::Pending);
@@ -809,6 +816,7 @@ fn render_editable_field_row(
             let raw = raw_value.to_string();
             let f_id_a = f_id.clone();
             let raw_a = raw.clone();
+            container = apply_hover_lift(container, reduced_motion);
             let row_btn = el()
                 .key(format!("about-edit-{field_id}"))
                 .role("button")
@@ -845,6 +853,7 @@ fn render_editable_field_row(
                 .child(inner_content);
             container = container.child(row_btn);
         } else if is_location {
+            container = apply_hover_lift(container, reduced_motion);
             let row_btn = el()
                 .key(format!("about-loc-{field_id}"))
                 .role("button")
@@ -966,23 +975,26 @@ fn render_memory_card(
 ) -> El {
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Idea)));
 
-    let mut content = col().w_full().min_w(0.0).gap(12.0).child(
-        EditorialSectionHeader::new(
-            "",
-            &tr_or(locale, "Memory & projects", "秘书记忆与项目"),
-            icon,
-            theme,
-            ui_locale,
-        )
-        .show_rule(is_desktop)
-        .tint(theme.section_tints.attention)
-        .build(),
-    );
+    let mut content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_desktop { 20.0 } else { 14.0 })
+        .child(
+            EditorialSectionHeader::new(
+                "",
+                &tr_or(locale, "Memory & projects", "秘书记忆与项目"),
+                icon,
+                theme,
+                ui_locale,
+            )
+            .show_rule(is_desktop)
+            .tint(theme.section_tints.attention)
+            .build(),
+        );
 
     if !data.memory.parts.is_empty() {
-        let total_parts = data.memory.parts.len();
-        let mut parts_col = col().w_full().min_w(0.0);
-        for (idx, part) in data.memory.parts.iter().enumerate() {
+        let mut parts_col = col().w_full().min_w(0.0).gap(10.0);
+        for part in &data.memory.parts {
             parts_col = parts_col.child(render_editable_field_row(
                 &part.field,
                 &tr(locale, &part.label),
@@ -992,7 +1004,6 @@ fn render_memory_card(
                 true,
                 Some(data.memory.max_note_length),
                 true,
-                idx + 1 < total_parts,
                 data,
                 state,
                 theme,
@@ -1006,15 +1017,14 @@ fn render_memory_card(
     }
 
     if !data.memory.projects.is_empty() {
-        let mut proj_col = col().w_full().min_w(0.0).child(
+        let mut proj_col = col().w_full().min_w(0.0).gap(10.0).child(
             el().pt(4.0).pb(2.0).child(
                 text(tr_or(locale, "ACTIVE PROJECTS", "进行中的项目"))
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             ),
         );
-        let total = data.memory.projects.len();
-        for (idx, proj) in data.memory.projects.iter().enumerate() {
+        for proj in &data.memory.projects {
             let todo_lbl = match locale {
                 Locale::En => format!("{} open", proj.open_todos),
                 Locale::ZhCn => format!("{} 项待办", proj.open_todos),
@@ -1038,7 +1048,25 @@ fn render_memory_card(
                         .wrap(),
                 )
                 .child(text(meta).font(theme.font_caption()).color(theme.muted));
-            let mut p_row = col().w_full().min_w(0.0).py(9.0).gap(3.0).child(p_head);
+            let mut p_row = apply_hover_lift(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(16.0)
+                    .gap(4.0)
+                    .fill(theme.surface)
+                    .border(
+                        if theme.is_pixel() {
+                            theme.pixel_unit
+                        } else {
+                            1.0
+                        },
+                        theme.line,
+                    )
+                    .radius(if theme.is_pixel() { 0.0 } else { 12.0 }),
+                reduced_motion,
+            )
+            .child(p_head);
             if !proj.note.trim().is_empty() {
                 p_row = p_row.child(
                     text(&proj.note)
@@ -1047,9 +1075,6 @@ fn render_memory_card(
                         .wrap(),
                 );
             }
-            if idx + 1 < total {
-                p_row = p_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-            }
             proj_col = proj_col.child(p_row);
         }
         content = content.child(proj_col);
@@ -1057,7 +1082,7 @@ fn render_memory_card(
 
     SurfaceCard::new(theme)
         .key("about-memory-card")
-        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .padding(if is_desktop { 28.0 } else { 16.0 })
         .elevated(true)
         .build_with(content)
         .w_full()
@@ -1076,20 +1101,24 @@ fn render_news_and_extras_card(
 ) -> El {
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Tag)));
 
-    let mut content = col().w_full().min_w(0.0).gap(12.0).child(
-        EditorialSectionHeader::new(
-            "",
-            &tr_or(locale, "News & briefing extras", "新闻与简报拓展"),
-            icon,
-            theme,
-            ui_locale,
-        )
-        .show_rule(is_desktop)
-        .tint(theme.section_tints.news)
-        .build(),
-    );
+    let mut content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_desktop { 20.0 } else { 14.0 })
+        .child(
+            EditorialSectionHeader::new(
+                "",
+                &tr_or(locale, "News & briefing extras", "新闻与简报拓展"),
+                icon,
+                theme,
+                ui_locale,
+            )
+            .show_rule(is_desktop)
+            .tint(theme.section_tints.news)
+            .build(),
+        );
 
-    // News countries as clean flat row (no redundant pill wall)
+    // News countries as clean bordered card
     let news_summary = if data.news.countries.is_empty() {
         tr_or(locale, "None selected", "未选择")
     } else {
@@ -1100,10 +1129,18 @@ fn render_news_and_extras_card(
             .w_full()
             .min_w(0.0)
             .items_center()
-            .gap(10.0)
-            .px(4.0)
-            .py(8.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55))
+            .gap(12.0)
+            .padding(16.0)
+            .fill(theme.surface)
+            .border(
+                if theme.is_pixel() {
+                    theme.pixel_unit
+                } else {
+                    1.0
+                },
+                theme.line,
+            )
+            .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
             .child(
                 text(tr_or(locale, "News regions", "新闻国家/地区"))
                     .font(theme.font_body())
@@ -1198,20 +1235,28 @@ fn render_news_and_extras_card(
         ),
     ];
 
-    let mut toggles_col = col().w_full().min_w(0.0);
-    let total_extras = extra_rows.len();
-    for (idx, (field, title, sub, enabled, ic)) in extra_rows.into_iter().enumerate() {
-        let mut r = row()
-            .key(format!("about-extra-{field}"))
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .gap(10.0)
-            .px(4.0)
-            .py(11.0);
-        if idx + 1 < total_extras {
-            r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
-        }
+    let mut toggles_col = col().w_full().min_w(0.0).gap(10.0);
+    for (field, title, sub, enabled, ic) in extra_rows {
+        let mut r = apply_hover_lift(
+            row()
+                .key(format!("about-extra-{field}"))
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(12.0)
+                .padding(16.0)
+                .fill(theme.surface)
+                .border(
+                    if theme.is_pixel() {
+                        theme.pixel_unit
+                    } else {
+                        1.0
+                    },
+                    theme.line,
+                )
+                .radius(if theme.is_pixel() { 0.0 } else { 12.0 }),
+            reduced_motion,
+        );
         if let Some(icon_el) = ic {
             r = r.child(icon_el);
         }
@@ -1283,7 +1328,7 @@ fn render_news_and_extras_card(
 
     SurfaceCard::new(theme)
         .key("about-extras-card")
-        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .padding(if is_desktop { 28.0 } else { 16.0 })
         .elevated(true)
         .build_with(content)
         .w_full()
@@ -1303,20 +1348,24 @@ fn render_calendar_card(
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Schedule)));
 
     let cal = &data.calendar;
-    let mut content = col().w_full().min_w(0.0).gap(10.0).child(
-        EditorialSectionHeader::new(
-            "",
-            &tr_or(locale, "Calendar & holidays", "日历与节假日"),
-            icon,
-            theme,
-            ui_locale,
-        )
-        .show_rule(is_desktop)
-        .tint(theme.section_tints.schedule)
-        .build(),
-    );
+    let mut content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_desktop { 20.0 } else { 14.0 })
+        .child(
+            EditorialSectionHeader::new(
+                "",
+                &tr_or(locale, "Calendar & holidays", "日历与节假日"),
+                icon,
+                theme,
+                ui_locale,
+            )
+            .show_rule(is_desktop)
+            .tint(theme.section_tints.schedule)
+            .build(),
+        );
 
-    // Calendar linked status (flat hairline row, no nested border or badge pill)
+    // Calendar linked status card
     let linked_lbl = if cal.linked {
         tr_or(locale, "Linked", "已连接")
     } else {
@@ -1326,10 +1375,18 @@ fn render_calendar_card(
         row()
             .w_full()
             .items_center()
-            .gap(10.0)
-            .px(4.0)
-            .py(10.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55))
+            .gap(12.0)
+            .padding(16.0)
+            .fill(theme.surface)
+            .border(
+                if theme.is_pixel() {
+                    theme.pixel_unit
+                } else {
+                    1.0
+                },
+                theme.line,
+            )
+            .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
             .child(
                 text(tr_or(locale, "External calendar", "外部日历同步"))
                     .font(theme.font_body())
@@ -1348,14 +1405,28 @@ fn render_calendar_card(
             ),
     );
 
-    // Holiday countries / regions display or inline editor (flat inside outer card)
+    // Holiday countries / regions display or inline editor card
     let editing_holidays = state
         .about_me
         .active_edit
         .as_ref()
         .is_some_and(|e| e.field == "holiday_countries");
 
-    let mut hol_box = col().w_full().min_w(0.0).px(4.0).py(8.0).gap(8.0);
+    let mut hol_box = col()
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(10.0)
+        .fill(theme.surface)
+        .border(
+            if theme.is_pixel() {
+                theme.pixel_unit
+            } else {
+                1.0
+            },
+            theme.line,
+        )
+        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
 
     let mut hol_head = row().w_full().items_center().gap(8.0).child(
         text(tr_or(locale, "Public holidays", "法定节假日地区"))
@@ -1480,10 +1551,21 @@ fn render_calendar_card(
 
     SurfaceCard::new(theme)
         .key("about-calendar-card")
-        .padding(if is_desktop { 22.0 } else { 16.0 })
+        .padding(if is_desktop { 28.0 } else { 16.0 })
         .elevated(true)
         .build_with(content)
         .w_full()
+}
+
+fn apply_hover_lift(el: El, reduced_motion: bool) -> El {
+    if reduced_motion {
+        el.instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+    } else {
+        el.hover_brightness(1.02)
+            .hover_scale(1.008)
+            .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING)
+    }
 }
 
 fn format_holiday_region(region: &HolidayRegionChoice, locale: Locale) -> String {

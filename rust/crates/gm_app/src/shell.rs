@@ -82,7 +82,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     let enter_anim = if skip_route_anim {
         rune::Anim::INSTANT
     } else {
-        rune::Anim::from(motion::ENTER_TWEEN)
+        rune::Anim::from(rune::Spring::new(0.30, 0.0))
     };
     let mut route_slot = col()
         .key(route_key)
@@ -114,13 +114,13 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     );
     let mut root = el()
         .key("gm-app-root")
-        .instant_changes()
-        .motion(rune::Spring::NONE)
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(theme.canvas)
+        .fill(theme.canvas);
+    root = root.instant_changes().motion(rune::Spring::NONE);
+    root = root
         .child(
             SceneBackdrop::new(&theme, assets)
                 .briefing_sky(is_briefing_route)
@@ -964,10 +964,50 @@ fn render_desktop_nav_pills(
         ]
     };
 
+    let pill_ready = state.nav_pill_ready.get();
+    let active_in_bar = routes
+        .iter()
+        .any(|&t| state.route == t || (t == AppRoute::Chat && state.route == AppRoute::Initialize));
+
     let mut bar = row()
         .key("gm-desktop-nav-pills")
         .items_center()
-        .gap(if show_secondary_in_bar { 6.0 } else { 4.0 });
+        .gap(if show_secondary_in_bar { 6.0 } else { 4.0 })
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            let rm = s.effective_reduced_motion();
+            if s.record_nav_bar_rect(rect, rm) {
+                tx.live_only();
+            }
+        });
+
+    if pill_ready && active_in_bar {
+        let mut pill = el()
+            .key("gm-desktop-nav-active-pill")
+            .a11y_hidden()
+            .absolute(0.0, 0.0);
+        pill = if reduced_motion {
+            pill.live_rect(&state.nav_pill_rect)
+        } else {
+            pill.live_rect(state.nav_pill_rect.smooth(motion::NAV_GLIDE))
+        };
+        let framed_pill = match theme.style {
+            StyleKind::Soft => pill
+                .fill(theme.key)
+                .radius(999.0)
+                .box_shadow(theme.button_shadow(false)),
+            StyleKind::Pixel => attach_notched_frame(
+                pill,
+                theme.key,
+                theme.key_high,
+                theme.key_low,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                true,
+            ),
+        };
+        bar = bar.child(framed_pill);
+    }
 
     for &target in routes {
         let active = state.route == target
@@ -980,6 +1020,7 @@ fn render_desktop_nav_pills(
             &label,
             icon,
             active,
+            pill_ready && active_in_bar,
             theme,
             ui_locale,
             reduced_motion,
@@ -998,6 +1039,7 @@ fn render_desktop_nav_pill(
     label: &str,
     icon: Option<El>,
     active: bool,
+    glide_active: bool,
     theme: &Theme,
     ui_locale: UiLocale,
     reduced_motion: bool,
@@ -1008,7 +1050,11 @@ fn render_desktop_nav_pill(
     if let Some(ic) = icon {
         inner = inner.child(ic);
     }
-    inner = inner.child(text(label).font(theme.font_label(ui_locale)).color(ink));
+    let mut label_el = text(label).font(theme.font_label(ui_locale)).color(ink);
+    if active && glide_active && !reduced_motion {
+        label_el = label_el.animated_changes().motion(motion::NAV_GLIDE);
+    }
+    inner = inner.child(label_el);
 
     let mut base = el()
         .key(key)
@@ -1022,7 +1068,13 @@ fn render_desktop_nav_pill(
         .cursor(Cursor::Pointer)
         .hover_brightness(if active { 1.04 } else { 1.06 })
         .press_brightness(0.94)
-        .focus_ring(2.0, 2.0, theme.focus_ring);
+        .focus_ring(2.0, 2.0, theme.focus_ring)
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            let rm = s.effective_reduced_motion();
+            if s.record_nav_tab_rect(target, rect, rm) {
+                tx.live_only();
+            }
+        });
 
     if reduced_motion {
         base = base
@@ -1034,14 +1086,19 @@ fn render_desktop_nav_pill(
             .animated_changes()
             .motion(motion::SWITCH)
             .hover_scale(1.02)
-            .hover_motion(motion::SNAP, motion::SNAP)
+            .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING)
             .press_offset(0.0, 1.5)
             .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
 
-    let styled = match (theme.style, active) {
+    // Uniform horizontal padding across active/inactive tabs prevents sibling jitter while the
+    // floating dark pill glides between tabs. When `glide_active` is true, the floating pill
+    // behind the tabs owns the active fill/shadow; before the first layout measurement arrives,
+    // keep the static active fill so there is zero flash.
+    let show_static_active = active && !glide_active;
+    let styled = match (theme.style, show_static_active) {
         (StyleKind::Soft, true) => base
-            .px(16.0)
+            .px(14.0)
             .py(8.0)
             .fill(theme.key)
             .radius(theme.pill_radius)
@@ -1050,10 +1107,14 @@ fn render_desktop_nav_pill(
             .px(14.0)
             .py(8.0)
             .fill(Color::TRANSPARENT)
-            .hover_fill(theme.surface.alpha(0.55))
+            .hover_fill(if active {
+                Color::TRANSPARENT
+            } else {
+                theme.surface.alpha(0.55)
+            })
             .radius(theme.pill_radius),
         (StyleKind::Pixel, true) => attach_notched_frame(
-            base.px(14.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
+            base.px(12.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
             theme.key,
             theme.key_high,
             theme.key_low,
@@ -1062,6 +1123,10 @@ fn render_desktop_nav_pill(
             theme.pixel_unit,
             true,
         ),
+        (StyleKind::Pixel, false) if active && glide_active => base
+            .px(12.0 + theme.pixel_unit)
+            .py(7.0 + theme.pixel_unit)
+            .fill(Color::TRANSPARENT),
         (StyleKind::Pixel, false) => attach_notched_frame(
             base.px(12.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
             theme.button_fill.alpha(0.88),
@@ -1467,6 +1532,7 @@ fn render_offline_edition_pills(
             &label,
             icon,
             current == route,
+            false,
             theme,
             ui_locale,
             reduced_motion,

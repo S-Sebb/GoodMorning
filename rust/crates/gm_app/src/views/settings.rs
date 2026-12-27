@@ -96,10 +96,24 @@ pub fn settings_modal(
         ),
     };
 
+    let tab_slot = {
+        let mut slot = col()
+            .key(format!("settings-tab-panel-{}", active_tab.key_suffix()))
+            .w_full()
+            .min_w(0.0);
+        if !reduced_motion {
+            slot = slot
+                .animated_changes()
+                .transition(motion::inline_reveal(reduced_motion))
+                .transition_motion(rune::Anim::from(motion::ENTER_TWEEN), rune::Anim::INSTANT);
+        }
+        slot.child(tab_body.mount_whole().instant_changes())
+    };
+
     let scroll = ThemedScrollPane::new("settings-modal-scroll", theme)
         .max_h(body_max_h)
         .edge_fade(16.0)
-        .build(tab_body);
+        .build(tab_slot);
 
     let sheet_body = col()
         .key("settings-modal-shell")
@@ -719,7 +733,7 @@ fn render_mini_page_swatch(
     } else {
         base = base
             .hover_scale(1.02)
-            .hover_motion(motion::SNAP, motion::SNAP)
+            .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING)
             .press_offset(0.0, 1.5)
             .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
@@ -807,7 +821,7 @@ fn render_widget_theme_section(
             } else {
                 btn = btn
                     .hover_scale(1.015)
-                    .hover_motion(motion::SNAP, motion::SNAP)
+                    .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING)
                     .press_offset(0.0, 1.0)
                     .press_motion(motion::PRESS_DOWN, motion::SNAP);
             }
