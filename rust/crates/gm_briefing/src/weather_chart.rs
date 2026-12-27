@@ -10,7 +10,8 @@
 use gm_core::appearance::Locale;
 use gm_core::briefing::{OutlookBlock, WeatherBlock, WeatherCard, WeatherHourly, WeatherSource};
 use gm_core::format::{
-    TemperatureUnit, celsius_to_fahrenheit, compute_weather_y_scale, normalize_weather_y,
+    TemperatureUnit, celsius_to_fahrenheit, compute_weather_y_scale, format_temperature,
+    normalize_weather_y,
 };
 use gm_ui::motion;
 use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme, WeatherTileKind};
@@ -728,11 +729,10 @@ fn format_weather_sub(kind: &str, raw: &str, unit: TemperatureUnit, locale: Loca
 }
 
 fn format_outlook_celsius_token(temp_c: f64, unit: TemperatureUnit) -> String {
-    let clean = if !temp_c.is_finite() || temp_c == 0.0 {
-        0.0
-    } else {
-        temp_c
-    };
+    if !temp_c.is_finite() {
+        return format_temperature(temp_c, unit);
+    }
+    let clean = if temp_c == 0.0 { 0.0 } else { temp_c };
     match unit {
         TemperatureUnit::Celsius => format!("{}°", clean.round_ties_even() as i32),
         TemperatureUnit::Fahrenheit => format!("{clean}°"),
@@ -2043,6 +2043,18 @@ mod tests {
             .as_deref(),
             Some("69° / 51°")
         );
+    }
+
+    #[test]
+    fn evening_weather_outlook_non_finite_matches_format_temperature() {
+        for raw in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for unit in [TemperatureUnit::Celsius, TemperatureUnit::Fahrenheit] {
+                let expected = super::format_temperature(raw, unit);
+                let token = super::format_outlook_celsius_token(raw, unit);
+                assert_eq!(token, expected);
+                assert_eq!(convert_degree_copy(&token, unit), expected);
+            }
+        }
     }
 
     #[test]
