@@ -19,16 +19,17 @@
 
 use gm_core::appearance::{EditionKind, Locale};
 use gm_core::briefing::{
-    BriefingJob, BriefingSection, PreviewPlanItem, SectionLayoutHint, WeekDayChip,
+    BriefingBlock, BriefingJob, BriefingSection, PreviewPlanItem, SectionLayoutHint, WeekDayChip,
 };
 use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
 use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme, rgb_hex};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, DrawerSheet, EditorialSectionHeader, EmptyState, HeroSkyEmblem,
-    LoadingSkeleton, ProgressBar, QuickChatPill, SectionHeaderIcon, SpeechBubbleCard,
-    SpeechTailSide, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
-    attach_flat_notched_frame, attach_notched_frame, scene_backdrop, scenic_header_panel,
+    Badge, BadgeTone, ButtonKind, CommentaryNote, DrawerSheet, EditorialSectionHeader, EmptyState,
+    HeroSkyEmblem, LoadingSkeleton, ProgressBar, QuickChatPill, SectionHeaderIcon, SectionRailItem,
+    SectionScrollRail, SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton,
+    ThemedScrollPane, ToastBanner, attach_flat_notched_frame, attach_notched_frame,
+    scene_backdrop, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
@@ -36,9 +37,11 @@ use rune::{
     SurfaceFit, canvas_with, col, el, row, spacer, text,
 };
 
-use crate::blocks::{render_commentary_note, render_section_blocks};
+use crate::blocks::{render_section_blocks_inner, section_commentary_note};
 use crate::checkin::{render_checkin_card, render_job_form_card, render_permission_card};
-use crate::state::{BriefingAction, BriefingSource, BriefingViewState, tr, tr_args, tr_or};
+use crate::state::{
+    BriefingAction, BriefingSource, BriefingViewState, section_scope_key, tr, tr_args, tr_or,
+};
 use crate::weather_chart::WEATHER_GRID_BREAKPOINT;
 
 /// Breakpoint (logical points) separating 2-column desktop bento bands from 1-column mobile layout.
@@ -324,8 +327,9 @@ pub fn briefing_view_with_chrome<S: 'static>(
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let (vw, _vh) = cx.window_size();
+    let (vw, vh) = cx.window_size();
     let is_desktop = vw >= DESKTOP_BREAKPOINT;
+    let two_col = is_desktop && vw >= 1000.0;
     let wide_weather = vw >= WEATHER_GRID_BREAKPOINT;
     let reduced_motion = state
         .reduced_motion_override
@@ -336,8 +340,32 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let sections = state.sections();
-    let show_section_picker = sections.len() >= 2;
+    let bento_gap = if is_desktop { 20.0 } else { 14.0 };
+    let bento_plan = plan_bento_sections(sections, state, two_col, state.is_night(), bento_gap);
+    let ordered_sections = bento_plan.ordered();
+    let show_section_picker = ordered_sections.len() >= 2;
+    let show_rail = is_desktop && ordered_sections.len() >= 2;
     let is_offline = state.is_offline();
+    let picker_open = !is_desktop && state.section_picker_open && show_section_picker;
+
+    // Build and sync rail items for BOTH desktop and phone whenever `>= 2` sections exist so phone
+    // anchor pills, mobile section drawer, and `section_rail.jump_to` track active sections live
+    // without mounting the visible desktop rail on phones.
+    let rail_items = if ordered_sections.len() >= 2 {
+        let items = build_section_rail_items(
+            &ordered_sections,
+            state,
+            state.edition_kind(),
+            locale,
+            &theme,
+        );
+        state
+            .section_rail
+            .sync_items("briefing-scroll", "briefing-doc", &items);
+        items
+    } else {
+        Vec::new()
+    };
 
     // When embedded inside `gm_app` (`render_backdrop == false`), `GoodMorningAppState::sync_desk_animation`
     // is the single source of truth so opening Quick Chat over a scrolled-off briefing cannot desync playback.
@@ -352,23 +380,25 @@ pub fn briefing_view_with_chrome<S: 'static>(
     cx.focus_ring(2.0, 2.0, theme.focus_ring);
     cx.press_on_return();
 
-    // Main vertical document content inside scroll pane (v0.22 spacious editorial proportions!)
-    let page_pad = if vw >= 1200.0 {
+    // Reserve 48pt side padding whenever the right-edge SectionScrollRail shows (44pt + 4pt inset).
+    let page_pad = if show_rail || vw >= 1200.0 {
         48.0
     } else if is_desktop {
         32.0
     } else {
         16.0
     };
+    let doc_inner_w = (vw.min(1360.0) - page_pad * 2.0).max(240.0);
+
     let mut doc = col()
         .key("briefing-doc")
         .w_full()
         .max_w(1360.0)
         .min_w(0.0)
         .px(page_pad)
-        .pt(if is_desktop { 18.0 } else { 6.0 })
+        .pt(if is_desktop { 16.0 } else { 6.0 })
         .pb(if is_desktop { 24.0 } else { 14.0 })
-        .gap(if is_desktop { 22.0 } else { 12.0 });
+        .gap(if is_desktop { 20.0 } else { 12.0 });
 
     // 1. Offline Snapshot Read-Only Banner (zero mutating controls anywhere when offline!)
     if let BriefingSource::Offline(snap) = &state.source {
@@ -396,7 +426,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         );
     }
 
-    // 3. Floating `Saved` Day Tiles Strip ABOVE the Hero (online only; perched `Today` pill!)
+    // 3. Floating `Saved` Day Tiles Strip ABOVE the Hero (online only)
     let week_days = state.week_days();
     if !week_days.is_empty() && !is_offline {
         doc = doc.child(render_floating_day_tiles(
@@ -420,14 +450,14 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // On wasm32, only render the browser-native `<img>` APNG layer when NO overlay/drawer/modal
     // is covering the canvas and reduced-motion is off (since DOM `<img>` sits above `<canvas>`).
     let allow_web_apng =
-        show_floating_controls && !state.section_picker_open && !reduced_motion && !is_offline;
+        show_floating_controls && !picker_open && !reduced_motion && !is_offline;
 
     doc = doc.child(render_open_air_hero(
         state,
+        &ordered_sections,
         assets,
         &theme,
         is_desktop,
-        show_section_picker,
         waiting_room_shown,
         reduced_motion,
         allow_web_apng,
@@ -559,17 +589,17 @@ pub fn briefing_view_with_chrome<S: 'static>(
     }
 
     // 8. Editorial Briefing Sections Grid
-    if !sections.is_empty() {
+    if !ordered_sections.is_empty() {
         let is_progressive = matches!(state.source, BriefingSource::LivePreview(_));
-        let two_col = is_desktop && vw >= 1000.0;
         doc = doc.child(render_bento_sections(
-            sections,
+            &bento_plan,
             state,
             assets,
             &theme,
             is_desktop,
-            two_col,
             wide_weather,
+            doc_inner_w,
+            bento_gap,
             reduced_motion,
             is_progressive,
             lens.clone(),
@@ -577,22 +607,19 @@ pub fn briefing_view_with_chrome<S: 'static>(
         ));
     }
 
-    // 9. Warm Editorial Closing Sign-off (`CommentaryNote`)
+    // 9. Warm Editorial Closing Sign-off (`CommentaryNote` on page width, 20pt above & below)
     let closing = state.closing().trim();
     if !closing.is_empty() {
+        let mut closing_wrap = col().key("briefing-closing").w_full().min_w(0.0);
+        if !is_desktop {
+            closing_wrap = closing_wrap.py(8.0);
+        }
         doc = doc.child(
-            col()
-                .key("briefing-closing")
-                .w_full()
-                .min_w(0.0)
-                .pt(4.0)
-                .child(render_commentary_note(
-                    None,
-                    closing,
-                    Some(theme.warm),
-                    &theme,
-                    ui_locale,
-                )),
+            closing_wrap.child(
+                CommentaryNote::new(closing, &theme, ui_locale)
+                    .accent(theme.warm)
+                    .build(),
+            ),
         );
     }
 
@@ -646,7 +673,8 @@ pub fn briefing_view_with_chrome<S: 'static>(
         );
     }
 
-    // Scrollable viewport bound directly to `state.reading_progress` via `on_scroll_offset_state`
+    // Scrollable viewport driving `SectionRailState` and live chrome handles with zero rebuilds.
+    // Raw `.scroll(ScrollSpec)` renders no native scrollbar so `SectionScrollRail` replaces it cleanly.
     let l_scroll = lens.clone();
     let centered_doc = col().w_full().min_w(0.0).items_center().child(doc);
 
@@ -669,67 +697,78 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 0.0
             };
             let viewport_w = pos.viewport[0].max(0.0);
+            let fill_w = (viewport_w * frac).clamp(0.0, viewport_w);
             let st = l_scroll(s);
-            let bar_was_shown = st.reading_progress > 0.005;
-            let bar_now_shown = frac > 0.005;
-            let fab_was_shown = st.reading_progress > 0.08;
-            let fab_now_shown = frac > 0.08;
-            let top_was_shown = st.reading_progress > 0.15;
-            let top_now_shown = frac > 0.15;
-            if bar_was_shown != bar_now_shown
-                || fab_was_shown != fab_now_shown
-                || top_was_shown != top_now_shown
-            {
-                st.set_scroll_progress(frac, viewport_w);
-            } else {
-                let fill_w = (viewport_w * frac).clamp(0.0, viewport_w);
-                st.reading_progress_rect_live.set([0.0, 0.0, fill_w, 3.0]);
-                st.reading_progress_pct_live.set((frac * 100.0).round());
+            let update = st.section_rail.update_scroll(pos, tx);
+            st.reading_progress = frac;
+            st.reading_progress_rect_live.set([0.0, 0.0, fill_w, 3.0]);
+            st.reading_progress_pct_live.set((frac * 100.0).round());
+            st.progress_bar_opacity
+                .set(f32::from(u8::from(frac > 0.005)));
+            st.mobile_fab_reveal.set_past_threshold(frac > 0.08);
+            st.back_to_top_reveal.set_past_threshold(frac > 0.15);
+            if !(show_rail && update.needs_rebuild()) {
                 tx.live_only();
             }
         })
         .child(centered_doc);
 
-    // Sleek borderless hairline reading progress bar — hidden when at top (0.0) / non-scrollable
-    let mut main_shell = col()
+    // Always-mounted borderless hairline reading progress bar driven purely by `Live` handles.
+    let progress_bar = {
+        let base = el()
+            .key("briefing-reading-progress")
+            .role("progressbar")
+            .label(tr_or(locale, "Reading progress", "阅读进度"))
+            .range_value(0.0, 0.0, 100.0)
+            .live_range_value(&state.reading_progress_pct_live)
+            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(3.0)
+            .fill(theme.line.alpha(0.35))
+            .child(
+                el().absolute(0.0, 0.0)
+                    .live_rect(&state.reading_progress_rect_live)
+                    .fill(theme.accent),
+            );
+        if reduced_motion {
+            base.live_opacity(&state.progress_bar_opacity)
+        } else {
+            base.live_opacity(state.progress_bar_opacity.smooth(motion::RAIL_WIDEN))
+        }
+    };
+
+    let main_shell = col()
         .key("briefing-shell")
         .w_full()
         .h_full()
         .min_w(0.0)
-        .min_h(0.0);
-
-    if state.reading_progress > 0.005 {
-        let pct = f64::from((state.reading_progress * 100.0).round());
-        if state.reading_progress_rect_live.get()[2] <= 0.0 {
-            state.reading_progress_rect_live.set([
-                0.0,
-                0.0,
-                (vw * state.reading_progress).clamp(0.0, vw),
-                3.0,
-            ]);
-        }
-        main_shell = main_shell.child(
-            el().key("briefing-reading-progress")
-                .role("progressbar")
-                .label(tr_or(locale, "Reading progress", "阅读进度"))
-                .range_value(pct, 0.0, 100.0)
-                .live_range_value(&state.reading_progress_pct_live)
-                .w_full()
-                .h(3.0)
-                .fill(theme.line.alpha(0.35))
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .live_rect(&state.reading_progress_rect_live)
-                        .fill(theme.accent),
-                ),
-        );
-    }
-
-    main_shell = main_shell.child(scroll_pane);
+        .min_h(0.0)
+        .child(scroll_pane)
+        .child(progress_bar);
 
     // Full-bleed atmospheric `scene_backdrop` behind the entire briefing (omitted when embedded
     // inside `gm_app`'s single continuous backdrop to eliminate any horizontal seam).
-    let mut root = el().key("briefing-root").w_full().h_full();
+    let l_layout = lens.clone();
+    let mut root = el()
+        .key("briefing-root")
+        .w_full()
+        .h_full()
+        .on_layout_tx(move |s: &mut S, rect, tx| {
+            let w = rect[2];
+            let h = rect[3];
+            let st = l_layout(s);
+            let mut changed = false;
+            if h > 1.0 && (st.viewport_height - h).abs() > 1.0 {
+                st.viewport_height = h;
+                changed = true;
+            }
+            if w >= DESKTOP_BREAKPOINT && st.section_picker_open {
+                st.section_picker_open = false;
+                changed = true;
+            }
+            if !changed {
+                tx.live_only();
+            }
+        });
     if state.render_backdrop {
         root = root
             .fill(theme.canvas)
@@ -737,16 +776,48 @@ pub fn briefing_view_with_chrome<S: 'static>(
     }
     root = root.child(main_shell);
 
-    // Floating Mobile Section Picker trigger — hidden while the top chip strip is in view
-    // (`reading_progress <= 0.08`) or when Quick Chat / any overlay is open. Compact 44pt
-    // circular icon button (no `(5)` count pill covering chart labels!).
-    if show_floating_controls
-        && show_section_picker
-        && !state.section_picker_open
-        && !is_desktop
-        && state.reading_progress > 0.08
-    {
+    // Desktop right-edge `SectionScrollRail` mounted directly in `briefing-root` after `main_shell`
+    // so it pins to the right edge without clipping and clears both Quick Chat and Back-to-top.
+    if show_rail {
+        let rail_vh = if state.viewport_height > 1.0 {
+            state.viewport_height
+        } else if state.render_backdrop {
+            vh
+        } else {
+            (vh - 112.0).max(320.0)
+        };
+        let rail_handle = state.section_rail.clone();
+        let rail_indices: Vec<usize> = ordered_sections.iter().map(|s| s.index).collect();
+        let cb_rail = on_action.clone();
+        let rail = SectionScrollRail::new(
+            "briefing-section-rail",
+            "briefing-scroll",
+            "briefing-doc",
+            &rail_items,
+            &state.section_rail,
+            &theme,
+            ui_locale,
+        )
+        .assets(assets)
+        .viewport_height(rail_vh)
+        .right_inset(4.0)
+        .bottom_clearance(136.0)
+        .reduced_motion(reduced_motion)
+        .build(move |s: &mut S, position: usize, tx: &mut rune::Tx| {
+            rail_handle.jump_to(position, tx);
+            if let Some(&sec_idx) = rail_indices.get(position) {
+                cb_rail(s, BriefingAction::ScrollToSection(sec_idx));
+            }
+        });
+        root = root.child(rail);
+    }
+
+    // Floating Mobile Section Picker trigger — always mounted on phones when >= 2 sections exist
+    // (hidden via `live_opacity` while top chips are visible; reveals on scroll `> 0.08` OR focus
+    // so it never holds focus while invisible).
+    if show_floating_controls && show_section_picker && !picker_open && !is_desktop {
         let l_open = lens.clone();
+        let fab_reveal = state.mobile_fab_reveal.clone();
         let icon_color = theme.ink;
         let is_pixel = theme.is_pixel();
         let list_icon = canvas_with(move |_, _| {
@@ -785,16 +856,19 @@ pub fn briefing_view_with_chrome<S: 'static>(
             .press_brightness(0.94)
             .focus_ring(2.0, 2.0, theme.focus_ring);
         if reduced_motion {
-            fab_base = fab_base.instant_changes();
+            fab_base = fab_base
+                .instant_changes()
+                .live_opacity(&state.mobile_fab_reveal.opacity);
         } else {
             fab_base = fab_base
                 .press_offset(0.0, 1.5)
-                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+                .press_motion(motion::PRESS_DOWN, motion::SNAP)
+                .live_opacity(state.mobile_fab_reveal.opacity.smooth(motion::RAIL_WIDEN));
         }
         let fab = match theme.style {
             StyleKind::Soft => fab_base
                 .fill(theme.surface_elevated)
-                .border(1.25, theme.line)
+                .border(1.25, theme.line_strong())
                 .radius(999.0)
                 .box_shadow(theme.card_shadow()),
             StyleKind::Pixel => attach_notched_frame(
@@ -808,6 +882,10 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 true,
             ),
         }
+        .on_focus_change_any(move |has_focus, tx| {
+            tx.live_only();
+            fab_reveal.set_focused(has_focus);
+        })
         .on_press(move |s: &mut S| {
             l_open(s).section_picker_open = true;
         })
@@ -821,13 +899,12 @@ pub fn briefing_view_with_chrome<S: 'static>(
         );
     }
 
-    // Subtle floating desktop Back-to-top circular button when scrolled past hero (`> 0.15`),
-    // positioned cleanly above Quick Chat so they never overlap.
-    if show_floating_controls
-        && is_desktop
-        && !state.section_picker_open
-        && state.reading_progress > 0.15
-    {
+    // Subtle floating desktop Back-to-top circular button — always mounted on desktop and driven
+    // purely by `live_opacity` (`> 0.15` OR keyboard focus) so Tabbing at top reveals it cleanly
+    // with zero view rebuilds.
+    if show_floating_controls && is_desktop {
+        let top_reveal_focus = state.back_to_top_reveal.clone();
+        let top_reveal_press = state.back_to_top_reveal.clone();
         let arrow_col = theme.ink;
         let is_pixel = theme.is_pixel();
         let up_icon = canvas_with(move |_, _| {
@@ -871,19 +948,21 @@ pub fn briefing_view_with_chrome<S: 'static>(
             top_btn_base = top_btn_base
                 .instant_changes()
                 .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
-                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .live_opacity(&state.back_to_top_reveal.opacity);
         } else {
             top_btn_base = top_btn_base
                 .hover_scale(1.06)
                 .hover_border(theme.accent)
                 .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.5)
-                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+                .press_motion(motion::PRESS_DOWN, motion::SNAP)
+                .live_opacity(state.back_to_top_reveal.opacity.smooth(motion::RAIL_WIDEN));
         }
         let top_btn = match theme.style {
             StyleKind::Soft => top_btn_base
                 .fill(theme.surface_elevated)
-                .border(1.25, theme.line)
+                .border(1.25, theme.line_strong())
                 .radius(999.0)
                 .box_shadow(theme.card_shadow()),
             StyleKind::Pixel => attach_notched_frame(
@@ -897,7 +976,14 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 true,
             ),
         }
+        .on_focus_change_any(move |has_focus, tx| {
+            tx.live_only();
+            top_reveal_focus.set_focused(has_focus);
+        })
         .on_press(move |_s: &mut S, tx: &mut rune::Tx| {
+            tx.live_only();
+            top_reveal_press.set_focused(false);
+            tx.blur();
             if reduced_motion {
                 tx.scroll_to_y("briefing-scroll", 0.0);
             } else {
@@ -907,24 +993,18 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .child(up_icon);
 
         let bottom_offset = if is_offline { 20.0 } else { 84.0 };
-        let mut top_wrap = el()
-            .key("briefing-back-to-top-wrap")
-            .pin(None, None, Some(18.0), Some(bottom_offset))
-            .transition(motion::drawer_rise(reduced_motion));
-        if reduced_motion {
-            top_wrap = top_wrap.instant_changes();
-        } else {
-            top_wrap = top_wrap
-                .animated_changes()
-                .transition_motion(motion::POP, rune::Anim::from(motion::EXIT_TWEEN));
-        }
-        root = root.child(top_wrap.child(top_btn));
+        root = root.child(
+            el().key("briefing-back-to-top-wrap")
+                .pin(None, None, Some(18.0), Some(bottom_offset))
+                .transition(rune::Transition::none())
+                .child(top_btn),
+        );
     }
 
     // Floating Cute Quick Chat control (`Ask {secretary_name}` / compact circular portrait orb on
     // phone `< 840pt` and narrow desktop `< 960pt`) pinned bottom-right — STRICTLY HIDDEN when
     // Offline, when Section Picker is open, or when Quick Chat / another modal is open!
-    if show_floating_controls && !is_offline && !state.section_picker_open {
+    if show_floating_controls && !is_offline && !picker_open {
         let chat_label = match state.secretary_name.as_deref() {
             Some(name) => tr_args(locale, "Ask {name}", &[("name", name)]),
             None => tr_or(locale, "Ask secretary", "问问秘书"),
@@ -960,13 +1040,12 @@ pub fn briefing_view_with_chrome<S: 'static>(
         );
     }
 
-    // Section Picker DrawerSheet (`modal(true, ...)` + `drawer_rise` + `Escape` dismiss!)
-    if state.section_picker_open && show_section_picker {
+    // Mobile-only Section Picker DrawerSheet (`modal(true, ...)` + `drawer_rise` + `Escape` dismiss!)
+    if picker_open {
         root = root.child(render_section_picker_drawer(
-            sections,
+            &ordered_sections,
             state,
             &theme,
-            is_desktop,
             reduced_motion,
             lens,
             on_action,
@@ -1238,6 +1317,8 @@ fn render_open_air_desk_secretary<S: 'static>(
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
     allow_web_apng: bool,
+    control_desk_anim: bool,
+    reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
     let glow_canvas = canvas_with(move |[w, h], _| {
@@ -1301,12 +1382,26 @@ fn render_open_air_desk_secretary<S: 'static>(
         )
     };
 
+    let desk_anim = if control_desk_anim {
+        assets.map(|reg| reg.desk_anim.clone())
+    } else {
+        None
+    };
+
     el().key("briefing-desk-scene")
         .size(size, size)
         .on_intersection(
             IntersectionSpec::new(),
-            move |s: &mut S, entry: IntersectionEntry, _tx: &mut rune::Tx| {
+            move |s: &mut S, entry: IntersectionEntry, tx: &mut rune::Tx| {
+                tx.live_only();
                 lens(s).set_desk_hero_visible(entry.is_intersecting);
+                if let Some(anim) = &desk_anim {
+                    if reduced_motion || !entry.is_intersecting {
+                        anim.pause();
+                    } else {
+                        anim.play();
+                    }
+                }
             },
         )
         .child(glow_canvas)
@@ -1316,10 +1411,10 @@ fn render_open_air_desk_secretary<S: 'static>(
 #[allow(clippy::too_many_arguments)]
 fn render_open_air_hero<S: 'static>(
     state: &BriefingViewState,
+    ordered_sections: &[&BriefingSection],
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
-    show_section_picker: bool,
     waiting_room_shown: bool,
     reduced_motion: bool,
     allow_web_apng: bool,
@@ -1376,14 +1471,14 @@ fn render_open_air_hero<S: 'static>(
         )
     });
 
-    // Open-air scenic hero arrangement (with warm cream backing panel on Grass Block Day so text
-    // never sits directly on dark brown dirt!)
+    // Open-air scenic hero arrangement: zero bottom padding so the gap from `briefing-anchor-bar`
+    // to the first section card stays tight (20pt desktop, 12pt phone).
     let mut hero_stack = col()
         .key("briefing-hero-card")
         .w_full()
         .min_w(0.0)
-        .py(if is_desktop { 20.0 } else { 6.0 })
-        .gap(if is_desktop { 18.0 } else { 10.0 });
+        .pt(if is_desktop { 12.0 } else { 6.0 })
+        .gap(if is_desktop { 16.0 } else { 10.0 });
 
     if is_desktop {
         let desk_el = render_open_air_desk_secretary(
@@ -1396,6 +1491,8 @@ fn render_open_air_hero<S: 'static>(
             theme,
             ui_locale,
             allow_web_apng,
+            state.render_backdrop,
+            reduced_motion,
             lens.clone(),
         );
         let title_block = scenic_header_panel(
@@ -1423,7 +1520,7 @@ fn render_open_air_hero<S: 'static>(
                 .child(emblem),
         );
     } else {
-        // Phone hero: generous desk illustration (`120×120pt`) beside crisp `26pt` greeting + sky
+        // Phone hero: generous desk illustration (`120×120pt`) beside crisp `28pt` greeting + sky
         // emblem, with Lora opening bubble cleanly below.
         let desk_el = render_open_air_desk_secretary(
             assets,
@@ -1435,6 +1532,8 @@ fn render_open_air_hero<S: 'static>(
             theme,
             ui_locale,
             allow_web_apng,
+            state.render_backdrop,
+            reduced_motion,
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
@@ -1466,47 +1565,37 @@ fn render_open_air_hero<S: 'static>(
         }
     }
 
-    // Below hero: cute icon section anchor pills (`DeskIcon` + concise localized title)
+    // Below hero: cute icon section anchor pills in shared on-screen order (`DeskIcon` + title).
     // Hide single-item section chip until `>= 2` sections exist!
-    let sections = state.sections();
     let mut section_pills: Vec<El> = Vec::new();
-    if sections.len() >= 2 {
-        for (pos, sec) in sections.iter().enumerate() {
-            let is_active = state.current_section == sec.index;
+    if ordered_sections.len() >= 2 {
+        for (pos, sec) in ordered_sections.iter().enumerate() {
             let pill_lbl = localize_section_title(sec, kind, locale, true);
             let sec_idx = sec.index;
-            let sec_key = format!("briefing-section-{sec_idx}");
-            let total = sections.len().max(1);
-            let frac = if total <= 1 {
-                0.0
-            } else {
-                pos as f32 / (total - 1) as f32
-            };
-            let l_jump = lens.clone();
+            let active_live = state.section_rail.active_live(pos);
+            let rail_jump = state.section_rail.clone();
             let cb_jump = on_action.clone();
-            let icon_opt = render_anchor_pill_icon(sec, assets, theme);
+            let icon_rest = render_anchor_pill_icon(sec, assets, theme);
+            let icon_active = render_anchor_pill_icon(sec, assets, theme);
 
             section_pills.push(render_section_anchor_pill(
                 &format!("briefing-anchor-{sec_idx}"),
                 &pill_lbl,
-                icon_opt,
-                is_active,
+                icon_rest,
+                icon_active,
+                active_live,
                 theme,
                 ui_locale,
                 reduced_motion,
-                move |s: &mut S| {
-                    let st = l_jump(s);
-                    st.current_section = sec_idx;
-                    st.set_reading_progress(frac);
+                move |s: &mut S, tx: &mut rune::Tx| {
+                    rail_jump.jump_to(pos, tx);
                     cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
                 },
-                sec_key,
             ));
         }
     }
 
-    // Subtle secondary controls (right-pushed on desktop, compact row on phone)
-    let show_header_sections_btn = is_desktop && show_section_picker;
+    // Subtle secondary controls (Generate / Regenerate / Recover only — desktop `Sections (N)` removed!)
     let mut secondary_controls: Vec<El> = Vec::new();
 
     if !is_offline && let BriefingSource::Edition(ed) = &state.source {
@@ -1525,7 +1614,7 @@ fn render_open_air_hero<S: 'static>(
                 .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
             );
         }
-        if ed.can_regenerate && (is_desktop || sections.is_empty()) {
+        if ed.can_regenerate && (is_desktop || ordered_sections.is_empty()) {
             let date_owned = ed.date.clone();
             let cb = on_action.clone();
             secondary_controls.push(
@@ -1568,20 +1657,6 @@ fn render_open_air_hero<S: 'static>(
                     }),
             );
         }
-    }
-
-    if show_header_sections_btn {
-        let l_pick = lens;
-        let sec_lbl = format!("{} ({})", tr(locale, "Sections"), sections.len());
-        secondary_controls.push(
-            TactileButton::new("briefing-section-picker-btn", &sec_lbl, theme, ui_locale)
-                .kind(ButtonKind::Compact)
-                .a11y_label(&tr_or(locale, "Open section picker", "打开章节目录"))
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| {
-                    l_pick(s).section_picker_open = true;
-                }),
-        );
     }
 
     if is_desktop {
@@ -1637,30 +1712,64 @@ fn render_open_air_hero<S: 'static>(
     hero_stack
 }
 
-/// Cute icon section anchor pill matching `morning-mobile.png` and `evening.png`.
+/// Cute icon section anchor pill with zero-rebuild live active highlight driven by `SectionRailState`.
 #[allow(clippy::too_many_arguments)]
 fn render_section_anchor_pill<S: 'static>(
     key: &str,
     label: &str,
-    icon: Option<El>,
-    active: bool,
+    icon_rest: Option<El>,
+    icon_active: Option<El>,
+    active_live: rune::Live<f32>,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
-    on_click: impl Fn(&mut S) + Clone + 'static,
-    scroll_target_key: String,
+    on_click: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
 ) -> El {
-    let fg = if active { theme.key_ink } else { theme.ink };
-    let mut inner = row()
-        .key("anchor-inner")
-        .items_center()
-        .gap(6.0)
-        .px(13.0)
-        .py(7.0);
-    if let Some(ic) = icon {
-        inner = inner.child(ic);
+    let make_inner = |icon: Option<El>, fg: Color, inner_key: &'static str| {
+        let mut r = row()
+            .key(inner_key)
+            .items_center()
+            .gap(6.0)
+            .px(13.0)
+            .py(7.0);
+        if let Some(ic) = icon {
+            r = r.child(ic);
+        }
+        r.child(text(label).font(theme.font_label(ui_locale)).color(fg))
+    };
+
+    let rest_inner = make_inner(icon_rest, theme.ink, "anchor-inner");
+    let active_inner = make_inner(icon_active, theme.key_ink, "anchor-active-inner");
+
+    // Stacked active-state fill + ink layer fading in via `SectionRailState::active_live` with zero rebuilds.
+    let active_overlay_base = el()
+        .key(format!("{key}-active-fill"))
+        .a11y_hidden()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center();
+    let active_overlay = match theme.style {
+        StyleKind::Soft => active_overlay_base
+            .fill(theme.key)
+            .border(1.0, theme.key)
+            .radius(999.0)
+            .box_shadow(theme.button_shadow(false)),
+        StyleKind::Pixel => attach_notched_frame(
+            active_overlay_base,
+            theme.key,
+            theme.key_high,
+            theme.key_low,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            true,
+        ),
     }
-    inner = inner.child(text(label).font(theme.font_label(ui_locale)).color(fg));
+    .child(active_inner);
+    let active_overlay = if reduced_motion {
+        active_overlay.live_opacity(&active_live)
+    } else {
+        active_overlay.live_opacity(active_live.smooth(motion::HOVER_SPRING))
+    };
 
     let press_cb = on_click.clone();
     let a11y_cb = on_click;
@@ -1668,7 +1777,6 @@ fn render_section_anchor_pill<S: 'static>(
         .key(key)
         .role("button")
         .label(label.to_string())
-        .checked(active)
         .focusable(true)
         .min_h(36.0)
         .center()
@@ -1680,41 +1788,24 @@ fn render_section_anchor_pill<S: 'static>(
 
     let mut pill = match theme.style {
         StyleKind::Soft => {
-            let fill = if active {
-                theme.key
-            } else if theme.is_night {
+            let fill = if theme.is_night {
                 theme.surface.alpha(0.72)
             } else {
                 theme.surface.alpha(0.84)
             };
-            let border_c = if active {
-                theme.key
-            } else {
-                theme.line.alpha(0.85)
-            };
-            let mut p = base.fill(fill).border(1.0, border_c).radius(999.0);
-            if active {
-                p = p.box_shadow(theme.button_shadow(false));
-            }
-            p
+            base.fill(fill)
+                .border(1.0, theme.line.alpha(0.85))
+                .radius(999.0)
         }
         StyleKind::Pixel => attach_notched_frame(
             base,
-            if active { theme.key } else { theme.button_fill },
-            if active {
-                theme.key_high
-            } else {
-                theme.button_high
-            },
-            if active {
-                theme.key_low
-            } else {
-                theme.button_low
-            },
+            theme.button_fill,
+            theme.button_high,
+            theme.button_low,
             theme.outline,
             theme.drop_shadow,
             theme.pixel_unit,
-            active,
+            false,
         ),
     };
 
@@ -1732,23 +1823,17 @@ fn render_section_anchor_pill<S: 'static>(
             .press_motion(motion::PRESS_DOWN, motion::SNAP);
     }
 
-    pill.on_press(move |s: &mut S| press_cb(s))
-        .chain_on_press(move |_s: &mut S, tx: &mut rune::Tx| {
-            if reduced_motion {
-                tx.scroll_into_view(scroll_target_key.clone());
-            } else {
-                tx.scroll_center(scroll_target_key.clone());
-            }
-        })
-        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+    pill.on_press(move |s: &mut S, tx: &mut rune::Tx| press_cb(s, tx))
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, tx: &mut rune::Tx| {
             if action == A11yAction::Click {
-                a11y_cb(s);
+                a11y_cb(s, tx);
                 true
             } else {
                 false
             }
         })
-        .child(inner)
+        .child(rest_inner)
+        .child(active_overlay)
 }
 
 // ---------------------------------------------------------------------------
@@ -1839,7 +1924,7 @@ fn render_waiting_room<S: 'static>(
     }
     body = body.child(head);
 
-    // Live slim progress bar: `job.progress` arrives as a 0..100 percentage from the server!
+    // Live slim progress bar wrapped in a recessed `field` container (`1pt line`, radius 12)
     let frac = if planned > 0 {
         (resolved as f32 / planned as f32).clamp(0.05, 1.0)
     } else if let Some(p) = job.and_then(|j| j.progress) {
@@ -1850,20 +1935,36 @@ fn render_waiting_room<S: 'static>(
         0.0
     };
     if frac > 0.0 || planned > 0 || queued_position.is_some() {
-        body = body.child(
-            ProgressBar::flex(frac, theme)
-                .key("briefing-gen-progress")
-                .label(&tr_or(
-                    locale,
-                    "Briefing generation progress",
-                    "简报生成进度",
-                ))
-                .height(6.0)
-                .build(),
-        );
+        let bar = ProgressBar::flex(frac, theme)
+            .key("briefing-gen-progress")
+            .label(&tr_or(
+                locale,
+                "Briefing generation progress",
+                "简报生成进度",
+            ))
+            .height(6.0)
+            .build();
+        let progress_box = match theme.style {
+            StyleKind::Soft => col()
+                .w_full()
+                .min_w(0.0)
+                .padding(10.0)
+                .fill(theme.field)
+                .border(1.0, theme.line)
+                .radius(12.0)
+                .child(bar),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                col().w_full().min_w(0.0).padding(10.0 + theme.pixel_unit),
+                theme.field,
+                theme.line,
+                theme.pixel_unit,
+            )
+            .child(bar),
+        };
+        body = body.child(progress_box);
     }
 
-    // Planned section status chips — hide single-item chip until `>= 2` sections exist!
+    // Planned section status chips on `wash` — hide single-item chip until `>= 2` sections exist!
     if plan.len() >= 2 {
         let mut plan_row = row().w_full().flex_wrap().items_center().gap(8.0);
         for item in plan {
@@ -1885,7 +1986,15 @@ fn render_waiting_room<S: 'static>(
                 _ => theme.muted,
             };
             let lbl = format!("{sym} {}", item.title);
-            plan_row = plan_row.child(text(lbl).font(theme.font_caption()).color(color));
+            let mut chip = el()
+                .px(10.0)
+                .py(4.0)
+                .fill(theme.wash)
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 });
+            if theme.is_pixel() {
+                chip = chip.border(1.0, theme.line);
+            }
+            plan_row = plan_row.child(chip.child(text(lbl).font(theme.font_caption()).color(color)));
         }
         body = body.child(plan_row);
     }
@@ -1983,8 +2092,287 @@ fn render_error_state<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Editorial Section Cards & 2-Column Wide-Screen Bento Grid
+// Editorial Section Cards, Shared On-Screen Order, Smart Slack & Level Bento
 // ---------------------------------------------------------------------------
+
+struct BentoPlan<'a> {
+    top_bands: Vec<&'a BriefingSection>,
+    day_left: Vec<&'a BriefingSection>,
+    day_right: Vec<&'a BriefingSection>,
+    paired_day_row: bool,
+    stocks_bands: Vec<&'a BriefingSection>,
+    news_bands: Vec<&'a BriefingSection>,
+    extras: Vec<&'a BriefingSection>,
+}
+
+impl<'a> BentoPlan<'a> {
+    /// Returns all sections in exact on-screen order: top bands, left column, right column,
+    /// stocks, news, extras — shared between section headers, top anchor pills, and `SectionScrollRail`.
+    fn ordered(&self) -> Vec<&'a BriefingSection> {
+        let mut out = Vec::with_capacity(
+            self.top_bands.len()
+                + self.day_left.len()
+                + self.day_right.len()
+                + self.stocks_bands.len()
+                + self.news_bands.len()
+                + self.extras.len(),
+        );
+        out.extend(self.top_bands.iter().copied());
+        out.extend(self.day_left.iter().copied());
+        out.extend(self.day_right.iter().copied());
+        out.extend(self.stocks_bands.iter().copied());
+        out.extend(self.news_bands.iter().copied());
+        out.extend(self.extras.iter().copied());
+        out
+    }
+
+    /// 1-based display number (`01`, `02`, ...) matching the shared on-screen order.
+    fn display_number_for(&self, section_index: usize) -> usize {
+        self.ordered()
+            .iter()
+            .position(|s| s.index == section_index)
+            .map_or(1, |pos| pos + 1)
+    }
+}
+
+/// Cheap content-based height estimate (in logical points) shared by `SectionScrollRail` bar
+/// weights and smart bento column slack rebalancing, honoring live day/project disclosure state.
+fn estimate_section_height(section: &BriefingSection, state: &BriefingViewState) -> f32 {
+    let mut est = 110.0_f32;
+    if section_commentary_note(section).is_some() {
+        est += 64.0;
+    }
+    let scope = section_scope_key(section);
+    for (b_idx, block) in section.blocks.iter().enumerate() {
+        let block_key = format!("sec-{scope}-blk-{b_idx}");
+        est += match block {
+            BriefingBlock::Weather(_) | BriefingBlock::Outlook(_) => 360.0,
+            BriefingBlock::Actions(act) => act
+                .days
+                .iter()
+                .enumerate()
+                .map(|(d_idx, d)| {
+                    let day_prefix = format!("{block_key}-day-{d_idx}");
+                    let day_open = if d.collapsible {
+                        state.is_day_open(&format!("{day_prefix}-collapsible"), false)
+                    } else {
+                        true
+                    };
+                    if !day_open {
+                        return 44.0;
+                    }
+                    let projs: f32 = d
+                        .projects
+                        .iter()
+                        .enumerate()
+                        .map(|(p_idx, p)| {
+                            let proj_key = format!("{day_prefix}-proj-{p_idx}");
+                            let proj_open = state.is_project_open(&proj_key, p.default_open);
+                            let items_h = if proj_open {
+                                p.items.len() as f32 * 68.0
+                            } else {
+                                0.0
+                            };
+                            56.0 + items_h
+                        })
+                        .sum();
+                    42.0 + projs
+                })
+                .sum(),
+            BriefingBlock::Tasks(t) => t.items.len().max(1) as f32 * 68.0,
+            BriefingBlock::Flexible(f) => f
+                .days
+                .iter()
+                .map(|d| 36.0 + d.items.len() as f32 * 68.0)
+                .sum(),
+            BriefingBlock::Events(ev) => ev
+                .days
+                .iter()
+                .map(|d| 28.0 + d.events.len() as f32 * 82.0)
+                .sum(),
+            BriefingBlock::Agenda(ag) => ag
+                .days
+                .iter()
+                .map(|d| 28.0 + d.items.len() as f32 * 72.0)
+                .sum(),
+            BriefingBlock::Decisions(dec) => dec.items.len().max(1) as f32 * 96.0,
+            BriefingBlock::Errands(err) => err.items.len().max(1) as f32 * 96.0,
+            BriefingBlock::Holdings(h) => h
+                .markets
+                .iter()
+                .map(|m| 150.0 + m.holdings.len() as f32 * 58.0)
+                .sum(),
+            BriefingBlock::News(nb) => 36.0 + nb.stories.len().div_ceil(2).max(1) as f32 * 130.0,
+            BriefingBlock::Episodes(ep) => ep.items.len().max(1) as f32 * 116.0,
+            BriefingBlock::Deals(dl) => dl.items.len().max(1) as f32 * 88.0,
+            BriefingBlock::Celebration(c) => 60.0 + c.items.len() as f32 * 64.0,
+            BriefingBlock::Letter(_) => 140.0,
+            BriefingBlock::Paragraph(_) => 64.0,
+            BriefingBlock::List(l) => l.items.len().max(1) as f32 * 28.0,
+            BriefingBlock::Table(tb) => 42.0 + tb.rows.len() as f32 * 34.0,
+            BriefingBlock::Unknown { .. } => 60.0,
+        };
+    }
+    est.max(120.0)
+}
+
+fn col_est_height(sections: &[&BriefingSection], state: &BriefingViewState, gap: f32) -> f32 {
+    if sections.is_empty() {
+        return 0.0;
+    }
+    sections
+        .iter()
+        .map(|s| estimate_section_height(s, state))
+        .sum::<f32>()
+        + gap * (sections.len().saturating_sub(1) as f32)
+}
+
+fn truncate_excerpt(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    if let Some(pos) = out.rfind(' ')
+        && pos > max_chars / 2
+    {
+        out.truncate(pos);
+    }
+    out.push('…');
+    out
+}
+
+/// Plain-text preview excerpt for `SectionScrollRail`: section commentary, otherwise first item title.
+fn section_rail_excerpt(section: &BriefingSection) -> String {
+    if let Some(note) = section_commentary_note(section) {
+        return truncate_excerpt(note, 120);
+    }
+    for block in &section.blocks {
+        let candidate: Option<&str> = match block {
+            BriefingBlock::Weather(w) => w
+                .cards
+                .first()
+                .and_then(|c| {
+                    if !c.detail.trim().is_empty() {
+                        Some(c.detail.as_str())
+                    } else {
+                        c.sub.as_deref().or(c.value.as_deref())
+                    }
+                })
+                .filter(|s| !s.trim().is_empty()),
+            BriefingBlock::Outlook(o) => Some(o.sky_text.as_str()).filter(|s| !s.trim().is_empty()),
+            BriefingBlock::Actions(a) => a
+                .days
+                .iter()
+                .flat_map(|d| d.projects.iter())
+                .flat_map(|p| p.items.iter())
+                .map(|i| i.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Tasks(t) => t
+                .items
+                .iter()
+                .map(|i| i.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Flexible(f) => f
+                .days
+                .iter()
+                .flat_map(|d| d.items.iter())
+                .map(|i| i.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Events(e) => e
+                .days
+                .iter()
+                .flat_map(|d| d.events.iter())
+                .map(|ev| ev.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Agenda(a) => a
+                .days
+                .iter()
+                .flat_map(|d| d.items.iter())
+                .map(|i| i.event.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Decisions(d) => d
+                .items
+                .iter()
+                .map(|i| i.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Errands(e) => e
+                .items
+                .iter()
+                .map(|i| i.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Holdings(h) => h
+                .markets
+                .iter()
+                .flat_map(|m| m.holdings.iter().map(|hl| hl.name.as_str()))
+                .chain(h.markets.iter().map(|m| m.label.as_str()))
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::News(n) => n
+                .stories
+                .iter()
+                .map(|st| st.headline.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Episodes(ep) => ep
+                .items
+                .iter()
+                .map(|i| i.title.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Deals(dl) => dl
+                .items
+                .iter()
+                .map(|i| i.name.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Celebration(c) => c
+                .items
+                .iter()
+                .map(|i| i.headline.as_str())
+                .find(|s| !s.trim().is_empty()),
+            BriefingBlock::Letter(l) => Some(l.week.as_str()).filter(|s| !s.trim().is_empty()),
+            BriefingBlock::Paragraph(p) => Some(p.text.as_str()).filter(|s| !s.trim().is_empty()),
+            BriefingBlock::List(l) => l.items.first().map(String::as_str),
+            BriefingBlock::Table(tb) => tb.columns.first().map(String::as_str),
+            BriefingBlock::Unknown { .. } => None,
+        };
+        if let Some(txt) = candidate {
+            return truncate_excerpt(txt, 120);
+        }
+    }
+    String::new()
+}
+
+fn build_section_rail_items(
+    ordered_sections: &[&BriefingSection],
+    state: &BriefingViewState,
+    kind: EditionKind,
+    locale: Locale,
+    theme: &Theme,
+) -> Vec<SectionRailItem> {
+    ordered_sections
+        .iter()
+        .enumerate()
+        .map(|(pos, sec)| {
+            let num = pos + 1;
+            let title = localize_section_title(sec, kind, locale, true);
+            let eyebrow = match (locale, kind.is_night()) {
+                (Locale::En, false) => format!("SECTION {num:02} / MORNING EDITION"),
+                (Locale::En, true) => format!("SECTION {num:02} / EVENING EDITION"),
+                (Locale::ZhCn, false) => format!("栏目 {num:02} / 早间版"),
+                (Locale::ZhCn, true) => format!("栏目 {num:02} / 晚间版"),
+            };
+            let (desk_icon, _) = section_icon_spec(sec, theme);
+            let excerpt = section_rail_excerpt(sec);
+            let mut item =
+                SectionRailItem::new(pos, format!("briefing-section-{}", sec.index), title)
+                    .eyebrow(eyebrow)
+                    .icon(desk_icon)
+                    .weight(estimate_section_height(sec, state));
+            if !excerpt.is_empty() {
+                item = item.excerpt(excerpt);
+            }
+            item
+        })
+        .collect()
+}
 
 fn bento_top_order(section: &BriefingSection) -> Option<usize> {
     match section.section_type.as_str() {
@@ -2027,15 +2415,134 @@ fn bento_night_right_rank(section_type: &str) -> Option<usize> {
     }
 }
 
+fn plan_bento_sections<'a>(
+    sections: &'a [BriefingSection],
+    state: &BriefingViewState,
+    two_col: bool,
+    is_night: bool,
+    gap: f32,
+) -> BentoPlan<'a> {
+    if !two_col {
+        return BentoPlan {
+            top_bands: sections.iter().collect(),
+            day_left: Vec::new(),
+            day_right: Vec::new(),
+            paired_day_row: false,
+            stocks_bands: Vec::new(),
+            news_bands: Vec::new(),
+            extras: Vec::new(),
+        };
+    }
+
+    let mut top_bands: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
+    let mut day_left_ranked: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
+    let mut day_right_ranked: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
+    let mut stocks_bands: Vec<&'a BriefingSection> = Vec::new();
+    let mut news_bands: Vec<&'a BriefingSection> = Vec::new();
+    let mut extras: Vec<&'a BriefingSection> = Vec::new();
+
+    for (index, section) in sections.iter().enumerate() {
+        let st = section.section_type.as_str();
+        if let Some(order) = bento_top_order(section) {
+            top_bands.push((order, index, section));
+        } else if st == "stocks" {
+            stocks_bands.push(section);
+        } else if st == "news" {
+            news_bands.push(section);
+        } else if is_night {
+            if let Some(rank) = bento_night_left_rank(st) {
+                day_left_ranked.push((rank, index, section));
+            } else if let Some(rank) = bento_night_right_rank(st) {
+                day_right_ranked.push((rank, index, section));
+            } else {
+                extras.push(section);
+            }
+        } else {
+            match st {
+                "tasks" | "must-do" | "nice-to-do" | "still-open" | "today" => {
+                    day_left_ranked.push((bento_morning_rank(st), index, section));
+                }
+                "schedule" | "tomorrow" | "attention" | "reminders" | "notes" | "decisions" => {
+                    day_right_ranked.push((bento_morning_rank(st), index, section));
+                }
+                _ => extras.push(section),
+            }
+        }
+    }
+
+    top_bands.sort_by_key(|(order, index, _)| (*order, *index));
+    day_left_ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
+    day_right_ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
+
+    let mut day_left: Vec<&'a BriefingSection> =
+        day_left_ranked.into_iter().map(|(_, _, s)| s).collect();
+    let mut day_right: Vec<&'a BriefingSection> =
+        day_right_ranked.into_iter().map(|(_, _, s)| s).collect();
+
+    // Smart slack rebalancing (§2.4): if one column has a single short card and the other is over
+    // 1.6x its estimated height, move the lowest-ranked card from the tall column to the short one.
+    // If neither fits without leaving a card more than a third empty, drop to full-width cards.
+    let mut paired_day_row = !day_left.is_empty() && !day_right.is_empty();
+    if paired_day_row {
+        let lh = col_est_height(&day_left, state, gap);
+        let rh = col_est_height(&day_right, state, gap);
+        let left_single_short = day_left.len() == 1 && rh > lh * 1.6;
+        let right_single_short = day_right.len() == 1 && lh > rh * 1.6;
+
+        if left_single_short {
+            if day_right.len() >= 2 {
+                let moved = day_right.pop().expect("len >= 2");
+                day_left.push(moved);
+                let new_lh = col_est_height(&day_left, state, gap);
+                let new_rh = col_est_height(&day_right, state, gap);
+                if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
+                    let back = day_left.pop().expect("just pushed");
+                    day_right.push(back);
+                    paired_day_row = false;
+                }
+            } else {
+                paired_day_row = false;
+            }
+        } else if right_single_short {
+            if day_left.len() >= 2 {
+                let moved = day_left.pop().expect("len >= 2");
+                day_right.push(moved);
+                let new_lh = col_est_height(&day_left, state, gap);
+                let new_rh = col_est_height(&day_right, state, gap);
+                if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
+                    let back = day_right.pop().expect("just pushed");
+                    day_left.push(back);
+                    paired_day_row = false;
+                }
+            } else {
+                paired_day_row = false;
+            }
+        }
+    }
+
+    BentoPlan {
+        top_bands: top_bands.into_iter().map(|(_, _, s)| s).collect(),
+        day_left,
+        day_right,
+        paired_day_row,
+        stocks_bands,
+        news_bands,
+        extras,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_single_section_card<S: 'static>(
     section: &BriefingSection,
+    display_number: usize,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
     paired: bool,
+    stretch: bool,
     wide_weather: bool,
+    doc_inner_w: f32,
     reduced_motion: bool,
     progressive: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -2044,8 +2551,11 @@ fn render_single_section_card<S: 'static>(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let sec_key = format!("briefing-section-{}", section.index);
+    let scope = section_scope_key(section);
+    // Keep progressive streaming cards unstretched until the edition is complete (§2.4).
+    let effective_stretch = stretch && !progressive;
 
-    let num_str = format!("{:02}", section.number.max(1));
+    let num_str = format!("{:02}", display_number.max(1));
     let (header_icon, tint) = resolve_section_header_icon(section, assets, theme);
 
     let mut sub_parts: Vec<String> = Vec::new();
@@ -2072,26 +2582,6 @@ fn render_single_section_card<S: 'static>(
         header_builder = header_builder.subtitle(&sub_joined);
     }
 
-    let body = render_section_blocks(
-        section,
-        state,
-        assets,
-        theme,
-        is_desktop,
-        paired,
-        wide_weather,
-        reduced_motion,
-        lens,
-        on_action,
-    );
-
-    let content = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(if is_desktop { 20.0 } else { 12.0 })
-        .child(header_builder.build())
-        .child(col().key("bento-body").w_full().min_w(0.0).child(body));
-
     let card_pad = if !is_desktop {
         16.0
     } else if paired {
@@ -2099,10 +2589,56 @@ fn render_single_section_card<S: 'static>(
     } else {
         28.0
     };
+    let card_outer_w = if paired {
+        ((doc_inner_w - 20.0) * 0.5).max(200.0)
+    } else {
+        doc_inner_w
+    };
+    let available_w = (card_outer_w - card_pad * 2.0).max(180.0);
+
+    let body = render_section_blocks_inner(
+        section,
+        state,
+        assets,
+        theme,
+        is_desktop,
+        paired,
+        wide_weather,
+        available_w,
+        false,
+        reduced_motion,
+        lens,
+        on_action,
+    );
+
+    let mut body_wrap = col().key("bento-body").w_full().min_w(0.0).child(body);
+    if effective_stretch {
+        body_wrap = body_wrap.grow(1.0).child(spacer());
+    }
+
+    let mut content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_desktop { 18.0 } else { 12.0 })
+        .child(header_builder.build())
+        .child(body_wrap);
+    if effective_stretch {
+        content = content.grow(1.0);
+    }
+    if let Some(note) = section_commentary_note(section) {
+        let note_key = format!("sec-{scope}-note");
+        content = content.child(
+            CommentaryNote::new(note, theme, ui_locale)
+                .key(&note_key)
+                .build(),
+        );
+    }
+
     let mut card = SurfaceCard::new(theme)
         .key(&sec_key)
         .padding(card_pad)
         .gap(12.0)
+        .stretch(effective_stretch)
         .build_with(content)
         .w_full();
 
@@ -2117,252 +2653,112 @@ fn render_single_section_card<S: 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_bento_sections<S: 'static>(
-    sections: &[BriefingSection],
+    plan: &BentoPlan<'_>,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
-    two_col: bool,
     wide_weather: bool,
+    doc_inner_w: f32,
+    gap: f32,
     reduced_motion: bool,
     progressive: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let gap = if two_col {
-        20.0
-    } else if is_desktop {
-        24.0
-    } else {
-        16.0
-    };
     let mut grid = col()
         .key("briefing-bento-grid")
         .w_full()
         .min_w(0.0)
         .gap(gap);
 
-    if !two_col {
-        for section in sections {
-            grid = grid.child(render_single_section_card(
-                section,
-                state,
-                assets,
-                theme,
-                is_desktop,
-                false,
-                wide_weather,
-                reduced_motion,
-                progressive,
-                lens.clone(),
-                on_action.clone(),
-            ));
-        }
-        return grid;
-    }
-
-    let is_night = state.edition_kind().is_night();
-    let mut top_bands: Vec<(usize, usize, &BriefingSection)> = Vec::new();
-    let mut day_left: Vec<(usize, usize, &BriefingSection)> = Vec::new();
-    let mut day_right: Vec<(usize, usize, &BriefingSection)> = Vec::new();
-    let mut stocks_bands: Vec<&BriefingSection> = Vec::new();
-    let mut news_bands: Vec<&BriefingSection> = Vec::new();
-    let mut extras: Vec<&BriefingSection> = Vec::new();
-
-    for (index, section) in sections.iter().enumerate() {
-        let st = section.section_type.as_str();
-        if let Some(order) = bento_top_order(section) {
-            top_bands.push((order, index, section));
-        } else if st == "stocks" {
-            stocks_bands.push(section);
-        } else if st == "news" {
-            news_bands.push(section);
-        } else if is_night {
-            if let Some(rank) = bento_night_left_rank(st) {
-                day_left.push((rank, index, section));
-            } else if let Some(rank) = bento_night_right_rank(st) {
-                day_right.push((rank, index, section));
-            } else {
-                extras.push(section);
-            }
-        } else {
-            match st {
-                "tasks" | "must-do" | "nice-to-do" | "still-open" | "today" => {
-                    day_left.push((bento_morning_rank(st), index, section));
-                }
-                "schedule" | "tomorrow" | "attention" | "reminders" | "notes" | "decisions" => {
-                    day_right.push((bento_morning_rank(st), index, section));
-                }
-                _ => extras.push(section),
-            }
-        }
-    }
-
-    // Band 1: Full-width weather, celebrations, and explicit Band sections.
-    top_bands.sort_by_key(|(order, index, _)| (*order, *index));
-    for (_, _, section) in top_bands {
-        grid = grid.child(render_single_section_card(
+    let render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
+        render_single_section_card(
             section,
+            plan.display_number_for(section.index),
             state,
             assets,
             theme,
-            true,
-            false,
+            is_desktop,
+            paired,
+            stretch,
             wide_weather,
+            doc_inner_w,
             reduced_motion,
             progressive,
             lens.clone(),
             on_action.clone(),
-        ));
+        )
+    };
+
+    // Band 1: Full-width weather, celebrations, and explicit Band sections (or all sections on 1-col).
+    for section in &plan.top_bands {
+        grid = grid.child(render_card(section, false, false));
     }
 
-    // Band 2: Paired 2-column Day Row (stacks within each column; full-width if only one side exists).
-    day_left.sort_by_key(|(rank, index, _)| (*rank, *index));
-    day_right.sort_by_key(|(rank, index, _)| (*rank, *index));
-    match (day_left.is_empty(), day_right.is_empty()) {
-        (false, false) => {
-            let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
-            for (_, _, section) in day_left {
-                left_col = left_col.child(render_single_section_card(
-                    section,
-                    state,
-                    assets,
-                    theme,
-                    true,
-                    true,
-                    wide_weather,
-                    reduced_motion,
-                    progressive,
-                    lens.clone(),
-                    on_action.clone(),
-                ));
-            }
-            let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
-            for (_, _, section) in day_right {
-                right_col = right_col.child(render_single_section_card(
-                    section,
-                    state,
-                    assets,
-                    theme,
-                    true,
-                    true,
-                    wide_weather,
-                    reduced_motion,
-                    progressive,
-                    lens.clone(),
-                    on_action.clone(),
-                ));
-            }
-            grid = grid.child(
-                row()
-                    .key("briefing-bento-day-row")
-                    .w_full()
-                    .min_w(0.0)
-                    .items_start()
-                    .gap(gap)
-                    .child(left_col)
-                    .child(right_col),
-            );
+    // Band 2: Paired 2-column Day Row (equal-height stretched columns; full-width if unpaired).
+    if plan.paired_day_row {
+        let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
+        for section in &plan.day_left {
+            left_col = left_col.child(render_card(section, true, true));
         }
-        (false, true) => {
-            for (_, _, section) in day_left {
-                grid = grid.child(render_single_section_card(
-                    section,
-                    state,
-                    assets,
-                    theme,
-                    true,
-                    false,
-                    wide_weather,
-                    reduced_motion,
-                    progressive,
-                    lens.clone(),
-                    on_action.clone(),
-                ));
-            }
+        let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
+        for section in &plan.day_right {
+            right_col = right_col.child(render_card(section, true, true));
         }
-        (true, false) => {
-            for (_, _, section) in day_right {
-                grid = grid.child(render_single_section_card(
-                    section,
-                    state,
-                    assets,
-                    theme,
-                    true,
-                    false,
-                    wide_weather,
-                    reduced_motion,
-                    progressive,
-                    lens.clone(),
-                    on_action.clone(),
-                ));
-            }
+        grid = grid.child(
+            row()
+                .key("briefing-bento-day-row")
+                .w_full()
+                .min_w(0.0)
+                .gap(gap)
+                .child(left_col)
+                .child(right_col),
+        );
+    } else {
+        for section in plan.day_left.iter().chain(plan.day_right.iter()) {
+            grid = grid.child(render_card(section, false, false));
         }
-        (true, true) => {}
     }
 
     // Band 3 & 4: Stocks and News each get their own full-width band.
-    for section in stocks_bands.into_iter().chain(news_bands) {
-        grid = grid.child(render_single_section_card(
-            section,
-            state,
-            assets,
-            theme,
-            true,
-            false,
-            wide_weather,
-            reduced_motion,
-            progressive,
-            lens.clone(),
-            on_action.clone(),
-        ));
+    for section in plan.stocks_bands.iter().chain(plan.news_bands.iter()) {
+        grid = grid.child(render_card(section, false, false));
     }
 
     // Band 5: Extras (episodes/anime, deals/games, letter/letters, custom) full-width.
-    for section in extras {
-        grid = grid.child(render_single_section_card(
-            section,
-            state,
-            assets,
-            theme,
-            true,
-            false,
-            wide_weather,
-            reduced_motion,
-            progressive,
-            lens.clone(),
-            on_action.clone(),
-        ));
+    for section in &plan.extras {
+        grid = grid.child(render_card(section, false, false));
     }
 
     grid
 }
 
 // ---------------------------------------------------------------------------
-// Section Picker DrawerSheet
+// Mobile-Only Section Picker DrawerSheet
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
 fn render_section_picker_drawer<S: 'static>(
-    sections: &[BriefingSection],
+    ordered_sections: &[&BriefingSection],
     state: &BriefingViewState,
     theme: &Theme,
-    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let locale = state.locale;
     let ui_locale = state.ui_locale();
-    let total = sections.len().max(1);
+    let total = ordered_sections.len().max(1);
+    let active_pos = state.section_rail.active_index();
 
     let mut list = col().w_full().min_w(0.0).gap(6.0);
-    for (pos, sec) in sections.iter().enumerate() {
-        let is_current = state.current_section == sec.index;
+    for (pos, sec) in ordered_sections.iter().enumerate() {
+        let is_current = active_pos == pos;
         let sec_idx = sec.index;
-        let sec_key = format!("briefing-section-{sec_idx}");
         let l_jump = lens.clone();
         let cb_jump = on_action.clone();
+        let rail_jump = state.section_rail.clone();
         let frac = if total <= 1 {
             1.0
         } else {
@@ -2388,12 +2784,9 @@ fn render_section_picker_drawer<S: 'static>(
             cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
         })
         .w_full()
+        .checked(is_current)
         .chain_on_press(move |_s: &mut S, tx: &mut rune::Tx| {
-            if reduced_motion {
-                tx.scroll_into_view(sec_key.clone());
-            } else {
-                tx.scroll_center(sec_key.clone());
-            }
+            rail_jump.jump_to(pos, tx);
         });
 
         list = list.child(btn);
@@ -2401,13 +2794,8 @@ fn render_section_picker_drawer<S: 'static>(
 
     let scroll_list = ThemedScrollPane::new("section-picker-scroll", theme)
         .max_h(360.0)
+        .reduced_motion(reduced_motion)
         .build(list);
-
-    let return_key = if is_desktop {
-        "briefing-section-picker-btn"
-    } else {
-        "briefing-mobile-sections-fab"
-    };
 
     let l_close = lens;
     let cb_close = on_action;
@@ -2417,7 +2805,7 @@ fn render_section_picker_drawer<S: 'static>(
         theme,
         ui_locale,
     )
-    .focus_return(return_key)
+    .focus_return("briefing-mobile-sections-fab")
     .max_w(440.0)
     .reduced_motion(reduced_motion)
     .build(

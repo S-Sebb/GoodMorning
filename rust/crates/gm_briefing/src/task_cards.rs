@@ -236,13 +236,12 @@ fn render_quiet_pill(label: &str, theme: &Theme) -> El {
     }
 }
 
-/// Wraps a container in either a Soft bordered rounded card or a Pixel flat notched frame.
-fn style_card(inner: El, bg: Color, radius: f32, theme: &Theme) -> El {
+/// Styles an empty container as either a Soft bordered rounded card or a Pixel flat notched frame.
+/// Always attach the frame BEFORE adding children because Pixel frame layers paint in child order.
+fn framed_box(base: El, fill: Color, radius: f32, theme: &Theme) -> El {
     match theme.style {
-        StyleKind::Soft => inner.fill(bg).border(1.0, theme.line).radius(radius),
-        StyleKind::Pixel => {
-            attach_flat_notched_frame(inner, bg, theme.outline, theme.pixel_unit)
-        }
+        StyleKind::Soft => base.fill(fill).border(1.0, theme.line).radius(radius),
+        StyleKind::Pixel => attach_flat_notched_frame(base, fill, theme.line, theme.pixel_unit),
     }
 }
 
@@ -252,23 +251,23 @@ fn style_card(inner: El, bg: Color, radius: f32, theme: &Theme) -> El {
 
 /// Renders a calm warm-tinted rounded day banner (`Today — Tuesday, October 13`).
 pub(crate) fn render_day_banner(label: &str, theme: &Theme, _ui_locale: UiLocale) -> El {
-    let inner = el()
-        .w_full()
-        .min_w(0.0)
-        .px(16.0)
-        .py(10.0)
-        .child(
-            text(label)
-                .font(theme.font_body_strong())
-                .color(theme.ink)
-                .wrap(),
-        );
-    match theme.style {
-        StyleKind::Soft => inner.fill(theme.wash).radius(10.0),
-        StyleKind::Pixel => {
-            attach_flat_notched_frame(inner, theme.wash, theme.outline, theme.pixel_unit)
-        }
-    }
+    let base = el().w_full().min_w(0.0).px(16.0).py(10.0);
+    let container = match theme.style {
+        StyleKind::Soft => base.fill(theme.wash).radius(10.0),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            base.px(16.0 + theme.pixel_unit)
+                .py(10.0 + theme.pixel_unit),
+            theme.wash,
+            theme.line,
+            theme.pixel_unit,
+        ),
+    };
+    container.child(
+        text(label)
+            .font(theme.font_body_strong())
+            .color(theme.ink)
+            .wrap(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,7 +341,7 @@ fn render_action_day<S: 'static>(
         let l_p = lens.clone();
         let l_a = lens.clone();
 
-        let toggle_inner = row()
+        let toggle_base = row()
             .key(format!("{day_key}-toggle"))
             .role("button")
             .label(day_title.clone())
@@ -352,8 +351,16 @@ fn render_action_day<S: 'static>(
             .min_h(40.0)
             .items_center()
             .gap(8.0)
-            .px(16.0)
-            .py(10.0)
+            .px(if theme.is_pixel() {
+                16.0 + theme.pixel_unit
+            } else {
+                16.0
+            })
+            .py(if theme.is_pixel() {
+                10.0 + theme.pixel_unit
+            } else {
+                10.0
+            })
             .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
             .hit()
             .cursor(Cursor::Pointer)
@@ -367,27 +374,24 @@ fn render_action_day<S: 'static>(
                 } else {
                     false
                 }
-            })
-            .child(
-                text(day_title)
-                    .font(theme.font_body_strong())
-                    .color(theme.ink)
-                    .min_w(0.0)
-                    .wrap(),
-            )
-            .child(render_quiet_pill(&item_count.to_string(), theme))
-            .child(el().grow(1.0))
-            .child(disclosure_chevron(open, theme));
+            });
 
         let toggle = match theme.style {
-            StyleKind::Soft => toggle_inner.fill(theme.wash).radius(10.0),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                toggle_inner,
-                theme.wash,
-                theme.outline,
-                theme.pixel_unit,
-            ),
-        };
+            StyleKind::Soft => toggle_base.fill(theme.wash).radius(10.0),
+            StyleKind::Pixel => {
+                attach_flat_notched_frame(toggle_base, theme.wash, theme.line, theme.pixel_unit)
+            }
+        }
+        .child(
+            text(day_title)
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(render_quiet_pill(&item_count.to_string(), theme))
+        .child(el().grow(1.0))
+        .child(disclosure_chevron(open, theme));
 
         let mut out = col()
             .key(day_key)
@@ -499,19 +503,30 @@ fn render_action_project<S: 'static>(
         .child(el().grow(1.0))
         .child(disclosure_chevron(open, theme));
 
-    let mut card_inner = col()
-        .w_full()
-        .min_w(0.0)
-        .padding(16.0)
-        .gap(10.0)
-        .child(header_row);
+    let proj_pad = if theme.is_pixel() {
+        12.0 + theme.pixel_unit
+    } else {
+        12.0
+    };
+    let mut card = framed_box(
+        col()
+            .key(proj_key)
+            .w_full()
+            .min_w(0.0)
+            .padding(proj_pad)
+            .gap(8.0),
+        theme.field,
+        14.0,
+        theme,
+    )
+    .child(header_row);
 
     if open {
         let mut list = col()
             .key(format!("{proj_key}-body"))
             .w_full()
             .min_w(0.0)
-            .gap(10.0)
+            .gap(8.0)
             .transition(motion::inline_reveal(reduced_motion));
         if reduced_motion {
             list = list.mount_whole().instant_changes();
@@ -529,10 +544,10 @@ fn render_action_project<S: 'static>(
                 reduced_motion,
             ));
         }
-        card_inner = card_inner.child(list);
+        card = card.child(list);
     }
 
-    style_card(card_inner, theme.surface, 12.0, theme).key(proj_key)
+    card
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -671,23 +686,37 @@ fn render_task_like_card(
         _ => el().pt(2.0).child(task_check_marker(marker_status, theme)),
     };
 
-    let inner = row()
-        .w_full()
-        .min_w(0.0)
-        .items_start()
-        .gap(12.0)
-        .px(16.0)
-        .py(13.0)
-        .child(marker_wrap)
-        .child(text_col);
-
-    let mut card = style_card(inner, theme.surface, 10.0, theme).key(key);
+    let pad_x = if theme.is_pixel() {
+        14.0 + theme.pixel_unit
+    } else {
+        14.0
+    };
+    let pad_y = if theme.is_pixel() {
+        12.0 + theme.pixel_unit
+    } else {
+        12.0
+    };
+    let mut card = framed_box(
+        row()
+            .key(key)
+            .w_full()
+            .min_w(0.0)
+            .min_h(44.0)
+            .items_start()
+            .gap(12.0)
+            .px(pad_x)
+            .py(pad_y),
+        theme.surface_elevated,
+        12.0,
+        theme,
+    );
     if !reduced_motion {
         card = card
             .hover_brightness(1.02)
+            .hover_border(theme.line_strong())
             .hover_motion(motion::SNAP, motion::SNAP);
     }
-    card
+    card.child(marker_wrap).child(text_col)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -701,7 +730,7 @@ pub(crate) fn render_tasks_block(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
     for (idx, item) in block.items.iter().enumerate() {
         let TaskBlockItem {
             status,
@@ -750,9 +779,9 @@ pub(crate) fn render_flexible_block(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(14.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(10.0);
+        let mut day_col = col().w_full().min_w(0.0).gap(8.0);
         if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
             day_col = day_col.child(render_day_banner(
                 &localize_day_label(locale, &day.label),

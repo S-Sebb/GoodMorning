@@ -223,6 +223,7 @@ fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
 
 fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> bool {
     sync_system_bars(state);
+    state.sync_desk_animation(state.effective_reduced_motion());
     let mut changed = false;
 
     let (dt_ms, should_poll_chat, should_poll_briefing, has_briefing_poll, offline_retry_in) = {

@@ -18,7 +18,7 @@ use gm_ui::theme::{
     FAMILY_PIXEL_ZH_MIXED, FAMILY_SANS, FAMILY_SILKSCREEN, Locale as UiLocale, StyleKind, Theme,
     WeatherTileKind,
 };
-use gm_ui::widgets::{Badge, BadgeTone, SurfaceCard};
+use gm_ui::widgets::{Badge, BadgeTone, attach_flat_notched_frame};
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text};
@@ -222,6 +222,76 @@ fn render_weather_attribution<S: 'static>(
     Some(line)
 }
 
+/// Renders a nested weather warning/alert callout on `wash` (level 2c) with a 3.5pt warning bar
+/// so it never repeats its parent `SurfaceCard`'s `surface` fill.
+fn render_weather_alert_callout(
+    badge_label: &str,
+    message: &str,
+    theme: &Theme,
+    ui_locale: UiLocale,
+) -> El {
+    let body = row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .child(
+            Badge::new(badge_label, theme, ui_locale)
+                .tone(BadgeTone::Warning)
+                .build(),
+        )
+        .child(
+            text(message)
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+    match theme.style {
+        StyleKind::Soft => col()
+            .w_full()
+            .min_w(0.0)
+            .pl(15.0)
+            .pr(12.0)
+            .py(10.0)
+            .fill(theme.wash)
+            .border(1.0, theme.line)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .child(
+                el().a11y_hidden()
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(3.5)
+                    .fill(theme.warning),
+            )
+            .child(body),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .pl(15.0 + theme.pixel_unit)
+                .pr(12.0 + theme.pixel_unit)
+                .py(10.0 + theme.pixel_unit),
+            theme.wash,
+            theme.line,
+            theme.pixel_unit,
+        )
+        .child(
+            el().a11y_hidden()
+                .pin(
+                    Some(theme.pixel_unit),
+                    Some(theme.pixel_unit),
+                    None,
+                    Some(theme.pixel_unit),
+                )
+                .w(3.5)
+                .fill(theme.warning),
+        )
+        .child(body),
+    }
+}
+
 /// Renders a Morning [`WeatherBlock`] as GoodMorning's 3 lush pastel weather cards, each with its
 /// own dedicated hourly mini-chart, plus deduplicated extreme warning banner.
 #[allow(clippy::too_many_arguments)]
@@ -246,34 +316,12 @@ pub fn render_weather_block<S: 'static>(
 
     // Extreme weather warning banner cleanly above the 3 pastel cards (deduplicated from card list)
     if let Some(warning) = warning_banner_text {
-        stack = stack.child(
-            SurfaceCard::new(theme)
-                .padding(10.0)
-                .gap(4.0)
-                .shadow(false)
-                .accent_bar(theme.warning)
-                .build_with(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(8.0)
-                        .child(
-                            Badge::new(&tr_or(locale, "Warning", "预警"), theme, ui_locale)
-                                .tone(BadgeTone::Warning)
-                                .build(),
-                        )
-                        .child(
-                            text(warning)
-                                .font(theme.font_body_strong())
-                                .color(theme.ink)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .wrap(),
-                        ),
-                )
-                .w_full(),
-        );
+        stack = stack.child(render_weather_alert_callout(
+            &tr_or(locale, "Warning", "预警"),
+            warning,
+            theme,
+            ui_locale,
+        ));
     }
 
     // Filter redundant warning card when already shown in the top alert banner
@@ -291,27 +339,45 @@ pub fn render_weather_block<S: 'static>(
             !det.is_empty() && (det.contains(wear_trimmed) || wear_trimmed.contains(det))
         });
     if !wear_trimmed.is_empty() && !wear_duplicated {
-        stack = stack.child(
-            row()
+        let wear_row = row()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap(8.0)
+            .child(
+                Badge::new(&tr_or(locale, "Wear", "穿衣"), theme, ui_locale)
+                    .tone(BadgeTone::Accent)
+                    .build(),
+            )
+            .child(
+                text(wear_trimmed)
+                    .font(theme.font_body())
+                    .color(theme.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            );
+        let wear_box = match theme.style {
+            StyleKind::Soft => el()
                 .w_full()
-                .flex_wrap()
-                .items_center()
-                .gap(8.0)
-                .px(2.0)
-                .child(
-                    Badge::new(&tr_or(locale, "Wear", "穿衣"), theme, ui_locale)
-                        .tone(BadgeTone::Accent)
-                        .build(),
-                )
-                .child(
-                    text(wear_trimmed)
-                        .font(theme.font_body())
-                        .color(theme.ink)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap(),
-                ),
-        );
+                .min_w(0.0)
+                .px(12.0)
+                .py(9.0)
+                .fill(theme.wash)
+                .radius(10.0)
+                .child(wear_row),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                el().w_full()
+                    .min_w(0.0)
+                    .px(12.0 + theme.pixel_unit)
+                    .py(9.0 + theme.pixel_unit),
+                theme.wash,
+                theme.line,
+                theme.pixel_unit,
+            )
+            .child(wear_row),
+        };
+        stack = stack.child(wear_box);
     }
 
     // Optional genuine stale warning (only when forecast or air data is stale)
@@ -391,34 +457,12 @@ pub fn render_outlook_block<S: 'static>(
 
     // Optional extreme alert banner above the 3 pastel cards
     if !block.alert_text.trim().is_empty() {
-        stack = stack.child(
-            SurfaceCard::new(theme)
-                .padding(10.0)
-                .gap(4.0)
-                .shadow(false)
-                .accent_bar(theme.warning)
-                .build_with(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(8.0)
-                        .child(
-                            Badge::new(&tr_or(locale, "Alert", "提醒"), theme, ui_locale)
-                                .tone(BadgeTone::Warning)
-                                .build(),
-                        )
-                        .child(
-                            text(&block.alert_text)
-                                .font(theme.font_body_strong())
-                                .color(theme.ink)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .wrap(),
-                        ),
-                )
-                .w_full(),
-        );
+        stack = stack.child(render_weather_alert_callout(
+            &tr_or(locale, "Alert", "提醒"),
+            &block.alert_text,
+            theme,
+            ui_locale,
+        ));
     }
 
     // Optional genuine stale warning (only when forecast or air data is stale)
@@ -848,7 +892,15 @@ fn render_pastel_weather_card(
                 wide_grid,
             ),
         };
-        body = body.child(mini);
+        let chart_bay = col()
+            .w_full()
+            .min_w(0.0)
+            .padding(8.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+            .child(mini);
+        body = body.child(chart_bay);
     }
 
     let pad = if wide_grid { 22.0 } else { 16.0 };
@@ -952,7 +1004,7 @@ fn render_daypart_periods_row(
         .pt(4.0)
         .equal_columns(count);
     for (idx, raw) in hourly.periods.iter().take(count).enumerate() {
-        let label = if compact_pixel {
+        let label = if compact_pixel || (!wide_grid && raw.chars().count() > 12) {
             compact_daypart_token(raw, locale)
         } else {
             localize_weather_ui_token(raw, locale)

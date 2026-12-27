@@ -1,6 +1,8 @@
 //! Headless UI & AccessKit integration tests for `gm_briefing` using real Python-generated JSON
 //! fixtures from `gm_core/tests/fixtures/`, plus regression tests for all Phase 3A review fixes.
 
+use std::cell::Cell;
+
 use gm_briefing::{
     BriefingAction, BriefingSource, BriefingViewState, SubmissionStatus, briefing_view,
     checkin_base_id, from_ui_day_scheme, from_ui_locale, from_ui_night_scheme, from_ui_style,
@@ -10,7 +12,7 @@ use gm_core::appearance::{Appearance, DayScheme, EditionKind, Locale, NightSchem
 use gm_core::briefing::{
     BriefingBlock, BriefingJob, BriefingSection, CheckinState, EditionResponse, HoldingsBlock,
     MarketClosedInfo, OfflineSnapshotResponse, ParagraphBlock, PreviewResponse, SectionLayoutHint,
-    SourceLink, StockMarket,
+    SourceLink, StockHolding, StockMarket,
 };
 use gm_core::chat::{
     PermissionDecision, PermissionRequest, QuestionCondition, QuestionField, QuestionForm,
@@ -20,7 +22,7 @@ use gm_core::format::TemperatureUnit;
 use gm_ui::assets;
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use rune::a11y::Role;
-use rune::{App, AppSpec, Cx, El, Ime, Key};
+use rune::{App, AppSpec, Cx, El, Ime, Key, KeyEvent, Mods};
 
 const MORNING_EN_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_morning_en.json");
 const EVENING_ZH_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_evening_zh.json");
@@ -34,6 +36,7 @@ const PREVIEW_DELTA_JSON: &str = include_str!("../../gm_core/tests/fixtures/prev
 struct TestHost {
     briefing: BriefingViewState,
     actions: Vec<BriefingAction>,
+    builds: Cell<usize>,
 }
 
 impl TestHost {
@@ -42,6 +45,7 @@ impl TestHost {
         Self {
             briefing,
             actions: Vec::new(),
+            builds: Cell::new(0),
         }
     }
 }
@@ -59,6 +63,7 @@ impl Default for TestHost {
 }
 
 fn host_view(host: &TestHost, cx: &mut Cx<TestHost>) -> El {
+    host.builds.set(host.builds.get() + 1);
     briefing_view(
         &host.briefing,
         None,
@@ -217,10 +222,13 @@ fn morning_briefing_renders_all_blocks_across_styles_and_locales_with_zero_overf
             h.presented("briefing-section-5").is_some(),
             "{label}: news section must render"
         );
-        // Reading progress bar is hidden at top (0.0)
+        // Reading progress bar is hidden (opacity 0.0) at top (scroll 0.0)
+        let prog_opacity = h
+            .presented("briefing-reading-progress")
+            .map_or(0.0, |(_, op)| op);
         assert!(
-            h.presented("briefing-reading-progress").is_none(),
-            "{label}: reading progress hairline must hide at scroll 0.0"
+            prog_opacity < 0.01,
+            "{label}: reading progress hairline must hide at scroll 0.0 (got opacity={prog_opacity})"
         );
         h.assert_a11y_no_horizontal_overflow();
     }
@@ -491,9 +499,17 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
     let mut h = build_harness(state, (390.0, 844.0));
 
     assert!(!h.state().briefing.section_picker_open);
+    let fab_op_top = h
+        .presented("briefing-mobile-sections-fab")
+        .map_or(0.0, |(_, op)| op);
     assert!(
-        h.presented("briefing-mobile-sections-fab").is_none(),
-        "duplicate floating Sections pill must stay hidden while top chip strip is visible"
+        fab_op_top < 0.01,
+        "duplicate floating Sections pill must stay invisible while top chip strip is visible (got opacity={fab_op_top})"
+    );
+    // Phone must NOT mount the desktop SectionScrollRail
+    assert!(
+        h.presented("briefing-section-rail-track").is_none(),
+        "SectionScrollRail must never mount on phone viewports"
     );
     // Phone Quick Chat orb is accessible as a Button labelled "Ask Aria"
     assert!(
@@ -505,13 +521,19 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
         "Phone Quick Chat orb must be exposed in AccessKit as Role::Button with 'Ask Aria' label"
     );
 
-    // Scroll past top chips -> floating Sections pill appears cleanly
+    // Scroll past top chips -> floating Sections pill fades in to full opacity cleanly
     h.update(|_, tx| {
         tx.instant();
         tx.scroll_into_view("briefing-section-4");
     });
     h.step_frames(3);
-    assert!(h.presented("briefing-mobile-sections-fab").is_some());
+    let fab_op_scrolled = h
+        .presented("briefing-mobile-sections-fab")
+        .map_or(0.0, |(_, op)| op);
+    assert!(
+        fab_op_scrolled > 0.99,
+        "mobile Sections FAB must become visible once scrolled past top chips (got opacity={fab_op_scrolled})"
+    );
 
     h.click_by_key("briefing-mobile-sections-fab");
     assert!(h.state().briefing.section_picker_open);
@@ -545,9 +567,12 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
     assert!(h.presented("briefing-quick-chat-btn").is_none());
     h.update(|s, _| s.briefing.hide_floating_controls = false);
     h.step_frames(1);
+    let prog_op_after = h
+        .presented("briefing-reading-progress")
+        .map_or(0.0, |(_, op)| op);
     assert!(
-        h.presented("briefing-reading-progress").is_some(),
-        "reading progress hairline should appear once reading_progress > 0"
+        prog_op_after > 0.99,
+        "reading progress hairline should become visible once reading_progress > 0 (got opacity={prog_op_after})"
     );
 }
 
@@ -1258,4 +1283,500 @@ fn live_preview_merges_delta_and_reveals_planned_sections_progressively() {
         "second section should appear after delta merge"
     );
     h.assert_a11y_no_horizontal_overflow();
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2A acceptance tests: level bento, tight hero gap, live scroll & rail,
+// no desktop section picker, focus-reveal back-to-top, and Stocks card overhaul
+// ---------------------------------------------------------------------------
+
+fn rect_of(h: &UiTestHarness<TestHost>, key: &str) -> [f32; 4] {
+    h.presented(key)
+        .unwrap_or_else(|| panic!("expected key `{key}` to be presented"))
+        .0
+}
+
+fn opacity_of(h: &UiTestHarness<TestHost>, key: &str) -> f32 {
+    h.presented(key)
+        .unwrap_or_else(|| panic!("expected key `{key}` to be presented"))
+        .1
+}
+
+#[test]
+fn desktop_bento_paired_columns_end_flush_in_soft_and_pixel_and_pin_commentary() {
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    // Give both bottom cards of the paired day row closing commentary notes so we also verify
+    // bottom pinning inside stretched cards.
+    let add_notes = |sections: &mut [BriefingSection]| {
+        for sec in sections.iter_mut() {
+            if sec.section_type == "today" || sec.section_type == "attention" {
+                sec.note = "Pinned commentary note at bottom edge.".to_string();
+            }
+        }
+    };
+    add_notes(&mut morning.sections);
+    if let Some(doc) = morning.document.as_mut() {
+        add_notes(&mut doc.sections);
+    }
+
+    for style in [StyleKind::Soft, StyleKind::Pixel] {
+        let appearance = Appearance::new(style, DayScheme::MorningSky, NightScheme::Starry);
+        let state = BriefingViewState::from_edition(morning.clone(), appearance, Locale::En);
+        let mut h = build_harness(state, (1280.0, 900.0));
+        h.settle(30);
+
+        assert!(
+            h.presented("briefing-bento-day-row").is_some(),
+            "{style:?}: paired day row must render at 1280pt"
+        );
+        // Left column ends with Today (index 10); right column ends with Reminders (index 4).
+        let left_r = rect_of(&h, "briefing-section-10");
+        let right_r = rect_of(&h, "briefing-section-4");
+        let left_bottom = left_r[1] + left_r[3];
+        let right_bottom = right_r[1] + right_r[3];
+        assert!(
+            (left_bottom - right_bottom).abs() < 0.5,
+            "{style:?}: left column bottom ({left_bottom}) must equal right column bottom ({right_bottom})"
+        );
+
+        // Both closing commentary notes sit flush on the same bottom padding line.
+        let left_note = rect_of(&h, "sec-section-11-note");
+        let right_note = rect_of(&h, "sec-section-5-note");
+        let left_note_bottom = left_note[1] + left_note[3];
+        let right_note_bottom = right_note[1] + right_note[3];
+        assert!(
+            (left_note_bottom - right_note_bottom).abs() < 0.5,
+            "{style:?}: commentary notes must sit flush on the bottom edge ({left_note_bottom} vs {right_note_bottom})"
+        );
+        h.assert_a11y_no_horizontal_overflow();
+    }
+}
+
+#[test]
+fn hero_anchor_bar_to_first_card_gap_is_tight_on_desktop_and_phone() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+
+    // Desktop: 16–24pt between bottom of briefing-anchor-bar and top of first section card.
+    let mut h_desktop = build_harness(
+        BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::En),
+        (1280.0, 720.0),
+    );
+    h_desktop.settle(30);
+    let pills_r = rect_of(&h_desktop, "briefing-anchor-bar");
+    let first_card_r = rect_of(&h_desktop, "briefing-section-0");
+    let desktop_gap = first_card_r[1] - (pills_r[1] + pills_r[3]);
+    assert!(
+        (16.0..=24.0).contains(&desktop_gap),
+        "desktop gap from briefing-anchor-bar to first card must be 16–24pt (got {desktop_gap:.1}pt)"
+    );
+
+    // Phone: 12–16pt between bottom of briefing-anchor-scroll and top of first section card.
+    let mut h_phone = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (390.0, 844.0),
+    );
+    h_phone.settle(30);
+    let phone_pills_r = rect_of(&h_phone, "briefing-anchor-scroll");
+    let phone_first_r = rect_of(&h_phone, "briefing-section-0");
+    let phone_gap = phone_first_r[1] - (phone_pills_r[1] + phone_pills_r[3]);
+    assert!(
+        (10.0..=18.0).contains(&phone_gap),
+        "phone gap from briefing-anchor-scroll to first card must be ~12–16pt (got {phone_gap:.1}pt)"
+    );
+}
+
+#[test]
+fn desktop_has_no_section_picker_button_or_modal() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
+    // Even if section_picker_open was somehow left true from a phone layout, desktop must ignore
+    // and clear it.
+    state.section_picker_open = true;
+    let mut h = build_harness(state, (1280.0, 720.0));
+    h.settle(30);
+
+    assert!(
+        h.presented("briefing-section-picker-btn").is_none(),
+        "desktop must not render the redundant Sections (N) button"
+    );
+    assert!(
+        h.presented("briefing-section-picker-drawer").is_none(),
+        "desktop must never render the section picker modal drawer"
+    );
+    assert!(
+        !h.state().briefing.section_picker_open,
+        "section_picker_open must auto-close at desktop widths"
+    );
+}
+
+#[test]
+fn desktop_scrolling_triggers_zero_rebuilds_and_rail_clears_cards_and_chrome() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut state = BriefingViewState::from_edition(morning, Appearance::default(), Locale::En);
+    state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
+    let mut h = build_harness(state, (1280.0, 720.0));
+    // Count only real view rebuilds (debug check_live_only re-runs view to assert tree equality).
+    h.runtime_mut().check_live_only(false);
+    h.settle(60);
+
+    // Rail is visible on desktop when content overflows.
+    let rail_r = rect_of(&h, "briefing-section-rail-track");
+    let card_r = rect_of(&h, "briefing-section-0");
+    assert!(
+        card_r[0] + card_r[2] <= rail_r[0] + 0.5,
+        "section rail must never overlap card edges (card_right={}, rail_left={})",
+        card_r[0] + card_r[2],
+        rail_r[0]
+    );
+    let top_btn_r = rect_of(&h, "briefing-back-to-top-btn");
+    let qc_r = rect_of(&h, "briefing-quick-chat-btn");
+    let rail_bottom = rail_r[1] + rail_r[3];
+    assert!(
+        rail_bottom <= top_btn_r[1] + 0.5 && rail_bottom <= qc_r[1] + 0.5,
+        "rail bottom ({rail_bottom}) must clear back-to-top ({}) and quick chat ({})",
+        top_btn_r[1],
+        qc_r[1]
+    );
+
+    // At top of page, back-to-top is hidden (opacity 0.0), and scrolling from top to bottom
+    // triggers ZERO view rebuilds.
+    assert!(opacity_of(&h, "briefing-back-to-top-btn") < 0.01);
+    let builds_before = h.state().builds.get();
+
+    for _ in 0..8 {
+        h.runtime_mut().wheel(600.0, 360.0, -450.0);
+        h.settle(30);
+    }
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "scrolling across the briefing must trigger zero view rebuilds"
+    );
+    assert!(
+        opacity_of(&h, "briefing-reading-progress") > 0.99,
+        "reading progress hairline must fade in while scrolling"
+    );
+    assert!(
+        opacity_of(&h, "briefing-back-to-top-btn") > 0.99,
+        "back-to-top button must become visible after scrolling past 15%"
+    );
+    assert!(
+        h.state().briefing.section_rail.active_index() > 0,
+        "rail active section must advance while scrolling"
+    );
+
+    // Scroll back to top -> still zero rebuilds and back-to-top hides again.
+    for _ in 0..10 {
+        h.runtime_mut().wheel(600.0, 360.0, 500.0);
+        h.settle(30);
+    }
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "scrolling back to top must trigger zero view rebuilds"
+    );
+    assert!(opacity_of(&h, "briefing-back-to-top-btn") < 0.01);
+
+    // Hover a rail segment -> preview opens inside window without rebuilding.
+    h.hover_by_key("briefing-section-rail-seg-2");
+    h.settle(30);
+    assert!(opacity_of(&h, "briefing-section-rail-preview-2") > 0.99);
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "hovering a rail segment must not rebuild"
+    );
+    let preview_r = rect_of(&h, "briefing-section-rail-seg-2-card");
+    assert!(
+        preview_r[0] >= 0.0 && preview_r[0] + preview_r[2] <= rail_r[0] + 0.5,
+        "rail preview card must stay inside viewport left of the rail ({preview_r:?})"
+    );
+}
+
+#[test]
+fn tabbing_to_back_to_top_at_page_top_reveals_it_without_rebuilding() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 720.0),
+    );
+    h.runtime_mut().check_live_only(false);
+    h.settle(60);
+
+    assert!(opacity_of(&h, "briefing-back-to-top-btn") < 0.01);
+    let builds_before = h.state().builds.get();
+
+    // Shift+Tab from scroll 0.0 wraps directly to Quick Chat, then Back-to-top without scrolling!
+    let shift_tab = || KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    };
+    let mut revealed = false;
+    for _ in 0..6 {
+        h.runtime_mut().key(shift_tab());
+        h.settle(5);
+        if opacity_of(&h, "briefing-back-to-top-btn") > 0.99 {
+            revealed = true;
+            break;
+        }
+    }
+    assert!(
+        revealed,
+        "Shift+Tab at scroll 0.0 must reach and reveal briefing-back-to-top-btn"
+    );
+    assert!(
+        h.state().briefing.reading_progress < 0.01,
+        "page must remain at scroll 0.0 while Shift+Tabbing to back-to-top"
+    );
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "focus-reveal on back-to-top must not rebuild"
+    );
+
+    // Scrolling back to top while focused must keep back-to-top visible with ZERO view rebuilds.
+    h.runtime_mut().wheel(600.0, 360.0, 200.0);
+    h.settle(10);
+    assert!(
+        opacity_of(&h, "briefing-back-to-top-btn") > 0.99,
+        "scrolling at top must not hide a focused back-to-top button"
+    );
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "scrolling while focused must not rebuild"
+    );
+
+    // Tab away (blur) at scroll 0.0 -> hides again cleanly with ZERO view rebuilds!
+    h.press_key(Key::Tab);
+    h.settle(10);
+    assert!(
+        opacity_of(&h, "briefing-back-to-top-btn") < 0.01,
+        "Tabbing away from back-to-top at scroll 0.0 must hide it again"
+    );
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "blurring back-to-top must not rebuild"
+    );
+}
+
+#[test]
+fn stocks_markets_pair_side_by_side_on_wide_desktop_and_stack_on_narrow_width() {
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    // Add a very long holding name to verify it wraps cleanly with zero horizontal overflow.
+    let mutate_stocks = |sections: &mut [BriefingSection]| {
+        for sec in sections.iter_mut() {
+            if sec.section_type == "stocks"
+                && let Some(BriefingBlock::Holdings(hb)) = sec.blocks.first_mut()
+                && let Some(mkt) = hb.markets.first_mut()
+            {
+                mkt.holdings.push(StockHolding {
+                    symbol: "sh000858".to_string(),
+                    code: "000858".to_string(),
+                    name: "Very Long International Holdings & Strategic Capital Partners Corporation Ltd."
+                        .to_string(),
+                    session_date: "2026-10-10".to_string(),
+                    shares: 1200.0,
+                    close: 142.5,
+                    previous_close: 145.0,
+                    cost: Some(130.0),
+                    currency: "CNY".to_string(),
+                    currency_symbol: "¥".to_string(),
+                    day_change: -3000.0,
+                    day_change_pct: -1.72,
+                    total_gain: Some(15000.0),
+                    total_gain_pct: Some(9.62),
+                    dividends_counted: 0.0,
+                    dividend_today: 0.0,
+                    shares_may_have_changed: false,
+                    no_trading: false,
+                });
+            }
+        }
+    };
+    mutate_stocks(&mut morning.sections);
+    if let Some(doc) = morning.document.as_mut() {
+        mutate_stocks(&mut doc.sections);
+    }
+
+    // Wide desktop (1280pt): 2 markets sit side-by-side with both summary panels AND holdings
+    // containers starting and ending level even when only one market has an index strip!
+    let mut h_wide = build_harness(
+        BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::ZhCn),
+        (1280.0, 900.0),
+    );
+    h_wide.settle(30);
+    let s0 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-0-summary");
+    let s1 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-1-summary");
+    assert!(
+        (s0[1] - s1[1]).abs() < 0.5 && s1[0] > s0[0] + s0[2],
+        "2 market summaries at 1280pt must sit side-by-side ({s0:?} vs {s1:?})"
+    );
+    assert!(
+        ((s0[1] + s0[3]) - (s1[1] + s1[3])).abs() < 0.5,
+        "side-by-side market summaries must end level ({s0:?} vs {s1:?})"
+    );
+    let h0 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-0-holdings");
+    let h1 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-1-holdings");
+    assert!(
+        (h0[1] - h1[1]).abs() < 0.5 && h1[0] > h0[0] + h0[2],
+        "side-by-side holdings containers must start level ({h0:?} vs {h1:?})"
+    );
+    assert!(
+        ((h0[1] + h0[3]) - (h1[1] + h1[3])).abs() < 0.5,
+        "side-by-side holdings containers must end level ({h0:?} vs {h1:?})"
+    );
+    assert!(
+        has_visible_text(&h_wide, "▲ +¥200.00"),
+        "hero day change must include direction arrow and formatted amount"
+    );
+    assert!(
+        has_visible_text(&h_wide, "−¥3,000.00"),
+        "negative holding day change must use true minus and thousands separator"
+    );
+    h_wide.assert_a11y_no_horizontal_overflow();
+
+    // Narrow desktop (860pt, < 2*420 + 20 inner width): markets stack vertically!
+    let mut h_narrow = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (860.0, 900.0),
+    );
+    h_narrow.settle(30);
+    let nm0 = rect_of(&h_narrow, "sec-section-7-blk-0-mkt-0");
+    let nm1 = rect_of(&h_narrow, "sec-section-7-blk-0-mkt-1");
+    assert!(
+        nm1[1] >= nm0[1] + nm0[3] + 15.0,
+        "2 markets at 860pt must stack vertically with gap 16 ({nm0:?} vs {nm1:?})"
+    );
+    h_narrow.assert_a11y_no_horizontal_overflow();
+}
+
+#[test]
+fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (390.0, 844.0),
+    );
+    h.runtime_mut().check_live_only(false);
+    h.settle(40);
+
+    // No desktop rail on phone, yet anchor pill 0 is active on load (`opacity > 0.99`).
+    assert!(h.presented("briefing-section-rail-track").is_none());
+    assert!(
+        opacity_of(&h, "briefing-anchor-0-active-fill") > 0.99,
+        "first phone anchor pill must be highlighted on initial load"
+    );
+    assert!(
+        opacity_of(&h, "briefing-anchor-3-active-fill") < 0.01,
+        "lower section pill must start inactive"
+    );
+
+    // Scroll down to lower sections with ZERO view rebuilds -> active pill updates live!
+    let builds_before = h.state().builds.get();
+    for _ in 0..8 {
+        h.runtime_mut().wheel(195.0, 420.0, -450.0);
+        h.settle(20);
+    }
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "scrolling on phone must trigger zero view rebuilds"
+    );
+    let active_after_scroll = h.state().briefing.section_rail.active_index();
+    assert!(
+        active_after_scroll > 0,
+        "phone active section index must advance on scroll (got {active_after_scroll})"
+    );
+    assert!(
+        opacity_of(&h, "briefing-anchor-0-active-fill") < 0.01,
+        "first phone anchor pill must deactivate after scrolling down"
+    );
+    assert!(
+        opacity_of(
+            &h,
+            &format!("briefing-anchor-{active_after_scroll}-active-fill")
+        ) > 0.99,
+        "scrolled phone section pill must activate live"
+    );
+
+    // Open mobile Sections drawer -> active item matches the scrolled section (`active_index()`).
+    h.click_by_key("briefing-mobile-sections-fab");
+    h.settle(20);
+    assert!(h.state().briefing.section_picker_open);
+    let theme = h.state().briefing.resolved_theme();
+    let active_item_key = format!("section-picker-item-{active_after_scroll}");
+    let inactive_item_key = "section-picker-item-0";
+    let active_fill = h
+        .runtime()
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(active_item_key.as_str()))
+        .map(|e| e.fill);
+    let inactive_fill = h
+        .runtime()
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(inactive_item_key))
+        .map(|e| e.fill);
+    assert_eq!(
+        active_fill,
+        Some(theme.key),
+        "mobile Sections drawer must highlight the currently scrolled section with theme.key"
+    );
+    assert_ne!(
+        inactive_fill,
+        Some(theme.key),
+        "section 0 drawer item must not stay highlighted after scrolling away"
+    );
+
+    // Pick section 2 from the drawer -> closes drawer and lands section 2 ~16pt below top via jump_to!
+    h.click_by_key("section-picker-item-2");
+    h.settle(40);
+    assert!(!h.state().briefing.section_picker_open);
+    assert_eq!(h.state().briefing.section_rail.active_index(), 2);
+    let sec2_r = rect_of(&h, "briefing-section-2");
+    assert!(
+        (sec2_r[1] - 16.0).abs() < 2.0,
+        "mobile drawer jump must land target section 16pt below top via jump_to (got y={})",
+        sec2_r[1]
+    );
+}
+
+#[test]
+fn clicking_back_to_top_clears_focus_and_hides_at_page_top() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 720.0),
+    );
+    h.runtime_mut().check_live_only(false);
+    h.settle(40);
+
+    // Scroll down so back-to-top becomes visible.
+    for _ in 0..6 {
+        h.runtime_mut().wheel(600.0, 360.0, -450.0);
+        h.settle(20);
+    }
+    assert!(opacity_of(&h, "briefing-back-to-top-btn") > 0.99);
+
+    // Click back-to-top -> scrolls to 0.0, blurs focus, and hides cleanly (does not linger!).
+    h.click_by_key("briefing-back-to-top-btn");
+    h.settle(40);
+    assert!(
+        h.state().briefing.reading_progress < 0.01,
+        "clicking back-to-top must scroll back to top"
+    );
+    assert!(
+        !h.has_focus(),
+        "clicking back-to-top must blur focus so an invisible button never holds focus"
+    );
+    assert!(
+        opacity_of(&h, "briefing-back-to-top-btn") < 0.01,
+        "back-to-top must hide cleanly after clicking back to top"
+    );
 }

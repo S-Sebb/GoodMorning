@@ -1,7 +1,9 @@
 //! Pure state, typed action boundary, evening check-in & generic form draft state, URL safety
 //! validation, and `gm_core` ↔ `gm_ui` appearance conversion helpers for `gm_briefing`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use gm_core::appearance::{
     AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
@@ -18,7 +20,7 @@ use gm_ui::theme::{
     Appearance as UiAppearance, DayScheme as UiDayScheme, Locale as UiLocale,
     NightScheme as UiNightScheme, StyleKind as UiStyleKind, Theme,
 };
-use gm_ui::widgets::BadgeTone;
+use gm_ui::widgets::{BadgeTone, SectionRailState};
 use rune::{Image, Live, TextEdit};
 
 // ---------------------------------------------------------------------------
@@ -827,6 +829,46 @@ pub fn due_options(checkin: &CheckinState) -> Vec<&QuestionOption> {
 // BriefingViewState
 // ---------------------------------------------------------------------------
 
+/// Live opacity handle driven by both a scroll threshold and keyboard focus so a hidden floating
+/// button reveals itself when focused via Tab without rebuilding the view.
+#[derive(Debug, Clone)]
+pub(crate) struct ScrollRevealLive {
+    pub opacity: Live<f32>,
+    pub past_threshold: Rc<Cell<bool>>,
+    pub focused: Rc<Cell<bool>>,
+}
+
+impl ScrollRevealLive {
+    pub(crate) fn new() -> Self {
+        Self {
+            opacity: Live::new(0.0),
+            past_threshold: Rc::new(Cell::new(false)),
+            focused: Rc::new(Cell::new(false)),
+        }
+    }
+
+    pub(crate) fn sync(&self) {
+        let shown = self.past_threshold.get() || self.focused.get();
+        self.opacity.set(f32::from(u8::from(shown)));
+    }
+
+    pub(crate) fn set_past_threshold(&self, past: bool) {
+        self.past_threshold.set(past);
+        self.sync();
+    }
+
+    pub(crate) fn set_focused(&self, focused: bool) {
+        self.focused.set(focused);
+        self.sync();
+    }
+
+    pub(crate) fn reset(&self) {
+        self.past_threshold.set(false);
+        self.focused.set(false);
+        self.opacity.set(0.0);
+    }
+}
+
 /// Complete UI state for the Morning/Evening/Live/Offline Briefing view.
 #[derive(Debug, Clone)]
 pub struct BriefingViewState {
@@ -848,6 +890,8 @@ pub struct BriefingViewState {
     pub closed_ideas: BTreeSet<String>,
     /// Per-idea error messages when `CloseIdea` fails, allowing retry.
     pub failed_ideas: BTreeMap<String, String>,
+    /// Live handle shared between the scroll viewport, anchor pills, and desktop `SectionScrollRail`.
+    pub section_rail: SectionRailState,
     /// Scroll/reading progress in `0.0..=1.0` (0.0 when at top or non-scrollable).
     pub reading_progress: f32,
     /// Real viewport visibility of the desk secretary hero (`briefing-desk-scene`), driven by
@@ -859,6 +903,15 @@ pub struct BriefingViewState {
     pub reading_progress_rect_live: Live<[f32; 4]>,
     /// Live percentage (`0.0..=100.0`) bound to the reading progress bar's accessible range value.
     pub reading_progress_pct_live: Live<f32>,
+    /// Live opacity (`0.0` or `1.0`) for the top hairline reading progress bar.
+    pub(crate) progress_bar_opacity: Live<f32>,
+    /// Live focus-aware reveal for the phone Sections FAB (`> 0.08` or focused).
+    pub(crate) mobile_fab_reveal: ScrollRevealLive,
+    /// Live focus-aware reveal for the desktop Back-to-top button (`> 0.15` or focused).
+    pub(crate) back_to_top_reveal: ScrollRevealLive,
+    /// Last measured height of `briefing-root` so `SectionScrollRail` centers accurately whether
+    /// standalone or embedded beneath `gm_app`'s masthead.
+    pub(crate) viewport_height: f32,
     /// Currently highlighted section index for the section picker.
     pub current_section: usize,
     /// Whether the section jump `DrawerSheet` is open.
@@ -922,10 +975,15 @@ impl BriefingViewState {
             pending_ideas: BTreeSet::new(),
             closed_ideas: BTreeSet::new(),
             failed_ideas: BTreeMap::new(),
+            section_rail: SectionRailState::new(),
             reading_progress: 0.0,
             desk_hero_visible: true,
             reading_progress_rect_live: Live::new([0.0, 0.0, 0.0, 3.0]),
             reading_progress_pct_live: Live::new(0.0),
+            progress_bar_opacity: Live::new(0.0),
+            mobile_fab_reveal: ScrollRevealLive::new(),
+            back_to_top_reveal: ScrollRevealLive::new(),
+            viewport_height: 0.0,
             current_section: 0,
             section_picker_open: false,
             checkin_tidy_open: false,
@@ -1038,12 +1096,18 @@ impl BriefingViewState {
             self.pending_ideas.clear();
             self.closed_ideas.clear();
             self.failed_ideas.clear();
+            self.section_rail = SectionRailState::new();
             self.reading_progress = 0.0;
             self.desk_hero_visible = true;
             self.reading_progress_rect_live.set([0.0, 0.0, 0.0, 3.0]);
             self.reading_progress_pct_live.set(0.0);
+            self.progress_bar_opacity.set(0.0);
+            self.mobile_fab_reveal.reset();
+            self.back_to_top_reveal.reset();
             self.current_section = 0;
             self.section_picker_open = false;
+        } else {
+            self.section_rail.invalidate_measurements();
         }
         self.sync_checkin_draft();
         self.sync_job_forms();
@@ -1391,6 +1455,10 @@ impl BriefingViewState {
         self.reading_progress = clamped;
         self.reading_progress_pct_live
             .set((clamped * 100.0).round());
+        self.progress_bar_opacity
+            .set(f32::from(u8::from(clamped > 0.005)));
+        self.mobile_fab_reveal.set_past_threshold(clamped > 0.08);
+        self.back_to_top_reveal.set_past_threshold(clamped > 0.15);
     }
 
     /// Updates normalized reading progress and synchronizes the live hairline progress bar rect.
