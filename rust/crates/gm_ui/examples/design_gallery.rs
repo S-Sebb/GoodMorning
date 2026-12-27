@@ -21,7 +21,7 @@ use gm_ui::widgets::{
     HeroSkyEmblem, PortraitAvatar, QuickChatPill, SceneBackdrop, SectionHeaderIcon,
     SectionRailItem, SectionRailState, SectionScrollRail, SpeechBubbleCard, SurfaceCard,
     TactileButton, TactileSwitch, TaskCheckMarker, TaskMarkerStatus, TextInputBox,
-    attach_notched_frame,
+    attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::{
     App, AppSpec, Color, Cx, El, LineCap, ScrollSpec, Shape, SurfaceFit, TextEdit, TextStyle,
@@ -1091,18 +1091,58 @@ fn page_view(s: &PageState, cx: &mut Cx<PageState>) -> El {
                     .child(CommentaryNote::new(note, &t, l).build()),
             )
     };
-    let tasks = col().w_full().gap(14.0).children(
-        [
-            (
-                "Review the comparison outline",
-                "Project: Atlas · due today",
-            ),
-            ("Draft the methods section", "Project: Atlas · in progress"),
-            ("Water the balcony plants", "Habit · 3 day streak"),
-            ("Reply to the reading group", "Letters · by Friday"),
-        ]
-        .map(|(a, b)| line(a, b)),
-    );
+    // Attach the frame before the content: Pixel frames are child layers and paint in order.
+    let framed = |base: El, fill: Color, radius: f32| {
+        if t.is_pixel() {
+            attach_flat_notched_frame(base, fill, t.line, t.pixel_unit)
+        } else {
+            base.fill(fill).border(1.0, t.line).radius(radius)
+        }
+    };
+    let task = |status: TaskMarkerStatus, title: &str, meta: &str| {
+        let base = row().w_full().items_center().gap(12.0).px(14.0).py(12.0);
+        framed(base, t.surface_elevated, 12.0)
+            .child(TaskCheckMarker::new(status, &t).build())
+            .child(line(title, meta).grow(1.0).min_w(0.0))
+    };
+    let project = |name: &str, tasks: [El; 2]| {
+        framed(col().w_full().padding(12.0).gap(8.0), t.field, 14.0)
+            .child(text(name).font(t.font_body_strong()).color(t.ink))
+            .children(tasks)
+    };
+    let tasks = col()
+        .w_full()
+        .gap(12.0)
+        .child(project(
+            "Atlas",
+            [
+                task(
+                    TaskMarkerStatus::Done,
+                    "Review the comparison outline",
+                    "Finished this morning",
+                ),
+                task(
+                    TaskMarkerStatus::Partial,
+                    "Draft the methods section",
+                    "First baseline written",
+                ),
+            ],
+        ))
+        .child(project(
+            "General",
+            [
+                task(
+                    TaskMarkerStatus::Open,
+                    "Water the balcony plants",
+                    "Habit · 3 day streak",
+                ),
+                task(
+                    TaskMarkerStatus::Open,
+                    "Reply to the reading group",
+                    "Letters · by Friday",
+                ),
+            ],
+        ));
     let bento = row()
         .w_full()
         .gap(18.0)

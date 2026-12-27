@@ -44,6 +44,8 @@ const PREVIEW_W: f32 = 288.0;
 /// Transparent hover bridge between a preview card and its segment.
 const PREVIEW_GAP: f32 = 10.0;
 const PREVIEW_SLIDE: f32 = 8.0;
+/// Travel away from a jump's closest approach that hands the active section back to scrolling.
+const JUMP_RELEASE: f32 = 2.0;
 /// Space left above a section after a jump.
 const JUMP_GAP: f32 = 16.0;
 
@@ -145,7 +147,8 @@ impl SegmentLive {
 struct Jump {
     segment: usize,
     y: f32,
-    distance: f32,
+    /// Closest the offset has come to `y`. It only shrinks, so slow scrolling cannot carry it along.
+    min_distance: f32,
 }
 
 #[derive(Default)]
@@ -204,9 +207,8 @@ impl Inner {
         }
         if let Some(jump) = &mut self.jump {
             let distance = (self.offset - jump.y).abs();
-            if distance <= jump.distance + 1.0 {
-                jump.distance = distance;
-            } else {
+            jump.min_distance = jump.min_distance.min(distance);
+            if distance > jump.min_distance + JUMP_RELEASE {
                 self.jump = None;
             }
         }
@@ -352,6 +354,12 @@ impl SectionRailState {
         }
     }
 
+    /// Measures the sections again on the next scroll event. Building [`SectionScrollRail`] already
+    /// does this; call it only when sections change height without a view rebuild.
+    pub fn invalidate_measurements(&self) {
+        self.0.borrow_mut().needs_measure = true;
+    }
+
     /// Position of the section being read in the rail's item list.
     pub fn active_index(&self) -> usize {
         self.0.borrow().active
@@ -395,7 +403,7 @@ impl SectionRailState {
             s.jump = Some(Jump {
                 segment: i,
                 y,
-                distance: (s.offset - y).abs(),
+                min_distance: (s.offset - y).abs(),
             });
             s.sync_scroll();
             tx.scroll_to(s.scroll_key.clone(), 0.0, y);
@@ -412,6 +420,9 @@ impl SectionRailState {
                 .zip(items)
                 .all(|(k, it)| *k == it.target_key);
         s.weights = items.iter().map(|it| it.weight.max(0.01)).collect();
+        // Sections can trade height at an unchanged total, so every build outdates the spans. The
+        // old ones stay in use until the next scroll event measures again.
+        s.needs_measure = true;
         if same {
             return;
         }
@@ -420,7 +431,6 @@ impl SectionRailState {
         s.targets = items.iter().map(|it| it.target_key.clone()).collect();
         s.ensure_segments(items.len());
         s.spans.clear();
-        s.needs_measure = true;
         s.jump = None;
         s.hovered = None;
         s.active = s.active.min(items.len().saturating_sub(1));
@@ -647,11 +657,9 @@ impl<'a> SectionScrollRail<'a> {
                 bar.live_w_frac(live.width.smooth(motion::RAIL_WIDEN))
             }
         };
-        let base = bar("bar").fill(t.line_strong());
+        let base = bar("bar").fill(t.control_idle());
         let glow = bar("active").fill(t.accent.alpha(0.38));
-        let read = bar("read")
-            .fill(t.accent.alpha(0.82))
-            .live_h_frac(&live.progress);
+        let read = bar("read").fill(t.accent).live_h_frac(&live.progress);
         let number = el()
             .key(format!("{seg_key}-number"))
             .a11y_hidden()

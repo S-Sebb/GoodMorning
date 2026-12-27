@@ -1729,6 +1729,25 @@ impl Theme {
             .mix(self.muted, if self.is_night { 0.22 } else { 0.30 })
     }
 
+    /// Resting fill of a bare control drawn straight on the page (section-rail bars): `muted`
+    /// softened toward the page as far as 3.2:1 allows on both `canvas` and `canvas_alt` (WCAG
+    /// asks 3:1 of non-text controls), leaving the accent room to stand out.
+    pub fn control_idle(&self) -> Color {
+        const RATIO: f32 = 3.2;
+        let (a, b) = (
+            relative_luminance(self.canvas),
+            relative_luminance(self.canvas_alt),
+        );
+        let target = if self.is_night {
+            (a.max(b) + 0.05) * RATIO - 0.05
+        } else {
+            (a.min(b) + 0.05) / RATIO - 0.05
+        };
+        // `mix` is linear in light, so luminance is too.
+        let t = (target - a) / (relative_luminance(self.muted) - a);
+        self.canvas.mix(self.muted, t.clamp(0.0, 1.0))
+    }
+
     /// Opaque pastel tile fill for a section tint (`section_tints.*`) sitting on `surface`, matching
     /// `.sec-icon`'s `color-mix(tint 16%, surface)`.
     pub fn tint_fill(&self, tint: Color) -> Color {
@@ -2205,6 +2224,27 @@ mod tests {
         assert_eq!(mv_t.weather_tiles.air_accent, rgb_hex(0x50FA7B));
         assert_eq!(mv_t.chat.your_bubble, rgb_hex(0x45304A));
         assert_eq!(mv_t.chat.special_question, rgb_hex(0xF1FA8C));
+    }
+
+    #[test]
+    fn control_idle_meets_non_text_contrast_on_every_page() {
+        for style in StyleKind::ALL {
+            let days = DayScheme::ALL.map(|d| Theme::resolve(style, d, NightScheme::Starry, false));
+            let nights =
+                NightScheme::ALL.map(|n| Theme::resolve(style, DayScheme::MorningSky, n, true));
+            for t in days.into_iter().chain(nights) {
+                for page in [t.canvas, t.canvas_alt] {
+                    let ratio = contrast_ratio(t.control_idle(), page);
+                    assert!(
+                        ratio >= 3.0,
+                        "{style:?} {:?}/{:?} night={}: {ratio:.2}",
+                        t.day,
+                        t.night,
+                        t.is_night
+                    );
+                }
+            }
+        }
     }
 
     #[test]

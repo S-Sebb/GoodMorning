@@ -199,6 +199,35 @@ fn hover_and_focus_preview_jump_and_escape() {
 }
 
 #[test]
+fn sections_trading_height_are_measured_again() {
+    let mut h = harness(Page::default(), false);
+    wheel(&mut h, -700.0);
+    assert_eq!(h.state().rail.active_index(), 1);
+    // Same 2400pt total, but the reading line near 1050pt now falls in the third section.
+    h.update(|s, _| s.sections = vec![300.0, 300.0, 1100.0, 700.0]);
+    h.settle(60);
+    let builds = h.state().builds.get();
+    wheel(&mut h, -1.0);
+    assert_eq!(h.state().rail.active_index(), 2);
+    assert_eq!(h.state().builds.get(), builds, "measuring must not rebuild");
+}
+
+#[test]
+fn slow_scrolling_releases_the_jumped_section() {
+    let mut h = harness(Page::default(), false);
+    h.click_by_key("rail-seg-2");
+    h.settle(240);
+    assert_eq!(h.state().rail.active_index(), 2);
+    // Trackpad-sized steps, each under a point, must still hand over to the last section.
+    for _ in 0..500 {
+        h.runtime_mut().wheel(500.0, 400.0, -0.8);
+        h.step_frames(1);
+    }
+    h.settle(120);
+    assert_eq!(h.state().rail.active_index(), 3);
+}
+
+#[test]
 fn dragging_the_rail_scrubs_without_rebuilding_or_jumping() {
     let mut h = harness(Page::default(), false);
     let builds = h.state().builds.get();
