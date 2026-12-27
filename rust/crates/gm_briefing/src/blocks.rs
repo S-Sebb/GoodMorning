@@ -505,25 +505,16 @@ fn render_holdings_block(
         !paired && market_count >= 3 && available_w >= MIN_MARKET_COL_WIDTH * 3.0 + 40.0;
 
     if can_triple && market_count == 3 {
-        let mut r = row().key(key_prefix).w_full().min_w(0.0).gap(20.0);
-        for (m_idx, market) in block.markets.iter().enumerate() {
-            r = r.child(
-                col()
-                    .w(0.0)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(render_stock_market(
-                        &format!("{key_prefix}-mkt-{m_idx}"),
-                        market,
-                        theme,
-                        locale,
-                        ui_locale,
-                        is_desktop,
-                        true,
-                    )),
-            );
-        }
-        return r;
+        return render_stock_market_band(
+            key_prefix,
+            0,
+            &block.markets,
+            theme,
+            locale,
+            ui_locale,
+            is_desktop,
+        )
+        .key(key_prefix);
     }
 
     if can_pair_two {
@@ -531,33 +522,15 @@ fn render_holdings_block(
         let mut idx = 0;
         while idx < market_count {
             if idx + 1 < market_count {
-                let left = render_stock_market(
-                    &format!("{key_prefix}-mkt-{idx}"),
-                    &block.markets[idx],
+                stack = stack.child(render_stock_market_band(
+                    key_prefix,
+                    idx,
+                    &block.markets[idx..idx + 2],
                     theme,
                     locale,
                     ui_locale,
                     is_desktop,
-                    true,
-                );
-                let right = render_stock_market(
-                    &format!("{key_prefix}-mkt-{}", idx + 1),
-                    &block.markets[idx + 1],
-                    theme,
-                    locale,
-                    ui_locale,
-                    is_desktop,
-                    true,
-                );
-                stack = stack.child(
-                    row()
-                        .key(format!("{key_prefix}-row-{}", idx / 2))
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(20.0)
-                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(left))
-                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(right)),
-                );
+                ));
                 idx += 2;
             } else {
                 stack = stack.child(render_stock_market(
@@ -590,6 +563,60 @@ fn render_holdings_block(
     stack
 }
 
+/// Renders 2 or 3 side-by-side markets in two aligned rows (equal-height summaries on top,
+/// equal-height holdings containers underneath) so holdings cards always start level even when
+/// only one market has an index strip or closed-market notice.
+#[allow(clippy::too_many_arguments)]
+fn render_stock_market_band(
+    key_prefix: &str,
+    start_idx: usize,
+    markets: &[StockMarket],
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_desktop: bool,
+) -> El {
+    let mut summary_row = row()
+        .key(format!("{key_prefix}-row-{start_idx}-summaries"))
+        .w_full()
+        .min_w(0.0)
+        .gap(20.0);
+    for (offset, market) in markets.iter().enumerate() {
+        let m_key = format!("{key_prefix}-mkt-{}", start_idx + offset);
+        summary_row = summary_row.child(col().w(0.0).grow(1.0).min_w(0.0).child(
+            render_stock_market_summary(&m_key, market, theme, locale, ui_locale, true),
+        ));
+    }
+
+    let mut band = col()
+        .key(format!("{key_prefix}-row-{start_idx}"))
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(summary_row);
+
+    if markets.iter().any(|m| !m.holdings.is_empty()) {
+        let mut holdings_row = row()
+            .key(format!("{key_prefix}-row-{start_idx}-holdings"))
+            .w_full()
+            .min_w(0.0)
+            .gap(20.0);
+        for (offset, market) in markets.iter().enumerate() {
+            let m_key = format!("{key_prefix}-mkt-{}", start_idx + offset);
+            let mut slot = col().w(0.0).grow(1.0).min_w(0.0);
+            if let Some(box_el) =
+                render_stock_market_holdings(&m_key, market, theme, locale, ui_locale, is_desktop, true)
+            {
+                slot = slot.child(box_el);
+            }
+            holdings_row = holdings_row.child(slot);
+        }
+        band = band.child(holdings_row);
+    }
+
+    band
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_stock_market(
     key: &str,
@@ -604,7 +631,26 @@ fn render_stock_market(
     if stretch {
         market_col = market_col.grow(1.0);
     }
+    market_col = market_col.child(render_stock_market_summary(
+        key, market, theme, locale, ui_locale, false,
+    ));
+    if let Some(holdings_box) =
+        render_stock_market_holdings(key, market, theme, locale, ui_locale, is_desktop, stretch)
+    {
+        market_col = market_col.child(holdings_box);
+    }
+    market_col
+}
 
+#[allow(clippy::too_many_arguments)]
+fn render_stock_market_summary(
+    key: &str,
+    market: &StockMarket,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    stretch: bool,
+) -> El {
     // 1. Summary panel (`wash`, radius 14, padding 14 × 18, gap 4)
     let kicker = format_market_kicker(market, locale);
     let change_col = signed_gain_color(market.day_change, theme, ui_locale);
@@ -670,7 +716,10 @@ fn render_stock_market(
             );
     }
 
-    let summary_base = col().key(format!("{key}-summary")).w_full().min_w(0.0).gap(4.0);
+    let mut summary_base = col().key(format!("{key}-summary")).w_full().min_w(0.0).gap(4.0);
+    if stretch {
+        summary_base = summary_base.grow(1.0);
+    }
     let mut summary = match theme.style {
         StyleKind::Soft => summary_base
             .px(18.0)
@@ -747,45 +796,54 @@ fn render_stock_market(
         );
     }
 
-    market_col = market_col.child(summary);
+    summary
+}
 
-    // 2. Holdings container (`surface_elevated`, 1pt `line`, radius 14, clipped corners)
-    if !market.holdings.is_empty() {
-        let total_holdings = market.holdings.len();
-        let mut holdings_base = col().key(format!("{key}-holdings")).w_full().min_w(0.0);
-        if stretch {
-            holdings_base = holdings_base.grow(1.0);
-        }
-        let mut holdings_box = match theme.style {
-            StyleKind::Soft => holdings_base
-                .fill(theme.surface_elevated)
-                .border(1.0, theme.line)
-                .radius(14.0)
-                .clip_rounded(14.0),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                holdings_base.padding(theme.pixel_unit),
-                theme.surface_elevated,
-                theme.line,
-                theme.pixel_unit,
-            ),
-        };
-        for (h_idx, holding) in market.holdings.iter().enumerate() {
-            holdings_box = holdings_box.child(render_stock_holding(
-                &format!("{key}-h-{h_idx}"),
-                holding,
-                theme,
-                locale,
-                ui_locale,
-                is_desktop,
-            ));
-            if h_idx + 1 < total_holdings {
-                holdings_box = holdings_box.child(el().w_full().h(1.0).fill(theme.line));
-            }
-        }
-        market_col = market_col.child(holdings_box);
+#[allow(clippy::too_many_arguments)]
+fn render_stock_market_holdings(
+    key: &str,
+    market: &StockMarket,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_desktop: bool,
+    stretch: bool,
+) -> Option<El> {
+    if market.holdings.is_empty() {
+        return None;
     }
-
-    market_col
+    let total_holdings = market.holdings.len();
+    let mut holdings_base = col().key(format!("{key}-holdings")).w_full().min_w(0.0);
+    if stretch {
+        holdings_base = holdings_base.grow(1.0);
+    }
+    let mut holdings_box = match theme.style {
+        StyleKind::Soft => holdings_base
+            .fill(theme.surface_elevated)
+            .border(1.0, theme.line)
+            .radius(14.0)
+            .clip_rounded(14.0),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            holdings_base.padding(theme.pixel_unit),
+            theme.surface_elevated,
+            theme.line,
+            theme.pixel_unit,
+        ),
+    };
+    for (h_idx, holding) in market.holdings.iter().enumerate() {
+        holdings_box = holdings_box.child(render_stock_holding(
+            &format!("{key}-h-{h_idx}"),
+            holding,
+            theme,
+            locale,
+            ui_locale,
+            is_desktop,
+        ));
+        if h_idx + 1 < total_holdings {
+            holdings_box = holdings_box.child(el().w_full().h(1.0).fill(theme.line));
+        }
+    }
+    Some(holdings_box)
 }
 
 fn render_stock_holding(

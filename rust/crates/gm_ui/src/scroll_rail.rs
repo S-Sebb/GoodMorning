@@ -410,7 +410,10 @@ impl SectionRailState {
         });
     }
 
-    fn sync_items(&self, scroll_key: &str, content_key: &str, items: &[SectionRailItem]) {
+    /// Synchronizes the scroll container, content container, and section targets without requiring
+    /// [`SectionScrollRail`] to be mounted (e.g., on phone layouts where top anchor pills and a
+    /// section drawer still track the active section and jump via [`Self::jump_to`]).
+    pub fn sync_items(&self, scroll_key: &str, content_key: &str, items: &[SectionRailItem]) {
         let mut s = self.0.borrow_mut();
         let same = s.scroll_key == scroll_key
             && s.content_key == content_key

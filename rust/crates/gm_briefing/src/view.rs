@@ -341,12 +341,31 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let ui_locale = state.ui_locale();
     let sections = state.sections();
     let bento_gap = if is_desktop { 20.0 } else { 14.0 };
-    let bento_plan = plan_bento_sections(sections, two_col, state.is_night(), bento_gap);
+    let bento_plan = plan_bento_sections(sections, state, two_col, state.is_night(), bento_gap);
     let ordered_sections = bento_plan.ordered();
     let show_section_picker = ordered_sections.len() >= 2;
     let show_rail = is_desktop && ordered_sections.len() >= 2;
     let is_offline = state.is_offline();
     let picker_open = !is_desktop && state.section_picker_open && show_section_picker;
+
+    // Build and sync rail items for BOTH desktop and phone whenever `>= 2` sections exist so phone
+    // anchor pills, mobile section drawer, and `section_rail.jump_to` track active sections live
+    // without mounting the visible desktop rail on phones.
+    let rail_items = if ordered_sections.len() >= 2 {
+        let items = build_section_rail_items(
+            &ordered_sections,
+            state,
+            state.edition_kind(),
+            locale,
+            &theme,
+        );
+        state
+            .section_rail
+            .sync_items("briefing-scroll", "briefing-doc", &items);
+        items
+    } else {
+        Vec::new()
+    };
 
     // When embedded inside `gm_app` (`render_backdrop == false`), `GoodMorningAppState::sync_desk_animation`
     // is the single source of truth so opening Quick Chat over a scrolled-off briefing cannot desync playback.
@@ -439,7 +458,6 @@ pub fn briefing_view_with_chrome<S: 'static>(
         assets,
         &theme,
         is_desktop,
-        show_rail,
         waiting_room_shown,
         reduced_motion,
         allow_web_apng,
@@ -689,7 +707,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 .set(f32::from(u8::from(frac > 0.005)));
             st.mobile_fab_reveal.set_past_threshold(frac > 0.08);
             st.back_to_top_reveal.set_past_threshold(frac > 0.15);
-            if !update.needs_rebuild() {
+            if !(show_rail && update.needs_rebuild()) {
                 tx.live_only();
             }
         })
@@ -761,12 +779,6 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // Desktop right-edge `SectionScrollRail` mounted directly in `briefing-root` after `main_shell`
     // so it pins to the right edge without clipping and clears both Quick Chat and Back-to-top.
     if show_rail {
-        let rail_items = build_section_rail_items(
-            &ordered_sections,
-            state.edition_kind(),
-            locale,
-            &theme,
-        );
         let rail_vh = if state.viewport_height > 1.0 {
             state.viewport_height
         } else if state.render_backdrop {
@@ -891,7 +903,8 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // purely by `live_opacity` (`> 0.15` OR keyboard focus) so Tabbing at top reveals it cleanly
     // with zero view rebuilds.
     if show_floating_controls && is_desktop {
-        let top_reveal = state.back_to_top_reveal.clone();
+        let top_reveal_focus = state.back_to_top_reveal.clone();
+        let top_reveal_press = state.back_to_top_reveal.clone();
         let arrow_col = theme.ink;
         let is_pixel = theme.is_pixel();
         let up_icon = canvas_with(move |_, _| {
@@ -965,10 +978,12 @@ pub fn briefing_view_with_chrome<S: 'static>(
         }
         .on_focus_change_any(move |has_focus, tx| {
             tx.live_only();
-            top_reveal.set_focused(has_focus);
+            top_reveal_focus.set_focused(has_focus);
         })
         .on_press(move |_s: &mut S, tx: &mut rune::Tx| {
             tx.live_only();
+            top_reveal_press.set_focused(false);
+            tx.blur();
             if reduced_motion {
                 tx.scroll_to_y("briefing-scroll", 0.0);
             } else {
@@ -1400,7 +1415,6 @@ fn render_open_air_hero<S: 'static>(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
-    show_rail: bool,
     waiting_room_shown: bool,
     reduced_motion: bool,
     allow_web_apng: bool,
@@ -1558,7 +1572,6 @@ fn render_open_air_hero<S: 'static>(
         for (pos, sec) in ordered_sections.iter().enumerate() {
             let pill_lbl = localize_section_title(sec, kind, locale, true);
             let sec_idx = sec.index;
-            let sec_key = format!("briefing-section-{sec_idx}");
             let active_live = state.section_rail.active_live(pos);
             let rail_jump = state.section_rail.clone();
             let cb_jump = on_action.clone();
@@ -1575,13 +1588,7 @@ fn render_open_air_hero<S: 'static>(
                 ui_locale,
                 reduced_motion,
                 move |s: &mut S, tx: &mut rune::Tx| {
-                    if show_rail {
-                        rail_jump.jump_to(pos, tx);
-                    } else if reduced_motion {
-                        tx.scroll_into_view(sec_key.clone());
-                    } else {
-                        tx.scroll_center(sec_key.clone());
-                    }
+                    rail_jump.jump_to(pos, tx);
                     cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
                 },
             ));
@@ -2129,24 +2136,39 @@ impl<'a> BentoPlan<'a> {
 }
 
 /// Cheap content-based height estimate (in logical points) shared by `SectionScrollRail` bar
-/// weights and smart bento column slack rebalancing.
-fn estimate_section_height(section: &BriefingSection) -> f32 {
+/// weights and smart bento column slack rebalancing, honoring live day/project disclosure state.
+fn estimate_section_height(section: &BriefingSection, state: &BriefingViewState) -> f32 {
     let mut est = 110.0_f32;
     if section_commentary_note(section).is_some() {
         est += 64.0;
     }
-    for block in &section.blocks {
+    let scope = section_scope_key(section);
+    for (b_idx, block) in section.blocks.iter().enumerate() {
+        let block_key = format!("sec-{scope}-blk-{b_idx}");
         est += match block {
             BriefingBlock::Weather(_) | BriefingBlock::Outlook(_) => 360.0,
             BriefingBlock::Actions(act) => act
                 .days
                 .iter()
-                .map(|d| {
+                .enumerate()
+                .map(|(d_idx, d)| {
+                    let day_prefix = format!("{block_key}-day-{d_idx}");
+                    let day_open = if d.collapsible {
+                        state.is_day_open(&format!("{day_prefix}-collapsible"), false)
+                    } else {
+                        true
+                    };
+                    if !day_open {
+                        return 44.0;
+                    }
                     let projs: f32 = d
                         .projects
                         .iter()
-                        .map(|p| {
-                            let items_h = if p.default_open {
+                        .enumerate()
+                        .map(|(p_idx, p)| {
+                            let proj_key = format!("{day_prefix}-proj-{p_idx}");
+                            let proj_open = state.is_project_open(&proj_key, p.default_open);
+                            let items_h = if proj_open {
                                 p.items.len() as f32 * 68.0
                             } else {
                                 0.0
@@ -2194,13 +2216,13 @@ fn estimate_section_height(section: &BriefingSection) -> f32 {
     est.max(120.0)
 }
 
-fn col_est_height(sections: &[&BriefingSection], gap: f32) -> f32 {
+fn col_est_height(sections: &[&BriefingSection], state: &BriefingViewState, gap: f32) -> f32 {
     if sections.is_empty() {
         return 0.0;
     }
     sections
         .iter()
-        .map(|s| estimate_section_height(s))
+        .map(|s| estimate_section_height(s, state))
         .sum::<f32>()
         + gap * (sections.len().saturating_sub(1) as f32)
 }
@@ -2320,6 +2342,7 @@ fn section_rail_excerpt(section: &BriefingSection) -> String {
 
 fn build_section_rail_items(
     ordered_sections: &[&BriefingSection],
+    state: &BriefingViewState,
     kind: EditionKind,
     locale: Locale,
     theme: &Theme,
@@ -2338,10 +2361,11 @@ fn build_section_rail_items(
             };
             let (desk_icon, _) = section_icon_spec(sec, theme);
             let excerpt = section_rail_excerpt(sec);
-            let mut item = SectionRailItem::new(pos, format!("briefing-section-{}", sec.index), title)
-                .eyebrow(eyebrow)
-                .icon(desk_icon)
-                .weight(estimate_section_height(sec));
+            let mut item =
+                SectionRailItem::new(pos, format!("briefing-section-{}", sec.index), title)
+                    .eyebrow(eyebrow)
+                    .icon(desk_icon)
+                    .weight(estimate_section_height(sec, state));
             if !excerpt.is_empty() {
                 item = item.excerpt(excerpt);
             }
@@ -2393,6 +2417,7 @@ fn bento_night_right_rank(section_type: &str) -> Option<usize> {
 
 fn plan_bento_sections<'a>(
     sections: &'a [BriefingSection],
+    state: &BriefingViewState,
     two_col: bool,
     is_night: bool,
     gap: f32,
@@ -2459,8 +2484,8 @@ fn plan_bento_sections<'a>(
     // If neither fits without leaving a card more than a third empty, drop to full-width cards.
     let mut paired_day_row = !day_left.is_empty() && !day_right.is_empty();
     if paired_day_row {
-        let lh = col_est_height(&day_left, gap);
-        let rh = col_est_height(&day_right, gap);
+        let lh = col_est_height(&day_left, state, gap);
+        let rh = col_est_height(&day_right, state, gap);
         let left_single_short = day_left.len() == 1 && rh > lh * 1.6;
         let right_single_short = day_right.len() == 1 && lh > rh * 1.6;
 
@@ -2468,8 +2493,8 @@ fn plan_bento_sections<'a>(
             if day_right.len() >= 2 {
                 let moved = day_right.pop().expect("len >= 2");
                 day_left.push(moved);
-                let new_lh = col_est_height(&day_left, gap);
-                let new_rh = col_est_height(&day_right, gap);
+                let new_lh = col_est_height(&day_left, state, gap);
+                let new_rh = col_est_height(&day_right, state, gap);
                 if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
                     let back = day_left.pop().expect("just pushed");
                     day_right.push(back);
@@ -2482,8 +2507,8 @@ fn plan_bento_sections<'a>(
             if day_left.len() >= 2 {
                 let moved = day_left.pop().expect("len >= 2");
                 day_right.push(moved);
-                let new_lh = col_est_height(&day_left, gap);
-                let new_rh = col_est_height(&day_right, gap);
+                let new_lh = col_est_height(&day_left, state, gap);
+                let new_rh = col_est_height(&day_right, state, gap);
                 if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
                     let back = day_right.pop().expect("just pushed");
                     day_left.push(back);
@@ -2731,9 +2756,9 @@ fn render_section_picker_drawer<S: 'static>(
     for (pos, sec) in ordered_sections.iter().enumerate() {
         let is_current = active_pos == pos;
         let sec_idx = sec.index;
-        let sec_key = format!("briefing-section-{sec_idx}");
         let l_jump = lens.clone();
         let cb_jump = on_action.clone();
+        let rail_jump = state.section_rail.clone();
         let frac = if total <= 1 {
             1.0
         } else {
@@ -2759,12 +2784,9 @@ fn render_section_picker_drawer<S: 'static>(
             cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
         })
         .w_full()
+        .checked(is_current)
         .chain_on_press(move |_s: &mut S, tx: &mut rune::Tx| {
-            if reduced_motion {
-                tx.scroll_into_view(sec_key.clone());
-            } else {
-                tx.scroll_center(sec_key.clone());
-            }
+            rail_jump.jump_to(pos, tx);
         });
 
         list = list.child(btn);

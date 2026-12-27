@@ -1603,21 +1603,32 @@ fn stocks_markets_pair_side_by_side_on_wide_desktop_and_stack_on_narrow_width() 
         mutate_stocks(&mut doc.sections);
     }
 
-    // Wide desktop (1280pt): 2 markets sit side-by-side in equal stretched columns!
+    // Wide desktop (1280pt): 2 markets sit side-by-side with both summary panels AND holdings
+    // containers starting and ending level even when only one market has an index strip!
     let mut h_wide = build_harness(
         BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::ZhCn),
         (1280.0, 900.0),
     );
     h_wide.settle(30);
-    let m0 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-0");
-    let m1 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-1");
+    let s0 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-0-summary");
+    let s1 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-1-summary");
     assert!(
-        (m0[1] - m1[1]).abs() < 0.5 && m1[0] > m0[0] + m0[2],
-        "2 markets at 1280pt must sit side-by-side ({m0:?} vs {m1:?})"
+        (s0[1] - s1[1]).abs() < 0.5 && s1[0] > s0[0] + s0[2],
+        "2 market summaries at 1280pt must sit side-by-side ({s0:?} vs {s1:?})"
     );
     assert!(
-        ((m0[1] + m0[3]) - (m1[1] + m1[3])).abs() < 0.5,
-        "side-by-side markets must stretch to equal height ({m0:?} vs {m1:?})"
+        ((s0[1] + s0[3]) - (s1[1] + s1[3])).abs() < 0.5,
+        "side-by-side market summaries must end level ({s0:?} vs {s1:?})"
+    );
+    let h0 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-0-holdings");
+    let h1 = rect_of(&h_wide, "sec-section-7-blk-0-mkt-1-holdings");
+    assert!(
+        (h0[1] - h1[1]).abs() < 0.5 && h1[0] > h0[0] + h0[2],
+        "side-by-side holdings containers must start level ({h0:?} vs {h1:?})"
+    );
+    assert!(
+        ((h0[1] + h0[3]) - (h1[1] + h1[3])).abs() < 0.5,
+        "side-by-side holdings containers must end level ({h0:?} vs {h1:?})"
     );
     assert!(
         has_visible_text(&h_wide, "▲ +¥200.00"),
@@ -1642,4 +1653,130 @@ fn stocks_markets_pair_side_by_side_on_wide_desktop_and_stack_on_narrow_width() 
         "2 markets at 860pt must stack vertically with gap 16 ({nm0:?} vs {nm1:?})"
     );
     h_narrow.assert_a11y_no_horizontal_overflow();
+}
+
+#[test]
+fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (390.0, 844.0),
+    );
+    h.runtime_mut().check_live_only(false);
+    h.settle(40);
+
+    // No desktop rail on phone, yet anchor pill 0 is active on load (`opacity > 0.99`).
+    assert!(h.presented("briefing-section-rail-track").is_none());
+    assert!(
+        opacity_of(&h, "briefing-anchor-0-active-fill") > 0.99,
+        "first phone anchor pill must be highlighted on initial load"
+    );
+    assert!(
+        opacity_of(&h, "briefing-anchor-3-active-fill") < 0.01,
+        "lower section pill must start inactive"
+    );
+
+    // Scroll down to lower sections with ZERO view rebuilds -> active pill updates live!
+    let builds_before = h.state().builds.get();
+    for _ in 0..8 {
+        h.runtime_mut().wheel(195.0, 420.0, -450.0);
+        h.settle(20);
+    }
+    assert_eq!(
+        h.state().builds.get(),
+        builds_before,
+        "scrolling on phone must trigger zero view rebuilds"
+    );
+    let active_after_scroll = h.state().briefing.section_rail.active_index();
+    assert!(
+        active_after_scroll > 0,
+        "phone active section index must advance on scroll (got {active_after_scroll})"
+    );
+    assert!(
+        opacity_of(&h, "briefing-anchor-0-active-fill") < 0.01,
+        "first phone anchor pill must deactivate after scrolling down"
+    );
+    assert!(
+        opacity_of(
+            &h,
+            &format!("briefing-anchor-{active_after_scroll}-active-fill")
+        ) > 0.99,
+        "scrolled phone section pill must activate live"
+    );
+
+    // Open mobile Sections drawer -> active item matches the scrolled section (`active_index()`).
+    h.click_by_key("briefing-mobile-sections-fab");
+    h.settle(20);
+    assert!(h.state().briefing.section_picker_open);
+    let theme = h.state().briefing.resolved_theme();
+    let active_item_key = format!("section-picker-item-{active_after_scroll}");
+    let inactive_item_key = "section-picker-item-0";
+    let active_fill = h
+        .runtime()
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(active_item_key.as_str()))
+        .map(|e| e.fill);
+    let inactive_fill = h
+        .runtime()
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(inactive_item_key))
+        .map(|e| e.fill);
+    assert_eq!(
+        active_fill,
+        Some(theme.key),
+        "mobile Sections drawer must highlight the currently scrolled section with theme.key"
+    );
+    assert_ne!(
+        inactive_fill,
+        Some(theme.key),
+        "section 0 drawer item must not stay highlighted after scrolling away"
+    );
+
+    // Pick section 2 from the drawer -> closes drawer and lands section 2 ~16pt below top via jump_to!
+    h.click_by_key("section-picker-item-2");
+    h.settle(40);
+    assert!(!h.state().briefing.section_picker_open);
+    assert_eq!(h.state().briefing.section_rail.active_index(), 2);
+    let sec2_r = rect_of(&h, "briefing-section-2");
+    assert!(
+        (sec2_r[1] - 16.0).abs() < 2.0,
+        "mobile drawer jump must land target section 16pt below top via jump_to (got y={})",
+        sec2_r[1]
+    );
+}
+
+#[test]
+fn clicking_back_to_top_clears_focus_and_hides_at_page_top() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 720.0),
+    );
+    h.runtime_mut().check_live_only(false);
+    h.settle(40);
+
+    // Scroll down so back-to-top becomes visible.
+    for _ in 0..6 {
+        h.runtime_mut().wheel(600.0, 360.0, -450.0);
+        h.settle(20);
+    }
+    assert!(opacity_of(&h, "briefing-back-to-top-btn") > 0.99);
+
+    // Click back-to-top -> scrolls to 0.0, blurs focus, and hides cleanly (does not linger!).
+    h.click_by_key("briefing-back-to-top-btn");
+    h.settle(40);
+    assert!(
+        h.state().briefing.reading_progress < 0.01,
+        "clicking back-to-top must scroll back to top"
+    );
+    assert!(
+        !h.has_focus(),
+        "clicking back-to-top must blur focus so an invisible button never holds focus"
+    );
+    assert!(
+        opacity_of(&h, "briefing-back-to-top-btn") < 0.01,
+        "back-to-top must hide cleanly after clicking back to top"
+    );
 }

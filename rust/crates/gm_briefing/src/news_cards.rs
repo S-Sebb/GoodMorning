@@ -342,7 +342,7 @@ fn render_news_story<S: 'static>(
             text(story.summary.trim())
                 .font(detail_font)
                 .color(theme.muted)
-                .max_lines(3),
+                .wrap(),
         );
         copy_col = copy_col.child(story_body);
     }
