@@ -63,6 +63,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
     state: &BriefingViewState,
     theme: &Theme,
     is_desktop: bool,
+    paired: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -187,7 +188,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
             ));
         }
 
-        let use_two_col = is_desktop && cards.len() >= 2;
+        let use_two_col = is_desktop && !paired && cards.len() >= 2;
         if use_two_col {
             let mut grid_col = col().w_full().min_w(0.0).gap(14.0);
             let mut iter = cards.into_iter();

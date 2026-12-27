@@ -93,6 +93,7 @@ pub fn render_section_blocks<S: 'static>(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    paired: bool,
     wide_weather: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -132,6 +133,7 @@ pub fn render_section_blocks<S: 'static>(
                         state,
                         theme,
                         is_desktop,
+                        paired,
                         reduced_motion,
                         lens.clone(),
                         on_action.clone(),
@@ -254,12 +256,12 @@ pub fn render_section_blocks<S: 'static>(
             }
             BriefingBlock::Episodes(eps) => {
                 stack = stack.child(crate::event_cards::render_episodes_block(
-                    &block_key, eps, state, theme, locale, ui_locale,
+                    &block_key, eps, state, theme, locale, ui_locale, is_desktop, paired,
                 ));
             }
             BriefingBlock::Deals(deals) => {
                 stack = stack.child(crate::event_cards::render_deals_block(
-                    &block_key, deals, theme, locale, ui_locale,
+                    &block_key, deals, state, theme, locale, ui_locale, is_desktop, paired,
                 ));
             }
             BriefingBlock::Celebration(cel) => {

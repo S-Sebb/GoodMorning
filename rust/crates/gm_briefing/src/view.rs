@@ -561,7 +561,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // 8. Editorial Briefing Sections Grid
     if !sections.is_empty() {
         let is_progressive = matches!(state.source, BriefingSource::LivePreview(_));
-        let two_col = is_desktop && vw >= 980.0;
+        let two_col = is_desktop && vw >= 1000.0;
         doc = doc.child(render_bento_sections(
             sections,
             state,
@@ -1986,12 +1986,45 @@ fn render_error_state<S: 'static>(
 // Editorial Section Cards & 2-Column Wide-Screen Bento Grid
 // ---------------------------------------------------------------------------
 
-fn section_is_wide(section: &BriefingSection) -> bool {
-    matches!(
-        section.layout_hint,
-        SectionLayoutHint::Band | SectionLayoutHint::Strip
-    ) || section.section_type == "weather"
-        || section.section_type == "celebration"
+fn bento_top_order(section: &BriefingSection) -> Option<usize> {
+    match section.section_type.as_str() {
+        "celebration" => Some(0),
+        "weather" => Some(1),
+        _ if section.layout_hint == SectionLayoutHint::Band => Some(2),
+        _ => None,
+    }
+}
+
+fn bento_morning_rank(section_type: &str) -> usize {
+    match section_type {
+        "schedule" | "tomorrow" => 2,
+        "attention" | "reminders" | "notes" | "decisions" => 3,
+        "today" | "tasks" | "must-do" | "nice-to-do" | "still-open" => 4,
+        _ => 6,
+    }
+}
+
+fn bento_night_left_rank(section_type: &str) -> Option<usize> {
+    match section_type {
+        "today" => Some(0),
+        "schedule" => Some(1),
+        "tomorrow" => Some(2),
+        _ => None,
+    }
+}
+
+fn bento_night_right_rank(section_type: &str) -> Option<usize> {
+    match section_type {
+        "tasks" => Some(0),
+        "must-do" => Some(1),
+        "nice-to-do" => Some(2),
+        "still-open" => Some(3),
+        "attention" => Some(4),
+        "reminders" => Some(5),
+        "notes" => Some(6),
+        "decisions" => Some(7),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2045,6 +2078,7 @@ fn render_single_section_card<S: 'static>(
         assets,
         theme,
         is_desktop,
+        paired,
         wide_weather,
         reduced_motion,
         lens,
@@ -2127,14 +2161,113 @@ fn render_bento_sections<S: 'static>(
         return grid;
     }
 
-    let mut pending_col: Option<&BriefingSection> = None;
-    let mut band_idx = 0usize;
+    let is_night = state.edition_kind().is_night();
+    let mut top_bands: Vec<(usize, usize, &BriefingSection)> = Vec::new();
+    let mut day_left: Vec<(usize, usize, &BriefingSection)> = Vec::new();
+    let mut day_right: Vec<(usize, usize, &BriefingSection)> = Vec::new();
+    let mut stocks_bands: Vec<&BriefingSection> = Vec::new();
+    let mut news_bands: Vec<&BriefingSection> = Vec::new();
+    let mut extras: Vec<&BriefingSection> = Vec::new();
 
-    for section in sections {
-        if section_is_wide(section) {
-            if let Some(left) = pending_col.take() {
+    for (index, section) in sections.iter().enumerate() {
+        let st = section.section_type.as_str();
+        if let Some(order) = bento_top_order(section) {
+            top_bands.push((order, index, section));
+        } else if st == "stocks" {
+            stocks_bands.push(section);
+        } else if st == "news" {
+            news_bands.push(section);
+        } else if is_night {
+            if let Some(rank) = bento_night_left_rank(st) {
+                day_left.push((rank, index, section));
+            } else if let Some(rank) = bento_night_right_rank(st) {
+                day_right.push((rank, index, section));
+            } else {
+                extras.push(section);
+            }
+        } else {
+            match st {
+                "tasks" | "must-do" | "nice-to-do" | "still-open" | "today" => {
+                    day_left.push((bento_morning_rank(st), index, section));
+                }
+                "schedule" | "tomorrow" | "attention" | "reminders" | "notes" | "decisions" => {
+                    day_right.push((bento_morning_rank(st), index, section));
+                }
+                _ => extras.push(section),
+            }
+        }
+    }
+
+    // Band 1: Full-width weather, celebrations, and explicit Band sections.
+    top_bands.sort_by_key(|(order, index, _)| (*order, *index));
+    for (_, _, section) in top_bands {
+        grid = grid.child(render_single_section_card(
+            section,
+            state,
+            assets,
+            theme,
+            true,
+            false,
+            wide_weather,
+            reduced_motion,
+            progressive,
+            lens.clone(),
+            on_action.clone(),
+        ));
+    }
+
+    // Band 2: Paired 2-column Day Row (stacks within each column; full-width if only one side exists).
+    day_left.sort_by_key(|(rank, index, _)| (*rank, *index));
+    day_right.sort_by_key(|(rank, index, _)| (*rank, *index));
+    match (day_left.is_empty(), day_right.is_empty()) {
+        (false, false) => {
+            let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
+            for (_, _, section) in day_left {
+                left_col = left_col.child(render_single_section_card(
+                    section,
+                    state,
+                    assets,
+                    theme,
+                    true,
+                    true,
+                    wide_weather,
+                    reduced_motion,
+                    progressive,
+                    lens.clone(),
+                    on_action.clone(),
+                ));
+            }
+            let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
+            for (_, _, section) in day_right {
+                right_col = right_col.child(render_single_section_card(
+                    section,
+                    state,
+                    assets,
+                    theme,
+                    true,
+                    true,
+                    wide_weather,
+                    reduced_motion,
+                    progressive,
+                    lens.clone(),
+                    on_action.clone(),
+                ));
+            }
+            grid = grid.child(
+                row()
+                    .key("briefing-bento-day-row")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_start()
+                    .gap(gap)
+                    .child(left_col)
+                    .child(right_col),
+            );
+        }
+        (false, true) => {
+            for (_, _, section) in day_left {
                 grid = grid.child(render_single_section_card(
-                    left,
+                    section,
                     state,
                     assets,
                     theme,
@@ -2147,74 +2280,31 @@ fn render_bento_sections<S: 'static>(
                     on_action.clone(),
                 ));
             }
-            grid = grid.child(render_single_section_card(
-                section,
-                state,
-                assets,
-                theme,
-                true,
-                false,
-                wide_weather,
-                reduced_motion,
-                progressive,
-                lens.clone(),
-                on_action.clone(),
-            ));
-        } else if let Some(left) = pending_col.take() {
-            band_idx += 1;
-            let paired_row = row()
-                .key(format!("briefing-bento-pair-{band_idx}"))
-                .w_full()
-                .min_w(0.0)
-                .items_start()
-                .gap(gap)
-                .child(
-                    col()
-                        .w(0.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(render_single_section_card(
-                            left,
-                            state,
-                            assets,
-                            theme,
-                            true,
-                            true,
-                            wide_weather,
-                            reduced_motion,
-                            progressive,
-                            lens.clone(),
-                            on_action.clone(),
-                        )),
-                )
-                .child(
-                    col()
-                        .w(0.0)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(render_single_section_card(
-                            section,
-                            state,
-                            assets,
-                            theme,
-                            true,
-                            true,
-                            wide_weather,
-                            reduced_motion,
-                            progressive,
-                            lens.clone(),
-                            on_action.clone(),
-                        )),
-                );
-            grid = grid.child(paired_row);
-        } else {
-            pending_col = Some(section);
         }
+        (true, false) => {
+            for (_, _, section) in day_right {
+                grid = grid.child(render_single_section_card(
+                    section,
+                    state,
+                    assets,
+                    theme,
+                    true,
+                    false,
+                    wide_weather,
+                    reduced_motion,
+                    progressive,
+                    lens.clone(),
+                    on_action.clone(),
+                ));
+            }
+        }
+        (true, true) => {}
     }
 
-    if let Some(trailing) = pending_col {
+    // Band 3 & 4: Stocks and News each get their own full-width band.
+    for section in stocks_bands.into_iter().chain(news_bands) {
         grid = grid.child(render_single_section_card(
-            trailing,
+            section,
             state,
             assets,
             theme,
@@ -2223,8 +2313,25 @@ fn render_bento_sections<S: 'static>(
             wide_weather,
             reduced_motion,
             progressive,
-            lens,
-            on_action,
+            lens.clone(),
+            on_action.clone(),
+        ));
+    }
+
+    // Band 5: Extras (episodes/anime, deals/games, letter/letters, custom) full-width.
+    for section in extras {
+        grid = grid.child(render_single_section_card(
+            section,
+            state,
+            assets,
+            theme,
+            true,
+            false,
+            wide_weather,
+            reduced_motion,
+            progressive,
+            lens.clone(),
+            on_action.clone(),
         ));
     }
 

@@ -3065,12 +3065,17 @@ impl GoodMorningAppState {
         // - Once `initialized` becomes `true`, exit `AppRoute::Initialize` automatically.
         if !resp.initialized {
             if !self.is_offline_route() && !self.initialize_chat_active {
+                let changed = self.route != AppRoute::Initialize;
                 self.route = AppRoute::Initialize;
+                if changed {
+                    self.sync_nav_pill_rect(true);
+                }
             }
         } else {
             self.initialize_chat_active = false;
             if self.route == AppRoute::Initialize {
                 self.route = AppRoute::Morning;
+                self.sync_nav_pill_rect(true);
             }
         }
 
@@ -3133,7 +3138,11 @@ impl GoodMorningAppState {
         next.set_secretary(sec_name, avatar);
         *self.offline_for_mut(kind) = next;
         self.requested_offline_edition = Some(kind);
+        let route_changed = self.route != AppRoute::Offline(kind);
         self.route = AppRoute::Offline(kind);
+        if route_changed {
+            self.sync_nav_pill_rect(true);
+        }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
         self.chat.quick_chat_open = false;

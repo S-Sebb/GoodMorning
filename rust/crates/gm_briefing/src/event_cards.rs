@@ -442,20 +442,17 @@ pub(crate) fn render_decisions_block<S: 'static>(
         }
         inner = inner.child(head);
 
-        if !is_closed {
-            if !item.notes.is_empty() {
-                for note in &item.notes {
-                    inner =
-                        inner.child(text(note).font(theme.font_body()).color(theme.muted).wrap());
-                }
-            } else if !item.detail.trim().is_empty() {
-                inner = inner.child(
-                    text(&item.detail)
-                        .font(theme.font_body())
-                        .color(theme.muted)
-                        .wrap(),
-                );
+        if !item.notes.is_empty() {
+            for note in &item.notes {
+                inner = inner.child(text(note).font(theme.font_body()).color(theme.muted).wrap());
             }
+        } else if !item.detail.trim().is_empty() {
+            inner = inner.child(
+                text(&item.detail)
+                    .font(theme.font_body())
+                    .color(theme.muted)
+                    .wrap(),
+            );
         }
 
         if let Some(entry_id) = &item.idea_entry_id {
@@ -590,6 +587,7 @@ pub(crate) fn render_errands_block<S: 'static>(
 // Episodes & Deals (2-col rounded bordered cards; lone item spans full width)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_episodes_block(
     key_prefix: &str,
     block: &EpisodesBlock,
@@ -597,9 +595,16 @@ pub(crate) fn render_episodes_block(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    paired: bool,
 ) -> El {
     let cover_r = if theme.is_pixel() { 0.0 } else { 10.0 };
     let card_r = if theme.is_pixel() { 0.0 } else { 14.0 };
+    let (cover_w, cover_h) = if is_desktop {
+        (84.0, 118.0)
+    } else {
+        (64.0, 90.0)
+    };
     let mut cards = Vec::with_capacity(block.items.len());
 
     for (idx, ep) in block.items.iter().enumerate() {
@@ -661,14 +666,14 @@ pub(crate) fn render_episodes_block(
                 .or_else(|| state.loaded_media.get(&img.src))
         });
         let cover = if let Some(handle) = loaded_cover {
-            el().size(84.0, 118.0)
+            el().size(cover_w, cover_h)
                 .fill(theme.wash)
                 .border(1.0, theme.line)
                 .radius(cover_r)
                 .clip_rounded(cover_r)
                 .child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill))
         } else {
-            el().size(84.0, 118.0)
+            el().size(cover_w, cover_h)
                 .fill(theme.wash)
                 .border(1.0, theme.line)
                 .radius(cover_r)
@@ -713,18 +718,35 @@ pub(crate) fn render_episodes_block(
         cards.push(card);
     }
 
-    layout_two_col(key_prefix, cards, 16.0)
+    if is_desktop && !paired {
+        layout_two_col(key_prefix, cards, 16.0)
+    } else {
+        let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
+        for card in cards {
+            stack = stack.child(card);
+        }
+        stack
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_deals_block(
     key_prefix: &str,
     block: &DealsBlock,
+    state: &BriefingViewState,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    paired: bool,
 ) -> El {
     let card_r = if theme.is_pixel() { 0.0 } else { 14.0 };
-    let banner_h = if block.items.len() == 1 { 160.0 } else { 112.0 };
+    let use_two_col = is_desktop && !paired;
+    let banner_h = if block.items.len() == 1 || !use_two_col {
+        160.0
+    } else {
+        112.0
+    };
     let mut cards = Vec::with_capacity(block.items.len());
 
     for (idx, deal) in block.items.iter().enumerate() {
@@ -735,16 +757,25 @@ pub(crate) fn render_deals_block(
             deal.sale_ends.as_str()
         };
 
-        let banner = el()
-            .w_full()
-            .h(banner_h)
-            .fill(theme.wash)
-            .center()
-            .child(
+        let loaded_cover = deal.image.as_ref().and_then(|img| {
+            img.small_src
+                .as_deref()
+                .and_then(|s| state.loaded_media.get(s))
+                .or_else(|| state.loaded_media.get(&img.src))
+        });
+        let banner = if let Some(handle) = loaded_cover {
+            el().w_full()
+                .h(banner_h)
+                .fill(theme.wash)
+                .clip_rounded(card_r)
+                .child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill))
+        } else {
+            el().w_full().h(banner_h).fill(theme.wash).center().child(
                 text(deal.name.chars().next().unwrap_or('★').to_string())
                     .font(theme.font_heading(ui_locale, 28.0))
                     .color(theme.accent),
-            );
+            )
+        };
 
         let mut price_row = row()
             .w_full()
@@ -820,5 +851,13 @@ pub(crate) fn render_deals_block(
         cards.push(card);
     }
 
-    layout_two_col(key_prefix, cards, 16.0)
+    if use_two_col {
+        layout_two_col(key_prefix, cards, 16.0)
+    } else {
+        let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
+        for card in cards {
+            stack = stack.child(card);
+        }
+        stack
+    }
 }

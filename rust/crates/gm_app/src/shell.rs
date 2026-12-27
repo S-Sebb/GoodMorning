@@ -119,11 +119,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(theme.canvas);
-    root = if reduced_motion || is_cpu_painter {
-        root.instant_changes().motion(rune::Spring::NONE)
-    } else {
-        root.animated_changes().motion(motion::COLOR_CROSSFADE)
-    };
+    root = root.instant_changes().motion(rune::Spring::NONE);
     root = root
         .child(
             SceneBackdrop::new(&theme, assets)
@@ -1054,7 +1050,11 @@ fn render_desktop_nav_pill(
     if let Some(ic) = icon {
         inner = inner.child(ic);
     }
-    inner = inner.child(text(label).font(theme.font_label(ui_locale)).color(ink));
+    let mut label_el = text(label).font(theme.font_label(ui_locale)).color(ink);
+    if active && glide_active && !reduced_motion {
+        label_el = label_el.animated_changes().motion(motion::NAV_GLIDE);
+    }
+    inner = inner.child(label_el);
 
     let mut base = el()
         .key(key)
