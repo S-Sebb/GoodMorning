@@ -895,6 +895,10 @@ pub struct BriefingViewState {
     pub secretary_name: Option<String>,
     /// Secretary portrait variant shown on the floating Quick Chat control and Evening Check-in.
     pub secretary_avatar: SecretaryAvatar,
+    /// Optional user-uploaded custom secretary profile portrait (`avatar == "custom"`).
+    pub custom_avatar_profile: Option<Image>,
+    /// Optional user-uploaded custom secretary day/night desk scene (`avatar == "custom"`).
+    pub custom_desk_image: Option<Image>,
     /// Suppresses floating Quick Chat / Sections pills (e.g. while an overlay drawer is open).
     pub hide_floating_controls: bool,
 }
@@ -935,6 +939,8 @@ impl BriefingViewState {
             render_backdrop: true,
             secretary_name: None,
             secretary_avatar: SecretaryAvatar::F1,
+            custom_avatar_profile: None,
+            custom_desk_image: None,
             hide_floating_controls: false,
         };
         state.sync_checkin_draft();

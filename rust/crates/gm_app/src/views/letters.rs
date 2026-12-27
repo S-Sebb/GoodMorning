@@ -494,6 +494,7 @@ fn render_letter_sheet(
                     if is_desktop { 48.0 } else { 38.0 },
                     theme,
                 )
+                .custom_image(state.active_custom_avatar_profile())
                 .ring(theme.line)
                 .build(),
             );

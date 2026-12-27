@@ -920,6 +920,8 @@ pub struct SettingsModalState {
     pub confirmed_push_settings: PushNotificationSettings,
     pub gm_time_edit: TextEdit,
     pub gn_time_edit: TextEdit,
+    pub last_synced_gm_time: String,
+    pub last_synced_gn_time: String,
     pub push_settings_pending: bool,
     pub push_settings_feedback: Option<(String, bool)>,
     pub removing_push_id: Option<String>,
@@ -927,6 +929,8 @@ pub struct SettingsModalState {
 
     // --- Linked Phones ---
     pub phone_code_edit: TextEdit,
+    /// Deferred `?link=CODE` deep-link code waiting for hosted bootstrap before opening Settings.
+    pub pending_link_code: Option<String>,
     pub link_phone_pending: bool,
     pub unlinking_phone_id: Option<String>,
     pub phones_feedback: Option<(String, bool)>,
@@ -938,9 +942,15 @@ pub struct SettingsModalState {
     pub confirmed_avatar_id: String,
     pub avatars: Vec<AvatarOption>,
     pub avatar_pending: bool,
+    /// Latest avatar tapped while an earlier `SelectAvatar` request is still in flight.
+    pub queued_avatar_selection: Option<String>,
     pub avatar_uploading: bool,
     pub avatar_feedback: Option<(String, bool)>,
-    pub custom_avatar_image: Option<rune::Image>,
+    pub custom_avatar_day: Option<rune::Image>,
+    pub custom_avatar_night: Option<rune::Image>,
+    pub custom_avatar_profile: Option<rune::Image>,
+    /// Last fetched `(day, night, profile)` URLs for the custom avatar slot to avoid redundant loads.
+    pub custom_avatar_urls: (Option<String>, Option<String>, Option<String>),
 }
 
 impl Default for SettingsModalState {
@@ -966,6 +976,8 @@ impl Default for SettingsModalState {
             app_links: Vec::new(),
             gm_time_edit: TextEdit::new(&push_settings.gm_time),
             gn_time_edit: TextEdit::new(&push_settings.gn_time),
+            last_synced_gm_time: push_settings.gm_time.clone(),
+            last_synced_gn_time: push_settings.gn_time.clone(),
             confirmed_push_settings: push_settings.clone(),
             push_settings,
             push_settings_pending: false,
@@ -973,6 +985,7 @@ impl Default for SettingsModalState {
             removing_push_id: None,
             push_devices_feedback: None,
             phone_code_edit: TextEdit::new(""),
+            pending_link_code: None,
             link_phone_pending: false,
             unlinking_phone_id: None,
             phones_feedback: None,
@@ -982,10 +995,39 @@ impl Default for SettingsModalState {
             confirmed_avatar_id: "f1".to_string(),
             avatars: Vec::new(),
             avatar_pending: false,
+            queued_avatar_selection: None,
             avatar_uploading: false,
             avatar_feedback: None,
-            custom_avatar_image: None,
+            custom_avatar_day: None,
+            custom_avatar_night: None,
+            custom_avatar_profile: None,
+            custom_avatar_urls: (None, None, None),
         }
+    }
+}
+
+impl SettingsModalState {
+    /// Returns `true` when the morning reminder time input has unsaved edits.
+    pub fn is_gm_time_dirty(&self) -> bool {
+        self.gm_time_edit.text.trim() != self.last_synced_gm_time
+    }
+
+    /// Returns `true` when the evening reminder time input has unsaved edits.
+    pub fn is_gn_time_dirty(&self) -> bool {
+        self.gn_time_edit.text.trim() != self.last_synced_gn_time
+    }
+
+    /// Returns `true` when either reminder time input has unsaved edits.
+    pub fn has_unsaved_reminder_times(&self) -> bool {
+        self.is_gm_time_dirty() || self.is_gn_time_dirty()
+    }
+
+    /// Returns the best custom avatar thumbnail image for the `"custom"` card in Settings → Account.
+    pub fn custom_avatar_preview(&self) -> Option<&rune::Image> {
+        self.custom_avatar_profile
+            .as_ref()
+            .or(self.custom_avatar_day.as_ref())
+            .or(self.custom_avatar_night.as_ref())
     }
 }
 
@@ -1939,31 +1981,57 @@ impl GoodMorningAppState {
         }
     }
 
+    /// Returns the linked Android phone entry matching [`Self::effective_device_id`] strictly when
+    /// it is present in the account's refreshed `app_links` list.
+    pub fn active_linked_phone(&self) -> Option<&AppLinkItem> {
+        let id = self.effective_device_id()?;
+        self.settings.app_links.iter().find(|l| l.id == id)
+    }
+
+    /// Opens Settings → Phones with a pairing code prefilled (from `?link=CODE`), waiting for the
+    /// user to explicitly tap "Link phone" to confirm. If hosted bootstrap hasn't arrived yet,
+    /// stores the code in `pending_link_code` and opens once hosted bootstrap completes.
+    pub fn open_phone_link_code(&mut self, raw_code: &str) {
+        let formatted = format_phone_link_code(raw_code);
+        if formatted.is_empty() {
+            return;
+        }
+        self.settings.phone_code_edit = TextEdit::new(&formatted);
+        if self.is_hosted() && !self.is_offline_route() && !self.has_blocking_overlay() {
+            self.settings.pending_link_code = None;
+            self.settings.active_tab = SettingsTab::Phones;
+            self.settings.phones_feedback = Some((
+                tr(
+                    self.locale,
+                    "Check that this code matches the app, then tap Link phone.",
+                ),
+                false,
+            ));
+            self.open_settings();
+        } else {
+            self.settings.pending_link_code = Some(formatted);
+        }
+    }
+
     /// Resolves which notification target (`PushTarget::Device` or `PushTarget::Link`) the current
     /// browser or linked Android phone controls in Settings → Notifications.
+    ///
+    /// Strictly requires an exact match against either the current browser subscription device id
+    /// or the current linked phone id; never falls back to an unrelated device.
     pub fn current_push_target(&self) -> Option<PushTarget> {
         if let Some(dev_id) = self.settings.current_push_device_id.as_deref()
             && self.settings.push_devices.iter().any(|d| d.id == dev_id)
         {
             return Some(PushTarget::Device(dev_id.to_string()));
         }
-        if let Some(link_id) = self.effective_device_id()
-            && self.settings.app_links.iter().any(|l| l.id == link_id)
-        {
-            return Some(PushTarget::Link(link_id.to_string()));
-        }
-        if self.settings.push_enabled
-            && let Some(first) = self.settings.push_devices.first()
-        {
-            return Some(PushTarget::Device(first.id.clone()));
+        if let Some(link) = self.active_linked_phone() {
+            return Some(PushTarget::Link(link.id.clone()));
         }
         None
     }
 
     fn sync_active_push_and_widget_from_overview(&mut self) {
-        if let Some(link_id) = self.effective_device_id().map(str::to_string)
-            && let Some(link) = self.settings.app_links.iter().find(|l| l.id == link_id)
-        {
+        if let Some(link) = self.active_linked_phone().cloned() {
             self.settings.widget_theme = link.widgets;
             self.settings.confirmed_widget_theme = link.widgets;
         }
@@ -1983,12 +2051,129 @@ impl GoodMorningAppState {
                     .map(|l| l.settings.clone()),
             };
             if let Some(settings) = chosen {
-                self.settings.gm_time_edit = TextEdit::new(&settings.gm_time);
-                self.settings.gn_time_edit = TextEdit::new(&settings.gn_time);
+                if !self.settings.is_gm_time_dirty() {
+                    self.settings.gm_time_edit = TextEdit::new(&settings.gm_time);
+                }
+                if !self.settings.is_gn_time_dirty() {
+                    self.settings.gn_time_edit = TextEdit::new(&settings.gn_time);
+                }
+                self.settings.last_synced_gm_time = settings.gm_time.clone();
+                self.settings.last_synced_gn_time = settings.gn_time.clone();
                 self.settings.confirmed_push_settings = settings.clone();
                 self.settings.push_settings = settings;
             }
         }
+    }
+
+    /// Returns the active custom secretary profile portrait when `avatar_id == "custom"`.
+    pub fn active_custom_avatar_profile(&self) -> Option<&rune::Image> {
+        if self.settings.avatar_id == "custom" {
+            self.settings.custom_avatar_preview()
+        } else {
+            None
+        }
+    }
+
+    /// Returns the active custom secretary day/night desk scene when `avatar_id == "custom"`.
+    pub fn active_custom_desk_image(&self, is_night: bool) -> Option<&rune::Image> {
+        if self.settings.avatar_id != "custom" {
+            return None;
+        }
+        if is_night {
+            self.settings
+                .custom_avatar_night
+                .as_ref()
+                .or(self.settings.custom_avatar_day.as_ref())
+                .or(self.settings.custom_avatar_profile.as_ref())
+        } else {
+            self.settings
+                .custom_avatar_day
+                .as_ref()
+                .or(self.settings.custom_avatar_night.as_ref())
+                .or(self.settings.custom_avatar_profile.as_ref())
+        }
+    }
+
+    /// Installs decoded custom avatar images (`day`, `night`, `profile`) and propagates them to
+    /// Chat, Briefings, Schedule, and Shell views whenever `avatar_id == "custom"`.
+    pub fn set_custom_avatar_images(
+        &mut self,
+        day: Option<rune::Image>,
+        night: Option<rune::Image>,
+        profile: Option<rune::Image>,
+        urls: (Option<String>, Option<String>, Option<String>),
+    ) {
+        self.settings.custom_avatar_day = day;
+        self.settings.custom_avatar_night = night;
+        self.settings.custom_avatar_profile = profile;
+        self.settings.custom_avatar_urls = urls;
+        self.sync_custom_avatar_to_views();
+    }
+
+    /// Propagates (or clears) custom uploaded avatar images across Chat, Briefings, and Schedule
+    /// based on whether `avatar_id == "custom"`.
+    pub fn sync_custom_avatar_to_views(&mut self) {
+        let is_custom = self.settings.avatar_id == "custom";
+        let profile = if is_custom {
+            self.settings.custom_avatar_preview().cloned()
+        } else {
+            None
+        };
+        let day_scene = if is_custom {
+            self.settings
+                .custom_avatar_day
+                .clone()
+                .or_else(|| self.settings.custom_avatar_night.clone())
+                .or_else(|| self.settings.custom_avatar_profile.clone())
+        } else {
+            None
+        };
+        let night_scene = if is_custom {
+            self.settings
+                .custom_avatar_night
+                .clone()
+                .or_else(|| self.settings.custom_avatar_day.clone())
+                .or_else(|| self.settings.custom_avatar_profile.clone())
+        } else {
+            None
+        };
+
+        self.chat.custom_avatar_is_photo = is_custom;
+        self.chat.custom_avatar_image = profile.clone();
+        self.chat.custom_desk_day = day_scene.clone();
+        self.chat.custom_desk_night = night_scene.clone();
+
+        self.morning.custom_avatar_profile = profile.clone();
+        self.morning.custom_desk_image = day_scene.clone();
+        self.evening.custom_avatar_profile = profile.clone();
+        self.evening.custom_desk_image = night_scene.clone();
+        self.offline_morning.custom_avatar_profile = profile.clone();
+        self.offline_morning.custom_desk_image = day_scene;
+        self.offline_evening.custom_avatar_profile = profile.clone();
+        self.offline_evening.custom_desk_image = night_scene;
+        self.schedule.custom_avatar_profile = profile;
+    }
+
+    /// Clears all account-scoped Settings state (devices, links, custom avatars, device id,
+    /// pending codes) on sign-out or HTTP 401 so stale session state never leaks.
+    pub fn clear_account_session_state(&mut self) {
+        self.settings.push_enabled = false;
+        self.settings.confirmed_push_enabled = false;
+        self.settings.push_pending = false;
+        self.settings.push_devices.clear();
+        self.settings.app_links.clear();
+        self.settings.device_id = None;
+        self.settings.current_push_device_id = None;
+        self.settings.phone_code_edit = TextEdit::new("");
+        self.settings.pending_link_code = None;
+        self.settings.custom_avatar_day = None;
+        self.settings.custom_avatar_night = None;
+        self.settings.custom_avatar_profile = None;
+        self.settings.custom_avatar_urls = (None, None, None);
+        self.settings.avatar_pending = false;
+        self.settings.queued_avatar_selection = None;
+        self.settings.avatar_uploading = false;
+        self.sync_custom_avatar_to_views();
     }
 
     fn apply_avatar_id_locally(&mut self, avatar_id: &str) {
@@ -2004,18 +2189,25 @@ impl GoodMorningAppState {
         if let Some(bs) = self.bootstrap.as_mut() {
             bs.secretary.avatar = avatar_id.to_string();
         }
+        self.sync_custom_avatar_to_views();
     }
 
-    /// Selects a secretary avatar (`f1`, `f2`, `m1`, `m2`, `custom`) optimistically and emits
-    /// [`AppCommand::SelectAvatar`].
+    /// Selects a secretary avatar (`f1`, `f2`, `m1`, `m2`, `custom`) optimistically and serializes
+    /// [`AppCommand::SelectAvatar`] requests so rapid taps send one request at a time and the last
+    /// tapped choice always wins.
     pub fn select_avatar(&mut self, avatar_id: &str) {
         if self.settings.avatar_uploading || avatar_id.trim().is_empty() {
             return;
         }
         let id = avatar_id.trim().to_string();
         self.apply_avatar_id_locally(&id);
-        self.settings.avatar_pending = true;
         self.settings.avatar_feedback = Some((tr(self.locale, "Saving avatar…"), false));
+        if self.settings.avatar_pending {
+            self.settings.queued_avatar_selection = Some(id);
+            return;
+        }
+        self.settings.avatar_pending = true;
+        self.settings.queued_avatar_selection = None;
         self.pending_commands.push(AppCommand::SelectAvatar(id));
     }
 
@@ -2035,11 +2227,32 @@ impl GoodMorningAppState {
         self.settings.avatar_feedback = Some((tr(self.locale, "Uploading avatar…"), false));
     }
 
-    /// Applies `GET /api/avatar` or `POST /api/avatar/upload/{variant}` into app state.
-    pub fn apply_avatar_settings(&mut self, resp: AvatarSettingsResponse) {
-        let was_uploading = self.settings.avatar_uploading;
+    /// Applies `GET /api/avatar` overview responses without clobbering an in-flight upload or
+    /// pending avatar selection.
+    pub fn apply_avatar_overview(&mut self, resp: AvatarSettingsResponse) {
+        self.settings.loading_overview = false;
+        if !resp.avatars.is_empty() {
+            self.settings.avatars = resp.avatars.clone();
+            self.chat.list.avatars = resp.avatars.clone();
+            if let Some(bs) = self.bootstrap.as_mut() {
+                bs.secretary.avatars = resp.avatars;
+            }
+        }
+        if !self.settings.avatar_pending
+            && !self.settings.avatar_uploading
+            && self.settings.queued_avatar_selection.is_none()
+            && !resp.avatar.trim().is_empty()
+        {
+            self.settings.confirmed_avatar_id = resp.avatar.clone();
+            self.apply_avatar_id_locally(&resp.avatar);
+        }
+    }
+
+    /// Applies a completed `POST /api/avatar/upload/{variant}` response.
+    pub fn apply_avatar_upload_complete(&mut self, resp: AvatarSettingsResponse) {
         self.settings.loading_overview = false;
         self.settings.avatar_pending = false;
+        self.settings.queued_avatar_selection = None;
         self.settings.avatar_uploading = false;
         if !resp.avatars.is_empty() {
             self.settings.avatars = resp.avatars.clone();
@@ -2052,17 +2265,24 @@ impl GoodMorningAppState {
             self.settings.confirmed_avatar_id = resp.avatar.clone();
             self.apply_avatar_id_locally(&resp.avatar);
         }
-        if was_uploading {
-            self.settings.avatar_feedback = Some((
-                tr_or(self.locale, "Avatar uploaded.", "形象已上传。"),
-                false,
-            ));
-        }
+        self.settings.avatar_feedback = Some((
+            tr_or(self.locale, "Avatar uploaded.", "形象已上传。"),
+            false,
+        ));
     }
 
-    /// Applies a confirmed `POST /api/avatar` response.
+    /// Applies a confirmed `POST /api/avatar` response, dispatching any queued follow-up selection.
     pub fn apply_avatar_saved(&mut self, avatar_id: String) {
         self.settings.confirmed_avatar_id = avatar_id.clone();
+        if let Some(queued) = self.settings.queued_avatar_selection.take()
+            && queued != avatar_id
+        {
+            self.apply_avatar_id_locally(&queued);
+            self.settings.avatar_pending = true;
+            self.settings.avatar_feedback = Some((tr(self.locale, "Saving avatar…"), false));
+            self.pending_commands.push(AppCommand::SelectAvatar(queued));
+            return;
+        }
         self.apply_avatar_id_locally(&avatar_id);
         self.settings.avatar_pending = false;
         self.settings.avatar_feedback =
@@ -2072,9 +2292,10 @@ impl GoodMorningAppState {
     /// Rolls back an unconfirmed avatar selection or reports an upload error.
     pub fn apply_avatar_failed(&mut self, error: impl Into<String>) {
         let prev = self.settings.confirmed_avatar_id.clone();
-        self.apply_avatar_id_locally(&prev);
+        self.settings.queued_avatar_selection = None;
         self.settings.avatar_pending = false;
         self.settings.avatar_uploading = false;
+        self.apply_avatar_id_locally(&prev);
         self.settings.avatar_feedback = Some((error.into(), true));
     }
 
@@ -2098,7 +2319,7 @@ impl GoodMorningAppState {
         self.sync_active_push_and_widget_from_overview();
     }
 
-    fn emit_push_settings_save(&mut self, next: PushNotificationSettings) {
+    fn emit_push_settings_save(&mut self, next: PushNotificationSettings, update_time_edits: bool) {
         let Some(target) = self.current_push_target() else {
             return;
         };
@@ -2107,8 +2328,12 @@ impl GoodMorningAppState {
             return;
         }
         self.settings.push_settings = next.clone();
-        self.settings.gm_time_edit = TextEdit::new(&next.gm_time);
-        self.settings.gn_time_edit = TextEdit::new(&next.gn_time);
+        if update_time_edits {
+            self.settings.gm_time_edit = TextEdit::new(&next.gm_time);
+            self.settings.gn_time_edit = TextEdit::new(&next.gn_time);
+            self.settings.last_synced_gm_time = next.gm_time.clone();
+            self.settings.last_synced_gn_time = next.gn_time.clone();
+        }
         self.settings.push_settings_pending = true;
         self.settings.push_settings_feedback =
             Some((tr_or(self.locale, "Saving…", "正在保存…"), false));
@@ -2119,7 +2344,7 @@ impl GoodMorningAppState {
     }
 
     /// Toggles one notification kind (`briefing`, `waiting`, `chat`, `events`, `gm`, `gn`) and
-    /// immediately saves to `POST /api/push/settings`.
+    /// immediately saves to `POST /api/push/settings` without clobbering unsaved time inputs.
     pub fn toggle_push_kind(&mut self, kind: &str) {
         if self.settings.push_settings_pending {
             return;
@@ -2134,22 +2359,23 @@ impl GoodMorningAppState {
             "gn" => next.gn = !next.gn,
             _ => return,
         }
-        self.emit_push_settings_save(next);
+        self.emit_push_settings_save(next, false);
     }
 
-    /// Updates the event reminder lead time (`5`, `10`, `15`, `30`, `60`) and saves immediately.
+    /// Updates the event reminder lead time (`5`, `10`, `15`, `30`, `60`) and saves immediately
+    /// without clobbering unsaved time inputs.
     pub fn set_push_lead(&mut self, lead: u32) {
         if self.settings.push_settings_pending {
             return;
         }
         let mut next = self.settings.push_settings.clone();
         next.lead = lead;
-        self.emit_push_settings_save(next);
+        self.emit_push_settings_save(next, false);
     }
 
     /// Validates `gm_time_edit` and `gn_time_edit` (`HH:MM`) and saves notification preferences.
     pub fn save_push_reminder_times(&mut self) {
-        if self.settings.push_settings_pending {
+        if self.settings.push_settings_pending || self.current_push_target().is_none() {
             return;
         }
         let gm_time = self.settings.gm_time_edit.text.trim().to_string();
@@ -2168,10 +2394,11 @@ impl GoodMorningAppState {
         let mut next = self.settings.push_settings.clone();
         next.gm_time = gm_time;
         next.gn_time = gn_time;
-        self.emit_push_settings_save(next);
+        self.emit_push_settings_save(next, true);
     }
 
-    /// Applies a confirmed `POST /api/push/settings` response.
+    /// Applies a confirmed `POST /api/push/settings` response while preserving any unsaved draft
+    /// edits in `gm_time_edit` / `gn_time_edit`.
     pub fn apply_push_settings_saved(
         &mut self,
         target: &PushTarget,
@@ -2190,8 +2417,14 @@ impl GoodMorningAppState {
             }
         }
         if self.current_push_target().as_ref() == Some(target) {
-            self.settings.gm_time_edit = TextEdit::new(&settings.gm_time);
-            self.settings.gn_time_edit = TextEdit::new(&settings.gn_time);
+            if !self.settings.is_gm_time_dirty() {
+                self.settings.gm_time_edit = TextEdit::new(&settings.gm_time);
+            }
+            if !self.settings.is_gn_time_dirty() {
+                self.settings.gn_time_edit = TextEdit::new(&settings.gn_time);
+            }
+            self.settings.last_synced_gm_time = settings.gm_time.clone();
+            self.settings.last_synced_gn_time = settings.gn_time.clone();
             self.settings.confirmed_push_settings = settings.clone();
             self.settings.push_settings = settings;
         }
@@ -2200,11 +2433,18 @@ impl GoodMorningAppState {
             Some((tr(self.locale, "Notification settings saved."), false));
     }
 
-    /// Rolls back unconfirmed push settings after an API failure.
+    /// Rolls back unconfirmed push settings after an API failure while preserving unsaved time
+    /// edits if the user was editing reminder times.
     pub fn apply_push_settings_failed(&mut self, error: impl Into<String>) {
         let prev = self.settings.confirmed_push_settings.clone();
-        self.settings.gm_time_edit = TextEdit::new(&prev.gm_time);
-        self.settings.gn_time_edit = TextEdit::new(&prev.gn_time);
+        if !self.settings.is_gm_time_dirty() {
+            self.settings.gm_time_edit = TextEdit::new(&prev.gm_time);
+        }
+        if !self.settings.is_gn_time_dirty() {
+            self.settings.gn_time_edit = TextEdit::new(&prev.gn_time);
+        }
+        self.settings.last_synced_gm_time = prev.gm_time.clone();
+        self.settings.last_synced_gn_time = prev.gn_time.clone();
         self.settings.push_settings = prev;
         self.settings.push_settings_pending = false;
         self.settings.push_settings_feedback = Some((error.into(), true));
@@ -2320,12 +2560,12 @@ impl GoodMorningAppState {
     }
 
     /// Selects the Android home-screen widget theme (`clock` / `phone` / `day` / `night`) for the
-    /// current linked phone and emits [`AppCommand::SaveWidgetTheme`].
+    /// current linked phone (only when present in `app_links`) and emits [`AppCommand::SaveWidgetTheme`].
     pub fn select_widget_theme(&mut self, theme: WidgetTheme) {
         if self.settings.widget_theme_pending {
             return;
         }
-        let Some(link_id) = self.effective_device_id().map(str::to_string) else {
+        let Some(link_id) = self.active_linked_phone().map(|l| l.id.clone()) else {
             return;
         };
         self.settings.widget_theme = theme;
@@ -2639,10 +2879,13 @@ impl GoodMorningAppState {
         if let Some(latest) = resp.release.latest.clone() {
             self.patch_notes.selected_version = Some(latest);
         }
-        self.settings.push_enabled = resp.gateway.push.enabled;
-        self.settings.confirmed_push_enabled = resp.gateway.push.enabled;
+        // Do NOT assume `push_enabled = true` merely because the server has VAPID configured;
+        // actual per-device push status comes from browser PushManager / Android NotificationManager.
         self.settings.push_pending = false;
-        if !resp.secretary.avatar.trim().is_empty() {
+        if !resp.secretary.avatar.trim().is_empty()
+            && !self.settings.avatar_pending
+            && !self.settings.avatar_uploading
+        {
             self.settings.avatar_id = resp.secretary.avatar.clone();
             self.settings.confirmed_avatar_id = resp.secretary.avatar.clone();
         }
@@ -2658,6 +2901,7 @@ impl GoodMorningAppState {
         {
             self.settings.device_id = Some(link_id.to_string());
         }
+        self.sync_custom_avatar_to_views();
 
         // First-time setup lifecycle:
         // - Uninitialized accounts show `AppRoute::Initialize` unless the user is already inside
@@ -2676,7 +2920,11 @@ impl GoodMorningAppState {
 
         self.maintenance = None;
         self.auth_required = None;
+        let hosted = resp.gateway.hosted;
         self.bootstrap = Some(resp);
+        if hosted && let Some(code) = self.settings.pending_link_code.take() {
+            self.open_phone_link_code(&code);
+        }
     }
 
     /// Applies a fetched `EditionResponse` to either `morning` or `evening` based on `resp.kind`.
@@ -2732,6 +2980,7 @@ impl GoodMorningAppState {
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
         self.chat.quick_chat_open = false;
+        self.sync_custom_avatar_to_views();
     }
 
     /// Applies a fetched `ScheduleResponse` and synchronizes `clock_is_night`.
@@ -2914,6 +3163,7 @@ impl GoodMorningAppState {
                 self.overlay = ActiveOverlay::None;
                 self.phone_more_open = false;
                 self.chat.quick_chat_open = false;
+                self.clear_account_session_state();
                 self.auth_required = Some(AuthPromptKind::Unauthorized);
             }
             ApiError::PasswordChangeRequired => {

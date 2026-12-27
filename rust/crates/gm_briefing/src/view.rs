@@ -816,6 +816,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 &theme,
                 ui_locale,
             )
+            .custom_image(state.custom_avatar_profile.as_ref())
             .compact_orb(use_orb)
             .reduced_motion(reduced_motion)
             .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
@@ -1092,6 +1093,7 @@ fn render_floating_day_tiles<S: 'static>(
 /// as the hero scrolls completely out of view.
 fn render_open_air_desk_secretary<S: 'static>(
     assets: Option<&AssetRegistry>,
+    custom_desk: Option<&rune::Image>,
     is_night: bool,
     size: f32,
     theme: &Theme,
@@ -1127,7 +1129,17 @@ fn render_open_air_desk_secretary<S: 'static>(
     .a11y_hidden()
     .pin(Some(-12.0), Some(-12.0), Some(-12.0), Some(-12.0));
 
-    let inner = if let Some(reg) = assets
+    let inner = if let Some(custom_scene) = custom_desk {
+        let r = if theme.is_pixel() { 0.0 } else { 16.0 };
+        el().w_full()
+            .h_full()
+            .radius(r)
+            .clip_rounded(r)
+            .child(assets::smooth_image_el(
+                custom_scene.pixels(),
+                SurfaceFit::Fit,
+            ))
+    } else if let Some(reg) = assets
         && let Some(apng) = reg.desk_apng(is_night)
     {
         assets::animated_apng_el(apng, &reg.desk_anim, SurfaceFit::Fit)
@@ -1223,8 +1235,15 @@ fn render_open_air_hero<S: 'static>(
         .gap(if is_desktop { 12.0 } else { 6.0 });
 
     if is_desktop {
-        let desk_el =
-            render_open_air_desk_secretary(assets, is_night, 132.0, theme, ui_locale, lens.clone());
+        let desk_el = render_open_air_desk_secretary(
+            assets,
+            state.custom_desk_image.as_ref(),
+            is_night,
+            132.0,
+            theme,
+            ui_locale,
+            lens.clone(),
+        );
         let title_block = scenic_header_panel(
             "briefing-hero-backing",
             theme,
@@ -1253,8 +1272,15 @@ fn render_open_air_hero<S: 'static>(
         // Compact phone hero: side-by-side desk (left) + headline (right) with sun/moon tucked
         // behind top-right, and compact speech bubble directly below so the complete first weather
         // chart fits above the fold on 390×844!
-        let desk_el =
-            render_open_air_desk_secretary(assets, is_night, 72.0, theme, ui_locale, lens.clone());
+        let desk_el = render_open_air_desk_secretary(
+            assets,
+            state.custom_desk_image.as_ref(),
+            is_night,
+            72.0,
+            theme,
+            ui_locale,
+            lens.clone(),
+        );
         let emblem = HeroSkyEmblem::new(theme, is_night)
             .size(56.0, 40.0)
             .build()

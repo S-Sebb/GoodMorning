@@ -508,6 +508,54 @@ pub fn trigger_avatar_picker(variant: AvatarUploadVariant) {
     );
 }
 
+/// Removes any `?link=` query parameter from `window.location` via `history.replaceState` after
+/// capturing it into Settings → Phones (matching `assets/web/app.js`).
+pub fn strip_link_query_param() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let loc = window.location();
+    let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+    let search = loc.search().unwrap_or_default();
+    let hash = loc.hash().unwrap_or_default();
+    let raw_query = search.strip_prefix('?').unwrap_or(&search);
+    if raw_query.is_empty() {
+        return;
+    }
+    let mut removed = false;
+    let kept: Vec<&str> = raw_query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            if key == "link" {
+                removed = true;
+                false
+            } else {
+                !pair.is_empty()
+            }
+        })
+        .collect();
+    if !removed {
+        return;
+    }
+    let next = if kept.is_empty() {
+        format!("{pathname}{hash}")
+    } else {
+        format!("{pathname}?{}{hash}", kept.join("&"))
+    };
+    if let Ok(history) = js_sys::Reflect::get(&window, &JsValue::from_str("history"))
+        && let Ok(replace_fn) = js_sys::Reflect::get(&history, &JsValue::from_str("replaceState"))
+        && let Ok(func) = replace_fn.dyn_into::<js_sys::Function>()
+    {
+        let _ = func.call3(
+            &history,
+            &JsValue::NULL,
+            &JsValue::from_str(""),
+            &JsValue::from_str(&next),
+        );
+    }
+}
+
 /// Opens the hidden `<input id="gm-file-input" type="file">` picker in the host shell.
 pub fn trigger_file_picker() {
     if call_bridge_method("triggerFilePicker", &[]).is_some() {

@@ -3795,6 +3795,7 @@ pub fn commentary_note(theme: &Theme, locale: Locale, note: &str) -> El {
 pub struct PortraitAvatar<'a> {
     pub assets: &'a AssetRegistry,
     pub avatar: SecretaryAvatar,
+    pub custom_image: Option<&'a Image>,
     pub size: f32,
     pub ring: Option<Color>,
     pub theme: &'a Theme,
@@ -3810,10 +3811,16 @@ impl<'a> PortraitAvatar<'a> {
         Self {
             assets,
             avatar,
+            custom_image: None,
             size,
             ring: None,
             theme,
         }
+    }
+
+    pub fn custom_image(mut self, image: Option<&'a Image>) -> Self {
+        self.custom_image = image;
+        self
     }
 
     pub fn ring(mut self, color: Color) -> Self {
@@ -3823,9 +3830,10 @@ impl<'a> PortraitAvatar<'a> {
 
     pub fn build(self) -> El {
         let t = self.theme;
-        let img = self
-            .assets
-            .secretary_avatar_for_size(self.avatar, self.size);
+        let img = self.custom_image.unwrap_or_else(|| {
+            self.assets
+                .secretary_avatar_for_size(self.avatar, self.size)
+        });
         let photo = assets::smooth_image_el(img.pixels(), SurfaceFit::Fill);
 
         match t.style {
@@ -3865,6 +3873,7 @@ pub struct QuickChatPill<'a> {
     pub key: &'a str,
     pub assets: &'a AssetRegistry,
     pub avatar: SecretaryAvatar,
+    pub custom_image: Option<&'a Image>,
     pub label: &'a str,
     pub compact_orb: bool,
     pub unread: bool,
@@ -3886,6 +3895,7 @@ impl<'a> QuickChatPill<'a> {
             key,
             assets,
             avatar,
+            custom_image: None,
             label,
             compact_orb: false,
             unread: false,
@@ -3893,6 +3903,11 @@ impl<'a> QuickChatPill<'a> {
             locale,
             theme,
         }
+    }
+
+    pub fn custom_image(mut self, image: Option<&'a Image>) -> Self {
+        self.custom_image = image;
+        self
     }
 
     /// Renders as a compact circular avatar-only orb (ideal for `< 840pt` phones) while keeping
@@ -3915,7 +3930,10 @@ impl<'a> QuickChatPill<'a> {
     pub fn build<S: 'static>(self, on_click: impl Fn(&mut S) + Clone + 'static) -> El {
         let t = self.theme;
         let avatar_sz = if self.compact_orb { 42.0 } else { 34.0 };
-        let avatar_el = portrait_avatar(self.assets, self.avatar, avatar_sz, t).a11y_hidden();
+        let avatar_el = PortraitAvatar::new(self.assets, self.avatar, avatar_sz, t)
+            .custom_image(self.custom_image)
+            .build()
+            .a11y_hidden();
 
         let content = if self.compact_orb {
             let mut slot = el()

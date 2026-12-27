@@ -312,6 +312,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
             &t,
             ui_locale,
         )
+        .custom_image(state.custom_avatar_profile.as_ref())
         .compact_orb(viewport_w < 840.0)
         .reduced_motion(reduced_motion)
         .build(move |s: &mut S| l_qc(s).on_open_quick_chat(None));

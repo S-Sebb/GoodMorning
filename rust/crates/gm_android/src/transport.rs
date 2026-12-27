@@ -474,6 +474,67 @@ impl AndroidHttpTransport {
         }
         Ok(resp)
     }
+
+    fn fetch_bytes_once(&self, path: &str) -> Result<(u16, Vec<u8>), ApiError> {
+        let (base_url, cookie_hdr, user_agent) = {
+            let s = self.session.lock().unwrap_or_else(|p| p.into_inner());
+            (s.base_url.clone(), s.cookie_header(), s.user_agent.clone())
+        };
+        let url = format!("{base_url}{path}");
+        let mut req = self.agent.get(&url).header("User-Agent", &user_agent);
+        if let Some(c) = cookie_hdr.as_deref() {
+            req = req.header("Cookie", c);
+        }
+        let resp = req
+            .call()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .into_body()
+            .with_config()
+            .limit(10 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        Ok((status, bytes))
+    }
+
+    /// Fetches authenticated same-origin binary bytes (e.g. `/api/avatar/image/<64-hex>.png`),
+    /// retrying once after HTTP 401 when linked-phone sign-in can mint a fresh cookie.
+    pub fn fetch_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        validate_same_origin_api_path(path).map_err(|e| ApiError::InvalidInput(e.0))?;
+        let _ = self.try_linked_signin(false);
+        let (status, bytes) = self.fetch_bytes_once(path)?;
+        if status == 401 {
+            let can_recover = {
+                let mut s = self.session.lock().unwrap_or_else(|p| p.into_inner());
+                if !s.signed_out && !s.token_revoked && s.app_token.is_some() {
+                    s.cookies.remove(SESSION_COOKIE_NAME);
+                    true
+                } else {
+                    false
+                }
+            };
+            if can_recover && self.try_linked_signin(true) {
+                let (retry_status, retry_bytes) = self.fetch_bytes_once(path)?;
+                if (200..=299).contains(&retry_status) {
+                    return Ok(retry_bytes);
+                }
+                return Err(ApiError::HttpStatus {
+                    status: retry_status,
+                    message: "Image fetch failed".to_string(),
+                });
+            }
+            return Err(ApiError::Unauthorized);
+        }
+        if (200..=299).contains(&status) {
+            Ok(bytes)
+        } else {
+            Err(ApiError::HttpStatus {
+                status,
+                message: "Image fetch failed".to_string(),
+            })
+        }
+    }
 }
 
 impl HttpTransport for AndroidHttpTransport {

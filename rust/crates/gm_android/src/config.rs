@@ -91,6 +91,9 @@ pub enum DeepLinkTarget {
     Chat {
         chat_id: String,
     },
+    LinkPhone {
+        code: String,
+    },
     Initialize,
 }
 
@@ -191,6 +194,19 @@ fn parse_path_and_query(raw: &str) -> Option<DeepLinkTarget> {
         None => (without_frag, None),
     };
     let clean = path.strip_suffix(".html").unwrap_or(path);
+
+    // `?link=CODE` (from LinkActivity / "Link in GoodMorning") opens Settings → Phones prefilled.
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if let Some(raw_code) = pair.strip_prefix("link=") {
+                let decoded = percent_decode(raw_code);
+                let formatted = gm_core::secondary::format_phone_link_code(&decoded);
+                if !formatted.is_empty() {
+                    return Some(DeepLinkTarget::LinkPhone { code: formatted });
+                }
+            }
+        }
+    }
 
     // `/app?next=/schedule` or `/app?next=%2Fchat%3Fid%3D...` (emitted by `Launcher.java`).
     if clean == "/app" || clean == "/" || clean.is_empty() {
@@ -403,6 +419,18 @@ mod tests {
         assert_eq!(
             parse_deep_link("https://gm.love765.me/chat?mode=initialize"),
             Some(DeepLinkTarget::Initialize)
+        );
+        assert_eq!(
+            parse_deep_link("https://gm.love765.me/gm?link=abcd2345"),
+            Some(DeepLinkTarget::LinkPhone {
+                code: "ABCD-2345".to_string()
+            })
+        );
+        assert_eq!(
+            parse_deep_link("https://gm.love765.me/app?next=%2Fchat%3Flink%3Dabcd-2345"),
+            Some(DeepLinkTarget::LinkPhone {
+                code: "ABCD-2345".to_string()
+            })
         );
     }
 

@@ -73,6 +73,10 @@ mod wasm_entry {
                 if let Some(week) = initial_loc.letter_week {
                     state.letters.selected_week = Some(week);
                 }
+                if let Some(code) = initial_loc.link_code {
+                    browser::strip_link_query_param();
+                    state.open_phone_link_code(&code);
+                }
                 assets::ensure_web_style_fonts(
                     initial_appearance.style == StyleKind::Pixel,
                     initial_locale == Locale::ZhCn,

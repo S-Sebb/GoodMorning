@@ -16,7 +16,7 @@ use gm_core::appearance::{
 };
 use gm_core::bootstrap::BootstrapResponse;
 use gm_core::briefing::{BriefingBlock, CheckinState, EditionResponse, WeatherHourly, WeekDayChip};
-use gm_core::chat::{ChatDetailResponse, ChatListResponse};
+use gm_core::chat::{AvatarOption, ChatDetailResponse, ChatListResponse};
 use gm_core::format::compute_weather_y_scale;
 use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
@@ -676,12 +676,13 @@ fn state_declutter_evening_checkin() -> GoodMorningAppState {
     state
 }
 
-fn render_preview(
+fn render_preview_with_hook(
     out_dir: &Path,
     filename: &str,
     size: (f32, f32),
     is_night: bool,
     build_state: impl FnOnce() -> GoodMorningAppState + 'static,
+    post_init: impl FnOnce(&mut GoodMorningAppState),
 ) {
     let spec = build_app_spec(
         "GoodMorning App Preview",
@@ -704,6 +705,7 @@ fn render_preview(
         reg.desk_anim.pause();
         reg.desk_anim.seek_frame(12);
     }
+    harness.update(|s, _| post_init(s));
     harness.step_frames(6);
     harness.assert_a11y_no_horizontal_overflow();
 
@@ -715,6 +717,56 @@ fn render_preview(
         "Rendered {} ({w}x{h} px, {:.1} KiB)",
         out_path.display(),
         bytes as f64 / 1024.0
+    );
+}
+
+fn render_preview(
+    out_dir: &Path,
+    filename: &str,
+    size: (f32, f32),
+    is_night: bool,
+    build_state: impl FnOnce() -> GoodMorningAppState + 'static,
+) {
+    render_preview_with_hook(out_dir, filename, size, is_night, build_state, |_| {});
+}
+
+fn attach_sample_custom_avatar(state: &mut GoodMorningAppState) {
+    let (day_img, night_img, profile_img) = {
+        let Some(reg) = state.assets.as_ref() else {
+            return;
+        };
+        let profile = reg.cache.load_scaled(
+            std::sync::Arc::<[u8]>::from(gm_ui::assets::bundled::PORTRAIT_F2),
+            128.0,
+            2.0,
+        );
+        let day = reg.cache.load_scaled(
+            std::sync::Arc::<[u8]>::from(gm_ui::assets::bundled::PORTRAIT_M2),
+            256.0,
+            2.0,
+        );
+        (day.clone(), day, profile)
+    };
+    state.settings.avatar_id = "custom".into();
+    if !state.settings.avatars.iter().any(|a| a.id == "custom") {
+        state.settings.avatars.push(AvatarOption {
+            id: "custom".into(),
+            night: Some("/api/avatar/image/preview_night.png".into()),
+            day: Some("/api/avatar/image/preview_day.png".into()),
+            night_animated: None,
+            day_animated: None,
+            profile: Some("/api/avatar/image/preview_profile.png".into()),
+        });
+    }
+    state.set_custom_avatar_images(
+        Some(day_img),
+        Some(night_img),
+        Some(profile_img),
+        (
+            Some("/api/avatar/image/preview_day.png".into()),
+            Some("/api/avatar/image/preview_night.png".into()),
+            Some("/api/avatar/image/preview_profile.png".into()),
+        ),
     );
 }
 
@@ -858,6 +910,66 @@ fn main() {
             (1440.0, 900.0),
             false,
             || state_hosted_settings_tab(Some(SettingsTab::Appearance), StyleKind::Pixel),
+        );
+        // Pixel phone previews at 390x844 and 360x800 for all 4 tabs
+        for (name, tab) in [
+            ("appearance", SettingsTab::Appearance),
+            ("notifications", SettingsTab::Notifications),
+            ("phones", SettingsTab::Phones),
+            ("account", SettingsTab::Account),
+        ] {
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-pixel-phone-390.png"),
+                (390.0, 844.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Pixel),
+            );
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-pixel-phone-360.png"),
+                (360.0, 800.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Pixel),
+            );
+        }
+        // Soft 360x800 narrow phone checks
+        for (name, tab) in [
+            ("appearance", SettingsTab::Appearance),
+            ("account", SettingsTab::Account),
+        ] {
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-soft-phone-360.png"),
+                (360.0, 800.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Soft),
+            );
+        }
+        // Custom uploaded avatar previews (Settings Account tab + live Morning briefing desk)
+        render_preview_with_hook(
+            &out_dir,
+            "settings-account-custom-avatar-phone.png",
+            (390.0, 844.0),
+            false,
+            || state_hosted_settings_tab(Some(SettingsTab::Account), StyleKind::Soft),
+            attach_sample_custom_avatar,
+        );
+        render_preview_with_hook(
+            &out_dir,
+            "settings-account-custom-avatar-desktop.png",
+            (1440.0, 900.0),
+            false,
+            || state_hosted_settings_tab(Some(SettingsTab::Account), StyleKind::Soft),
+            attach_sample_custom_avatar,
+        );
+        render_preview_with_hook(
+            &out_dir,
+            "briefing-custom-avatar-phone.png",
+            (390.0, 844.0),
+            false,
+            || state_hosted_settings_tab(None, StyleKind::Soft),
+            attach_sample_custom_avatar,
         );
         return;
     }

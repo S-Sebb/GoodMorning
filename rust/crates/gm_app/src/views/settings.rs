@@ -135,34 +135,25 @@ fn render_tab_bar(
         .key("settings-tab-bar")
         .role("tablist")
         .label(tr_or(locale, "Settings sections", "设置分组"))
-        .w_full()
-        .min_w(0.0)
         .items_center()
-        .gap(if is_phone { 3.0 } else { 6.0 });
+        .gap(if is_phone {
+            if theme.is_pixel() { 4.0 } else { 2.0 }
+        } else {
+            6.0
+        });
 
-    if theme.is_pixel() {
-        bar = bar
-            .pb(6.0)
-            .border_sides([0.0, 0.0, 2.0, 0.0], theme.outline);
-    } else {
-        bar = bar
-            .padding(3.0)
-            .fill(theme.field)
-            .border(1.0, theme.line)
-            .radius(12.0);
+    if !is_phone {
+        bar = bar.w_full().min_w(0.0);
     }
-
-    let compact_phone_tabs = is_phone && tabs.len() >= 4;
 
     for &tab in tabs {
         let selected = tab == active;
         let label = tab_label(tab, locale);
         let key = format!("settings-tab-{}", tab.key_suffix());
-        let font = if compact_phone_tabs {
-            theme.font_badge(ui_locale)
-        } else {
-            theme.font_button(ui_locale, true)
-        };
+        let mut font = theme.font_button(ui_locale, true);
+        if is_phone && !theme.is_pixel() {
+            font.size = 12.5;
+        }
 
         let mut btn = el()
             .key(key)
@@ -170,15 +161,17 @@ fn render_tab_bar(
             .label(label.clone())
             .a11y_selected(selected)
             .focusable(true)
-            .grow(1.0)
-            .min_h(if is_phone { 36.0 } else { 34.0 })
-            .min_w(0.0)
+            .min_h(if is_phone { 44.0 } else { 34.0 })
             .center()
             .hit()
             .cursor(Cursor::Pointer)
             .hover_brightness(1.04)
             .press_brightness(0.96)
             .focus_ring(2.0, 1.0, theme.focus_ring);
+
+        if !is_phone {
+            btn = btn.grow(1.0).min_w(0.0);
+        }
 
         if reduced_motion {
             btn = btn.instant_changes();
@@ -190,18 +183,18 @@ fn render_tab_bar(
 
         let styled = match (theme.style, selected) {
             (UiStyleKind::Soft, true) => btn
-                .px(if compact_phone_tabs { 5.0 } else { 10.0 })
+                .px(if is_phone { 6.5 } else { 10.0 })
                 .py(6.0)
                 .fill(theme.surface_elevated)
                 .border(1.0, theme.line)
                 .radius(9.0)
                 .box_shadow(theme.button_shadow(false)),
             (UiStyleKind::Soft, false) => btn
-                .px(if compact_phone_tabs { 5.0 } else { 10.0 })
+                .px(if is_phone { 6.5 } else { 10.0 })
                 .py(6.0)
                 .radius(9.0),
             (UiStyleKind::Pixel, true) => attach_notched_frame(
-                btn.px(if compact_phone_tabs { 4.0 } else { 6.0 } + theme.pixel_unit)
+                btn.px(if is_phone { 7.0 } else { 6.0 } + theme.pixel_unit)
                     .py(5.0 + theme.pixel_unit),
                 theme.accent_wash,
                 theme.accent_high,
@@ -212,7 +205,7 @@ fn render_tab_bar(
                 false,
             ),
             (UiStyleKind::Pixel, false) => attach_flat_notched_frame(
-                btn.px(if compact_phone_tabs { 4.0 } else { 6.0 } + theme.pixel_unit)
+                btn.px(if is_phone { 7.0 } else { 6.0 } + theme.pixel_unit)
                     .py(5.0 + theme.pixel_unit),
                 theme.field,
                 theme.outline,
@@ -240,7 +233,34 @@ fn render_tab_bar(
         bar = bar.child(item);
     }
 
-    bar
+    let inner = if is_phone {
+        el().key("settings-tab-scroll")
+            .w_full()
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_edge_fade(12.0)
+            .child(bar)
+    } else {
+        bar
+    };
+
+    if theme.is_pixel() {
+        el().key("settings-tab-frame")
+            .w_full()
+            .min_w(0.0)
+            .pb(6.0)
+            .border_sides([0.0, 0.0, 2.0, 0.0], theme.outline)
+            .child(inner)
+    } else {
+        el().key("settings-tab-frame")
+            .w_full()
+            .min_w(0.0)
+            .padding(3.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(12.0)
+            .child(inner)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -357,8 +377,8 @@ fn render_appearance_tab(
         ));
     }
 
-    // 4. Android Widget Theme (shown whenever a linked phone `device_id` is available)
-    if state.effective_device_id().is_some() {
+    // 4. Android Widget Theme (shown strictly when this phone's `device_id` is in `app_links`)
+    if state.active_linked_phone().is_some() {
         content = content
             .child(hairline_divider(theme))
             .child(render_widget_theme_section(
@@ -887,11 +907,11 @@ fn render_notifications_tab(
         content = content.child(feedback_text("settings-push-feedback", msg, *is_err, theme));
     }
 
-    // 2. Detailed per-device / per-link notification preferences when active
+    // 2. Detailed per-device / per-link notification preferences strictly when matched
     let active_target = state.current_push_target();
-    if active_target.is_some() || (state.is_hosted() && state.settings.push_enabled) {
+    if active_target.is_some() {
         let prefs = &state.settings.push_settings;
-        let disabled = state.settings.push_settings_pending || active_target.is_none();
+        let disabled = state.settings.push_settings_pending;
 
         let toggle_rows: [(&'static str, String, bool); 4] = [
             (
@@ -1077,8 +1097,7 @@ fn render_notifications_tab(
             |s| Some(&mut s.settings.gn_time_edit),
         );
 
-        let times_dirty = state.settings.gm_time_edit.text.trim() != prefs.gm_time
-            || state.settings.gn_time_edit.text.trim() != prefs.gn_time;
+        let times_dirty = state.settings.has_unsaved_reminder_times();
         let save_times_lbl = if state.settings.push_settings_pending {
             tr_or(locale, "Saving…", "正在保存…")
         } else {
@@ -1225,7 +1244,7 @@ fn render_notifications_tab(
                 .child(
                     TactileButton::new(
                         &format!("settings-push-remove-{target_id}"),
-                        &tr_or(locale, "Remove", "关闭"),
+                        &tr_or(locale, "Turn off", "关闭"),
                         theme,
                         ui_locale,
                     )
@@ -1291,7 +1310,7 @@ fn render_briefing_reminder_row(
         })
         .on_submit(|s: &mut GoodMorningAppState, _| s.save_push_reminder_times());
 
-    let time_box = themed_input_frame(raw_input, theme, 84.0);
+    let time_box = themed_input_frame(raw_input, theme, if is_phone { 76.0 } else { 84.0 });
 
     row()
         .w_full()
@@ -1299,6 +1318,15 @@ fn render_briefing_reminder_row(
         .items_center()
         .gap(10.0)
         .py(4.0)
+        .child(
+            text(label)
+                .font(theme.font_body())
+                .color(theme.ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(time_box)
         .child(
             TactileSwitch::new(&format!("settings-notify-{kind}"), label, enabled, theme)
                 .mobile_touch(is_phone)
@@ -1309,15 +1337,6 @@ fn render_briefing_reminder_row(
                     }
                 }),
         )
-        .child(
-            text(label)
-                .font(theme.font_body())
-                .color(theme.ink)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        )
-        .child(time_box)
 }
 
 fn collect_notifying_devices(
@@ -1510,7 +1529,7 @@ fn render_phones_tab(
                 .child(
                     TactileButton::new(
                         &format!("settings-unlink-phone-{link_id}"),
-                        &tr_or(locale, "Remove", "取消关联"),
+                        &tr_or(locale, "Unlink", "取消关联"),
                         theme,
                         ui_locale,
                     )
@@ -1771,7 +1790,7 @@ fn render_avatar_section(
     };
     let has_custom = state.settings.avatars.iter().any(|a| a.id == "custom")
         || active_id == "custom"
-        || state.settings.custom_avatar_image.is_some();
+        || state.settings.custom_avatar_preview().is_some();
 
     let mut choices: Vec<(&'static str, Option<SecretaryAvatar>, String)> = vec![
         (
@@ -1799,8 +1818,14 @@ fn render_avatar_section(
         choices.push(("custom", None, tr_or(locale, "Your upload", "你上传的形象")));
     }
 
-    let portrait_size = if is_phone { 48.0 } else { 56.0 };
-    let mut cards_row = row().w_full().min_w(0.0).flex_wrap().gap(8.0);
+    // Keep all 4 built-in avatar portrait cards cleanly on one row at 360-390pt phone width.
+    let portrait_size = if is_phone { 42.0 } else { 54.0 };
+    let card_pad_x = if is_phone { 5.0 } else { 7.0 };
+    let mut cards_row = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(if is_phone { 6.0 } else { 8.0 });
     let busy = state.settings.avatar_uploading;
 
     for (id, builtin, a11y_lbl) in choices {
@@ -1813,7 +1838,7 @@ fn render_avatar_section(
                     .fill(theme.accent_wash)
                     .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
             }
-        } else if let Some(img) = state.settings.custom_avatar_image.as_ref() {
+        } else if let Some(img) = state.settings.custom_avatar_preview() {
             let r = if theme.is_pixel() { 0.0 } else { 999.0 };
             el().a11y_hidden()
                 .size(portrait_size, portrait_size)
@@ -1852,9 +1877,9 @@ fn render_avatar_section(
             .label(a11y_lbl)
             .checked(selected)
             .focusable(!busy)
-            .min_w(portrait_size + 14.0)
-            .min_h(portrait_size + 22.0)
-            .px(7.0)
+            .min_w(portrait_size + card_pad_x * 2.0)
+            .min_h(portrait_size + 24.0)
+            .px(card_pad_x)
             .py(6.0)
             .center()
             .hit()
@@ -1914,51 +1939,107 @@ fn render_avatar_section(
         );
     }
 
+    // Keep all 3 upload buttons cleanly on one balanced row at 360-390pt phones without orphan wrap.
     let upload_disabled = state.settings.avatar_pending || state.settings.avatar_uploading;
-    let uploads_row = row()
+    let upload_specs: [(AvatarUploadVariant, &'static str, String); 3] = [
+        (
+            AvatarUploadVariant::Day,
+            "settings-avatar-upload-day",
+            tr_or(locale, "Day scene", "白天场景"),
+        ),
+        (
+            AvatarUploadVariant::Night,
+            "settings-avatar-upload-night",
+            tr_or(locale, "Night scene", "夜晚场景"),
+        ),
+        (
+            AvatarUploadVariant::Profile,
+            "settings-avatar-upload-profile",
+            tr_or(locale, "Profile", "头像"),
+        ),
+    ];
+    let mut uploads_row = row()
         .key("settings-avatar-uploads")
         .w_full()
         .min_w(0.0)
-        .flex_wrap()
-        .gap(8.0)
-        .child(
-            TactileButton::new(
-                "settings-avatar-upload-day",
-                &tr_or(locale, "Day scene", "白天场景"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Secondary)
-            .enabled(!upload_disabled)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| s.pick_avatar_upload(AvatarUploadVariant::Day)),
-        )
-        .child(
-            TactileButton::new(
-                "settings-avatar-upload-night",
-                &tr_or(locale, "Night scene", "夜晚场景"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Secondary)
-            .enabled(!upload_disabled)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| s.pick_avatar_upload(AvatarUploadVariant::Night)),
-        )
-        .child(
-            TactileButton::new(
-                "settings-avatar-upload-profile",
-                &tr_or(locale, "Profile", "头像"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Secondary)
-            .enabled(!upload_disabled)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| {
-                s.pick_avatar_upload(AvatarUploadVariant::Profile)
-            }),
+        .gap(if is_phone { 6.0 } else { 8.0 });
+    for (variant, key, lbl) in upload_specs {
+        let mut btn = el()
+            .key(key)
+            .role("button")
+            .label(lbl.clone())
+            .focusable(!upload_disabled)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(if is_phone { 40.0 } else { 36.0 })
+            .center()
+            .hit()
+            .cursor(if upload_disabled {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 1.0, theme.focus_ring);
+        if reduced_motion {
+            btn = btn.instant_changes();
+        } else {
+            btn = btn
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+        let styled = match theme.style {
+            UiStyleKind::Soft => btn
+                .px(if is_phone { 6.0 } else { 10.0 })
+                .py(6.0)
+                .fill(theme.field)
+                .border(1.0, theme.line)
+                .radius(10.0),
+            UiStyleKind::Pixel => attach_notched_frame(
+                btn.px(if is_phone { 5.0 } else { 8.0 } + theme.pixel_unit)
+                    .py(5.0 + theme.pixel_unit),
+                theme.button_fill,
+                theme.button_high,
+                theme.button_low,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                false,
+            ),
+        };
+        uploads_row = uploads_row.child(
+            styled
+                .on_press(move |s: &mut GoodMorningAppState| {
+                    if !upload_disabled {
+                        s.pick_avatar_upload(variant);
+                    }
+                })
+                .on_a11y_action(
+                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                        if !upload_disabled && action == A11yAction::Click {
+                            s.pick_avatar_upload(variant);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
+                .child(
+                    text(lbl)
+                        .font(if is_phone {
+                            theme.font_badge(ui_locale)
+                        } else {
+                            theme.font_button(ui_locale, true)
+                        })
+                        .color(if upload_disabled {
+                            theme.muted
+                        } else {
+                            theme.ink
+                        }),
+                ),
         );
+    }
 
     let mut sec = col()
         .key("settings-avatar-section")

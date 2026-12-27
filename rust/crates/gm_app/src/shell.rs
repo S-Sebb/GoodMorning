@@ -842,6 +842,7 @@ fn nav_item_icon(
             // Distinct smiling secretary portrait in BOTH Soft and Pixel modes so Secretary
             // never shares the notebook/tasks clipboard icon with Activity or Tasks.
             PortraitAvatar::new(reg, state.secretary_avatar(), size, theme)
+                .custom_image(state.active_custom_avatar_profile())
                 .ring(theme.line)
                 .build()
                 .a11y_hidden()
@@ -1441,7 +1442,13 @@ fn render_initialize_view(
 
     let mut hero = col().w_full().min_w(0.0).items_center().gap(16.0);
 
-    if let Some(reg) = assets
+    if let Some(custom_scene) = state.active_custom_desk_image(theme.is_night) {
+        let sz = if is_phone { 128.0 } else { 156.0 };
+        let r = if theme.is_pixel() { 0.0 } else { 18.0 };
+        hero = hero.child(el().size(sz, sz).radius(r).clip_rounded(r).child(
+            assets::smooth_image_el(custom_scene.pixels(), SurfaceFit::Fit),
+        ));
+    } else if let Some(reg) = assets
         && let Some(apng) = reg.desk_apng(theme.is_night)
     {
         let sz = if is_phone { 128.0 } else { 156.0 };

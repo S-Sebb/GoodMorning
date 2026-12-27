@@ -195,6 +195,7 @@ fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
             gm_core::appearance::EditionKind::Gn => AppRoute::Evening,
         },
         Some(DeepLinkTarget::Chat { .. }) => AppRoute::Chat,
+        Some(DeepLinkTarget::LinkPhone { .. }) => AppRoute::Morning,
         Some(DeepLinkTarget::Initialize) => AppRoute::Initialize,
         None => AppRoute::Morning,
     };
@@ -203,6 +204,9 @@ fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
     }
     if let Some(DeepLinkTarget::Chat { ref chat_id }) = initial_target {
         state.chat.select_chat(chat_id);
+    }
+    if let Some(DeepLinkTarget::LinkPhone { ref code }) = initial_target {
+        state.open_phone_link_code(code);
     }
     sync_system_bars(state);
 
@@ -253,7 +257,13 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
 
         let offline_in = slot.worker.as_ref().and_then(|w| {
             let _ = w.check_offline_retry_due();
-            w.next_offline_retry_in()
+            let _ = w.check_post_link_poll_due();
+            match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
         });
 
         (dt, poll_chat, poll_briefing, has_briefing, offline_in)
@@ -345,7 +355,7 @@ pub fn on_auth_complete(session_cookie: String) {
 }
 
 /// Called via JNI (`GmBridge.nativeOnResumed`) on `WebActivity.onResume`.
-pub fn on_activity_resumed(notifications_enabled: bool) {
+pub fn on_activity_resumed(notifications_enabled: bool, device_id: Option<String>) {
     let (handle, worker_present) = {
         let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
         if let Some(worker) = slot.worker.as_ref() {
@@ -357,11 +367,17 @@ pub fn on_activity_resumed(notifications_enabled: bool) {
     };
     if worker_present && let Some(handle) = handle {
         handle.update_if(move |s, _| {
+            let prev_dev = s.settings.device_id.clone();
+            let next_dev = device_id.filter(|d| !d.trim().is_empty());
             let changed = s.settings.push_enabled != notifications_enabled
-                || s.settings.confirmed_push_enabled != notifications_enabled;
+                || s.settings.confirmed_push_enabled != notifications_enabled
+                || prev_dev != next_dev;
             s.settings.push_enabled = notifications_enabled;
             s.settings.confirmed_push_enabled = notifications_enabled;
             s.settings.push_pending = false;
+            if prev_dev != next_dev {
+                s.set_device_id(next_dev);
+            }
             changed
         });
     }
@@ -405,7 +421,7 @@ pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u
 
 /// Called via JNI (`GmBridge.nativeOnAvatarPicked`) after the user picks an avatar image in
 /// Android's `ACTION_OPEN_DOCUMENT` picker.
-pub fn on_avatar_picked(variant_raw: String, bytes: Vec<u8>) {
+pub fn on_avatar_picked(variant_raw: String, bytes: Vec<u8>, error_code: Option<String>) {
     let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
     let Some(handle) = slot.handle.clone() else {
         return;
@@ -414,15 +430,47 @@ pub fn on_avatar_picked(variant_raw: String, bytes: Vec<u8>) {
         return;
     };
     let Some(variant) = gm_core::secondary::AvatarUploadVariant::from_str_code(&variant_raw) else {
+        return;
+    };
+    match error_code.as_deref() {
+        Some("too_large") => {
+            handle.update_if(|s, _| {
+                let msg = gm_app::tr(s.locale, "Avatar images must be 5 MB or smaller.");
+                s.apply_avatar_failed(msg);
+                true
+            });
+            return;
+        }
+        Some("unreadable") => {
+            handle.update_if(|s, _| {
+                let msg = gm_app::tr_or(
+                    s.locale,
+                    "Could not read the selected image. Try again.",
+                    "无法读取所选图片，请再试一次。",
+                );
+                s.apply_avatar_failed(msg);
+                true
+            });
+            return;
+        }
+        _ => {}
+    }
+    if bytes.is_empty() {
         handle.update_if(|s, _| {
-            s.apply_avatar_failed("Invalid avatar slot.");
+            let msg = gm_app::tr_or(
+                s.locale,
+                "Could not read the selected image. Try again.",
+                "无法读取所选图片，请再试一次。",
+            );
+            s.apply_avatar_failed(msg);
             true
         });
         return;
-    };
-    if bytes.is_empty() || bytes.len() > gm_core::secondary::MAX_AVATAR_UPLOAD_BYTES {
+    }
+    if bytes.len() > gm_core::secondary::MAX_AVATAR_UPLOAD_BYTES {
         handle.update_if(|s, _| {
-            s.apply_avatar_failed("Avatar images must be 5 MB or smaller.");
+            let msg = gm_app::tr(s.locale, "Avatar images must be 5 MB or smaller.");
+            s.apply_avatar_failed(msg);
             true
         });
         return;
