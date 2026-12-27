@@ -501,9 +501,9 @@ where
         StyleKind::Soft => panel_base
             .padding(panel_pad)
             .fill(t.surface_elevated)
-            .border(2.0, t.chat.chat_border)
+            .border(1.0, t.line_strong())
             .radius(24.0)
-            .box_shadow(t.card_shadow())
+            .box_shadow(t.popover_shadow())
             .child(panel_inner),
         StyleKind::Pixel => attach_notched_frame(
             panel_base.padding(panel_pad + t.pixel_unit),

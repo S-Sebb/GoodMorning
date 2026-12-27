@@ -1804,3 +1804,133 @@ fn settings_phone_360_and_390_pixel_and_soft_zero_overflow_all_four_tabs() {
         }
     }
 }
+
+#[test]
+fn wave_2c_masthead_height_nav_alignment_and_zero_phantom_scrollbars() {
+    let mut harness = make_harness((1280.0, 720.0));
+    harness.update(|s, _| {
+        s.appearance = Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry);
+        if let Some(bs) = s.bootstrap.as_mut() {
+            bs.gateway.hosted = true;
+            bs.gateway.push.enabled = true;
+            bs.gateway.push.public_key = Some("BPubKeyTest".into());
+        }
+        s.set_device_id(Some("fedcba9876543210".into()));
+    });
+    harness.step_frames(4);
+
+    // 1. Masthead height <= 112pt at 1280x720pt and nav tabs are 40pt high with matching height.
+    let (chrome_rect, _) = harness.presented("gm-top-chrome").expect("gm-top-chrome");
+    assert!(
+        chrome_rect[3] <= 112.0,
+        "masthead height {} exceeded 112pt at 1280x720pt",
+        chrome_rect[3]
+    );
+    let (chrome_inner, _) = harness
+        .presented("gm-top-chrome-inner")
+        .expect("gm-top-chrome-inner");
+    let (tab_morning, _) = harness.presented("nav-morning").expect("nav-morning");
+    let (tab_evening, _) = harness.presented("nav-evening").expect("nav-evening");
+    assert!(
+        (tab_morning[3] - 40.0).abs() < 1.0,
+        "active nav tab height {} should be 40pt",
+        tab_morning[3]
+    );
+    assert!(
+        (tab_morning[3] - tab_evening[3]).abs() < 0.5,
+        "active/inactive nav tabs must match height ({} vs {})",
+        tab_morning[3],
+        tab_evening[3]
+    );
+
+    // 2. Letters shares masthead edge and hides scrollbar when a short letter fits.
+    harness.update(|s, _| {
+        s.navigate(AppRoute::Letters);
+        if let Some(data) = s.letters.data.as_mut()
+            && let Some(letter) = data.letter.as_mut()
+        {
+            letter.finished.clear();
+            letter.habits.clear();
+            letter.ideas.clear();
+            letter.next.items.clear();
+            letter.opening = "A short Sunday note.".into();
+            letter.signoff = "See you Monday.".into();
+        }
+    });
+    harness.step_frames(6);
+    let (letters_page, _) = harness.presented("letters-page").expect("letters-page");
+    assert!(
+        (letters_page[0] - chrome_inner[0]).abs() < 1.0
+            && (letters_page[2] - chrome_inner[2]).abs() < 1.0,
+        "Letters edge ({letters_page:?}) must align with masthead ({chrome_inner:?})"
+    );
+    if let Some((_, op)) = harness.presented("letters-scroll-scrollbar-hit") {
+        assert!(
+            op < 0.01,
+            "short Letters page must not show a phantom scrollbar (opacity={op})"
+        );
+    }
+
+    // 3. About Me shares masthead edge and paired cards end level.
+    harness.update(|s, _| s.navigate(AppRoute::AboutMe));
+    harness.step_frames(6);
+    let (about_page, _) = harness.presented("about-me-page").expect("about-me-page");
+    assert!(
+        (about_page[0] - chrome_inner[0]).abs() < 1.0
+            && (about_page[2] - chrome_inner[2]).abs() < 1.0,
+        "About Me edge ({about_page:?}) must align with masthead ({chrome_inner:?})"
+    );
+    let (profile_r, _) = harness
+        .presented("about-profile-card")
+        .expect("about-profile-card");
+    let (memory_r, _) = harness
+        .presented("about-memory-card")
+        .expect("about-memory-card");
+    let (extras_r, _) = harness
+        .presented("about-extras-card")
+        .expect("about-extras-card");
+    let (calendar_r, _) = harness
+        .presented("about-calendar-card")
+        .expect("about-calendar-card");
+    assert!(
+        ((profile_r[1] + profile_r[3]) - (memory_r[1] + memory_r[3])).abs() < 1.0,
+        "Profile & Memory paired cards must end level"
+    );
+    assert!(
+        ((extras_r[1] + extras_r[3]) - (calendar_r[1] + calendar_r[3])).abs() < 1.0,
+        "Extras & Calendar paired cards must end level"
+    );
+
+    // 4. Settings desktop tabs are 40pt high and short tabs show zero phantom scrollbar at 1280x720.
+    harness.update(|s, _| s.open_settings());
+    harness.step_frames(4);
+    let (tab_r, _) = harness
+        .presented("settings-tab-phones")
+        .expect("settings-tab-phones");
+    assert!(
+        (tab_r[3] - 40.0).abs() < 1.0,
+        "Settings desktop tab height {} should be 40pt",
+        tab_r[3]
+    );
+    for tab in [SettingsTab::Phones, SettingsTab::Account] {
+        harness.update(|s, _| s.select_settings_tab(tab));
+        harness.step_frames(4);
+        if let Some((_, op)) = harness.presented("settings-modal-scroll-scrollbar-hit") {
+            assert!(
+                op < 0.01,
+                "Settings tab {tab:?} must not show a phantom scrollbar at 1280x720 (opacity={op})"
+            );
+        }
+    }
+    harness.update(|s, _| s.close_overlay());
+
+    // 5. Short Activity list shows zero phantom scrollbar at 1280x720.
+    harness.update(|s, _| s.open_activity());
+    harness.step_frames(4);
+    if let Some((_, op)) = harness.presented("activity-list-scroll-scrollbar-hit") {
+        assert!(
+            op < 0.01,
+            "short Activity list must not show a phantom scrollbar (opacity={op})"
+        );
+    }
+}

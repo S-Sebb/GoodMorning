@@ -170,15 +170,15 @@ where
     root
 }
 
-/// Cozy conversation/sidebar card matching GoodMorning's `2px var(--chat-border)` rounded frame
-/// (`24–28pt` Soft / notched 3D bevel Pixel).
-fn cozy_panel_frame(key: &str, t: &Theme, radius: f32, padding: f32, body: El) -> El {
+/// Cozy conversation/sidebar card on `fill` with a crisp `1pt theme.line` border (Soft) or
+/// notched 3D bevel (Pixel).
+fn cozy_panel_frame(key: &str, t: &Theme, fill: Color, radius: f32, padding: f32, body: El) -> El {
     match t.style {
         StyleKind::Soft => col()
             .key(key)
             .padding(padding)
-            .fill(t.surface)
-            .border(2.0, t.chat.chat_border)
+            .fill(fill)
+            .border(1.0, t.line)
             .radius(radius)
             .box_shadow(t.card_shadow())
             .child(
@@ -192,7 +192,7 @@ fn cozy_panel_frame(key: &str, t: &Theme, radius: f32, padding: f32, body: El) -
             ),
         StyleKind::Pixel => attach_notched_frame(
             col().key(key).padding(padding + t.pixel_unit),
-            t.surface,
+            fill,
             t.bevel_high,
             t.bevel_low,
             t.outline,
@@ -375,7 +375,7 @@ where
                         emit_new(s, ChatAction::StartNewChat);
                     }),
             );
-        return cozy_panel_frame("chat-sidebar", t, 24.0, 10.0, rail)
+        return cozy_panel_frame("chat-sidebar", t, t.surface, 24.0, 10.0, rail)
             .w(72.0)
             .h_full()
             .min_h(0.0);
@@ -419,7 +419,7 @@ where
         .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
         .child(list_body);
 
-    cozy_panel_frame("chat-sidebar", t, 26.0, 16.0, sidebar_col)
+    cozy_panel_frame("chat-sidebar", t, t.surface, 26.0, 16.0, sidebar_col)
         .w(300.0)
         .h_full()
         .min_h(0.0)
@@ -501,7 +501,7 @@ where
     } else {
         "chat-sidebar-scroll"
     };
-    let mut scroll = ThemedScrollPane::new(scroll_key, t);
+    let mut scroll = ThemedScrollPane::new(scroll_key, t).reduced_motion(props.reduced_motion);
     if let Some(mh) = max_h {
         scroll = scroll.max_h(mh);
     }
@@ -580,7 +580,8 @@ where
         .key("chat-item-inner")
         .w_full()
         .min_w(0.0)
-        .px(11.0)
+        .pl(14.0)
+        .pr(11.0)
         .py(9.0)
         .child(title_row);
 
@@ -594,17 +595,28 @@ where
         .min_w(0.0)
         .hit()
         .cursor(Cursor::Pointer)
-        .hover_brightness(1.04)
+        .hover_brightness(1.03)
         .press_brightness(0.96)
         .focus_ring(2.0, 1.0, t.focus_ring);
 
     let framed = if is_active {
-        match t.style {
-            StyleKind::Soft => base.fill(t.accent_wash).radius(t.control_radius),
-            StyleKind::Pixel => base.fill(t.accent_wash).border(t.pixel_unit, t.accent),
-        }
+        let bar_r = if t.is_pixel() { 0.0 } else { 999.0 };
+        let styled = match t.style {
+            StyleKind::Soft => base.fill(t.wash).radius(t.control_radius),
+            StyleKind::Pixel => base.fill(t.wash).border(t.pixel_unit, t.accent),
+        };
+        styled.child(
+            el().key("chat-item-accent-bar")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(6.0), None, Some(6.0))
+                .w(3.0)
+                .radius(bar_r)
+                .fill(t.accent),
+        )
     } else {
-        base.radius(if t.is_pixel() { 0.0 } else { t.control_radius })
+        base.fill(Color::TRANSPARENT)
+            .hover_fill(t.wash.alpha(0.55))
+            .radius(if t.is_pixel() { 0.0 } else { t.control_radius })
     };
 
     let id_press = summary.id.clone();
@@ -1032,7 +1044,8 @@ where
             );
     }
 
-    // Desktop: outer cozy frame + flat hairline-separated transcript well (two surface levels max).
+    // Desktop: fill the entire chat pane with `chat_paper` so there is zero seam against
+    // the transcript well while the elevated composer floats cleanly above it.
     let transcript_box = col()
         .key("chat-transcript-well")
         .w_full()
@@ -1040,8 +1053,6 @@ where
         .min_w(0.0)
         .min_h(0.0)
         .fill(t.chat.chat_paper)
-        .radius(if t.is_pixel() { 0.0 } else { 14.0 })
-        .clip_rounded(if t.is_pixel() { 0.0 } else { 14.0 })
         .child(inner_transcript);
 
     let mut panel_body = col()
@@ -1073,7 +1084,7 @@ where
         .child(transcript_box)
         .child(composer);
 
-    cozy_panel_frame("chat-main-pane", t, 26.0, 20.0, panel_body)
+    cozy_panel_frame("chat-main-pane", t, t.chat.chat_paper, 26.0, 20.0, panel_body)
         .grow(1.0)
         .min_w(0.0)
         .h_full()

@@ -29,7 +29,7 @@ pub fn location_modal(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let max_w = (viewport.0 - 24.0).clamp(280.0, 500.0);
-    let results_max_h = (viewport.1 * 0.42).clamp(140.0, 320.0);
+    let results_max_h = (viewport.1 - 300.0).clamp(140.0, 420.0);
 
     let title = tr_or(locale, "Location & time zone", "位置与时区");
     let current_summary = state.location.current_summary();
@@ -247,6 +247,7 @@ pub fn location_modal(
         body = body.child(
             ThemedScrollPane::new("location-results-scroll", theme)
                 .max_h(results_max_h)
+                .reduced_motion(reduced_motion)
                 .build(results_col),
         );
     } else if state.location.no_matches {
