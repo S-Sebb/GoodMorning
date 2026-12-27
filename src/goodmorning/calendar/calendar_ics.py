@@ -135,6 +135,8 @@ def _read_body(response):
     decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
     out = bytearray()
     compressed_total = 0
+    saw_member = False
+    in_member = False
     try:
         while True:
             chunk = response.read(65536)
@@ -143,20 +145,52 @@ def _read_body(response):
             compressed_total += len(chunk)
             if compressed_total > MAX_BYTES:
                 raise ValueError("calendar feed is too large; nothing imported")
-            remaining = MAX_BYTES - len(out)
-            out.extend(decompressor.decompress(chunk, remaining + 1))
-            if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
-                raise ValueError("calendar feed is too large; nothing imported")
-        out.extend(decompressor.flush(MAX_BYTES - len(out) + 1))
-        if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
-            raise ValueError("calendar feed is too large; nothing imported")
+            buf = chunk
+            while buf:
+                in_member = True
+                remaining = MAX_BYTES - len(out)
+                out.extend(decompressor.decompress(buf, remaining + 1))
+                if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
+                    raise ValueError("calendar feed is too large; nothing imported")
+                if not decompressor.eof:
+                    break
+                out.extend(decompressor.flush(MAX_BYTES - len(out) + 1))
+                if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
+                    raise ValueError("calendar feed is too large; nothing imported")
+                saw_member = True
+                in_member = False
+                buf = decompressor.unused_data
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
     except zlib.error as exc:
         raise ValueError(
             "calendar feed gzip body is invalid; nothing imported"
         ) from exc
-    if not decompressor.eof:
+    if not saw_member or in_member:
         raise ValueError("calendar feed gzip stream is incomplete; nothing imported")
     return bytes(out)
+
+
+def _validate_ics(text):
+    stack = []
+    calendars = 0
+    for name, _, value in lines(text):
+        comp = value.strip().upper()
+        if name == "BEGIN":
+            if not comp or (not stack and comp != "VCALENDAR"):
+                raise ValueError(
+                    "calendar feed is not a valid ICS calendar; nothing imported"
+                )
+            stack.append(comp)
+        elif name == "END":
+            if not stack or stack[-1] != comp:
+                raise ValueError(
+                    "calendar feed is not a valid ICS calendar; nothing imported"
+                )
+            stack.pop()
+            if not stack and comp == "VCALENDAR":
+                calendars += 1
+    if calendars == 0 or stack:
+        raise ValueError("calendar feed is not a valid ICS calendar; nothing imported")
 
 
 def fetch(url):
@@ -200,10 +234,7 @@ def fetch(url):
         finally:
             connection.close()
         text = data.decode("utf-8-sig", "replace")
-        if not re.search(r"(?im)^BEGIN:VCALENDAR\r?$", text):
-            raise ValueError(
-                "calendar feed is not a valid ICS calendar; nothing imported"
-            )
+        _validate_ics(text)
         return text
     raise ValueError("too many calendar feed redirects; nothing imported")
 

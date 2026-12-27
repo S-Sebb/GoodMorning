@@ -969,20 +969,82 @@ class FeedTests(unittest.TestCase):
         ):
             calendar_ics.fetch("https://calendar.example.test/bomb.ics")
 
-        # Non-VCALENDAR response is rejected so an unreadable body cannot wipe events.
-        html_resp = Mock(status=200)
-        html_resp.getheader.return_value = None
-        html_resp.read.return_value = b"<html><body>sign in</body></html>"
-        html_conn = Mock()
-        html_conn.getresponse.return_value = html_resp
+        # Concatenated 2-member gzip stream decompresses both members intact.
+        concat_payload = gzip.compress(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        ) + gzip.compress(
+            b"BEGIN:VEVENT\r\nUID:m2\r\nSUMMARY:Second member\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        concat_resp = Mock(status=200)
+        concat_resp.getheader.side_effect = lambda name, default=None: (
+            "gzip" if name == "Content-Encoding" else default
+        )
+        concat_resp.read.side_effect = io.BytesIO(concat_payload).read
+        concat_conn = Mock()
+        concat_conn.getresponse.return_value = concat_resp
         with (
             patch.object(
                 calendar_ics.socket, "getaddrinfo", return_value=public_answer
             ),
-            patch.object(calendar_ics, "PinnedHTTPS", return_value=html_conn),
-            self.assertRaisesRegex(ValueError, "not a valid ICS calendar"),
+            patch.object(calendar_ics, "PinnedHTTPS", return_value=concat_conn),
         ):
-            calendar_ics.fetch("https://calendar.example.test/login.ics")
+            fetched = calendar_ics.fetch("https://calendar.example.test/multi.ics")
+            self.assertIn("BEGIN:VCALENDAR", fetched)
+            self.assertIn("UID:m2", fetched)
+            self.assertIn("END:VCALENDAR", fetched)
+
+        # Truncated gzip stream (single member or second member) is rejected cleanly.
+        for label, broken_gz in (
+            ("truncated-single", gz_payload[:-8]),
+            (
+                "truncated-second",
+                gzip.compress(b"BEGIN:VCALENDAR\r\n") + gz_payload[:-8],
+            ),
+        ):
+            trunc_resp = Mock(status=200)
+            trunc_resp.getheader.side_effect = lambda name, default=None: (
+                "gzip" if name == "Content-Encoding" else default
+            )
+            trunc_resp.read.side_effect = io.BytesIO(broken_gz).read
+            trunc_conn = Mock()
+            trunc_conn.getresponse.return_value = trunc_resp
+            with (
+                self.subTest(case=label),
+                patch.object(
+                    calendar_ics.socket, "getaddrinfo", return_value=public_answer
+                ),
+                patch.object(calendar_ics, "PinnedHTTPS", return_value=trunc_conn),
+                self.assertRaisesRegex(ValueError, "gzip"),
+            ):
+                calendar_ics.fetch("https://calendar.example.test/trunc.ics")
+
+        # Non-VCALENDAR or truncated/unbalanced ICS bodies are rejected so sync() cannot wipe events.
+        for label, bad_body in (
+            ("html", b"<html><body>sign in</body></html>"),
+            ("missing-end-vcalendar", b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"),
+            (
+                "unclosed-vevent",
+                b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:cut\r\nEND:VCALENDAR\r\n",
+            ),
+            (
+                "truncated-mid-vevent",
+                b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:cut\r\nSUMMARY:Half",
+            ),
+        ):
+            bad_resp = Mock(status=200)
+            bad_resp.getheader.return_value = None
+            bad_resp.read.return_value = bad_body
+            bad_conn = Mock()
+            bad_conn.getresponse.return_value = bad_resp
+            with (
+                self.subTest(case=label),
+                patch.object(
+                    calendar_ics.socket, "getaddrinfo", return_value=public_answer
+                ),
+                patch.object(calendar_ics, "PinnedHTTPS", return_value=bad_conn),
+                self.assertRaisesRegex(ValueError, "not a valid ICS calendar"),
+            ):
+                calendar_ics.fetch("https://calendar.example.test/bad.ics")
 
     def test_negative_duration_and_nested_valarm_do_not_corrupt_events(self):
         self.assertEqual(calendar_ics.duration("-PT15M"), timedelta(minutes=-15))
