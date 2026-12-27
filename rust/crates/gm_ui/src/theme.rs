@@ -1881,6 +1881,44 @@ impl Theme {
         }
     }
 
+    /// Opaque color for non-wet precipitation chart bars, softened toward `weather_tiles.precip_bg`
+    /// only as far as WCAG's `3.0:1` non-text UI threshold allows against both the neutral tile
+    /// surface and the chart's translucent night-hours overlay.
+    pub fn precip_bar_muted(&self, accent: Color, strong: bool) -> Color {
+        let target = if strong { 3.6 } else { 3.2 };
+        let base_bg = self.weather_tiles.precip_bg;
+        let night_alpha = if self.is_night { 0.11 } else { 0.09 };
+        let night_bg = base_bg.mix(accent, night_alpha);
+        let backgrounds = [base_bg, night_bg];
+        let full = if backgrounds
+            .iter()
+            .all(|bg| contrast_ratio(accent, *bg) >= target)
+        {
+            accent
+        } else {
+            self.tint_ink(accent)
+        };
+        let start = if strong { 0.72 } else { 0.52 };
+        for step in 0..=12 {
+            let mix_t = (start + (step as f32) * 0.04).min(1.0);
+            let candidate = base_bg.mix(full, mix_t);
+            if backgrounds
+                .iter()
+                .all(|bg| contrast_ratio(candidate, *bg) >= target)
+            {
+                return candidate;
+            }
+        }
+        if backgrounds
+            .iter()
+            .all(|bg| contrast_ratio(full, *bg) >= 3.0)
+        {
+            full
+        } else {
+            self.ink
+        }
+    }
+
     /// Text color for a gain (`positive == true`) or a loss, `>= 4.5:1` on `surface`, `field`,
     /// `surface_elevated` and `wash`. English shows gains green; `zh-CN` shows gains red, as
     /// Chinese brokers do.
@@ -2437,6 +2475,38 @@ mod tests {
                         t.night,
                         t.is_night
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weather_precip_bars_meet_graphical_contrast_in_every_palette() {
+        for style in StyleKind::ALL {
+            let days = DayScheme::ALL.map(|d| Theme::resolve(style, d, NightScheme::Starry, false));
+            let nights =
+                NightScheme::ALL.map(|n| Theme::resolve(style, DayScheme::MorningSky, n, true));
+            for t in days.into_iter().chain(nights) {
+                let accent = t.weather_tiles.precip_accent;
+                let base_bg = t.weather_tiles.precip_bg;
+                let night_alpha = if t.is_night { 0.11 } else { 0.09 };
+                let night_bg = base_bg.mix(accent, night_alpha);
+                for (role, color) in [
+                    ("wet", accent),
+                    ("moderate", t.precip_bar_muted(accent, true)),
+                    ("low_outline", t.precip_bar_muted(accent, false)),
+                ] {
+                    assert_eq!(color.a, 1.0, "{style:?} {role} bar must stay opaque");
+                    for (bg_name, bg) in [("precip_bg", base_bg), ("night_overlay", night_bg)] {
+                        let ratio = contrast_ratio(color, bg);
+                        assert!(
+                            ratio >= 3.0,
+                            "{style:?} {:?}/{:?} night={} {role}/{bg_name}: {ratio:.2}",
+                            t.day,
+                            t.night,
+                            t.is_night
+                        );
+                    }
                 }
             }
         }

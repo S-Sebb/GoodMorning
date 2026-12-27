@@ -1268,6 +1268,10 @@ fn render_precip_mini_chart(
     let wet_thresh = hourly.wet_threshold_pct;
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
+    let tile_bg = theme.weather_tiles.precip_bg;
+    let mod_bar = theme.precip_bar_muted(accent, true);
+    let low_outline = theme.precip_bar_muted(accent, false);
+    let low_fill = tile_bg.mix(accent, if is_night { 0.18 } else { 0.14 });
     let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
@@ -1301,20 +1305,23 @@ fn render_precip_mini_chart(
             let frac = (precip as f32 / 100.0).clamp(0.0, 1.0);
             let bh = (frac * plot_h * 0.92).max(2.5);
             let cx = pad_l + (i as f32 + 0.5) * step_x;
-            let col_bar = if past {
-                accent.alpha(0.22)
-            } else if wet || precip >= wet_thresh {
-                accent
-            } else if precip >= 15.0 {
-                accent.alpha(0.45)
+            let rect = [cx - bar_w * 0.5, plot_bottom - bh, bar_w, bh];
+            let corners = [bar_r, bar_r, 0.0, 0.0];
+            if !past && (wet || precip >= wet_thresh) {
+                shape = shape.rounded_rect_corners(rect, corners, accent);
+            } else if !past && precip >= 15.0 {
+                shape = shape.rounded_rect_corners(rect, corners, mod_bar);
             } else {
-                accent.alpha(0.22)
-            };
-            shape = shape.rounded_rect_corners(
-                [cx - bar_w * 0.5, plot_bottom - bh, bar_w, bh],
-                [bar_r, bar_r, 0.0, 0.0],
-                col_bar,
-            );
+                shape = shape.rounded_rect_corners(rect, corners, low_outline);
+                if bh >= 4.5 && bar_w >= 4.5 {
+                    let inner_r = (bar_r - 1.0).max(0.0);
+                    shape = shape.rounded_rect_corners(
+                        [rect[0] + 1.0, rect[1] + 1.0, bar_w - 2.0, bh - 1.0],
+                        [inner_r, inner_r, 0.0, 0.0],
+                        low_fill,
+                    );
+                }
+            }
         }
 
         shape
