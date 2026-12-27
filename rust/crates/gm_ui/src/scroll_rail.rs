@@ -160,7 +160,8 @@ struct Inner {
     segments: Vec<SegmentLive>,
     /// Measured `(top, height)` of each section in content points; empty until measured.
     spans: Vec<(f32, f32)>,
-    measuring: Vec<(f32, f32)>,
+    measuring: Vec<Option<(f32, f32)>>,
+    measure_gen: u64,
     content_top: f32,
     needs_measure: bool,
     offset: f32,
@@ -381,24 +382,35 @@ impl SectionRailState {
     /// Glides (jumps under reduced motion) so the section at position `i` starts just below the
     /// viewport's top, and keeps it marked active until the reader scrolls away.
     pub fn jump_to(&self, i: usize, tx: &mut Tx) {
-        let s = self.0.borrow();
-        let Some(target) = s.targets.get(i).cloned() else {
-            return;
+        let (target, content, measure_gen) = {
+            let s = self.0.borrow();
+            let Some(target) = s.targets.get(i).cloned() else {
+                return;
+            };
+            (target, s.content_key.clone(), s.measure_gen)
         };
-        let content = s.content_key.clone();
-        drop(s);
         let state = self.clone();
+        let expected_content = content.clone();
         tx.read_layout_erased(content, move |_, rect, tx| {
             tx.live_only();
             if let Some([_, y, ..]) = rect {
-                state.0.borrow_mut().content_top = y;
+                let mut s = state.0.borrow_mut();
+                if s.measure_gen == measure_gen && s.content_key == expected_content {
+                    s.content_top = y;
+                }
             }
         });
         let state = self.clone();
+        let expected_target = target.clone();
         tx.read_layout_erased(target, move |_, rect, tx| {
             tx.live_only();
             let Some([_, y, ..]) = rect else { return };
             let mut s = state.0.borrow_mut();
+            if s.measure_gen != measure_gen
+                || s.targets.get(i).map(String::as_str) != Some(expected_target.as_str())
+            {
+                return;
+            }
             let y = (y - s.content_top - JUMP_GAP).clamp(0.0, s.max);
             s.jump = Some(Jump {
                 segment: i,
@@ -429,11 +441,13 @@ impl SectionRailState {
         if same {
             return;
         }
+        s.measure_gen = s.measure_gen.wrapping_add(1);
         s.scroll_key = scroll_key.to_owned();
         s.content_key = content_key.to_owned();
         s.targets = items.iter().map(|it| it.target_key.clone()).collect();
         s.ensure_segments(items.len());
         s.spans.clear();
+        s.measuring.clear();
         s.jump = None;
         s.hovered = None;
         s.active = s.active.min(items.len().saturating_sub(1));
@@ -443,28 +457,41 @@ impl SectionRailState {
 
     /// Reads section positions once from the last layout; no per-frame layout handlers.
     fn measure(&self, tx: &mut Tx) {
-        let (content, targets) = {
+        let (content, targets, measure_gen) = {
             let mut s = self.0.borrow_mut();
-            s.measuring.clear();
-            (s.content_key.clone(), s.targets.clone())
+            s.measure_gen = s.measure_gen.wrapping_add(1);
+            let measure_gen = s.measure_gen;
+            let n = s.targets.len();
+            s.measuring = vec![None; n];
+            (s.content_key.clone(), s.targets.clone(), measure_gen)
         };
         let state = self.clone();
         tx.read_layout_erased(content, move |_, rect, tx| {
             tx.live_only();
             if let Some([_, y, ..]) = rect {
-                state.0.borrow_mut().content_top = y;
+                let mut s = state.0.borrow_mut();
+                if s.measure_gen == measure_gen {
+                    s.content_top = y;
+                }
             }
         });
-        for target in targets {
+        for (idx, target) in targets.into_iter().enumerate() {
             let state = self.clone();
+            let expected_target = target.clone();
             tx.read_layout_erased(target, move |_, rect, tx| {
                 tx.live_only();
                 let mut s = state.0.borrow_mut();
+                if s.measure_gen != measure_gen
+                    || s.targets.get(idx).map(String::as_str) != Some(expected_target.as_str())
+                    || idx >= s.measuring.len()
+                {
+                    return;
+                }
                 // A section that is not mounted never becomes active.
                 let span = rect.map_or((f32::INFINITY, 0.0), |[_, y, _, h]| (y - s.content_top, h));
-                s.measuring.push(span);
-                if s.measuring.len() == s.targets.len() {
-                    s.spans = std::mem::take(&mut s.measuring);
+                s.measuring[idx] = Some(span);
+                if s.measuring.len() == s.targets.len() && s.measuring.iter().all(Option::is_some) {
+                    s.spans = s.measuring.drain(..).map(Option::unwrap).collect();
                     s.sync_scroll();
                 }
             });
@@ -602,6 +629,7 @@ impl<'a> SectionScrollRail<'a> {
         let drag_state = self.state.clone();
         let mut column = col()
             .key(format!("{}-track", self.key))
+            .role("navigation")
             .label(self.locale.pick("Page sections", "页面栏目"))
             .w_full()
             .h(rail_h)
@@ -694,6 +722,7 @@ impl<'a> SectionScrollRail<'a> {
         );
         let on_jump = on_jump.clone();
         el().key(seg_key)
+            .role("button")
             .label(format!("{} {}", item.number_label, item.title))
             .w_full()
             .h(h)

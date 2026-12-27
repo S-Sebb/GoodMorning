@@ -500,6 +500,18 @@ fn render_holdings_block(
     available_w: f32,
 ) -> El {
     let market_count = block.markets.len();
+    if market_count == 0 {
+        return col().key(key_prefix).w_full().min_w(0.0).child(
+            text(tr_or(
+                locale,
+                "No market holdings available.",
+                "暂无持仓行情数据。",
+            ))
+            .font(theme.font_caption())
+            .color(theme.muted)
+            .wrap(),
+        );
+    }
     let can_pair_two =
         !paired && market_count >= 2 && available_w >= MIN_MARKET_COL_WIDTH * 2.0 + 20.0;
     let can_triple =
@@ -868,7 +880,8 @@ fn render_stock_holding(
     }
     if h.dividend_today > 0.0 {
         sub_parts.push(format!(
-            "Div {}{}",
+            "{} {}{}",
+            tr_or(locale, "Div", "派息"),
             h.currency_symbol,
             format_thousands(h.dividend_today, 2)
         ));

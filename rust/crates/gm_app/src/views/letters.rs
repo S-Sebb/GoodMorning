@@ -110,7 +110,13 @@ pub fn letters_view(
                             .build(|s: &mut GoodMorningAppState| {
                                 s.letters.loading = true;
                                 s.letters.error = None;
-                                s.push_command(AppCommand::FetchLetters);
+                                if let Some(week) = s.letters.selected_week.clone()
+                                    && s.letters.data.is_some()
+                                {
+                                    s.push_command(AppCommand::FetchLetter { week });
+                                } else {
+                                    s.push_command(AppCommand::FetchLetters);
+                                }
                             }),
                         ),
                 ),

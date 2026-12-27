@@ -47,7 +47,9 @@ pub fn convert_degree_copy(input: &str, unit: TemperatureUnit) -> String {
     let mut i = 0;
     while i < chars.len() {
         let start = i;
-        let is_neg = chars[i] == '-' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
+        let is_neg = (chars[i] == '-' || chars[i] == '\u{2212}')
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_digit();
         if is_neg || chars[i].is_ascii_digit() {
             if is_neg {
                 i += 1;
@@ -56,7 +58,10 @@ pub fn convert_degree_copy(input: &str, unit: TemperatureUnit) -> String {
                 i += 1;
             }
             if i < chars.len() && chars[i] == '°' {
-                let num_str: String = chars[start..i].iter().collect();
+                let num_str: String = chars[start..i]
+                    .iter()
+                    .map(|&ch| if ch == '\u{2212}' { '-' } else { ch })
+                    .collect();
                 if let Ok(c_val) = num_str.parse::<f64>() {
                     let f_val = celsius_to_fahrenheit(c_val).round() as i32;
                     out.push_str(&format!("{f_val}°"));
@@ -938,10 +943,12 @@ fn render_pastel_weather_card(
     tile
 }
 
-/// Picks up to 6 non-overlapping evenly spaced hourly tick indices, prioritizing peak/low values.
-fn pick_hourly_label_indices(n: usize, priority: &[usize]) -> Vec<usize> {
+/// Picks non-overlapping evenly spaced hourly tick indices, prioritizing peak/low values.
+/// Uses a wider fractional gap on 3-column desktop cards (`wide_grid`, ~220–240pt plot width)
+/// so adjacent `44pt` tick labels never collide.
+fn pick_hourly_label_indices(n: usize, priority: &[usize], wide_grid: bool) -> Vec<usize> {
     let mut chosen: Vec<usize> = Vec::new();
-    let min_gap_frac = 0.14_f32;
+    let min_gap_frac = if wide_grid { 0.22_f32 } else { 0.18_f32 };
     for &idx in priority {
         if idx < n {
             let frac = (idx as f32 + 0.5) / n as f32;
@@ -1064,56 +1071,76 @@ fn render_temp_mini_chart(
     wide_grid: bool,
 ) -> El {
     let n = hourly.points.len();
-    let display_temps: Vec<f64> = hourly
+    let display_temps: Vec<Option<f64>> = hourly
         .points
         .iter()
-        .map(|pt| temp_in_unit(pt.temperature_c, unit))
+        .map(|pt| {
+            let t = temp_in_unit(pt.temperature_c, unit);
+            t.is_finite().then_some(t)
+        })
         .collect();
-    let rounded_temps: Vec<i32> = display_temps.iter().map(|t| t.round() as i32).collect();
-    let y_scale = compute_weather_y_scale(&rounded_temps).unwrap_or(hourly.y_scale);
+    let rounded_temps: Vec<Option<i32>> = display_temps
+        .iter()
+        .map(|t| t.map(|v| v.round() as i32))
+        .collect();
+    let finite_rounded: Vec<i32> = rounded_temps.iter().flatten().copied().collect();
+    let y_scale = compute_weather_y_scale(&finite_rounded).unwrap_or(hourly.y_scale);
 
     let max_idx = display_temps
         .iter()
         .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+        .filter_map(|(i, v)| v.map(|t| (i, t)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i);
     let min_idx = display_temps
         .iter()
         .enumerate()
-        .min_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(i, _)| i)
-        .unwrap_or(0);
-    let label_indices = pick_hourly_label_indices(n, &[max_idx, min_idx]);
+        .filter_map(|(i, v)| v.map(|t| (i, t)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i);
+    let mut prio = Vec::new();
+    if let Some(hi) = max_idx {
+        prio.push(hi);
+    }
+    if let Some(lo) = min_idx {
+        prio.push(lo);
+    }
+    let label_indices: Vec<usize> = pick_hourly_label_indices(n, &prio, wide_grid)
+        .into_iter()
+        .filter(|&i| rounded_temps[i].is_some())
+        .collect();
 
     let mut top_labels = el().w_full().h(18.0);
     for &i in &label_indices {
-        let cx_frac = (i as f32 + 0.5) / n as f32;
-        let is_past = hourly.points[i].past;
-        let lbl = if i == max_idx {
-            format!("{}{}", rounded_temps[i], unit.symbol())
-        } else {
-            format!("{}°", rounded_temps[i])
-        };
-        let col_fg = if is_past { theme.muted } else { accent };
-        top_labels = top_labels.child(positioned_tick_label(
-            &format!("{key_prefix}-t-{i}"),
-            &lbl,
-            cx_frac,
-            theme.font_badge(ui_locale),
-            col_fg,
-        ));
+        if let Some(rounded) = rounded_temps[i] {
+            let cx_frac = (i as f32 + 0.5) / n as f32;
+            let is_past = hourly.points[i].past;
+            let lbl = if Some(i) == max_idx {
+                format!("{rounded}{}", unit.symbol())
+            } else {
+                format!("{rounded}°")
+            };
+            let col_fg = if is_past { theme.muted } else { accent };
+            top_labels = top_labels.child(positioned_tick_label(
+                &format!("{key_prefix}-t-{i}"),
+                &lbl,
+                cx_frac,
+                theme.font_badge(ui_locale),
+                col_fg,
+            ));
+        }
     }
 
-    let points_data: Vec<(f64, bool)> = display_temps
+    let points_data: Vec<(Option<f64>, bool)> = display_temps
         .iter()
         .zip(hourly.points.iter())
         .map(|(&t, p)| (t, p.past))
         .collect();
-    let night_span: Option<(f32, f32)> = hourly
+    let night_spans: Vec<(f32, f32)> = hourly
         .night
-        .last()
-        .map(|ns| (ns.start as f32, ns.end as f32));
+        .iter()
+        .map(|ns| (ns.start as f32, ns.end as f32))
+        .collect();
     let dot_indices = label_indices.clone();
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
@@ -1136,7 +1163,7 @@ fn render_temp_mini_chart(
         let mut shape = Shape::with_capacity(n_pts * 4 + 16);
 
         let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
-        if let Some((start, end)) = night_span {
+        for &(start, end) in &night_spans {
             let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             if x1 > x0 + 0.5 {
@@ -1144,24 +1171,40 @@ fn render_temp_mini_chart(
             }
         }
 
-        let pts: Vec<[f32; 2]> = points_data
+        let pts: Vec<Option<[f32; 2]>> = points_data
             .iter()
             .enumerate()
-            .map(|(i, &(temp, _))| {
-                let norm = normalize_weather_y(temp, y_scale) as f32;
-                let cx = pad_l + (i as f32 + 0.5) * step_x;
-                let cy = pad_t + (1.0 - norm) * plot_h;
-                [cx, cy]
+            .map(|(i, &(opt_temp, _))| {
+                opt_temp.map(|temp| {
+                    let norm = normalize_weather_y(temp, y_scale) as f32;
+                    let cx = pad_l + (i as f32 + 0.5) * step_x;
+                    let cy = pad_t + (1.0 - norm) * plot_h;
+                    [cx, cy]
+                })
             })
             .collect();
 
         let first_future = points_data.iter().position(|p| !p.1).unwrap_or(0);
-        if pts.len().saturating_sub(first_future) >= 2 {
-            let slice = &pts[first_future..];
-            let mut poly = Vec::with_capacity(slice.len() + 2);
-            poly.push([slice[0][0], plot_bottom]);
-            poly.extend_from_slice(slice);
-            poly.push([slice[slice.len() - 1][0], plot_bottom]);
+        let mut run: Vec<[f32; 2]> = Vec::new();
+        for opt_pt in pts.iter().skip(first_future) {
+            if let Some(p) = *opt_pt {
+                run.push(p);
+            } else {
+                if run.len() >= 2 {
+                    let mut poly = Vec::with_capacity(run.len() + 2);
+                    poly.push([run[0][0], plot_bottom]);
+                    poly.extend_from_slice(&run);
+                    poly.push([run[run.len() - 1][0], plot_bottom]);
+                    shape = shape.fill(poly, accent.alpha(0.08));
+                }
+                run.clear();
+            }
+        }
+        if run.len() >= 2 {
+            let mut poly = Vec::with_capacity(run.len() + 2);
+            poly.push([run[0][0], plot_bottom]);
+            poly.extend_from_slice(&run);
+            poly.push([run[run.len() - 1][0], plot_bottom]);
             shape = shape.fill(poly, accent.alpha(0.08));
         }
 
@@ -1171,25 +1214,27 @@ fn render_temp_mini_chart(
             LineCap::Round
         };
         for i in 0..pts.len().saturating_sub(1) {
-            let seg_past = points_data[i].1 && points_data[i + 1].1;
-            if seg_past || points_data[i].1 {
-                shape = draw_dashed_segment(
-                    shape,
-                    pts[i],
-                    pts[i + 1],
-                    2.2,
-                    cap,
-                    accent.alpha(0.48),
-                    3.0,
-                    3.5,
-                );
-            } else {
-                shape = shape.segment(pts[i], pts[i + 1], 2.5, cap, accent);
+            if let (Some(p0), Some(p1)) = (pts[i], pts[i + 1]) {
+                let seg_past = points_data[i].1 && points_data[i + 1].1;
+                if seg_past || points_data[i].1 {
+                    shape = draw_dashed_segment(
+                        shape,
+                        p0,
+                        p1,
+                        2.2,
+                        cap,
+                        accent.alpha(0.48),
+                        3.0,
+                        3.5,
+                    );
+                } else {
+                    shape = shape.segment(p0, p1, 2.5, cap, accent);
+                }
             }
         }
 
         for &idx in &dot_indices {
-            if let Some(&p) = pts.get(idx) {
+            if let Some(p) = pts.get(idx).copied().flatten() {
                 let sz = 6.5;
                 let r = if is_pixel { 0.0 } else { sz * 0.5 };
                 let dot_col = if points_data[idx].1 {
@@ -1223,7 +1268,7 @@ fn render_temp_mini_chart(
         .child(top_labels)
         .child(canvas)
         .child(render_sun_hour_axis(
-            key_prefix, hourly, accent, theme, ui_locale,
+            key_prefix, hourly, accent, theme, ui_locale, wide_grid,
         ));
     if let Some(periods) =
         render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale, wide_grid)
@@ -1259,12 +1304,20 @@ fn render_precip_mini_chart(
     let bars_data: Vec<(f64, bool, bool)> = hourly
         .points
         .iter()
-        .map(|p| (p.precip_prob_pct, p.wet, p.past))
+        .map(|p| {
+            let prob = if p.precip_prob_pct.is_finite() {
+                p.precip_prob_pct
+            } else {
+                0.0
+            };
+            (prob, p.wet, p.past)
+        })
         .collect();
-    let night_span: Option<(f32, f32)> = hourly
+    let night_spans: Vec<(f32, f32)> = hourly
         .night
-        .last()
-        .map(|ns| (ns.start as f32, ns.end as f32));
+        .iter()
+        .map(|ns| (ns.start as f32, ns.end as f32))
+        .collect();
     let wet_thresh = hourly.wet_threshold_pct;
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
@@ -1291,7 +1344,7 @@ fn render_precip_mini_chart(
         let mut shape = Shape::with_capacity(n_pts * 2 + 12);
 
         let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
-        if let Some((start, end)) = night_span {
+        for &(start, end) in &night_spans {
             let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             if x1 > x0 + 0.5 {
@@ -1331,9 +1384,14 @@ fn render_precip_mini_chart(
     .h(chart_h);
 
     let mut pct_row = el().w_full().h(18.0);
-    let label_indices = pick_hourly_label_indices(n, &[peak_idx]);
+    let label_indices = pick_hourly_label_indices(n, &[peak_idx], wide_grid);
     for &i in &label_indices {
-        let pct = hourly.points[i].precip_prob_pct.round() as i32;
+        let raw_prob = hourly.points[i].precip_prob_pct;
+        let pct = if raw_prob.is_finite() {
+            raw_prob.round() as i32
+        } else {
+            0
+        };
         if pct < 5 && i != peak_idx {
             continue;
         }
@@ -1363,7 +1421,7 @@ fn render_precip_mini_chart(
         .child(canvas)
         .child(baseline)
         .child(render_sun_hour_axis(
-            key_prefix, hourly, accent, theme, ui_locale,
+            key_prefix, hourly, accent, theme, ui_locale, wide_grid,
         ));
     if let Some(periods) =
         render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale, wide_grid)
@@ -1388,7 +1446,12 @@ fn render_aqi_mini_chart(
     wide_grid: bool,
 ) -> El {
     let n = hourly.points.len();
-    let has_aqi = hourly.points.iter().any(|p| p.aqi.is_some());
+    let aqi_vals: Vec<Option<f64>> = hourly
+        .points
+        .iter()
+        .map(|p| p.aqi.filter(|v| v.is_finite()))
+        .collect();
+    let has_aqi = aqi_vals.iter().any(Option::is_some);
     if !has_aqi {
         return col().key(key_prefix).w_full().gap(4.0).child(
             text(tr_or(
@@ -1402,7 +1465,6 @@ fn render_aqi_mini_chart(
         );
     }
 
-    let aqi_vals: Vec<Option<f64>> = hourly.points.iter().map(|p| p.aqi).collect();
     let min_v = aqi_vals
         .iter()
         .flatten()
@@ -1435,7 +1497,7 @@ fn render_aqi_mini_chart(
     if let Some(lo) = low_idx {
         prio.push(lo);
     }
-    let label_indices: Vec<usize> = pick_hourly_label_indices(n, &prio)
+    let label_indices: Vec<usize> = pick_hourly_label_indices(n, &prio, wide_grid)
         .into_iter()
         .filter(|&i| aqi_vals[i].is_some())
         .collect();
@@ -1457,12 +1519,16 @@ fn render_aqi_mini_chart(
         }
     }
 
-    let points_data: Vec<(Option<f64>, bool)> =
-        hourly.points.iter().map(|p| (p.aqi, p.past)).collect();
-    let night_span: Option<(f32, f32)> = hourly
+    let points_data: Vec<(Option<f64>, bool)> = aqi_vals
+        .iter()
+        .zip(hourly.points.iter())
+        .map(|(&v, p)| (v, p.past))
+        .collect();
+    let night_spans: Vec<(f32, f32)> = hourly
         .night
-        .last()
-        .map(|ns| (ns.start as f32, ns.end as f32));
+        .iter()
+        .map(|ns| (ns.start as f32, ns.end as f32))
+        .collect();
     let dot_indices = label_indices.clone();
     let aqi_bands = theme.weather_tiles.aqi_bands;
     let is_pixel = theme.is_pixel();
@@ -1486,7 +1552,7 @@ fn render_aqi_mini_chart(
         let mut shape = Shape::with_capacity(n_pts * 4 + 16);
 
         let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
-        if let Some((start, end)) = night_span {
+        for &(start, end) in &night_spans {
             let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             if x1 > x0 + 0.5 {
@@ -1559,7 +1625,7 @@ fn render_aqi_mini_chart(
         .child(top_labels)
         .child(canvas)
         .child(render_sun_hour_axis(
-            key_prefix, hourly, accent, theme, ui_locale,
+            key_prefix, hourly, accent, theme, ui_locale, wide_grid,
         ));
     if let Some(periods) =
         render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale, wide_grid)
@@ -1615,7 +1681,7 @@ fn positioned_tick_label(
     font: rune::tok::TextStyle,
     color: Color,
 ) -> El {
-    let box_w = 56.0_f32;
+    let box_w = 44.0_f32;
     let half = box_w * 0.5;
     let (left_frac, dx) = if cx_frac < 0.09 {
         (0.0, 0.0)
@@ -1709,51 +1775,107 @@ fn render_sun_hour_axis(
     accent: Color,
     theme: &Theme,
     ui_locale: UiLocale,
+    wide_grid: bool,
 ) -> El {
     let n = hourly.points.len().max(1);
-    let mut placed: Vec<(f32, Option<bool>, String, Color)> = Vec::new();
+    // Conservative plot width reference (~220pt on 3-col desktop cards, ~280pt on single-column)
+    // so label boxes never collide even on narrow 3-column desktop cards.
+    let ref_w = if wide_grid { 220.0_f32 } else { 280.0_f32 };
+    let label_span = |frac: f32, box_w: f32| -> (f32, f32) {
+        let half = box_w * 0.5;
+        let x0 = if frac < 0.09 {
+            0.0
+        } else if frac > 0.91 {
+            (ref_w - box_w).max(0.0)
+        } else {
+            frac * ref_w - half
+        };
+        (x0, x0 + box_w)
+    };
+    struct AxisLabel {
+        frac: f32,
+        x0: f32,
+        x1: f32,
+        sun_icon: Option<bool>,
+        label: String,
+        color: Color,
+    }
+    let mut placed: Vec<AxisLabel> = Vec::new();
+    let overlaps = |placed: &[AxisLabel], frac: f32, box_w: f32| -> bool {
+        let (a0, a1) = label_span(frac, box_w);
+        placed.iter().any(|p| a0 < p.x1 + 2.0 && p.x0 < a1 + 2.0)
+    };
 
     // 1. Priority markers: sunrise & sunset (drawn vector icon + time so Pixel never shows tofu)
     for sun in &hourly.sun {
         let frac = (sun.offset as f32 / n as f32).clamp(0.04, 0.96);
+        let box_w = 54.0_f32;
+        if overlaps(&placed, frac, box_w) {
+            continue;
+        }
         let is_sunrise = sun.kind == "sunrise";
         let col_c = if is_sunrise && (sun.offset as usize) < hourly.past {
             theme.muted
         } else {
             accent
         };
-        placed.push((frac, Some(is_sunrise), sun.time.clone(), col_c));
+        let (x0, x1) = label_span(frac, box_w);
+        placed.push(AxisLabel {
+            frac,
+            x0,
+            x1,
+            sun_icon: Some(is_sunrise),
+            label: sun.time.clone(),
+            color: col_c,
+        });
     }
 
-    // 2. Key evenly-spaced hour ticks that don't collide with sun markers
+    // 2. Key evenly-spaced hour ticks that don't collide with sun markers or prior ticks
     for idx in [3usize, 6, 9, 12, 15] {
         if idx >= hourly.points.len() {
             continue;
         }
         let frac = (idx as f32 + 0.5) / n as f32;
-        if placed.iter().any(|(pf, _, _, _)| (pf - frac).abs() < 0.14) {
+        let box_w = 30.0_f32;
+        if overlaps(&placed, frac, box_w) {
             continue;
         }
         let lbl = compact_hour_label(&hourly.points[idx].time);
-        placed.push((frac, None, lbl, theme.muted));
+        let (x0, x1) = label_span(frac, box_w);
+        placed.push(AxisLabel {
+            frac,
+            x0,
+            x1,
+            sun_icon: None,
+            label: lbl,
+            color: theme.muted,
+        });
     }
 
     let mut strip = el().w_full().h(18.0);
-    for (idx, (frac, sun_icon, lbl, col_c)) in placed.into_iter().enumerate() {
-        let box_w = 56.0_f32;
+    for (idx, item) in placed.into_iter().enumerate() {
+        let box_w = if item.sun_icon.is_some() {
+            54.0_f32
+        } else {
+            30.0_f32
+        };
         let half = box_w * 0.5;
-        let (left_frac, dx) = if frac < 0.09 {
+        let (left_frac, dx) = if item.frac < 0.09 {
             (0.0, 0.0)
-        } else if frac > 0.91 {
+        } else if item.frac > 0.91 {
             (1.0, -box_w)
         } else {
-            (frac, -half)
+            (item.frac, -half)
         };
         let mut inner = row().items_center().gap(3.0);
-        if let Some(is_sunrise) = sun_icon {
-            inner = inner.child(sun_marker_icon(is_sunrise, col_c));
+        if let Some(is_sunrise) = item.sun_icon {
+            inner = inner.child(sun_marker_icon(is_sunrise, item.color));
         }
-        inner = inner.child(text(&lbl).font(theme.font_badge(ui_locale)).color(col_c));
+        inner = inner.child(
+            text(&item.label)
+                .font(theme.font_badge(ui_locale))
+                .color(item.color),
+        );
         strip = strip.child(
             el().key(format!("{key_prefix}-x-{idx}"))
                 .w(box_w)
@@ -1765,4 +1887,42 @@ fn render_sun_hour_axis(
         );
     }
     strip
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{convert_degree_copy, pick_hourly_label_indices};
+    use gm_core::format::TemperatureUnit;
+
+    #[test]
+    fn convert_degree_copy_handles_unicode_minus_and_ascii_minus() {
+        assert_eq!(
+            convert_degree_copy("−5°C", TemperatureUnit::Fahrenheit),
+            "23°F"
+        );
+        assert_eq!(
+            convert_degree_copy("-5°C", TemperatureUnit::Fahrenheit),
+            "23°F"
+        );
+        assert_eq!(
+            convert_degree_copy("Low −5° / High 0°", TemperatureUnit::Fahrenheit),
+            "Low 23° / High 32°"
+        );
+        assert_eq!(
+            convert_degree_copy("−5°C", TemperatureUnit::Celsius),
+            "−5°C"
+        );
+    }
+
+    #[test]
+    fn hourly_label_indices_respect_wide_grid_minimum_spacing() {
+        let wide = pick_hourly_label_indices(18, &[1, 2, 16], true);
+        for pair in wide.windows(2) {
+            let gap = ((pair[1] as f32 + 0.5) - (pair[0] as f32 + 0.5)) / 18.0;
+            assert!(
+                gap >= 0.22 - 1e-4,
+                "wide_grid labels too close: indices {wide:?}, gap={gap}"
+            );
+        }
+    }
 }

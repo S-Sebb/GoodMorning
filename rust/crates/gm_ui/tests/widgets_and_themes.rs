@@ -1106,3 +1106,57 @@ fn editorial_section_header_long_status_pill_does_not_overflow_phone() {
         );
     }
 }
+
+#[test]
+fn progress_bar_sanitizes_non_finite_and_drawer_sheet_constrains_short_viewport() {
+    #[derive(Clone, Default)]
+    struct ShortSheetState;
+
+    let mut spec = AppSpec::new(
+        "Short Sheet",
+        (390.0, 320.0),
+        ShortSheetState::default,
+        |_: &ShortSheetState, _cx| {
+            let t = Theme::resolve(
+                StyleKind::Soft,
+                DayScheme::MorningSky,
+                NightScheme::Starry,
+                false,
+            );
+            let mut tall_body = col().w_full().gap(8.0).child(
+                ProgressBar::flex(f32::NAN, &t)
+                    .key("nan-bar")
+                    .label("NaN progress")
+                    .build(),
+            );
+            for i in 0..20 {
+                tall_body = tall_body.child(
+                    el().key(format!("row-{i}"))
+                        .w_full()
+                        .h(32.0)
+                        .fill(t.wash),
+                );
+            }
+            el().w_full().h_full().child(
+                DrawerSheet::new("short-drawer", "Short Sheet", &t, Locale::En)
+                    .reduced_motion(true)
+                    .build(|_: &mut ShortSheetState| {}, tall_body),
+            )
+        },
+    );
+    assets::apply_spec_fonts(&mut spec);
+    let app = App::new(spec);
+    let mut h = UiTestHarness::layout_only(app, HarnessConfig::default().size(390.0, 320.0));
+    h.step_frames(3);
+
+    let (bar_rect, _) = h.presented("nan-bar").expect("nan-bar mounted");
+    assert!(
+        bar_rect.iter().all(|v| v.is_finite()),
+        "NaN progress bar must produce finite rect: {bar_rect:?}"
+    );
+    let (drawer_rect, _) = h.presented("short-drawer").expect("short-drawer mounted");
+    assert!(
+        drawer_rect[3] <= 320.0 - 30.0,
+        "DrawerSheet height must fit inside short 320pt viewport (got {drawer_rect:?})"
+    );
+}

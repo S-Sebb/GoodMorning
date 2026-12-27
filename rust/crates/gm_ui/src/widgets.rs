@@ -1697,7 +1697,11 @@ impl<'a> ProgressBar<'a> {
 
     pub fn build(self) -> El {
         let t = self.theme;
-        let clamped = self.fraction.clamp(0.0, 1.0);
+        let clamped = if self.fraction.is_finite() {
+            self.fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let pct = f64::from((clamped * 100.0).round());
         let bar_fill = self.fill_color.unwrap_or(t.key);
         let (border_w, border_c, radius, pad) = match t.style {
@@ -2070,14 +2074,24 @@ impl<'a> DrawerSheet<'a> {
             )
             .child(close_btn);
 
+        let body_scroll = col()
+            .key(format!("{}-body-scroll", self.key))
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(body);
+
         let panel_inner = col()
             .key("drawer-content")
             .w_full()
+            .shrink()
+            .min_h(0.0)
             .gap(12.0)
             .mount_whole()
             .instant_changes()
             .child(header)
-            .child(body);
+            .child(body_scroll);
 
         let mut panel_base = col()
             .key(self.key)
@@ -2085,7 +2099,9 @@ impl<'a> DrawerSheet<'a> {
             .label(self.title.to_string())
             .modal(true, move |s: &mut S| modal_cb(s))
             .w_full()
-            .max_w(self.max_w);
+            .max_w(self.max_w)
+            .shrink()
+            .min_h(0.0);
         if let Some(trigger) = self.focus_return_key {
             panel_base = panel_base.focus_return(trigger);
         }

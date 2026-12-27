@@ -758,7 +758,12 @@ pub(crate) fn render_deals_block(
                 )
         };
 
-        let mut copy = col().w(0.0).grow(1.0).min_w(0.0).gap(3.0).child(
+        let mut copy = if is_desktop {
+            col().w(0.0).grow(1.0).min_w(0.0).gap(3.0)
+        } else {
+            col().w_full().min_w(0.0).gap(3.0)
+        }
+        .child(
             text(&deal.name)
                 .font(theme.font_body_strong())
                 .color(theme.ink)
@@ -773,8 +778,15 @@ pub(crate) fn render_deals_block(
             );
         }
 
-        let mut price_col = col().items_end().gap(3.0).child(
+        let mut price_col = col().gap(3.0);
+        if is_desktop {
+            price_col = price_col.items_end();
+        } else {
+            price_col = price_col.w_full().min_w(0.0).items_start();
+        }
+        price_col = price_col.child(
             row()
+                .flex_wrap()
                 .items_center()
                 .gap(6.0)
                 .child(
@@ -800,11 +812,25 @@ pub(crate) fn render_deals_block(
             );
         }
 
-        let item_row = bordered_item_row(&format!("{key_prefix}-{idx}"), is_desktop, theme)
-            .gap(14.0)
-            .child(artwork)
-            .child(copy)
-            .child(price_col);
+        let item_row = if is_desktop {
+            bordered_item_row(&format!("{key_prefix}-{idx}"), is_desktop, theme)
+                .gap(14.0)
+                .child(artwork)
+                .child(copy)
+                .child(price_col)
+        } else {
+            let stacked = col()
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(copy)
+                .child(price_col);
+            bordered_item_row(&format!("{key_prefix}-{idx}"), is_desktop, theme)
+                .gap(12.0)
+                .child(artwork)
+                .child(stacked)
+        };
 
         list = list.child(item_row);
     }

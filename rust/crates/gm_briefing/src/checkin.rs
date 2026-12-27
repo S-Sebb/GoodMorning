@@ -1176,16 +1176,21 @@ fn render_generic_form_body<S: 'static>(
                 .build(move |s: &mut S| {
                     let st = l(s);
                     // When editing custom text in single-choice UI, clear preset selection
+                    // unless submission is already in flight.
                     if single_ui {
                         if is_checkin {
-                            if let Some(d) = st.checkin_draft.as_mut() {
+                            if let Some(d) = st.checkin_draft.as_mut()
+                                && !matches!(d.status, SubmissionStatus::Pending)
+                            {
                                 d.single_choices.remove(&fkey);
                                 d.multi_choices.remove(&fkey);
                             }
                         } else {
                             let d = ensure_job_form_draft(st, &fid, &flds);
-                            d.single_choices.remove(&fkey);
-                            d.multi_choices.remove(&fkey);
+                            if !matches!(d.status, SubmissionStatus::Pending) {
+                                d.single_choices.remove(&fkey);
+                                d.multi_choices.remove(&fkey);
+                            }
                         }
                     }
                     if is_checkin {
@@ -1230,6 +1235,18 @@ fn render_generic_form_body<S: 'static>(
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| {
                         let st = l(s);
+                        let is_pending = if is_checkin {
+                            st.checkin_draft
+                                .as_ref()
+                                .is_some_and(|d| matches!(d.status, SubmissionStatus::Pending))
+                        } else {
+                            st.job_form_drafts
+                                .get(&fid)
+                                .is_some_and(|d| matches!(d.status, SubmissionStatus::Pending))
+                        };
+                        if is_pending {
+                            return;
+                        }
                         // In single-choice UI, selecting a preset clears any custom text
                         if single_ui {
                             if is_checkin {
@@ -1250,9 +1267,6 @@ fn render_generic_form_body<S: 'static>(
                         } else {
                             ensure_job_form_draft(st, &fid, &flds)
                         };
-                        if matches!(d.status, SubmissionStatus::Pending) {
-                            return;
-                        }
                         if is_multiselect {
                             let set = d.multi_choices.entry(fkey.clone()).or_default();
                             if single_ui {

@@ -58,7 +58,7 @@ pub fn format_temperature(temp_c: f64, unit: TemperatureUnit) -> String {
         TemperatureUnit::Celsius => temp_c,
         TemperatureUnit::Fahrenheit => celsius_to_fahrenheit(temp_c),
     };
-    let rounded = val.round() as i32;
+    let rounded = val.round_ties_even() as i32;
     format!("{rounded}{}", unit.symbol())
 }
 
@@ -260,6 +260,11 @@ mod tests {
         assert!((celsius_to_fahrenheit(100.0) - 212.0).abs() < 1e-9);
         assert!((fahrenheit_to_celsius(68.0) - 20.0).abs() < 1e-9);
         assert_eq!(format_temperature(19.4, TemperatureUnit::Celsius), "19°C");
+        assert_eq!(format_temperature(0.5, TemperatureUnit::Celsius), "0°C");
+        assert_eq!(format_temperature(1.5, TemperatureUnit::Celsius), "2°C");
+        assert_eq!(format_temperature(2.5, TemperatureUnit::Celsius), "2°C");
+        assert_eq!(format_temperature(-0.5, TemperatureUnit::Celsius), "0°C");
+        assert_eq!(format_temperature(-1.5, TemperatureUnit::Celsius), "-2°C");
         assert_eq!(
             format_temperature(20.0, TemperatureUnit::Fahrenheit),
             "68°F"

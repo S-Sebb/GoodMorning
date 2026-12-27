@@ -916,24 +916,43 @@ fn build_error_banner<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
+    let l_retry = lens.clone();
+    let l_dismiss = lens;
     let content = row()
         .w_full()
         .items_center()
+        .flex_wrap()
         .gap(10.0)
         .child(
             text(message)
                 .font(t.font_body())
                 .color(t.ink)
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(160.0)
                 .wrap(),
         )
         .child(
-            TactileButton::new("schedule-error-dismiss", "×", t, ui_locale)
-                .a11y_label(ui_locale.pick("Dismiss", "关闭"))
-                .kind(ButtonKind::Ghost)
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| lens(s).dismiss_error()),
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    TactileButton::new(
+                        "schedule-error-retry",
+                        ui_locale.pick("Retry", "重试"),
+                        t,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Compact)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut S| l_retry(s).on_refresh_clicked()),
+                )
+                .child(
+                    TactileButton::new("schedule-error-dismiss", "×", t, ui_locale)
+                        .a11y_label(ui_locale.pick("Dismiss", "关闭"))
+                        .kind(ButtonKind::Ghost)
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut S| l_dismiss(s).dismiss_error()),
+                ),
         );
 
     SurfaceCard::new(t)
@@ -2762,7 +2781,7 @@ fn build_day_tasks_panel<S: 'static>(
         .build()
         .key("day-tasks-head");
 
-    let mut content = col().w_full().grow(1.0).min_w(0.0).gap(12.0).child(header);
+    let mut body_inner = col().w_full().min_w(0.0).gap(12.0).child(header);
     let mut bottom_note: Option<El> = None;
 
     if day.plan_error.is_error() {
@@ -2770,7 +2789,7 @@ fn build_day_tasks_panel<S: 'static>(
             SchedulePlanError::Tasks => "Task records unavailable",
             _ => "Daily plan unavailable",
         };
-        content = content.child(
+        body_inner = body_inner.child(
             text(tr.t(core_locale, err_key))
                 .font(t.font_body())
                 .color(t.muted)
@@ -2798,7 +2817,7 @@ fn build_day_tasks_panel<S: 'static>(
             None
         };
         let empty_icon = assets.map(|reg| desk_icon_el(reg, DeskIcon::Habit, 34.0));
-        content = content.child(
+        body_inner = body_inner.child(
             EmptyState::new(
                 "day-tasks-empty",
                 &tr.t(core_locale, "To-dos"),
@@ -2842,7 +2861,7 @@ fn build_day_tasks_panel<S: 'static>(
             } else {
                 prog_label.clone()
             };
-            content = content.child(
+            body_inner = body_inner.child(
                 row()
                     .key("day-progress")
                     .w_full()
@@ -2945,20 +2964,25 @@ fn build_day_tasks_panel<S: 'static>(
             }
         }
 
-        content = content.child(rows_col);
+        body_inner = body_inner.child(rows_col);
     }
 
     let has_bottom_note = bottom_note.is_some();
-    if let Some(note) = bottom_note {
-        content = content.child(spacer()).child(note);
-    } else if !is_narrow {
-        // Measure unstretched content bottom when nothing is pinned to the bottom edge.
+    if !has_bottom_note && !is_narrow {
+        // Measure the unstretched content wrapper (outside `.grow(1.0)` and before `spacer()`)
+        // so the floating Quick Chat overlap check uses actual row bottom, not panel height.
         let l_corner = lens.clone();
-        content = content.on_layout_tx(move |s: &mut S, rect, tx| {
+        body_inner = body_inner.on_layout_tx(move |s: &mut S, rect, tx| {
             if !l_corner(s).record_corner_rect(rect, show_quick_chat_pill) {
                 tx.live_only();
             }
         });
+    }
+
+    let mut content = col().w_full().grow(1.0).min_w(0.0).gap(12.0).child(body_inner);
+    if let Some(note) = bottom_note {
+        content = content.child(spacer()).child(note);
+    } else if !is_narrow {
         content = content.child(spacer());
     }
 

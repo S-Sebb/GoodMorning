@@ -85,7 +85,8 @@ struct WebHost {
     last_pushed_url: String,
     last_doc_meta: Option<(&'static str, Locale, bool)>,
     last_font_key: Option<(StyleKind, Locale)>,
-    in_flight_edition: Option<(String, EditionKind)>,
+    in_flight_edition_gm: Option<String>,
+    in_flight_edition_gn: Option<String>,
     location_debounce_armed: bool,
     overlay_close_timer_gen: u64,
     overlay_close_timer_target_ms: f64,
@@ -99,7 +100,8 @@ struct WebHost {
     chat_poll_id: Option<String>,
     chat_poll_limit: u32,
     chat_poll_scheduled: bool,
-    edition_seq: u64,
+    edition_seq_gm: u64,
+    edition_seq_gn: u64,
     schedule_seq: u64,
     chat_list_seq: u64,
     chat_detail_seq: u64,
@@ -131,7 +133,8 @@ impl Default for WebHost {
             last_pushed_url: String::new(),
             last_doc_meta: None,
             last_font_key: None,
-            in_flight_edition: None,
+            in_flight_edition_gm: None,
+            in_flight_edition_gn: None,
             location_debounce_armed: false,
             overlay_close_timer_gen: 0,
             overlay_close_timer_target_ms: 0.0,
@@ -145,7 +148,8 @@ impl Default for WebHost {
             chat_poll_id: None,
             chat_poll_limit: DEFAULT_CHAT_LIMIT,
             chat_poll_scheduled: false,
-            edition_seq: 0,
+            edition_seq_gm: 0,
+            edition_seq_gn: 0,
             schedule_seq: 0,
             chat_list_seq: 0,
             chat_detail_seq: 0,
@@ -330,7 +334,6 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
     let hint = with_host(|h| h.default_route_hint.clone());
     let parsed = parse_web_location_with_default(pathname, search, hint.as_deref());
     with_host(|h| {
-        h.last_pushed_url = raw_url.to_string();
         if parsed.preserve_ui_rune {
             h.preserve_ui_rune = true;
         }
@@ -340,6 +343,15 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
         if parsed.preserve_webgl2 {
             h.preserve_webgl2 = true;
         }
+        h.last_pushed_url = format_web_url(
+            parsed.route,
+            parsed.edition_date.as_deref(),
+            parsed.chat_id.as_deref(),
+            parsed.letter_week.as_deref(),
+            h.preserve_ui_rune,
+            h.preserve_cpu,
+            h.preserve_webgl2,
+        );
     });
 
     state.overlay = ActiveOverlay::None;
@@ -662,18 +674,16 @@ pub async fn handle_browser_file_upload(file: web_sys::File) -> Result<String, S
             serde_json::to_string(&resp).map_err(|e| e.to_string())
         }
         Err(err) => {
+            let origin = origin_chat.lock().ok().and_then(|guard| guard.clone());
             let msg = err.to_string();
             let err_for_ui = msg.clone();
             let uid_fail = upload_id.clone();
             let api_err = err.clone();
             handle.update_if(move |state, _tx| {
                 state.apply_api_error(&api_err);
-                for att in &mut state.chat.pending_attachments {
-                    if att.id == uid_fail {
-                        att.state = gm_chat::AttachmentUploadState::Failed(err_for_ui.clone());
-                    }
-                }
-                state.chat.error_banner = Some(err_for_ui);
+                state
+                    .chat
+                    .on_upload_failed(origin.as_deref(), &uid_fail, err_for_ui);
                 true
             });
             Err(msg)
@@ -1892,26 +1902,39 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
         return;
     };
     let already_in_flight = with_host(|h| {
-        h.in_flight_edition
-            .as_ref()
-            .is_some_and(|(d, k)| *k == kind && d == &resolved_date)
+        let slot = match kind {
+            EditionKind::Gm => &h.in_flight_edition_gm,
+            EditionKind::Gn => &h.in_flight_edition_gn,
+        };
+        slot.as_deref() == Some(resolved_date.as_str())
     });
     if already_in_flight {
         return;
     }
     cancel_preview_polling_for(kind);
-    let seq = with_host(|h| {
-        h.edition_seq = h.edition_seq.wrapping_add(1);
-        h.in_flight_edition = Some((resolved_date.clone(), kind));
-        h.edition_seq
+    let seq = with_host(|h| match kind {
+        EditionKind::Gm => {
+            h.edition_seq_gm = h.edition_seq_gm.wrapping_add(1);
+            h.in_flight_edition_gm = Some(resolved_date.clone());
+            h.edition_seq_gm
+        }
+        EditionKind::Gn => {
+            h.edition_seq_gn = h.edition_seq_gn.wrapping_add(1);
+            h.in_flight_edition_gn = Some(resolved_date.clone());
+            h.edition_seq_gn
+        }
     });
     let client = build_client();
     spawn_local(async move {
         let res = client.edition(&resolved_date, kind).await;
-        with_host(|h| {
-            if h.edition_seq == seq {
-                h.in_flight_edition = None;
+        with_host(|h| match kind {
+            EditionKind::Gm if h.edition_seq_gm == seq => {
+                h.in_flight_edition_gm = None;
             }
+            EditionKind::Gn if h.edition_seq_gn == seq => {
+                h.in_flight_edition_gn = None;
+            }
+            _ => {}
         });
         match res {
             Ok(resp) => {
@@ -1927,7 +1950,11 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
                     .and_then(|j| j.id.clone());
                 let resp_date = resp.date.clone();
                 handle.update_if(move |state, tx| {
-                    if with_host(|h| h.edition_seq != seq) {
+                    let is_current = with_host(|h| match kind {
+                        EditionKind::Gm => h.edition_seq_gm == seq,
+                        EditionKind::Gn => h.edition_seq_gn == seq,
+                    });
+                    if !is_current {
                         return false;
                     }
                     state.apply_edition(resp);
@@ -1945,7 +1972,11 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
-                    if with_host(|h| h.edition_seq != seq) {
+                    let is_current = with_host(|h| match kind {
+                        EditionKind::Gm => h.edition_seq_gm == seq,
+                        EditionKind::Gn => h.edition_seq_gn == seq,
+                    });
+                    if !is_current {
                         return false;
                     }
                     state.apply_api_error(&err);
@@ -2052,6 +2083,11 @@ fn spawn_fetch_preview(
                         if existing.job.id.as_deref() == Some(job_id.as_str())
                             && preview.changes.is_empty()
                             && existing.revision == preview.revision
+                            && existing.image_revision == preview.image_revision
+                            && existing.lang == preview.lang
+                            && existing.date == preview.date
+                            && existing.kind == preview.kind
+                            && (preview.sections.is_none() || existing.sections == preview.sections)
                             && existing.resolved == preview.resolved
                             && existing.planned == preview.planned
                             && existing.greeting == preview.greeting
@@ -2085,8 +2121,15 @@ fn spawn_fetch_preview(
                     EditionKind::Gm => &mut state.morning,
                     EditionKind::Gn => &mut state.evening,
                 };
-                if matches!(target.source, BriefingSource::LivePreview(_)) {
-                    ui_changed = false;
+                if let BriefingSource::LivePreview(existing) = &mut target.source {
+                    if crate::jobs_visually_equal(&existing.job, &job) {
+                        ui_changed = false;
+                    } else {
+                        existing.job = job;
+                        target.sync_checkin_draft();
+                        target.sync_job_forms();
+                        ui_changed = true;
+                    }
                 } else {
                     let same_waiting = matches!(
                         &target.source,
@@ -2923,29 +2966,42 @@ fn spawn_send_chat_message(
                 client.start_chat(&req).await
             }
         };
+        let origin_chat = chat_id;
         handle.update_if(move |state, _tx| {
             match res {
                 Ok(receipt) => {
                     let target_chat = if !receipt.chat.is_empty() {
                         Some(receipt.chat.clone())
                     } else {
-                        chat_id
+                        origin_chat.clone()
                     };
-                    state.chat.on_send_succeeded(&receipt);
-                    if let Some(cid) = target_chat {
-                        with_host(|h| {
-                            h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
-                            h.chat_poll_id = Some(cid.clone());
-                            h.chat_poll_limit = limit;
-                            h.chat_poll_scheduled = false;
-                        });
-                        spawn_fetch_chats(Some(cid));
-                        maybe_schedule_chat_poll();
+                    state
+                        .chat
+                        .on_send_succeeded_for_origin(origin_chat.as_deref(), &receipt);
+                    let still_viewing =
+                        state.chat.active_chat_id.as_deref() == target_chat.as_deref();
+                    if still_viewing {
+                        if let Some(cid) = target_chat {
+                            with_host(|h| {
+                                h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+                                h.chat_poll_id = Some(cid.clone());
+                                h.chat_poll_limit = limit;
+                                h.chat_poll_scheduled = false;
+                            });
+                            spawn_fetch_chats(Some(cid));
+                            maybe_schedule_chat_poll();
+                        }
+                    } else {
+                        // Refresh the conversation sidebar without hijacking the chat the user
+                        // switched to while the previous send was in flight.
+                        spawn_fetch_chats(None);
                     }
                 }
                 Err(err) => {
                     state.apply_api_error(&err);
-                    state.chat.on_send_failed(err.to_string());
+                    state
+                        .chat
+                        .on_send_failed_for_origin(origin_chat.as_deref(), err.to_string());
                 }
             }
             true

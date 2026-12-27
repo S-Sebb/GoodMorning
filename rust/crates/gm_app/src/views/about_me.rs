@@ -353,42 +353,65 @@ fn format_friendly_birthday(raw: &str, label: &str, locale: Locale) -> String {
         "November",
         "December",
     ];
-    let trimmed_lbl = label.trim();
-    let trimmed_raw = raw.trim();
-    let candidate = if !trimmed_lbl.is_empty() && trimmed_lbl != trimmed_raw {
-        trimmed_lbl
-    } else if !trimmed_raw.is_empty() {
-        trimmed_raw
-    } else {
-        trimmed_lbl
+    let max_day_for_month = |year: Option<u32>, month: u32| -> u32 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => match year {
+                Some(y) if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) => {
+                    29
+                }
+                Some(_) => 28,
+                None => 29,
+            },
+            _ => 0,
+        }
     };
-    let parts: Vec<&str> = candidate.split('-').collect();
-    if parts.len() == 3
-        && parts[0].len() == 4
-        && let (Ok(year), Ok(month), Ok(day)) = (
-            parts[0].parse::<u32>(),
-            parts[1].parse::<u32>(),
-            parts[2].parse::<u32>(),
-        )
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-    {
-        return match locale {
-            Locale::En => format!("{} {day}, {year}", MONTHS_EN[(month - 1) as usize]),
-            Locale::ZhCn => format!("{year}年{month}月{day}日"),
-        };
+    let try_parse_iso = |s: &str| -> Option<String> {
+        let parts: Vec<&str> = s.split('-').collect();
+        if parts.len() == 3
+            && parts[0].len() == 4
+            && let (Ok(year), Ok(month), Ok(day)) = (
+                parts[0].parse::<u32>(),
+                parts[1].parse::<u32>(),
+                parts[2].parse::<u32>(),
+            )
+            && (1..=12).contains(&month)
+            && day >= 1
+            && day <= max_day_for_month(Some(year), month)
+        {
+            return Some(match locale {
+                Locale::En => format!("{} {day}, {year}", MONTHS_EN[(month - 1) as usize]),
+                Locale::ZhCn => format!("{year}年{month}月{day}日"),
+            });
+        }
+        if parts.len() == 2
+            && let (Ok(month), Ok(day)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+            && (1..=12).contains(&month)
+            && day >= 1
+            && day <= max_day_for_month(None, month)
+        {
+            return Some(match locale {
+                Locale::En => format!("{} {day}", MONTHS_EN[(month - 1) as usize]),
+                Locale::ZhCn => format!("{month}月{day}日"),
+            });
+        }
+        None
+    };
+
+    let trimmed_raw = raw.trim();
+    let trimmed_lbl = label.trim();
+    if let Some(formatted) = try_parse_iso(trimmed_raw) {
+        return formatted;
     }
-    if parts.len() == 2
-        && let (Ok(month), Ok(day)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>())
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-    {
-        return match locale {
-            Locale::En => format!("{} {day}", MONTHS_EN[(month - 1) as usize]),
-            Locale::ZhCn => format!("{month}月{day}日"),
-        };
+    if let Some(formatted) = try_parse_iso(trimmed_lbl) {
+        return formatted;
     }
-    candidate.to_string()
+    if !trimmed_lbl.is_empty() {
+        trimmed_lbl.to_string()
+    } else {
+        trimmed_raw.to_string()
+    }
 }
 
 fn format_friendly_gender(raw: &str, label: &str, locale: Locale) -> String {
@@ -1652,6 +1675,24 @@ mod tests {
         assert_eq!(
             format_friendly_birthday("1996-05-14", "", Locale::En),
             "May 14, 1996"
+        );
+        // Switching to zh-CN re-formats ISO raw instead of keeping stale English label
+        assert_eq!(
+            format_friendly_birthday("1996-05-14", "May 14, 1996", Locale::ZhCn),
+            "1996年5月14日"
+        );
+        // Rejects invalid calendar days (Feb 31, Apr 31, non-leap Feb 29), accepts leap Feb 29
+        assert_eq!(
+            format_friendly_birthday("2024-02-29", "", Locale::En),
+            "February 29, 2024"
+        );
+        assert_eq!(
+            format_friendly_birthday("2025-02-29", "", Locale::En),
+            "2025-02-29"
+        );
+        assert_eq!(
+            format_friendly_birthday("2026-04-31", "", Locale::En),
+            "2026-04-31"
         );
         assert_eq!(
             format_friendly_birthday("1996-05-14", "1996-05-14", Locale::ZhCn),

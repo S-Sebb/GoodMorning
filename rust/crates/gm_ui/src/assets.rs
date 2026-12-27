@@ -645,19 +645,15 @@ pub fn native_apng_limits() -> ImageLimits {
 /// fits strictly inside [`native_apng_limits`]'s `16 MiB` limit and stays eager (`Motion::Eager`)
 /// instead of falling back to continuous `StreamMotion` re-decoding. (At `256×256`, Rune's `16/3`
 /// estimate is `18,874,350 B > 16 MiB`, which still triggers `Motion::Stream`.)
-#[cfg(feature = "embedded-assets")]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const EMBEDDED_DESK_APNG_SIZE_PT: f32 = 120.0;
-#[cfg(feature = "embedded-assets")]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const EMBEDDED_DESK_APNG_SCALE: f32 = 2.0;
 #[cfg(all(test, feature = "embedded-assets"))]
 pub(crate) const EMBEDDED_DESK_APNG_SIDE_PX: u32 = 240;
 #[cfg(all(test, feature = "embedded-assets"))]
 pub(crate) const EMBEDDED_DESK_APNG_FRAMES: u32 = 54;
 
-#[cfg(any(
-    feature = "embedded-assets",
-    all(target_arch = "wasm32", not(feature = "embedded-assets"))
-))]
 type LazyAssetSlot = std::cell::OnceCell<Image>;
 
 /// Lazy on-demand GoodMorning asset registry backed by Rune's [`ImageCache`] for `embedded-assets`
@@ -745,85 +741,95 @@ pub struct AssetRegistry {
     scene_picnic_night: LazyAssetSlot,
 }
 
-/// Unified GoodMorning asset registry backed by Rune's [`ImageCache`] for native non-embedded
-/// builds loading files from disk.
+/// Lazy on-demand GoodMorning asset registry backed by Rune's [`ImageCache`] for native
+/// non-embedded builds loading files from disk.
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
 pub struct AssetRegistry {
     pub cache: ImageCache,
     pub desk_anim: AnimationControl,
-    pub desk_apng_day: Option<Image>,
-    pub desk_apng_night: Option<Image>,
+    base_prefix: String,
+    desk_apng_day: LazyAssetSlot,
+    desk_apng_night: LazyAssetSlot,
+
+    desk_static_f1_day: LazyAssetSlot,
+    desk_static_f1_night: LazyAssetSlot,
+    desk_static_f2_day: LazyAssetSlot,
+    desk_static_f2_night: LazyAssetSlot,
+    desk_static_m1_day: LazyAssetSlot,
+    desk_static_m1_night: LazyAssetSlot,
+    desk_static_m2_day: LazyAssetSlot,
+    desk_static_m2_night: LazyAssetSlot,
 
     // 4 cropped smiling secretary portraits (full-res + smooth pre-scaled small mips for 28–48pt)
-    pub portrait_f1: Image,
-    pub portrait_f2: Image,
-    pub portrait_m1: Image,
-    pub portrait_m2: Image,
-    pub portrait_f1_sm: Image,
-    pub portrait_f2_sm: Image,
-    pub portrait_m1_sm: Image,
-    pub portrait_m2_sm: Image,
+    portrait_f1: LazyAssetSlot,
+    portrait_f2: LazyAssetSlot,
+    portrait_m1: LazyAssetSlot,
+    portrait_m2: LazyAssetSlot,
+    portrait_f1_sm: LazyAssetSlot,
+    portrait_f2_sm: LazyAssetSlot,
+    portrait_m1_sm: LazyAssetSlot,
+    portrait_m2_sm: LazyAssetSlot,
 
     // Person pixel icons
-    pub person_woman: Image,
-    pub person_man: Image,
-    pub person_neutral: Image,
+    person_woman: LazyAssetSlot,
+    person_man: LazyAssetSlot,
+    person_neutral: LazyAssetSlot,
 
     // All 17 desk-*.svg kawaii icons
-    pub icon_morning: Image,
-    pub icon_evening: Image,
-    pub icon_schedule: Image,
-    pub icon_secretary: Image,
-    pub icon_letters: Image,
-    pub icon_idea: Image,
-    pub icon_gift: Image,
-    pub icon_habit: Image,
-    pub icon_done: Image,
-    pub icon_stocks: Image,
-    pub icon_tv: Image,
-    pub icon_tag: Image,
-    pub icon_appearance: Image,
-    pub icon_language: Image,
-    pub icon_location: Image,
-    pub icon_notifications: Image,
-    pub icon_phone: Image,
+    icon_morning: LazyAssetSlot,
+    icon_evening: LazyAssetSlot,
+    icon_schedule: LazyAssetSlot,
+    icon_secretary: LazyAssetSlot,
+    icon_letters: LazyAssetSlot,
+    icon_idea: LazyAssetSlot,
+    icon_gift: LazyAssetSlot,
+    icon_habit: LazyAssetSlot,
+    icon_done: LazyAssetSlot,
+    icon_stocks: LazyAssetSlot,
+    icon_tv: LazyAssetSlot,
+    icon_tag: LazyAssetSlot,
+    icon_appearance: LazyAssetSlot,
+    icon_language: LazyAssetSlot,
+    icon_location: LazyAssetSlot,
+    icon_notifications: LazyAssetSlot,
+    icon_phone: LazyAssetSlot,
 
     // All 13 gen-*.png kawaii pixel-art icons
-    pub gen_weather: Image,
-    pub gen_news: Image,
-    pub gen_schedule: Image,
-    pub gen_tasks: Image,
-    pub gen_stocks: Image,
-    pub gen_anime: Image,
-    pub gen_games: Image,
-    pub gen_letter: Image,
-    pub gen_today: Image,
-    pub gen_attention: Image,
-    pub gen_desk_morning: Image,
-    pub gen_desk_evening: Image,
-    pub gen_activity_desk: Image,
+    gen_weather: LazyAssetSlot,
+    gen_news: LazyAssetSlot,
+    gen_schedule: LazyAssetSlot,
+    gen_tasks: LazyAssetSlot,
+    gen_stocks: LazyAssetSlot,
+    gen_anime: LazyAssetSlot,
+    gen_games: LazyAssetSlot,
+    gen_letter: LazyAssetSlot,
+    gen_today: LazyAssetSlot,
+    gen_attention: LazyAssetSlot,
+    gen_desk_morning: LazyAssetSlot,
+    gen_desk_evening: LazyAssetSlot,
+    gen_activity_desk: LazyAssetSlot,
 
     // All 5 todo-*.svg task type icons
-    pub todo_deadline: Image,
-    pub todo_oneoff: Image,
-    pub todo_prep: Image,
-    pub todo_project: Image,
-    pub todo_routine: Image,
+    todo_deadline: LazyAssetSlot,
+    todo_oneoff: LazyAssetSlot,
+    todo_prep: LazyAssetSlot,
+    todo_project: LazyAssetSlot,
+    todo_routine: LazyAssetSlot,
 
     // All 13 scenery assets
-    pub scene_morning_sky: Image,
-    pub scene_morning_sky_briefing: Image,
-    pub morning_clouds: Image,
-    pub morning_clouds_continuation: Image,
-    pub scene_first_light: Image,
-    pub scene_starry: Image,
-    pub scene_city_lights: Image,
-    pub scene_grass_block_day: Image,
-    pub scene_grass_block_night: Image,
-    pub scene_grass_block_stone_day: Image,
-    pub scene_grass_block_stone_night: Image,
-    pub scene_picnic_day: Image,
-    pub scene_picnic_night: Image,
+    scene_morning_sky: LazyAssetSlot,
+    scene_morning_sky_briefing: LazyAssetSlot,
+    morning_clouds: LazyAssetSlot,
+    morning_clouds_continuation: LazyAssetSlot,
+    scene_first_light: LazyAssetSlot,
+    scene_starry: LazyAssetSlot,
+    scene_city_lights: LazyAssetSlot,
+    scene_grass_block_day: LazyAssetSlot,
+    scene_grass_block_night: LazyAssetSlot,
+    scene_grass_block_stone_day: LazyAssetSlot,
+    scene_grass_block_stone_night: LazyAssetSlot,
+    scene_picnic_day: LazyAssetSlot,
+    scene_picnic_night: LazyAssetSlot,
 }
 
 /// Lazy on-demand `wasm32` GoodMorning asset registry backed by Rune's [`ImageCache`].
@@ -1067,109 +1073,79 @@ impl AssetRegistry {
 
         #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
         {
-            let path = |rel: &str| join_asset_prefix(base_prefix, rel);
-            let limits = native_apng_limits();
-            let desk_apng_day = Some(cache.file_with_limits(
-                path(DeskVariant::Default.animated_apng_path(false)),
-                168.0,
-                2.0,
-                limits,
-            ));
-            let desk_apng_night = Some(cache.file_with_limits(
-                path(DeskVariant::Default.animated_apng_path(true)),
-                168.0,
-                2.0,
-                limits,
-            ));
-
             Self {
-                desk_apng_day,
-                desk_apng_night,
-                portrait_f1: cache.file(path(SecretaryAvatar::F1.path()), 96.0, 2.0),
-                portrait_f2: cache.file(path(SecretaryAvatar::F2.path()), 96.0, 2.0),
-                portrait_m1: cache.file(path(SecretaryAvatar::M1.path()), 96.0, 2.0),
-                portrait_m2: cache.file(path(SecretaryAvatar::M2.path()), 96.0, 2.0),
-                portrait_f1_sm: cache.file(path(SecretaryAvatar::F1.path()), 44.0, 2.0),
-                portrait_f2_sm: cache.file(path(SecretaryAvatar::F2.path()), 44.0, 2.0),
-                portrait_m1_sm: cache.file(path(SecretaryAvatar::M1.path()), 44.0, 2.0),
-                portrait_m2_sm: cache.file(path(SecretaryAvatar::M2.path()), 44.0, 2.0),
-                person_woman: cache.file(path(PixelIcon::PersonWoman.path()), 48.0, 2.0),
-                person_man: cache.file(path(PixelIcon::PersonMan.path()), 48.0, 2.0),
-                person_neutral: cache.file(path(PixelIcon::PersonNeutral.path()), 48.0, 2.0),
-                icon_morning: cache.file(path(DeskIcon::Morning.path()), 32.0, 2.0),
-                icon_evening: cache.file(path(DeskIcon::Evening.path()), 32.0, 2.0),
-                icon_schedule: cache.file(path(DeskIcon::Schedule.path()), 32.0, 2.0),
-                icon_secretary: cache.file(path(DeskIcon::Secretary.path()), 32.0, 2.0),
-                icon_letters: cache.file(path(DeskIcon::Letters.path()), 32.0, 2.0),
-                icon_idea: cache.file(path(DeskIcon::Idea.path()), 32.0, 2.0),
-                icon_gift: cache.file(path(DeskIcon::Gift.path()), 32.0, 2.0),
-                icon_habit: cache.file(path(DeskIcon::Habit.path()), 32.0, 2.0),
-                icon_done: cache.file(path(DeskIcon::Done.path()), 32.0, 2.0),
-                icon_stocks: cache.file(path(DeskIcon::Stocks.path()), 32.0, 2.0),
-                icon_tv: cache.file(path(DeskIcon::Tv.path()), 32.0, 2.0),
-                icon_tag: cache.file(path(DeskIcon::Tag.path()), 32.0, 2.0),
-                icon_appearance: cache.file(path(DeskIcon::Appearance.path()), 32.0, 2.0),
-                icon_language: cache.file(path(DeskIcon::Language.path()), 32.0, 2.0),
-                icon_location: cache.file(path(DeskIcon::Location.path()), 32.0, 2.0),
-                icon_notifications: cache.file(path(DeskIcon::Notifications.path()), 32.0, 2.0),
-                icon_phone: cache.file(path(DeskIcon::Phone.path()), 32.0, 2.0),
-                gen_weather: cache.file(path(GenIcon::Weather.path()), 48.0, 2.0),
-                gen_news: cache.file(path(GenIcon::News.path()), 48.0, 2.0),
-                gen_schedule: cache.file(path(GenIcon::Schedule.path()), 48.0, 2.0),
-                gen_tasks: cache.file(path(GenIcon::Tasks.path()), 48.0, 2.0),
-                gen_stocks: cache.file(path(GenIcon::Stocks.path()), 48.0, 2.0),
-                gen_anime: cache.file(path(GenIcon::Anime.path()), 48.0, 2.0),
-                gen_games: cache.file(path(GenIcon::Games.path()), 48.0, 2.0),
-                gen_letter: cache.file(path(GenIcon::Letter.path()), 48.0, 2.0),
-                gen_today: cache.file(path(GenIcon::Today.path()), 48.0, 2.0),
-                gen_attention: cache.file(path(GenIcon::Attention.path()), 48.0, 2.0),
-                gen_desk_morning: cache.file(path(GenIcon::DeskMorning.path()), 48.0, 2.0),
-                gen_desk_evening: cache.file(path(GenIcon::DeskEvening.path()), 48.0, 2.0),
-                gen_activity_desk: cache.file(path(GenIcon::ActivityDesk.path()), 48.0, 2.0),
-                todo_deadline: cache.file(path(TodoIcon::Deadline.path()), 32.0, 2.0),
-                todo_oneoff: cache.file(path(TodoIcon::OneOff.path()), 32.0, 2.0),
-                todo_prep: cache.file(path(TodoIcon::Prep.path()), 32.0, 2.0),
-                todo_project: cache.file(path(TodoIcon::Project.path()), 32.0, 2.0),
-                todo_routine: cache.file(path(TodoIcon::Routine.path()), 32.0, 2.0),
-                scene_morning_sky: cache.file(path(SceneArt::MorningSkySvg.path()), 640.0, 2.0),
-                scene_morning_sky_briefing: cache.file(
-                    path(SceneArt::MorningSkyBriefingSvg.path()),
-                    640.0,
-                    2.0,
-                ),
-                morning_clouds: cache.file(path(SceneArt::MorningCloudsWebp.path()), 480.0, 2.0),
-                morning_clouds_continuation: cache.file(
-                    path(SceneArt::MorningCloudsContinuationWebp.path()),
-                    480.0,
-                    2.0,
-                ),
-                scene_first_light: cache.file(path(SceneArt::FirstLightSvg.path()), 640.0, 2.0),
-                scene_starry: cache.file(path(SceneArt::StarrySkySvg.path()), 640.0, 2.0),
-                scene_city_lights: cache.file(path(SceneArt::CityLightsSvg.path()), 640.0, 2.0),
-                scene_grass_block_day: cache.file(
-                    path(SceneArt::GrassBlockDaySvg.path()),
-                    480.0,
-                    2.0,
-                ),
-                scene_grass_block_night: cache.file(
-                    path(SceneArt::GrassBlockNightSvg.path()),
-                    480.0,
-                    2.0,
-                ),
-                scene_grass_block_stone_day: cache.file(
-                    path(SceneArt::GrassBlockStoneDaySvg.path()),
-                    128.0,
-                    2.0,
-                ),
-                scene_grass_block_stone_night: cache.file(
-                    path(SceneArt::GrassBlockStoneNightSvg.path()),
-                    128.0,
-                    2.0,
-                ),
-                scene_picnic_day: cache.file(path(SceneArt::PicnicDaySvg.path()), 64.0, 2.0),
-                scene_picnic_night: cache.file(path(SceneArt::PicnicNightSvg.path()), 64.0, 2.0),
                 cache,
                 desk_anim,
+                base_prefix: base_prefix.to_string(),
+                desk_apng_day: LazyAssetSlot::new(),
+                desk_apng_night: LazyAssetSlot::new(),
+                desk_static_f1_day: LazyAssetSlot::new(),
+                desk_static_f1_night: LazyAssetSlot::new(),
+                desk_static_f2_day: LazyAssetSlot::new(),
+                desk_static_f2_night: LazyAssetSlot::new(),
+                desk_static_m1_day: LazyAssetSlot::new(),
+                desk_static_m1_night: LazyAssetSlot::new(),
+                desk_static_m2_day: LazyAssetSlot::new(),
+                desk_static_m2_night: LazyAssetSlot::new(),
+                portrait_f1: LazyAssetSlot::new(),
+                portrait_f2: LazyAssetSlot::new(),
+                portrait_m1: LazyAssetSlot::new(),
+                portrait_m2: LazyAssetSlot::new(),
+                portrait_f1_sm: LazyAssetSlot::new(),
+                portrait_f2_sm: LazyAssetSlot::new(),
+                portrait_m1_sm: LazyAssetSlot::new(),
+                portrait_m2_sm: LazyAssetSlot::new(),
+                person_woman: LazyAssetSlot::new(),
+                person_man: LazyAssetSlot::new(),
+                person_neutral: LazyAssetSlot::new(),
+                icon_morning: LazyAssetSlot::new(),
+                icon_evening: LazyAssetSlot::new(),
+                icon_schedule: LazyAssetSlot::new(),
+                icon_secretary: LazyAssetSlot::new(),
+                icon_letters: LazyAssetSlot::new(),
+                icon_idea: LazyAssetSlot::new(),
+                icon_gift: LazyAssetSlot::new(),
+                icon_habit: LazyAssetSlot::new(),
+                icon_done: LazyAssetSlot::new(),
+                icon_stocks: LazyAssetSlot::new(),
+                icon_tv: LazyAssetSlot::new(),
+                icon_tag: LazyAssetSlot::new(),
+                icon_appearance: LazyAssetSlot::new(),
+                icon_language: LazyAssetSlot::new(),
+                icon_location: LazyAssetSlot::new(),
+                icon_notifications: LazyAssetSlot::new(),
+                icon_phone: LazyAssetSlot::new(),
+                gen_weather: LazyAssetSlot::new(),
+                gen_news: LazyAssetSlot::new(),
+                gen_schedule: LazyAssetSlot::new(),
+                gen_tasks: LazyAssetSlot::new(),
+                gen_stocks: LazyAssetSlot::new(),
+                gen_anime: LazyAssetSlot::new(),
+                gen_games: LazyAssetSlot::new(),
+                gen_letter: LazyAssetSlot::new(),
+                gen_today: LazyAssetSlot::new(),
+                gen_attention: LazyAssetSlot::new(),
+                gen_desk_morning: LazyAssetSlot::new(),
+                gen_desk_evening: LazyAssetSlot::new(),
+                gen_activity_desk: LazyAssetSlot::new(),
+                todo_deadline: LazyAssetSlot::new(),
+                todo_oneoff: LazyAssetSlot::new(),
+                todo_prep: LazyAssetSlot::new(),
+                todo_project: LazyAssetSlot::new(),
+                todo_routine: LazyAssetSlot::new(),
+                scene_morning_sky: LazyAssetSlot::new(),
+                scene_morning_sky_briefing: LazyAssetSlot::new(),
+                morning_clouds: LazyAssetSlot::new(),
+                morning_clouds_continuation: LazyAssetSlot::new(),
+                scene_first_light: LazyAssetSlot::new(),
+                scene_starry: LazyAssetSlot::new(),
+                scene_city_lights: LazyAssetSlot::new(),
+                scene_grass_block_day: LazyAssetSlot::new(),
+                scene_grass_block_night: LazyAssetSlot::new(),
+                scene_grass_block_stone_day: LazyAssetSlot::new(),
+                scene_grass_block_stone_night: LazyAssetSlot::new(),
+                scene_picnic_day: LazyAssetSlot::new(),
+                scene_picnic_night: LazyAssetSlot::new(),
             }
         }
     }
@@ -1179,7 +1155,8 @@ impl AssetRegistry {
         self.cache.load(bytes.into())
     }
 
-    /// Returns the active Day or Night desk APNG image, decoding lazily under `embedded-assets`.
+    /// Returns the active Day or Night desk APNG image, decoding lazily on native and under
+    /// `embedded-assets`.
     pub fn desk_apng(&self, is_night: bool) -> Option<&Image> {
         #[cfg(feature = "embedded-assets")]
         {
@@ -1197,7 +1174,29 @@ impl AssetRegistry {
                 )
             }))
         }
-        #[cfg(not(feature = "embedded-assets"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
+        {
+            let (slot, rel) = if is_night {
+                (
+                    &self.desk_apng_night,
+                    DeskVariant::Default.animated_apng_path(true),
+                )
+            } else {
+                (
+                    &self.desk_apng_day,
+                    DeskVariant::Default.animated_apng_path(false),
+                )
+            };
+            Some(slot.get_or_init(|| {
+                self.cache.file_with_limits(
+                    join_asset_prefix(&self.base_prefix, rel),
+                    EMBEDDED_DESK_APNG_SIZE_PT,
+                    EMBEDDED_DESK_APNG_SCALE,
+                    native_apng_limits(),
+                )
+            }))
+        }
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
         {
             if is_night {
                 self.desk_apng_night.as_ref()
@@ -1207,9 +1206,9 @@ impl AssetRegistry {
         }
     }
 
-    /// Lazily fetches the single-frame static desk PNG for `(variant, is_night)` on `wasm32`
-    /// (used when a canvas modal/drawer covers the scene or when `prefers-reduced-motion` is on).
-    #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+    /// Lazily fetches the single-frame static desk PNG for `(variant, is_night)` on non-embedded
+    /// web and native builds.
+    #[cfg(not(feature = "embedded-assets"))]
     pub fn desk_static_png(&self, variant: DeskVariant, is_night: bool) -> &Image {
         let slot = match (variant, is_night) {
             (DeskVariant::Default, false) => &self.desk_static_f1_day,
@@ -1234,8 +1233,12 @@ impl AssetRegistry {
     ///     zero idle `CpuPainter` wakes.
     ///   - When `allow_web_apng` is `false`, renders the single-frame static canvas PNG so canvas
     ///     modals paint cleanly over the desk scene and reduced-motion stays still.
-    /// - On native, headless, embedded-assets, and Android builds:
-    ///   renders the loaded `desk_apng(is_night)` via [`animated_apng_el`].
+    /// - On `embedded-assets` builds: renders the bundled `Default` APNG via [`animated_apng_el`],
+    ///   and returns `None` for non-default [`DeskVariant`] so callers fall back to variant/portrait
+    ///   artwork rather than silently drawing F1.
+    /// - On non-embedded native builds: renders the lazy `Default` APNG via [`animated_apng_el`]
+    ///   for [`DeskVariant::Default`], or the variant's lazy static PNG via [`Self::desk_static_png`]
+    ///   for `F2`/`M1`/`M2`.
     pub fn desk_scene_el(
         &self,
         variant: DeskVariant,
@@ -1270,19 +1273,39 @@ impl AssetRegistry {
                 )
             }
         }
-        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
+        #[cfg(feature = "embedded-assets")]
         {
-            let _ = (variant, allow_web_apng);
+            let _ = allow_web_apng;
+            if variant != DeskVariant::Default {
+                return None;
+            }
             self.desk_apng(is_night)
                 .map(|apng| animated_apng_el(apng, &self.desk_anim, fit))
         }
+        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
+        {
+            let _ = allow_web_apng;
+            if variant == DeskVariant::Default {
+                self.desk_apng(is_night)
+                    .map(|apng| animated_apng_el(apng, &self.desk_anim, fit))
+            } else {
+                let img = self.desk_static_png(variant, is_night);
+                Some(
+                    pixel_image_el(img.pixels(), fit)
+                        .key(format!("desk-static-png-{variant:?}-{is_night}")),
+                )
+            }
+        }
     }
 
-    #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+    #[cfg(not(feature = "embedded-assets"))]
     fn lazy_file<'a>(&'a self, slot: &'a LazyAssetSlot, rel: &str, size_pt: f32) -> &'a Image {
         slot.get_or_init(|| {
-            self.cache
-                .file(resolve_asset_url(&self.base_prefix, rel), size_pt, 2.0)
+            #[cfg(target_arch = "wasm32")]
+            let resolved = resolve_asset_url(&self.base_prefix, rel);
+            #[cfg(not(target_arch = "wasm32"))]
+            let resolved = join_asset_prefix(&self.base_prefix, rel);
+            self.cache.file(resolved, size_pt, 2.0)
         })
     }
 
@@ -1317,7 +1340,7 @@ impl AssetRegistry {
             };
             slot.get_or_init(|| self.cache.load(bytes))
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let slot = match avatar {
                 SecretaryAvatar::F1 => &self.portrait_f1,
@@ -1326,13 +1349,6 @@ impl AssetRegistry {
                 SecretaryAvatar::M2 => &self.portrait_m2,
             };
             self.lazy_file(slot, avatar.path(), 96.0)
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match avatar {
-            SecretaryAvatar::F1 => &self.portrait_f1,
-            SecretaryAvatar::F2 => &self.portrait_f2,
-            SecretaryAvatar::M1 => &self.portrait_m1,
-            SecretaryAvatar::M2 => &self.portrait_m2,
         }
     }
 
@@ -1352,7 +1368,7 @@ impl AssetRegistry {
             };
             slot.get_or_init(|| self.cache.load_scaled(bytes, 44.0, 2.0))
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let slot = match avatar {
                 SecretaryAvatar::F1 => &self.portrait_f1_sm,
@@ -1361,13 +1377,6 @@ impl AssetRegistry {
                 SecretaryAvatar::M2 => &self.portrait_m2_sm,
             };
             self.lazy_file(slot, avatar.path(), 44.0)
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match avatar {
-            SecretaryAvatar::F1 => &self.portrait_f1_sm,
-            SecretaryAvatar::F2 => &self.portrait_f2_sm,
-            SecretaryAvatar::M1 => &self.portrait_m1_sm,
-            SecretaryAvatar::M2 => &self.portrait_m2_sm,
         }
     }
 
@@ -1381,7 +1390,7 @@ impl AssetRegistry {
             };
             slot.get_or_init(|| self.cache.load(bytes))
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let slot = match icon {
                 PixelIcon::PersonWoman => &self.person_woman,
@@ -1389,12 +1398,6 @@ impl AssetRegistry {
                 PixelIcon::PersonNeutral => &self.person_neutral,
             };
             self.lazy_file(slot, icon.path(), 48.0)
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match icon {
-            PixelIcon::PersonWoman => &self.person_woman,
-            PixelIcon::PersonMan => &self.person_man,
-            PixelIcon::PersonNeutral => &self.person_neutral,
         }
     }
 
@@ -1425,7 +1428,7 @@ impl AssetRegistry {
             };
             slot.get_or_init(|| self.cache.svg(bytes, 32.0, 2.0))
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let slot = match icon {
                 DeskIcon::Morning => &self.icon_morning,
@@ -1447,26 +1450,6 @@ impl AssetRegistry {
                 DeskIcon::Phone => &self.icon_phone,
             };
             self.lazy_file(slot, icon.path(), 32.0)
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match icon {
-            DeskIcon::Morning => &self.icon_morning,
-            DeskIcon::Evening => &self.icon_evening,
-            DeskIcon::Schedule => &self.icon_schedule,
-            DeskIcon::Secretary => &self.icon_secretary,
-            DeskIcon::Letters => &self.icon_letters,
-            DeskIcon::Idea => &self.icon_idea,
-            DeskIcon::Gift => &self.icon_gift,
-            DeskIcon::Habit => &self.icon_habit,
-            DeskIcon::Done => &self.icon_done,
-            DeskIcon::Stocks => &self.icon_stocks,
-            DeskIcon::Tv => &self.icon_tv,
-            DeskIcon::Tag => &self.icon_tag,
-            DeskIcon::Appearance => &self.icon_appearance,
-            DeskIcon::Language => &self.icon_language,
-            DeskIcon::Location => &self.icon_location,
-            DeskIcon::Notifications => &self.icon_notifications,
-            DeskIcon::Phone => &self.icon_phone,
         }
     }
 
@@ -1491,7 +1474,7 @@ impl AssetRegistry {
             };
             slot.get_or_init(|| self.cache.load(bytes))
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let slot = match icon {
                 GenIcon::Weather => &self.gen_weather,
@@ -1510,22 +1493,6 @@ impl AssetRegistry {
             };
             self.lazy_file(slot, icon.path(), 48.0)
         }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match icon {
-            GenIcon::Weather => &self.gen_weather,
-            GenIcon::News => &self.gen_news,
-            GenIcon::Schedule => &self.gen_schedule,
-            GenIcon::Tasks => &self.gen_tasks,
-            GenIcon::Stocks => &self.gen_stocks,
-            GenIcon::Anime => &self.gen_anime,
-            GenIcon::Games => &self.gen_games,
-            GenIcon::Letter => &self.gen_letter,
-            GenIcon::Today => &self.gen_today,
-            GenIcon::Attention => &self.gen_attention,
-            GenIcon::DeskMorning => &self.gen_desk_morning,
-            GenIcon::DeskEvening => &self.gen_desk_evening,
-            GenIcon::ActivityDesk => &self.gen_activity_desk,
-        }
     }
 
     /// Returns any of the 5 GoodMorning `todo-*.svg` task type icons.
@@ -1541,7 +1508,7 @@ impl AssetRegistry {
             };
             slot.get_or_init(|| self.cache.svg(bytes, 32.0, 2.0))
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let slot = match icon {
                 TodoIcon::Deadline => &self.todo_deadline,
@@ -1551,14 +1518,6 @@ impl AssetRegistry {
                 TodoIcon::Routine => &self.todo_routine,
             };
             self.lazy_file(slot, icon.path(), 32.0)
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match icon {
-            TodoIcon::Deadline => &self.todo_deadline,
-            TodoIcon::OneOff => &self.todo_oneoff,
-            TodoIcon::Prep => &self.todo_prep,
-            TodoIcon::Project => &self.todo_project,
-            TodoIcon::Routine => &self.todo_routine,
         }
     }
 
@@ -1597,7 +1556,7 @@ impl AssetRegistry {
                 SceneArt::PicnicNightSvg => self.cache.svg(bundled::SVG_PICNIC_NIGHT, 64.0, 2.0),
             })
         }
-        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        #[cfg(not(feature = "embedded-assets"))]
         {
             let (slot, size_pt) = match art {
                 SceneArt::MorningSkySvg => (&self.scene_morning_sky, 640.0),
@@ -1617,22 +1576,6 @@ impl AssetRegistry {
                 SceneArt::PicnicNightSvg => (&self.scene_picnic_night, 64.0),
             };
             self.lazy_file(slot, art.path(), size_pt)
-        }
-        #[cfg(all(not(target_arch = "wasm32"), not(feature = "embedded-assets")))]
-        match art {
-            SceneArt::MorningSkySvg => &self.scene_morning_sky,
-            SceneArt::MorningSkyBriefingSvg => &self.scene_morning_sky_briefing,
-            SceneArt::MorningCloudsWebp => &self.morning_clouds,
-            SceneArt::MorningCloudsContinuationWebp => &self.morning_clouds_continuation,
-            SceneArt::FirstLightSvg => &self.scene_first_light,
-            SceneArt::StarrySkySvg => &self.scene_starry,
-            SceneArt::CityLightsSvg => &self.scene_city_lights,
-            SceneArt::GrassBlockDaySvg => &self.scene_grass_block_day,
-            SceneArt::GrassBlockNightSvg => &self.scene_grass_block_night,
-            SceneArt::GrassBlockStoneDaySvg => &self.scene_grass_block_stone_day,
-            SceneArt::GrassBlockStoneNightSvg => &self.scene_grass_block_stone_night,
-            SceneArt::PicnicDaySvg => &self.scene_picnic_day,
-            SceneArt::PicnicNightSvg => &self.scene_picnic_night,
         }
     }
 
@@ -1835,6 +1778,28 @@ mod tests {
         // Proves all 54 frames are retained eagerly (Motion::Eager) without mipmaps rather than
         // falling back to StreamMotion (which reports encoded bytes + <=2 frames).
         assert_eq!(day.decoded_bytes(), rgba_bytes as usize);
+    }
+
+    #[cfg(feature = "embedded-assets")]
+    #[test]
+    fn embedded_desk_scene_el_returns_none_for_non_default_variants() {
+        let reg = AssetRegistry::load(Arc::new(|| {}), "");
+        assert!(
+            reg.desk_scene_el(DeskVariant::Default, false, SurfaceFit::Fit, true)
+                .is_some()
+        );
+        for variant in [DeskVariant::F2, DeskVariant::M1, DeskVariant::M2] {
+            assert!(
+                reg.desk_scene_el(variant, false, SurfaceFit::Fit, true)
+                    .is_none(),
+                "embedded-assets must not draw F1 for {variant:?}"
+            );
+            assert!(
+                reg.desk_scene_el(variant, true, SurfaceFit::Fit, true)
+                    .is_none(),
+                "embedded-assets must not draw F1 night for {variant:?}"
+            );
+        }
     }
 
     #[test]

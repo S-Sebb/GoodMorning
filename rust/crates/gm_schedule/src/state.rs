@@ -457,8 +457,9 @@ impl ScheduleViewState {
             .schedule
             .as_ref()
             .is_some_and(|prev| prev.mode != schedule.mode);
+        let reset_corner = mode_changed || !schedule.ready || schedule.days.is_empty();
         self.schedule = Some(schedule);
-        if mode_changed {
+        if reset_corner {
             self.layout_metrics.has_corner = false;
             self.layout_metrics.corner_screen_bottom = 0.0;
         }
@@ -497,6 +498,10 @@ impl ScheduleViewState {
     /// Sets initial skeleton loading state.
     pub fn set_loading(&mut self, loading: bool) {
         self.loading = loading;
+        if loading {
+            self.layout_metrics.has_corner = false;
+            self.layout_metrics.corner_screen_bottom = 0.0;
+        }
     }
 
     /// Sets background refresh state.
@@ -504,12 +509,19 @@ impl ScheduleViewState {
         self.refreshing = refreshing;
     }
 
-    /// Sets or clears a schedule-wide error notice, clearing `refreshing` and `loading` when an
-    /// error arrives so refresh controls never stay stuck disabled.
+    /// Sets or clears a schedule-wide error notice, clearing `refreshing`, `loading`, and any
+    /// failed Week ↔ Day mode transition so refresh controls never stay stuck disabled and the
+    /// view never strands on a perpetual loading skeleton.
     pub fn set_error(&mut self, error: Option<String>) {
         if error.is_some() {
             self.refreshing = false;
             self.loading = false;
+            if let Some(sched) = self.schedule.as_ref()
+                && sched.ready
+                && sched.mode != self.mode
+            {
+                self.mode = sched.mode;
+            }
         }
         self.error = error;
         self.error_scope = None;
@@ -626,6 +638,8 @@ impl ScheduleViewState {
             return;
         }
         self.refreshing = true;
+        self.error = None;
+        self.error_scope = None;
         self.pending_actions.push(ScheduleAction::Refresh);
     }
 
@@ -781,8 +795,10 @@ impl ScheduleViewState {
     ) {
         let map_key = (response.date.clone(), response.id.clone());
         if let Some(req_key) = expected_key
-            && let Some(inflight) = self.in_flight.get(&map_key)
-            && inflight.request.key != req_key
+            && !self
+                .in_flight
+                .get(&map_key)
+                .is_some_and(|inflight| inflight.request.key == req_key)
         {
             return;
         }
@@ -792,9 +808,10 @@ impl ScheduleViewState {
             .is_some_and(|entry| entry.superseded_by_refresh);
         let was_undo = inflight.as_ref().is_some_and(|entry| entry.is_undo);
 
-        // If a refresh already moved the task to an equal or newer revision, drain the controller
-        // on a scratch schedule so we never overwrite newer server state with a stale confirmation.
-        let server_has_newer = self
+        // If a refresh already removed the task or moved it to an equal or newer revision, drain
+        // the controller on a scratch schedule so we never overwrite newer server state with a
+        // stale confirmation.
+        let server_at_or_beyond = self
             .schedule
             .as_ref()
             .and_then(|s| s.days.iter().find(|d| d.date == response.date))
@@ -803,10 +820,9 @@ impl ScheduleViewState {
                     .iter()
                     .find(|t| t.id == response.id || t.task_id.as_deref() == Some(&response.id))
             })
-            .and_then(|t| t.revision)
-            .is_some_and(|rev| rev > response.revision);
+            .is_none_or(|t| t.revision.is_some_and(|rev| rev >= response.revision));
 
-        if superseded && server_has_newer {
+        if superseded && server_at_or_beyond {
             let mut scratch = empty_scratch_schedule();
             self.tick_controller.confirm_tick(&mut scratch, response);
         } else if let Some(schedule) = self.schedule.as_mut() {
@@ -865,8 +881,10 @@ impl ScheduleViewState {
     ) {
         let map_key = (date.to_string(), id.to_string());
         if let Some(req_key) = expected_key
-            && let Some(inflight) = self.in_flight.get(&map_key)
-            && inflight.request.key != req_key
+            && !self
+                .in_flight
+                .get(&map_key)
+                .is_some_and(|inflight| inflight.request.key == req_key)
         {
             return;
         }
@@ -1313,5 +1331,62 @@ mod tests {
                 },
             ]
         );
+
+        // Failed Week -> Day switch clears mode transition cleanly instead of stranding a skeleton
+        st.on_mode_selected(ScheduleMode::Day);
+        assert!(st.is_mode_transitioning());
+        st.set_error(Some("Offline".to_string()));
+        assert!(!st.is_mode_transitioning());
+        assert_eq!(st.requested_mode(), ScheduleMode::Week);
+        assert_eq!(st.error.as_deref(), Some("Offline"));
+    }
+
+    #[test]
+    fn correlated_tick_handlers_drop_untracked_keys_and_equal_rev_superseded_confirmations() {
+        let mut st = ScheduleViewState::from_schedule(sample_day_schedule());
+
+        // Stale key when nothing is in flight must be ignored (never corrupt task or set error).
+        st.apply_tick_failed_for_key("stale_key_00000000", "2026-10-10", "task_1", Some("err".into()));
+        assert!(st.error.is_none());
+        assert!(!st.schedule.as_ref().unwrap().days[0].tasks[0].done);
+
+        // Start a tick at rev 2, refresh arrives already at rev 3 (equal to late confirmation rev 3)
+        let req = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
+        let mut refreshed = sample_day_schedule();
+        refreshed.days[0].tasks[0].revision = Some(3);
+        refreshed.days[0].tasks[0].done = false;
+        refreshed.days[0].tasks[0].status = "blocked".to_string();
+        st.set_schedule(refreshed);
+
+        // Late confirmation with rev == 3 must drain on scratch without clobbering server truth
+        st.apply_tick_confirmed_for_key(
+            &req.key,
+            &ScheduleTickResponse {
+                saved: true,
+                id: "task_1".to_string(),
+                date: "2026-10-10".to_string(),
+                done: true,
+                revision: 3,
+            },
+        );
+        let task = &st.schedule.as_ref().unwrap().days[0].tasks[0];
+        assert!(!task.done);
+        assert_eq!(task.status, "blocked");
+        assert_eq!(task.revision, Some(3));
+
+        // set_loading(true) and empty/unready schedule reset stale corner metrics
+        st.layout_metrics.has_corner = true;
+        st.layout_metrics.corner_screen_bottom = 420.0;
+        st.set_loading(true);
+        assert!(!st.layout_metrics.has_corner);
+        assert_eq!(st.layout_metrics.corner_screen_bottom, 0.0);
+
+        st.layout_metrics.has_corner = true;
+        st.layout_metrics.corner_screen_bottom = 420.0;
+        let mut empty_sched = sample_day_schedule();
+        empty_sched.days.clear();
+        st.set_schedule(empty_sched);
+        assert!(!st.layout_metrics.has_corner);
+        assert_eq!(st.layout_metrics.corner_screen_bottom, 0.0);
     }
 }

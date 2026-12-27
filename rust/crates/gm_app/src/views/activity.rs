@@ -7,7 +7,10 @@
 use gm_core::appearance::Locale;
 use gm_ui::assets::{self, AssetRegistry, GenIcon};
 use gm_ui::theme::Theme;
-use gm_ui::widgets::{ButtonKind, DrawerSheet, EmptyState, TactileButton, ThemedScrollPane};
+use gm_ui::widgets::{
+    ButtonKind, DrawerSheet, EmptyState, LoadingSkeleton, SurfaceCard, TactileButton,
+    ThemedScrollPane,
+};
 use rune::a11y::Action as A11yAction;
 use rune::{Cursor, El, col, el, row, spacer, text};
 
@@ -30,9 +33,55 @@ pub fn activity_drawer(
     let title = tr_or(locale, "Ongoing activity", "正在进行的动态");
     let chevron = if theme.is_pixel() { ">" } else { "›" };
 
-    let mut list_col = col().w_full().min_w(0.0);
+    let mut list_col = col().w_full().min_w(0.0).gap(8.0);
 
-    if state.activity.items.is_empty() && state.activity.queue.is_empty() {
+    if let Some(err) = state.activity.error.as_deref() {
+        list_col = list_col.child(
+            SurfaceCard::new(theme)
+                .key("activity-error")
+                .accent_bar(theme.danger)
+                .padding(12.0)
+                .build_with(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(10.0)
+                        .child(
+                            text(err)
+                                .font(theme.font_caption())
+                                .color(theme.ink)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap(),
+                        )
+                        .child(
+                            TactileButton::new(
+                                "activity-retry-btn",
+                                &tr_or(locale, "Retry", "重试"),
+                                theme,
+                                ui_locale,
+                            )
+                            .kind(ButtonKind::Compact)
+                            .enabled(!state.activity.loading)
+                            .reduced_motion(reduced_motion)
+                            .build(|s: &mut GoodMorningAppState| {
+                                if s.activity.loading {
+                                    return;
+                                }
+                                s.activity.error = None;
+                                s.activity.loading = true;
+                                s.push_command(AppCommand::FetchActivity);
+                                s.push_command(AppCommand::FetchQueue);
+                            }),
+                        ),
+                ),
+        );
+    }
+
+    if state.activity.loading && state.activity.items.is_empty() && state.activity.queue.is_empty()
+    {
+        list_col = list_col.child(LoadingSkeleton::new("activity-loading-skel", 3, theme).build());
+    } else if state.activity.items.is_empty() && state.activity.queue.is_empty() {
         list_col = list_col.child(
             EmptyState::new(
                 "activity-empty",
@@ -214,8 +263,13 @@ pub fn activity_drawer(
             ui_locale,
         )
         .kind(ButtonKind::Compact)
+        .enabled(!state.activity.loading)
         .reduced_motion(reduced_motion)
         .build(|s: &mut GoodMorningAppState| {
+            if s.activity.loading {
+                return;
+            }
+            s.activity.error = None;
             s.activity.loading = true;
             s.push_command(AppCommand::FetchActivity);
             s.push_command(AppCommand::FetchQueue);

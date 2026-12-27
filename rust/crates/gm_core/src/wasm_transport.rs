@@ -26,7 +26,12 @@ use crate::format::{
 };
 use crate::secondary::{AvatarSettingsResponse, AvatarUploadVariant, MAX_AVATAR_UPLOAD_BYTES};
 use js_sys::futures::JsFuture;
-use wasm_bindgen::{JsCast, JsValue};
+use std::cell::Cell;
+use std::rc::Rc;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+/// Default request timeout for browser `fetch()` calls (milliseconds).
+const FETCH_TIMEOUT_MS: i32 = 30_000;
 
 /// Browser `window.fetch` transport for `wasm32-unknown-unknown`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -164,13 +169,81 @@ fn build_request_init(method: &str, headers: &web_sys::Headers) -> web_sys::Requ
     init
 }
 
+fn parse_retry_after_header(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(seconds) = trimmed.parse::<u64>() {
+        return Some(seconds);
+    }
+    let parsed_ms = js_sys::Date::parse(trimmed);
+    if !parsed_ms.is_finite() {
+        return None;
+    }
+    let diff_secs = ((parsed_ms - js_sys::Date::now()) / 1000.0).ceil();
+    if diff_secs <= 0.0 {
+        Some(0)
+    } else {
+        Some(diff_secs as u64)
+    }
+}
+
+struct FetchTimeoutGuard {
+    window: web_sys::Window,
+    timeout_id: Option<i32>,
+    _closure: Option<Closure<dyn FnMut()>>,
+}
+
+impl Drop for FetchTimeoutGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.timeout_id.take() {
+            self.window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
 async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpResponse, ApiError> {
     let window = web_sys::window()
         .ok_or_else(|| ApiError::Network("No browser Window available".to_string()))?;
+
+    let timed_out = Rc::new(Cell::new(false));
+    let _timeout_guard = if let Ok(controller) = web_sys::AbortController::new() {
+        init.set_signal(Some(&controller.signal()));
+        let timed_out_cb = Rc::clone(&timed_out);
+        let controller_cb = controller;
+        let closure = Closure::once(move || {
+            timed_out_cb.set(true);
+            controller_cb.abort();
+        });
+        let timeout_id = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                closure.as_ref().unchecked_ref(),
+                FETCH_TIMEOUT_MS,
+            )
+            .ok();
+        Some(FetchTimeoutGuard {
+            window: window.clone(),
+            timeout_id,
+            _closure: Some(closure),
+        })
+    } else {
+        None
+    };
+
     let promise = window.fetch_with_str_and_init(path, init);
     let resp: web_sys::Response = JsFuture::from(promise)
         .await
-        .map_err(|e| ApiError::Network(format!("fetch({path}) failed: {e:?}")))?
+        .map_err(|e| {
+            if timed_out.get() {
+                ApiError::Network(format!(
+                    "fetch({path}) timed out after {}s",
+                    FETCH_TIMEOUT_MS / 1000
+                ))
+            } else {
+                ApiError::Network(format!("fetch({path}) failed: {e:?}"))
+            }
+        })?
         .dyn_into()
         .map_err(|_| ApiError::Network("Unexpected non-Response value from fetch".to_string()))?;
 
@@ -181,14 +254,23 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
         .get("retry-after")
         .ok()
         .flatten()
-        .and_then(|v| v.trim().parse::<u64>().ok());
+        .and_then(|v| parse_retry_after_header(&v));
 
     let text_promise = resp
         .text()
         .map_err(|e| ApiError::Network(format!("response.text() failed: {e:?}")))?;
     let body = JsFuture::from(text_promise)
         .await
-        .map_err(|e| ApiError::Network(format!("reading response body failed: {e:?}")))?
+        .map_err(|e| {
+            if timed_out.get() {
+                ApiError::Network(format!(
+                    "reading response body for {path} timed out after {}s",
+                    FETCH_TIMEOUT_MS / 1000
+                ))
+            } else {
+                ApiError::Network(format!("reading response body failed: {e:?}"))
+            }
+        })?
         .as_string()
         .unwrap_or_default();
 
