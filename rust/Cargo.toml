@@ -22,8 +22,8 @@ serde_json = "1"
 # Pinned Rune revision with Direct WebGL2 GPU backend (`default-features = false` everywhere so
 # `jspi` and `wgsl-compiler` are never unified into `wasm32-unknown-unknown` builds, preserving
 # Safari/Firefox/older Chromium support).
-rune = { git = "https://github.com/S-Sebb/rune", rev = "37eebe4eb9ca74ddb787ab9b52c9de730cadc67e", default-features = false }
-rune-kit = { git = "https://github.com/S-Sebb/rune", rev = "37eebe4eb9ca74ddb787ab9b52c9de730cadc67e", default-features = false }
+rune = { git = "https://github.com/S-Sebb/rune", rev = "3f18e43ca6a9a80f980a8abe9f77c8b856fe05a3", default-features = false }
+rune-kit = { git = "https://github.com/S-Sebb/rune", rev = "3f18e43ca6a9a80f980a8abe9f77c8b856fe05a3", default-features = false }
 
 [profile.release]
 opt-level = "s"
