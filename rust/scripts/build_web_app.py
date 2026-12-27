@@ -606,6 +606,15 @@ def main() -> int:
         .replace("__GM_SHELL_CSS__", f"{bundle_hash}/gm_web_shell.css")
     )
     (stage_tmp / "index.html").write_text(rendered_html, encoding="utf-8")
+    boot_guard_src = WEB_SRC_DIR / "boot_guard.js"
+    if boot_guard_src.is_file():
+        boot_guard_dst = stage_tmp / "boot-guard.js"
+        shutil.copy2(boot_guard_src, boot_guard_dst)
+        write_sidecars_and_measure(boot_guard_dst)
+        if boot_guard_dst.with_name(boot_guard_dst.name + ".gz").is_file():
+            sidecar_count += 1
+        if boot_guard_dst.with_name(boot_guard_dst.name + ".br").is_file():
+            sidecar_count += 1
 
     manifest = {
         "profile": args.profile,

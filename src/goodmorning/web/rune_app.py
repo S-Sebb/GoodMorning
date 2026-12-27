@@ -613,6 +613,17 @@ def read_static_asset(
     if rel_path.startswith("shared/") and not SHARED_ASSET_REL_RE.fullmatch(rel_path):
         return None
     resolved = _safe_resolved_file(root, root / rel_path)
+    search_root = root
+    if resolved is None and rel_path == "boot-guard.js":
+        # Stable unversioned mid-deploy recovery script: falls back to the repo copy
+        # when an older staged dist directory does not contain `boot-guard.js` yet.
+        fallback_dir = (
+            ASSETS.parents[1] / "rust" / "crates" / "gm_web" / "web"
+        ).resolve()
+        resolved = _safe_resolved_file(fallback_dir, fallback_dir / "boot_guard.js")
+        if resolved is not None:
+            search_root = fallback_dir
+            is_immutable = False
     if resolved is None and STAGED_MEDIA_REL_RE.fullmatch(rel_path):
         # Across redeploys, a long-lived tab may request an old `<16-hex>/media/<name>.png`
         # or `shared/<old-sha16>/media/<name>.png`. Fall back to the current staged manifest's
@@ -658,7 +669,9 @@ def read_static_asset(
     served_path = resolved
     for enc, ext in (("br", ".br"), ("gzip", ".gz")):
         if accepts_encoding(accept_encoding, enc):
-            sidecar = _safe_resolved_file(root, resolved.with_name(resolved.name + ext))
+            sidecar = _safe_resolved_file(
+                search_root, resolved.with_name(resolved.name + ext)
+            )
             if sidecar is not None:
                 served_path = sidecar
                 encoding = enc

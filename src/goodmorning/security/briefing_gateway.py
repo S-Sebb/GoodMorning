@@ -2961,6 +2961,7 @@ def handler_for(gateway):
             vary=None,
             csp=None,
             content_encoding=None,
+            clear_cache=False,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict) and isinstance(data.get("error"), str):
@@ -3031,6 +3032,10 @@ def handler_for(gateway):
                 self.send_header("ETag", etag)
             if owner:
                 self.send_header("X-GoodMorning-Owner", owner)
+            if clear_cache:
+                # Clears personal HTTP disk cache entries (e.g. `private, no-cache` JSON APIs)
+                # on sign-out while preserving Service Worker Cache Storage (`rune-app-v1`, `static-assets-v1`).
+                self.send_header("Clear-Site-Data", '"cache"')
             if attachment:
                 self.send_header(
                     "Content-Disposition", f'attachment; filename="{attachment}"'
@@ -3098,6 +3103,32 @@ def handler_for(gateway):
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
+
+        def respond_private_json(self, payload, user_id, *, send_owner=False):
+            owner = hashlib.sha256(("offline-owner:" + user_id).encode()).hexdigest()[
+                :32
+            ]
+            payload_bytes = json.dumps(payload, separators=(",", ":")).encode()
+            tag = (
+                'W/"'
+                + hashlib.sha256(owner.encode() + b"\0" + payload_bytes).hexdigest()[
+                    :32
+                ]
+                + '"'
+            )
+            unchanged = any(
+                value.strip().removeprefix("W/") in (tag.removeprefix("W/"), "*")
+                for value in self.headers.get("If-None-Match", "").split(",")
+            )
+            return self.respond(
+                b"" if unchanged else payload_bytes,
+                304 if unchanged else 200,
+                "application/json",
+                cache="private, no-cache",
+                etag=tag,
+                owner=owner if send_owner else None,
+                vary="Accept-Encoding, Cookie",
+            )
 
         def host(self):
             if len(self.headers.get_all("Host", [])) != 1:
@@ -3664,31 +3695,8 @@ def handler_for(gateway):
                 if path == "/api/queue":
                     return self.respond(gateway.queue_status(session["user_id"]))
                 if path == "/api/activity":
-                    owner = hashlib.sha256(
-                        ("offline-owner:" + session["user_id"]).encode()
-                    ).hexdigest()[:32]
-                    payload_bytes = json.dumps(
-                        gateway.activity(session["user_id"]), separators=(",", ":")
-                    ).encode()
-                    tag = (
-                        'W/"'
-                        + hashlib.sha256(
-                            owner.encode() + b"\0" + payload_bytes
-                        ).hexdigest()[:32]
-                        + '"'
-                    )
-                    unchanged = any(
-                        value.strip().removeprefix("W/")
-                        in (tag.removeprefix("W/"), "*")
-                        for value in self.headers.get("If-None-Match", "").split(",")
-                    )
-                    return self.respond(
-                        b"" if unchanged else payload_bytes,
-                        304 if unchanged else 200,
-                        "application/json",
-                        cache="private, no-cache",
-                        etag=tag,
-                        vary="Accept-Encoding, Cookie",
+                    return self.respond_private_json(
+                        gateway.activity(session["user_id"]), session["user_id"]
                     )
                 if path == "/api/app/links":
                     return self.respond(
@@ -3747,27 +3755,8 @@ def handler_for(gateway):
                         release_seen=gateway.accounts.release_seen(session["user_id"]),
                         version=VERSION,
                     )
-                    payload_bytes = json.dumps(payload, separators=(",", ":")).encode()
-                    tag = (
-                        'W/"'
-                        + hashlib.sha256(
-                            owner.encode() + b"\0" + payload_bytes
-                        ).hexdigest()[:32]
-                        + '"'
-                    )
-                    unchanged = any(
-                        value.strip().removeprefix("W/")
-                        in (tag.removeprefix("W/"), "*")
-                        for value in self.headers.get("If-None-Match", "").split(",")
-                    )
-                    return self.respond(
-                        b"" if unchanged else payload_bytes,
-                        304 if unchanged else 200,
-                        "application/json",
-                        cache="private, no-cache",
-                        etag=tag,
-                        owner=owner,
-                        vary="Accept-Encoding, Cookie",
+                    return self.respond_private_json(
+                        payload, session["user_id"], send_owner=True
                     )
                 if re.fullmatch(r"/(?:api/)?offline/(?:gm|gn)", path):
                     # The read-only copy sw.js keeps for reading offline gets no session token or account controls.
@@ -4170,7 +4159,7 @@ def handler_for(gateway):
                     )
                 if path == "/api/auth/logout":
                     gateway.accounts.logout(session)
-                    return self.respond({"next": "/login"}, token="")
+                    return self.respond({"next": "/login"}, token="", clear_cache=True)
                 if session["temporary"]:
                     raise Denied("Change your temporary password first")
                 if path == "/api/app/link":

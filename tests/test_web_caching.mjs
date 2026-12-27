@@ -10,10 +10,12 @@ const ROOT = path.resolve(__dirname, '..');
 const SW_PATH = path.join(ROOT, 'assets', 'web', 'sw.js');
 const AUTH_PATH = path.join(ROOT, 'assets', 'web', 'auth.js');
 const BRIDGE_PATH = path.join(ROOT, 'rust', 'crates', 'gm_web', 'web', 'gm_web_bridge.js');
+const BOOT_GUARD_PATH = path.join(ROOT, 'rust', 'crates', 'gm_web', 'web', 'boot_guard.js');
 
 const swCode = fs.readFileSync(SW_PATH, 'utf8');
 const authCode = fs.readFileSync(AUTH_PATH, 'utf8');
 const bridgeCode = fs.readFileSync(BRIDGE_PATH, 'utf8');
+const bootGuardCode = fs.readFileSync(BOOT_GUARD_PATH, 'utf8');
 
 function makeMockResponse(
   url,
@@ -361,8 +363,9 @@ test('Restart-safe SW pruning: <=1 tab deletes old hash immediately; >1 tabs ret
     'Late fetch from H2 after SW restart must never evict active H3',
   );
 
-  // Deploy H4 with 2 open tabs -> retains at most 1 prior hash (H3 + H4), prunes H2 and sNewApng.
+  // Deploy H4 on tab-3 with all 3 live tabs open -> retains at most 1 prior hash (H3 + H4), prunes H2 and sNewApng.
   const h4 = '4444444444444444';
+  sw4.setClients([{ id: 'tab-1' }, { id: 'tab-2' }, { id: 'tab-3' }]);
   await sw4.dispatchMessage(
     {
       type: 'sync-rune-cache',
@@ -389,30 +392,222 @@ test('Restart-safe SW pruning: <=1 tab deletes old hash immediately; >1 tabs ret
     !persistentStores.get('static-assets-v1').has(`https://gm.example.test${sNewApng}`),
     'H2-only shared APNG pruned once H2 is evicted',
   );
+
+  // Live-client prioritization: tab-2 (H3) stays open while tab-3 upgrades H4 -> H5 (no live tab on H4).
+  // Must retain live peer tab-2's H3 rather than dead H4!
+  const h5 = '5555555555555555';
+  sw4.setClients([{ id: 'tab-2' }, { id: 'tab-3' }]);
+  await sw4.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: h5,
+      precacheUrls: [`/rune-app/${h5}/gm_web_bg.wasm`],
+      sharedUrls: [sCommon, sV3Apng],
+      validSharedUrls: [sCommon, sV3Apng],
+    },
+    { id: 'tab-3' },
+  );
+  assert.ok(
+    persistentStores.get('rune-app-v1').has(`https://gm.example.test/rune-app/${h3}/gm_web_bg.wasm`),
+    'Live peer tab-2 hash (H3) prioritized over dead H4',
+  );
+  assert.ok(
+    !persistentStores.get('rune-app-v1').has(`https://gm.example.test/rune-app/${h4}/gm_web_bg.wasm`),
+    'Dead H4 pruned when no live tab uses it',
+  );
+  assert.ok(
+    persistentStores.get('rune-app-v1').has(`https://gm.example.test/rune-app/${h5}/gm_web_bg.wasm`),
+    'Active H5 retained',
+  );
 });
 
-test('Cache-poisoning guards reject non-200, opaque, Set-Cookie, private, no-store, and HTML', async () => {
+test('Closed or superseded tab finishing sync-rune-cache late cannot promote old bundle or evict current bundle', async () => {
+  const hA = 'aaaaaaaaaaaaaaaa';
+  const hB = 'bbbbbbbbbbbbbbbb';
+  let resolveSlowFetchA;
+  const slowFetchA = new Promise((resolve) => {
+    resolveSlowFetchA = resolve;
+  });
+
+  const sw = createSwHarness({
+    clientsList: [{ id: 'tab-A' }],
+    customFetch: async (url, makeResp) => {
+      if (url.includes(hA)) {
+        await slowFetchA;
+      }
+      return makeResp(url, `net:${url}`);
+    },
+  });
+
+  // Tab A starts warming bundle A, then closes before warming finishes.
+  const syncA = sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hA,
+      precacheUrls: [`/rune-app/${hA}/gm_web_bg.wasm`],
+      sharedUrls: [],
+      validSharedUrls: [],
+    },
+    { id: 'tab-A' },
+  );
+
+  // Tab A closes; Tab B opens and completes warming + committing bundle B.
+  sw.setClients([{ id: 'tab-B' }]);
+  await sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hB,
+      precacheUrls: [`/rune-app/${hB}/gm_web_bg.wasm`],
+      sharedUrls: [],
+      validSharedUrls: [],
+    },
+    { id: 'tab-B' },
+  );
+
+  // Now Tab A's delayed warming finishes and enters the commit queue.
+  resolveSlowFetchA();
+  await syncA;
+
+  const runeStore = sw.stores.get('rune-app-v1');
+  assert.ok(
+    runeStore.has(`https://gm.example.test/rune-app/${hB}/gm_web_bg.wasm`),
+    'Bundle B must stay cached after closed Tab A finishes warming late',
+  );
+  assert.ok(
+    !runeStore.has(`https://gm.example.test/rune-app/${hA}/gm_web_bg.wasm`),
+    'Closed Tab A stray warmed bytes must not linger or replace B',
+  );
+  const metaResp = runeStore.get('https://gm.example.test/__gm_sw_meta__/rune-state.json');
+  const meta = await metaResp.json();
+  assert.equal(meta.activeHash, hB, 'Active hash must remain B');
+
+  // Also test still-open superseded tab: Tab C (old bundle C) starts warming BEFORE Tab D (new D),
+  // stays open while Tab D commits D, then Tab C finishes warming late -> D stays activeHash & cached!
+  const hC = 'cccccccccccccccc';
+  const hD = 'dddddddddddddddd';
+  let resolveSlowFetchC;
+  const slowFetchC = new Promise((resolve) => {
+    resolveSlowFetchC = resolve;
+  });
+  const sw2 = createSwHarness({
+    clientsList: [{ id: 'tab-C' }, { id: 'tab-D' }],
+    customFetch: async (url, makeResp) => {
+      if (url.includes(hC)) await slowFetchC;
+      return makeResp(url, `net:${url}`);
+    },
+  });
+  const syncC = sw2.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hC,
+      precacheUrls: [`/rune-app/${hC}/gm_web_bg.wasm`],
+      sharedUrls: [],
+      validSharedUrls: [],
+    },
+    { id: 'tab-C' },
+  );
+  await sw2.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hD,
+      precacheUrls: [`/rune-app/${hD}/gm_web_bg.wasm`],
+      sharedUrls: [],
+      validSharedUrls: [],
+    },
+    { id: 'tab-D' },
+  );
+  resolveSlowFetchC();
+  await syncC;
+  const store2 = sw2.stores.get('rune-app-v1');
+  assert.ok(store2.has(`https://gm.example.test/rune-app/${hD}/gm_web_bg.wasm`), 'Newer D preserved');
+  assert.ok(store2.has(`https://gm.example.test/rune-app/${hC}/gm_web_bg.wasm`), 'Open Tab C preserved');
+  const meta2 = await store2.get('https://gm.example.test/__gm_sw_meta__/rune-state.json').json();
+  assert.equal(meta2.activeHash, hD, 'Superseded Tab C must not demote activeHash D');
+});
+
+test('Direct fetches of a new bundle never evict live tabs before sync-rune-cache completes', async () => {
+  const hA = '1111111111111111';
+  const hB = '2222222222222222';
+  const hC = '3333333333333333';
+  const sw = createSwHarness({ clientsList: [{ id: 'tab-A' }, { id: 'tab-B' }] });
+
+  await sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hA,
+      precacheUrls: [`/rune-app/${hA}/gm_web_bg.wasm`],
+      sharedUrls: [],
+      validSharedUrls: [],
+    },
+    { id: 'tab-A' },
+  );
+  await sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hB,
+      precacheUrls: [`/rune-app/${hB}/gm_web_bg.wasm`],
+      sharedUrls: [],
+      validSharedUrls: [],
+    },
+    { id: 'tab-B' },
+  );
+
+  // New deploy C begins fetching its JS/WASM while tabs A and B are open, before C boots/syncs.
+  await sw.dispatchFetch(`/rune-app/${hC}/gm_web.js`);
+  await sw.dispatchFetch(`/rune-app/${hC}/gm_web_bg.wasm`);
+
+  const runeStore = sw.stores.get('rune-app-v1');
+  assert.ok(
+    runeStore.has(`https://gm.example.test/rune-app/${hA}/gm_web_bg.wasm`),
+    'Direct fetch of C must NOT evict live tab A before C syncs',
+  );
+  assert.ok(
+    runeStore.has(`https://gm.example.test/rune-app/${hB}/gm_web_bg.wasm`),
+    'Direct fetch of C must NOT evict live tab B before C syncs',
+  );
+  assert.ok(
+    runeStore.has(`https://gm.example.test/rune-app/${hC}/gm_web_bg.wasm`),
+    'C is cached on miss',
+  );
+});
+
+test('Cache-poisoning guards require explicit public + immutable and reject private/no-store/no-cache/non-200/HTML', async () => {
   const cases = [
     { name: '404', opts: { status: 404 } },
     { name: '500', opts: { status: 500 } },
     { name: '206 partial', opts: { status: 206 } },
     { name: 'opaque', opts: { status: 200, type: 'opaque' } },
     { name: 'redirected', opts: { status: 200, redirected: true } },
-    { name: 'Set-Cookie', opts: { status: 200, headers: { 'Set-Cookie': 's=1; HttpOnly' } } },
     {
-      name: 'private',
+      name: 'missing public',
+      opts: { status: 200, headers: { 'Cache-Control': 'max-age=31536000, immutable' } },
+    },
+    {
+      name: 'missing immutable',
+      opts: { status: 200, headers: { 'Cache-Control': 'public, max-age=31536000' } },
+    },
+    {
+      name: 'private + immutable',
       opts: { status: 200, headers: { 'Cache-Control': 'private, max-age=31536000, immutable' } },
     },
     {
-      name: 'no-store',
-      opts: { status: 200, headers: { 'Cache-Control': 'no-store, immutable' } },
+      name: 'public + private + immutable',
+      opts: { status: 200, headers: { 'Cache-Control': 'public, private, immutable' } },
+    },
+    {
+      name: 'public + no-store + immutable',
+      opts: { status: 200, headers: { 'Cache-Control': 'public, no-store, immutable' } },
+    },
+    {
+      name: 'public + no-cache + immutable',
+      opts: { status: 200, headers: { 'Cache-Control': 'public, no-cache, immutable' } },
     },
     {
       name: 'no-cache fallback',
       opts: { status: 200, headers: { 'Cache-Control': 'public, no-cache' } },
     },
     {
-      name: 'CSRF HTML masquerading as immutable',
+      name: 'CSRF HTML masquerading as public immutable',
       opts: {
         status: 200,
         headers: {
@@ -909,4 +1104,153 @@ test('gm_web_bridge.js one-shot sessionStorage reload guard reloads once on mid-
   });
   assert.equal(offline.getReloadCount(), 0);
   assert.equal(offline.getFatalBanner().hidden, false);
+});
+
+function runBootGuardInSandbox({
+  bundleHash = 'deadbeef12345678',
+  online = true,
+  sessionStorageImpl = null,
+} = {}) {
+  const storageData = new Map();
+  const sessionStorage = sessionStorageImpl || {
+    getItem: (k) => (storageData.has(k) ? storageData.get(k) : null),
+    setItem: (k, v) => storageData.set(k, String(v)),
+    removeItem: (k) => storageData.delete(k),
+  };
+
+  let reloadCount = 0;
+  let errorListener = null;
+  const bootShell = {
+    hidden: false,
+    attrs: {},
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+  };
+  const banner = {
+    hidden: true,
+    children: [],
+    text: '',
+    set textContent(v) {
+      this.text = v;
+      this.children = [];
+    },
+    get textContent() {
+      return this.text;
+    },
+    appendChild(node) {
+      this.children.push(node);
+      this.text += node.textContent || '';
+    },
+  };
+
+  const win = {
+    location: {
+      origin: 'https://gm.example.test',
+      pathname: '/gm',
+      search: '?webgl2=1',
+      hash: '',
+      href: 'https://gm.example.test/gm?webgl2=1',
+      reload() {
+        reloadCount++;
+      },
+    },
+    sessionStorage,
+    addEventListener(type, fn, capture) {
+      if (type === 'error' && capture === true) errorListener = fn;
+    },
+  };
+
+  const sandbox = {
+    window: win,
+    URL,
+    navigator: { onLine: online },
+    document: {
+      querySelector: (sel) => {
+        if (sel === 'meta[name="gm-bundle-hash"]') return { content: bundleHash };
+        if (sel === 'meta[name="gm-wasm-js"]') return { content: `/rune-app/${bundleHash}/gm_web.js` };
+        return null;
+      },
+      getElementById: (id) => {
+        if (id === 'gm-boot-shell') return bootShell;
+        if (id === 'gm-fatal-banner') return banner;
+        return null;
+      },
+      createElement: (tag) => ({ tag, textContent: '', href: '' }),
+    },
+  };
+
+  vm.runInNewContext(bootGuardCode, sandbox);
+  assert.ok(errorListener, 'boot-guard.js must install capture-phase error listener');
+
+  return {
+    dispatchScriptError(src) {
+      errorListener({ target: { src } });
+    },
+    getReloadCount: () => reloadCount,
+    bootShell,
+    banner,
+    storageData,
+  };
+}
+
+test('boot-guard.js recovers when gm_web_bridge.js itself 404s, reloads at most once, and shares guard key with bridge', async () => {
+  const bundleHash = 'cafebabe12345678';
+  const sharedStorage = new Map();
+  const makeStorage = () => ({
+    getItem: (k) => (sharedStorage.has(k) ? sharedStorage.get(k) : null),
+    setItem: (k, v) => sharedStorage.set(k, String(v)),
+    removeItem: (k) => sharedStorage.delete(k),
+  });
+
+  // 1. First load error on versioned `gm_web_bridge.js` -> reloads ONCE and sets shared sessionStorage key.
+  const first = runBootGuardInSandbox({ bundleHash, sessionStorageImpl: makeStorage() });
+  first.dispatchScriptError(`https://gm.example.test/rune-app/${bundleHash}/gm_web_bridge.js`);
+  assert.equal(first.getReloadCount(), 1, 'First gm_web_bridge.js 404 must trigger one reload');
+  assert.equal(sharedStorage.get(`gm:bundle-reload:${bundleHash}`), '1');
+  assert.equal(first.banner.hidden, true);
+
+  // 2. Second load error on `gm_web_bridge.js` for same bundleHash -> refuses loop and shows recovery banner!
+  const second = runBootGuardInSandbox({ bundleHash, sessionStorageImpl: makeStorage() });
+  second.dispatchScriptError(`https://gm.example.test/rune-app/${bundleHash}/gm_web_bridge.js`);
+  assert.equal(second.getReloadCount(), 0, 'Repeat gm_web_bridge.js 404 must NOT loop');
+  assert.equal(second.bootShell.hidden, true, 'Boot shell hidden on unrecoverable failure');
+  assert.equal(second.banner.hidden, false, 'Fatal recovery banner shown');
+  assert.ok(second.banner.text.includes('Open classic HTML view'));
+
+  // 3. Cross-guard deduplication: if boot-guard.js already reloaded once for bundleHash,
+  //    a later WASM 404 in gm_web_bridge.js sees the same key and does NOT trigger a 2nd reload.
+  const bridgeAfterGuard = await runBridgeInSandbox({
+    bundleHash,
+    sessionStorageImpl: makeStorage(),
+    fetchImpl: async (url, _init, makeResp) => {
+      if (String(url).endsWith('.wasm')) {
+        return makeResp(url, 'Not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+      }
+      return makeResp(url, '{}', { headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.equal(bridgeAfterGuard.getReloadCount(), 0, 'Total reloads across boot-guard + bridge stay <= 1');
+  assert.equal(bridgeAfterGuard.getFatalBanner().hidden, false);
+
+  // 4. Offline or blocked sessionStorage refuses reload and shows recovery banner cleanly.
+  const offlineGuard = runBootGuardInSandbox({ bundleHash: '1234567890abcdef', online: false });
+  offlineGuard.dispatchScriptError('https://gm.example.test/rune-app/1234567890abcdef/gm_web_bridge.js');
+  assert.equal(offlineGuard.getReloadCount(), 0);
+  assert.equal(offlineGuard.banner.hidden, false);
+
+  const blockedStorageGuard = runBootGuardInSandbox({
+    bundleHash: 'fedcba0987654321',
+    sessionStorageImpl: {
+      getItem() {
+        throw new Error('SecurityError');
+      },
+      setItem() {
+        throw new Error('SecurityError');
+      },
+    },
+  });
+  blockedStorageGuard.dispatchScriptError('https://gm.example.test/rune-app/fedcba0987654321/gm_web_bridge.js');
+  assert.equal(blockedStorageGuard.getReloadCount(), 0);
+  assert.equal(blockedStorageGuard.banner.hidden, false);
 });

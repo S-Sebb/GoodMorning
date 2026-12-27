@@ -501,15 +501,15 @@ function runHarness(opts = {}) {
   assert.equal(r0.status, 200);
   assert.equal(broken.getFetchCount(), 1);
 
-  // 2. Out-of-order late response from older tab H1 must NEVER evict newer bundle H2;
-  //    loading H3 prunes H1 while retaining {H2, H3}; pre-existing disk hash H0 is pruned on H1.
+  // 2. Direct fetches cache-first without evicting existing live bundles;
+  //    completed `sync-rune-cache` performs pruning cleanly.
   const h = runHarness();
   const cacheMap = new Map();
   h.stores.set('rune-app-v1', cacheMap);
   cacheMap.set('https://gm.example.test/rune-app/0000000000000000/old.wasm', { status: 200 });
 
   await h.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
-  assert.ok(!cacheMap.has('https://gm.example.test/rune-app/0000000000000000/old.wasm'), 'H0 pruned');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/0000000000000000/old.wasm'), 'Direct fetch never evicts H0');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 cached');
 
   // Repeat H1 fetch is cache-first (no extra network fetch).
@@ -517,7 +517,7 @@ function runHarness(opts = {}) {
   await h.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
   assert.equal(h.getFetchCount(), beforeHit);
 
-  // New tab loads H2 -> keeps {H1, H2}.
+  // New tab fetches H2 -> both H1 and H2 remain cached.
   await h.dispatchFetch('/rune-app/2222222222222222/gm_web_bg.wasm');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'));
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'));
@@ -526,18 +526,23 @@ function runHarness(opts = {}) {
   await h.dispatchFetch('/rune-app/1111111111111111/media/late.png');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 preserved');
 
-  // Deploy 3 (H3) arrives -> prunes oldest H1, retains {H2, H3}.
+  // Deploy 3 (H3) fetch arrives -> direct fetch still does NOT evict H1 or H2 before sync.
   await h.dispatchFetch('/rune-app/3333333333333333/gm_web_bg.wasm');
-  assert.ok(!cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 pruned on H3');
-  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 retained');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 preserved on fetch');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 preserved on fetch');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/3333333333333333/gm_web_bg.wasm'), 'H3 cached');
 
-  // Redirected / non-immutable responses are never cached.
+  // Redirected / non-public / non-immutable responses are never cached.
   const redir = runHarness({
     customFetch: (url, makeResp) => makeResp('https://gm.example.test/login', 'login', { redirected: true }),
   });
   await redir.dispatchFetch('/rune-app/4444444444444444/gm_web_bg.wasm');
   assert.equal((redir.stores.get('rune-app-v1') || new Map()).size, 0);
+  const nonPublic = runHarness({
+    customFetch: (url, makeResp) => makeResp(url, 'wasm', { cc: 'max-age=31536000, immutable' }),
+  });
+  await nonPublic.dispatchFetch('/rune-app/4444444444444444/gm_web_bg.wasm');
+  assert.equal((nonPublic.stores.get('rune-app-v1') || new Map()).size, 0);
 })();
 """
         proc = subprocess.run(
@@ -664,21 +669,23 @@ function runHarness(opts = {}) {
 
     def test_gateway_logout_requires_valid_csrf_and_invalidates_session(self):
         self.permanent()
-        # Missing / invalid CSRF must be rejected.
-        status, _, _ = self.request(
+        # Missing / invalid CSRF must be rejected without Clear-Site-Data.
+        status, headers, _ = self.request(
             "/api/auth/logout",
             {},
             headers={"X-Briefing-CSRF": "wrong-token"},
         )
         self.assertEqual(status, 403)
+        self.assertIsNone(headers.get("Clear-Site-Data"))
         # Session is still valid.
         status, _, _ = self.request("/gm")
         self.assertEqual(status, 200)
 
-        # Valid CSRF logs out cleanly and clears session cookie.
+        # Valid CSRF logs out cleanly, clears session cookie, and clears HTTP disk cache only.
         status, headers, _ = self.request("/api/auth/logout", {})
         self.assertEqual(status, 200)
         self.assertIn("Max-Age=0", headers.get("Set-Cookie", ""))
+        self.assertEqual(headers.get("Clear-Site-Data"), '"cache"')
         # Old cookie is now rejected.
         status, headers, _ = self.request("/gm")
         self.assertEqual((status, headers["Location"]), (302, "/login"))
@@ -1440,6 +1447,14 @@ function runHarness(opts = {}) {
             f'<link rel="modulepreload" href="/rune-app/{self.bundle_hash}/gm_web_bridge.js" />',
             rendered,
         )
+        guard_pos = rendered.find('<script src="/rune-app/boot-guard.js"></script>')
+        bridge_pos = rendered.find(
+            f'<script type="module" src="/rune-app/{self.bundle_hash}/gm_web_bridge.js"></script>'
+        )
+        self.assertGreater(guard_pos, 0, "boot-guard.js script tag missing")
+        self.assertGreater(
+            bridge_pos, guard_pos, "boot-guard.js must precede gm_web_bridge.js"
+        )
         precache_m = re.search(
             r'<meta name="gm-precache-urls" content="([^"]+)"', rendered
         )
@@ -1466,12 +1481,27 @@ function runHarness(opts = {}) {
             asset_map["desk-secretary-day-animated.png"], f"/rune-app/{apng_rel}"
         )
 
-        # 3. Gateway serves `/rune-app/shared/<sha16>/...` directly with auth gate, immutable
-        #    headers, ETag/304, encoding negotiation, and strict path validation.
+        # 3. Gateway serves `/rune-app/shared/<sha16>/...` and `/rune-app/boot-guard.js` directly
+        #    with auth gate, immutable headers, ETag/304, encoding negotiation, strict validation,
+        #    and ZERO `Set-Cookie` headers on immutable routes.
         status, headers, _ = self.request(f"/rune-app/{eb_rel}")
+        self.assertEqual((status, headers["Location"]), (302, "/login"))
+        status, headers, _ = self.request("/rune-app/boot-guard.js")
         self.assertEqual((status, headers["Location"]), (302, "/login"))
 
         self.permanent()
+        status, headers, body = self.request("/rune-app/boot-guard.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertIn(b"gm:bundle-reload:", body)
+        guard_etag = headers["ETag"]
+        status, _, body = self.request(
+            "/rune-app/boot-guard.js", headers={"If-None-Match": guard_etag}
+        )
+        self.assertEqual((status, body), (304, b""))
+
         status, headers, body = self.request(
             f"/rune-app/{eb_rel}", headers={"Accept-Encoding": "gzip, br"}
         )
@@ -1481,6 +1511,7 @@ function runHarness(opts = {}) {
         self.assertEqual(
             headers["Cache-Control"], "public, max-age=31536000, immutable"
         )
+        self.assertIsNone(headers.get("Set-Cookie"))
         self.assertEqual(headers.get("Vary"), "Accept-Encoding")
         self.assertEqual(body, eb_file.read_bytes())
         eb_etag = headers["ETag"]
@@ -1488,6 +1519,19 @@ function runHarness(opts = {}) {
             f"/rune-app/{eb_rel}", headers={"If-None-Match": eb_etag}
         )
         self.assertEqual((status, body), (304, b""))
+
+        # Verify `/rune-app/<hash>/*` and `/assets/<sha64>/*` also emit explicit `public` + `immutable`
+        # and ZERO `Set-Cookie` headers on gateway.
+        for imm_url in (
+            f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm",
+            self.gateway.icons.urls["fonts/lora-italic.woff2"],
+        ):
+            st_i, hdr_i, _ = self.request(imm_url)
+            self.assertEqual(st_i, 200, imm_url)
+            self.assertEqual(
+                hdr_i["Cache-Control"], "public, max-age=31536000, immutable", imm_url
+            )
+            self.assertIsNone(hdr_i.get("Set-Cookie"), imm_url)
 
         status, headers, body = self.request(
             f"/rune-app/{css_rel}", headers={"Accept-Encoding": "gzip"}
@@ -1546,7 +1590,28 @@ function runHarness(opts = {}) {
                 resp.headers["Cache-Control"], "public, max-age=31536000, immutable"
             )
             self.assertIsNone(resp.headers.get("Content-Encoding"))
+            self.assertIsNone(resp.headers.get("Set-Cookie"))
             self.assertEqual(resp.read(), eb_file.read_bytes())
+        for imm_url in (
+            f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm",
+            app.resources.urls["fonts/lora-italic.woff2"],
+        ):
+            with urlopen(
+                Request(base + imm_url, headers={"Accept-Encoding": "gzip, br"})
+            ) as resp:
+                self.assertEqual(resp.status, 200, imm_url)
+                self.assertEqual(
+                    resp.headers["Cache-Control"],
+                    "public, max-age=31536000, immutable",
+                    imm_url,
+                )
+                self.assertIsNone(resp.headers.get("Set-Cookie"), imm_url)
+                self.assertGreater(len(resp.read()), 0, imm_url)
+        with urlopen(Request(base + "/rune-app/boot-guard.js")) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+            self.assertIsNone(resp.headers.get("Set-Cookie"))
+            self.assertIn(b"gm:bundle-reload:", resp.read())
         with self.assertRaises(HTTPError) as ctx:
             urlopen(base + "/rune-app/shared/0000000000000000/fonts/unknown.woff2")
         self.assertEqual(ctx.exception.code, 404)

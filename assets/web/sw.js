@@ -13,6 +13,8 @@ const STATIC_IMMUTABLE_RE = /^\/assets\/([0-9a-f]{64})\/.+$/;
 const RUNE_MAX_HASHES = 2;
 const STATIC_MAX_ASSETS = 160;
 let runePruneQueue = Promise.resolve();
+let syncSeqCounter = 0;
+let lastCommittedSyncSeq = 0;
 let refreshing = null;
 let again = false;
 let quiet = null;
@@ -67,8 +69,9 @@ function parseCacheControlTokens(headerValue) {
 }
 
 // Strict cache-poisoning guard for immutable caches (`rune-app-v1` and `static-assets-v1`):
-// accepts only same-origin 200 basic non-redirected responses with `immutable`, rejecting
-// `Set-Cookie`, `private`, `no-store`, and `text/html` (CSRF shell) payloads.
+// requires explicit `public` + `immutable` (note: browser Fetch filters `Set-Cookie` from JS,
+// so server/gateway invariants guarantee zero `Set-Cookie` on immutable routes) and rejects
+// `private`, `no-store`, `no-cache`, redirects, non-200, non-`basic`, and `text/html` payloads.
 function isCacheableImmutableResponse(requestUrl, response) {
   if (!response || !response.ok || response.status !== 200) return false;
   if (response.type !== 'basic' || response.redirected) return false;
@@ -82,10 +85,15 @@ function isCacheableImmutableResponse(requestUrl, response) {
   }
   const headers = response.headers;
   if (!headers || typeof headers.get !== 'function') return false;
-  if (headers.get('Set-Cookie')) return false;
   const ccTokens = parseCacheControlTokens(headers.get('Cache-Control'));
-  if (!ccTokens.includes('immutable')) return false;
-  if (ccTokens.includes('private') || ccTokens.includes('no-store')) return false;
+  if (!ccTokens.includes('public') || !ccTokens.includes('immutable')) return false;
+  if (
+    ccTokens.includes('private') ||
+    ccTokens.includes('no-store') ||
+    ccTokens.includes('no-cache')
+  ) {
+    return false;
+  }
   const contentType = (headers.get('Content-Type') || '').toLowerCase();
   if (contentType.includes('text/html')) return false;
   return true;
@@ -197,28 +205,6 @@ function enqueueRuneOp(fn) {
   return runePruneQueue;
 }
 
-// Restart-safe hash tracking on direct fetches: reads persisted metadata from `rune-app-v1`
-// so a late response from an older open tab after a Service Worker restart never evicts a
-// newer active bundle.
-function recordObservedBundleHash(runeCache, hash) {
-  return enqueueRuneOp(async () => {
-    try {
-      const meta = await readRuneMeta(runeCache);
-      if (meta.recentHashes.includes(hash)) return;
-      meta.recentHashes.push(hash);
-      while (meta.recentHashes.length > RUNE_MAX_HASHES) meta.recentHashes.shift();
-      if (meta.activeHash && meta.activeHash !== hash) {
-        meta.previousHash = meta.activeHash;
-      }
-      meta.activeHash = hash;
-      await writeRuneMeta(runeCache, meta);
-      await pruneRuneCacheKeys(runeCache, new Set(meta.recentHashes));
-    } catch {
-      // Cache Storage failure must never break asset loading or worker stability.
-    }
-  });
-}
-
 function normalizeSameOriginPath(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return null;
   try {
@@ -245,14 +231,18 @@ async function warmCacheUrl(cache, pathname) {
 }
 
 // Visit #1 warming and restart-safe multi-tab pruning triggered by `gm_web_bridge.js`.
-// Warms active bundle and shared/static assets FIRST, then prunes superseded hashes:
+// Warms active bundle and shared/static assets FIRST, then inside the serialized commit step:
+// - Discards closed/dead source tabs and superseded syncs so late warming never evicts a newer bundle.
 // - <= 1 open tab/client: immediately deletes all superseded `<bundle_hash>` entries.
-// - > 1 open tabs/clients: retains at most 1 prior `<bundle_hash>` so open tabs don't break.
+// - > 1 open tabs/clients: retains at most 1 prior `<bundle_hash>`, prioritizing actual live
+//   peer client hashes intersected with `clients.matchAll()`, so open tabs don't break.
 // - Unreferenced `/rune-app/shared/<sha16>/` entries are pruned only once all retained
 //   bundles have known shared sets so no active or retained tab loses a shared asset.
 async function syncRuneCache(message, sourceClient) {
   const bundleHash = typeof message?.bundleHash === 'string' ? message.bundleHash.trim() : '';
   if (!BUNDLE_HASH_RE.test(bundleHash)) return;
+  const startedSeq = ++syncSeqCounter;
+  const sourceId = sourceClient && typeof sourceClient.id === 'string' ? sourceClient.id : null;
 
   const bundleToWarm = new Set();
   const staticToWarm = new Set();
@@ -315,29 +305,74 @@ async function syncRuneCache(message, sourceClient) {
         openClients = [];
       }
       const liveIds = new Set(openClients.map(client => client && client.id).filter(Boolean));
+
+      // Guard 1: If the originating tab closed while warming, discard this stale sync so it
+      // can never promote its old bundle or evict a newer live bundle; clean up any stray
+      // bytes it warmed outside the currently committed `recentHashes`.
+      if (sourceId && !liveIds.has(sourceId)) {
+        if (meta.recentHashes.length > 0) {
+          await pruneRuneCacheKeys(runeCache, new Set(meta.recentHashes));
+        }
+        return;
+      }
+
       const nextClientHashes = {};
       for (const [cid, h] of Object.entries(meta.clientHashes)) {
         if (liveIds.has(cid)) nextClientHashes[cid] = h;
       }
-      const sourceId = sourceClient && typeof sourceClient.id === 'string' ? sourceClient.id : null;
       if (sourceId) nextClientHashes[sourceId] = bundleHash;
       meta.clientHashes = nextClientHashes;
+
+      const recordSharedForHash = targetHash => {
+        if (hasExplicitValidShared) {
+          meta.sharedByHash[targetHash] = [...validSharedPaths];
+        } else if (validSharedPaths.size > 0) {
+          meta.sharedByHash[targetHash] = [
+            ...new Set([...(meta.sharedByHash[targetHash] || []), ...validSharedPaths]),
+          ];
+        }
+      };
+
+      // Guard 2: If a newer sync already committed while this still-open tab was warming,
+      // never demote or evict `meta.activeHash`; just record this live tab's hash and shared set.
+      if (startedSeq < lastCommittedSyncSeq && meta.activeHash) {
+        recordSharedForHash(bundleHash);
+        if (bundleHash !== meta.activeHash && openClients.length > 1) {
+          meta.previousHash = bundleHash;
+          meta.recentHashes = [bundleHash, meta.activeHash];
+        }
+        await writeRuneMeta(runeCache, meta);
+        return;
+      }
+
+      lastCommittedSyncSeq = startedSeq;
 
       const keepHashes = new Set([bundleHash]);
       let retainedPrior = null;
       if (openClients.length > 1) {
-        // Prefer the immediately preceding active hash so upgrades prune older deploys first;
-        // if this sync repeats the already-active hash, retain a live peer client's prior hash.
-        if (meta.activeHash && meta.activeHash !== bundleHash) {
-          retainedPrior = meta.activeHash;
-        }
-        if (!retainedPrior) {
-          const peerHashes = Object.entries(nextClientHashes)
+        // Prioritize actual live peer client hashes intersected with `clients.matchAll()`
+        // so an open older tab is never evicted in favor of an already-closed tab's hash.
+        const peerHashes = [...new Set(
+          Object.entries(nextClientHashes)
             .filter(([cid, h]) => cid !== sourceId && h !== bundleHash && BUNDLE_HASH_RE.test(h))
-            .map(([, h]) => h);
-          if (peerHashes.length > 0) {
-            retainedPrior = peerHashes[peerHashes.length - 1];
+            .map(([, h]) => h),
+        )];
+        if (peerHashes.length > 0) {
+          if (meta.activeHash && peerHashes.includes(meta.activeHash)) {
+            retainedPrior = meta.activeHash;
+          } else {
+            for (let i = meta.recentHashes.length - 1; i >= 0; i--) {
+              if (peerHashes.includes(meta.recentHashes[i])) {
+                retainedPrior = meta.recentHashes[i];
+                break;
+              }
+            }
+            if (!retainedPrior) retainedPrior = peerHashes[peerHashes.length - 1];
           }
+        }
+        // Fallback only when another open window has not reported its client hash yet.
+        if (!retainedPrior && meta.activeHash && meta.activeHash !== bundleHash) {
+          retainedPrior = meta.activeHash;
         }
         if (!retainedPrior && meta.previousHash && meta.previousHash !== bundleHash) {
           retainedPrior = meta.previousHash;
@@ -357,13 +392,7 @@ async function syncRuneCache(message, sourceClient) {
       meta.previousHash = retainedPrior;
       meta.recentHashes = retainedPrior ? [retainedPrior, bundleHash] : [bundleHash];
 
-      if (hasExplicitValidShared) {
-        meta.sharedByHash[bundleHash] = [...validSharedPaths];
-      } else if (validSharedPaths.size > 0) {
-        meta.sharedByHash[bundleHash] = [
-          ...new Set([...(meta.sharedByHash[bundleHash] || []), ...validSharedPaths]),
-        ];
-      }
+      recordSharedForHash(bundleHash);
       for (const h of Object.keys(meta.sharedByHash)) {
         if (!keepHashes.has(h)) delete meta.sharedByHash[h];
       }
@@ -391,17 +420,17 @@ async function syncRuneCache(message, sourceClient) {
   });
 }
 
-async function immutableAsset(request, cacheName, bundleHash, event) {
+// Cache-first storage for immutable bundle and shared/static assets. Direct fetches NEVER
+// evict existing bundles so loading a new deploy in another tab cannot break live tabs before
+// `sync-rune-cache` completes.
+async function immutableAsset(request, cacheName, _bundleHash, event) {
   const url = new URL(request.url);
   const cacheKey = url.origin + url.pathname;
   let cache = null;
   try {
     cache = await caches.open(cacheName);
     const hit = await cache.match(cacheKey, {ignoreVary: true});
-    if (hit) {
-      if (bundleHash) event.waitUntil(recordObservedBundleHash(cache, bundleHash));
-      return hit;
-    }
+    if (hit) return hit;
   } catch {
     cache = null;
   }
@@ -424,9 +453,7 @@ async function immutableAsset(request, cacheName, bundleHash, event) {
     event.waitUntil((async () => {
       try {
         await cache.put(cacheKey, copy);
-        if (bundleHash) {
-          await recordObservedBundleHash(cache, bundleHash);
-        } else if (STATIC_IMMUTABLE_RE.test(url.pathname)) {
+        if (STATIC_IMMUTABLE_RE.test(url.pathname)) {
           await boundStaticAssetsCache(cache);
         }
       } catch {

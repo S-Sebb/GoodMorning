@@ -151,7 +151,9 @@ class GatewayActivityTests(unittest.TestCase):
         ):
             status, headers, raw = self.fixture.request("/api/activity")
             self.assertEqual(status, 200)
-            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(headers["Cache-Control"], "private, no-cache")
+            self.assertIn("Cookie", headers.get("Vary", ""))
+            self.assertTrue(headers.get("ETag", "").startswith('W/"'))
             self.assertEqual(
                 json.loads(raw),
                 {
