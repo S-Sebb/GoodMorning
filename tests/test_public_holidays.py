@@ -283,6 +283,36 @@ class DisplayTests(unittest.TestCase):
             block[1][0][2:5], ["2026-10-01", "Public holiday", "National Day"]
         )
 
+    def test_routing_prepare_handles_partial_calendar_failure_after_appointments_loaded(
+        self,
+    ):
+        import sqlite3
+        from unittest.mock import patch
+
+        initialize(self.root)
+        cal = CalendarStore(str(self.root / "calendar.sqlite"))
+        try:
+            cal.add(
+                {
+                    "subject": "Morning sync",
+                    "start": "2026-10-01T09:00:00+08:00",
+                    "end": "2026-10-01T10:00:00+08:00",
+                }
+            )
+        finally:
+            cal.close()
+        with patch.object(
+            CalendarStore,
+            "changes",
+            side_effect=sqlite3.DatabaseError("corrupt changes table"),
+        ):
+            prepared = routing.prepare(self.root, "2026-10-01", "gm")
+        subjects = [row[4] for row in prepared["blocks"]["schedule"][1]]
+        self.assertIn("Morning sync", subjects)
+        self.assertTrue(
+            any("Calendar unavailable" in w for w in prepared["schedule"]["warnings"])
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,26 @@ if (logout) logout.addEventListener('click', async () => {
       body:'{}',cache:'no-store',credentials:'same-origin'
     });
     if (response.ok) {
+      // Tell the active service worker to bump its generation and forget offline copies
+      // so an in-flight refresh can never recreate them, then clear caches directly too.
+      try {
+        const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+        const worker = navigator.serviceWorker?.controller || reg?.active;
+        if (worker) {
+          await new Promise(resolve => {
+            const done = setTimeout(resolve, 500);
+            try {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = () => { clearTimeout(done); resolve(); };
+              worker.postMessage({type: 'forget-offline'}, [channel.port2]);
+            } catch {
+              clearTimeout(done);
+              try { worker.postMessage({type: 'forget-offline'}); } catch {}
+              resolve();
+            }
+          });
+        }
+      } catch { /* No active service worker; fall through to direct cache cleanup. */ }
       // This account's offline briefings leave the device with it (sw.js).
       try {
         for (const name of await caches.keys()) if (name.startsWith('offline-')) await caches.delete(name);

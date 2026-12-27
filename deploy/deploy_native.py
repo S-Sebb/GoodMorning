@@ -303,6 +303,7 @@ def stage(archive, name):
         tempfile.mkdtemp(prefix=f".{release.name}.staging-", dir=release.parent)
     )
     marker_tmp = None
+    promoted = False
     try:
         staging.chmod(0o755)
         with tarfile.open(archive) as source:
@@ -358,9 +359,12 @@ def stage(archive, name):
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(marker_payload)
         staging.rename(release)
+        promoted = True
         os.replace(marker_tmp, marker)
         marker_tmp = None
     except Exception:
+        if promoted and release.exists():
+            shutil.rmtree(release, ignore_errors=True)
         shutil.rmtree(staging, ignore_errors=True)
         if marker_tmp is not None and marker_tmp.exists():
             marker_tmp.unlink(missing_ok=True)

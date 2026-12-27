@@ -28,6 +28,13 @@ self.addEventListener('activate', event => event.waitUntil(Promise.all([self.cli
 // Rune web pages send `sync-rune-cache` after boot/handover to warm Visit #1 and prune old bundles.
 self.addEventListener('message', event => {
   if (event.data?.type === 'refresh-offline') event.waitUntil(updateWhenQuiet());
+  else if (event.data?.type === 'forget-offline') {
+    event.waitUntil(
+      forgetAll().finally(() => {
+        try { event.ports?.[0]?.postMessage({ok: true}); } catch {}
+      })
+    );
+  }
   else if (event.data?.type === 'sync-rune-cache') event.waitUntil(syncRuneCache(event.data, event.source));
 });
 
@@ -527,6 +534,13 @@ async function kept() {
 
 function forgetAll() {
   generation++;
+  again = false;
+  if (quiet) {
+    clearTimeout(quiet.timer);
+    const waiting = quiet;
+    quiet = null;
+    waiting.done();
+  }
   return forget();
 }
 

@@ -1110,6 +1110,119 @@ class HTTPTests(HTTPFixture):
         self.assertIn("job", regen)
         self.assertEqual(lock_available, [True])
 
+    def test_competing_recover_and_reply_prevent_double_dispatch(self):
+        import threading
+
+        from goodmorning.briefings import briefing_preflight
+
+        chamber = FakeChamber()
+        app = BrowserApp(self.root, chamber, preflight=True)
+        existing_id = "4" * 32
+        app.jobs[self.date + ".gm"] = {
+            "id": existing_id,
+            "date": self.date,
+            "kind": "gm",
+            "state": "stopped",
+            "session": "ses_existing",
+            "language": "en",
+            "model": "default",
+            "created": 1.0,
+        }
+        app.save_jobs()
+
+        entered = threading.Event()
+        release = threading.Event()
+        dispatched = []
+
+        def slow_control(action, **params):
+            if action == "session.status":
+                entered.set()
+                release.wait(timeout=5)
+                return {"sessionStatus": {"type": "idle"}}
+            return chamber.control(action, **params)
+
+        def fake_continue(live, previous, question=None):
+            dispatched.append(live.get("recovery_request"))
+            with app.lock:
+                live["state"] = "running"
+                app.save_jobs()
+
+        second_error = []
+
+        def competing_recover():
+            entered.wait(timeout=5)
+            try:
+                app.recover(existing_id, {"id": "6" * 32})
+            except ValueError as err:
+                second_error.append(str(err))
+            finally:
+                release.set()
+
+        # 1. Two competing recover() calls with different IDs must never double-dispatch.
+        competitor = threading.Thread(target=competing_recover)
+        competitor.start()
+        with (
+            patch.object(chamber, "pending", return_value=([], [])),
+            patch.object(chamber, "control", side_effect=slow_control),
+            patch.object(app, "continue_session", side_effect=fake_continue),
+        ):
+            res = app.recover(existing_id, {"id": "5" * 32})
+        competitor.join(timeout=5)
+        self.assertEqual(res, {"job": existing_id})
+        self.assertEqual(len(second_error), 1)
+        self.assertIn("may still be running", second_error[0])
+        # Wait briefly for continue_session thread to record its single dispatch.
+        deadline = threading.Event()
+        for _ in range(50):
+            if dispatched:
+                break
+            deadline.wait(0.02)
+        self.assertEqual(dispatched, ["5" * 32])
+
+        # 2. Competing reply() vs preflight recover() must refuse reply() while recover() holds transitioning/preparing.
+        preflight_id = "7" * 32
+        app.jobs[self.date + ".gm"] = {
+            "id": preflight_id,
+            "date": self.date,
+            "kind": "gm",
+            "state": "preflight",
+            "session": None,
+            "language": "en",
+            "model": "default",
+            "created": 1.0,
+        }
+        app.save_jobs()
+        (app.job_dir / (preflight_id + ".context.json")).write_text(
+            json.dumps({"awaiting": True, "form": {"id": "frm_pre"}}),
+            encoding="utf-8",
+        )
+        entered.clear()
+        release.clear()
+        reply_error = []
+
+        def slow_init(runtime, job, previous=None):
+            entered.set()
+            release.wait(timeout=5)
+            return {"awaiting": True, "form": {"id": "frm_pre_2"}}
+
+        def competing_reply():
+            entered.wait(timeout=5)
+            try:
+                app.reply(preflight_id, "form", "frm_pre", {"answer": {}})
+            except ValueError as err:
+                reply_error.append(str(err))
+            finally:
+                release.set()
+
+        r_thread = threading.Thread(target=competing_reply)
+        r_thread.start()
+        with patch.object(briefing_preflight, "initialize", side_effect=slow_init):
+            app.recover(preflight_id, {"id": "8" * 32})
+        r_thread.join(timeout=5)
+        self.assertEqual(len(reply_error), 1)
+        self.assertIn("feedback form changed", reply_error[0])
+        self.assertEqual(app.jobs[self.date + ".gm"]["state"], "preflight")
+
 
 if __name__ == "__main__":
     if "--serve-fixture" in sys.argv:

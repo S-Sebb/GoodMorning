@@ -304,6 +304,46 @@ class DeployHelperTests(unittest.TestCase):
                     (suite, node_calls[0]),
                 )
 
+            # 3. Failed marker os.replace must roll back the newly promoted release so retry succeeds.
+            retry_name = "20261016-ship-3a5b299"
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stderr="Ran 42 tests in 1.0s\nOK\n", stdout=""
+                    ),
+                ),
+                patch.object(helper, "command", side_effect=fake_command),
+                patch.object(helper, "require_schema"),
+                patch.object(
+                    helper.os, "replace", side_effect=OSError("disk full on marker")
+                ),
+                self.assertRaisesRegex(OSError, "disk full"),
+            ):
+                helper.stage(archive, retry_name)
+            self.assertFalse((releases / retry_name).exists())
+            self.assertFalse((accounts / (retry_name + "-staged.json")).exists())
+
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stderr="Ran 42 tests in 1.0s\nOK\n", stdout=""
+                    ),
+                ),
+                patch.object(helper, "command", side_effect=fake_command),
+                patch.object(helper, "require_schema"),
+            ):
+                helper.stage(archive, retry_name)
+            self.assertTrue((releases / retry_name).is_dir())
+            self.assertTrue((accounts / (retry_name + "-staged.json")).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

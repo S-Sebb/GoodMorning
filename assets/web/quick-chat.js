@@ -276,8 +276,8 @@
       const result = await api(`/api/chats/${current}${full ? '' : '/status'}`);
       if (version !== revision) return;
       const wasActive = ['starting', 'running', 'queued'].includes(state);
-      if (state === 'unavailable') errorBox.textContent = '';
-      unavailableRetries = 0;
+      if (state === 'unavailable' && result.state !== 'unavailable') errorBox.textContent = '';
+      if (result.state !== 'unavailable') unavailableRetries = 0;
       mode = result.mode; state = result.state; statusLabel = result.label; permissionsPending = Boolean(result.permissions?.length);
       if (typeof result.secretary_name === 'string' && result.secretary_name) secretaryName = result.secretary_name;
       if (result.reservation_required === false) {

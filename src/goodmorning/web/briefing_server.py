@@ -365,6 +365,8 @@ class BrowserApp:
         )
         # Jobs whose preflight runs in a background thread; nothing is sent yet.
         self.preparing = set()
+        # (date.kind) keys with an in-flight recover() or regenerate() across unlocked work.
+        self.transitioning = set()
         from goodmorning.briefings.briefing_job import context_path
         from goodmorning.briefings.briefing_stream import bounded_json
 
@@ -1291,127 +1293,144 @@ class BrowserApp:
                 return {"job": previous["id"]}
             if body["previous"] != (previous["id"] if previous else None):
                 raise ValueError("This briefing changed; refresh before regenerating")
-            if previous and (
-                previous["state"] in ("starting", "uncertain")
-                or previous["id"] in self.preparing
+            if key in self.transitioning or (
+                previous
+                and (
+                    previous["state"] in ("starting", "uncertain")
+                    or previous["id"] in self.preparing
+                )
             ):
                 raise ValueError(
                     "A request may still be running. Ask your administrator to check it before regenerating."
                 )
+            self.transitioning.add(key)
             prev_copy = dict(previous) if previous else None
             language = ui.current()
             model = site_models.current()
 
-        with ExitStack() as locks:
-            baseline, raw = snapshot(self.runtime, date, kind)
-            if not prev_copy and raw is None and not baseline["run"]["ran"]:
-                raise ValueError("Prepare a briefing before regenerating it")
-            if prev_copy:
-                locks.enter_context(
-                    runtime_lock(self.job_dir, prev_copy["id"] + ".workflow.lock")
-                )
-                locks.enter_context(
-                    runtime_lock(self.job_dir, prev_copy["id"] + ".preview.lock")
-                )
-            session = (
-                prev_copy.get("session") if prev_copy else baseline["run"]["session"]
-            )
-            if session:
-                forms, permissions = self.chamber.pending(session)
-                # A complete job's session may still be tidying memory and replying; a replacement writes no memory, so it need not wait.
-                busy = (
-                    not (prev_copy and prev_copy["state"] == "complete")
-                    and self.chamber.control("session.status", sessionId=session)[
-                        "sessionStatus"
-                    ]["type"]
-                    != "idle"
-                )
-                if forms or permissions or busy:
-                    raise ValueError(
-                        "Finish or stop the existing session and resolve pending inputs before regenerating"
+        try:
+            with ExitStack() as locks:
+                baseline, raw = snapshot(self.runtime, date, kind)
+                if not prev_copy and raw is None and not baseline["run"]["ran"]:
+                    raise ValueError("Prepare a briefing before regenerating it")
+                if prev_copy:
+                    locks.enter_context(
+                        runtime_lock(self.job_dir, prev_copy["id"] + ".workflow.lock")
                     )
-            context = None
-            if prev_copy:
-                target = context_path(self.runtime, prev_copy["id"])
-                context = bounded_json(target, 300_000) if target.exists() else None
-                if (
-                    context
-                    and context.get("awaiting")
-                    and context.get("browser_answer") is not None
-                    and has_committed_feedback(self.runtime, prev_copy, context)
-                ):
-                    context = answer(self.runtime, prev_copy, context["browser_answer"])
-            locks.enter_context(runtime_lock(self.runtime, ".state.lock"))
-            baseline, raw = snapshot(self.runtime, date, kind)
-            job = {
-                "id": secrets.token_hex(16),
-                "date": date,
-                "kind": kind,
-                "state": "preflight",
-                "language": language,
-                "model": model,
-                "created": time.time(),
-                "replacement": baseline,
-                "regeneration_request": body["id"],
-            }
-            # Replacing presentation must not change a reminder's original trigger.
-            job["generation_started_at"] = (
-                prev_copy.get("generation_started_at") if prev_copy else None
-            )
-            try:
-                context = initialize(self.runtime, job, previous=context)
-            except Exception as error:  # noqa: BLE001
-                logging.getLogger(__name__).warning(
-                    "briefing_regeneration_preflight_failed (%s)", type(error).__name__
+                    locks.enter_context(
+                        runtime_lock(self.job_dir, prev_copy["id"] + ".preview.lock")
+                    )
+                session = (
+                    prev_copy.get("session")
+                    if prev_copy
+                    else baseline["run"]["session"]
                 )
-                # No replacement owner or model dispatch has been committed.
-                raise ValueError(
-                    "Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
-                ) from None
+                if session:
+                    forms, permissions = self.chamber.pending(session)
+                    # A complete job's session may still be tidying memory and replying; a replacement writes no memory, so it need not wait.
+                    busy = (
+                        not (prev_copy and prev_copy["state"] == "complete")
+                        and self.chamber.control("session.status", sessionId=session)[
+                            "sessionStatus"
+                        ]["type"]
+                        != "idle"
+                    )
+                    if forms or permissions or busy:
+                        raise ValueError(
+                            "Finish or stop the existing session and resolve pending inputs before regenerating"
+                        )
+                context = None
+                if prev_copy:
+                    target = context_path(self.runtime, prev_copy["id"])
+                    context = bounded_json(target, 300_000) if target.exists() else None
+                    if (
+                        context
+                        and context.get("awaiting")
+                        and context.get("browser_answer") is not None
+                        and has_committed_feedback(self.runtime, prev_copy, context)
+                    ):
+                        context = answer(
+                            self.runtime, prev_copy, context["browser_answer"]
+                        )
+                locks.enter_context(runtime_lock(self.runtime, ".state.lock"))
+                baseline, raw = snapshot(self.runtime, date, kind)
+                job = {
+                    "id": secrets.token_hex(16),
+                    "date": date,
+                    "kind": kind,
+                    "state": "preflight",
+                    "language": language,
+                    "model": model,
+                    "created": time.time(),
+                    "replacement": baseline,
+                    "regeneration_request": body["id"],
+                }
+                # Replacing presentation must not change a reminder's original trigger.
+                job["generation_started_at"] = (
+                    prev_copy.get("generation_started_at") if prev_copy else None
+                )
+                try:
+                    context = initialize(self.runtime, job, previous=context)
+                except Exception as error:  # noqa: BLE001
+                    logging.getLogger(__name__).warning(
+                        "briefing_regeneration_preflight_failed (%s)",
+                        type(error).__name__,
+                    )
+                    # No replacement owner or model dispatch has been committed.
+                    raise ValueError(
+                        "Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
+                    ) from None
+                with self.lock:
+                    current = self.jobs.get(key)
+                    if current and current.get("regeneration_request") == body["id"]:
+                        return {"job": current["id"]}
+                    if body["previous"] != (current["id"] if current else None):
+                        raise ValueError(
+                            "This briefing changed; refresh before regenerating"
+                        )
+                    if current and (
+                        current["state"] in ("starting", "uncertain")
+                        or current["id"] in self.preparing
+                    ):
+                        raise ValueError(
+                            "A request may still be running. Ask your administrator to check it before regenerating."
+                        )
+                    if (
+                        current
+                        and prev_copy
+                        and (
+                            current["state"] != prev_copy["state"]
+                            or current.get("session") != prev_copy.get("session")
+                            or current.get("preflight_revision", 0)
+                            != prev_copy.get("preflight_revision", 0)
+                            or current.get("recovery_request")
+                            != prev_copy.get("recovery_request")
+                        )
+                    ):
+                        raise ValueError(
+                            "This briefing changed; refresh before regenerating"
+                        )
+                    if raw is not None:
+                        atomic_text(
+                            self.job_dir / (job["id"] + ".previous.json"),
+                            raw.decode("utf-8"),
+                        )
+                    if current:
+                        self.jobs[key + "." + current["id"]] = {
+                            **current,
+                            "state": "superseded",
+                        }
+                    job["state"] = "preflight" if context["awaiting"] else "starting"
+                    self.jobs[key] = job
+                    self.save_jobs()  # Commit the new owner before any dispatch; old helpers now refuse writes.
+                    if job["state"] == "starting":
+                        threading.Thread(
+                            target=self.dispatch, args=(job,), daemon=True
+                        ).start()
+                    return {"job": job["id"]}
+        finally:
             with self.lock:
-                current = self.jobs.get(key)
-                if current and current.get("regeneration_request") == body["id"]:
-                    return {"job": current["id"]}
-                if body["previous"] != (current["id"] if current else None):
-                    raise ValueError(
-                        "This briefing changed; refresh before regenerating"
-                    )
-                if current and (
-                    current["state"] in ("starting", "uncertain")
-                    or current["id"] in self.preparing
-                ):
-                    raise ValueError(
-                        "A request may still be running. Ask your administrator to check it before regenerating."
-                    )
-                if (
-                    current
-                    and prev_copy
-                    and (
-                        current["state"] != prev_copy["state"]
-                        or current.get("session") != prev_copy.get("session")
-                    )
-                ):
-                    raise ValueError(
-                        "This briefing changed; refresh before regenerating"
-                    )
-                if raw is not None:
-                    atomic_text(
-                        self.job_dir / (job["id"] + ".previous.json"),
-                        raw.decode("utf-8"),
-                    )
-                if current:
-                    self.jobs[key + "." + current["id"]] = {
-                        **current,
-                        "state": "superseded",
-                    }
-                job["state"] = "preflight" if context["awaiting"] else "starting"
-                self.jobs[key] = job
-                self.save_jobs()  # Commit the new owner before any dispatch; old helpers now refuse writes.
-                if job["state"] == "starting":
-                    threading.Thread(
-                        target=self.dispatch, args=(job,), daemon=True
-                    ).start()
-                return {"job": job["id"]}
+                self.transitioning.discard(key)
 
     def recover(self, identifier, body):
         """Explicit recovery only: refresh undispatched feedback or resume a known idle session."""
@@ -1430,16 +1449,21 @@ class BrowserApp:
                 return {"job": identifier}
             if not self.preflight or not self.chamber or job["date"] != self.today():
                 raise ValueError("Only today’s connected workflow can be recovered")
+            key = job["date"] + "." + job["kind"]
             if (
                 job["state"] in ("starting", "uncertain", "complete")
                 or identifier in self.preparing
+                or key in self.transitioning
             ):
                 raise ValueError(
                     "A request may still be running. Ask your administrator to check it; it won’t be sent again."
                 )
-            key = job["date"] + "." + job["kind"]
+            self.transitioning.add(key)
             session = job.get("session")
-            preflight_recovery = not session and job["state"] in (
+            expected_state = job["state"]
+            expected_rev = job.get("preflight_revision", 0)
+            expected_recovery = job.get("recovery_request")
+            preflight_recovery = not session and expected_state in (
                 "preflight",
                 "stopped",
             )
@@ -1448,16 +1472,16 @@ class BrowserApp:
                 self.preparing.add(identifier)
                 live_copy = dict(self.jobs[key])
 
-        if preflight_recovery:
-            from goodmorning.briefings.briefing_job import context_path
-            from goodmorning.briefings.briefing_preflight import (
-                answer,
-                has_committed_feedback,
-                initialize,
-            )
-            from goodmorning.briefings.briefing_stream import bounded_json
+        try:
+            if preflight_recovery:
+                from goodmorning.briefings.briefing_job import context_path
+                from goodmorning.briefings.briefing_preflight import (
+                    answer,
+                    has_committed_feedback,
+                    initialize,
+                )
+                from goodmorning.briefings.briefing_stream import bounded_json
 
-            try:
                 target = context_path(self.runtime, identifier)
                 context = bounded_json(target, 300_000) if target.exists() else None
                 preflight_failed = False
@@ -1495,8 +1519,19 @@ class BrowserApp:
                             raise ValueError(
                                 "This browser job was replaced; refresh the briefing"
                             )
+                        if (
+                            live["state"] != expected_state
+                            or live.get("session")
+                            or live.get("preflight_revision", 0) != expected_rev
+                            or live.get("recovery_request") != expected_recovery
+                        ):
+                            raise ValueError(
+                                "A request may still be running. Ask your administrator to check it; it won’t be sent again."
+                            )
                         live.update(preflight_revision=revision, state="preflight")
                         self.save_jobs()
+                        expected_state = "preflight"
+                        expected_rev = revision
                     try:
                         context = initialize(self.runtime, live_copy)
                     except Exception as error:  # noqa: BLE001
@@ -1516,6 +1551,15 @@ class BrowserApp:
                         raise ValueError(
                             "This browser job was replaced; refresh the briefing"
                         )
+                    if (
+                        live["state"] != expected_state
+                        or live.get("session")
+                        or live.get("preflight_revision", 0) != expected_rev
+                        or live.get("recovery_request") != expected_recovery
+                    ):
+                        raise ValueError(
+                            "A request may still be running. Ask your administrator to check it; it won’t be sent again."
+                        )
                     if preflight_failed:
                         live.update(state="stopped", recovery_request=body["id"])
                         self.save_jobs()
@@ -1530,52 +1574,58 @@ class BrowserApp:
                             target=self.dispatch, args=(live,), daemon=True
                         ).start()
                     return {"job": identifier}
-            finally:
-                with self.lock:
-                    self.preparing.discard(identifier)
 
-        status = self.status(identifier)
-        if session and status["state"] == "stopped":
-            forms, permissions = self.chamber.pending(session)
-            if (
-                forms
-                or permissions
-                or self.chamber.control("session.status", sessionId=session)[
-                    "sessionStatus"
-                ]["type"]
-                != "idle"
-            ):
-                raise ValueError(
-                    "The existing session must be idle with no pending inputs"
-                )
+            status = self.status(identifier)
+            if session and status["state"] == "stopped":
+                forms, permissions = self.chamber.pending(session)
+                if (
+                    forms
+                    or permissions
+                    or self.chamber.control("session.status", sessionId=session)[
+                        "sessionStatus"
+                    ]["type"]
+                    != "idle"
+                ):
+                    raise ValueError(
+                        "The existing session must be idle with no pending inputs"
+                    )
+                with self.lock:
+                    live = self.jobs.get(key)
+                    if (
+                        not live
+                        or live["id"] != identifier
+                        or live["state"] == "superseded"
+                    ):
+                        raise ValueError(
+                            "This browser job was replaced; refresh the briefing"
+                        )
+                    if live.get("recovery_request") == body["id"]:
+                        return {"job": identifier}
+                    if (
+                        live["state"] != expected_state
+                        or live["state"] in ("starting", "uncertain", "complete")
+                        or identifier in self.preparing
+                        or live.get("session") != session
+                        or live.get("recovery_request") != expected_recovery
+                    ):
+                        raise ValueError(
+                            "A request may still be running. Ask your administrator to check it; it won’t be sent again."
+                        )
+                    previous = live["state"]
+                    live.update(state="starting", recovery_request=body["id"])
+                    self.save_jobs()  # Record intent before sending to the existing session.
+                    threading.Thread(
+                        target=self.continue_session,
+                        args=(live, previous),
+                        daemon=True,
+                    ).start()
+                return {"job": identifier}
+            raise ValueError("This job does not need recovery")
+        finally:
             with self.lock:
-                live = self.jobs.get(key)
-                if (
-                    not live
-                    or live["id"] != identifier
-                    or live["state"] == "superseded"
-                ):
-                    raise ValueError(
-                        "This browser job was replaced; refresh the briefing"
-                    )
-                if live.get("recovery_request") == body["id"]:
-                    return {"job": identifier}
-                if (
-                    live["state"] in ("starting", "uncertain", "complete")
-                    or identifier in self.preparing
-                    or live.get("session") != session
-                ):
-                    raise ValueError(
-                        "A request may still be running. Ask your administrator to check it; it won’t be sent again."
-                    )
-                previous = live["state"]
-                live.update(state="starting", recovery_request=body["id"])
-                self.save_jobs()  # Record intent before sending to the existing session.
-                threading.Thread(
-                    target=self.continue_session, args=(live, previous), daemon=True
-                ).start()
-            return {"job": identifier}
-        raise ValueError("This job does not need recovery")
+                self.transitioning.discard(key)
+                if preflight_recovery:
+                    self.preparing.discard(identifier)
 
     def park(self, identifier, session, forms):
         """Saves a briefing session's open questions, then closes them in the engine, as Chats.park
@@ -2097,8 +2147,9 @@ class BrowserApp:
         job = self.job(identifier)
         if job["state"] == "superseded":
             raise ValueError("This browser job was replaced; refresh the briefing")
+        key = job["date"] + "." + job["kind"]
         if job["state"] == "preflight" and category == "form":
-            if identifier in self.preparing:
+            if identifier in self.preparing or key in self.transitioning:
                 raise ValueError(
                     "This feedback form changed; review the current task list"
                 )
@@ -2107,10 +2158,14 @@ class BrowserApp:
             from goodmorning.briefings.briefing_stream import bounded_json
 
             with self.lock:
-                live = self.jobs[job["date"] + "." + job["kind"]]
+                live = self.jobs[key]
                 if live["id"] != identifier:
                     raise ValueError(
                         "This browser job was replaced; refresh the briefing"
+                    )
+                if identifier in self.preparing or key in self.transitioning:
+                    raise ValueError(
+                        "This feedback form changed; review the current task list"
                     )
                 if live["state"] != "preflight":
                     return {"answered": True}
@@ -2154,7 +2209,10 @@ class BrowserApp:
                     )
                 if "answer" in question:
                     return {"answered": True}
-                if live["state"] in ("starting", "uncertain"):
+                if key in self.transitioning or live["state"] in (
+                    "starting",
+                    "uncertain",
+                ):
                     raise ValueError("Wait for the briefing to settle before answering")
                 question["answer"] = valid_answer(question["form"], body.get("answer"))
                 previous, live["state"] = live["state"], "starting"

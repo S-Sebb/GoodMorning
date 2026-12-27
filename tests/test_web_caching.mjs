@@ -1297,6 +1297,9 @@ test('SW Guard 2 evicts displaced hash and shared assets instead of keeping 3 bu
   const hA = 'aaaa1111aaaa1111';
   const hB = 'bbbb2222bbbb2222';
   const hC = 'cccc3333cccc3333';
+  const sharedA = '/rune-app/shared/1111111111111111/only-a.svg';
+  const sharedB = '/rune-app/shared/2222222222222222/only-b.svg';
+  const sharedC = '/rune-app/shared/3333333333333333/only-c.svg';
   let resolveSlowFetchA;
   const slowFetchA = new Promise((resolve) => {
     resolveSlowFetchA = resolve;
@@ -1315,8 +1318,8 @@ test('SW Guard 2 evicts displaced hash and shared assets instead of keeping 3 bu
       type: 'sync-rune-cache',
       bundleHash: hA,
       precacheUrls: [`/rune-app/${hA}/gm_web_bg.wasm`],
-      sharedUrls: ['/rune-app/shared/only-a.svg'],
-      validSharedUrls: ['/rune-app/shared/only-a.svg'],
+      sharedUrls: [sharedA],
+      validSharedUrls: [sharedA],
     },
     { id: 'tab-A' },
   );
@@ -1326,8 +1329,8 @@ test('SW Guard 2 evicts displaced hash and shared assets instead of keeping 3 bu
       type: 'sync-rune-cache',
       bundleHash: hB,
       precacheUrls: [`/rune-app/${hB}/gm_web_bg.wasm`],
-      sharedUrls: ['/rune-app/shared/only-b.svg'],
-      validSharedUrls: ['/rune-app/shared/only-b.svg'],
+      sharedUrls: [sharedB],
+      validSharedUrls: [sharedB],
     },
     { id: 'tab-B' },
   );
@@ -1337,17 +1340,22 @@ test('SW Guard 2 evicts displaced hash and shared assets instead of keeping 3 bu
       type: 'sync-rune-cache',
       bundleHash: hC,
       precacheUrls: [`/rune-app/${hC}/gm_web_bg.wasm`],
-      sharedUrls: ['/rune-app/shared/only-c.svg'],
-      validSharedUrls: ['/rune-app/shared/only-c.svg'],
+      sharedUrls: [sharedC],
+      validSharedUrls: [sharedC],
     },
     { id: 'tab-C' },
+  );
+
+  const staticStore = sw.stores.get('static-assets-v1');
+  assert.ok(
+    staticStore.has(`https://gm.example.test${sharedB}`),
+    'Precondition: hB shared asset is cached before late Guard 2 syncA completes',
   );
 
   resolveSlowFetchA();
   await syncA;
 
   const runeStore = sw.stores.get('rune-app-v1');
-  const staticStore = sw.stores.get('static-assets-v1');
   const meta = await runeStore.get('https://gm.example.test/__gm_sw_meta__/rune-state.json').json();
 
   assert.equal(meta.activeHash, hC);
@@ -1359,118 +1367,155 @@ test('SW Guard 2 evicts displaced hash and shared assets instead of keeping 3 bu
     'Displaced hB must be evicted so at most 2 bundle hashes stay cached',
   );
   assert.equal(meta.sharedByHash[hB], undefined, 'Displaced hB sharedByHash metadata cleaned');
+  assert.ok(staticStore.has(`https://gm.example.test${sharedA}`), 'Retained hA shared asset stays cached');
+  assert.ok(staticStore.has(`https://gm.example.test${sharedC}`), 'Active hC shared asset stays cached');
   assert.ok(
-    !staticStore.has('https://gm.example.test/rune-app/shared/only-b.svg'),
+    !staticStore.has(`https://gm.example.test${sharedB}`),
     'Displaced hB orphaned shared asset evicted',
   );
 });
 
-test('SW offline refresh aborts and deletes owner cache if sign-out forget happens during open/put', async () => {
-  let signOutHook;
-  const stores = new Map();
-  const listeners = {};
-  let openedOwnerOnce = false;
+test('SW offline refresh aborts and deletes offline-<owner> cache on forget-offline race', async () => {
+  async function runRace(hookPhase) {
+    const stores = new Map();
+    const listeners = {};
+    const fetchedUrls = [];
+    let raceHookCount = 0;
+    let openOwnerCalls = 0;
+    let forgetAck = null;
 
-  const makeStore = (name) => {
-    if (!stores.has(name)) stores.set(name, new Map());
-    const map = stores.get(name);
-    return {
-      async match(req) {
-        const key = typeof req === 'string' ? req : req.url;
-        return map.get(key) || undefined;
+    const makeStore = (name) => {
+      if (!stores.has(name)) stores.set(name, new Map());
+      const map = stores.get(name);
+      return {
+        async match(req) {
+          const key = typeof req === 'string' ? req : req.url;
+          return map.get(key) || undefined;
+        },
+        async put(req, resp) {
+          const key = typeof req === 'string' ? req : req.url;
+          map.set(key, resp);
+        },
+        async add() {},
+        async keys() {
+          return [...map.keys()].map((url) => ({ url }));
+        },
+        async delete(req) {
+          const key = typeof req === 'string' ? req : req.url;
+          return map.delete(key);
+        },
+      };
+    };
+
+    class MockResponse {
+      constructor(body, init = {}) {
+        const hdrs = new Map();
+        for (const [k, v] of Object.entries(init.headers || {})) hdrs.set(k.toLowerCase(), String(v));
+        this.body = body;
+        this.status = init.status ?? 200;
+        this.ok = this.status >= 200 && this.status < 300;
+        this.type = 'basic';
+        this.headers = { get: (k) => hdrs.get(String(k).toLowerCase()) ?? null };
+      }
+      async text() {
+        return String(this.body ?? '');
+      }
+      clone() {
+        return new MockResponse(this.body, { status: this.status });
+      }
+    }
+
+    const sendForgetOffline = async () => {
+      const waits = [];
+      listeners.message({
+        data: { type: 'forget-offline' },
+        source: { id: 'tab-1' },
+        ports: [{ postMessage: (msg) => { forgetAck = msg; } }],
+        waitUntil: (p) => waits.push(p),
+      });
+      await Promise.all(waits);
+    };
+
+    let keysCalls = 0;
+    const caches = {
+      async open(name) {
+        if (name === 'offline-owner1') openOwnerCalls++;
+        const store = makeStore(name);
+        if (hookPhase === 'after-open' && name === 'offline-owner1' && raceHookCount === 0) {
+          raceHookCount++;
+          await sendForgetOffline();
+        }
+        return store;
       },
-      async put(req, resp) {
-        const key = typeof req === 'string' ? req : req.url;
-        map.set(key, resp);
-      },
-      async add() {},
       async keys() {
-        return [...map.keys()].map((url) => ({ url }));
+        keysCalls++;
+        const current = [...stores.keys()];
+        // Call 1 is kept() at start of refresh(); Call 2 is forget(PREFIX + owner) inside refresh().
+        if (hookPhase === 'during-forget' && keysCalls === 2 && raceHookCount === 0) {
+          raceHookCount++;
+          await sendForgetOffline();
+        }
+        return current;
       },
-      async delete(req) {
-        const key = typeof req === 'string' ? req : req.url;
-        return map.delete(key);
+      async delete(name) {
+        return stores.delete(name);
       },
     };
-  };
 
-  class MockResponse {
-    constructor(body, init = {}) {
-      const hdrs = new Map();
-      for (const [k, v] of Object.entries(init.headers || {})) hdrs.set(k.toLowerCase(), String(v));
-      this.body = body;
-      this.status = init.status ?? 200;
-      this.ok = this.status >= 200 && this.status < 300;
-      this.type = 'basic';
-      this.headers = { get: (k) => hdrs.get(String(k).toLowerCase()) ?? null };
-    }
-    async text() {
-      return String(this.body ?? '');
-    }
-    clone() {
-      return new MockResponse(this.body, { status: this.status });
-    }
+    const sandbox = {
+      URL,
+      Promise,
+      Set,
+      Map,
+      Array,
+      Object,
+      JSON,
+      String,
+      Number,
+      Headers: globalThis.Headers,
+      Intl,
+      Response: MockResponse,
+      caches,
+      location: { origin: 'https://gm.example.test' },
+      self: null,
+      clients: { claim: async () => {}, matchAll: async () => [] },
+      setTimeout,
+      clearTimeout,
+      fetch: async (req) => {
+        const url = typeof req === 'string' ? req : req.url;
+        fetchedUrls.push(url);
+        return new MockResponse('<html>private</html>', {
+          status: 200,
+          headers: { 'X-GoodMorning-Owner': 'owner1', ETag: '"e1"' },
+        });
+      },
+    };
+    sandbox.self = sandbox;
+    sandbox.addEventListener = (type, fn) => {
+      listeners[type] = fn;
+    };
+    vm.runInNewContext(swCode, sandbox);
+
+    // Trigger real refresh() via activate -> update() -> refresh().
+    const waits = [];
+    listeners.activate({ waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+
+    return { stores, fetchedUrls, raceHookCount, openOwnerCalls, forgetAck };
   }
 
-  const caches = {
-    async open(name) {
-      const store = makeStore(name);
-      if (name === 'goodmorning-offline-v1-owner1' && !openedOwnerOnce) {
-        openedOwnerOnce = true;
-        // Simulate sign-out (`forget` message) arriving while caches.open() resolves.
-        await signOutHook();
-      }
-      return store;
-    },
-    async keys() {
-      return [...stores.keys()];
-    },
-    async delete(name) {
-      return stores.delete(name);
-    },
-  };
-
-  const sandbox = {
-    URL,
-    Promise,
-    Set,
-    Map,
-    Array,
-    Object,
-    JSON,
-    String,
-    Number,
-    Headers: globalThis.Headers,
-    Intl,
-    Response: MockResponse,
-    caches,
-    location: { origin: 'https://gm.example.test' },
-    self: null,
-    clients: { claim: async () => {}, matchAll: async () => [] },
-    setTimeout,
-    clearTimeout,
-    fetch: async () =>
-      new MockResponse('<html>private</html>', {
-        status: 200,
-        headers: { 'X-GoodMorning-Owner': 'owner1', ETag: '"e1"' },
-      }),
-  };
-  sandbox.self = sandbox;
-  sandbox.addEventListener = (type, fn) => {
-    listeners[type] = fn;
-  };
-  vm.runInNewContext(swCode, sandbox);
-
-  const dispatchMessage = async (data) => {
-    const waits = [];
-    listeners.message({ data, source: { id: 'tab-1' }, waitUntil: (p) => waits.push(p) });
-    await Promise.all(waits);
-  };
-  signOutHook = () => dispatchMessage('forget');
-
-  await dispatchMessage('refresh');
+  const afterOpen = await runRace('after-open');
+  assert.equal(afterOpen.raceHookCount, 1, 'after-open race hook must have executed');
+  assert.equal(afterOpen.forgetAck?.ok, true, 'forget-offline must acknowledge on MessagePort');
+  assert.ok(afterOpen.fetchedUrls.includes('/offline/gm'), 'Real refresh() fetched /offline/gm');
   assert.ok(
-    !stores.has('goodmorning-offline-v1-owner1'),
-    'Signed-out owner offline cache must be deleted when stale() trips after caches.open()',
+    !afterOpen.stores.has('offline-owner1'),
+    'Signed-out offline-owner1 cache must be deleted when stale() trips after caches.open()',
   );
+
+  const duringForget = await runRace('during-forget');
+  assert.equal(duringForget.raceHookCount, 1, 'during-forget race hook must have executed');
+  assert.equal(duringForget.forgetAck?.ok, true);
+  assert.equal(duringForget.openOwnerCalls, 0, 'stale() after forget() must abort before caches.open()');
+  assert.ok(!duringForget.stores.has('offline-owner1'));
 });
