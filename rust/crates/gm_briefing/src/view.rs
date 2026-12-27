@@ -28,8 +28,8 @@ use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, CommentaryNote, DrawerSheet, EditorialSectionHeader, EmptyState,
     HeroSkyEmblem, LoadingSkeleton, ProgressBar, QuickChatPill, SectionHeaderIcon, SectionRailItem,
     SectionScrollRail, SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton,
-    ThemedScrollPane, ToastBanner, attach_flat_notched_frame, attach_notched_frame,
-    scene_backdrop, scenic_header_panel,
+    ThemedScrollPane, ToastBanner, attach_flat_notched_frame, attach_notched_frame, scene_backdrop,
+    scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
@@ -550,8 +550,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
 
     // On wasm32, only render the browser-native `<img>` APNG layer when NO overlay/drawer/modal
     // is covering the canvas and reduced-motion is off (since DOM `<img>` sits above `<canvas>`).
-    let allow_web_apng =
-        show_floating_controls && !picker_open && !reduced_motion && !is_offline;
+    let allow_web_apng = show_floating_controls && !picker_open && !reduced_motion && !is_offline;
 
     doc = doc.child(render_open_air_hero(
         state,
@@ -849,27 +848,27 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // Full-bleed atmospheric `scene_backdrop` behind the entire briefing (omitted when embedded
     // inside `gm_app`'s single continuous backdrop to eliminate any horizontal seam).
     let l_layout = lens.clone();
-    let mut root = el()
-        .key("briefing-root")
-        .w_full()
-        .h_full()
-        .on_layout_tx(move |s: &mut S, rect, tx| {
-            let w = rect[2];
-            let h = rect[3];
-            let st = l_layout(s);
-            let mut changed = false;
-            if h > 1.0 && (st.viewport_height - h).abs() > 1.0 {
-                st.viewport_height = h;
-                changed = true;
-            }
-            if w >= DESKTOP_BREAKPOINT && st.section_picker_open {
-                st.section_picker_open = false;
-                changed = true;
-            }
-            if !changed {
-                tx.live_only();
-            }
-        });
+    let mut root =
+        el().key("briefing-root")
+            .w_full()
+            .h_full()
+            .on_layout_tx(move |s: &mut S, rect, tx| {
+                let w = rect[2];
+                let h = rect[3];
+                let st = l_layout(s);
+                let mut changed = false;
+                if h > 1.0 && (st.viewport_height - h).abs() > 1.0 {
+                    st.viewport_height = h;
+                    changed = true;
+                }
+                if w >= DESKTOP_BREAKPOINT && st.section_picker_open {
+                    st.section_picker_open = false;
+                    changed = true;
+                }
+                if !changed {
+                    tx.live_only();
+                }
+            });
     if state.render_backdrop {
         root = root
             .fill(theme.canvas)
@@ -1924,14 +1923,16 @@ fn render_section_anchor_pill<S: 'static>(
     }
 
     pill.on_press(move |s: &mut S, tx: &mut rune::Tx| press_cb(s, tx))
-        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, tx: &mut rune::Tx| {
-            if action == A11yAction::Click {
-                a11y_cb(s, tx);
-                true
-            } else {
-                false
-            }
-        })
+        .on_a11y_action(
+            move |s: &mut S, _k: &str, action: A11yAction, tx: &mut rune::Tx| {
+                if action == A11yAction::Click {
+                    a11y_cb(s, tx);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
         .child(rest_inner)
         .child(active_overlay)
 }
@@ -2094,7 +2095,8 @@ fn render_waiting_room<S: 'static>(
             if theme.is_pixel() {
                 chip = chip.border(1.0, theme.line);
             }
-            plan_row = plan_row.child(chip.child(text(lbl).font(theme.font_caption()).color(color)));
+            plan_row =
+                plan_row.child(chip.child(text(lbl).font(theme.font_caption()).color(color)));
         }
         body = body.child(plan_row);
     }
@@ -2332,7 +2334,10 @@ fn truncate_excerpt(raw: &str, max_chars: usize) -> String {
     if collapsed.chars().count() <= max_chars {
         return collapsed;
     }
-    let mut out: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    let mut out: String = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
     if let Some(pos) = out.rfind(' ')
         && pos > max_chars / 2
     {
@@ -2681,8 +2686,7 @@ fn render_single_section_card<S: 'static>(
     let mut header_builder =
         EditorialSectionHeader::new(&num_str, &display_title, header_icon, theme, ui_locale)
             .tint(tint)
-            .compact(!is_desktop)
-            .show_rule(true);
+            .compact(!is_desktop);
     if !sub_joined.is_empty() {
         header_builder = header_builder.subtitle(&sub_joined);
     }

@@ -567,7 +567,6 @@ fn render_profile_card(
                 ui_locale,
             )
             .compact(!is_desktop)
-            .show_rule(is_desktop)
             .tint(theme.section_tints.weather)
             .build(),
         );
@@ -653,11 +652,7 @@ fn render_editable_field_row(
         .min_w(0.0)
         .padding(16.0)
         .gap(8.0)
-        .fill(if is_editing {
-            theme.wash
-        } else {
-            theme.field
-        })
+        .fill(if is_editing { theme.wash } else { theme.field })
         .border(
             if theme.is_pixel() {
                 theme.pixel_unit
@@ -1047,7 +1042,6 @@ fn render_memory_card(
                 ui_locale,
             )
             .compact(!is_desktop)
-            .show_rule(is_desktop)
             .tint(theme.section_tints.attention)
             .build(),
         );
@@ -1178,7 +1172,6 @@ fn render_news_and_extras_card(
                 ui_locale,
             )
             .compact(!is_desktop)
-            .show_rule(is_desktop)
             .tint(theme.section_tints.news)
             .build(),
         );
@@ -1430,7 +1423,6 @@ fn render_calendar_card(
                 ui_locale,
             )
             .compact(!is_desktop)
-            .show_rule(is_desktop)
             .tint(theme.section_tints.schedule)
             .build(),
         );

@@ -557,7 +557,7 @@ fn render_structured_evening_body<S: 'static>(
     let tidy_fields: Vec<&QuestionField> = checkin.fields.iter().filter(|f| f.tidy).collect();
     let details_field = checkin.fields.iter().find(|f| f.key == "details");
 
-    // 1. Due today verdicts: plain text header (`Due today · 0 of 2`) + hairline-divided rows
+    // 1. Due today verdicts: plain text header (`Due today · 0 of 2`) + whitespace-separated rows
     //    with equal-width >= 44pt Done / Not done buttons below title on phone!
     let due_field = checkin.fields.iter().find(|f| f.key == "completed");
     if !due_items.is_empty() {
@@ -597,7 +597,6 @@ fn render_structured_evening_body<S: 'static>(
             );
         }
 
-        let total_due = due_items.len();
         for (idx, opt) in due_items.iter().enumerate() {
             let verdict = draft.verdicts.get(&opt.value).copied();
             let val_yes = opt.value.clone();
@@ -654,7 +653,7 @@ fn render_structured_evening_body<S: 'static>(
                 d.validation_error = None;
             });
 
-            let mut due_row = if is_desktop {
+            let due_row = if is_desktop {
                 row()
                     .key(format!("checkin-due-row-{idx}"))
                     .w_full()
@@ -686,9 +685,6 @@ fn render_structured_evening_body<S: 'static>(
                             .child(not_done_btn.w(0.0).grow(1.0).min_h(44.0)),
                     )
             };
-            if idx + 1 < total_due {
-                due_row = due_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
-            }
             due_col = due_col.child(due_row);
         }
         stack = stack.child(due_col);
@@ -861,7 +857,6 @@ fn render_structured_evening_body<S: 'static>(
         let mut tidy_col = col().w_full().min_w(0.0).gap(6.0).child(tidy_toggle);
 
         if open {
-            let total_tidy = tidy_fields.len();
             for (t_idx, field) in tidy_fields.iter().enumerate() {
                 let current = draft.tidy.get(&field.key).map(String::as_str);
                 let mut choices_row = row().w_full().flex_wrap().items_center().gap(6.0);
@@ -933,9 +928,6 @@ fn render_structured_evening_body<S: 'static>(
                                 .wrap(),
                         );
                     }
-                }
-                if t_idx + 1 < total_tidy {
-                    item_box = item_box.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
                 }
                 tidy_col = tidy_col.child(item_box);
             }

@@ -22,8 +22,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side, Tx,
-    canvas_with, col, el, row, spacer, text,
+    Align, Color, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side,
+    Tx, canvas_with, col, el, row, spacer, text,
 };
 
 use crate::assets::{self, AssetRegistry, DeskIcon};
@@ -836,10 +836,7 @@ impl<'a> SectionScrollRail<'a> {
                 .radius(16.0)
                 .shadow(s.y, s.blur, s.color)
         };
-        let card = card
-            .child(copy)
-            .child(el().w_full().h(1.0).fill(t.line))
-            .child(footer);
+        let card = card.child(copy).child(footer);
 
         let (hover, press) = (self.state.clone(), self.state.clone());
         let on_jump = on_jump.clone();

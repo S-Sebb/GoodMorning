@@ -75,7 +75,6 @@ pub fn letters_view(
             ui_locale,
         )
         .compact(!is_desktop)
-        .show_rule(is_desktop)
         .tint(theme.section_tints.other)
         .build(),
     ));
@@ -404,10 +403,7 @@ fn render_week_selector(
 
         let card = if vertical {
             match (theme.style, selected) {
-                (StyleKind::Soft, true) => base
-                    .padding(16.0)
-                    .fill(theme.key)
-                    .radius(12.0),
+                (StyleKind::Soft, true) => base.padding(16.0).fill(theme.key).radius(12.0),
                 (StyleKind::Soft, false) => base
                     .padding(16.0)
                     .fill(theme.field)
@@ -805,7 +801,7 @@ fn render_letter_sheet(
         .w_full()
         .min_w(0.0)
         .gap(2.0)
-        .pt(6.0)
+        .pt(12.0)
         .child(
             text(&letter.signoff)
                 .font(theme.font_commentary(ui_locale))
@@ -818,14 +814,7 @@ fn render_letter_sheet(
                 .color(theme.muted),
         );
 
-    body = body
-        .child(
-            el().w_full()
-                .h(1.0)
-                .fill(theme.line.alpha(0.65))
-                .a11y_hidden(),
-        )
-        .child(sig_row);
+    body = body.child(sig_row);
 
     SurfaceCard::new(theme)
         .key("weekly-letter-card")

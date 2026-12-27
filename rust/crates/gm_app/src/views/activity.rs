@@ -51,8 +51,7 @@ pub fn activity_drawer(
             ),
         );
     } else {
-        // Active `/api/activity` items — clean tappable hairline-divided rows (`Morning briefing · Working ›`)
-        let total_items = state.activity.items.len();
+        // Active `/api/activity` items — clean tappable rows (`Morning briefing · Working ›`)
         for (idx, item) in state.activity.items.iter().enumerate() {
             let mode_lbl = activity_mode_label(&item.mode, locale);
             let state_lbl = activity_state_label(&item.state, locale);
@@ -74,7 +73,7 @@ pub fn activity_drawer(
             let url_a = url.clone();
             let row_label = format!("{mode_lbl} · {state_lbl}");
 
-            let mut row_btn = el()
+            let row_btn = el()
                 .key(format!("activity-open-{idx}"))
                 .role("button")
                 .label(row_label.clone())
@@ -123,9 +122,6 @@ pub fn activity_drawer(
                         )
                         .child(text(chevron).font(theme.font_body()).color(theme.muted)),
                 );
-            if idx + 1 < total_items || !state.activity.queue.is_empty() {
-                row_btn = row_btn.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-            }
             list_col = list_col.child(row_btn);
         }
 
@@ -138,7 +134,6 @@ pub fn activity_drawer(
                         .color(theme.muted),
                 ),
             );
-            let total_q = state.activity.queue.len();
             for (idx, q) in state.activity.queue.iter().enumerate() {
                 let work_lbl = activity_mode_label(&q.work, locale);
                 let mut meta = vec![match locale {
@@ -155,7 +150,7 @@ pub fn activity_drawer(
                 let q_owned = q.clone();
                 let q_a = q.clone();
 
-                let mut q_btn = el()
+                let q_btn = el()
                     .key(format!("queue-open-{idx}"))
                     .role("button")
                     .label(format!("{work_lbl} · {meta_str}"))
@@ -206,9 +201,6 @@ pub fn activity_drawer(
                             )
                             .child(text(chevron).font(theme.font_body()).color(theme.muted)),
                     );
-                if idx + 1 < total_q {
-                    q_btn = q_btn.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
-                }
                 list_col = list_col.child(q_btn);
             }
         }
