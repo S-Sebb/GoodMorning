@@ -1192,18 +1192,7 @@ impl ChatViewState {
             existing.state = AttachmentUploadState::Uploaded;
         };
 
-        if self.active_chat_id.as_deref() == origin_chat_id {
-            if let Some(existing) = self
-                .pending_attachments
-                .iter_mut()
-                .find(|a| a.id == upload.id && a.is_uploading())
-            {
-                apply(existing);
-                return true;
-            }
-            return false;
-        }
-        if origin_chat_id.is_none()
+        if (self.active_chat_id.as_deref() == origin_chat_id || origin_chat_id.is_none())
             && let Some(existing) = self
                 .pending_attachments
                 .iter_mut()
@@ -1251,17 +1240,18 @@ impl ChatViewState {
         err: impl Into<String>,
     ) {
         let msg = err.into();
-        let use_active = self.active_chat_id.as_deref() == origin_chat_id
-            || (origin_chat_id.is_none()
-                && self.pending_attachments.iter().any(|a| a.id == upload_id));
-        if use_active {
+        if self.active_chat_id.as_deref() == origin_chat_id || origin_chat_id.is_none() {
+            let mut matched = false;
             for att in &mut self.pending_attachments {
                 if att.id == upload_id {
                     att.state = AttachmentUploadState::Failed(msg.clone());
+                    matched = true;
                 }
             }
-            self.error_banner = Some(msg);
-            return;
+            if matched {
+                self.error_banner = Some(msg);
+                return;
+            }
         }
         if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned)) {
             let mut matched = false;
@@ -2023,6 +2013,69 @@ mod tests {
         assert_eq!(st.pending_attachments[0].id, "up_mid_ok");
         assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
         assert_eq!(st.pending_attachments[1].id, "up_mid_err");
+        assert_eq!(
+            st.pending_attachments[1].state,
+            AttachmentUploadState::Failed("Upload failed".into())
+        );
+    }
+
+    #[test]
+    fn new_chat_mid_send_upload_updates_assigned_draft_after_starting_fresh_new_chat() {
+        let mut st = ChatViewState::default();
+        assert_eq!(st.active_chat_id, None);
+
+        // User starts sending a first message in New Chat (`origin == None`).
+        st.composer = TextEdit::new("Hello from new chat");
+        assert!(st.submit_composer().is_some());
+
+        // While that send is in flight, user stages two follow-up uploads (both capture origin = None).
+        st.stage_upload("up_fresh_ok", "ok.png", 128, Some("image/png".into()), None);
+        st.stage_upload("up_fresh_err", "bad.pdf", 256, Some("application/pdf".into()), None);
+
+        // First send succeeds and assigns `chat_assigned` as `active_chat_id`.
+        st.on_send_succeeded_for_origin(
+            None,
+            &ChatRefResponse {
+                chat: "chat_assigned".into(),
+                queued: false,
+                position: None,
+                depth: None,
+            },
+        );
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_assigned"));
+
+        // User opens a fresh New Chat -> mid-send uploads move to `drafts[Some("chat_assigned")]`.
+        st.start_new_chat();
+        assert_eq!(st.active_chat_id, None);
+        assert!(st.pending_attachments.is_empty());
+
+        // Uploads finish / fail with original `origin = None`.
+        let completed = st.on_upload_completed(
+            None,
+            &ChatUploadResponse {
+                id: "up_fresh_ok".into(),
+                name: "ok.png".into(),
+                size: 128,
+                mime: Some("image/png".into()),
+                removed: false,
+            },
+        );
+        assert!(
+            completed,
+            "on_upload_completed must scan drafts when fresh new chat lacks upload_id"
+        );
+        st.on_upload_failed(None, "up_fresh_err", "Upload failed");
+        assert_eq!(
+            st.error_banner, None,
+            "failing background draft upload must not show error_banner in fresh new chat"
+        );
+
+        // Returning to `chat_assigned` restores both updated attachment states.
+        st.select_chat("chat_assigned");
+        assert_eq!(st.pending_attachments.len(), 2);
+        assert_eq!(st.pending_attachments[0].id, "up_fresh_ok");
+        assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
+        assert_eq!(st.pending_attachments[1].id, "up_fresh_err");
         assert_eq!(
             st.pending_attachments[1].state,
             AttachmentUploadState::Failed("Upload failed".into())
