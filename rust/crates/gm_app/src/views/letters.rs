@@ -16,7 +16,8 @@ use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton, PortraitAvatar,
     SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton,
-    TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_notched_frame, scenic_header_panel,
+    TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_flat_notched_frame,
+    attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Cursor, El, col, el, row, text};
@@ -36,7 +37,15 @@ pub fn letters_view(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
-    let pad_x = if is_desktop { 28.0 } else { 14.0 };
+    let pad_x = if viewport.0 >= 1200.0 {
+        48.0
+    } else if is_desktop {
+        32.0
+    } else {
+        16.0
+    };
+    let show_qc_pill = !state.is_offline_route();
+    let pad_bottom = state.letters_bottom_pad();
 
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Letters)));
 
@@ -47,8 +56,12 @@ pub fn letters_view(
         .min_w(0.0)
         .px(pad_x)
         .pt(if is_desktop { 16.0 } else { 10.0 })
-        .pb(136.0)
-        .gap(if is_desktop { 22.0 } else { 14.0 });
+        .gap(if is_desktop { 22.0 } else { 14.0 })
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            if !s.record_letters_layout(None, Some(rect[3]), show_qc_pill) {
+                tx.live_only();
+            }
+        });
 
     page = page.child(scenic_header_panel(
         "letters-header-backing",
@@ -61,6 +74,7 @@ pub fn letters_view(
             theme,
             ui_locale,
         )
+        .compact(!is_desktop)
         .show_rule(is_desktop)
         .tint(theme.section_tints.other)
         .build(),
@@ -224,6 +238,7 @@ pub fn letters_view(
                                 .key("letters-reader-pane")
                                 .grow(1.0)
                                 .min_w(0.0)
+                                .max_w(720.0)
                                 .child(letter_sheet),
                         ),
                 );
@@ -231,7 +246,14 @@ pub fn letters_view(
                 if !data.weeks.is_empty() {
                     page = page.child(selector);
                 }
-                page = page.child(letter_sheet);
+                page = page.child(
+                    col()
+                        .key("letters-reader-pane")
+                        .w_full()
+                        .min_w(0.0)
+                        .max_w(720.0)
+                        .child(letter_sheet),
+                );
             }
         }
     } else {
@@ -272,11 +294,26 @@ pub fn letters_view(
         .w_full()
         .min_w(0.0)
         .items_center()
+        .pb(pad_bottom)
         .child(page);
 
-    ThemedScrollPane::new("letters-scroll", theme)
-        .show_scrollbar(is_desktop)
-        .build(centered)
+    col()
+        .key("letters-scroll-host")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            if !s.record_letters_layout(Some(rect[3]), None, show_qc_pill) {
+                tx.live_only();
+            }
+        })
+        .child(
+            ThemedScrollPane::new("letters-scroll", theme)
+                .show_scrollbar(is_desktop)
+                .reduced_motion(reduced_motion)
+                .build(centered),
+        )
 }
 
 fn render_week_selector(
@@ -305,12 +342,8 @@ fn render_week_selector(
         let key = format!("letter-week-{}", summary.week);
         let week_id = summary.week.clone();
 
-        let title_ink = if selected {
-            if vertical { theme.ink } else { theme.key_ink }
-        } else {
-            theme.ink
-        };
-        let sub_ink = if selected && !vertical {
+        let title_ink = if selected { theme.key_ink } else { theme.ink };
+        let sub_ink = if selected {
             theme.key_ink.alpha(0.85)
         } else {
             theme.muted
@@ -370,30 +403,32 @@ fn render_week_selector(
         }
 
         let card = if vertical {
-            if selected {
-                match theme.style {
-                    StyleKind::Soft => base
-                        .padding(16.0)
-                        .fill(theme.accent_wash)
-                        .border(1.0, theme.accent)
-                        .radius(12.0),
-                    StyleKind::Pixel => base
-                        .padding(16.0)
-                        .fill(theme.accent_wash)
-                        .border(theme.pixel_unit, theme.accent),
-                }
-            } else {
-                match theme.style {
-                    StyleKind::Soft => base
-                        .padding(16.0)
-                        .fill(theme.surface)
-                        .border(1.0, theme.line)
-                        .radius(12.0),
-                    StyleKind::Pixel => base
-                        .padding(16.0)
-                        .fill(theme.surface)
-                        .border(theme.pixel_unit, theme.line),
-                }
+            match (theme.style, selected) {
+                (StyleKind::Soft, true) => base
+                    .padding(16.0)
+                    .fill(theme.key)
+                    .radius(12.0),
+                (StyleKind::Soft, false) => base
+                    .padding(16.0)
+                    .fill(theme.field)
+                    .border(1.0, theme.line)
+                    .radius(12.0),
+                (StyleKind::Pixel, true) => attach_notched_frame(
+                    base.padding(14.0 + theme.pixel_unit),
+                    theme.key,
+                    theme.key_high,
+                    theme.key_low,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    true,
+                ),
+                (StyleKind::Pixel, false) => attach_flat_notched_frame(
+                    base.padding(14.0 + theme.pixel_unit),
+                    theme.field,
+                    theme.line,
+                    theme.pixel_unit,
+                ),
             }
         } else {
             match (theme.style, selected) {
@@ -405,7 +440,7 @@ fn render_week_selector(
                 (StyleKind::Soft, false) => base
                     .px(13.0)
                     .py(7.0)
-                    .fill(theme.surface)
+                    .fill(theme.field)
                     .border(1.0, theme.line)
                     .radius(theme.pill_radius),
                 (StyleKind::Pixel, true) => attach_notched_frame(
@@ -418,15 +453,11 @@ fn render_week_selector(
                     theme.pixel_unit,
                     true,
                 ),
-                (StyleKind::Pixel, false) => attach_notched_frame(
+                (StyleKind::Pixel, false) => attach_flat_notched_frame(
                     base.px(11.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
-                    theme.surface,
-                    theme.bevel_high,
-                    theme.bevel_low,
-                    theme.outline,
-                    theme.drop_shadow,
+                    theme.field,
+                    theme.line,
                     theme.pixel_unit,
-                    false,
                 ),
             }
         };
@@ -540,7 +571,7 @@ fn render_letter_sheet(
         .gap(14.0)
         .px(16.0)
         .py(12.0)
-        .fill(theme.wash.alpha(0.65))
+        .fill(theme.wash)
         .border(1.0, theme.line)
         .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
     let count_items: [(DeskIcon, String); 3] = [
@@ -638,7 +669,7 @@ fn render_letter_sheet(
                             .color(theme.muted),
                     );
                 }
-                g_col = g_col.child(letter_item_card(theme, reduced_motion).child(item_row));
+                g_col = g_col.child(letter_item_card(theme, reduced_motion, item_row));
             }
             finished_col = finished_col.child(g_col);
         }
@@ -684,7 +715,7 @@ fn render_letter_sheet(
                         .wrap(),
                 )
                 .child(text(meta).font(theme.font_caption()).color(theme.muted));
-            habits_col = habits_col.child(letter_item_card(theme, reduced_motion).child(h_row));
+            habits_col = habits_col.child(letter_item_card(theme, reduced_motion, h_row));
         }
         body = body.child(habits_col);
     }
@@ -716,7 +747,7 @@ fn render_letter_sheet(
                         .min_w(0.0)
                         .wrap(),
                 );
-            ideas_col = ideas_col.child(letter_item_card(theme, reduced_motion).child(i_row));
+            ideas_col = ideas_col.child(letter_item_card(theme, reduced_motion, i_row));
         }
         body = body.child(ideas_col);
     }
@@ -755,7 +786,7 @@ fn render_letter_sheet(
                         .wrap(),
                 )
                 .child(text(when).font(theme.font_caption()).color(theme.muted));
-            next_col = next_col.child(letter_item_card(theme, reduced_motion).child(row_el));
+            next_col = next_col.child(letter_item_card(theme, reduced_motion, row_el));
         }
         body = body.child(next_col);
     }
@@ -799,19 +830,24 @@ fn render_letter_sheet(
     SurfaceCard::new(theme)
         .key("weekly-letter-card")
         .padding(if is_desktop { 28.0 } else { 18.0 })
-        .elevated(true)
         .build_with(body)
         .w_full()
 }
 
-fn letter_item_card(theme: &Theme, reduced_motion: bool) -> El {
-    let mut card = el()
-        .w_full()
-        .min_w(0.0)
-        .padding(16.0)
-        .fill(theme.surface)
-        .border(if theme.is_pixel() { theme.pixel_unit } else { 1.0 }, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+fn letter_item_card(theme: &Theme, reduced_motion: bool, content: El) -> El {
+    let base = el().w_full().min_w(0.0).padding(14.0);
+    let mut card = match theme.style {
+        StyleKind::Soft => base
+            .fill(theme.surface_elevated)
+            .border(1.0, theme.line)
+            .radius(12.0),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            base.padding(14.0 + theme.pixel_unit),
+            theme.surface_elevated,
+            theme.line,
+            theme.pixel_unit,
+        ),
+    };
     if reduced_motion {
         card = card
             .instant_changes()
@@ -822,7 +858,7 @@ fn letter_item_card(theme: &Theme, reduced_motion: bool) -> El {
             .hover_scale(1.008)
             .hover_motion(motion::HOVER_SPRING, motion::HOVER_SPRING);
     }
-    card
+    card.child(content)
 }
 
 fn render_letter_subhead(title: &str, icon: Option<El>, theme: &Theme, ui_locale: UiLocale) -> El {

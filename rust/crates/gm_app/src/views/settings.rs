@@ -48,7 +48,15 @@ pub fn settings_modal(
     let ui_locale = state.ui_locale();
     let is_phone = viewport.0 < 560.0;
     let max_w = (viewport.0 - 24.0).clamp(280.0, 640.0);
-    let body_max_h = (viewport.1 - 160.0).clamp(240.0, 680.0);
+    // Compute body max height from actual window height minus DrawerSheet chrome, header,
+    // dividers, shell gap, and 40pt/44pt tab bar so short tabs never show a phantom scrollbar.
+    let chrome_h = if is_phone { 201.0 } else { 189.0 }
+        + if theme.is_pixel() {
+            theme.pixel_unit * 2.0 + 4.0
+        } else {
+            0.0
+        };
+    let body_max_h = (viewport.1 - chrome_h).max(160.0);
 
     let title = tr_or(locale, "Settings", "设置");
     let tabs = state.visible_settings_tabs();
@@ -113,6 +121,7 @@ pub fn settings_modal(
     let scroll = ThemedScrollPane::new("settings-modal-scroll", theme)
         .max_h(body_max_h)
         .edge_fade(16.0)
+        .reduced_motion(reduced_motion)
         .build(tab_slot);
 
     let sheet_body = col()
@@ -183,7 +192,7 @@ fn render_tab_bar(
             .label(label.clone())
             .a11y_selected(selected)
             .focusable(true)
-            .min_h(if is_phone { 44.0 } else { 34.0 })
+            .min_h(if is_phone { 44.0 } else { 40.0 })
             .center()
             .hit()
             .cursor(Cursor::Pointer)
@@ -327,7 +336,7 @@ fn render_appearance_tab(
         .w_full()
         .min_w(0.0)
         .pr(18.0)
-        .pb(12.0)
+        .pb(2.0)
         .gap(18.0);
 
     // 1. Style visual mini-page preview cards (`Soft` / `Pixel`, drawn in active theme colors!)
@@ -919,51 +928,55 @@ fn render_notifications_tab(
         .w_full()
         .min_w(0.0)
         .pr(18.0)
-        .pb(10.0)
-        .gap(14.0);
+        .pb(2.0)
+        .gap(12.0);
 
     // 1. Primary Push Notifications toggle row
-    let push_row = row()
-        .key("settings-push-row")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(10.0)
-        .py(4.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(tr_or(locale, "Push notifications", "推送通知"))
-                        .font(theme.font_body_strong())
-                        .color(theme.ink),
-                )
-                .child(
-                    text(tr_or(
-                        locale,
-                        "When briefings or replies are ready",
-                        "简报或回复准备好时提醒",
-                    ))
-                    .w_full()
+    let push_row = settings_group_box(
+        "settings-push-group",
+        theme,
+        row()
+            .key("settings-push-row")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(10.0)
+            .py(2.0)
+            .child(
+                col()
+                    .grow(1.0)
                     .min_w(0.0)
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-                ),
-        )
-        .child(
-            TactileSwitch::new(
-                "settings-push-switch",
-                &tr_or(locale, "Push notifications", "推送通知"),
-                state.settings.push_enabled,
-                theme,
+                    .gap(2.0)
+                    .child(
+                        text(tr_or(locale, "Push notifications", "推送通知"))
+                            .font(theme.font_body_strong())
+                            .color(theme.ink),
+                    )
+                    .child(
+                        text(tr_or(
+                            locale,
+                            "When briefings or replies are ready",
+                            "简报或回复准备好时提醒",
+                        ))
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.font_caption())
+                        .color(theme.muted)
+                        .wrap(),
+                    ),
             )
-            .mobile_touch(is_phone)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| s.toggle_push_notifications()),
-        );
+            .child(
+                TactileSwitch::new(
+                    "settings-push-switch",
+                    &tr_or(locale, "Push notifications", "推送通知"),
+                    state.settings.push_enabled,
+                    theme,
+                )
+                .mobile_touch(is_phone)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| s.toggle_push_notifications()),
+            ),
+    );
     content = content.child(push_row);
 
     if let Some((msg, is_err)) = state.settings.push_feedback.as_ref() {
@@ -1040,10 +1053,11 @@ fn render_notifications_tab(
                     }),
                 );
             if idx < 3 {
-                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.5));
+                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line);
             }
             kinds_col = kinds_col.child(r);
         }
+        let kinds_group = settings_group_box("settings-notify-kinds-group", theme, kinds_col);
 
         // Event reminder lead time pills (5m · 10m · 15m · 30m · 60m)
         let mut lead_row = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
@@ -1124,17 +1138,20 @@ fn render_notifications_tab(
             lead_row = lead_row.child(item);
         }
 
-        let lead_section = col()
-            .key("settings-notify-lead-section")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .child(
-                text(tr_or(locale, "Remind before events", "日程开始前提醒"))
-                    .font(theme.font_body_strong())
-                    .color(theme.ink),
-            )
-            .child(lead_row);
+        let lead_section = settings_group_box(
+            "settings-notify-lead-section",
+            theme,
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(
+                    text(tr_or(locale, "Remind before events", "日程开始前提醒"))
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(lead_row),
+        );
 
         // Morning & Evening briefing reminder toggles + HH:MM time inputs
         let gm_row = render_briefing_reminder_row(
@@ -1220,7 +1237,7 @@ fn render_notifications_tab(
                 theme,
                 ui_locale,
             ))
-            .child(gm_row)
+            .child(gm_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line))
             .child(gn_row)
             .child(reminder_footer);
 
@@ -1233,13 +1250,13 @@ fn render_notifications_tab(
             ));
         }
 
+        let reminders_group =
+            settings_group_box("settings-notify-reminders-group", theme, reminders_col);
+
         content = content
-            .child(hairline_divider(theme))
-            .child(kinds_col)
-            .child(hairline_divider(theme))
+            .child(kinds_group)
             .child(lead_section)
-            .child(hairline_divider(theme))
-            .child(reminders_col);
+            .child(reminders_group);
     } else if state.is_hosted() {
         content = content.child(
             text(tr_or(
@@ -1319,7 +1336,7 @@ fn render_notifications_tab(
                     }),
                 );
             if idx + 1 < total {
-                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.5));
+                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line);
             }
             dev_col = dev_col.child(r);
         }
@@ -1333,7 +1350,11 @@ fn render_notifications_tab(
             ));
         }
 
-        content = content.child(hairline_divider(theme)).child(dev_col);
+        content = content.child(settings_group_box(
+            "settings-push-devices-group",
+            theme,
+            dev_col,
+        ));
     }
 
     content
@@ -1450,8 +1471,8 @@ fn render_phones_tab(
         .w_full()
         .min_w(0.0)
         .pr(18.0)
-        .pb(10.0)
-        .gap(16.0);
+        .pb(2.0)
+        .gap(12.0);
 
     // 1. Link a phone
     let raw_code = text_input(&state.settings.phone_code_edit, theme.font_body())
@@ -1537,7 +1558,11 @@ fn render_phones_tab(
         ));
     }
 
-    content = content.child(link_section).child(hairline_divider(theme));
+    content = content.child(settings_group_box(
+        "settings-link-phone-group",
+        theme,
+        link_section,
+    ));
 
     // 2. Linked phones list
     let mut linked_col = col()
@@ -1602,13 +1627,17 @@ fn render_phones_tab(
                     .build(move |s: &mut GoodMorningAppState| s.unlink_phone(&link_id)),
                 );
             if idx + 1 < total {
-                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.5));
+                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line);
             }
             linked_col = linked_col.child(r);
         }
     }
 
-    content.child(linked_col)
+    content.child(settings_group_box(
+        "settings-linked-phones-group",
+        theme,
+        linked_col,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1630,8 +1659,8 @@ fn render_account_tab(
         .w_full()
         .min_w(0.0)
         .pr(18.0)
-        .pb(10.0)
-        .gap(14.0);
+        .pb(2.0)
+        .gap(12.0);
 
     // 1. Clean hairline-divided grouped rows: Language, Location, Temperature unit
     let lang_opts = [
@@ -1651,7 +1680,7 @@ fn render_account_tab(
         .items_center()
         .gap(10.0)
         .py(9.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line)
         .child(
             text(tr_or(locale, "Language", "语言"))
                 .font(theme.font_body_strong())
@@ -1688,7 +1717,7 @@ fn render_account_tab(
         .w_full()
         .min_h(44.0)
         .py(9.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line)
         .hit()
         .cursor(Cursor::Pointer)
         .hover_brightness(1.03)
@@ -1777,17 +1806,21 @@ fn render_account_tab(
             theme,
         ));
     }
-    content = content.child(grouped).child(hairline_divider(theme));
+    content = content.child(settings_group_box("settings-account-group", theme, grouped));
 
     // 2. Secretary avatar picker + "Upload your own" buttons
-    content = content.child(render_avatar_section(
-        state,
+    content = content.child(settings_group_box(
+        "settings-avatar-group",
         theme,
-        assets,
-        locale,
-        ui_locale,
-        is_phone,
-        reduced_motion,
+        render_avatar_section(
+            state,
+            theme,
+            assets,
+            locale,
+            ui_locale,
+            is_phone,
+            reduced_motion,
+        ),
     ));
 
     // 3. Hosted account actions (`Change password`, `Sign out`) — hidden in standalone mode
@@ -2179,6 +2212,25 @@ fn feedback_text(key: &str, msg: &str, is_err: bool, theme: &Theme) -> El {
         .wrap()
 }
 
+fn settings_group_box(key: &str, theme: &Theme, content: El) -> El {
+    let base = col().key(key).w_full().min_w(0.0);
+    let container = match theme.style {
+        UiStyleKind::Soft => base
+            .px(14.0)
+            .py(10.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(12.0),
+        UiStyleKind::Pixel => attach_flat_notched_frame(
+            base.px(12.0 + theme.pixel_unit).py(10.0 + theme.pixel_unit),
+            theme.field,
+            theme.line,
+            theme.pixel_unit,
+        ),
+    };
+    container.child(content)
+}
+
 fn themed_input_frame(raw_input: El, theme: &Theme, fixed_w: f32) -> El {
     let inner = row()
         .key("input-content")
@@ -2192,7 +2244,7 @@ fn themed_input_frame(raw_input: El, theme: &Theme, fixed_w: f32) -> El {
                 .items_center()
                 .px(10.0)
                 .py(7.0)
-                .fill(theme.field)
+                .fill(theme.surface_elevated)
                 .border(1.0, theme.line)
                 .radius(theme.control_radius)
                 .focus_within_ring(2.0, 1.0, theme.focus_ring)
@@ -2217,9 +2269,9 @@ fn themed_input_frame(raw_input: El, theme: &Theme, fixed_w: f32) -> El {
             };
             attach_notched_frame(
                 base,
-                theme.field,
+                theme.surface_elevated,
                 theme.bevel_low,
-                theme.field,
+                theme.surface_elevated,
                 theme.outline,
                 theme.drop_shadow,
                 theme.pixel_unit,

@@ -1087,6 +1087,13 @@ pub struct GoodMorningAppState {
     nav_bar_rect: Cell<Option<[f32; 4]>>,
     /// Cached window-space `[x, y, w, h]` of each desktop nav tab indexed by `route_order` (`0..6`).
     nav_tab_rects: Cell<[Option<[f32; 4]>; 6]>,
+    /// Scroll-pane and natural content heights for `Letters` / `About Me` bottom clearance.
+    letters_pane_h: Cell<f32>,
+    letters_content_h: Cell<f32>,
+    letters_needs_clearance: Cell<bool>,
+    about_me_pane_h: Cell<f32>,
+    about_me_content_h: Cell<f32>,
+    about_me_needs_clearance: Cell<bool>,
     /// `true` while the user is actively completing first-time setup in `/chat?mode=initialize`
     /// so mid-setup bootstrap refreshes do not kick them back to the Initialize welcome card.
     pub initialize_chat_active: bool,
@@ -1211,6 +1218,12 @@ impl GoodMorningAppState {
             nav_pill_route_idx: Cell::new(None),
             nav_bar_rect: Cell::new(None),
             nav_tab_rects: Cell::new([None; 6]),
+            letters_pane_h: Cell::new(0.0),
+            letters_content_h: Cell::new(0.0),
+            letters_needs_clearance: Cell::new(false),
+            about_me_pane_h: Cell::new(0.0),
+            about_me_content_h: Cell::new(0.0),
+            about_me_needs_clearance: Cell::new(false),
             initialize_chat_active: false,
             morning,
             evening,
@@ -1744,6 +1757,62 @@ impl GoodMorningAppState {
             }
         }
         was_ready
+    }
+
+    /// Returns the bottom padding for `letters-page` (`24.0` when content fits without being
+    /// covered by the floating Quick Chat pill, otherwise `136.0`).
+    pub(crate) fn letters_bottom_pad(&self) -> f32 {
+        if self.letters_needs_clearance.get() {
+            136.0
+        } else {
+            24.0
+        }
+    }
+
+    /// Records the `Letters` scroll pane or natural content height (excluding bottom padding).
+    /// Returns `true` when the page needs a rebuild because the clearance decision flipped.
+    pub(crate) fn record_letters_layout(
+        &self,
+        pane_h: Option<f32>,
+        content_h: Option<f32>,
+        show_quick_chat_pill: bool,
+    ) -> bool {
+        update_scroll_clearance(
+            &self.letters_pane_h,
+            &self.letters_content_h,
+            &self.letters_needs_clearance,
+            pane_h,
+            content_h,
+            show_quick_chat_pill,
+        )
+    }
+
+    /// Returns the bottom padding for `about-me-page` (`24.0` when content fits without being
+    /// covered by the floating Quick Chat pill, otherwise `136.0`).
+    pub(crate) fn about_me_bottom_pad(&self) -> f32 {
+        if self.about_me_needs_clearance.get() {
+            136.0
+        } else {
+            24.0
+        }
+    }
+
+    /// Records the `About Me` scroll pane or natural content height (excluding bottom padding).
+    /// Returns `true` when the page needs a rebuild because the clearance decision flipped.
+    pub(crate) fn record_about_me_layout(
+        &self,
+        pane_h: Option<f32>,
+        content_h: Option<f32>,
+        show_quick_chat_pill: bool,
+    ) -> bool {
+        update_scroll_clearance(
+            &self.about_me_pane_h,
+            &self.about_me_content_h,
+            &self.about_me_needs_clearance,
+            pane_h,
+            content_h,
+            show_quick_chat_pill,
+        )
     }
 
     fn set_route_internal(&mut self, route: AppRoute) {
@@ -3376,6 +3445,33 @@ const fn route_order(route: AppRoute) -> u8 {
 
 const fn active_nav_index(route: AppRoute) -> Option<usize> {
     Some(route_order(route) as usize)
+}
+
+fn update_scroll_clearance(
+    pane_h_cell: &Cell<f32>,
+    content_h_cell: &Cell<f32>,
+    needs_cell: &Cell<bool>,
+    new_pane_h: Option<f32>,
+    new_content_h: Option<f32>,
+    show_quick_chat_pill: bool,
+) -> bool {
+    if let Some(h) = new_pane_h {
+        pane_h_cell.set(h);
+    }
+    if let Some(h) = new_content_h {
+        content_h_cell.set(h);
+    }
+    let pane_h = pane_h_cell.get();
+    let content_h = content_h_cell.get();
+    if pane_h <= 0.0 || content_h <= 0.0 {
+        return false;
+    }
+    let base = 24.0;
+    let fits = content_h + base <= pane_h;
+    let pill_covers_content = show_quick_chat_pill && content_h + 84.0 > pane_h;
+    let needs = !(fits && !pill_covers_content);
+    let prev = needs_cell.replace(needs);
+    prev != needs
 }
 
 #[cfg(test)]

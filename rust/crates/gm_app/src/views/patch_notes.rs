@@ -25,7 +25,7 @@ pub fn patch_notes_modal(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let max_w = (viewport.0 - 24.0).clamp(280.0, 560.0);
-    let body_max_h = (viewport.1 * 0.62).clamp(180.0, 480.0);
+    let body_max_h = (viewport.1 - 205.0).clamp(180.0, 560.0);
 
     let title = tr_or(locale, "What's new", "更新日志");
     let notes = &state.patch_notes.document.notes;
@@ -216,6 +216,7 @@ pub fn patch_notes_modal(
     content = content.child(
         ThemedScrollPane::new("patch-notes-scroll", theme)
             .max_h(body_max_h)
+            .reduced_motion(reduced_motion)
             .build(reader),
     );
 

@@ -25,7 +25,7 @@ pub fn activity_drawer(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let max_w = (viewport.0 - 24.0).clamp(280.0, 500.0);
-    let list_max_h = (viewport.1 * 0.56).clamp(180.0, 440.0);
+    let list_max_h = (viewport.1 - 210.0).clamp(160.0, 520.0);
 
     let title = tr_or(locale, "Ongoing activity", "正在进行的动态");
     let chevron = if theme.is_pixel() { ">" } else { "›" };
@@ -237,6 +237,7 @@ pub fn activity_drawer(
         .child(
             ThemedScrollPane::new("activity-list-scroll", theme)
                 .max_h(list_max_h)
+                .reduced_motion(reduced_motion)
                 .build(list_col),
         )
         .child(refresh_row);

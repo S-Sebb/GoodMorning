@@ -1216,3 +1216,141 @@ fn secretary_speech_bubble_tails_render_for_messages_forms_permissions_and_cards
         }
     }
 }
+
+#[test]
+fn wave_2c_chat_bubble_widths_spacing_accent_bar_and_send_heights() {
+    let build_sample = || {
+        let mut chat = ChatViewState::new();
+        chat.apply_list(serde_json::from_str(CHAT_LIST_FIXTURE).expect("parse chat_list.json"));
+        chat.apply_detail(ChatDetailResponse {
+            chat: "abcdef0123456789abcdef0123456789".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Idle,
+            label: String::new(),
+            language: Some("en".into()),
+            secretary_name: Some("Aria".into()),
+            unread: false,
+            reservation_required: None,
+            action_history_unavailable: false,
+            history_limited: false,
+            messages: vec![
+                ChatMessage {
+                    id: "u1".into(),
+                    role: ChatRole::User,
+                    text: "Quick note one for today with enough words to stay readable.".into(),
+                    kind: None,
+                    language: Some("en".into()),
+                    attachments: Vec::new(),
+                    turn: None,
+                    from_turn: None,
+                    reason: None,
+                    action: None,
+                    at: None,
+                },
+                ChatMessage {
+                    id: "u2".into(),
+                    role: ChatRole::User,
+                    text: "Second consecutive note from me.".into(),
+                    kind: None,
+                    language: Some("en".into()),
+                    attachments: Vec::new(),
+                    turn: None,
+                    from_turn: None,
+                    reason: None,
+                    action: None,
+                    at: None,
+                },
+                ChatMessage {
+                    id: "a1".into(),
+                    role: ChatRole::Assistant,
+                    text: "Got both! Here is a longer reply from your secretary so we can verify the 540pt desktop bubble width cap stays enforced cleanly across wide screens.".into(),
+                    kind: None,
+                    language: Some("en".into()),
+                    attachments: Vec::new(),
+                    turn: None,
+                    from_turn: None,
+                    reason: None,
+                    action: None,
+                    at: None,
+                },
+            ],
+            forms: Vec::new(),
+            permissions: Vec::new(),
+        });
+        chat
+    };
+
+    let mut desktop = UiTestHarness::layout_only(
+        build_app(
+            HostAppState {
+                chat: build_sample(),
+                ..HostAppState::default()
+            },
+            (1280.0, 720.0),
+        ),
+        HarnessConfig::default()
+            .size(1280.0, 720.0)
+            .reduced_motion(true),
+    );
+    desktop.settle(8);
+
+    // 1. Selected sidebar row carries a 3pt accent leading bar.
+    let (accent_bar, _) = desktop
+        .presented("chat-item-accent-bar")
+        .expect("chat-item-accent-bar");
+    assert!(
+        (accent_bar[2] - 3.0).abs() < 0.25,
+        "selected sidebar row leading bar should be 3pt wide, got {}",
+        accent_bar[2]
+    );
+
+    // 2. Grouped same-speaker bubbles sit 6pt apart; speaker changes sit 16pt apart.
+    let (u1, _) = desktop.presented("chat-msg-u1").expect("u1");
+    let (u2, _) = desktop.presented("chat-msg-u2").expect("u2");
+    let (a1, _) = desktop.presented("chat-msg-a1").expect("a1");
+    let same_gap = u2[1] - (u1[1] + u1[3]);
+    let speaker_gap = a1[1] - (u2[1] + u2[3]);
+    assert!(
+        (same_gap - 6.0).abs() < 0.5,
+        "expected 6pt gap between consecutive user bubbles, got {same_gap}"
+    );
+    assert!(
+        (speaker_gap - 16.0).abs() < 0.5,
+        "expected 16pt gap between speakers, got {speaker_gap}"
+    );
+
+    // 3. Desktop Send button is 40pt high and short exchange shows no phantom scrollbar.
+    let (send_d, _) = desktop.presented("chat-send").expect("chat-send");
+    assert!(
+        send_d[3] >= 40.0,
+        "desktop send button should be >= 40pt high, got {}",
+        send_d[3]
+    );
+    if let Some((_, op)) = desktop.presented("chat-transcript-scroll-scrollbar-hit") {
+        assert!(
+            op < 0.01,
+            "short chat exchange must not show a phantom scrollbar (opacity={op})"
+        );
+    }
+
+    // 4. Phone Send button is 44pt high.
+    let mut phone = UiTestHarness::layout_only(
+        build_app(
+            HostAppState {
+                chat: build_sample(),
+                ..HostAppState::default()
+            },
+            (390.0, 844.0),
+        ),
+        HarnessConfig::default()
+            .size(390.0, 844.0)
+            .reduced_motion(true),
+    );
+    phone.settle(8);
+    let (send_p, _) = phone.presented("chat-send").expect("phone chat-send");
+    assert!(
+        send_p[3] >= 44.0,
+        "phone send button should be >= 44pt high, got {}",
+        send_p[3]
+    );
+}

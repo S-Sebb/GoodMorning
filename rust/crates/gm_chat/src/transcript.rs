@@ -492,7 +492,17 @@ where
         .min_w(0.0)
         .px(pad)
         .py(pad)
-        .gap(if props.compact { 10.0 } else { 12.0 });
+        .gap(0.0);
+    let mut has_prev_item = false;
+    let push_spaced = |feed: El, has_prev: &mut bool, gap_pt: f32, child: El| -> El {
+        let top = if *has_prev { gap_pt } else { 0.0 };
+        *has_prev = true;
+        if top > 0.0 {
+            feed.child(el().w_full().min_w(0.0).pt(top).child(child))
+        } else {
+            feed.child(child)
+        }
+    };
 
     // 1. Top "Load older messages" button stepping `limit` up to MAX_CHAT_LIMIT
     if chat.has_more
@@ -507,7 +517,10 @@ where
         };
         let lens_old = lens.clone();
         let emit_old = emit.clone();
-        feed = feed.child(
+        feed = push_spaced(
+            feed,
+            &mut has_prev_item,
+            16.0,
             row()
                 .key(format!("{prefix}-older-row"))
                 .w_full()
@@ -565,33 +578,40 @@ where
             assets: props.assets,
         };
 
-        // 3. Messages (group consecutive secretary bubbles under one avatar & tail)
-        let mut prev_was_secretary = false;
+        // 3. Messages (`6pt` between grouped bubbles from same speaker, `16pt` between speakers)
+        let mut prev_is_user: Option<bool> = None;
         for msg in messages {
             let is_user = msg.role == ChatRole::User;
-            let grouped = !is_user && prev_was_secretary;
-            feed = feed.child(render_message_row(
-                chat,
-                detail_chat_id,
-                conversation_finished,
-                msg,
-                grouped,
-                props,
-                card_props,
-                lens.clone(),
-                emit.clone(),
-            ));
-            prev_was_secretary = !is_user;
+            let grouped = !is_user && prev_is_user == Some(false);
+            let same_speaker = prev_is_user == Some(is_user);
+            let msg_gap = if same_speaker { 6.0 } else { 16.0 };
+            feed = push_spaced(
+                feed,
+                &mut has_prev_item,
+                msg_gap,
+                render_message_row(
+                    chat,
+                    detail_chat_id,
+                    conversation_finished,
+                    msg,
+                    grouped,
+                    props,
+                    card_props,
+                    lens.clone(),
+                    emit.clone(),
+                ),
+            );
+            prev_is_user = Some(is_user);
         }
 
         // 4. Collapsible / compact tool & activity status pills
         if !chat.activities.is_empty() {
-            feed = feed.child(render_activity_pills(
-                chat,
-                &chat.activities,
-                props,
-                lens.clone(),
-            ));
+            feed = push_spaced(
+                feed,
+                &mut has_prev_item,
+                16.0,
+                render_activity_pills(chat, &chat.activities, props, lens.clone()),
+            );
         }
 
         let card_max_w = if props.compact { 330.0 } else { 640.0 };
@@ -606,14 +626,19 @@ where
                 lens.clone(),
                 emit.clone(),
             );
-            feed = feed.child(secretary_speech_row(
-                chat,
-                props,
-                format!("{prefix}-form-row-{}", form.id),
-                card_max_w,
-                true,
-                card,
-            ));
+            feed = push_spaced(
+                feed,
+                &mut has_prev_item,
+                16.0,
+                secretary_speech_row(
+                    chat,
+                    props,
+                    format!("{prefix}-form-row-{}", form.id),
+                    card_max_w,
+                    true,
+                    card,
+                ),
+            );
         }
 
         // 6. Interactive PermissionRequest cards (paired with secretary portrait + speech-bubble tail)
@@ -626,33 +651,39 @@ where
                 lens.clone(),
                 emit.clone(),
             );
-            feed = feed.child(secretary_speech_row(
-                chat,
-                props,
-                format!("{prefix}-perm-row-{}", perm.id),
-                card_max_w,
-                true,
-                card,
-            ));
+            feed = push_spaced(
+                feed,
+                &mut has_prev_item,
+                16.0,
+                secretary_speech_row(
+                    chat,
+                    props,
+                    format!("{prefix}-perm-row-{}", perm.id),
+                    card_max_w,
+                    true,
+                    card,
+                ),
+            );
         }
     } else if !chat.activities.is_empty() {
-        feed = feed.child(render_activity_pills(
-            chat,
-            &chat.activities,
-            props,
-            lens.clone(),
-        ));
+        feed = push_spaced(
+            feed,
+            &mut has_prev_item,
+            16.0,
+            render_activity_pills(chat, &chat.activities, props, lens.clone()),
+        );
     }
 
     // 7. Queued HTTP 202 banner / Working / Waiting / Uncertain / Unavailable / Error banner
     if let Some(status_el) = render_turn_status(chat, props) {
-        feed = feed.child(status_el);
+        feed = push_spaced(feed, &mut has_prev_item, 16.0, status_el);
     }
 
     let scroll_key = format!("{prefix}-transcript-scroll");
     let mut pane = ThemedScrollPane::new(&scroll_key, t)
         .stick_bottom(true)
-        .show_scrollbar(!props.compact);
+        .show_scrollbar(!props.compact)
+        .reduced_motion(props.reduced_motion);
     if let Some(mh) = props.max_h {
         pane = pane.max_h(mh);
     }
@@ -1055,11 +1086,16 @@ where
     }
 
     let md_style = chat_markdown_style(t, l);
+    let user_plain_ink = if is_user && special_accent.is_none() {
+        t.key_ink
+    } else {
+        t.ink
+    };
     for (p_idx, part) in parts.iter().enumerate() {
         match part {
             ChatMessagePart::MarkdownText(src) => {
                 if is_user {
-                    content = content.child(text(*src).font(t.font_body()).color(t.ink).wrap());
+                    content = content.child(text(*src).font(t.font_body()).color(user_plain_ink).wrap());
                 } else {
                     let emit_link = emit.clone();
                     let md_key = format!("{prefix}-md-{}-{p_idx}", msg.id);
@@ -1097,7 +1133,7 @@ where
     let (bg, border_c) = if let Some(sp) = special_accent {
         (special_card_bg(t, sp), special_card_border(t, sp))
     } else if is_user {
-        (t.chat.your_bubble, t.chat.your_line)
+        (t.key, t.key)
     } else {
         (t.chat.bubble, t.chat.bubble_line)
     };
@@ -1123,8 +1159,16 @@ where
             StyleKind::Pixel => attach_notched_frame(
                 base_bubble.padding(bubble_pad + t.pixel_unit),
                 bg,
-                t.bevel_high,
-                t.bevel_low,
+                if special_accent.is_some() {
+                    t.bevel_high
+                } else {
+                    t.key_high
+                },
+                if special_accent.is_some() {
+                    t.bevel_low
+                } else {
+                    t.key_low
+                },
                 t.outline,
                 t.drop_shadow,
                 t.pixel_unit,
@@ -1153,7 +1197,7 @@ where
             compact: props.compact,
             fill_width: fill_w,
         };
-        let max_w = if props.compact { 330.0 } else { 640.0 };
+        let max_w = if props.compact { 272.0 } else { 540.0 };
         if grouped_secretary && special_accent.is_none() {
             let bubble = speech_bubble_grouped_frame("msg-bubble", style, t, content);
             secretary_speech_row_grouped(

@@ -21,7 +21,7 @@ use gm_core::appearance::{AppRoute, EditionKind, Locale};
 use gm_schedule::schedule_view_with_chrome;
 use gm_ui::assets::{self, AssetRegistry, DeskIcon, PixelIcon};
 use gm_ui::motion;
-use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
+use gm_ui::theme::{Locale as UiLocale, SceneKind, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, DrawerSheet, PortraitAvatar, SceneBackdrop, SpeechBubbleCard,
     SurfaceCard, TactileButton, attach_flat_notched_frame, attach_notched_frame,
@@ -314,7 +314,7 @@ fn render_active_route(
         }
         AppRoute::Chat => {
             // Adjust height passed to FullChatView for top chrome while keeping viewport width exact
-            let chat_vp = (viewport.0, (viewport.1 - 116.0).max(320.0));
+            let chat_vp = (viewport.0, (viewport.1 - 112.0).max(320.0));
             let today_iso = state
                 .schedule
                 .schedule
@@ -386,7 +386,7 @@ fn render_top_chrome(
         .max_w(max_w)
         .min_w(0.0)
         .px(pad_x)
-        .pt(if is_desktop { 14.0 } else { 8.0 })
+        .pt(if is_desktop { 12.0 } else { 8.0 })
         .pb(if is_desktop { 8.0 } else { 6.0 })
         .gap(if is_desktop { 8.0 } else { 6.0 });
 
@@ -446,6 +446,21 @@ fn render_top_chrome(
             "A personal secretary just for you",
             "专属你的温暖私人秘书",
         );
+        let wordmark_style = theme.font_wordmark(ui_locale).lh(if theme.is_pixel() {
+            34.0
+        } else {
+            32.0
+        });
+        let tagline_style = match (theme.style, ui_locale) {
+            (StyleKind::Soft, UiLocale::En) => rune::tok::TextStyle::new(13.0, 400.0)
+                .italic()
+                .family(gm_ui::theme::FAMILY_LORA)
+                .lh(17.0),
+            (StyleKind::Soft, UiLocale::Zh) => rune::tok::TextStyle::new(12.5, 400.0)
+                .family(gm_ui::theme::FAMILY_SANS)
+                .lh(17.0),
+            (StyleKind::Pixel, _) => theme.font_subtitle(ui_locale),
+        };
         let brand = scenic_header_panel(
             "gm-brand-backing",
             theme,
@@ -453,17 +468,9 @@ fn render_top_chrome(
             col()
                 .key("gm-brand")
                 .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text("GoodMorning")
-                        .font(theme.font_wordmark(ui_locale))
-                        .color(theme.ink),
-                )
-                .child(
-                    text(tagline)
-                        .font(theme.font_subtitle(ui_locale))
-                        .color(theme.muted),
-                ),
+                .gap(1.0)
+                .child(text("GoodMorning").font(wordmark_style).color(theme.ink))
+                .child(text(tagline).font(tagline_style).color(theme.muted)),
         );
 
         let nav_row = if is_offline {
@@ -969,6 +976,19 @@ fn render_desktop_nav_pills(
         .iter()
         .any(|&t| state.route == t || (t == AppRoute::Chat && state.route == AppRoute::Initialize));
 
+    let is_scenic = matches!(
+        theme.scene,
+        SceneKind::MorningSky
+            | SceneKind::FirstLight
+            | SceneKind::Starry
+            | SceneKind::CityLights
+            | SceneKind::MidnightViolet
+            | SceneKind::GrassBlockDay
+            | SceneKind::GrassBlockNight
+            | SceneKind::PicnicDay
+            | SceneKind::PicnicNight
+    );
+
     let mut bar = row()
         .key("gm-desktop-nav-pills")
         .items_center()
@@ -979,6 +999,24 @@ fn render_desktop_nav_pills(
                 tx.live_only();
             }
         });
+    bar = match theme.style {
+        StyleKind::Soft if is_scenic => bar
+            .padding(3.0)
+            .fill(theme.surface.alpha(0.55))
+            .border(1.0, theme.line)
+            .radius(theme.pill_radius),
+        StyleKind::Soft => bar,
+        StyleKind::Pixel => attach_flat_notched_frame(
+            bar.padding(3.0 + theme.pixel_unit),
+            if theme.needs_scenic_text_backing() {
+                theme.surface
+            } else {
+                theme.surface.alpha(0.88)
+            },
+            theme.outline,
+            theme.pixel_unit,
+        ),
+    };
 
     if pill_ready && active_in_bar {
         let mut pill = el()
@@ -995,16 +1033,9 @@ fn render_desktop_nav_pills(
                 .fill(theme.key)
                 .radius(999.0)
                 .box_shadow(theme.button_shadow(false)),
-            StyleKind::Pixel => attach_notched_frame(
-                pill,
-                theme.key,
-                theme.key_high,
-                theme.key_low,
-                theme.outline,
-                theme.drop_shadow,
-                theme.pixel_unit,
-                true,
-            ),
+            StyleKind::Pixel => pill
+                .fill(theme.key)
+                .border(theme.pixel_unit, theme.outline),
         };
         bar = bar.child(framed_pill);
     }
@@ -1046,7 +1077,7 @@ fn render_desktop_nav_pill(
     target: AppRoute,
 ) -> El {
     let ink = if active { theme.key_ink } else { theme.ink };
-    let mut inner = row().items_center().gap(7.0);
+    let mut inner = row().items_center().gap(6.0);
     if let Some(ic) = icon {
         inner = inner.child(ic);
     }
@@ -1110,7 +1141,7 @@ fn render_desktop_nav_pill(
             .hover_fill(if active {
                 Color::TRANSPARENT
             } else {
-                theme.surface.alpha(0.55)
+                theme.surface.alpha(0.70)
             })
             .radius(theme.pill_radius),
         (StyleKind::Pixel, true) => attach_notched_frame(
@@ -1123,20 +1154,15 @@ fn render_desktop_nav_pill(
             theme.pixel_unit,
             true,
         ),
-        (StyleKind::Pixel, false) if active && glide_active => base
+        (StyleKind::Pixel, false) => base
             .px(12.0 + theme.pixel_unit)
             .py(7.0 + theme.pixel_unit)
-            .fill(Color::TRANSPARENT),
-        (StyleKind::Pixel, false) => attach_notched_frame(
-            base.px(12.0 + theme.pixel_unit).py(7.0 + theme.pixel_unit),
-            theme.button_fill.alpha(0.88),
-            theme.button_high,
-            theme.button_low,
-            theme.outline,
-            theme.drop_shadow,
-            theme.pixel_unit,
-            false,
-        ),
+            .fill(Color::TRANSPARENT)
+            .hover_fill(if active {
+                Color::TRANSPARENT
+            } else {
+                theme.wash.alpha(0.75)
+            }),
     };
 
     styled
@@ -1514,6 +1540,18 @@ fn render_offline_edition_pills(
     reduced_motion: bool,
 ) -> El {
     let mut bar = row().key("gm-offline-nav").items_center().gap(6.0);
+    if theme.is_pixel() {
+        bar = attach_flat_notched_frame(
+            bar.padding(3.0 + theme.pixel_unit),
+            if theme.needs_scenic_text_backing() {
+                theme.surface
+            } else {
+                theme.surface.alpha(0.88)
+            },
+            theme.outline,
+            theme.pixel_unit,
+        );
+    }
     for (route, desk, label) in [
         (
             AppRoute::Offline(EditionKind::Gm),

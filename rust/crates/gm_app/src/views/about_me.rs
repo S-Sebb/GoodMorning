@@ -39,7 +39,16 @@ pub fn about_me_view(
     let ui_locale = state.ui_locale();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
     let is_wide = viewport.0 >= 840.0;
-    let pad_x = if is_desktop { 28.0 } else { 14.0 };
+    let two_col = viewport.0 >= 920.0;
+    let pad_x = if viewport.0 >= 1200.0 {
+        48.0
+    } else if is_desktop {
+        32.0
+    } else {
+        16.0
+    };
+    let show_qc_pill = !state.is_offline_route();
+    let pad_bottom = state.about_me_bottom_pad();
 
     let mut page = col()
         .key("about-me-page")
@@ -48,8 +57,12 @@ pub fn about_me_view(
         .min_w(0.0)
         .px(pad_x)
         .pt(if is_desktop { 16.0 } else { 10.0 })
-        .pb(136.0)
-        .gap(if is_desktop { 24.0 } else { 14.0 });
+        .gap(if is_desktop { 20.0 } else { 14.0 })
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            if !s.record_about_me_layout(None, Some(rect[3]), show_qc_pill) {
+                tx.live_only();
+            }
+        });
 
     if state.about_me.loading && state.about_me.data.is_none() {
         page = page.child(
@@ -83,8 +96,7 @@ pub fn about_me_view(
             );
         }
 
-        // 1. Profile card
-        page = page.child(render_profile_card(
+        let profile_card = render_profile_card(
             data,
             state,
             theme,
@@ -92,44 +104,70 @@ pub fn about_me_view(
             ui_locale,
             assets,
             is_desktop,
+            two_col,
             reduced_motion,
-        ));
+        );
+        let memory_card = render_memory_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            two_col,
+            reduced_motion,
+        );
+        let extras_card = render_news_and_extras_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            two_col,
+            reduced_motion,
+        );
+        let calendar_card = render_calendar_card(
+            data,
+            state,
+            theme,
+            locale,
+            ui_locale,
+            assets,
+            is_desktop,
+            two_col,
+            reduced_motion,
+        );
 
-        // 2. Memory card (parts + projects with open todo counts)
-        page = page.child(render_memory_card(
-            data,
-            state,
-            theme,
-            locale,
-            ui_locale,
-            assets,
-            is_desktop,
-            reduced_motion,
-        ));
-
-        // 3. News countries & Extras toggles
-        page = page.child(render_news_and_extras_card(
-            data,
-            state,
-            theme,
-            locale,
-            ui_locale,
-            assets,
-            is_desktop,
-            reduced_motion,
-        ));
-
-        // 4. Calendar & Holiday countries/regions
-        page = page.child(render_calendar_card(
-            data,
-            state,
-            theme,
-            locale,
-            ui_locale,
-            assets,
-            is_desktop,
-            reduced_motion,
-        ));
+        if two_col {
+            page = page
+                .child(
+                    row()
+                        .key("about-me-pair-row-1")
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(20.0)
+                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(profile_card))
+                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(memory_card)),
+                )
+                .child(
+                    row()
+                        .key("about-me-pair-row-2")
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(20.0)
+                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(extras_card))
+                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(calendar_card)),
+                );
+        } else {
+            page = page
+                .child(profile_card)
+                .child(memory_card)
+                .child(extras_card)
+                .child(calendar_card);
+        }
     } else {
         page = page.child(
             EmptyState::new(
@@ -168,11 +206,26 @@ pub fn about_me_view(
         .w_full()
         .min_w(0.0)
         .items_center()
+        .pb(pad_bottom)
         .child(page);
 
-    ThemedScrollPane::new("about-me-scroll", theme)
-        .show_scrollbar(is_desktop)
-        .build(centered)
+    col()
+        .key("about-me-scroll-host")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            if !s.record_about_me_layout(Some(rect[3]), None, show_qc_pill) {
+                tx.live_only();
+            }
+        })
+        .child(
+            ThemedScrollPane::new("about-me-scroll", theme)
+                .show_scrollbar(is_desktop)
+                .reduced_motion(reduced_motion)
+                .build(centered),
+        )
 }
 
 fn render_greeting_hero(
@@ -388,6 +441,7 @@ fn render_profile_card(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    stretch: bool,
     reduced_motion: bool,
 ) -> El {
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Secretary)));
@@ -512,10 +566,14 @@ fn render_profile_card(
                 theme,
                 ui_locale,
             )
+            .compact(!is_desktop)
             .show_rule(is_desktop)
             .tint(theme.section_tints.weather)
             .build(),
         );
+    if stretch {
+        content = content.grow(1.0);
+    }
 
     for (group_title, rows) in groups {
         let mut group_col = col().w_full().min_w(0.0).gap(10.0).child(
@@ -558,8 +616,8 @@ fn render_profile_card(
 
     SurfaceCard::new(theme)
         .key("about-profile-card")
-        .padding(if is_desktop { 28.0 } else { 16.0 })
-        .elevated(true)
+        .padding(if is_desktop { 24.0 } else { 16.0 })
+        .stretch(stretch)
         .build_with(content)
         .w_full()
 }
@@ -596,9 +654,9 @@ fn render_editable_field_row(
         .padding(16.0)
         .gap(8.0)
         .fill(if is_editing {
-            theme.wash.alpha(0.55)
+            theme.wash
         } else {
-            theme.surface
+            theme.field
         })
         .border(
             if theme.is_pixel() {
@@ -665,7 +723,7 @@ fn render_editable_field_row(
                     .items_center()
                     .px(12.0)
                     .py(8.0)
-                    .fill(theme.field)
+                    .fill(theme.surface_elevated)
                     .border(1.0, theme.line)
                     .radius(theme.control_radius)
                     .focus_within_ring(2.0, 1.0, theme.focus_ring)
@@ -677,9 +735,9 @@ fn render_editable_field_row(
                         .items_center()
                         .px(12.0 + theme.pixel_unit)
                         .py(7.0 + theme.pixel_unit),
-                    theme.field,
+                    theme.surface_elevated,
                     theme.bevel_low,
-                    theme.field,
+                    theme.surface_elevated,
                     theme.outline,
                     theme.drop_shadow,
                     theme.pixel_unit,
@@ -971,6 +1029,7 @@ fn render_memory_card(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    stretch: bool,
     reduced_motion: bool,
 ) -> El {
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Idea)));
@@ -987,10 +1046,14 @@ fn render_memory_card(
                 theme,
                 ui_locale,
             )
+            .compact(!is_desktop)
             .show_rule(is_desktop)
             .tint(theme.section_tints.attention)
             .build(),
         );
+    if stretch {
+        content = content.grow(1.0);
+    }
 
     if !data.memory.parts.is_empty() {
         let mut parts_col = col().w_full().min_w(0.0).gap(10.0);
@@ -1054,7 +1117,7 @@ fn render_memory_card(
                     .min_w(0.0)
                     .padding(16.0)
                     .gap(4.0)
-                    .fill(theme.surface)
+                    .fill(theme.field)
                     .border(
                         if theme.is_pixel() {
                             theme.pixel_unit
@@ -1082,8 +1145,8 @@ fn render_memory_card(
 
     SurfaceCard::new(theme)
         .key("about-memory-card")
-        .padding(if is_desktop { 28.0 } else { 16.0 })
-        .elevated(true)
+        .padding(if is_desktop { 24.0 } else { 16.0 })
+        .stretch(stretch)
         .build_with(content)
         .w_full()
 }
@@ -1097,6 +1160,7 @@ fn render_news_and_extras_card(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    stretch: bool,
     reduced_motion: bool,
 ) -> El {
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Tag)));
@@ -1113,10 +1177,14 @@ fn render_news_and_extras_card(
                 theme,
                 ui_locale,
             )
+            .compact(!is_desktop)
             .show_rule(is_desktop)
             .tint(theme.section_tints.news)
             .build(),
         );
+    if stretch {
+        content = content.grow(1.0);
+    }
 
     // News countries as clean bordered card
     let news_summary = if data.news.countries.is_empty() {
@@ -1131,7 +1199,7 @@ fn render_news_and_extras_card(
             .items_center()
             .gap(12.0)
             .padding(16.0)
-            .fill(theme.surface)
+            .fill(theme.field)
             .border(
                 if theme.is_pixel() {
                     theme.pixel_unit
@@ -1245,7 +1313,7 @@ fn render_news_and_extras_card(
                 .items_center()
                 .gap(12.0)
                 .padding(16.0)
-                .fill(theme.surface)
+                .fill(theme.field)
                 .border(
                     if theme.is_pixel() {
                         theme.pixel_unit
@@ -1328,8 +1396,8 @@ fn render_news_and_extras_card(
 
     SurfaceCard::new(theme)
         .key("about-extras-card")
-        .padding(if is_desktop { 28.0 } else { 16.0 })
-        .elevated(true)
+        .padding(if is_desktop { 24.0 } else { 16.0 })
+        .stretch(stretch)
         .build_with(content)
         .w_full()
 }
@@ -1343,6 +1411,7 @@ fn render_calendar_card(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    stretch: bool,
     reduced_motion: bool,
 ) -> El {
     let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Schedule)));
@@ -1360,10 +1429,14 @@ fn render_calendar_card(
                 theme,
                 ui_locale,
             )
+            .compact(!is_desktop)
             .show_rule(is_desktop)
             .tint(theme.section_tints.schedule)
             .build(),
         );
+    if stretch {
+        content = content.grow(1.0);
+    }
 
     // Calendar linked status card
     let linked_lbl = if cal.linked {
@@ -1377,7 +1450,7 @@ fn render_calendar_card(
             .items_center()
             .gap(12.0)
             .padding(16.0)
-            .fill(theme.surface)
+            .fill(theme.field)
             .border(
                 if theme.is_pixel() {
                     theme.pixel_unit
@@ -1417,7 +1490,7 @@ fn render_calendar_card(
         .min_w(0.0)
         .padding(16.0)
         .gap(10.0)
-        .fill(theme.surface)
+        .fill(theme.field)
         .border(
             if theme.is_pixel() {
                 theme.pixel_unit
@@ -1486,6 +1559,7 @@ fn render_calendar_card(
             .child(
                 ThemedScrollPane::new("about-holidays-scroll", theme)
                     .max_h(220.0)
+                    .reduced_motion(reduced_motion)
                     .build(grid),
             )
             .child(
@@ -1551,8 +1625,8 @@ fn render_calendar_card(
 
     SurfaceCard::new(theme)
         .key("about-calendar-card")
-        .padding(if is_desktop { 28.0 } else { 16.0 })
-        .elevated(true)
+        .padding(if is_desktop { 24.0 } else { 16.0 })
+        .stretch(stretch)
         .build_with(content)
         .w_full()
 }

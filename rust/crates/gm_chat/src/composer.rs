@@ -182,7 +182,7 @@ where
         .child(input_box)
         .child(send_btn);
 
-    let pill_radius = if props.compact { 18.0 } else { 22.0 };
+    let pill_radius = 18.0;
     let framed_row = match t.style {
         StyleKind::Soft => el()
             .key(format!("{prefix}-input-frame"))
@@ -190,11 +190,11 @@ where
             .min_w(0.0)
             .px(if props.compact { 7.0 } else { 9.0 })
             .py(if props.compact { 6.0 } else { 7.0 })
-            .fill(t.chat.bubble)
-            .border(2.0, t.chat.chat_border)
+            .fill(t.surface_elevated)
+            .border(1.0, t.line_strong())
             .radius(pill_radius)
-            .box_shadow(t.button_shadow(false))
-            .focus_within_ring(2.0, 1.0, t.focus_ring)
+            .box_shadow(t.card_shadow())
+            .focus_within_ring(1.5, 0.0, t.focus_ring)
             .child(input_row),
         StyleKind::Pixel => attach_notched_frame(
             el().key(format!("{prefix}-input-frame"))
@@ -202,7 +202,7 @@ where
                 .min_w(0.0)
                 .px((if props.compact { 7.0 } else { 9.0 }) + t.pixel_unit)
                 .py((if props.compact { 6.0 } else { 7.0 }) + t.pixel_unit),
-            t.chat.bubble,
+            t.surface_elevated,
             t.bevel_low,
             t.bevel_high,
             t.outline,
@@ -210,7 +210,7 @@ where
             t.pixel_unit,
             false,
         )
-        .focus_within_ring(2.0, 1.0, t.focus_ring)
+        .focus_within_ring(1.5, 0.0, t.focus_ring)
         .child(input_row),
     };
 
