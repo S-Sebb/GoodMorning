@@ -63,7 +63,7 @@ pub fn convert_degree_copy(input: &str, unit: TemperatureUnit) -> String {
                     .map(|&ch| if ch == '\u{2212}' { '-' } else { ch })
                     .collect();
                 if let Ok(c_val) = num_str.parse::<f64>() {
-                    let f_val = celsius_to_fahrenheit(c_val).round() as i32;
+                    let f_val = celsius_to_fahrenheit(c_val).round_ties_even() as i32;
                     out.push_str(&format!("{f_val}°"));
                     i += 1;
                     if i < chars.len() && chars[i] == 'C' {
@@ -1081,7 +1081,7 @@ fn render_temp_mini_chart(
         .collect();
     let rounded_temps: Vec<Option<i32>> = display_temps
         .iter()
-        .map(|t| t.map(|v| v.round() as i32))
+        .map(|t| t.map(|v| v.round_ties_even() as i32))
         .collect();
     let finite_rounded: Vec<i32> = rounded_temps.iter().flatten().copied().collect();
     let y_scale = compute_weather_y_scale(&finite_rounded).unwrap_or(hourly.y_scale);

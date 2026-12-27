@@ -30,8 +30,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
-/// Default request timeout for browser `fetch()` calls (milliseconds).
+/// Default request timeout for ordinary browser JSON `fetch()` calls (milliseconds).
 const FETCH_TIMEOUT_MS: i32 = 30_000;
+
+/// Generous timeout for binary attachment/avatar uploads (10 minutes, milliseconds) so large
+/// transfers on slower connections are not aborted by the 30 s JSON timeout.
+const UPLOAD_TIMEOUT_MS: i32 = 600_000;
 
 /// Browser `window.fetch` transport for `wasm32-unknown-unknown`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -93,7 +97,7 @@ impl BrowserTransport {
         let init = build_request_init("POST", &headers);
         init.set_body(blob.as_ref());
 
-        let resp = perform_fetch(&path, &init).await?;
+        let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
         parse_json_response(resp)
     }
 
@@ -124,7 +128,7 @@ impl BrowserTransport {
         let init = build_request_init("POST", &headers);
         init.set_body(blob.as_ref());
 
-        let resp = perform_fetch(&path, &init).await?;
+        let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
         parse_json_response(resp)
     }
 }
@@ -203,12 +207,19 @@ impl Drop for FetchTimeoutGuard {
     }
 }
 
-async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpResponse, ApiError> {
+async fn perform_fetch(
+    path: &str,
+    init: &web_sys::RequestInit,
+    timeout_ms: Option<i32>,
+) -> Result<HttpResponse, ApiError> {
     let window = web_sys::window()
         .ok_or_else(|| ApiError::Network("No browser Window available".to_string()))?;
 
     let timed_out = Rc::new(Cell::new(false));
-    let _timeout_guard = if let Ok(controller) = web_sys::AbortController::new() {
+    let timeout_secs = timeout_ms.unwrap_or(0) / 1000;
+    let _timeout_guard = if let Some(ms) = timeout_ms
+        && let Ok(controller) = web_sys::AbortController::new()
+    {
         init.set_signal(Some(&controller.signal()));
         let timed_out_cb = Rc::clone(&timed_out);
         let controller_cb = controller;
@@ -219,7 +230,7 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
         let timeout_id = window
             .set_timeout_with_callback_and_timeout_and_arguments_0(
                 closure.as_ref().unchecked_ref(),
-                FETCH_TIMEOUT_MS,
+                ms,
             )
             .ok();
         Some(FetchTimeoutGuard {
@@ -236,10 +247,7 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
         .await
         .map_err(|e| {
             if timed_out.get() {
-                ApiError::Network(format!(
-                    "fetch({path}) timed out after {}s",
-                    FETCH_TIMEOUT_MS / 1000
-                ))
+                ApiError::Network(format!("fetch({path}) timed out after {timeout_secs}s"))
             } else {
                 ApiError::Network(format!("fetch({path}) failed: {e:?}"))
             }
@@ -264,8 +272,7 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
         .map_err(|e| {
             if timed_out.get() {
                 ApiError::Network(format!(
-                    "reading response body for {path} timed out after {}s",
-                    FETCH_TIMEOUT_MS / 1000
+                    "reading response body for {path} timed out after {timeout_secs}s"
                 ))
             } else {
                 ApiError::Network(format!("reading response body failed: {e:?}"))
@@ -317,6 +324,10 @@ impl HttpTransport for BrowserTransport {
             }
         }
 
-        perform_fetch(&request.path, &init).await
+        let timeout_ms = match &request.body {
+            HttpBody::OctetStream(_) => Some(UPLOAD_TIMEOUT_MS),
+            _ => Some(FETCH_TIMEOUT_MS),
+        };
+        perform_fetch(&request.path, &init, timeout_ms).await
     }
 }

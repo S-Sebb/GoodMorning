@@ -563,6 +563,12 @@ impl ActivityDrawerState {
         self.queue = resp.queue;
         self.queue_depth = resp.depth;
         self.loading = false;
+        self.error = None;
+    }
+
+    pub fn apply_error(&mut self, error: impl Into<String>) {
+        self.loading = false;
+        self.error = Some(error.into());
     }
 }
 
@@ -1136,6 +1142,9 @@ pub struct GoodMorningAppState {
     pub activity_return_focus: &'static str,
     pub maintenance: Option<MaintenanceOverlay>,
     pub auth_required: Option<AuthPromptKind>,
+    /// Monotonic session generation incremented on HTTP 401 / sign-out so late responses captured
+    /// before an auth reset cannot repopulate private data or clear `auth_required`.
+    session_gen: u64,
     pub assets: Option<AssetRegistry>,
     pending_commands: Vec<AppCommand>,
 }
@@ -1263,6 +1272,7 @@ impl GoodMorningAppState {
             activity_return_focus: "top-activity-btn",
             maintenance: None,
             auth_required: None,
+            session_gen: 0,
             assets: None,
             pending_commands: Vec::new(),
         }
@@ -2448,8 +2458,9 @@ impl GoodMorningAppState {
 
     /// Clears all account-scoped state (bootstrap, briefings, schedule, chat, letters, about me,
     /// activity, location, devices, links, custom avatars, pending codes) on sign-out or HTTP 401
-    /// so prior account data can never remain viewable.
+    /// and bumps [`Self::session_gen`] so late pre-401 responses cannot leak back in.
     pub fn clear_account_session_state(&mut self) {
+        self.session_gen = self.session_gen.wrapping_add(1);
         self.bootstrap = None;
         self.initialize_chat_active = false;
         let rm_override = self.prefers_reduced_motion.then_some(true);
@@ -3241,6 +3252,35 @@ impl GoodMorningAppState {
     // Response Application Methods (Host -> State)
     // -----------------------------------------------------------------------
 
+    /// Returns the current monotonic session generation counter (bumped on 401 / sign-out).
+    pub fn session_gen(&self) -> u64 {
+        self.session_gen
+    }
+
+    /// Returns `true` when `expected_gen` still matches the active session generation.
+    pub fn is_session_current(&self, expected_gen: u64) -> bool {
+        self.session_gen == expected_gen
+    }
+
+    /// Returns `true` when an unauthenticated HTTP 401 lock is active.
+    pub fn is_unauthorized(&self) -> bool {
+        self.auth_required == Some(AuthPromptKind::Unauthorized)
+    }
+
+    /// Applies `GET /api/ui/bootstrap` only if `expected_gen` still matches [`Self::session_gen`],
+    /// so a late pre-401 bootstrap response can never clear `auth_required` or repopulate data.
+    pub fn apply_bootstrap_for_session(
+        &mut self,
+        expected_gen: u64,
+        resp: BootstrapResponse,
+    ) -> bool {
+        if self.session_gen != expected_gen {
+            return false;
+        }
+        self.apply_bootstrap(resp);
+        true
+    }
+
     /// Applies `GET /api/ui/bootstrap` to synchronize appearance, locale, secretary identity,
     /// location, release badge, push capability, clock day/night state, and setup lifecycle.
     pub fn apply_bootstrap(&mut self, resp: BootstrapResponse) {
@@ -3328,6 +3368,9 @@ impl GoodMorningAppState {
 
     /// Applies a fetched `EditionResponse` to either `morning` or `evening` based on `resp.kind`.
     pub fn apply_edition(&mut self, resp: EditionResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         let target = match resp.kind {
             EditionKind::Gm => &mut self.morning,
             EditionKind::Gn => &mut self.evening,
@@ -3341,6 +3384,9 @@ impl GoodMorningAppState {
 
     /// Applies a live progressive `PreviewResponse` to `morning` or `evening`.
     pub fn apply_preview(&mut self, resp: PreviewResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         let target = match resp.kind {
             EditionKind::Gm => &mut self.morning,
             EditionKind::Gn => &mut self.evening,
@@ -3355,6 +3401,9 @@ impl GoodMorningAppState {
     /// Applies a read-only `OfflineSnapshotResponse` into its per-edition slot (`offline_morning`
     /// or `offline_evening`). Drops late responses if a different offline edition was requested.
     pub fn apply_offline(&mut self, resp: OfflineSnapshotResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         if let Some(expected) = self.requested_offline_edition
             && resp.kind != expected
         {
@@ -3380,6 +3429,9 @@ impl GoodMorningAppState {
 
     /// Applies a fetched `ScheduleResponse` and synchronizes `clock_is_night`.
     pub fn apply_schedule(&mut self, resp: ScheduleResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         let theme_is_night = resp.theme.is_night();
         self.schedule.set_schedule(resp);
         self.set_clock_is_night(theme_is_night);
@@ -3387,41 +3439,65 @@ impl GoodMorningAppState {
 
     /// Applies a confirmed schedule tick response.
     pub fn apply_schedule_tick_confirmed(&mut self, resp: &ScheduleTickResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.schedule.apply_tick_confirmed(resp);
     }
 
     /// Applies a schedule tick HTTP 409 conflict rollback.
     pub fn apply_schedule_tick_conflict(&mut self, date: &str, id: &str) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.schedule.apply_tick_conflict(date, id);
     }
 
     /// Applies a schedule tick failure rollback.
     pub fn apply_schedule_tick_failed(&mut self, date: &str, id: &str, message: Option<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.schedule.apply_tick_failed(date, id, message);
     }
 
     /// Applies `GET /api/chats`.
     pub fn apply_chat_list(&mut self, resp: ChatListResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.chat.apply_list(resp);
     }
 
     /// Applies `GET /api/chats/<id>`.
     pub fn apply_chat_detail(&mut self, resp: ChatDetailResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.chat.apply_detail(resp);
     }
 
     /// Applies `GET /api/letters` or `GET /api/letters/<week>`.
     pub fn apply_letters(&mut self, resp: LettersResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.letters.apply_response(resp);
     }
 
     /// Applies `GET /api/about-me`.
     pub fn apply_about_me(&mut self, resp: AboutMeResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.about_me.apply_response(resp);
     }
 
     /// Applies a confirmed `POST /api/about-me` response.
     pub fn apply_about_me_saved(&mut self, resp: AboutMePatchResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         if resp.field == "secretary_name" {
             let trimmed = resp.value.trim();
             let opt = (!trimmed.is_empty()).then(|| trimmed.to_string());
@@ -3441,37 +3517,66 @@ impl GoodMorningAppState {
 
     /// Applies a failed `POST /api/about-me` response, preserving any unsaved edits in place.
     pub fn apply_about_me_failed(&mut self, field: &str, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.about_me.apply_failed(field, error);
     }
 
     /// Applies `GET /api/activity`.
     pub fn apply_activity(&mut self, resp: ActivityResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.activity.apply_activity(resp);
     }
 
     /// Applies `GET /api/queue`.
     pub fn apply_queue(&mut self, resp: QueueStatusResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.activity.apply_queue(resp);
+    }
+
+    /// Applies a failed `/api/activity` or `/api/queue` fetch, clearing `loading` and surfacing the error.
+    pub fn apply_activity_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.activity.apply_error(error);
     }
 
     /// Applies `GET /api/location/search` (dropped automatically if stale).
     pub fn apply_location_search(&mut self, resp: LocationSearchResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.apply_search_results(resp);
     }
 
     /// Applies `GET /api/location/search` tagged with the query that produced it (dropped if stale).
     pub fn apply_location_search_for(&mut self, query: &str, resp: LocationSearchResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.apply_search_results_for(query, resp);
     }
 
     /// Applies a location search error (dropped automatically if stale).
     pub fn apply_location_search_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.apply_search_error(error);
     }
 
     /// Applies a confirmed `POST /api/location` response across bootstrap, location modal,
     /// About Me, and active Day/Night clock theme.
     pub fn apply_location_saved(&mut self, resp: LocationSaveResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.saving = false;
         self.location.current = LocationSettings {
             initialized: true,
@@ -3886,5 +3991,52 @@ mod tests {
         app.apply_offline(offline);
         assert_eq!(app.route, AppRoute::Offline(EditionKind::Gm));
         assert_eq!(app.transition_dir, SlideDirection::Right);
+    }
+
+    #[test]
+    fn late_responses_after_401_are_dropped_until_fresh_post_401_bootstrap() {
+        let bootstrap: BootstrapResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json"))
+                .expect("bootstrap_gm.json");
+        let morning: EditionResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/edition_morning_en.json"
+        ))
+        .expect("edition_morning_en.json");
+        let chat_list: ChatListResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/chat_list.json"))
+                .expect("chat_list.json");
+        let letters: LettersResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/letters.json"))
+                .expect("letters.json");
+
+        let mut app = GoodMorningAppState::default();
+        let pre_401_gen = app.session_gen();
+        assert!(app.apply_bootstrap_for_session(pre_401_gen, bootstrap.clone()));
+        assert!(app.bootstrap.is_some());
+
+        // HTTP 401 clears session state and advances session_gen.
+        app.apply_api_error(&ApiError::Unauthorized);
+        let post_401_gen = app.session_gen();
+        assert_ne!(post_401_gen, pre_401_gen);
+        assert_eq!(app.auth_required, Some(AuthPromptKind::Unauthorized));
+        assert!(app.bootstrap.is_none());
+
+        // Late pre-401 bootstrap MUST NOT clear auth_required or repopulate bootstrap.
+        assert!(!app.apply_bootstrap_for_session(pre_401_gen, bootstrap.clone()));
+        assert_eq!(app.auth_required, Some(AuthPromptKind::Unauthorized));
+        assert!(app.bootstrap.is_none());
+
+        // Late private data responses behind 401 MUST be dropped.
+        app.apply_edition(morning);
+        app.apply_chat_list(chat_list);
+        app.apply_letters(letters);
+        assert!(matches!(app.morning.source, BriefingSource::WaitingRoom { .. }));
+        assert!(app.chat.list.chats.is_empty());
+        assert!(app.letters.data.is_none());
+
+        // A fresh post-401 authenticated bootstrap clears auth_required and restores session.
+        assert!(app.apply_bootstrap_for_session(post_401_gen, bootstrap));
+        assert_eq!(app.auth_required, None);
+        assert!(app.bootstrap.is_some());
     }
 }

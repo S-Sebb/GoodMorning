@@ -1185,7 +1185,13 @@ impl ChatViewState {
         origin_chat_id: Option<&str>,
         upload: &ChatUploadResponse,
     ) -> bool {
-        let target_list = if self.active_chat_id.as_deref() == origin_chat_id {
+        let use_active = self.active_chat_id.as_deref() == origin_chat_id
+            || (origin_chat_id.is_none()
+                && self
+                    .pending_attachments
+                    .iter()
+                    .any(|a| a.id == upload.id && a.is_uploading()));
+        let target_list = if use_active {
             Some(&mut self.pending_attachments)
         } else {
             self.drafts
@@ -1211,7 +1217,7 @@ impl ChatViewState {
 
     /// Marks an in-flight upload as failed in the originating conversation (routing to
     /// `self.drafts[origin]` if switched away) and only updates `error_banner` when still viewing
-    /// `origin_chat_id`.
+    /// `origin_chat_id` (or when a New Chat upload belongs to the newly assigned active chat).
     pub fn on_upload_failed(
         &mut self,
         origin_chat_id: Option<&str>,
@@ -1219,7 +1225,10 @@ impl ChatViewState {
         err: impl Into<String>,
     ) {
         let msg = err.into();
-        if self.active_chat_id.as_deref() == origin_chat_id {
+        let use_active = self.active_chat_id.as_deref() == origin_chat_id
+            || (origin_chat_id.is_none()
+                && self.pending_attachments.iter().any(|a| a.id == upload_id));
+        if use_active {
             for att in &mut self.pending_attachments {
                 if att.id == upload_id {
                     att.state = AttachmentUploadState::Failed(msg.clone());
@@ -1781,6 +1790,29 @@ mod tests {
             saved_a.attachments[0].state,
             AttachmentUploadState::Failed("Upload rejected".to_string())
         );
+
+        // New Chat upload (`origin == None`) still completes/fails cleanly if New Chat receives an ID mid-upload
+        st.start_new_chat();
+        st.stage_upload("up_new_ok", "ok.png", 12, Some("image/png".into()), None);
+        st.stage_upload("up_new_err", "bad.png", 12, Some("image/png".into()), None);
+        st.active_chat_id = Some("chat_newly_created".into());
+        assert!(st.on_upload_completed(
+            None,
+            &ChatUploadResponse {
+                id: "up_new_ok".into(),
+                name: "ok.png".into(),
+                size: 12,
+                mime: Some("image/png".into()),
+                removed: false,
+            }
+        ));
+        assert!(st.pending_attachments[0].is_uploaded());
+        st.on_upload_failed(None, "up_new_err", "Too large");
+        assert_eq!(
+            st.pending_attachments[1].state,
+            AttachmentUploadState::Failed("Too large".to_string())
+        );
+        assert_eq!(st.error_banner.as_deref(), Some("Too large"));
     }
 
     #[test]
