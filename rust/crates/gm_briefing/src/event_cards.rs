@@ -155,18 +155,19 @@ fn accent_rail_card(
     card
 }
 
-/// Builds an empty bordered row-list container (`surface_elevated` + `1pt line`, radius 14) with
-/// Pixel notched frame attached BEFORE any children are added.
-fn bordered_row_list(key: &str, theme: &Theme) -> El {
-    let base = col().key(key).w_full().min_w(0.0);
+/// One list item (holding, episode, deal) as its own bordered row card.
+pub(crate) fn bordered_item_row(key: &str, is_desktop: bool, theme: &Theme) -> El {
+    let (px, py) = (if is_desktop { 16.0 } else { 12.0 }, 10.0);
+    let base = row().key(key).w_full().min_w(0.0).items_center();
     match theme.style {
         StyleKind::Soft => base
+            .px(px)
+            .py(py)
             .fill(theme.surface_elevated)
             .border(1.0, theme.line)
-            .radius(14.0)
-            .clip_rounded(14.0),
+            .radius(14.0),
         StyleKind::Pixel => attach_flat_notched_frame(
-            base.padding(theme.pixel_unit),
+            base.px(px + theme.pixel_unit).py(py + theme.pixel_unit),
             theme.surface_elevated,
             theme.line,
             theme.pixel_unit,
@@ -595,7 +596,7 @@ pub(crate) fn render_errands_block<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Episodes & Deals (bordered row list like Holdings; artwork radius 10)
+// Episodes & Deals (individual bordered rows like Holdings; artwork radius 10)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
@@ -615,9 +616,7 @@ pub(crate) fn render_episodes_block(
     } else {
         (56.0, 80.0)
     };
-    let row_px = if is_desktop { 16.0 } else { 12.0 };
-    let mut list = bordered_row_list(key_prefix, theme);
-    let total = block.items.len();
+    let mut list = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
 
     for (idx, ep) in block.items.iter().enumerate() {
         let ep_badge = format!("{} {}", tr_or(locale, "Ep", "第"), ep.episode);
@@ -697,21 +696,12 @@ pub(crate) fn render_episodes_block(
                 )
         };
 
-        let item_row = row()
-            .key(format!("{key_prefix}-{idx}"))
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .px(row_px)
-            .py(10.0)
+        let item_row = bordered_item_row(&format!("{key_prefix}-{idx}"), is_desktop, theme)
             .gap(14.0)
             .child(cover)
             .child(info);
 
         list = list.child(item_row);
-        if idx + 1 < total {
-            list = list.child(el().w_full().h(1.0).fill(theme.line));
-        }
     }
 
     list
@@ -734,9 +724,7 @@ pub(crate) fn render_deals_block(
     } else {
         (84.0, 52.0)
     };
-    let row_px = if is_desktop { 16.0 } else { 12.0 };
-    let mut list = bordered_row_list(key_prefix, theme);
-    let total = block.items.len();
+    let mut list = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
 
     for (idx, deal) in block.items.iter().enumerate() {
         let disc = format!("-{}%", deal.discount_percent);
@@ -814,22 +802,13 @@ pub(crate) fn render_deals_block(
             );
         }
 
-        let item_row = row()
-            .key(format!("{key_prefix}-{idx}"))
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .px(row_px)
-            .py(10.0)
+        let item_row = bordered_item_row(&format!("{key_prefix}-{idx}"), is_desktop, theme)
             .gap(14.0)
             .child(artwork)
             .child(copy)
             .child(price_col);
 
         list = list.child(item_row);
-        if idx + 1 < total {
-            list = list.child(el().w_full().h(1.0).fill(theme.line));
-        }
     }
 
     list

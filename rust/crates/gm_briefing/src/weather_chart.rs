@@ -830,7 +830,7 @@ fn render_pastel_weather_card(
             text(&display_val)
                 .key(format!("{key}-val"))
                 .font(theme.font_display(ui_locale, display_sz))
-                .color(accent)
+                .color(theme.ink)
                 .wrap(),
         );
     }
@@ -843,7 +843,8 @@ fn render_pastel_weather_card(
         } else {
             TextStyle::new(if wide_grid { 16.0 } else { 14.5 }, 500.0).family(FAMILY_SANS)
         };
-        headline_col = headline_col.child(text(&display_sub).font(sub_font).color(accent).wrap());
+        headline_col =
+            headline_col.child(text(&display_sub).font(sub_font).color(theme.muted).wrap());
     }
     body = body.child(headline_col);
 
@@ -892,14 +893,7 @@ fn render_pastel_weather_card(
                 wide_grid,
             ),
         };
-        let chart_bay = col()
-            .w_full()
-            .min_w(0.0)
-            .padding(8.0)
-            .fill(theme.field)
-            .border(1.0, theme.line)
-            .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-            .child(mini);
+        let chart_bay = col().w_full().min_w(0.0).pt(6.0).child(mini);
         body = body.child(chart_bay);
     }
 
@@ -1141,7 +1135,7 @@ fn render_temp_mini_chart(
 
         let mut shape = Shape::with_capacity(n_pts * 4 + 16);
 
-        let night_fill = accent.alpha(if is_night { 0.20 } else { 0.09 });
+        let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
         if let Some((start, end)) = night_span {
             let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
@@ -1292,7 +1286,7 @@ fn render_precip_mini_chart(
 
         let mut shape = Shape::with_capacity(n_pts * 2 + 12);
 
-        let night_fill = accent.alpha(if is_night { 0.20 } else { 0.09 });
+        let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
         if let Some((start, end)) = night_span {
             let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
@@ -1484,7 +1478,7 @@ fn render_aqi_mini_chart(
 
         let mut shape = Shape::with_capacity(n_pts * 4 + 16);
 
-        let night_fill = accent.alpha(if is_night { 0.20 } else { 0.09 });
+        let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
         if let Some((start, end)) = night_span {
             let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
             let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;

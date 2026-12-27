@@ -141,10 +141,9 @@ pub fn location_modal(
         .child(header_row)
         .child(search_row);
 
-    // Search results list (selectable hairline-divided rows with checkmark + UTC offset)
+    // Search results list (selectable rows with checkmark + UTC offset)
     if state.location.results_match_query() {
         let mut results_col = col().key("location-results-list").w_full();
-        let total = state.location.results.len();
         for (idx, cand) in state.location.results.iter().enumerate() {
             let selected = state.location.selected_index == Some(idx);
             let name = if !cand.label.is_empty() {
@@ -221,8 +220,6 @@ pub fn location_modal(
                 base =
                     base.fill(theme.accent_wash)
                         .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
-            } else if idx + 1 < total {
-                base = base.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
             }
 
             let item = base

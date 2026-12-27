@@ -413,8 +413,8 @@ pub enum WeatherTileKind {
     Air,
 }
 
-/// Lush pastel weather tile tokens matching `assets/web/briefing.css` & `color-schemes.css`
-/// verbatim for Day, Night, and Midnight Violet, plus the 6 US AQI band colors.
+/// Weather tile tokens: one calm neutral card surface shared by every tile, with a quiet accent per
+/// metric for its icon, eyebrow label and mini-chart, plus the 6 US AQI band colors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeatherTileTokens {
     pub cool_bg: Color,
@@ -439,7 +439,9 @@ impl WeatherTileTokens {
         }
     }
 
-    pub const fn resolve(is_night: bool, night: NightScheme) -> Self {
+    /// `bg` is the scheme's `surface_elevated`, so tiles sit on the Weather card as ordinary nested
+    /// cards instead of competing pastel blocks.
+    pub const fn resolve(is_night: bool, night: NightScheme, bg: Color) -> Self {
         let aqi_bands = [
             rgb_hex(0x3F9B5A),
             rgb_hex(0xD9B02A),
@@ -449,40 +451,39 @@ impl WeatherTileTokens {
             rgb_hex(0x7E2738),
         ];
         if !is_night {
-            // Intentional WCAG AA adjustment vs raw briefing.css `#9A6421` (4.45:1 on `#FAF1E3`):
-            // deepened by 4 sRGB steps to `#96601E` (~4.75:1) so warm pastel tiles clear >= 4.5:1.
+            // Deepened from raw briefing.css `#9A6421` to keep >= 4.5:1 on every Day surface.
             Self {
-                cool_bg: rgb_hex(0xEDF4F8),
+                cool_bg: bg,
                 cool_accent: rgb_hex(0x316D97),
-                warm_bg: rgb_hex(0xFAF1E3),
+                warm_bg: bg,
                 warm_accent: rgb_hex(0x96601E),
-                precip_bg: rgb_hex(0xF1EEF8),
+                precip_bg: bg,
                 precip_accent: rgb_hex(0x706392),
-                air_bg: rgb_hex(0xEDF5EE),
+                air_bg: bg,
                 air_accent: rgb_hex(0x387559),
                 aqi_bands,
             }
         } else if matches!(night, NightScheme::MidnightViolet) {
             Self {
-                cool_bg: rgb_hex(0x2B3A4A),
+                cool_bg: bg,
                 cool_accent: rgb_hex(0x8BE9FD),
-                warm_bg: rgb_hex(0x3D3330),
+                warm_bg: bg,
                 warm_accent: rgb_hex(0xFFB86C),
-                precip_bg: rgb_hex(0x35304D),
+                precip_bg: bg,
                 precip_accent: rgb_hex(0xBD93F9),
-                air_bg: rgb_hex(0x273D33),
+                air_bg: bg,
                 air_accent: rgb_hex(0x50FA7B),
                 aqi_bands,
             }
         } else {
             Self {
-                cool_bg: rgb_hex(0x203345),
+                cool_bg: bg,
                 cool_accent: rgb_hex(0xA2CDE9),
-                warm_bg: rgb_hex(0x383126),
+                warm_bg: bg,
                 warm_accent: rgb_hex(0xECC891),
-                precip_bg: rgb_hex(0x2B2B43),
+                precip_bg: bg,
                 precip_accent: rgb_hex(0xC8B9EA),
-                air_bg: rgb_hex(0x23392F),
+                air_bg: bg,
                 air_accent: rgb_hex(0xAED4B7),
                 aqi_bands,
             }
@@ -694,26 +695,26 @@ impl ChatPaletteTokens {
 /// values are for decorative bars and dots, not for text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SectionTintTokens {
-    /// Golden sky.
+    /// Sunlit gold.
     pub weather: Color,
     /// Rose coral.
     pub schedule: Color,
-    /// Sage emerald.
+    /// Fresh emerald.
     pub tasks: Color,
-    /// Marigold apricot (reminders, decisions).
+    /// Terracotta copper (reminders, decisions).
     pub attention: Color,
-    /// Sky indigo.
+    /// Cobalt sky blue.
     pub news: Color,
     /// Fallback lavender for letters and custom sections.
     pub other: Color,
     pub coral: Color,
     /// Honey amber (the day's recap).
     pub today: Color,
-    /// Teal mint.
+    /// Royal violet: neutral toward gains and losses, which read as green/red or red/green by locale.
     pub stocks: Color,
-    /// Violet.
+    /// Orchid berry.
     pub episodes: Color,
-    /// Berry.
+    /// Deep crimson, darker and redder than `schedule`.
     pub deals: Color,
 }
 
@@ -721,31 +722,31 @@ impl SectionTintTokens {
     pub const fn resolve(is_night: bool) -> Self {
         if is_night {
             Self {
-                weather: rgb_hex(0xC49C35),
-                schedule: rgb_hex(0xE8687F),
-                tasks: rgb_hex(0x54B878),
-                attention: rgb_hex(0xEB8648),
-                news: rgb_hex(0x5B97EC),
+                weather: rgb_hex(0xF0C94A),
+                schedule: rgb_hex(0xEE6C86),
+                tasks: rgb_hex(0x4CC47B),
+                attention: rgb_hex(0xF08448),
+                news: rgb_hex(0x5BA0F5),
                 other: rgb_hex(0x8E96D6),
                 coral: rgb_hex(0xF0A08E),
-                today: rgb_hex(0xDC9634),
-                stocks: rgb_hex(0x2DB4AB),
-                episodes: rgb_hex(0xA47BEA),
-                deals: rgb_hex(0xD966AC),
+                today: rgb_hex(0xE89A32),
+                stocks: rgb_hex(0xA37BF2),
+                episodes: rgb_hex(0xE374C0),
+                deals: rgb_hex(0xDC4650),
             }
         } else {
             Self {
-                weather: rgb_hex(0xD9AE22),
-                schedule: rgb_hex(0xDD5F74),
-                tasks: rgb_hex(0x43965C),
-                attention: rgb_hex(0xE2793A),
-                news: rgb_hex(0x4481DB),
+                weather: rgb_hex(0xE0B41C),
+                schedule: rgb_hex(0xD6546E),
+                tasks: rgb_hex(0x34915C),
+                attention: rgb_hex(0xD4662A),
+                news: rgb_hex(0x2E74D2),
                 other: rgb_hex(0x7D86C9),
                 coral: rgb_hex(0xD0654F),
-                today: rgb_hex(0xDB9226),
-                stocks: rgb_hex(0x1F9C95),
-                episodes: rgb_hex(0x8D62D3),
-                deals: rgb_hex(0xC24C93),
+                today: rgb_hex(0xD98A1E),
+                stocks: rgb_hex(0x7A52C8),
+                episodes: rgb_hex(0xC4489B),
+                deals: rgb_hex(0xA82A38),
             }
         }
     }
@@ -1698,7 +1699,7 @@ impl Theme {
             aqi_poor: raw.aqi_poor,
             your_bubble: raw.your_bubble,
             your_line: raw.your_line,
-            weather_tiles: WeatherTileTokens::resolve(is_night, night),
+            weather_tiles: WeatherTileTokens::resolve(is_night, night, raw.surface_elevated),
             chat: ChatPaletteTokens::resolve(day, night, is_night),
             section_tints: SectionTintTokens::resolve(is_night),
             chart,
@@ -1801,7 +1802,12 @@ impl Theme {
     /// Quiet breath of a section tint over a large nested area (`base` is usually `surface` or
     /// `surface_elevated`): day banners, finished task cards.
     pub fn tint_wash(&self, base: Color, tint: Color) -> Color {
-        self.tint_mix(base, tint, 0.075, 0.09)
+        // Like `tint_fill`, pale tints get less so `muted` text stays readable at Night.
+        [0.075, 0.055]
+            .into_iter()
+            .map(|night| self.tint_mix(base, tint, night, 0.09))
+            .find(|wash| contrast_ratio(self.muted, *wash) >= 4.5)
+            .unwrap_or_else(|| self.tint_mix(base, tint, 0.035, 0.07))
     }
 
     /// Night mixes in linear light, which keeps a small share of tint vivid on navy. The same mix
@@ -1835,11 +1841,7 @@ impl Theme {
                     a: tint.a,
                 }
             })
-            .find(|c| {
-                backgrounds
-                    .iter()
-                    .all(|bg| contrast_ratio(*c, *bg) >= 4.5)
-            })
+            .find(|c| backgrounds.iter().all(|bg| contrast_ratio(*c, *bg) >= 4.5))
             .unwrap_or(self.ink)
     }
 
@@ -2205,7 +2207,7 @@ mod tests {
                 },
             ),
             ("placeholder on field", t.placeholder, t.field),
-            // WeatherTileTokens pastel card readability (>= 4.5:1 for both body ink and tile accent)
+            // WeatherTileTokens card readability (>= 4.5:1 for both body ink and tile accent)
             ("ink on weather cool_bg", t.ink, t.weather_tiles.cool_bg),
             (
                 "cool_accent on weather cool_bg",
@@ -2317,15 +2319,12 @@ mod tests {
         assert_eq!(gbn.accent, rgb_hex(0xFFD166));
         assert_eq!(gbn.focus_ring, rgb_hex(0xFFD166));
 
-        // Verify WeatherTileTokens verbatim Day, Night, and Midnight Violet palettes
+        // Weather tiles share one neutral surface; accents stay per metric
         let day_t = Theme::resolve(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry, false);
-        assert_eq!(day_t.weather_tiles.cool_bg, rgb_hex(0xEDF4F8));
+        assert_eq!(day_t.weather_tiles.cool_bg, day_t.surface_elevated);
         assert_eq!(day_t.weather_tiles.cool_accent, rgb_hex(0x316D97));
-        assert_eq!(day_t.weather_tiles.warm_bg, rgb_hex(0xFAF1E3));
         assert_eq!(day_t.weather_tiles.warm_accent, rgb_hex(0x96601E));
-        assert_eq!(day_t.weather_tiles.precip_bg, rgb_hex(0xF1EEF8));
         assert_eq!(day_t.weather_tiles.precip_accent, rgb_hex(0x706392));
-        assert_eq!(day_t.weather_tiles.air_bg, rgb_hex(0xEDF5EE));
         assert_eq!(day_t.weather_tiles.air_accent, rgb_hex(0x387559));
         assert_eq!(day_t.chat.your_bubble, rgb_hex(0xF3D7C1));
         assert_eq!(day_t.chat.chat_paper, rgb_hex(0xFBF4E9));
@@ -2336,7 +2335,7 @@ mod tests {
             NightScheme::MidnightViolet,
             true,
         );
-        assert_eq!(mv_t.weather_tiles.cool_bg, rgb_hex(0x2B3A4A));
+        assert_eq!(mv_t.weather_tiles.cool_bg, mv_t.surface_elevated);
         assert_eq!(mv_t.weather_tiles.cool_accent, rgb_hex(0x8BE9FD));
         assert_eq!(mv_t.weather_tiles.precip_accent, rgb_hex(0xBD93F9));
         assert_eq!(mv_t.weather_tiles.air_accent, rgb_hex(0x50FA7B));
@@ -2390,11 +2389,7 @@ mod tests {
                     for (role, fg, bg) in [
                         ("ink/fill", t.ink, fill),
                         ("muted/fill", t.muted, fill),
-                        (
-                            "muted/wash",
-                            t.muted,
-                            t.tint_wash(t.surface_elevated, tint),
-                        ),
+                        ("muted/wash", t.muted, t.tint_wash(t.surface_elevated, tint)),
                         ("tint_ink/fill", t.tint_ink(tint), fill),
                         ("tint_ink/surface", t.tint_ink(tint), t.surface),
                     ] {
@@ -2425,7 +2420,10 @@ mod tests {
                     }
                 }
                 let untinted = t.open_marker_stroke(None);
-                assert_eq!(untinted.a, 1.0, "untinted open marker stroke must stay opaque");
+                assert_eq!(
+                    untinted.a, 1.0,
+                    "untinted open marker stroke must stay opaque"
+                );
                 for (bg_name, bg) in [
                     ("surface", t.surface),
                     ("surface_elevated", t.surface_elevated),

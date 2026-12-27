@@ -12,7 +12,7 @@
 //!   `"Devices with notifications"` list with per-device `"Remove"` actions,
 //! - **Phones:** `"Link a phone"` pairing code input (`ABCD-2345`) + `"Link phone"` action, and
 //!   `"Linked phones"` list with `"Remove"` actions,
-//! - **Account:** Clean hairline-divided rows for Language, Location, and Temperature unit (`°C`/`°F`),
+//! - **Account:** Clean rows for Language, Location, and Temperature unit (`°C`/`°F`),
 //!   visual Secretary avatar portrait picker (`f1`, `f2`, `m1`, `m2`, plus `custom`) with `"Upload your own"`
 //!   buttons (`Day scene`, `Night scene`, `Profile`), and hosted `Change password` / `Sign out` actions.
 
@@ -49,8 +49,8 @@ pub fn settings_modal(
     let is_phone = viewport.0 < 560.0;
     let max_w = (viewport.0 - 24.0).clamp(280.0, 640.0);
     // Compute body max height from actual window height minus DrawerSheet chrome, header,
-    // dividers, shell gap, and 40pt/44pt tab bar so short tabs never show a phantom scrollbar.
-    let chrome_h = if is_phone { 201.0 } else { 189.0 }
+    // shell gap, and 40pt/44pt tab bar so short tabs never show a phantom scrollbar.
+    let chrome_h = if is_phone { 188.0 } else { 176.0 }
         + if theme.is_pixel() {
             theme.pixel_unit * 2.0 + 4.0
         } else {
@@ -422,15 +422,13 @@ fn render_appearance_tab(
 
     // 4. Android Widget Theme (shown strictly when this phone's `device_id` is in `app_links`)
     if state.active_linked_phone().is_some() {
-        content = content
-            .child(hairline_divider(theme))
-            .child(render_widget_theme_section(
-                state,
-                theme,
-                locale,
-                ui_locale,
-                reduced_motion,
-            ));
+        content = content.child(render_widget_theme_section(
+            state,
+            theme,
+            locale,
+            ui_locale,
+            reduced_motion,
+        ));
     }
 
     content
@@ -628,7 +626,7 @@ fn render_night_scheme_section(
 
 /// Renders a 16:10 visual mini-page preview thumbnail matching `assets/web/color-schemes.css:256-297`:
 /// real miniature scenery + top header bar (wordmark + accent pill) + 2 headline lines + subtitle
-/// speech bubble + bottom section card with hairline divider, plus crisp top-left active check badge.
+/// speech bubble + bottom section card, plus crisp top-left active check badge.
 #[allow(clippy::too_many_arguments)]
 fn render_mini_page_swatch(
     key: &str,
@@ -1022,8 +1020,8 @@ fn render_notifications_tab(
                 ui_locale,
             ));
 
-        for (idx, (kind_key, lbl, checked)) in toggle_rows.into_iter().enumerate() {
-            let mut r = row()
+        for (kind_key, lbl, checked) in toggle_rows {
+            let r = row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
@@ -1052,9 +1050,6 @@ fn render_notifications_tab(
                         }
                     }),
                 );
-            if idx < 3 {
-                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line);
-            }
             kinds_col = kinds_col.child(r);
         }
         let kinds_group = settings_group_box("settings-notify-kinds-group", theme, kinds_col);
@@ -1237,7 +1232,7 @@ fn render_notifications_tab(
                 theme,
                 ui_locale,
             ))
-            .child(gm_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line))
+            .child(gm_row)
             .child(gn_row)
             .child(reminder_footer);
 
@@ -1287,8 +1282,7 @@ fn render_notifications_tab(
                 ui_locale,
             ));
 
-        let total = active_devices.len();
-        for (idx, (target, label, created)) in active_devices.into_iter().enumerate() {
+        for (target, label, created) in active_devices {
             let is_mine = current_id.as_deref() == Some(target.id());
             let display_name = if is_mine {
                 tr_args(locale, "{name} (this device)", &[("name", &label)])
@@ -1313,7 +1307,7 @@ fn render_notifications_tab(
                 info = info.child(text(sub).font(theme.font_caption()).color(theme.muted));
             }
 
-            let mut r = row()
+            let r = row()
                 .key(format!("settings-push-device-{target_id}"))
                 .w_full()
                 .min_w(0.0)
@@ -1335,9 +1329,6 @@ fn render_notifications_tab(
                         s.remove_push_device(target_for_cb.clone());
                     }),
                 );
-            if idx + 1 < total {
-                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line);
-            }
             dev_col = dev_col.child(r);
         }
 
@@ -1583,8 +1574,7 @@ fn render_phones_tab(
                 .color(theme.muted),
         );
     } else {
-        let total = state.settings.app_links.len();
-        for (idx, link) in state.settings.app_links.iter().enumerate() {
+        for link in &state.settings.app_links {
             let link_id = link.id.clone();
             let unlinking = state.settings.unlinking_phone_id.as_deref() == Some(link.id.as_str());
             let mut info = col().grow(1.0).min_w(0.0).gap(2.0).child(
@@ -1606,7 +1596,7 @@ fn render_phones_tab(
                 );
             }
 
-            let mut r = row()
+            let r = row()
                 .key(format!("settings-linked-phone-{link_id}"))
                 .w_full()
                 .min_w(0.0)
@@ -1626,9 +1616,6 @@ fn render_phones_tab(
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut GoodMorningAppState| s.unlink_phone(&link_id)),
                 );
-            if idx + 1 < total {
-                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line);
-            }
             linked_col = linked_col.child(r);
         }
     }
@@ -1662,7 +1649,7 @@ fn render_account_tab(
         .pb(2.0)
         .gap(12.0);
 
-    // 1. Clean hairline-divided grouped rows: Language, Location, Temperature unit
+    // 1. Clean grouped rows: Language, Location, Temperature unit
     let lang_opts = [
         SegmentOption {
             value: Locale::En,
@@ -1680,7 +1667,6 @@ fn render_account_tab(
         .items_center()
         .gap(10.0)
         .py(9.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line)
         .child(
             text(tr_or(locale, "Language", "语言"))
                 .font(theme.font_body_strong())
@@ -1717,7 +1703,6 @@ fn render_account_tab(
         .w_full()
         .min_h(44.0)
         .py(9.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line)
         .hit()
         .cursor(Cursor::Pointer)
         .hover_brightness(1.03)
@@ -1863,7 +1848,7 @@ fn render_account_tab(
                 .build(|s: &mut GoodMorningAppState| s.sign_out()),
             );
         }
-        content = content.child(hairline_divider(theme)).child(acct_row);
+        content = content.child(acct_row);
     }
 
     content
@@ -2191,13 +2176,6 @@ fn section_heading(title: &str, theme: &Theme, ui_locale: UiLocale) -> El {
         .color(theme.muted)
 }
 
-fn hairline_divider(theme: &Theme) -> El {
-    el().a11y_hidden()
-        .w_full()
-        .h(1.0)
-        .fill(theme.line.alpha(0.6))
-}
-
 fn feedback_text(key: &str, msg: &str, is_err: bool, theme: &Theme) -> El {
     text(msg)
         .key(key)
@@ -2352,7 +2330,7 @@ fn format_unix_date(ts: f64) -> String {
 /// authentic scheme scenery (clouds/sun, sunrise ridge, grass+dirt strata, picnic gingham,
 /// starry cosmos + moon, city lights skyline, midnight violet dusk) layered beneath a miniature
 /// header bar (wordmark + accent pill), 2 headline lines, subtitle bubble, and bottom section card
-/// with hairline divider — adapting cleanly between Soft rounded geometry and Pixel sharp borders
+/// — adapting cleanly between Soft rounded geometry and Pixel sharp borders
 /// with hard drop shadows.
 fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
     let scene = swatch.scene;
@@ -2645,15 +2623,13 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                     sw_surface.alpha(0.96),
                 );
         }
-        // Mini heading bar + hairline divider inside the bottom section card
+        // Mini heading bar inside the bottom section card
         if card_y < h * 0.82 {
-            s = s
-                .rounded_rect(
-                    [card_x + 7.0, card_y + 5.0, card_w * 0.26, 3.0],
-                    r_sm,
-                    sw_ink.alpha(0.80),
-                )
-                .rect([card_x + 6.0, card_y + 11.0, card_w - 12.0, 1.0], sw_line);
+            s = s.rounded_rect(
+                [card_x + 7.0, card_y + 5.0, card_w * 0.26, 3.0],
+                r_sm,
+                sw_ink.alpha(0.80),
+            );
         }
 
         s

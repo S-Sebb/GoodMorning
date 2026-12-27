@@ -13,8 +13,8 @@ use std::rc::Rc;
 use rune::a11y::Action as A11yAction;
 use rune::{
     Color, Cursor, Drag, El, FocusGroupAxis, Image, ImageFilter, LineCap, Live, LiveRegion,
-    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, ShapeGradient, SurfaceFit, TextEdit, Tx,
-    canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
+    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, ShapeGradient, SurfaceFit, TextEdit,
+    Tx, canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
 };
 
 use crate::assets::{self, AssetRegistry, SceneArt, SecretaryAvatar};
@@ -1689,13 +1689,6 @@ impl<'a> CollapsibleSection<'a> {
                 .gap(8.0)
                 .mount_whole()
                 .instant_changes()
-                .child(
-                    el().key("col-sep")
-                        .w_full()
-                        .h(1.0)
-                        .fill(t.line)
-                        .a11y_hidden(),
-                )
                 .child(body());
             let mut body_wrap = col()
                 .key(body_key)
@@ -2156,7 +2149,6 @@ impl<'a> DrawerSheet<'a> {
             .mount_whole()
             .instant_changes()
             .child(header)
-            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
             .child(body);
 
         let mut panel_base = col()
@@ -3389,33 +3381,46 @@ fn sky_stars(s: Shape, spark: Color) -> Shape {
         .rounded_rect([132.0, 14.0, 2.4, 2.4], 1.2, spark.alpha(0.7))
 }
 
+/// Sun disc of radius 44 around (100, 70), the same presence as [`soft_moon`].
 fn soft_sun(s: Shape, arc: Color, spark: Color) -> Shape {
-    let mut s = s.stroke_svg(SKY_ORBIT, 1.2, LineCap::Round, arc);
-    for (r, alpha) in [(54.0, 0.16), (45.0, 0.24), (37.0, 0.30)] {
-        s = centered_disc(s, r, rgb_hex(0xFFE3A0).alpha(alpha));
-    }
-    s = s
+    let glow = rgb_hex(0xFFD272);
+    let s = s
+        .stroke_svg(SKY_ORBIT, 1.2, LineCap::Round, arc)
         .rounded_rect_gradient(
-            [68.0, 38.0, 64.0, 64.0],
-            32.0,
+            [30.0, 0.0, 140.0, 140.0],
+            70.0,
             ShapeGradient::radial(
-                [90.0, 58.0],
-                48.0,
+                [100.0, 70.0],
+                70.0,
                 [
-                    (0.0, rgb_hex(0xFFF1C4)),
-                    (0.45, rgb_hex(0xF9D688)),
-                    (1.0, rgb_hex(0xEDAF5F)),
+                    (0.0, glow.alpha(0.62)),
+                    (0.62, glow.alpha(0.62)),
+                    (0.80, glow.alpha(0.24)),
+                    (1.0, glow.alpha(0.0)),
                 ],
             ),
         )
-        // Fluffy cloud tucked over the lower half of the sun
+        .rounded_rect_gradient(
+            [56.0, 26.0, 88.0, 88.0],
+            44.0,
+            ShapeGradient::radial(
+                [86.0, 53.0],
+                66.0,
+                [
+                    (0.0, rgb_hex(0xFFF4CC)),
+                    (0.45, rgb_hex(0xFBD983)),
+                    (1.0, rgb_hex(0xEFAC55)),
+                ],
+            ),
+        )
+        // Fluffy cloud tucked under the sun's lower left
         .fill_svg(
-            "M40 112c0-9 7-15 16-15 3-10 12-16 22-16 10 0 18 6 21 14 3-2 6-3 9-3 9 0 16 7 17 15 7 1 12 5 12 5H40Z",
+            "M36 128c0-9 7-15 16-15 3-10 12-16 22-16 10 0 18 6 21 14 3-2 6-3 9-3 9 0 16 7 17 15 7 1 12 5 12 5H36Z",
             rgb_hex(0xF6EAD9),
         )
         .fill_svg(
-            "M42 109c0-8 6-14 15-14 3-9 11-15 21-15 9 0 17 5 20 13 3-2 6-3 9-3 8 0 15 6 16 14 6 1 10 4 10 5H42Z",
-            rgb_hex(0xFFFFFF).alpha(0.92),
+            "M38 125c0-8 6-14 15-14 3-9 11-15 21-15 9 0 17 5 20 13 3-2 6-3 9-3 8 0 15 6 16 14 6 1 10 4 10 5H38Z",
+            rgb_hex(0xFFFFFF),
         );
     sky_stars(s, spark)
 }
@@ -3502,18 +3507,103 @@ fn soft_moon(s: Shape, arc: Color, spark: Color) -> Shape {
     sky_stars(s, spark)
 }
 
+/// Side of one pixel-art cell in the emblems' view box.
+const SPRITE_CELL: f32 = 5.5;
+
+/// Paints rows of one-byte cells from `origin`; `color` maps a byte to its fill.
+fn pixel_sprite(
+    mut s: Shape,
+    sprite: &[&str],
+    origin: [f32; 2],
+    color: impl Fn(u8) -> Option<Color>,
+) -> Shape {
+    const CELL: f32 = SPRITE_CELL;
+    let cell = |x: usize, y: usize| sprite.get(y).and_then(|r| r.as_bytes().get(x)).copied();
+    for (y, line) in sprite.iter().enumerate() {
+        for (x, c) in line.bytes().enumerate() {
+            let Some(fill) = color(c) else { continue };
+            let (px, py) = (origin[0] + x as f32 * CELL, origin[1] + y as f32 * CELL);
+            // Bleed under the neighbors painted next, so fractional scales show no seams.
+            let bleed = |n: Option<u8>| {
+                if n.is_some_and(|n| n != b' ') {
+                    0.6
+                } else {
+                    0.0
+                }
+            };
+            s = s
+                .rect([px, py, CELL + bleed(cell(x + 1, y)), CELL], fill)
+                .rect([px, py, CELL, CELL + bleed(cell(x, y + 1))], fill);
+        }
+    }
+    s
+}
+
+/// Two flat stepped halo rings around (100, 70), built from sprite cells.
+fn pixel_halo(mut s: Shape, color: Color) -> Shape {
+    for radius in [10.3_f32, 9.2] {
+        for row in -11..11 {
+            let dy = row as f32 + 0.5;
+            let half = (radius * radius - dy * dy).max(0.0).sqrt().round() * SPRITE_CELL;
+            if half > 0.0 {
+                s = s.rect(
+                    [
+                        100.0 - half,
+                        70.0 + row as f32 * SPRITE_CELL,
+                        half * 2.0,
+                        SPRITE_CELL,
+                    ],
+                    color,
+                );
+            }
+        }
+    }
+    s
+}
+
+/// The sun as a 16 x 16 sprite centered on (100, 70), with a cloud on the same cell grid.
 fn pixel_sun(s: Shape, spark: Color) -> Shape {
-    // Stepped pixel sun + halo + pixel cloud
-    let s = s
-        .rect([64.0, 34.0, 72.0, 72.0], rgb_hex(0xFFE3A0).alpha(0.32))
-        .rect([74.0, 44.0, 52.0, 52.0], rgb_hex(0xF7CF7C))
-        .rect([80.0, 38.0, 40.0, 64.0], rgb_hex(0xF7CF7C))
-        .rect([68.0, 50.0, 64.0, 40.0], rgb_hex(0xF7CF7C))
-        .rect([80.0, 44.0, 22.0, 14.0], rgb_hex(0xFFF4CF))
-        .rect([42.0, 96.0, 100.0, 18.0], rgb_hex(0xF6EAD9))
-        .rect([48.0, 88.0, 84.0, 18.0], rgb_hex(0xFFFFFF))
-        .rect([60.0, 78.0, 44.0, 18.0], rgb_hex(0xFFFFFF))
-        .rect([100.0, 84.0, 26.0, 14.0], rgb_hex(0xFFFFFF));
+    // `o` outline, `h` highlight, `m` body, `s` shade
+    const SUN: [&str; 16] = [
+        "     oooooo     ",
+        "   oohhhhmmoo   ",
+        "  ohhhhhmmmmso  ",
+        " ohhhhhmmmmmmso ",
+        " ohhhhmmmmmmmso ",
+        "ohhhhmmmmmmmmsso",
+        "ohhhmmmmmmmmmsso",
+        "ohhmmmmmmmmmmsso",
+        "ohmmmmmmmmmmmsso",
+        "ommmmmmmmmmmssso",
+        "ommmmmmmmmmmssso",
+        " ommmmmmmmmssso ",
+        " osmmmmmmmsssso ",
+        "  osssmmmsssso  ",
+        "   oossssssoo   ",
+        "     oooooo     ",
+    ];
+    // `w` cloud, `e` its shaded underside
+    const CLOUD: [&str; 6] = [
+        "     wwww         ",
+        "    wwwwwwwww     ",
+        "  wwwwwwwwwwwww   ",
+        " wwwwwwwwwwwwwww  ",
+        "wwwwwwwwwwwwwwwwww",
+        "eeeeeeeeeeeeeeeeee",
+    ];
+    let s = pixel_halo(s, rgb_hex(0xFFD978).alpha(0.30));
+    let s = pixel_sprite(s, &SUN, [56.0, 26.0], |c| match c {
+        b'o' => Some(rgb_hex(0xD98F3A)),
+        b'h' => Some(rgb_hex(0xFFF1BF)),
+        b'm' => Some(rgb_hex(0xFAD479)),
+        b's' => Some(rgb_hex(0xF2B456)),
+        _ => None,
+    });
+    let s = pixel_sprite(s, &CLOUD, [34.0, 97.5], |c| match c {
+        b'w' => Some(rgb_hex(0xFFFFFF)),
+        b'e' => Some(rgb_hex(0xEFE1CE)),
+        _ => None,
+    });
     pixel_stars(s, spark)
 }
 
@@ -3526,7 +3616,7 @@ fn pixel_stars(s: Shape, spark: Color) -> Shape {
 }
 
 /// The moon as a 16 x 16 sprite of 5.5pt cells centered on (100, 70).
-fn pixel_moon(mut s: Shape, spark: Color) -> Shape {
+fn pixel_moon(s: Shape, spark: Color) -> Shape {
     // `o` outline, `h` lit limb, `m` body, `s` terminator shade, `c` crater, `d` crater wall,
     // `.` unlit disc
     const SPRITE: [&str; 16] = [
@@ -3547,7 +3637,6 @@ fn pixel_moon(mut s: Shape, spark: Color) -> Shape {
         "   oohhhhhhoo   ",
         "     oooooo     ",
     ];
-    const CELL: f32 = 5.5;
     let color = |c: u8| match c {
         b'o' => Some(rgb_hex(0x8F7747)),
         b'h' => Some(rgb_hex(0xFFF8DC)),
@@ -3558,31 +3647,8 @@ fn pixel_moon(mut s: Shape, spark: Color) -> Shape {
         b'.' => Some(rgb_hex(0x28355A)),
         _ => None,
     };
-    // Two flat halo rings built from the same cells
-    for radius in [10.3_f32, 9.2] {
-        for row in -11..11 {
-            let dy = row as f32 + 0.5;
-            let half = (radius * radius - dy * dy).max(0.0).sqrt().round() * CELL;
-            if half > 0.0 {
-                s = s.rect(
-                    [100.0 - half, 70.0 + row as f32 * CELL, half * 2.0, CELL],
-                    rgb_hex(0xF2DC9B).alpha(0.06),
-                );
-            }
-        }
-    }
-    let cell = |x: usize, y: usize| SPRITE.get(y).and_then(|r| r.as_bytes().get(x)).copied();
-    for (y, line) in SPRITE.iter().enumerate() {
-        for (x, c) in line.bytes().enumerate() {
-            let Some(fill) = color(c) else { continue };
-            let (px, py) = (56.0 + x as f32 * CELL, 26.0 + y as f32 * CELL);
-            // Bleed under the neighbors painted next, so fractional scales show no seams.
-            let bleed = |n: Option<u8>| if n.is_some_and(|n| n != b' ') { 0.6 } else { 0.0 };
-            s = s
-                .rect([px, py, CELL + bleed(cell(x + 1, y)), CELL], fill)
-                .rect([px, py, CELL, CELL + bleed(cell(x, y + 1))], fill);
-        }
-    }
+    let s = pixel_halo(s, rgb_hex(0xF2DC9B).alpha(0.06));
+    let s = pixel_sprite(s, &SPRITE, [56.0, 26.0], color);
     pixel_stars(s, spark)
 }
 
@@ -3633,7 +3699,8 @@ fn tint_pill_inner(label: &str, tint: Color, t: &Theme, locale: Locale, wrap: bo
 /// GoodMorning's signature editorial section header matching `weather.png`, `tasks.png`,
 /// `news.png`, and `stocks.png`:
 /// large tinted icon tile (`DeskIcon` in both Soft and Pixel) + warm editorial title (`Weather`,
-/// `Tasks`) + optional status pill + quiet `(01)` index badge on the right + hairline rule.
+/// `Tasks`) + optional status pill + quiet `(01)` index badge on the right. An
+/// optional hairline rule ([`EditorialSectionHeader::show_rule`]) is off by default.
 /// Pass an empty `number` on unnumbered pages.
 pub struct EditorialSectionHeader<'a> {
     pub number: &'a str,
@@ -3663,7 +3730,7 @@ impl<'a> EditorialSectionHeader<'a> {
             icon,
             icon_tint: None,
             status: None,
-            show_rule: true,
+            show_rule: false,
             compact: false,
             locale,
             theme,
@@ -3716,11 +3783,7 @@ impl<'a> EditorialSectionHeader<'a> {
         } else {
             base.fill(fill).border(1.0, line).radius(999.0)
         };
-        base.child(
-            text(self.number)
-                .font(t.font_badge(self.locale))
-                .color(ink),
-        )
+        base.child(text(self.number).font(t.font_badge(self.locale)).color(ink))
     }
 
     /// Pastel icon tile (`.sec-icon`) tinted by [`Self::tint`].
@@ -3778,6 +3841,8 @@ impl<'a> EditorialSectionHeader<'a> {
         });
         let top_pb = if pill_below && status.is_some() {
             8.0
+        } else if !self.show_rule {
+            2.0
         } else if self.compact {
             10.0
         } else {
@@ -3810,7 +3875,11 @@ impl<'a> EditorialSectionHeader<'a> {
                 row()
                     .w_full()
                     .min_w(0.0)
-                    .pb(if self.compact { 10.0 } else { 14.0 })
+                    .pb(match (self.show_rule, self.compact) {
+                        (false, _) => 2.0,
+                        (true, true) => 10.0,
+                        (true, false) => 14.0,
+                    })
                     .child(pill),
             );
         }

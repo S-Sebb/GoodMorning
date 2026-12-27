@@ -7,9 +7,7 @@ use gm_core::briefing::{
 };
 use gm_ui::assets::AssetRegistry;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
-use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, CommentaryNote, attach_flat_notched_frame,
-};
+use gm_ui::widgets::{ActionChip, Badge, BadgeTone, CommentaryNote, attach_flat_notched_frame};
 use rune::tok::TextStyle;
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Markdown;
@@ -404,7 +402,10 @@ pub(crate) fn format_signed_money(val: f64, prefix: &str, decimals: usize) -> St
     if val > 0.0001 {
         format!("+{prefix}{}", format_thousands(val, decimals))
     } else if val < -0.0001 {
-        format!("{TRUE_MINUS}{prefix}{}", format_thousands(val.abs(), decimals))
+        format!(
+            "{TRUE_MINUS}{prefix}{}",
+            format_thousands(val.abs(), decimals)
+        )
     } else {
         format!("{prefix}{}", format_thousands(0.0, decimals))
     }
@@ -607,9 +608,9 @@ fn render_stock_market_band(
         for (offset, market) in markets.iter().enumerate() {
             let m_key = format!("{key_prefix}-mkt-{}", start_idx + offset);
             let mut slot = col().w(0.0).grow(1.0).min_w(0.0);
-            if let Some(box_el) =
-                render_stock_market_holdings(&m_key, market, theme, locale, ui_locale, is_desktop, true)
-            {
+            if let Some(box_el) = render_stock_market_holdings(
+                &m_key, market, theme, locale, ui_locale, is_desktop, true,
+            ) {
                 slot = slot.child(box_el);
             }
             holdings_row = holdings_row.child(slot);
@@ -698,12 +699,11 @@ fn render_stock_market_summary(
         market.currency_symbol,
         format_thousands(market.market_value, 0)
     );
-    let mut value_line = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(6.0)
-        .child(text(value_str).font(theme.font_caption()).color(theme.muted));
+    let mut value_line = row().w_full().flex_wrap().items_center().gap(6.0).child(
+        text(value_str)
+            .font(theme.font_caption())
+            .color(theme.muted),
+    );
     if let Some(tg) = market.total_gain {
         value_line = value_line
             .child(text("·").font(theme.font_caption()).color(theme.muted))
@@ -719,7 +719,11 @@ fn render_stock_market_summary(
             );
     }
 
-    let mut summary_base = col().key(format!("{key}-summary")).w_full().min_w(0.0).gap(4.0);
+    let mut summary_base = col()
+        .key(format!("{key}-summary"))
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0);
     if stretch {
         summary_base = summary_base.grow(1.0);
     }
@@ -767,7 +771,7 @@ fn render_stock_market_summary(
         );
     }
 
-    // Index strip: 1pt `line` rule on top, 8pt padding, wrapping row, gap 4 × 20
+    // Index strip: wrapping row set apart by whitespace, gap 4 × 20
     if !market.indices.is_empty() {
         let mut idx_row = row().w_full().flex_wrap().items_center().gap(4.0);
         for index in &market.indices {
@@ -789,15 +793,7 @@ fn render_stock_market_summary(
                     ),
             );
         }
-        summary = summary.child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .mt(4.0)
-                .pt(8.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.line)
-                .child(idx_row),
-        );
+        summary = summary.child(col().w_full().min_w(0.0).pt(8.0).child(idx_row));
     }
 
     summary
@@ -816,26 +812,16 @@ fn render_stock_market_holdings(
     if market.holdings.is_empty() {
         return None;
     }
-    let total_holdings = market.holdings.len();
-    let mut holdings_base = col().key(format!("{key}-holdings")).w_full().min_w(0.0);
+    let mut holdings_col = col()
+        .key(format!("{key}-holdings"))
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0);
     if stretch {
-        holdings_base = holdings_base.grow(1.0);
+        holdings_col = holdings_col.grow(1.0);
     }
-    let mut holdings_box = match theme.style {
-        StyleKind::Soft => holdings_base
-            .fill(theme.surface_elevated)
-            .border(1.0, theme.line)
-            .radius(14.0)
-            .clip_rounded(14.0),
-        StyleKind::Pixel => attach_flat_notched_frame(
-            holdings_base.padding(theme.pixel_unit),
-            theme.surface_elevated,
-            theme.line,
-            theme.pixel_unit,
-        ),
-    };
     for (h_idx, holding) in market.holdings.iter().enumerate() {
-        holdings_box = holdings_box.child(render_stock_holding(
+        holdings_col = holdings_col.child(render_stock_holding(
             &format!("{key}-h-{h_idx}"),
             holding,
             theme,
@@ -843,11 +829,8 @@ fn render_stock_market_holdings(
             ui_locale,
             is_desktop,
         ));
-        if h_idx + 1 < total_holdings {
-            holdings_box = holdings_box.child(el().w_full().h(1.0).fill(theme.line));
-        }
     }
-    Some(holdings_box)
+    Some(holdings_col)
 }
 
 fn render_stock_holding(
@@ -931,13 +914,7 @@ fn render_stock_holding(
                 .color(day_col),
         );
 
-    row()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .px(if is_desktop { 16.0 } else { 12.0 })
-        .py(10.0)
+    crate::event_cards::bordered_item_row(key, is_desktop, theme)
         .gap(12.0)
         .child(left_col)
         .child(right_col)
