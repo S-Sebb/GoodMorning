@@ -13,7 +13,7 @@ use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{FilterPill, attach_flat_notched_frame};
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
-use rune::{Cursor, El, SurfaceFit, col, el, row, text};
+use rune::{Cursor, El, SurfaceFit, col, el, row, spacer, text};
 
 use crate::state::{BriefingAction, BriefingViewState, is_safe_external_url, tr_or};
 
@@ -166,13 +166,17 @@ pub(crate) fn render_news_blocks<S: 'static>(
             group_col = group_col.child(render_category_header(&cat_header_label, theme, ui_locale));
         }
 
+        let use_two_col = is_desktop && !paired && block.stories.len() >= 2;
         let mut cards: Vec<El> = Vec::with_capacity(block.stories.len());
+        let story_count = block.stories.len();
         for (s_idx, story) in block.stories.iter().enumerate() {
             let story_key = format!("news-story-{section_scope}-{c_idx}-{s_idx}");
             let default_open = global_story_idx < 3;
             let open = state.is_news_story_expanded(&story_key, default_open);
             global_story_idx += 1;
             visible_total += 1;
+            // Stretch cards in paired 2-col rows so they end level with source chips at the bottom.
+            let stretch = use_two_col && (s_idx + 1 < story_count || story_count.is_multiple_of(2));
 
             cards.push(render_news_story(
                 &story_key,
@@ -180,6 +184,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
                 open,
                 default_open,
                 is_desktop,
+                stretch,
                 reduced_motion,
                 state,
                 theme,
@@ -188,9 +193,8 @@ pub(crate) fn render_news_blocks<S: 'static>(
             ));
         }
 
-        let use_two_col = is_desktop && !paired && cards.len() >= 2;
         if use_two_col {
-            let mut grid_col = col().w_full().min_w(0.0).gap(14.0);
+            let mut grid_col = col().w_full().min_w(0.0).gap(16.0);
             let mut iter = cards.into_iter();
             let mut row_idx = 0usize;
             while let Some(first) = iter.next() {
@@ -200,10 +204,9 @@ pub(crate) fn render_news_blocks<S: 'static>(
                             .key(format!("news-grid-row-{section_scope}-{c_idx}-{row_idx}"))
                             .w_full()
                             .min_w(0.0)
-                            .items_start()
-                            .gap(14.0)
-                            .child(el().w(0.0).grow(1.0).min_w(0.0).child(first))
-                            .child(el().w(0.0).grow(1.0).min_w(0.0).child(second)),
+                            .gap(16.0)
+                            .child(col().w(0.0).grow(1.0).min_w(0.0).child(first))
+                            .child(col().w(0.0).grow(1.0).min_w(0.0).child(second)),
                     );
                 } else {
                     // Lone trailing story spans the full row cleanly.
@@ -213,7 +216,7 @@ pub(crate) fn render_news_blocks<S: 'static>(
             }
             group_col = group_col.child(grid_col);
         } else {
-            let mut list_col = col().w_full().min_w(0.0).gap(14.0);
+            let mut list_col = col().w_full().min_w(0.0).gap(12.0);
             for card in cards {
                 list_col = list_col.child(card);
             }
@@ -246,6 +249,7 @@ fn render_news_story<S: 'static>(
     open: bool,
     default_open: bool,
     is_desktop: bool,
+    stretch: bool,
     reduced_motion: bool,
     state: &BriefingViewState,
     theme: &Theme,
@@ -338,7 +342,7 @@ fn render_news_story<S: 'static>(
             text(story.summary.trim())
                 .font(detail_font)
                 .color(theme.muted)
-                .wrap(),
+                .max_lines(3),
         );
         copy_col = copy_col.child(story_body);
     }
@@ -383,7 +387,7 @@ fn render_news_story<S: 'static>(
                     }
                 });
             if theme.is_pixel() {
-                chip = chip.border(theme.pixel_unit, theme.outline);
+                chip = chip.border(1.0, theme.line);
             }
             if !reduced_motion {
                 chip = chip
@@ -401,7 +405,7 @@ fn render_news_story<S: 'static>(
                 .px(10.0)
                 .py(5.0);
             if theme.is_pixel() {
-                chip = chip.border(theme.pixel_unit, theme.outline);
+                chip = chip.border(1.0, theme.line);
             }
             source_row = source_row.child(
                 chip.child(
@@ -413,20 +417,25 @@ fn render_news_story<S: 'static>(
         }
     }
     if has_sources {
+        if stretch {
+            copy_col = copy_col.child(spacer());
+        }
         copy_col = copy_col.child(source_row);
+    }
+    if stretch && !(is_desktop && has_image) {
+        copy_col = copy_col.grow(1.0);
     }
 
     // Always show the thumbnail slot whenever `story.image.is_some()`:
     // decoded image when loaded, calm tinted loading frame while fetching/decoding.
-    let inner = if let Some(img) = story.image.as_ref() {
+    let mut inner = if let Some(img) = story.image.as_ref() {
         let thumb = render_news_thumbnail(img, loaded_img, is_desktop, theme);
         if is_desktop {
             row()
                 .w_full()
                 .min_w(0.0)
-                .items_start()
                 .gap(16.0)
-                .child(thumb)
+                .child(col().items_start().child(thumb))
                 .child(copy_col)
         } else {
             col()
@@ -439,38 +448,41 @@ fn render_news_story<S: 'static>(
     } else {
         col().w_full().min_w(0.0).child(copy_col)
     };
+    if stretch {
+        inner = inner.grow(1.0);
+    }
 
-    let pad = if is_desktop { 18.0 } else { 15.0 };
+    let pad_x = if is_desktop { 18.0 } else { 15.0 };
+    let pad_y = if is_desktop { 15.0 } else { 14.0 };
+    let mut card_base = col().key(story_key).w_full().min_w(0.0);
+    if stretch {
+        card_base = card_base.grow(1.0);
+    }
     match theme.style {
         StyleKind::Soft => {
-            let mut card = el()
-                .key(story_key)
-                .w_full()
-                .min_w(0.0)
-                .fill(theme.surface)
+            let mut card = card_base
+                .px(pad_x)
+                .py(pad_y)
+                .fill(theme.surface_elevated)
                 .border(1.0, theme.line)
-                .radius(14.0)
-                .padding(pad)
-                .child(inner);
+                .radius(14.0);
             if !reduced_motion {
                 card = card
-                    .hover_fill(theme.wash.alpha(0.55))
-                    .hover_border(theme.accent)
+                    .hover_border(theme.line_strong())
                     .hover_brightness(1.02)
                     .hover_motion(motion::SNAP, motion::SNAP);
             }
-            card
+            card.child(inner)
         }
         StyleKind::Pixel => attach_flat_notched_frame(
-            el().key(story_key)
-                .w_full()
-                .min_w(0.0)
-                .padding(pad + theme.pixel_unit)
-                .child(inner),
-            theme.surface,
-            theme.outline,
+            card_base
+                .px(pad_x + theme.pixel_unit)
+                .py(pad_y + theme.pixel_unit),
+            theme.surface_elevated,
+            theme.line,
             theme.pixel_unit,
-        ),
+        )
+        .child(inner),
     }
 }
 
@@ -483,17 +495,13 @@ fn render_news_thumbnail(
     is_desktop: bool,
     theme: &Theme,
 ) -> El {
-    let r = if theme.is_pixel() { 0.0 } else { 10.0 };
+    let r = if theme.is_pixel() { 0.0 } else { 12.0 };
     let border_w = if theme.is_pixel() {
         theme.pixel_unit
     } else {
         1.0
     };
-    let border_c = if theme.is_pixel() {
-        theme.outline
-    } else {
-        theme.line
-    };
+    let border_c = theme.line;
     let mut frame = el()
         .fill(theme.wash)
         .border(border_w, border_c)

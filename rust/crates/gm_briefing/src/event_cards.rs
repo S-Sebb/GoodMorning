@@ -91,27 +91,32 @@ fn render_source_links<S: 'static>(
     wrap
 }
 
-/// Wraps `inner` in a v0.22 rounded bordered surface card with a 3pt left vertical accent rail.
-/// Adapts to a flat notched frame in `StyleKind::Pixel`.
+/// Wraps `inner` in a rounded bordered nested card with a 3pt left vertical accent rail.
+/// Adapts to a flat notched frame in `StyleKind::Pixel` (frame attached before children).
+#[allow(clippy::too_many_arguments)]
 fn accent_rail_card(
     key: String,
     inner: El,
+    fill: Color,
+    border: Color,
     rail_color: Color,
     theme: &Theme,
     pad_x: f32,
     pad_y: f32,
+    min_h: f32,
     reduced_motion: bool,
 ) -> El {
+    let mut base = col().key(key).w_full().min_w(0.0);
+    if min_h > 0.0 {
+        base = base.min_h(min_h);
+    }
     let mut card = match theme.style {
-        StyleKind::Soft => col()
-            .key(key)
-            .w_full()
-            .min_w(0.0)
+        StyleKind::Soft => base
             .pl(pad_x + 3.0)
             .pr(pad_x)
             .py(pad_y)
-            .fill(theme.surface)
-            .border(1.0, theme.line)
+            .fill(fill)
+            .border(1.0, border)
             .radius(12.0)
             .clip_rounded(12.0)
             .child(
@@ -122,15 +127,11 @@ fn accent_rail_card(
             )
             .child(inner),
         StyleKind::Pixel => attach_flat_notched_frame(
-            col()
-                .key(key)
-                .w_full()
-                .min_w(0.0)
-                .pl(pad_x + 3.0 + theme.pixel_unit)
+            base.pl(pad_x + 3.0 + theme.pixel_unit)
                 .pr(pad_x + theme.pixel_unit)
                 .py(pad_y + theme.pixel_unit),
-            theme.surface,
-            theme.outline,
+            fill,
+            border,
             theme.pixel_unit,
         )
         .child(
@@ -154,25 +155,23 @@ fn accent_rail_card(
     card
 }
 
-/// Wraps two cards into a balanced 2-column row (`>= 2` items) or leaves a lone card full-width.
-fn layout_two_col(key_prefix: &str, mut cards: Vec<El>, gap: f32) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(gap);
-    let mut iter = cards.drain(..);
-    while let Some(first) = iter.next() {
-        if let Some(second) = iter.next() {
-            stack = stack.child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(gap)
-                    .child(first.w(0.0).grow(1.0).min_w(0.0))
-                    .child(second.w(0.0).grow(1.0).min_w(0.0)),
-            );
-        } else {
-            stack = stack.child(first.w_full().min_w(0.0));
-        }
+/// Builds an empty bordered row-list container (`surface_elevated` + `1pt line`, radius 14) with
+/// Pixel notched frame attached BEFORE any children are added.
+fn bordered_row_list(key: &str, theme: &Theme) -> El {
+    let base = col().key(key).w_full().min_w(0.0);
+    match theme.style {
+        StyleKind::Soft => base
+            .fill(theme.surface_elevated)
+            .border(1.0, theme.line)
+            .radius(14.0)
+            .clip_rounded(14.0),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            base.padding(theme.pixel_unit),
+            theme.surface_elevated,
+            theme.line,
+            theme.pixel_unit,
+        ),
     }
-    stack
 }
 
 // ---------------------------------------------------------------------------
@@ -290,21 +289,23 @@ pub(crate) fn render_events_block(
                 );
             }
 
+            let schedule_tint = theme.section_tints.schedule;
             let rail_color = if !ev.overlaps.is_empty() {
                 theme.warning
-            } else if ev.all_day {
-                theme.accent
             } else {
-                theme.key
+                schedule_tint
             };
 
             let ev_card = accent_rail_card(
                 format!("{key_prefix}-d{d_idx}-e{e_idx}"),
                 detail_col,
+                theme.tint_fill(schedule_tint),
+                theme.tint_line(schedule_tint),
                 rail_color,
                 theme,
                 pad_x,
                 pad_y,
+                0.0,
                 reduced_motion,
             );
             day_col = day_col.child(ev_card);
@@ -371,13 +372,17 @@ pub(crate) fn render_agenda_block(
                         .wrap(),
                 );
             }
+            let schedule_tint = theme.section_tints.schedule;
             let agenda_card = accent_rail_card(
                 format!("{key_prefix}-d{d_idx}-i{i_idx}"),
                 body,
-                theme.accent,
+                theme.tint_fill(schedule_tint),
+                theme.tint_line(schedule_tint),
+                schedule_tint,
                 theme,
                 pad_x,
                 pad_y,
+                0.0,
                 reduced_motion,
             );
             day_col = day_col.child(agenda_card);
@@ -404,7 +409,7 @@ pub(crate) fn render_decisions_block<S: 'static>(
 ) -> El {
     let locale = state.locale;
     let ui_locale = state.ui_locale();
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
 
     for (idx, item) in block.items.iter().enumerate() {
         let is_closed = item
@@ -517,16 +522,19 @@ pub(crate) fn render_decisions_block<S: 'static>(
         } else if has_error {
             theme.warning
         } else {
-            theme.accent
+            theme.section_tints.attention
         };
 
         stack = stack.child(accent_rail_card(
             format!("{key_prefix}-{idx}"),
             inner,
+            theme.surface_elevated,
+            theme.line,
             rail_color,
             theme,
-            16.0,
             14.0,
+            12.0,
+            44.0,
             reduced_motion,
         ));
     }
@@ -542,7 +550,7 @@ pub(crate) fn render_errands_block<S: 'static>(
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
     for (idx, item) in block.items.iter().enumerate() {
         let mut inner = col()
             .w_full()
@@ -573,10 +581,13 @@ pub(crate) fn render_errands_block<S: 'static>(
         stack = stack.child(accent_rail_card(
             format!("{key_prefix}-{idx}"),
             inner,
-            theme.accent,
+            theme.surface_elevated,
+            theme.line,
+            theme.section_tints.attention,
             theme,
-            16.0,
             14.0,
+            12.0,
+            44.0,
             reduced_motion,
         ));
     }
@@ -584,7 +595,7 @@ pub(crate) fn render_errands_block<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Episodes & Deals (2-col rounded bordered cards; lone item spans full width)
+// Episodes & Deals (bordered row list like Holdings; artwork radius 10)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
@@ -596,16 +607,17 @@ pub(crate) fn render_episodes_block(
     locale: Locale,
     ui_locale: UiLocale,
     is_desktop: bool,
-    paired: bool,
+    _paired: bool,
 ) -> El {
     let cover_r = if theme.is_pixel() { 0.0 } else { 10.0 };
-    let card_r = if theme.is_pixel() { 0.0 } else { 14.0 };
     let (cover_w, cover_h) = if is_desktop {
-        (84.0, 118.0)
+        (68.0, 96.0)
     } else {
-        (64.0, 90.0)
+        (56.0, 80.0)
     };
-    let mut cards = Vec::with_capacity(block.items.len());
+    let row_px = if is_desktop { 16.0 } else { 12.0 };
+    let mut list = bordered_row_list(key_prefix, theme);
+    let total = block.items.len();
 
     for (idx, ep) in block.items.iter().enumerate() {
         let ep_badge = format!("{} {}", tr_or(locale, "Ep", "第"), ep.episode);
@@ -680,53 +692,29 @@ pub(crate) fn render_episodes_block(
                 .center()
                 .child(
                     text(ep.title.chars().next().unwrap_or('★').to_string())
-                        .font(theme.font_heading(ui_locale, 24.0))
+                        .font(theme.font_heading(ui_locale, 22.0))
                         .color(theme.accent),
                 )
         };
 
-        let inner = row()
+        let item_row = row()
+            .key(format!("{key_prefix}-{idx}"))
             .w_full()
             .min_w(0.0)
-            .items_start()
-            .gap(16.0)
+            .items_center()
+            .px(row_px)
+            .py(10.0)
+            .gap(14.0)
             .child(cover)
             .child(info);
 
-        let card = match theme.style {
-            StyleKind::Soft => col()
-                .key(format!("{key_prefix}-{idx}"))
-                .w_full()
-                .min_w(0.0)
-                .padding(16.0)
-                .fill(theme.surface)
-                .border(1.0, theme.line)
-                .radius(card_r)
-                .child(inner),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                col()
-                    .key(format!("{key_prefix}-{idx}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .padding(14.0 + theme.pixel_unit),
-                theme.surface,
-                theme.outline,
-                theme.pixel_unit,
-            )
-            .child(inner),
-        };
-        cards.push(card);
+        list = list.child(item_row);
+        if idx + 1 < total {
+            list = list.child(el().w_full().h(1.0).fill(theme.line));
+        }
     }
 
-    if is_desktop && !paired {
-        layout_two_col(key_prefix, cards, 16.0)
-    } else {
-        let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
-        for card in cards {
-            stack = stack.child(card);
-        }
-        stack
-    }
+    list
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -738,16 +726,17 @@ pub(crate) fn render_deals_block(
     locale: Locale,
     ui_locale: UiLocale,
     is_desktop: bool,
-    paired: bool,
+    _paired: bool,
 ) -> El {
-    let card_r = if theme.is_pixel() { 0.0 } else { 14.0 };
-    let use_two_col = is_desktop && !paired;
-    let banner_h = if block.items.len() == 1 || !use_two_col {
-        160.0
+    let art_r = if theme.is_pixel() { 0.0 } else { 10.0 };
+    let (art_w, art_h) = if is_desktop {
+        (112.0, 64.0)
     } else {
-        112.0
+        (84.0, 52.0)
     };
-    let mut cards = Vec::with_capacity(block.items.len());
+    let row_px = if is_desktop { 16.0 } else { 12.0 };
+    let mut list = bordered_row_list(key_prefix, theme);
+    let total = block.items.len();
 
     for (idx, deal) in block.items.iter().enumerate() {
         let disc = format!("-{}%", deal.discount_percent);
@@ -763,39 +752,60 @@ pub(crate) fn render_deals_block(
                 .and_then(|s| state.loaded_media.get(s))
                 .or_else(|| state.loaded_media.get(&img.src))
         });
-        let banner = if let Some(handle) = loaded_cover {
-            el().w_full()
-                .h(banner_h)
+        let artwork = if let Some(handle) = loaded_cover {
+            el().size(art_w, art_h)
                 .fill(theme.wash)
-                .clip_rounded(card_r)
+                .border(1.0, theme.line)
+                .radius(art_r)
+                .clip_rounded(art_r)
                 .child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill))
         } else {
-            el().w_full().h(banner_h).fill(theme.wash).center().child(
-                text(deal.name.chars().next().unwrap_or('★').to_string())
-                    .font(theme.font_heading(ui_locale, 28.0))
-                    .color(theme.accent),
-            )
+            el().size(art_w, art_h)
+                .fill(theme.wash)
+                .border(1.0, theme.line)
+                .radius(art_r)
+                .center()
+                .child(
+                    text(deal.name.chars().next().unwrap_or('★').to_string())
+                        .font(theme.font_heading(ui_locale, 20.0))
+                        .color(theme.accent),
+                )
         };
 
-        let mut price_row = row()
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .gap(8.0)
-            .child(
-                Badge::new(&disc, theme, ui_locale)
-                    .tone(BadgeTone::Accent)
-                    .build(),
-            )
-            .child(
-                text(&deal.price)
-                    .font(theme.font_body_strong())
-                    .color(theme.success),
+        let mut copy = col().w(0.0).grow(1.0).min_w(0.0).gap(3.0).child(
+            text(&deal.name)
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .wrap(),
+        );
+        if !ends.is_empty() {
+            copy = copy.child(
+                text(format!("{}: {ends}", tr_or(locale, "Ends", "截止")))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
             );
+        }
+
+        let mut price_col = col().items_end().gap(3.0).child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    Badge::new(&disc, theme, ui_locale)
+                        .tone(BadgeTone::Accent)
+                        .build(),
+                )
+                .child(
+                    text(&deal.price)
+                        .font(theme.font_body_strong())
+                        .color(theme.gain_loss(true, ui_locale)),
+                ),
+        );
         if !deal.original_price.is_empty() {
-            price_row = price_row.child(
+            price_col = price_col.child(
                 text(format!(
-                    "({} {})",
+                    "{} {}",
                     tr_or(locale, "was", "原价"),
                     deal.original_price
                 ))
@@ -804,60 +814,23 @@ pub(crate) fn render_deals_block(
             );
         }
 
-        let mut copy = col()
+        let item_row = row()
+            .key(format!("{key_prefix}-{idx}"))
             .w_full()
             .min_w(0.0)
-            .px(16.0)
-            .py(14.0)
-            .gap(8.0)
-            .child(
-                text(&deal.name)
-                    .font(theme.font_body_strong())
-                    .color(theme.ink)
-                    .wrap(),
-            )
-            .child(price_row);
-        if !ends.is_empty() {
-            copy = copy.child(
-                text(format!("{}: {ends}", tr_or(locale, "Ends", "截止")))
-                    .font(theme.font_caption())
-                    .color(theme.muted),
-            );
-        }
+            .items_center()
+            .px(row_px)
+            .py(10.0)
+            .gap(14.0)
+            .child(artwork)
+            .child(copy)
+            .child(price_col);
 
-        let card = match theme.style {
-            StyleKind::Soft => col()
-                .key(format!("{key_prefix}-{idx}"))
-                .w_full()
-                .min_w(0.0)
-                .fill(theme.surface)
-                .border(1.0, theme.line)
-                .radius(card_r)
-                .clip_rounded(card_r)
-                .child(banner)
-                .child(copy),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                col()
-                    .key(format!("{key_prefix}-{idx}"))
-                    .w_full()
-                    .min_w(0.0),
-                theme.surface,
-                theme.outline,
-                theme.pixel_unit,
-            )
-            .child(banner)
-            .child(copy),
-        };
-        cards.push(card);
+        list = list.child(item_row);
+        if idx + 1 < total {
+            list = list.child(el().w_full().h(1.0).fill(theme.line));
+        }
     }
 
-    if use_two_col {
-        layout_two_col(key_prefix, cards, 16.0)
-    } else {
-        let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
-        for card in cards {
-            stack = stack.child(card);
-        }
-        stack
-    }
+    list
 }

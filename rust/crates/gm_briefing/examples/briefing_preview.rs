@@ -420,7 +420,10 @@ fn render_preview(
     filename: &str,
     mut briefing: BriefingViewState,
     size: (f32, f32),
+    scale: f32,
     dark: bool,
+    scroll_y: f32,
+    hover_key: Option<&str>,
 ) {
     briefing.reduced_motion_override = Some(true);
     let mut spec = AppSpec::new(
@@ -440,7 +443,7 @@ fn render_preview(
 
     let cfg = HarnessConfig::default()
         .size(size.0, size.1)
-        .scale(2.0)
+        .scale(scale)
         .dark(dark)
         .reduced_motion(true);
     let mut harness = UiTestHarness::new(app, cfg).expect("create headless stepper");
@@ -449,13 +452,23 @@ fn render_preview(
         reg.desk_anim.pause();
         reg.desk_anim.seek_frame(12);
     }
-    harness.step_frames(6);
+    harness.settle(20);
+    if scroll_y > 0.0 {
+        harness
+            .runtime_mut()
+            .wheel(size.0 * 0.5, size.1 * 0.5, -scroll_y);
+        harness.settle(20);
+    }
+    if let Some(hk) = hover_key {
+        harness.hover_by_key(hk);
+        harness.settle(20);
+    }
     harness.assert_a11y_no_horizontal_overflow();
 
     let out_path = out_dir.join(filename);
     let (w, h, bytes) = harness
         .save_png(&out_path)
-        .expect("save 2x HiDPI briefing preview PNG");
+        .expect("save HiDPI briefing preview PNG");
     println!(
         "Rendered {} ({w}x{h} px, {:.1} KiB)",
         out_path.display(),
@@ -471,8 +484,9 @@ fn main() {
     std::fs::create_dir_all(&out_dir).expect("create output directory");
 
     let morning_en = build_cute_morning_en();
+    let pixel_zh = build_cute_pixel_picnic_zh();
 
-    // 1. Soft Warm Day, EN (1280×1050)
+    // 1. Soft Warm Day, EN (1280×1050 @2x)
     render_preview(
         &out_dir,
         "briefing-cute-soft-warm-en.png",
@@ -482,36 +496,45 @@ fn main() {
             Locale::En,
         ),
         (1280.0, 1050.0),
+        2.0,
         false,
+        0.0,
+        None,
     );
 
-    // 2. Soft Morning Sky Day, EN (1280×1050)
+    // 2. Soft Morning Sky Day, EN (1280×1050 @2x)
     render_preview(
         &out_dir,
         "briefing-cute-soft-morning-en.png",
         BriefingViewState::from_edition(
-            morning_en,
+            morning_en.clone(),
             Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
             Locale::En,
         ),
         (1280.0, 1050.0),
+        2.0,
         false,
+        0.0,
+        None,
     );
 
-    // 3. Pixel Picnic Day, zh-CN (1280×1050)
+    // 3. Pixel Picnic Day, zh-CN (1280×1050 @2x)
     render_preview(
         &out_dir,
         "briefing-cute-pixel-picnic-zh.png",
         BriefingViewState::from_edition(
-            build_cute_pixel_picnic_zh(),
+            pixel_zh.clone(),
             Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic),
             Locale::ZhCn,
         ),
         (1280.0, 1050.0),
+        2.0,
         false,
+        0.0,
+        None,
     );
 
-    // 4. Soft Starry Night Phone, EN (390×844)
+    // 4. Soft Starry Night Phone, EN (390×844 @2x)
     render_preview(
         &out_dir,
         "briefing-cute-phone-starry-en.png",
@@ -521,6 +544,62 @@ fn main() {
             Locale::En,
         ),
         (390.0, 844.0),
+        2.0,
         true,
+        0.0,
+        None,
+    );
+
+    // 5. Wave 2A: Soft Day paired Bento (Tasks + Schedule) + SectionScrollRail hover (1280×720 @1.25x = 1600×900)
+    render_preview(
+        &out_dir,
+        "briefing-wave2a-bento-soft-day.png",
+        BriefingViewState::from_edition(
+            morning_en.clone(),
+            Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+            Locale::En,
+        ),
+        (1280.0, 720.0),
+        1.25,
+        false,
+        920.0,
+        Some("briefing-section-rail-seg-3"),
+    );
+
+    // 6. Wave 2A: Soft Night zh-CN Stocks (red gains!) + News (1280×720 @1.25x = 1600×900)
+    let mut night_zh = pixel_zh.clone();
+    night_zh.kind = EditionKind::Gn;
+    if let Some(doc) = night_zh.document.as_mut() {
+        doc.kind = EditionKind::Gn;
+    }
+    render_preview(
+        &out_dir,
+        "briefing-wave2a-stocks-soft-night-zh.png",
+        BriefingViewState::from_edition(
+            night_zh,
+            Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+            Locale::ZhCn,
+        ),
+        (1280.0, 720.0),
+        1.25,
+        true,
+        1720.0,
+        None,
+    );
+
+    // 7. Wave 2A: Pixel Day Bento + Stocks (1280×720 @1.25x = 1600×900)
+    render_preview(
+        &out_dir,
+        "briefing-wave2a-bento-pixel-day.png",
+        BriefingViewState::from_edition(
+            morning_en,
+            Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic),
+            Locale::En,
+        ),
+        (1280.0, 720.0),
+        1.25,
+        false,
+        920.0,
+        None,
     );
 }
