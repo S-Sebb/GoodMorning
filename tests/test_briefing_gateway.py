@@ -3919,6 +3919,25 @@ class GatewayTests(GatewayFixture):
         seq = ask("device_notifications_off", "Pixel 9")
         self.assertEqual(offered()["name"], "Pixel 9")
 
+    def test_widget_commit_does_not_deadlock_when_widget_key_is_missing(self):
+        with self.store.db() as db:
+            db.execute("DELETE FROM metadata WHERE key='widget-settings-key'")
+        entry = self.gateway.widget_commit(
+            self.id,
+            "c" * 32,
+            {
+                "operation": "op-missing-key",
+                "seq": 1,
+                "setting": "language",
+                "value": "zh-CN",
+                "target": None,
+                "turn": "t1",
+                "deadline": time.time() + 60,
+            },
+        )
+        self.assertEqual(entry["name"], "简体中文")
+        self.assertEqual(self.store.website_language(self.id), "zh-CN")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,16 +3,16 @@
 import contextlib
 import io
 import json
+import socket
 import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from support import TEMP_ROOT, QuickServer, serve
+from support import TEMP_ROOT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from goodmorning.calendar import calendar_ics
@@ -195,19 +195,18 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(self.store.stats()["total"], 0)
 
     def serve(self, body):
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(body.encode())
-
-            def log_message(self, *args):
-                pass
-
-        server = serve(QuickServer(("127.0.0.1", 0), Handler))
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return f"http://127.0.0.1:{server.server_port}/calendar.ics"
+        if not hasattr(self, "_served_feeds"):
+            self._served_feeds = {}
+            patcher = patch.object(
+                calendar_ics,
+                "fetch",
+                side_effect=lambda url: self._served_feeds[url],
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        url = f"https://calendar.example.test/feed-{len(self._served_feeds) + 1}.ics"
+        self._served_feeds[url] = body
+        return url
 
     def test_cli_saves_the_link_after_a_successful_sync_and_briefings_refresh_it(self):
         self.store.close()
@@ -800,6 +799,145 @@ class FeedTests(unittest.TestCase):
             [item.occurrence_id for item in found],
             ["2026-09-05", "2026-09-06", "2026-09-07"],
         )
+
+    def test_fetch_requires_public_https_pins_ip_and_validates_redirects(self):
+        for bad_url in (
+            "http://calendar.example.test/a.ics",
+            "file:///etc/passwd",
+            "https://user:pass@calendar.example.test/a.ics",
+            "https://:secret@calendar.example.test/a.ics",
+            "https://calendar.example.test:8443/a.ics",
+        ):
+            with self.subTest(url=bad_url), self.assertRaises(ValueError):
+                calendar_ics.public_target(bad_url)
+        for addr in (
+            "127.0.0.1",
+            "10.0.0.2",
+            "169.254.169.254",
+            "192.168.1.2",
+            "224.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+        ):
+            answer = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, 443))]
+            with (
+                self.subTest(addr=addr),
+                patch.object(calendar_ics.socket, "getaddrinfo", return_value=answer),
+                self.assertRaises(ValueError),
+            ):
+                calendar_ics.public_target("https://calendar.example.test/a.ics")
+
+        public_answer = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ]
+        # Redirect to private/non-HTTPS host is blocked before any second connection opens.
+        redir = Mock(status=302)
+        redir.getheader.side_effect = lambda name, default=None: (
+            "http://127.0.0.1/private.ics" if name == "Location" else default
+        )
+        conn = Mock()
+        conn.getresponse.return_value = redir
+        with (
+            patch.object(
+                calendar_ics.socket, "getaddrinfo", return_value=public_answer
+            ),
+            patch.object(calendar_ics, "PinnedHTTPS", return_value=conn) as ctor,
+        ):
+            with self.assertRaises(ValueError):
+                calendar_ics.fetch("https://calendar.example.test/a.ics")
+            self.assertEqual(ctor.call_count, 1)
+            self.assertEqual(
+                ctor.call_args.args[:2], ("calendar.example.test", "93.184.216.34")
+            )
+
+        # Redirect chains exceeding MAX_REDIRECTS fail cleanly.
+        loop_resp = Mock(status=302)
+        loop_resp.getheader.side_effect = lambda name, default=None: (
+            "https://calendar.example.test/next.ics" if name == "Location" else default
+        )
+        loop_conn = Mock()
+        loop_conn.getresponse.return_value = loop_resp
+        with (
+            patch.object(
+                calendar_ics.socket, "getaddrinfo", return_value=public_answer
+            ),
+            patch.object(calendar_ics, "PinnedHTTPS", return_value=loop_conn) as ctor,
+        ):
+            with self.assertRaises(ValueError):
+                calendar_ics.fetch("https://calendar.example.test/a.ics")
+            self.assertEqual(ctor.call_count, calendar_ics.MAX_REDIRECTS + 1)
+
+        # Valid public HTTPS redirect followed and pinned.
+        ok_resp = Mock(status=200)
+        ok_resp.getheader.return_value = None
+        ok_resp.read.return_value = b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+        hop_resp = Mock(status=301)
+        hop_resp.getheader.side_effect = lambda name, default=None: (
+            "/final.ics" if name == "Location" else default
+        )
+        c1, c2 = Mock(), Mock()
+        c1.getresponse.return_value = hop_resp
+        c2.getresponse.return_value = ok_resp
+        with (
+            patch.object(
+                calendar_ics.socket, "getaddrinfo", return_value=public_answer
+            ),
+            patch.object(calendar_ics, "PinnedHTTPS", side_effect=[c1, c2]) as ctor,
+        ):
+            self.assertIn(
+                "BEGIN:VCALENDAR",
+                calendar_ics.fetch("https://calendar.example.test/a.ics"),
+            )
+            self.assertEqual(ctor.call_count, 2)
+
+    def test_negative_duration_and_nested_valarm_do_not_corrupt_events(self):
+        self.assertEqual(calendar_ics.duration("-PT15M"), timedelta(minutes=-15))
+        self.assertEqual(calendar_ics.duration("+PT30M"), timedelta(minutes=30))
+        bad_duration = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:neg-dur",
+                "SUMMARY:Broken",
+                "DTSTART:20261019T120000Z",
+                "DURATION:-PT1H",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        with self.assertRaises(ValueError):
+            calendar_ics.events(
+                bad_duration, self.start, self.start + timedelta(days=30), LONDON
+            )
+
+        with_alarm = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:has-alarm",
+                "BEGIN:VALARM",
+                "ACTION:DISPLAY",
+                "SUMMARY:Alarm summary should be ignored",
+                "DESCRIPTION:Alarm description should be ignored",
+                "DURATION:-PT15M",
+                "TRIGGER:-PT15M",
+                "END:VALARM",
+                "DTSTART:20261019T120000Z",
+                "DTEND:20261019T130000Z",
+                "SUMMARY:Real meeting",
+                "DESCRIPTION:Real notes",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        found = calendar_ics.events(
+            with_alarm, self.start, self.start + timedelta(days=30), LONDON
+        )
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].subject, "Real meeting")
+        self.assertEqual(found[0].notes, "Real notes")
 
 
 if __name__ == "__main__":

@@ -885,8 +885,17 @@ def block(value, path):
                 if row[4] not in ("open", "partial", "blocked", "done"):
                     fail(path, "invalid action status")
                 text(row[5], path + ".title", 600)
+            elif tag == "events":
+                if row[2]:
+                    try:
+                        valid = Date.fromisoformat(row[2]).isoformat() == row[2]
+                    except ValueError:
+                        valid = False
+                    if not valid:
+                        fail(path, "invalid event date")
+                text(row[4], path + ".title", 600)
             else:
-                text(row[4] if tag == "events" else row[2], path + ".title", 600)
+                text(row[2], path + ".title", 600)
     elif tag == "errands":
         # [id, revision, title, finding, sources, note]: one saved errand done this morning.
         # finding is what the user sees ("" keeps the row hidden); note is the dated result the next morning reads.
@@ -1466,9 +1475,13 @@ def strings(value):
             yield from strings(child)
 
 
-def escaped(value):
-    from .briefing_web import visible_text
+def visible_text(value):
+    from .briefing_web import visible_text as _visible_text
 
+    return _visible_text(value)
+
+
+def escaped(value):
     return html.escape(visible_text(value))
 
 

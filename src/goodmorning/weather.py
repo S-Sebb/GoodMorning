@@ -1205,9 +1205,10 @@ def forecast_frame(out, aqi, now=None, day=None):
         start = now.replace(
             hour=18 if now.hour >= 18 else 6, minute=0, second=0, microsecond=0
         )
-    # Exactly the 18 provider-local hours: a gap would shift every later hour onto the wrong label.
+    # Exactly the 18 provider-local hours: step in UTC so DST transitions do not invent nonexistent local hours.
+    start_utc = start.astimezone(UTC)
     stamps = [
-        (start + timedelta(hours=index)).strftime("%Y-%m-%dT%H:%M")
+        (start_utc + timedelta(hours=index)).astimezone(zone).strftime("%Y-%m-%dT%H:%M")
         for index in range(FRAME_HOURS)
     ]
     rows = dict(zip(hourly["time"], zip(hourly["temp"], hourly["prob"])))

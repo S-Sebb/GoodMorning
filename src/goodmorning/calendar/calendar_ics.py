@@ -4,18 +4,23 @@ A feed is the whole calendar, so an event that disappears from the window is
 applied as a cancellation. Unsupported content stops the batch; nothing is imported.
 """
 
+import http.client
+import ipaddress
 import json
 import re
+import socket
+import ssl
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.request import Request, build_opener
+from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from .calendar_recurrence import expand, occurrence_id
 from .calendar_store import FIELDS, endpoints, normalize
 
 MAX_BYTES = 10_000_000
+MAX_REDIRECTS = 5
 FEED_DAYS = 30
 WINDOWS = json.loads((Path(__file__).parent / "windows_zones.json").read_text())
 ESCAPES = {"n": "\n", "N": "\n", ",": ",", ";": ";", "\\": "\\"}
@@ -34,15 +39,101 @@ class Item:
     status: str
 
 
+def _is_public_ip(raw_ip):
+    ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def public_target(url):
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        raise ValueError("calendar feed needs a public https link")
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("calendar feed needs a public https link") from exc
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or port not in (None, 443)
+    ):
+        raise ValueError("calendar feed needs a public https link")
+    addresses = socket.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM)
+    if not addresses or any(not _is_public_ip(item[4][0]) for item in addresses):
+        raise ValueError("private or non-global calendar feed destination refused")
+    return parts, addresses[0][4][0]
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, address, timeout):
+        super().__init__(host, timeout=timeout, context=ssl.create_default_context())
+        self.address = address
+
+    def connect(self):
+        connection = socket.create_connection((self.address, 443), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(connection, server_hostname=self.host)
+        except Exception:
+            connection.close()
+            raise
+
+
 def fetch(url):
-    if not re.match(r"https?://", url):
-        raise ValueError("calendar feed needs an http(s) link")
-    request = Request(url, headers={"User-Agent": "GoodMorning calendar sync"})
-    with build_opener().open(request, timeout=8) as response:
-        data = response.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("calendar feed is too large; nothing imported")
-    return data.decode("utf-8", "replace")
+    for _ in range(MAX_REDIRECTS + 1):
+        parts, address = public_target(url)
+        connection = PinnedHTTPS(parts.hostname, address, timeout=8)
+        try:
+            path = parts.path or "/"
+            if parts.query:
+                path += "?" + parts.query
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "User-Agent": "GoodMorning calendar sync",
+                    "Accept-Encoding": "identity",
+                },
+            )
+            response = connection.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.getheader("Location")
+                if not location:
+                    raise ValueError(
+                        "calendar feed redirect is missing a location; nothing imported"
+                    )
+                url = urljoin(url, location)
+                continue
+            if not (200 <= response.status < 300):
+                raise ValueError(
+                    f"calendar feed returned HTTP {response.status}; nothing imported"
+                )
+            length = response.getheader("Content-Length")
+            if length:
+                try:
+                    parsed_length = int(length)
+                except ValueError:
+                    parsed_length = None
+                if parsed_length is not None and parsed_length > MAX_BYTES:
+                    raise ValueError("calendar feed is too large; nothing imported")
+            data = response.read(MAX_BYTES + 1)
+        finally:
+            connection.close()
+        if len(data) > MAX_BYTES:
+            raise ValueError("calendar feed is too large; nothing imported")
+        return data.decode("utf-8", "replace")
+    raise ValueError("too many calendar feed redirects; nothing imported")
 
 
 def zone(name, fallback):
@@ -96,21 +187,30 @@ def duration(value):
     if not match:
         raise ValueError("unsupported calendar feed duration; nothing imported")
     weeks, days, hours, minutes, seconds = (int(v or 0) for v in match.groups()[1:])
-    return timedelta(
+    delta = timedelta(
         weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds
     )
+    return -delta if match.group(1) == "-" else delta
 
 
 def events(feed, start, end, tz):
     """Every occurrence overlapping [start, end), with stable source identities."""
-    components, current = [], None
+    components, current, depth = [], None, 0
     for name, params, value in lines(feed):
-        if name == "BEGIN" and value.upper() == "VEVENT":
-            current = []
-        elif name == "END" and value.upper() == "VEVENT" and current is not None:
-            components.append(current)
-            current = None
-        elif current is not None:
+        if name == "BEGIN":
+            if current is None:
+                if value.upper() == "VEVENT":
+                    current, depth = [], 0
+            else:
+                depth += 1
+        elif name == "END":
+            if current is not None:
+                if depth > 0:
+                    depth -= 1
+                elif value.upper() == "VEVENT":
+                    components.append(current)
+                    current = None
+        elif current is not None and depth == 0:
             current.append((name, params, value))
     masters, overrides, items = {}, {}, []
     for props in components:

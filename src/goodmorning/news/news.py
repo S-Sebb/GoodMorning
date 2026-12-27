@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from goodmorning.runtime_files import cache_path
 
-from .news_cache import Fetcher, NewsCache, SourceUnavailable
+from .news_cache import MAX_BYTES, Fetcher, NewsCache, SourceUnavailable
 from .news_rank import AI_PATTERN, POLICY, rank_stories, source_genre
 from .news_views import report_view
 
@@ -284,7 +284,10 @@ def domain_of(url):
 def http_get(url, timeout, headers=None):
     req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+        body = r.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("response exceeds 4 MiB limit")
+    return body
 
 
 def rss_pubdate(text):

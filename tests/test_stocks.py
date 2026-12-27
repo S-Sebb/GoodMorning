@@ -344,6 +344,28 @@ class StockTests(unittest.TestCase):
         self.assertEqual(len(result["block"]), 2)
         self.assertNotIn("benchmark", result["markets"][0])
 
+    def test_summaries_guards_zero_previous_close_and_zero_benchmark_previous(self):
+        rows = [
+            [
+                "usAAPL",
+                "Apple",
+                "2026-10-23",
+                10,
+                150.0,
+                0.0,
+                None,
+                "USD",
+                0.0,
+                0.0,
+                False,
+            ]
+        ]
+        overview = [[stocks.BENCHMARKS["USD"], "2026-10-23", 5000.0, 0.0]]
+        markets = stocks.summaries(rows, language="en", overview=overview)
+        self.assertEqual(len(markets), 1)
+        self.assertEqual(markets[0]["day_percent"], 0.0)
+        self.assertNotIn("benchmark", markets[0])
+
     def test_closed_markets_name_the_next_trading_day_when_the_calendar_knows_it(self):
         def closed(day, *rows_at, hour=14):
             rows = [

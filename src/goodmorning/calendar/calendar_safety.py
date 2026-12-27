@@ -3,28 +3,77 @@
 import re
 from urllib.parse import parse_qsl, urlsplit
 
-SECRET_KEYS = {"passcode", "password", "pwd", "token", "access_token", "auth",
-               "authorization", "key", "api_key", "sig", "signature", "client_secret", "jwt", "mtid"}
+SECRET_KEYS = {
+    "passcode",
+    "password",
+    "pwd",
+    "token",
+    "access_token",
+    "auth",
+    "authorization",
+    "key",
+    "api_key",
+    "sig",
+    "signature",
+    "client_secret",
+    "jwt",
+    "mtid",
+}
+
+
+_TRAILING_URL_PUNCT = '.,;:!?)"]'
 
 
 def safe_text(text):
-    text = re.sub(r"(?i)(\b(?:passcode|password|pin|token|authorization|access[_ -]?token|api[_ -]?key)\s*[:=][ \t]*)"
-                  r"(\[omitted; use original invitation\]|\"[^\"]*\"|'[^']*'|[^\s<]+)",
-                  r"\1[omitted; use original invitation]", text)
     def link(match):
-        value = match[0]
+        raw = match[0]
+        value = raw.rstrip(_TRAILING_URL_PUNCT)
+        trailing = raw[len(value) :]
+        if not value:
+            return raw
         try:
             parsed = urlsplit(value)
             host = (parsed.hostname or "").casefold()
-            joining = (host == "teams.microsoft.com" and parsed.path.startswith(("/meet/", "/l/meetup-join/"))) or (
-                (host == "zoom.us" or host.endswith(".zoom.us")) and parsed.path.startswith(("/j/", "/s/"))) or (
-                host == "meet.google.com" and re.fullmatch(r"/[a-z]{3}-[a-z]{4}-[a-z]{3}", parsed.path))
-            sensitive = parsed.username or parsed.password or (
-                {key.casefold() for key, _ in parse_qsl(parsed.query)} & SECRET_KEYS) or joining
+            path = parsed.path.casefold()
+            joining = (
+                (
+                    host == "teams.microsoft.com"
+                    and path.startswith(("/meet/", "/l/meetup-join/"))
+                )
+                or (
+                    (host == "zoom.us" or host.endswith(".zoom.us"))
+                    and path.startswith(("/j/", "/s/"))
+                )
+                or (
+                    host == "meet.google.com"
+                    and re.fullmatch(
+                        r"/[a-z]{3}-[a-z]{4}-[a-z]{3}", path, re.IGNORECASE
+                    )
+                )
+            )
+            sensitive = (
+                parsed.username is not None
+                or parsed.password is not None
+                or (
+                    {key.casefold() for key, _ in parse_qsl(parsed.query)} & SECRET_KEYS
+                )
+                or joining
+            )
         except ValueError:
             sensitive = True
-        return "[protected link omitted; use original invitation]" if sensitive else value
-    return re.sub(r"https?://[^\s<>]+", link, text)
+        return (
+            ("[protected link omitted; use original invitation]" + trailing)
+            if sensitive
+            else raw
+        )
+
+    text = re.sub(r"https?://[^\s<>]+", link, text, flags=re.IGNORECASE)
+    return re.sub(
+        r"(?i)(\b(?:passcode|password|pin|token|authorization|access[_ -]?token|api[_ -]?key)\s*[:=][ \t]*)"
+        r"(\[omitted; use original invitation\]|\"[^\"]*\"|'[^']*'|[^\s<]+)",
+        r"\1[omitted; use original invitation]",
+        text,
+    )
 
 
 def safe_value(value):
@@ -48,7 +97,7 @@ _BOILERPLATE_URL_PARTS = (
     "teams.microsoft.com/meet/",
 )
 
-_BOILERPLATE_URL_RE = re.compile(r"https?://[^\s<>\]]+")
+_BOILERPLATE_URL_RE = re.compile(r"https?://[^\s<>\]]+", re.IGNORECASE)
 
 
 def _is_boilerplate_url(url: str) -> bool:
@@ -68,18 +117,33 @@ def clean_preparation(text: str | None) -> str:
     cleaned = safe_text(text)
     # Remove full boilerplate constructs that pair a label with a URL.
     cleaned = re.sub(r"(?i)need help\?\s*https?://[^\s<>\]]+", " ", cleaned)
-    cleaned = re.sub(r"(?i)for organisers?:\s*meeting options\s*<?https?://[^\s<>\]]+>?",
-                     " ", cleaned)
-    cleaned = re.sub(r"(?i)meeting options\s*<?https?://teams\.microsoft\.com/meetingoptions[^\s<>\]]*>?",
-                     " ", cleaned)
-    cleaned = re.sub(r"(?i)privacy and security\s*<?https?://[^\s<>\]]+>?", " ", cleaned)
+    cleaned = re.sub(
+        r"(?i)for organisers?:\s*meeting options\s*<?https?://[^\s<>\]]+>?",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)meeting options\s*<?https?://teams\.microsoft\.com/meetingoptions[^\s<>\]]*>?",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)privacy and security\s*<?https?://[^\s<>\]]+>?", " ", cleaned
+    )
     cleaned = re.sub(r"(?i)\[company logo\]\s*", " ", cleaned)
     cleaned = re.sub(r"(?i)system reference:\s*<?\[.*?omitted.*?\]>?", " ", cleaned)
+
     # Strip bare boilerplate URLs, keeping unrelated public links.
-    cleaned = _BOILERPLATE_URL_RE.sub(
-        lambda match: " " if _is_boilerplate_url(match[0]) else match[0], cleaned)
+    def _strip_boilerplate(match):
+        raw = match[0]
+        url = raw.rstrip(_TRAILING_URL_PUNCT)
+        return (" " + raw[len(url) :]) if _is_boilerplate_url(url) else raw
+
+    cleaned = _BOILERPLATE_URL_RE.sub(_strip_boilerplate, cleaned)
     # Remove redacted credential placeholders and their dangling labels.
-    cleaned = re.sub(r"\[protected link omitted; use original invitation\]", " ", cleaned)
+    cleaned = re.sub(
+        r"\[protected link omitted; use original invitation\]", " ", cleaned
+    )
     cleaned = re.sub(r"\[omitted; use original invitation\]", " ", cleaned)
     cleaned = re.sub(r"(?i)microsoft teams meeting\s*join:\s*", " ", cleaned)
     cleaned = re.sub(r"(?i)\bmeeting\s*id\s*:?\s*[\d\s\-]*", " ", cleaned)
@@ -108,8 +172,11 @@ def clean_preparation(text: str | None) -> str:
         if lowered in ("need help?", "need help"):
             continue
         if "microsoft teams" in lowered and (
-                "join" in lowered or "http" in lowered or "omitted" in lowered
-                or "meeting id" in lowered):
+            "join" in lowered
+            or "http" in lowered
+            or "omitted" in lowered
+            or "meeting id" in lowered
+        ):
             continue
         # A line that is only punctuation/labels after stripping is not preparation.
         if re.fullmatch(r"[\W_]+", line):

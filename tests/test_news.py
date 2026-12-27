@@ -642,6 +642,37 @@ class CLITests(unittest.TestCase):
             self.assertNotIn(stopped.exception.code, (0, None))
             self.assertEqual(path.read_bytes(), b"existing unrelated contents")
 
+    def test_http_get_caps_response_size_and_feed_images_chunks_large_queries(self):
+        from goodmorning.news.news_cache import MAX_BYTES, feed_images
+
+        class OversizedResponse:
+            def read(self, n=-1):
+                return b"x" * (MAX_BYTES + 1 if n < 0 else min(n, MAX_BYTES + 1))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch.object(
+            news.urllib.request, "urlopen", return_value=OversizedResponse()
+        ):
+            with self.assertRaises(ValueError):
+                news.http_get("https://example.com/feed.xml", timeout=5)
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            cache = NewsCache(directory)
+            item = article(url="https://example.com/item-1050")
+            item["image"] = "https://cdn.example.com/img.jpg"
+            cache.archive([item], "rss")
+            cache.close()
+            urls = [f"https://example.com/item-{i}" for i in range(1200)]
+            self.assertEqual(
+                feed_images(directory, urls),
+                {"https://example.com/item-1050": "https://cdn.example.com/img.jpg"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,20 +1,24 @@
 """Opt-in public article preview caching. Never use browser cookies or hotlink."""
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+
 import hashlib
-from html.parser import HTMLParser
 import http.client
 import io
 import ipaddress
 import json
-from pathlib import Path
+import os
 import re
 import socket
-import ssl
 import sqlite3
+import ssl
+import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+
 from goodmorning.runtime_files import atomic_text, runtime_lock
 
 # Some publishers (NPR, CBC) stall every non-browser request for pages and images
@@ -23,20 +27,32 @@ PREVIEW_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML,
 
 
 def object_name(entry):
-    if not isinstance(entry, dict) or entry.get('status') != 'cached':
+    if not isinstance(entry, dict) or entry.get("status") != "cached":
         return None
-    digest = entry.get('sha256')
-    if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+    digest = entry.get("sha256")
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or any(c not in "0123456789abcdef" for c in digest)
+    ):
         return None
-    return digest + '.webp' if entry.get('file') == digest + '.webp' else None
+    return digest + ".webp" if entry.get("file") == digest + ".webp" else None
 
 
 def checked_image(asset, digest):
-    if (not asset.is_file() or asset.is_symlink() or asset.parent.is_symlink()
-            or asset.stat().st_size > 1_000_000):
+    if (
+        not asset.is_file()
+        or asset.is_symlink()
+        or asset.parent.is_symlink()
+        or asset.stat().st_size > 1_000_000
+    ):
         return None
     data = asset.read_bytes()
-    if hashlib.sha256(data).hexdigest() != digest or not data.startswith(b'RIFF') or data[8:12] != b'WEBP':
+    if (
+        hashlib.sha256(data).hexdigest() != digest
+        or not data.startswith(b"RIFF")
+        or data[8:12] != b"WEBP"
+    ):
         return None
     return data
 
@@ -44,12 +60,39 @@ def checked_image(asset, digest):
 def store_image(directory, name, data):
     target = directory / name
     if target.is_symlink():
-        raise ValueError('Refusing symlinked preview file')
-    if not target.exists():
-        target.write_bytes(data)
-        target.chmod(0o600)
-    elif checked_image(target, name[:64]) is None:
-        raise ValueError('Existing image object is corrupt; preserved without replacement')
+        raise ValueError("Refusing symlinked preview file")
+    if target.exists():
+        if checked_image(target, name[:64]) is None:
+            raise ValueError(
+                "Existing image object is corrupt; preserved without replacement"
+            )
+        return
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{name}.", suffix=".tmp", dir=str(directory)
+    )
+    tmp = Path(tmp_name)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if target.is_symlink():
+            raise ValueError("Refusing symlinked preview file")
+        if target.exists():
+            if checked_image(target, name[:64]) is None:
+                raise ValueError(
+                    "Existing image object is corrupt; preserved without replacement"
+                )
+            return
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def thumbnail_dimensions(width, height):
@@ -60,31 +103,38 @@ def thumbnail_dimensions(width, height):
 def small_preview(data):
     """A bounded, in-memory derivative; keep the original image on disk once."""
     from PIL import Image
+
     try:
         image = Image.open(io.BytesIO(data))
     except Image.DecompressionBombError as error:
-        raise ValueError('Preview dimensions exceed the normalized bound') from error
+        raise ValueError("Preview dimensions exceed the normalized bound") from error
     with image:
-        if image.format != 'WEBP' or not 0 < image.width <= 640 or not 0 < image.height <= 480:
-            raise ValueError('Not a normalized publisher preview')
+        if (
+            image.format != "WEBP"
+            or not 0 < image.width <= 640
+            or not 0 < image.height <= 480
+        ):
+            raise ValueError("Not a normalized publisher preview")
         size = thumbnail_dimensions(image.width, image.height)
         if size == image.size:
             return data
-        image = image.convert('RGB').resize(size, Image.Resampling.LANCZOS)
+        image = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
         output = io.BytesIO()
-        image.save(output, format='WEBP', quality=84)
+        image.save(output, format="WEBP", quality=84)
         return output.getvalue()
 
 
 def shared_catalog(directory):
     if directory.is_symlink() or directory.resolve() != directory:
-        raise ValueError('Refusing symlinked shared image store')
+        raise ValueError("Refusing symlinked shared image store")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = directory / 'catalog.sqlite'
+    path = directory / "catalog.sqlite"
     if path.is_symlink():
-        raise ValueError('Refusing symlinked image catalog')
+        raise ValueError("Refusing symlinked image catalog")
     connection = sqlite3.connect(str(path))
-    connection.execute('CREATE TABLE IF NOT EXISTS previews (url TEXT PRIMARY KEY, entry TEXT NOT NULL)')
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS previews (url TEXT PRIMARY KEY, entry TEXT NOT NULL)"
+    )
     path.chmod(0o600)
     return connection
 
@@ -115,7 +165,11 @@ class PreviewMetadata(HTMLParser):
 
 def page_text(page, content_type):
     """Many Chinese publishers still serve GBK; decoding as UTF-8 garbles the alt text."""
-    match = re.search(rb"""charset=["']?([A-Za-z0-9_-]+)""", content_type.encode("latin-1", "replace") + b" " + page[:4096], re.I)
+    match = re.search(
+        rb"""charset=["']?([A-Za-z0-9_-]+)""",
+        content_type.encode("latin-1", "replace") + b" " + page[:4096],
+        re.IGNORECASE,
+    )
     try:
         return page.decode(match[1].decode() if match else "utf-8", errors="replace")
     except LookupError:
@@ -125,17 +179,36 @@ def page_text(page, content_type):
 def ascii_url(url):
     """Publishers link raw non-ASCII paths (common for Chinese sites); HTTP needs them percent-encoded."""
     parts = urlsplit(url)
-    netloc = parts.netloc if parts.netloc.isascii() else (parts.hostname or "").encode("idna").decode("ascii")
-    return urlunsplit((parts.scheme, netloc, quote(parts.path, safe="/%:@!$&'()*+,;=~"),
-                       quote(parts.query, safe="/%:@!$&'()*+,;=~?"), ""))
+    netloc = (
+        parts.netloc
+        if parts.netloc.isascii()
+        else (parts.hostname or "").encode("idna").decode("ascii")
+    )
+    return urlunsplit(
+        (
+            parts.scheme,
+            netloc,
+            quote(parts.path, safe="/%:@!$&'()*+,;=~"),
+            quote(parts.query, safe="/%:@!$&'()*+,;=~?"),
+            "",
+        )
+    )
 
 
 def public_target(url):
     parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.port not in (None, 443):
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.port not in (None, 443)
+    ):
         raise ValueError("Preview fetch requires public HTTPS")
     addresses = socket.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM)
-    if not addresses or any(not ipaddress.ip_address(item[4][0]).is_global for item in addresses):
+    if not addresses or any(
+        not ipaddress.ip_address(item[4][0]).is_global for item in addresses
+    ):
         raise ValueError("Private or non-global preview destination refused")
     return parts, addresses[0][4][0]
 
@@ -166,25 +239,33 @@ class PublisherStatus(ValueError):
 
 def refused(error):
     """A publisher that stalls or rate-limits one request will treat the next one the same."""
-    return ((isinstance(error, TimeoutError) and not isinstance(error, BudgetExhausted))
-            or (isinstance(error, PublisherStatus) and error.status in (403, 429)))
+    return (
+        isinstance(error, TimeoutError) and not isinstance(error, BudgetExhausted)
+    ) or (isinstance(error, PublisherStatus) and error.status in (403, 429))
 
 
 def fetch_public(url, limit, deadline):
     for _ in range(4):
         if deadline <= time.monotonic():
-            raise BudgetExhausted('Article preview budget exhausted')
+            raise BudgetExhausted("Article preview budget exhausted")
         url = ascii_url(url)
         parts, address = public_target(url)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise BudgetExhausted('Article preview budget exhausted')
+            raise BudgetExhausted("Article preview budget exhausted")
         connection = PinnedHTTPS(parts.hostname, address, min(remaining, 8))
         try:
             path = parts.path or "/"
             if parts.query:
                 path += "?" + parts.query
-            connection.request("GET", path, headers={"User-Agent": PREVIEW_USER_AGENT, "Accept-Encoding": "identity"})
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "User-Agent": PREVIEW_USER_AGENT,
+                    "Accept-Encoding": "identity",
+                },
+            )
             response = connection.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader("Location")
@@ -201,8 +282,10 @@ def fetch_public(url, limit, deadline):
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise BudgetExhausted('Article preview budget exhausted')
-                connection.sock.settimeout(min(remaining, 8)) if connection.sock else None
+                    raise BudgetExhausted("Article preview budget exhausted")
+                connection.sock.settimeout(
+                    min(remaining, 8)
+                ) if connection.sock else None
                 chunk = response.read(min(65536, limit + 1 - size))
                 if not chunk:
                     break
@@ -220,46 +303,58 @@ def cache_previews(urls, directory, shared_directory=None, hints=None, direct=Fa
     """Serialize date manifests; successes persist, failures retry after one hour.
     hints maps article URLs to image URLs their news feed supplied; direct URLs are images themselves."""
     if directory.is_symlink() or directory.resolve() != directory:
-        raise ValueError('Refusing symlinked preview cache')
+        raise ValueError("Refusing symlinked preview cache")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if (directory / '.images.lock').is_symlink():
-        raise ValueError('Refusing symlinked preview lock')
-    with runtime_lock(directory, '.images.lock'):
+    if (directory / ".images.lock").is_symlink():
+        raise ValueError("Refusing symlinked preview lock")
+    with runtime_lock(directory, ".images.lock"):
         return collect_previews(urls, directory, shared_directory, hints, direct)
 
 
 def collect_previews(urls, directory, shared_directory, hints=None, direct=False):
     """At most 32 articles, four workers, 18s/item within a shared 24s network budget."""
     from PIL import Image, ImageOps
+
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     manifest_path = directory / "manifest.json"
     if directory.is_symlink() or manifest_path.is_symlink():
         raise ValueError("Refusing symlinked preview cache")
     if manifest_path.exists() and manifest_path.stat().st_size > 100_000:
-        raise ValueError('Preview manifest exceeds its limit; preserve it')
+        raise ValueError("Preview manifest exceeds its limit; preserve it")
     old = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     if not isinstance(old, dict):
-        raise ValueError('Invalid preview manifest; preserve it before repairing the cache')
+        raise ValueError(
+            "Invalid preview manifest; preserve it before repairing the cache"
+        )
     urls = list(dict.fromkeys(urls))[:32]
     budget = time.monotonic() + 24
     reusable = {}
     if shared_directory:
         with closing(shared_catalog(shared_directory)) as catalog, catalog:
             for url in urls:
-                row = catalog.execute('SELECT entry FROM previews WHERE url=?', (url,)).fetchone()
+                row = catalog.execute(
+                    "SELECT entry FROM previews WHERE url=?", (url,)
+                ).fetchone()
                 if row:
                     entry = json.loads(row[0])
                     name = object_name(entry)
                     if name:
-                        if checked_image(shared_directory / name, entry['sha256']) is not None:
+                        if (
+                            checked_image(shared_directory / name, entry["sha256"])
+                            is not None
+                        ):
                             reusable[url] = entry
 
     def collect(url):
         if url in reusable:
             return url, reusable[url]
         entry = old.get(url)
-        if (isinstance(entry, dict) and entry.get('status') == 'unavailable'
-                and type(entry.get('retry_after')) in (int, float) and time.time() < entry['retry_after'] <= time.time() + 3600):
+        if (
+            isinstance(entry, dict)
+            and entry.get("status") == "unavailable"
+            and type(entry.get("retry_after")) in (int, float)
+            and time.time() < entry["retry_after"] <= time.time() + 3600
+        ):
             return url, entry
         name = object_name(entry)
         if name:
@@ -272,12 +367,14 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
         host = urlsplit(url).hostname
         try:
             if deadline <= time.monotonic():
-                raise BudgetExhausted('Article preview budget exhausted')
+                raise BudgetExhausted("Article preview budget exhausted")
             with lock:
                 if host in refusing:
-                    raise ValueError('Publisher refused an earlier preview request in this run')
+                    raise ValueError(
+                        "Publisher refused an earlier preview request in this run"
+                    )
             if direct:
-                return url, preview(url, url, 'Cover art', deadline)
+                return url, preview(url, url, "Cover art", deadline)
             try:
                 page, content_type, final_url = fetch_public(url, 3_000_000, deadline)
             except Exception as error:
@@ -285,25 +382,36 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
                     with lock:
                         refusing.add(host)
                 raise
-            if "text/html" not in content_type:
+            if "text/html" not in content_type.lower():
                 raise ValueError("Article response is not HTML")
             metadata = PreviewMetadata()
             metadata.feed(page_text(page, content_type))
             if not metadata.image:
                 raise ValueError("No publisher preview image")
-            return url, preview(url, urljoin(final_url, metadata.image), metadata.alt, deadline)
+            return url, preview(
+                url, urljoin(final_url, metadata.image), metadata.alt, deadline
+            )
         except Exception as error:
             # The feed's own image covers pages that hide metadata or refuse automated requests.
             if (hints or {}).get(url) and not isinstance(error, BudgetExhausted):
                 try:
-                    return url, {**preview(url, hints[url], 'Publisher article preview', deadline), 'image_source': 'feed'}
+                    return url, {
+                        **preview(
+                            url, hints[url], "Publisher article preview", deadline
+                        ),
+                        "image_source": "feed",
+                    }
                 except Exception as fallback:
                     error = fallback
-            return url, {"status": "unavailable", "reason": str(error)[:180], 'retry_after':time.time() + 3600}
+            return url, {
+                "status": "unavailable",
+                "reason": str(error)[:180],
+                "retry_after": time.time() + 3600,
+            }
 
     def preview(url, image_url, alt, deadline):
         payload, image_type, image_url = fetch_public(image_url, 6_000_000, deadline)
-        if not image_type.startswith("image/"):
+        if not image_type.strip().lower().startswith("image/"):
             raise ValueError("Preview response is not an image")
         with Image.open(io.BytesIO(payload)) as image:
             if image.width * image.height > 20_000_000:
@@ -316,8 +424,14 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
         data = output.getvalue()
         name = hashlib.sha256(data).hexdigest() + ".webp"
         store_image(shared_directory or directory, name, data)
-        return {"status": "cached", "file": name, "sha256": hashlib.sha256(data).hexdigest(),
-                "image_url": image_url, "article_url": url, "alt": alt}
+        return {
+            "status": "cached",
+            "file": name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "image_url": image_url,
+            "article_url": url,
+            "alt": alt,
+        }
 
     lock, refusing = threading.Lock(), set()
 
@@ -326,11 +440,32 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
     if shared_directory:
         with closing(shared_catalog(shared_directory)) as catalog, catalog:
             for url, entry in entries.items():
-                if entry.get('status') == 'cached':
-                    catalog.execute('INSERT OR REPLACE INTO previews VALUES (?,?)', (url, json.dumps(entry, ensure_ascii=False, separators=(',', ':'))))
-    manifest = json.dumps({**old, **entries}, ensure_ascii=False, separators=(',', ':')) + '\n'
+                if entry.get("status") == "cached":
+                    catalog.execute(
+                        "INSERT OR REPLACE INTO previews VALUES (?,?)",
+                        (
+                            url,
+                            json.dumps(
+                                entry, ensure_ascii=False, separators=(",", ":")
+                            ),
+                        ),
+                    )
+    now = time.time()
+    merged = {
+        url: entry
+        for url, entry in {**old, **entries}.items()
+        if not (
+            isinstance(entry, dict)
+            and entry.get("status") == "unavailable"
+            and (
+                type(entry.get("retry_after")) not in (int, float)
+                or entry["retry_after"] <= now
+            )
+        )
+    }
+    manifest = json.dumps(merged, ensure_ascii=False, separators=(",", ":")) + "\n"
     if len(manifest.encode()) > 100_000:
-        raise ValueError('Preview manifest exceeds its limit; preserve it')
+        raise ValueError("Preview manifest exceeds its limit; preserve it")
     atomic_text(manifest_path, manifest)
     return entries
 
@@ -338,7 +473,12 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
 def cached_previews(directory, urls, responsive=False):
     """Read only checked raster assets for the selected briefing's citations."""
     path = directory / "manifest.json"
-    if not path.is_file() or path.is_symlink() or directory.is_symlink() or path.stat().st_size > 100_000:
+    if (
+        not path.is_file()
+        or path.is_symlink()
+        or directory.is_symlink()
+        or path.stat().st_size > 100_000
+    ):
         return {}, {}
     try:
         entries = json.loads(path.read_text())
@@ -354,22 +494,34 @@ def cached_previews(directory, urls, responsive=False):
             continue
         asset = directory / name
         if not asset.exists():
-            asset = directory.parent / 'objects' / name
-        data = checked_image(asset, entry.get('sha256'))
+            asset = directory.parent / "objects" / name
+        data = checked_image(asset, entry.get("sha256"))
         if data is None:
             continue
-        alt = entry.get('alt')
-        selected[url] = {**entry, "src": "media/" + name, 'alt': alt if isinstance(alt, str) else 'Publisher article preview'}
+        alt = entry.get("alt")
+        selected[url] = {
+            **entry,
+            "src": "media/" + name,
+            "alt": alt if isinstance(alt, str) else "Publisher article preview",
+        }
         if responsive:
             try:
                 from PIL import Image
+
                 with Image.open(io.BytesIO(data)) as image:
-                    if image.format != 'WEBP' or not 0 < image.width <= 640 or not 0 < image.height <= 480:
+                    if (
+                        image.format != "WEBP"
+                        or not 0 < image.width <= 640
+                        or not 0 < image.height <= 480
+                    ):
                         selected.pop(url)
                         continue
-                    selected[url].update(width=image.width, height=image.height,
+                    selected[url].update(
+                        width=image.width,
+                        height=image.height,
                         small_width=thumbnail_dimensions(image.width, image.height)[0],
-                        small_src='/media/thumb-v1/' + name)
+                        small_src="/media/thumb-v1/" + name,
+                    )
             except ImportError:
                 pass  # Optional Pillow absent: keep the existing full-size preview.
             except (ValueError, OSError, Image.DecompressionBombError):
