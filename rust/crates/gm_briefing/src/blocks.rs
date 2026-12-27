@@ -17,6 +17,7 @@ use rune_kit::Markdown;
 use crate::state::{
     BriefingAction, BriefingViewState, is_safe_external_url, section_scope_key, tr, tr_or,
 };
+use crate::view::section_tint;
 use crate::weather_chart::{render_outlook_block, render_weather_block};
 
 /// Extracts the non-boilerplate closing commentary note of a section, if any.
@@ -103,6 +104,7 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
     let ui_locale = state.ui_locale();
     let is_offline = state.is_offline();
     let scope = section_scope_key(section);
+    let tint = section_tint(section, theme);
 
     let mut stack = col()
         .key(format!("sec-{scope}-blocks"))
@@ -183,6 +185,7 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
                 stack = stack.child(crate::task_cards::render_tasks_block(
                     &block_key,
                     tasks,
+                    tint,
                     assets,
                     theme,
                     locale,
@@ -316,7 +319,7 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
         stack = stack.child(render_commentary_note(
             Some(&note_key),
             trimmed_note,
-            None,
+            Some(tint),
             theme,
             ui_locale,
         ));
@@ -725,13 +728,14 @@ fn render_stock_market_summary(
             .px(18.0)
             .py(14.0)
             .fill(theme.wash)
+            .border(1.0, theme.tint_line(theme.section_tints.stocks))
             .radius(14.0),
         StyleKind::Pixel => attach_flat_notched_frame(
             summary_base
                 .px(18.0 + theme.pixel_unit)
                 .py(14.0 + theme.pixel_unit),
             theme.wash,
-            theme.line,
+            theme.tint_line(theme.section_tints.stocks),
             theme.pixel_unit,
         ),
     };

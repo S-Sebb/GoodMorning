@@ -55,12 +55,12 @@ fn day_banner_duplicates_section(day_label: &str, section: &BriefingSection) -> 
         || day_norm.eq_ignore_ascii_case(section.title.trim())
 }
 
-/// Renders a clean borderless day subheading (`Today — Tuesday, October 13`).
+/// Renders a clean borderless day subheading in the schedule tint (`Today — Tuesday, October 13`).
 fn render_day_banner(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
     el().w_full().pt(4.0).pb(2.0).child(
         text(label)
             .font(theme.font_eyebrow(ui_locale))
-            .color(theme.muted)
+            .color(theme.tint_ink(theme.section_tints.schedule))
             .wrap(),
     )
 }
