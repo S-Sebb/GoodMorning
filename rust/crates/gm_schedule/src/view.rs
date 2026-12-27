@@ -25,7 +25,8 @@ use gm_ui::widgets::{
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, Cx, El, LineCap, LiveRegion, Shape, canvas_with, col, el, row, spacer, text,
+    Color, Cursor, Cx, El, LineCap, LiveRegion, Shape, TextStyle, canvas_with, col, el, row,
+    spacer, text,
 };
 
 use crate::state::{ScheduleViewState, canonical_task_id, is_weekend_iso, to_ui_locale};
@@ -36,9 +37,8 @@ const WEEK_GRID_BREAKPOINT: f32 = 1020.0;
 /// Viewport width below which the centered Undo toast lifts above the bottom-right Quick Chat pill
 /// so the two floating chrome elements never collide.
 const TOAST_CLEAR_PILL_BREAKPOINT: f32 = 980.0;
-/// Right-side gutter reserved for `ThemedScrollPane`'s 10pt scrollbar + 4pt right inset so the
-/// scrollbar never overlaps card borders or rounded corners on phone or desktop.
-const SCROLLBAR_GUTTER: f32 = 16.0;
+/// Page max width matching the app masthead and Briefing so edges line up across routes.
+const PAGE_MAX_W: f32 = 1360.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct TaskProgress {
@@ -114,12 +114,14 @@ pub fn schedule_view_with_chrome<S: 'static>(
     let is_phone = viewport_w < PHONE_BREAKPOINT;
     let show_quick_chat_pill = show_floating_controls && assets.is_some();
 
-    let pad_left = if is_phone { 12.0 } else { 28.0 };
-    let pad_right = if is_phone {
-        12.0
+    let pad_left = if viewport_w >= 1200.0 {
+        48.0
+    } else if !is_phone {
+        32.0
     } else {
-        pad_left + SCROLLBAR_GUTTER
+        12.0
     };
+    let pad_right = pad_left;
     let pad_top = if is_phone { 8.0 } else { 20.0 };
     let has_toast = state.undo_banner().is_some();
     let stack_toast_above_pill =
@@ -128,26 +130,29 @@ pub fn schedule_view_with_chrome<S: 'static>(
         172.0
     } else if has_toast {
         112.0
-    } else if show_quick_chat_pill {
-        108.0
+    } else if state.needs_extra_clearance() {
+        if show_quick_chat_pill { 108.0 } else { 48.0 }
     } else {
-        48.0
+        24.0
     };
-    let content_inner_w = (viewport_w.min(1180.0) - pad_left - pad_right).max(200.0);
+    let content_inner_w = (viewport_w.min(PAGE_MAX_W) - pad_left - pad_right).max(200.0);
 
-    let mut page_col = col()
-        .key("schedule-page-content")
+    // Measure natural page height without bottom padding so switching pad_bottom cannot oscillate.
+    let l_page = lens.clone();
+    let mut page_inner = col()
+        .key("schedule-page-inner")
         .w_full()
-        .max_w(1180.0)
         .min_w(0.0)
-        .pl(pad_left)
-        .pr(pad_right)
         .pt(pad_top)
-        .pb(pad_bottom)
-        .gap(if is_phone { 14.0 } else { 20.0 });
+        .gap(if is_phone { 14.0 } else { 20.0 })
+        .on_layout_tx(move |s: &mut S, rect, tx| {
+            if !l_page(s).record_page_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
 
     // 1. Open-air cozy editorial header, mode switcher, navigation & clock pill
-    page_col = page_col.child(build_header(
+    page_inner = page_inner.child(build_header(
         state,
         &t,
         core_locale,
@@ -161,7 +166,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
 
     // 2. Non-blocking 409 conflict banner
     if let Some(msg) = state.conflict_notice.as_deref() {
-        page_col = page_col.child(build_conflict_banner(
+        page_inner = page_inner.child(build_conflict_banner(
             msg,
             &t,
             core_locale,
@@ -174,7 +179,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
 
     // 3. Transient error banner
     if let Some(msg) = state.error.as_deref() {
-        page_col = page_col.child(build_error_banner(
+        page_inner = page_inner.child(build_error_banner(
             msg,
             &t,
             ui_locale,
@@ -188,7 +193,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
         && !state.is_mode_transitioning()
     {
         if !sched.warnings.is_empty() {
-            page_col = page_col.child(build_warnings_banner(
+            page_inner = page_inner.child(build_warnings_banner(
                 &sched.warnings,
                 &t,
                 core_locale,
@@ -197,7 +202,8 @@ pub fn schedule_view_with_chrome<S: 'static>(
             ));
         }
         if !sched.unlisted_holidays.is_empty() {
-            page_col = page_col.child(build_unlisted_holidays_note(sched, &t, core_locale, tr));
+            page_inner =
+                page_inner.child(build_unlisted_holidays_note(sched, &t, core_locale, tr));
         }
     }
 
@@ -254,6 +260,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
                     assets,
                     viewport_w,
                     content_inner_w,
+                    show_quick_chat_pill,
                     reduced_motion,
                     lens.clone(),
                 )
@@ -268,6 +275,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
                     assets,
                     viewport_w,
                     content_inner_w,
+                    show_quick_chat_pill,
                     reduced_motion,
                     lens.clone(),
                 )
@@ -276,7 +284,17 @@ pub fn schedule_view_with_chrome<S: 'static>(
         }
     };
 
-    page_col = page_col.child(body);
+    page_inner = page_inner.child(body);
+
+    let page_col = col()
+        .key("schedule-page-content")
+        .w_full()
+        .max_w(PAGE_MAX_W)
+        .min_w(0.0)
+        .pl(pad_left)
+        .pr(pad_right)
+        .pb(pad_bottom)
+        .child(page_inner);
 
     let centered_page = col()
         .key("schedule-center")
@@ -286,11 +304,21 @@ pub fn schedule_view_with_chrome<S: 'static>(
 
     let scroll = ThemedScrollPane::new("schedule-scroll", &t)
         .show_scrollbar(!is_phone)
+        .reduced_motion(reduced_motion)
         .build(centered_page);
 
     // Full-bleed scenic canvas behind the scroll pane (omitted when embedded inside `gm_app`'s
     // single continuous backdrop so there is zero horizontal seam under the nav header).
-    let mut root = el().key("schedule-root").w_full().h_full();
+    let l_pane = lens.clone();
+    let mut root = el()
+        .key("schedule-root")
+        .w_full()
+        .h_full()
+        .on_layout_tx(move |s: &mut S, rect, tx| {
+            if !l_pane(s).record_pane_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
     if state.render_backdrop {
         root = root
             .fill(t.canvas)
@@ -1038,16 +1066,17 @@ fn build_week_view<S: 'static>(
     assets: Option<&AssetRegistry>,
     viewport_w: f32,
     content_inner_w: f32,
+    show_quick_chat_pill: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
-    let hairline = t.line.alpha(if t.is_pixel() { 0.9 } else { 0.65 });
+    let hairline = t.line;
     let hairline_w = if t.is_pixel() { t.pixel_unit } else { 1.0 };
 
     if viewport_w >= WEEK_GRID_BREAKPOINT {
-        // Desktop (>= 1020pt): ONE unified rounded warm cream calendar sheet with delicate
-        // vertical hairlines and a full-column warm wash on Today (matching `weekly-schedule.png`).
-        let col_inner_w = (content_inner_w / 7.0 - 24.0).max(96.0);
+        // Desktop (>= 1020pt): ONE unified rounded warm cream calendar sheet with crisp
+        // vertical hairlines and a full-column opaque wash on Today (matching `weekly-schedule.png`).
+        let col_inner_w = (content_inner_w / 7.0 - 20.0).max(96.0);
         let day_count = sched.days.len();
         let mut sheet_row = row().key("week-sheet-cols").w_full().min_w(0.0);
         for (idx, day) in sched.days.iter().enumerate() {
@@ -1063,6 +1092,8 @@ fn build_week_view<S: 'static>(
                 assets,
                 col_inner_w,
                 !is_last,
+                is_last,
+                show_quick_chat_pill,
                 hairline,
                 hairline_w,
                 reduced_motion,
@@ -1084,6 +1115,7 @@ fn build_week_view<S: 'static>(
                 .min_w(0.0);
             for (c_idx, day) in chunk.iter().enumerate() {
                 let has_right_sep = c_idx + 1 < chunk.len();
+                let is_corner = pair_idx == last_chunk_idx && c_idx + 1 == chunk.len();
                 let mut cell = build_stacked_week_day_cell(
                     state,
                     sched,
@@ -1094,6 +1126,8 @@ fn build_week_view<S: 'static>(
                     tr,
                     assets,
                     col_inner_w,
+                    is_corner,
+                    show_quick_chat_pill,
                     reduced_motion,
                     lens.clone(),
                 )
@@ -1120,6 +1154,7 @@ fn build_week_view<S: 'static>(
         let last_idx = sched.days.len().saturating_sub(1);
         let mut stack = col().key("week-sheet-phone").w_full().min_w(0.0);
         for (idx, day) in sched.days.iter().enumerate() {
+            let is_last = idx == last_idx;
             let mut cell = build_stacked_week_day_cell(
                 state,
                 sched,
@@ -1130,6 +1165,8 @@ fn build_week_view<S: 'static>(
                 tr,
                 assets,
                 col_inner_w,
+                is_last,
+                show_quick_chat_pill,
                 reduced_motion,
                 lens.clone(),
             )
@@ -1187,6 +1224,8 @@ fn build_unified_week_column<S: 'static>(
     assets: Option<&AssetRegistry>,
     col_inner_w: f32,
     has_right_border: bool,
+    is_last: bool,
+    show_quick_chat_pill: bool,
     hairline: Color,
     hairline_w: f32,
     reduced_motion: bool,
@@ -1210,12 +1249,12 @@ fn build_unified_week_column<S: 'static>(
     let mut day_header = col()
         .key("day-head")
         .w_full()
-        .min_h(112.0)
+        .min_h(96.0)
         .items_center()
         .px(8.0)
-        .pt(18.0)
-        .pb(12.0)
-        .gap(5.0)
+        .pt(12.0)
+        .pb(8.0)
+        .gap(3.0)
         .child(
             text(weekday_lbl)
                 .font(t.font_eyebrow(ui_locale))
@@ -1254,41 +1293,24 @@ fn build_unified_week_column<S: 'static>(
         && !sched.calendar_error
         && !day.plan_error.is_error();
 
-    let today_wash = if t.is_night {
-        t.wash.alpha(0.75)
-    } else {
-        t.wash
-    };
-
-    let mut column = col()
-        .key(card_key)
-        .w(0.0)
-        .grow(1.0)
+    let mut content_col = col()
+        .key("day-col-content")
+        .w_full()
         .min_w(0.0)
-        .label(if day.labels.full.is_empty() {
-            day.date.clone()
-        } else {
-            day.labels.full.clone()
-        })
-        .fill(if day.is_today {
-            today_wash
-        } else {
-            Color::TRANSPARENT
-        })
         .child(day_header)
         .child(el().a11y_hidden().w_full().h(hairline_w).fill(hairline));
 
     if day_is_empty {
-        column = column.child(
+        content_col = content_col.child(
             el().w_full()
-                .px(12.0)
+                .px(10.0)
                 .py(18.0)
                 .center()
                 .child(text("—").font(t.font_body()).color(t.muted.alpha(0.5))),
         );
     } else {
         if !day.events.is_empty() || sched.calendar_error {
-            column = column.child(build_week_events_section(
+            content_col = content_col.child(build_week_events_section(
                 state,
                 sched,
                 day,
@@ -1303,7 +1325,7 @@ fn build_unified_week_column<S: 'static>(
             ));
         }
         if !day.tasks.is_empty() || day.plan_error.is_error() {
-            column = column.child(build_week_tasks_section(
+            content_col = content_col.child(build_week_tasks_section(
                 state,
                 day,
                 t,
@@ -1313,9 +1335,45 @@ fn build_unified_week_column<S: 'static>(
                 assets,
                 true,
                 reduced_motion,
-                lens,
+                lens.clone(),
             ));
         }
+    }
+
+    if is_last {
+        let l_corner = lens;
+        content_col = content_col.on_layout_tx(move |s: &mut S, rect, tx| {
+            if !l_corner(s).record_corner_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
+    }
+
+    let mut column = col()
+        .key(card_key)
+        .w(0.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .label(if day.labels.full.is_empty() {
+            day.date.clone()
+        } else {
+            day.labels.full.clone()
+        })
+        .fill(if day.is_today {
+            t.wash
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(content_col);
+
+    if day.is_today {
+        column = column.child(
+            el().key("today-top-bar")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(3.0)
+                .fill(t.accent),
+        );
     }
 
     if has_right_border {
@@ -1336,6 +1394,8 @@ fn build_stacked_week_day_cell<S: 'static>(
     tr: &Translator,
     assets: Option<&AssetRegistry>,
     col_inner_w: f32,
+    is_corner: bool,
+    show_quick_chat_pill: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
@@ -1359,11 +1419,7 @@ fn build_stacked_week_day_cell<S: 'static>(
         && !day.plan_error.is_error();
 
     let cell_fill = if day.is_today {
-        if t.is_night {
-            t.wash.alpha(0.72)
-        } else {
-            t.wash
-        }
+        t.wash
     } else if is_weekend {
         t.field.alpha(0.45)
     } else {
@@ -1393,7 +1449,7 @@ fn build_stacked_week_day_cell<S: 'static>(
             )
             .child(spacer())
             .child(text("—").font(t.font_caption()).color(t.muted.alpha(0.55)));
-        return col()
+        let mut cell = col()
             .key(card_key)
             .min_w(0.0)
             .px(14.0)
@@ -1405,6 +1461,15 @@ fn build_stacked_week_day_cell<S: 'static>(
                 day.labels.full.clone()
             })
             .child(slim_line);
+        if is_corner {
+            let l_corner = lens;
+            cell = cell.on_layout_tx(move |s: &mut S, rect, tx| {
+                if !l_corner(s).record_corner_rect(rect, show_quick_chat_pill) {
+                    tx.live_only();
+                }
+            });
+        }
+        return cell;
     }
 
     // Phone Week non-empty day: `13 Tue · Today` cleanly on ONE line (no separate Today pill!)
@@ -1439,23 +1504,11 @@ fn build_stacked_week_day_cell<S: 'static>(
         head_col = head_col.child(hol_wrap);
     }
 
-    let mut cell = col()
-        .key(card_key)
-        .min_w(0.0)
-        .px(14.0)
-        .py(11.0)
-        .gap(8.0)
-        .fill(cell_fill)
-        .label(if day.labels.full.is_empty() {
-            day.date.clone()
-        } else {
-            day.labels.full.clone()
-        })
-        .child(head_col);
+    let mut content_col = col().key("day-col-content").w_full().min_w(0.0).gap(8.0).child(head_col);
 
     // Omit empty Events/To-dos blocks and drop "Events"/"To-dos" subheaders on phone!
     if !day.events.is_empty() || sched.calendar_error {
-        cell = cell.child(build_week_events_section(
+        content_col = content_col.child(build_week_events_section(
             state,
             sched,
             day,
@@ -1470,7 +1523,7 @@ fn build_stacked_week_day_cell<S: 'static>(
         ));
     }
     if !day.tasks.is_empty() || day.plan_error.is_error() {
-        cell = cell.child(build_week_tasks_section(
+        content_col = content_col.child(build_week_tasks_section(
             state,
             day,
             t,
@@ -1480,8 +1533,40 @@ fn build_stacked_week_day_cell<S: 'static>(
             assets,
             false,
             reduced_motion,
-            lens,
+            lens.clone(),
         ));
+    }
+
+    if is_corner {
+        let l_corner = lens;
+        content_col = content_col.on_layout_tx(move |s: &mut S, rect, tx| {
+            if !l_corner(s).record_corner_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
+    }
+
+    let mut cell = col()
+        .key(card_key)
+        .min_w(0.0)
+        .px(14.0)
+        .py(11.0)
+        .fill(cell_fill)
+        .label(if day.labels.full.is_empty() {
+            day.date.clone()
+        } else {
+            day.labels.full.clone()
+        })
+        .child(content_col);
+
+    if day.is_today {
+        cell = cell.child(
+            el().key("today-top-bar")
+                .a11y_hidden()
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(3.0)
+                .fill(t.accent),
+        );
     }
 
     cell
@@ -1497,12 +1582,12 @@ fn build_week_day_number(
     let font_sz = if desktop_sheet {
         if t.is_pixel() {
             if ui_locale == UiLocale::Zh {
-                20.0
+                19.0
             } else {
-                22.0
+                20.0
             }
         } else {
-            28.0
+            26.0
         }
     } else if t.is_pixel() {
         16.0
@@ -1512,7 +1597,7 @@ fn build_week_day_number(
     let num_text = text(day_num_lbl)
         .font(t.font_display(ui_locale, font_sz))
         .color(if is_today { t.key_ink } else { t.ink });
-    let sz = if desktop_sheet { 44.0 } else { 38.0 };
+    let sz = if desktop_sheet { 40.0 } else { 38.0 };
     let base = el().key("day-num").size(sz, sz).center();
     if is_today {
         match t.style {
@@ -1575,7 +1660,7 @@ fn build_week_events_section<S: 'static>(
         .key(format!("week-events-{}", day.date))
         .w_full()
         .min_w(0.0)
-        .gap(7.0);
+        .gap(8.0);
 
     // Show mini heading on desktop only (time bars already distinguish events on phone!).
     if desktop_sheet {
@@ -1606,7 +1691,6 @@ fn build_week_events_section<S: 'static>(
             ev_col = ev_col.child(build_week_event_card(
                 state,
                 &day.date,
-                day.is_today,
                 ev,
                 t,
                 core_locale,
@@ -1697,24 +1781,36 @@ fn build_week_tasks_section<S: 'static>(
 fn build_week_event_card<S: 'static>(
     state: &ScheduleViewState,
     date: &str,
-    on_today_col: bool,
     ev: &ScheduleEvent,
     t: &Theme,
     core_locale: CoreLocale,
-    ui_locale: UiLocale,
+    _ui_locale: UiLocale,
     tr: &Translator,
     compact: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
     let expanded = state.is_event_expanded(date, &ev.id);
+    let is_past = ev.state == "past";
     let time_str = format_event_time_compact(ev, core_locale, tr);
+    let tint = if !ev.overlaps.is_empty() {
+        t.warning
+    } else if ev.tbc {
+        t.muted
+    } else {
+        t.section_tints.schedule
+    };
     let stripe_color = if !ev.overlaps.is_empty() {
         t.warning
     } else if ev.tbc {
         t.muted
     } else {
         t.accent
+    };
+    let title_style = TextStyle {
+        size: 14.5,
+        line_height: 20.0,
+        ..t.font_body_strong()
     };
 
     let mut content = col()
@@ -1723,15 +1819,20 @@ fn build_week_event_card<S: 'static>(
         .gap(3.0)
         .child(
             text(time_str)
-                .font(t.font_badge(ui_locale))
-                .color(if ev.tbc { t.muted } else { t.accent })
+                .font(t.font_caption())
+                .color(if ev.tbc || is_past {
+                    t.muted
+                } else {
+                    t.accent
+                })
                 .wrap(),
         )
         .child(
             text(&ev.title)
-                .font(t.font_body_strong())
+                .font(title_style)
                 .color(t.ink)
-                .wrap(),
+                .wrap()
+                .max_lines(3),
         );
 
     if !ev.place.is_empty() {
@@ -1778,16 +1879,19 @@ fn build_week_event_card<S: 'static>(
         content = content.child(details);
     }
 
+    // Dim past event text only, keeping the card surface and border crisp.
+    let content = if is_past {
+        content.opacity(0.65)
+    } else {
+        content
+    };
+
     let card_key = format!("week-event-{date}-{}", ev.id);
     let date_owned = date.to_string();
     let id_owned = ev.id.clone();
 
-    // Soft warm-tinted card with delicate left accent bar matching `weekly-schedule.png`
-    let card_fill = if on_today_col {
-        t.surface.alpha(if t.is_night { 0.45 } else { 0.58 })
-    } else {
-        t.wash.alpha(if t.is_night { 0.40 } else { 0.36 })
-    };
+    let card_fill = t.tint_fill(tint);
+    let card_border = t.tint_line(tint);
 
     let stripe = if ev.tbc {
         // Dashed look for TBC events: stacked mini dashes in muted tone
@@ -1808,17 +1912,34 @@ fn build_week_event_card<S: 'static>(
             .radius(if t.is_pixel() { 0.0 } else { 999.0 })
     };
 
-    let mut card = row()
-        .key(card_key)
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .px(7.0)
-        .py(6.0)
-        .fill(card_fill)
-        .radius(if t.is_pixel() { 0.0 } else { 10.0 })
+    let mut card = match t.style {
+        StyleKind::Soft => row()
+            .key(card_key)
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .px(10.0)
+            .py(8.0)
+            .fill(card_fill)
+            .border(1.0, card_border)
+            .radius(10.0)
+            .child(stripe)
+            .child(content.grow(1.0)),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            row()
+                .key(card_key)
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .px(10.0 + t.pixel_unit)
+                .py(8.0 + t.pixel_unit),
+            card_fill,
+            card_border,
+            t.pixel_unit,
+        )
         .child(stripe)
-        .child(content.grow(1.0));
+        .child(content.grow(1.0)),
+    };
 
     if has_details {
         let l_press = lens.clone();
@@ -1884,7 +2005,7 @@ fn build_week_task_row<S: 'static>(
     let row_key = format!("week-task-{date}-{canonical}");
     let is_pending = state.tick_controller.is_pending(date, canonical);
 
-    let marker = build_task_marker(task, is_pending, 17.0, t);
+    let marker = build_task_marker(task, is_pending, 16.0, t);
 
     let title_font = if compact {
         t.font_caption()
@@ -1899,6 +2020,7 @@ fn build_week_task_row<S: 'static>(
             .grow(1.0)
             .min_w(0.0)
             .wrap()
+            .max_lines(2)
     } else {
         text(&task.title)
             .font(title_font)
@@ -1906,11 +2028,14 @@ fn build_week_task_row<S: 'static>(
             .grow(1.0)
             .min_w(0.0)
             .wrap()
+            .max_lines(2)
     };
 
     let mut title_line = row().w_full().min_w(0.0).gap(5.0);
-    // Drop redundant type icon when a project is shown!
-    if task.project.is_empty()
+    // In narrow desktop 7-col Week columns, keep task titles aligned on one crisp edge without
+    // a second icon beside the checkbox stealing horizontal space.
+    if !compact
+        && task.project.is_empty()
         && let Some(icon_el) = task_type_icon_el(assets, task, 15.0)
     {
         title_line = title_line.child(icon_el.pt(1.0));
@@ -2034,6 +2159,7 @@ fn build_day_view<S: 'static>(
     assets: Option<&AssetRegistry>,
     viewport_w: f32,
     content_inner_w: f32,
+    show_quick_chat_pill: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
@@ -2079,6 +2205,7 @@ fn build_day_view<S: 'static>(
         tr,
         assets,
         is_narrow,
+        show_quick_chat_pill,
         reduced_motion,
         lens,
     );
@@ -2097,8 +2224,8 @@ fn build_day_view<S: 'static>(
             .w_full()
             .min_w(0.0)
             .gap(18.0)
-            .child(events_panel.w(0.0).grow(1.12).min_w(0.0))
-            .child(tasks_panel.w(0.0).grow(1.0).min_w(0.0))
+            .child(col().w(0.0).grow(1.12).min_w(0.0).child(events_panel))
+            .child(col().w(0.0).grow(1.0).min_w(0.0).child(tasks_panel))
     }
 }
 
@@ -2131,7 +2258,12 @@ fn build_day_events_panel<S: 'static>(
     .build()
     .key("day-events-head");
 
-    let mut content = col().w_full().min_w(0.0).gap(12.0).child(header);
+    let mut content = col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(12.0)
+        .child(header);
 
     // 1. Top chips strip: holidays, all-day events, and deadline markers (all wrapping-safe!)
     let all_day_events: Vec<&ScheduleEvent> = day.events.iter().filter(|e| e.all_day).collect();
@@ -2305,6 +2437,7 @@ fn build_day_events_panel<S: 'static>(
         .key("day-events-panel")
         .padding(if is_narrow { 14.0 } else { 18.0 })
         .gap(12.0)
+        .stretch(!is_narrow)
         .build_with(content)
 }
 
@@ -2338,12 +2471,7 @@ fn build_now_divider(
         .py(3.0)
         .child(dot)
         .child(text(label).font(t.font_badge(ui_locale)).color(t.accent))
-        .child(
-            el().a11y_hidden()
-                .grow(1.0)
-                .h(2.0)
-                .fill(t.accent.alpha(0.65)),
-        )
+        .child(el().a11y_hidden().grow(1.0).h(2.0).fill(t.accent))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2381,12 +2509,20 @@ fn build_day_event_card(
     };
 
     // Event title + short pastel status badges
-    let mut title_row = row().w_full().items_center().flex_wrap().gap(6.0).child(
-        text(&ev.title)
-            .font(t.font_body_strong())
-            .color(if is_past { t.muted } else { t.ink })
-            .wrap(),
-    );
+    let mut title_row = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .flex_wrap()
+        .gap(6.0)
+        .child(
+            text(&ev.title)
+                .font(t.font_body_strong())
+                .color(if is_past { t.muted } else { t.ink })
+                .min_w(0.0)
+                .shrink()
+                .wrap(),
+        );
 
     // Softly dim past events instead of rendering an `"Ended"` pill!
     if is_now {
@@ -2476,17 +2612,27 @@ fn build_day_event_card(
         t.accent
     };
 
-    // Warm tinted event cards matching `schedule.css` (brightest card when happening now)
+    let tint = if !ev.overlaps.is_empty() {
+        t.warning
+    } else if is_past || ev.tbc {
+        t.muted
+    } else {
+        t.section_tints.schedule
+    };
+
+    // Tinted event cards on the foundation surface ladder (elevated when happening now)
     let bg = if is_now {
         t.surface_elevated
-    } else if is_past {
-        t.wash.alpha(0.36)
     } else {
-        t.wash.alpha(if t.is_night { 0.56 } else { 0.62 })
+        t.tint_fill(tint)
     };
 
     let border_w = if is_now { 2.0 } else { 1.0 };
-    let border_c = if is_now { t.accent } else { t.line.alpha(0.75) };
+    let border_c = if is_now {
+        t.accent
+    } else {
+        t.tint_line(tint)
+    };
 
     let mut inner = row()
         .key("ev-inner")
@@ -2586,6 +2732,7 @@ fn build_day_tasks_panel<S: 'static>(
     tr: &Translator,
     assets: Option<&AssetRegistry>,
     is_narrow: bool,
+    show_quick_chat_pill: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
@@ -2620,7 +2767,8 @@ fn build_day_tasks_panel<S: 'static>(
         .build()
         .key("day-tasks-head");
 
-    let mut content = col().w_full().min_w(0.0).gap(12.0).child(header);
+    let mut content = col().w_full().grow(1.0).min_w(0.0).gap(12.0).child(header);
+    let mut bottom_note: Option<El> = None;
 
     if day.plan_error.is_error() {
         let err_key = match day.plan_error {
@@ -2642,7 +2790,7 @@ fn build_day_tasks_panel<S: 'static>(
         let cta = if !day.is_future {
             let cta_lbl = tr.t(core_locale, "Add a routine with your secretary");
             let prefill = tr.t(core_locale, "Add a daily routine: ");
-            let l_chat = lens;
+            let l_chat = lens.clone();
             Some(
                 TactileButton::new("day-add-routine", &cta_lbl, t, ui_locale)
                     .kind(ButtonKind::Secondary)
@@ -2668,12 +2816,12 @@ fn build_day_tasks_panel<S: 'static>(
     } else {
         // Progress bar or future note (using exact same `prog.required_done / prog.required_total`)
         if day.is_future {
-            content = content.child(
+            bottom_note = Some(
                 text(tr.t(
                     core_locale,
                     "Planned for this day. You can tick these on the day.",
                 ))
-                .font(t.font_body())
+                .font(t.font_caption())
                 .color(t.muted)
                 .wrap(),
             );
@@ -2724,7 +2872,7 @@ fn build_day_tasks_panel<S: 'static>(
             );
             if all_done && day.is_today && checklist_tasks.iter().any(|task| task.kind == "routine")
             {
-                content = content.child(
+                bottom_note = Some(
                     text(tr.t(core_locale, "Routines come back on their next day."))
                         .font(t.font_caption())
                         .color(t.muted)
@@ -2805,11 +2953,37 @@ fn build_day_tasks_panel<S: 'static>(
         content = content.child(rows_col);
     }
 
-    SurfaceCard::new(t)
+    let has_bottom_note = bottom_note.is_some();
+    if let Some(note) = bottom_note {
+        content = content.child(spacer()).child(note);
+    } else if !is_narrow {
+        // Measure unstretched content bottom when nothing is pinned to the bottom edge.
+        let l_corner = lens.clone();
+        content = content.on_layout_tx(move |s: &mut S, rect, tx| {
+            if !l_corner(s).record_corner_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
+        content = content.child(spacer());
+    }
+
+    let mut panel = SurfaceCard::new(t)
         .key("day-tasks-panel")
         .padding(if is_narrow { 14.0 } else { 18.0 })
         .gap(12.0)
-        .build_with(content)
+        .stretch(!is_narrow)
+        .build_with(content);
+
+    if has_bottom_note || is_narrow {
+        let l_corner = lens;
+        panel = panel.on_layout_tx(move |s: &mut S, rect, tx| {
+            if !l_corner(s).record_corner_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
+    }
+
+    panel
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2955,7 +3129,7 @@ fn build_day_task_row<S: 'static>(
         .min_h(min_h)
         .px(6.0)
         .py(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line.alpha(0.55))
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(inner);
 
     if reduced_motion {
