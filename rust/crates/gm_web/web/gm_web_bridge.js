@@ -169,6 +169,40 @@ async function currentPushSubscription() {
   return reg ? reg.pushManager.getSubscription() : null;
 }
 
+async function hashPushEndpoint(endpoint) {
+  if (!endpoint || !window.crypto || !window.crypto.subtle) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 16);
+}
+
+let pendingAvatarVariant = 'night';
+
+function ensureAvatarFileInput() {
+  let input = document.getElementById('gm-avatar-file-input');
+  if (!input) {
+    input = document.createElement('input');
+    input.id = 'gm-avatar-file-input';
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/webp';
+    input.hidden = true;
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file || !window.__gmWebWasm || !window.__gmWebWasm.gm_web_upload_avatar) return;
+      try {
+        await window.__gmWebWasm.gm_web_upload_avatar(pendingAvatarVariant, file);
+      } catch (err) {
+        console.error('[gm_web] avatar upload failed:', err);
+      }
+    });
+  }
+  return input;
+}
+
 const bridge = {
   mark(name) {
     if (!metrics.marks[name]) {
@@ -192,6 +226,13 @@ const bridge = {
     }
   },
 
+  triggerAvatarPicker(variant) {
+    pendingAvatarVariant = variant || 'night';
+    const input = ensureAvatarFileInput();
+    input.value = '';
+    input.click();
+  },
+
   refreshOffline() {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.ready
@@ -209,6 +250,16 @@ const bridge = {
       return Boolean(sub);
     } catch {
       return false;
+    }
+  },
+
+  async currentPushDeviceId() {
+    try {
+      const sub = await currentPushSubscription();
+      if (!sub || !sub.endpoint) return null;
+      return await hashPushEndpoint(sub.endpoint);
+    } catch {
+      return null;
     }
   },
 

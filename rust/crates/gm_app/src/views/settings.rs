@@ -1,32 +1,41 @@
-//! Settings, 12-Theme Visual Appearance Swatch Picker, Language, Temperature Unit, & Account
-//! Links Modal (`gm_app::views::settings`).
+//! 4-Tab Full Settings Modal (`Appearance · Notifications · Phones · Account`) (`gm_app::views::settings`).
 //!
 //! Renders inside a `DrawerSheet` (`modal(true, ...)` + `drawer_rise` + `Escape` dismiss):
-//! - Live Style `SegmentedControl` (`Soft` / `Pixel`),
-//! - Visual **6 Day scheme cards + 6 Night scheme cards** with rich miniature color swatches
-//!   switching live immediately and emitting `AppCommand::SaveAppearance`,
-//! - Live Language `SegmentedControl` (`English` / `简体中文`) emitting `AppCommand::SaveLanguage`,
-//! - Live **Temperature unit (`°C` / `°F`)** `SegmentedControl` emitting
-//!   `AppCommand::SaveTemperatureUnit` and syncing across Morning / Evening / Offline briefings,
-//! - Quick navigation links to `Letters`, `About Me`, and `Location`,
-//! - Push Notifications `TactileSwitch`, plus hosted `Change Password` and `Sign Out` controls.
+//! - Horizontal top tab bar showing only applicable tabs (`Appearance · Notifications · Phones · Account`
+//!   in hosted mode; `Appearance · Account` in standalone web/desktop; `Appearance · Notifications · Account`
+//!   in standalone Android),
+//! - **Appearance:** Style (`Soft` / `Pixel`), 6 Day color scheme swatches, 6 Night color scheme
+//!   swatches (with a single quiet `"Pixel themes"` label for Grass Block & Picnic), and Android
+//!   Widget Theme when a linked phone `device_id` is available,
+//! - **Notifications:** Push toggle, 4 event/briefing notification toggles, event lead time pills
+//!   (`5m`–`60m`), morning/evening briefing reminder toggles + `HH:MM` time inputs, and the active
+//!   `"Devices with notifications"` list with per-device `"Remove"` actions,
+//! - **Phones:** `"Link a phone"` pairing code input (`ABCD-2345`) + `"Link phone"` action, and
+//!   `"Linked phones"` list with `"Remove"` actions,
+//! - **Account:** Clean hairline-divided rows for Language, Location, and Temperature unit (`°C`/`°F`),
+//!   visual Secretary avatar portrait picker (`f1`, `f2`, `m1`, `m2`, plus `custom`) with `"Upload your own"`
+//!   buttons (`Day scene`, `Night scene`, `Profile`), and hosted `Change password` / `Sign out` actions.
 
-use gm_core::appearance::{AppRoute, Appearance, DayScheme, Locale, NightScheme, StyleKind};
+use gm_core::appearance::{Appearance, DayScheme, Locale, NightScheme, StyleKind};
 use gm_core::format::TemperatureUnit;
-use gm_ui::assets::{self, AssetRegistry, DeskIcon};
+use gm_core::secondary::{AvatarUploadVariant, PUSH_LEAD_OPTIONS, PushTarget, WidgetTheme};
+use gm_ui::assets::{self, AssetRegistry, SecretaryAvatar};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, SceneKind, StyleKind as UiStyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, DrawerSheet, SegmentOption, SegmentedControl, TactileButton,
+    ButtonKind, DrawerSheet, PortraitAvatar, SegmentOption, SegmentedControl, TactileButton,
     TactileSwitch, ThemedScrollPane, attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, text};
+use rune::{
+    Color, Cursor, El, LineCap, Shape, SurfaceFit, canvas_with, col, el, row, spacer, text,
+    text_input,
+};
 
-use crate::state::GoodMorningAppState;
-use crate::{resolve_theme, to_ui_day_scheme, to_ui_night_scheme, tr_or};
+use crate::state::{GoodMorningAppState, SettingsTab};
+use crate::{resolve_theme, to_ui_day_scheme, to_ui_night_scheme, tr_args, tr_or};
 
-/// Renders the Settings & 12-Theme Appearance modal (`DrawerSheet`).
+/// Renders the 4-tab Settings modal (`DrawerSheet`).
 pub fn settings_modal(
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -37,29 +46,1619 @@ pub fn settings_modal(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let is_phone = viewport.0 < 560.0;
-    let is_mobile_nav = viewport.0 < 760.0;
     let max_w = (viewport.0 - 24.0).clamp(280.0, 560.0);
-    let body_max_h = (viewport.1 - 120.0).clamp(240.0, 720.0);
+    let body_max_h = (viewport.1 - 180.0).clamp(220.0, 620.0);
 
-    let title = tr_or(locale, "Settings", "设置与外观");
-    let app = state.appearance;
+    let title = tr_or(locale, "Settings", "设置");
+    let tabs = state.visible_settings_tabs();
+    let active_tab = if tabs.contains(&state.settings.active_tab) {
+        state.settings.active_tab
+    } else {
+        SettingsTab::Appearance
+    };
 
-    let mut content = col()
-        .key("settings-modal-body")
+    let tab_bar = render_tab_bar(
+        &tabs,
+        active_tab,
+        locale,
+        ui_locale,
+        theme,
+        is_phone,
+        reduced_motion,
+    );
+
+    let tab_body = match active_tab {
+        SettingsTab::Appearance => {
+            render_appearance_tab(state, theme, locale, ui_locale, is_phone, reduced_motion)
+        }
+        SettingsTab::Notifications => {
+            render_notifications_tab(state, theme, locale, ui_locale, is_phone, reduced_motion)
+        }
+        SettingsTab::Phones => {
+            render_phones_tab(state, theme, locale, ui_locale, is_phone, reduced_motion)
+        }
+        SettingsTab::Account => render_account_tab(
+            state,
+            theme,
+            assets,
+            locale,
+            ui_locale,
+            is_phone,
+            reduced_motion,
+        ),
+    };
+
+    let scroll = ThemedScrollPane::new("settings-modal-scroll", theme)
+        .max_h(body_max_h)
+        .edge_fade(16.0)
+        .build(tab_body);
+
+    let sheet_body = col()
+        .key("settings-modal-shell")
         .w_full()
         .min_w(0.0)
-        .pr(22.0)
-        .pb(12.0)
+        .gap(12.0)
+        .child(tab_bar)
+        .child(scroll);
+
+    DrawerSheet::new("settings-modal", &title, theme, ui_locale)
+        .max_w(max_w)
+        .centered(viewport.0 >= 840.0)
+        .focus_return("top-settings-btn")
+        .reduced_motion(reduced_motion)
+        .build(|s: &mut GoodMorningAppState| s.close_overlay(), sheet_body)
+}
+
+// ---------------------------------------------------------------------------
+// Top Horizontal Tab Bar
+// ---------------------------------------------------------------------------
+
+fn tab_label(tab: SettingsTab, locale: Locale) -> String {
+    match tab {
+        SettingsTab::Appearance => tr_or(locale, "Appearance", "外观"),
+        SettingsTab::Notifications => tr_or(locale, "Notifications", "通知"),
+        SettingsTab::Phones => tr_or(locale, "Phones", "手机"),
+        SettingsTab::Account => tr_or(locale, "Account", "账号"),
+    }
+}
+
+fn render_tab_bar(
+    tabs: &[SettingsTab],
+    active: SettingsTab,
+    locale: Locale,
+    ui_locale: UiLocale,
+    theme: &Theme,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let mut bar = row()
+        .key("settings-tab-bar")
+        .role("tablist")
+        .label(tr_or(locale, "Settings sections", "设置分组"))
+        .items_center()
+        .gap(if is_phone {
+            if theme.is_pixel() { 4.0 } else { 2.0 }
+        } else {
+            6.0
+        });
+
+    if !is_phone {
+        bar = bar.w_full().min_w(0.0);
+    }
+
+    for &tab in tabs {
+        let selected = tab == active;
+        let label = tab_label(tab, locale);
+        let key = format!("settings-tab-{}", tab.key_suffix());
+        let mut font = theme.font_button(ui_locale, true);
+        if is_phone && !theme.is_pixel() {
+            font.size = 12.5;
+        }
+
+        let mut btn = el()
+            .key(key)
+            .role("tab")
+            .label(label.clone())
+            .a11y_selected(selected)
+            .focusable(true)
+            .min_h(if is_phone { 44.0 } else { 34.0 })
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.96)
+            .focus_ring(2.0, 1.0, theme.focus_ring);
+
+        if !is_phone {
+            btn = btn.grow(1.0).min_w(0.0);
+        }
+
+        if reduced_motion {
+            btn = btn.instant_changes();
+        } else {
+            btn = btn
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+
+        let styled = match (theme.style, selected) {
+            (UiStyleKind::Soft, true) => btn
+                .px(if is_phone { 6.5 } else { 10.0 })
+                .py(6.0)
+                .fill(theme.surface_elevated)
+                .border(1.0, theme.line)
+                .radius(9.0)
+                .box_shadow(theme.button_shadow(false)),
+            (UiStyleKind::Soft, false) => btn
+                .px(if is_phone { 6.5 } else { 10.0 })
+                .py(6.0)
+                .radius(9.0),
+            (UiStyleKind::Pixel, true) => attach_notched_frame(
+                btn.px(if is_phone { 7.0 } else { 6.0 } + theme.pixel_unit)
+                    .py(5.0 + theme.pixel_unit),
+                theme.accent_wash,
+                theme.accent_high,
+                theme.accent_low,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                false,
+            ),
+            (UiStyleKind::Pixel, false) => attach_flat_notched_frame(
+                btn.px(if is_phone { 7.0 } else { 6.0 } + theme.pixel_unit)
+                    .py(5.0 + theme.pixel_unit),
+                theme.field,
+                theme.outline,
+                theme.pixel_unit,
+            ),
+        };
+
+        let item = styled
+            .on_press(move |s: &mut GoodMorningAppState| s.select_settings_tab(tab))
+            .on_a11y_action(
+                move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                    if action == A11yAction::Click {
+                        s.select_settings_tab(tab);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
+            .child(text(label).font(font).color(if selected {
+                theme.accent_badge_ink
+            } else {
+                theme.muted
+            }));
+        bar = bar.child(item);
+    }
+
+    let inner = if is_phone {
+        el().key("settings-tab-scroll")
+            .w_full()
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_edge_fade(12.0)
+            .child(bar)
+    } else {
+        bar
+    };
+
+    if theme.is_pixel() {
+        el().key("settings-tab-frame")
+            .w_full()
+            .min_w(0.0)
+            .pb(6.0)
+            .border_sides([0.0, 0.0, 2.0, 0.0], theme.outline)
+            .child(inner)
+    } else {
+        el().key("settings-tab-frame")
+            .w_full()
+            .min_w(0.0)
+            .padding(3.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(12.0)
+            .child(inner)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tab 1 — Appearance (`Style`, 6 Day swatches, 6 Night swatches, Android Widget Theme)
+// ---------------------------------------------------------------------------
+
+fn render_appearance_tab(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let app = state.appearance;
+    let style_soft_lbl = tr_or(locale, "Soft", "柔和");
+    let style_pixel_lbl = tr_or(locale, "Pixel", "像素");
+    let style_seg_opts = [
+        SegmentOption::new(&style_soft_lbl, StyleKind::Soft),
+        SegmentOption::new(&style_pixel_lbl, StyleKind::Pixel),
+    ];
+
+    let mut content = col()
+        .key("settings-tab-body-appearance")
+        .w_full()
+        .min_w(0.0)
+        .pr(18.0)
+        .pb(10.0)
+        .gap(16.0);
+
+    // 1. Style row
+    content = content.child(
+        row()
+            .key("settings-style-section")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(12.0)
+            .child(
+                text(tr_or(locale, "Style", "样式"))
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                SegmentedControl::new(
+                    "settings-style-control",
+                    &tr_or(locale, "Style", "样式"),
+                    &style_seg_opts,
+                    app.style,
+                    theme,
+                    ui_locale,
+                )
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState, chosen: StyleKind| {
+                    let mut next = s.appearance;
+                    next.style = chosen;
+                    s.set_appearance(next, true);
+                }),
+            ),
+    );
+
+    // 2. Day color scheme (4 standard + quiet "Pixel themes" label for Grass Block & Picnic)
+    content = content.child(
+        col()
+            .key("settings-day-schemes")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(section_heading(
+                &tr_or(locale, "DAY COLOR SCHEME", "日间配色"),
+                theme,
+                ui_locale,
+            ))
+            .child(render_day_scheme_section(
+                app,
+                locale,
+                theme,
+                ui_locale,
+                is_phone,
+                reduced_motion,
+            )),
+    );
+
+    // 3. Night color scheme (4 standard + quiet "Pixel themes" label for Grass Block & Picnic)
+    content = content.child(
+        col()
+            .key("settings-night-schemes")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(section_heading(
+                &tr_or(locale, "NIGHT COLOR SCHEME", "夜间配色"),
+                theme,
+                ui_locale,
+            ))
+            .child(render_night_scheme_section(
+                app,
+                locale,
+                theme,
+                ui_locale,
+                is_phone,
+                reduced_motion,
+            )),
+    );
+
+    if let Some((msg, is_err)) = state.settings.appearance_feedback.as_ref() {
+        content = content.child(feedback_text(
+            "settings-appearance-feedback",
+            msg,
+            *is_err,
+            theme,
+        ));
+    }
+
+    // 4. Android Widget Theme (shown strictly when this phone's `device_id` is in `app_links`)
+    if state.active_linked_phone().is_some() {
+        content = content
+            .child(hairline_divider(theme))
+            .child(render_widget_theme_section(
+                state,
+                theme,
+                locale,
+                ui_locale,
+                reduced_motion,
+            ));
+    }
+
+    content
+}
+
+fn render_day_scheme_section(
+    current: Appearance,
+    locale: Locale,
+    theme: &Theme,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let standard = [
+        DayScheme::Classic,
+        DayScheme::Warm,
+        DayScheme::MorningSky,
+        DayScheme::FirstLight,
+    ];
+    let pixel_only = [DayScheme::GrassBlock, DayScheme::Picnic];
+
+    let cols = if is_phone { 2 } else { 4 };
+    let mut wrap = col().w_full().min_w(0.0).gap(8.0);
+
+    for chunk in standard.chunks(cols) {
+        let mut r = row().w_full().min_w(0.0).gap(8.0);
+        for &scheme in chunk {
+            let preview_theme =
+                resolve_theme(Appearance::new(current.style, scheme, current.night), false);
+            let label = to_ui_day_scheme(scheme).label(ui_locale);
+            r = r.child(render_clean_swatch(
+                &format!("swatch-day-{}", scheme.as_str()),
+                label,
+                &preview_theme,
+                current.day == scheme,
+                theme,
+                ui_locale,
+                reduced_motion,
+                move |s: &mut GoodMorningAppState| {
+                    let mut next = s.appearance;
+                    next.day = scheme;
+                    s.set_appearance(next, true);
+                },
+            ));
+        }
+        wrap = wrap.child(r);
+    }
+
+    let mut pixel_row = row().w_full().min_w(0.0).gap(8.0);
+    for scheme in pixel_only {
+        let preview_theme = resolve_theme(
+            Appearance::new(StyleKind::Pixel, scheme, current.night),
+            false,
+        );
+        let label = to_ui_day_scheme(scheme).label(ui_locale);
+        pixel_row = pixel_row.child(render_clean_swatch(
+            &format!("swatch-day-{}", scheme.as_str()),
+            label,
+            &preview_theme,
+            current.day == scheme,
+            theme,
+            ui_locale,
+            reduced_motion,
+            move |s: &mut GoodMorningAppState| {
+                let mut next = s.appearance;
+                next.day = scheme;
+                s.set_appearance(next, true);
+            },
+        ));
+    }
+    if !is_phone {
+        pixel_row = pixel_row
+            .child(el().grow(1.0).min_w(0.0))
+            .child(el().grow(1.0).min_w(0.0));
+    }
+
+    wrap.child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .pt(2.0)
+            .gap(6.0)
+            .child(
+                text(tr_or(locale, "Pixel themes", "像素主题"))
+                    .font(theme.font_caption())
+                    .color(theme.muted),
+            )
+            .child(pixel_row),
+    )
+}
+
+fn render_night_scheme_section(
+    current: Appearance,
+    locale: Locale,
+    theme: &Theme,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let standard = [
+        NightScheme::Classic,
+        NightScheme::Starry,
+        NightScheme::CityLights,
+        NightScheme::MidnightViolet,
+    ];
+    let pixel_only = [NightScheme::GrassBlock, NightScheme::Picnic];
+
+    let cols = if is_phone { 2 } else { 4 };
+    let mut wrap = col().w_full().min_w(0.0).gap(8.0);
+
+    for chunk in standard.chunks(cols) {
+        let mut r = row().w_full().min_w(0.0).gap(8.0);
+        for &scheme in chunk {
+            let preview_theme =
+                resolve_theme(Appearance::new(current.style, current.day, scheme), true);
+            let label = to_ui_night_scheme(scheme).label(ui_locale);
+            r = r.child(render_clean_swatch(
+                &format!("swatch-night-{}", scheme.as_str()),
+                label,
+                &preview_theme,
+                current.night == scheme,
+                theme,
+                ui_locale,
+                reduced_motion,
+                move |s: &mut GoodMorningAppState| {
+                    let mut next = s.appearance;
+                    next.night = scheme;
+                    s.set_appearance(next, true);
+                },
+            ));
+        }
+        wrap = wrap.child(r);
+    }
+
+    let mut pixel_row = row().w_full().min_w(0.0).gap(8.0);
+    for scheme in pixel_only {
+        let preview_theme =
+            resolve_theme(Appearance::new(StyleKind::Pixel, current.day, scheme), true);
+        let label = to_ui_night_scheme(scheme).label(ui_locale);
+        pixel_row = pixel_row.child(render_clean_swatch(
+            &format!("swatch-night-{}", scheme.as_str()),
+            label,
+            &preview_theme,
+            current.night == scheme,
+            theme,
+            ui_locale,
+            reduced_motion,
+            move |s: &mut GoodMorningAppState| {
+                let mut next = s.appearance;
+                next.night = scheme;
+                s.set_appearance(next, true);
+            },
+        ));
+    }
+    if !is_phone {
+        pixel_row = pixel_row
+            .child(el().grow(1.0).min_w(0.0))
+            .child(el().grow(1.0).min_w(0.0));
+    }
+
+    wrap.child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .pt(2.0)
+            .gap(6.0)
+            .child(
+                text(tr_or(locale, "Pixel themes", "像素主题"))
+                    .font(theme.font_caption())
+                    .color(theme.muted),
+            )
+            .child(pixel_row),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_clean_swatch(
+    key: &str,
+    label: &str,
+    swatch_theme: &Theme,
+    active: bool,
+    host_theme: &Theme,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+    on_pick: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
+) -> El {
+    // Clean swatch tile directly without redundant outer card box clutter:
+    // scenic color preview + crisp active accent border, with quiet label + check beneath.
+    let mini_radius = if host_theme.is_pixel() { 0.0 } else { 10.0 };
+    let border_w = if active { 2.0 } else { 1.0 };
+    let border_c = if active {
+        host_theme.accent
+    } else {
+        swatch_theme.line
+    };
+
+    let mini_preview = el()
+        .a11y_hidden()
+        .w_full()
+        .h(34.0)
+        .fill(swatch_theme.canvas)
+        .border(border_w, border_c)
+        .radius(mini_radius)
+        .clip_rounded(mini_radius)
+        .child(swatch_scenery_overlay(swatch_theme))
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .px(6.0)
+                .py(5.0)
+                .items_center()
+                .gap(5.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .h_full()
+                        .px(4.0)
+                        .py(3.0)
+                        .gap(2.5)
+                        .fill(swatch_theme.surface.alpha(0.94))
+                        .border(1.0, swatch_theme.line)
+                        .radius(if host_theme.is_pixel() { 0.0 } else { 4.0 })
+                        .child(
+                            el().w_frac(0.68)
+                                .h(3.5)
+                                .fill(swatch_theme.ink.alpha(0.78))
+                                .radius(if host_theme.is_pixel() { 0.0 } else { 2.0 }),
+                        )
+                        .child(
+                            el().w_frac(0.45)
+                                .h(2.5)
+                                .fill(swatch_theme.muted.alpha(0.65))
+                                .radius(if host_theme.is_pixel() { 0.0 } else { 2.0 }),
+                        ),
+                )
+                .child(
+                    col()
+                        .items_center()
+                        .gap(3.0)
+                        .child(
+                            el().size(7.5, 7.5)
+                                .fill(swatch_theme.key)
+                                .radius(if host_theme.is_pixel() { 0.0 } else { 999.0 }),
+                        )
+                        .child(
+                            el().size(6.0, 6.0)
+                                .fill(swatch_theme.warm)
+                                .radius(if host_theme.is_pixel() { 0.0 } else { 999.0 }),
+                        ),
+                ),
+        );
+
+    let mut lbl_row = row().w_full().min_w(0.0).items_center().gap(4.0).child(
+        text(label)
+            .font(host_theme.font_badge(ui_locale))
+            .color(if active {
+                host_theme.accent_badge_ink
+            } else {
+                host_theme.ink
+            })
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap(),
+    );
+    if active {
+        lbl_row = lbl_row.child(settings_check_icon(
+            host_theme.accent,
+            host_theme.is_pixel(),
+        ));
+    }
+
+    let inner = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0)
+        .child(mini_preview)
+        .child(lbl_row);
+
+    let mut base = el()
+        .key(key)
+        .role("radio")
+        .label(label.to_string())
+        .checked(active)
+        .focusable(true)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(52.0)
+        .padding(3.0)
+        .radius(if host_theme.is_pixel() { 0.0 } else { 10.0 })
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, host_theme.focus_ring);
+
+    if active {
+        base = base.fill(host_theme.accent_wash.alpha(0.65));
+    }
+    if reduced_motion {
+        base = base.instant_changes();
+    } else {
+        base = base
+            .press_offset(0.0, 1.0)
+            .press_motion(motion::PRESS_DOWN, motion::SNAP);
+    }
+
+    let cb_press = on_pick.clone();
+    base.on_press(move |s: &mut GoodMorningAppState| cb_press(s))
+        .on_a11y_action(
+            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    on_pick(s);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        .child(inner)
+}
+
+fn render_widget_theme_section(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    reduced_motion: bool,
+) -> El {
+    let options: [(WidgetTheme, String); 4] = [
+        (
+            WidgetTheme::Clock,
+            tr_or(locale, "Day and night by the clock", "按时间切换日夜"),
+        ),
+        (
+            WidgetTheme::Phone,
+            tr_or(locale, "Follow phone's dark mode", "跟随手机的深色模式"),
+        ),
+        (
+            WidgetTheme::Day,
+            tr_or(locale, "Always day", "始终使用日间配色"),
+        ),
+        (
+            WidgetTheme::Night,
+            tr_or(locale, "Always night", "始终使用夜间配色"),
+        ),
+    ];
+
+    let mut list = col()
+        .key("settings-widget-theme-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(section_heading(
+            &tr_or(locale, "ANDROID WIDGET THEME", "小组件主题"),
+            theme,
+            ui_locale,
+        ));
+
+    let mut group = col().w_full().min_w(0.0);
+    let total = options.len();
+    for (idx, (wt, lbl)) in options.into_iter().enumerate() {
+        let selected = state.settings.widget_theme == wt;
+        let key = format!("settings-widget-theme-{}", wt.as_str());
+        let mut r = el()
+            .key(key)
+            .role("radio")
+            .label(lbl.clone())
+            .checked(selected)
+            .focusable(true)
+            .w_full()
+            .min_h(42.0)
+            .px(10.0)
+            .py(9.0)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.03)
+            .press_brightness(0.96)
+            .focus_ring(2.0, 1.0, theme.focus_ring);
+        if reduced_motion {
+            r = r.instant_changes();
+        }
+        if selected {
+            r = r
+                .fill(theme.accent_wash)
+                .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
+        } else if idx + 1 < total {
+            r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
+        }
+
+        let mut inner = row().w_full().min_w(0.0).items_center().gap(8.0).child(
+            text(lbl)
+                .font(if selected {
+                    theme.font_body_strong()
+                } else {
+                    theme.font_body()
+                })
+                .color(if selected {
+                    theme.accent_badge_ink
+                } else {
+                    theme.ink
+                })
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+        if selected {
+            inner = inner.child(settings_check_icon(theme.accent, theme.is_pixel()));
+        }
+
+        group = group.child(
+            r.on_press(move |s: &mut GoodMorningAppState| s.select_widget_theme(wt))
+                .on_a11y_action(
+                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                        if action == A11yAction::Click {
+                            s.select_widget_theme(wt);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
+                .child(inner),
+        );
+    }
+
+    list = list.child(group).child(
+        text(tr_or(
+            locale,
+            "For this phone's home screen widgets. Clock mode switches at 06:00 and 18:00.",
+            "作用于这台手机的主屏幕小组件。按时间切换时会在 06:00 和 18:00 切换。",
+        ))
+        .w_full()
+        .min_w(0.0)
+        .font(theme.font_caption())
+        .color(theme.muted)
+        .wrap(),
+    );
+
+    if let Some((msg, is_err)) = state.settings.widget_theme_feedback.as_ref() {
+        list = list.child(feedback_text(
+            "settings-widget-theme-feedback",
+            msg,
+            *is_err,
+            theme,
+        ));
+    }
+
+    list
+}
+
+// ---------------------------------------------------------------------------
+// Tab 2 — Notifications (Push toggle, Preferences, Lead time, Briefing reminders, Devices)
+// ---------------------------------------------------------------------------
+
+fn render_notifications_tab(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let mut content = col()
+        .key("settings-tab-body-notifications")
+        .w_full()
+        .min_w(0.0)
+        .pr(18.0)
+        .pb(10.0)
         .gap(14.0);
 
-    // Build Workspace & Account section (placed at top on phone so mobile users never scroll
-    // past 12 themes to reach Letters, About me, Activity, or Location!).
+    // 1. Primary Push Notifications toggle row
+    let push_row = row()
+        .key("settings-push-row")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(10.0)
+        .py(4.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(tr_or(locale, "Push notifications", "推送通知"))
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(
+                    text(tr_or(
+                        locale,
+                        "When briefings or replies are ready",
+                        "简报或回复准备好时提醒",
+                    ))
+                    .w_full()
+                    .min_w(0.0)
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+                ),
+        )
+        .child(
+            TactileSwitch::new(
+                "settings-push-switch",
+                &tr_or(locale, "Push notifications", "推送通知"),
+                state.settings.push_enabled,
+                theme,
+            )
+            .mobile_touch(is_phone)
+            .reduced_motion(reduced_motion)
+            .build(|s: &mut GoodMorningAppState| s.toggle_push_notifications()),
+        );
+    content = content.child(push_row);
+
+    if let Some((msg, is_err)) = state.settings.push_feedback.as_ref() {
+        content = content.child(feedback_text("settings-push-feedback", msg, *is_err, theme));
+    }
+
+    // 2. Detailed per-device / per-link notification preferences strictly when matched
+    let active_target = state.current_push_target();
+    if active_target.is_some() {
+        let prefs = &state.settings.push_settings;
+        let disabled = state.settings.push_settings_pending;
+
+        let toggle_rows: [(&'static str, String, bool); 4] = [
+            (
+                "briefing",
+                tr_or(locale, "Briefing ready", "简报准备好了"),
+                prefs.briefing,
+            ),
+            (
+                "waiting",
+                tr_or(locale, "Secretary needs answer", "秘书等我的回答"),
+                prefs.waiting,
+            ),
+            (
+                "chat",
+                tr_or(locale, "Chat reply finished", "对话回复写好了"),
+                prefs.chat,
+            ),
+            (
+                "events",
+                tr_or(locale, "Event starting soon", "日程快要开始了"),
+                prefs.events,
+            ),
+        ];
+
+        let mut kinds_col = col()
+            .key("settings-notify-kinds")
+            .w_full()
+            .min_w(0.0)
+            .child(section_heading(
+                &tr_or(locale, "NOTIFY ME WHEN", "什么时候通知我"),
+                theme,
+                ui_locale,
+            ));
+
+        for (idx, (kind_key, lbl, checked)) in toggle_rows.into_iter().enumerate() {
+            let mut r = row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .py(8.0)
+                .child(
+                    text(lbl.clone())
+                        .font(theme.font_body())
+                        .color(theme.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                )
+                .child(
+                    TactileSwitch::new(
+                        &format!("settings-notify-{kind_key}"),
+                        &lbl,
+                        checked,
+                        theme,
+                    )
+                    .mobile_touch(is_phone)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut GoodMorningAppState| {
+                        if !disabled {
+                            s.toggle_push_kind(kind_key);
+                        }
+                    }),
+                );
+            if idx < 3 {
+                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.5));
+            }
+            kinds_col = kinds_col.child(r);
+        }
+
+        // Event reminder lead time pills (5m · 10m · 15m · 30m · 60m)
+        let mut lead_row = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
+        for minutes in PUSH_LEAD_OPTIONS {
+            let selected = prefs.lead == minutes;
+            let pill_lbl = if locale == Locale::ZhCn {
+                format!("{minutes} 分钟")
+            } else {
+                format!("{minutes}m")
+            };
+            let mut pill = el()
+                .key(format!("settings-notify-lead-{minutes}"))
+                .role("radio")
+                .label(pill_lbl.clone())
+                .checked(selected)
+                .focusable(!disabled)
+                .min_h(34.0)
+                .px(12.0)
+                .py(6.0)
+                .center()
+                .hit()
+                .cursor(if disabled {
+                    Cursor::Default
+                } else {
+                    Cursor::Pointer
+                })
+                .focus_ring(2.0, 1.0, theme.focus_ring);
+            if reduced_motion {
+                pill = pill.instant_changes();
+            }
+            let styled = match (theme.style, selected) {
+                (UiStyleKind::Soft, true) => pill
+                    .fill(theme.accent_wash)
+                    .border(1.5, theme.accent)
+                    .radius(999.0),
+                (UiStyleKind::Soft, false) => {
+                    pill.fill(theme.field).border(1.0, theme.line).radius(999.0)
+                }
+                (UiStyleKind::Pixel, true) => attach_notched_frame(
+                    pill,
+                    theme.accent_wash,
+                    theme.accent_high,
+                    theme.accent_low,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    false,
+                ),
+                (UiStyleKind::Pixel, false) => {
+                    attach_flat_notched_frame(pill, theme.field, theme.outline, theme.pixel_unit)
+                }
+            };
+            let item = styled
+                .on_press(move |s: &mut GoodMorningAppState| {
+                    if !disabled {
+                        s.set_push_lead(minutes);
+                    }
+                })
+                .on_a11y_action(
+                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                        if !disabled && action == A11yAction::Click {
+                            s.set_push_lead(minutes);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
+                .child(
+                    text(pill_lbl)
+                        .font(theme.font_badge(ui_locale))
+                        .color(if selected {
+                            theme.accent_badge_ink
+                        } else {
+                            theme.ink
+                        }),
+                );
+            lead_row = lead_row.child(item);
+        }
+
+        let lead_section = col()
+            .key("settings-notify-lead-section")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(
+                text(tr_or(locale, "Remind before events", "日程开始前提醒"))
+                    .font(theme.font_body_strong())
+                    .color(theme.ink),
+            )
+            .child(lead_row);
+
+        // Morning & Evening briefing reminder toggles + HH:MM time inputs
+        let gm_row = render_briefing_reminder_row(
+            "gm",
+            &tr_or(locale, "Morning briefing", "早报提醒"),
+            prefs.gm,
+            &state.settings.gm_time_edit,
+            disabled,
+            is_phone,
+            theme,
+            reduced_motion,
+            |s| Some(&mut s.settings.gm_time_edit),
+        );
+        let gn_row = render_briefing_reminder_row(
+            "gn",
+            &tr_or(locale, "Evening briefing", "晚报提醒"),
+            prefs.gn,
+            &state.settings.gn_time_edit,
+            disabled,
+            is_phone,
+            theme,
+            reduced_motion,
+            |s| Some(&mut s.settings.gn_time_edit),
+        );
+
+        let times_dirty = state.settings.has_unsaved_reminder_times();
+        let save_times_lbl = if state.settings.push_settings_pending {
+            tr_or(locale, "Saving…", "正在保存…")
+        } else {
+            tr_or(locale, "Save reminder times", "保存提醒时间")
+        };
+
+        let save_times_btn = TactileButton::new(
+            "settings-notify-save-times",
+            &save_times_lbl,
+            theme,
+            ui_locale,
+        )
+        .kind(if times_dirty {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        })
+        .enabled(!disabled)
+        .reduced_motion(reduced_motion)
+        .build(|s: &mut GoodMorningAppState| s.save_push_reminder_times());
+
+        let reminder_note = text(tr_or(
+            locale,
+            "Sent only if not prepared yet.",
+            "仅在尚未生成简报时提醒。",
+        ))
+        .font(theme.font_caption())
+        .color(theme.muted)
+        .w_full()
+        .min_w(0.0)
+        .wrap();
+
+        let reminder_footer = if is_phone {
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(reminder_note)
+                .child(row().w_full().child(spacer()).child(save_times_btn))
+        } else {
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .child(col().grow(1.0).min_w(0.0).child(reminder_note))
+                .child(save_times_btn)
+        };
+
+        let mut reminders_col = col()
+            .key("settings-notify-reminders")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(section_heading(
+                &tr_or(locale, "BRIEFING REMINDERS", "简报提醒"),
+                theme,
+                ui_locale,
+            ))
+            .child(gm_row)
+            .child(gn_row)
+            .child(reminder_footer);
+
+        if let Some((msg, is_err)) = state.settings.push_settings_feedback.as_ref() {
+            reminders_col = reminders_col.child(feedback_text(
+                "settings-push-settings-feedback",
+                msg,
+                *is_err,
+                theme,
+            ));
+        }
+
+        content = content
+            .child(hairline_divider(theme))
+            .child(kinds_col)
+            .child(hairline_divider(theme))
+            .child(lead_section)
+            .child(hairline_divider(theme))
+            .child(reminders_col);
+    } else if state.is_hosted() {
+        content = content.child(
+            text(tr_or(
+                locale,
+                "Turn on notifications above (or link this phone in Phones) to choose what you hear about.",
+                "在上方开启通知（或在“手机”页关联此手机）后，即可自定义提醒项与时间。",
+            ))
+            .w_full()
+            .min_w(0.0)
+            .font(theme.font_caption())
+            .color(theme.muted)
+            .wrap(),
+        );
+    }
+
+    // 3. Devices with notifications list
+    let active_devices = collect_notifying_devices(state);
+    if !active_devices.is_empty() {
+        let current_id = active_target.as_ref().map(|t| t.id().to_string());
+        let mut dev_col = col()
+            .key("settings-push-devices-section")
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(section_heading(
+                &tr_or(locale, "DEVICES WITH NOTIFICATIONS", "已开启通知的设备"),
+                theme,
+                ui_locale,
+            ));
+
+        let total = active_devices.len();
+        for (idx, (target, label, created)) in active_devices.into_iter().enumerate() {
+            let is_mine = current_id.as_deref() == Some(target.id());
+            let display_name = if is_mine {
+                tr_args(locale, "{name} (this device)", &[("name", &label)])
+            } else {
+                label
+            };
+            let subtitle = created.map(|ts| {
+                let date_str = format_unix_date(ts);
+                tr_args(locale, "Added {date}", &[("date", &date_str)])
+            });
+            let removing = state.settings.removing_push_id.as_deref() == Some(target.id());
+            let target_id = target.id().to_string();
+            let target_for_cb = target.clone();
+
+            let mut info = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                text(display_name)
+                    .font(theme.font_body())
+                    .color(theme.ink)
+                    .wrap(),
+            );
+            if let Some(sub) = subtitle {
+                info = info.child(text(sub).font(theme.font_caption()).color(theme.muted));
+            }
+
+            let mut r = row()
+                .key(format!("settings-push-device-{target_id}"))
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .py(8.0)
+                .child(info)
+                .child(
+                    TactileButton::new(
+                        &format!("settings-push-remove-{target_id}"),
+                        &tr_or(locale, "Turn off", "关闭"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Secondary)
+                    .enabled(!removing)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut GoodMorningAppState| {
+                        s.remove_push_device(target_for_cb.clone());
+                    }),
+                );
+            if idx + 1 < total {
+                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.5));
+            }
+            dev_col = dev_col.child(r);
+        }
+
+        if let Some((msg, is_err)) = state.settings.push_devices_feedback.as_ref() {
+            dev_col = dev_col.child(feedback_text(
+                "settings-push-devices-feedback",
+                msg,
+                *is_err,
+                theme,
+            ));
+        }
+
+        content = content.child(hairline_divider(theme)).child(dev_col);
+    }
+
+    content
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_briefing_reminder_row(
+    kind: &'static str,
+    label: &str,
+    enabled: bool,
+    time_edit: &rune::TextEdit,
+    disabled: bool,
+    is_phone: bool,
+    theme: &Theme,
+    reduced_motion: bool,
+    edit_accessor: fn(&mut GoodMorningAppState) -> Option<&mut rune::TextEdit>,
+) -> El {
+    let time_disabled = disabled || !enabled;
+    let raw_input = text_input(time_edit, theme.font_body())
+        .key(format!("settings-notify-{kind}-time"))
+        .label(format!("{label} HH:MM"))
+        .placeholder("07:00", theme.placeholder)
+        .color(if time_disabled {
+            theme.muted
+        } else {
+            theme.ink
+        })
+        .no_focus_ring()
+        .single_line()
+        .w_full()
+        .on_edit_opt(move |s: &mut GoodMorningAppState| {
+            if time_disabled {
+                None
+            } else {
+                edit_accessor(s)
+            }
+        })
+        .on_submit(|s: &mut GoodMorningAppState, _| s.save_push_reminder_times());
+
+    let time_box = themed_input_frame(raw_input, theme, if is_phone { 76.0 } else { 84.0 });
+
+    row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(10.0)
+        .py(4.0)
+        .child(
+            text(label)
+                .font(theme.font_body())
+                .color(theme.ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(time_box)
+        .child(
+            TactileSwitch::new(&format!("settings-notify-{kind}"), label, enabled, theme)
+                .mobile_touch(is_phone)
+                .reduced_motion(reduced_motion)
+                .build(move |s: &mut GoodMorningAppState| {
+                    if !disabled {
+                        s.toggle_push_kind(kind);
+                    }
+                }),
+        )
+}
+
+fn collect_notifying_devices(
+    state: &GoodMorningAppState,
+) -> Vec<(PushTarget, String, Option<f64>)> {
+    let mut items = Vec::new();
+    for dev in &state.settings.push_devices {
+        items.push((
+            PushTarget::Device(dev.id.clone()),
+            if dev.label.trim().is_empty() {
+                "Browser".to_string()
+            } else {
+                dev.label.clone()
+            },
+            dev.created,
+        ));
+    }
+    for link in &state.settings.app_links {
+        if link.notifies && link.settings.any_enabled() {
+            items.push((
+                PushTarget::Link(link.id.clone()),
+                if link.label.trim().is_empty() {
+                    "Android phone".to_string()
+                } else {
+                    link.label.clone()
+                },
+                link.created,
+            ));
+        }
+    }
+    items
+}
+
+// ---------------------------------------------------------------------------
+// Tab 3 — Phones (`Link a phone` + `Linked phones`)
+// ---------------------------------------------------------------------------
+
+fn render_phones_tab(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let mut content = col()
+        .key("settings-tab-body-phones")
+        .w_full()
+        .min_w(0.0)
+        .pr(18.0)
+        .pb(10.0)
+        .gap(16.0);
+
+    // 1. Link a phone
+    let raw_code = text_input(&state.settings.phone_code_edit, theme.font_body())
+        .key("settings-phone-code-input")
+        .label(tr_or(locale, "Code from the app", "应用显示的代码"))
+        .placeholder("ABCD-2345", theme.placeholder)
+        .color(if state.settings.link_phone_pending {
+            theme.muted
+        } else {
+            theme.ink
+        })
+        .no_focus_ring()
+        .single_line()
+        .w_full()
+        .on_edit_opt(|s: &mut GoodMorningAppState| {
+            if s.settings.link_phone_pending {
+                None
+            } else {
+                Some(&mut s.settings.phone_code_edit)
+            }
+        })
+        .on_submit(|s: &mut GoodMorningAppState, _| s.submit_link_phone());
+
+    let code_box = themed_input_frame(raw_code, theme, 0.0);
+    let link_btn_lbl = if state.settings.link_phone_pending {
+        tr_or(locale, "Linking…", "关联中…")
+    } else {
+        tr_or(locale, "Link phone", "关联手机")
+    };
+    let link_btn = TactileButton::new("settings-link-phone-btn", &link_btn_lbl, theme, ui_locale)
+        .kind(ButtonKind::Primary)
+        .enabled(!state.settings.link_phone_pending)
+        .reduced_motion(reduced_motion)
+        .build(|s: &mut GoodMorningAppState| s.submit_link_phone());
+
+    let input_row = if is_phone {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(code_box)
+            .child(row().w_full().child(spacer()).child(link_btn))
+    } else {
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .child(col().grow(1.0).min_w(0.0).child(code_box))
+            .child(link_btn)
+    };
+
+    let mut link_section = col()
+        .key("settings-link-phone-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(section_heading(
+            &tr_or(locale, "LINK A PHONE", "关联手机"),
+            theme,
+            ui_locale,
+        ))
+        .child(
+            text(tr_or(
+                locale,
+                "Open Link this phone in the Android app and enter its 8-character code.",
+                "在 Android 应用中打开「关联这台手机」，然后输入显示的 8 位代码。",
+            ))
+            .w_full()
+            .min_w(0.0)
+            .font(theme.font_caption())
+            .color(theme.muted)
+            .wrap(),
+        )
+        .child(input_row);
+
+    if let Some((msg, is_err)) = state.settings.phones_feedback.as_ref() {
+        link_section = link_section.child(feedback_text(
+            "settings-phones-feedback",
+            msg,
+            *is_err,
+            theme,
+        ));
+    }
+
+    content = content.child(link_section).child(hairline_divider(theme));
+
+    // 2. Linked phones list
+    let mut linked_col = col()
+        .key("settings-linked-phones-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(section_heading(
+            &tr_or(locale, "LINKED PHONES", "已关联的手机"),
+            theme,
+            ui_locale,
+        ));
+
+    if state.settings.app_links.is_empty() {
+        linked_col = linked_col.child(
+            text(tr_or(locale, "No phones linked yet.", "还没有关联的手机。"))
+                .font(theme.font_caption())
+                .color(theme.muted),
+        );
+    } else {
+        let total = state.settings.app_links.len();
+        for (idx, link) in state.settings.app_links.iter().enumerate() {
+            let link_id = link.id.clone();
+            let unlinking = state.settings.unlinking_phone_id.as_deref() == Some(link.id.as_str());
+            let mut info = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                text(if link.label.trim().is_empty() {
+                    "Android phone"
+                } else {
+                    &link.label
+                })
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .wrap(),
+            );
+            if let Some(created) = link.created {
+                let date_str = format_unix_date(created);
+                info = info.child(
+                    text(tr_args(locale, "Linked {date}", &[("date", &date_str)]))
+                        .font(theme.font_caption())
+                        .color(theme.muted),
+                );
+            }
+
+            let mut r = row()
+                .key(format!("settings-linked-phone-{link_id}"))
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .py(8.0)
+                .child(info)
+                .child(
+                    TactileButton::new(
+                        &format!("settings-unlink-phone-{link_id}"),
+                        &tr_or(locale, "Unlink", "取消关联"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(ButtonKind::Secondary)
+                    .enabled(!unlinking)
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut GoodMorningAppState| s.unlink_phone(&link_id)),
+                );
+            if idx + 1 < total {
+                r = r.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.5));
+            }
+            linked_col = linked_col.child(r);
+        }
+    }
+
+    content.child(linked_col)
+}
+
+// ---------------------------------------------------------------------------
+// Tab 4 — Account (`Language`, `Location`, `Temperature unit`, `Secretary avatar`, Account actions)
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_account_tab(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    assets: Option<&AssetRegistry>,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let mut content = col()
+        .key("settings-tab-body-account")
+        .w_full()
+        .min_w(0.0)
+        .pr(18.0)
+        .pb(10.0)
+        .gap(14.0);
+
+    // 1. Clean hairline-divided grouped rows: Language, Location, Temperature unit
+    let lang_opts = [
+        SegmentOption {
+            value: Locale::En,
+            label: "English",
+        },
+        SegmentOption {
+            value: Locale::ZhCn,
+            label: "简体中文",
+        },
+    ];
+    let lang_row = row()
+        .key("settings-language-section")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(10.0)
+        .py(9.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55))
+        .child(
+            text(tr_or(locale, "Language", "语言"))
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            SegmentedControl::new(
+                "settings-lang-control",
+                &tr_or(locale, "Language", "语言"),
+                &lang_opts,
+                locale,
+                theme,
+                ui_locale,
+            )
+            .reduced_motion(reduced_motion)
+            .build(|s: &mut GoodMorningAppState, chosen: Locale| {
+                s.set_locale(chosen, true);
+            }),
+        );
+
     let loc_summary = state.location.current_summary();
-    let loc_sub = if loc_summary.is_empty() {
-        tr_or(locale, "Set city & time zone", "设置城市与时区")
+    let loc_val = if loc_summary.is_empty() {
+        tr_or(locale, "Not set", "未设置")
     } else {
         loc_summary
     };
+    let mut loc_btn = el()
+        .key("settings-link-location")
+        .role("button")
+        .label(format!("{}: {loc_val}", tr_or(locale, "Location", "位置")))
+        .focusable(true)
+        .w_full()
+        .min_h(44.0)
+        .py(9.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55))
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.03)
+        .press_brightness(0.96)
+        .focus_ring(2.0, 1.0, theme.focus_ring);
+    if reduced_motion {
+        loc_btn = loc_btn.instant_changes();
+    }
+    let location_row = loc_btn
+        .on_press(|s: &mut GoodMorningAppState| s.open_location())
+        .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                s.open_location();
+                true
+            } else {
+                false
+            }
+        })
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(tr_or(locale, "Location", "位置"))
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(spacer())
+                .child(text(loc_val).font(theme.font_body()).color(theme.muted))
+                .child(settings_chevron_icon(theme.muted, theme.is_pixel())),
+        );
 
     let temp_opts = [
         SegmentOption {
@@ -71,43 +1670,19 @@ pub fn settings_modal(
             label: "°F",
         },
     ];
-    let mut temp_row = row()
+    let temp_row = row()
         .key("settings-temp-unit-section")
         .w_full()
         .min_w(0.0)
         .items_center()
         .gap(10.0)
-        .px(12.0)
         .py(9.0)
-        .fill(theme.field)
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
-    if let Some(reg) = assets {
-        temp_row = temp_row.child(assets::desk_icon_el(reg, DeskIcon::Morning, 20.0));
-    }
-    temp_row = temp_row
         .child(
-            col()
+            text(tr_or(locale, "Temperature unit", "温度单位"))
+                .font(theme.font_body_strong())
+                .color(theme.ink)
                 .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(tr_or(locale, "Temperature unit", "温度单位"))
-                        .font(theme.font_body_strong())
-                        .color(theme.ink),
-                )
-                .child(
-                    text(tr_or(
-                        locale,
-                        "Used across morning & evening weather",
-                        "用于早报与晚报的天气显示",
-                    ))
-                    .w_full()
-                    .min_w(0.0)
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-                ),
+                .min_w(0.0),
         )
         .child(
             SegmentedControl::new(
@@ -124,144 +1699,35 @@ pub fn settings_modal(
             }),
         );
 
-    let letters_row = quick_link_row(
-        "settings-link-letters",
-        &tr_or(locale, "Weekly letters", "每周来信"),
-        &tr_or(locale, "Read Sunday recap letters", "阅读往期周记来信"),
-        assets.map(|r| assets::desk_icon_el(r, DeskIcon::Letters, 20.0)),
-        theme,
-        reduced_motion,
-        |s| s.navigate(AppRoute::Letters),
-    );
-    let about_row = quick_link_row(
-        "settings-link-about-me",
-        &tr_or(locale, "About me", "关于我"),
-        &tr_or(
-            locale,
-            "Profile, memory, extras & holidays",
-            "资料、记忆、拓展与节假日",
-        ),
-        assets.map(|r| assets::desk_icon_el(r, DeskIcon::Idea, 20.0)),
-        theme,
-        reduced_motion,
-        |s| s.navigate(AppRoute::AboutMe),
-    );
-    let activity_row = quick_link_row(
-        "settings-link-activity",
-        &tr_or(locale, "Activity", "动态"),
-        &tr_or(
-            locale,
-            "Active briefings, replies & queue",
-            "查看进行中的简报与排队",
-        ),
-        assets.map(|r| assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)),
-        theme,
-        reduced_motion,
-        |s| s.open_activity_from("top-settings-btn"),
-    );
-    let location_row = quick_link_row(
-        "settings-link-location",
-        &tr_or(locale, "Location", "位置与时区"),
-        &loc_sub,
-        assets.map(|r| assets::desk_icon_el(r, DeskIcon::Location, 20.0)),
-        theme,
-        reduced_motion,
-        |s| s.open_location(),
-    );
-
-    let mut links = col()
-        .key("settings-quick-links")
+    let mut grouped = col()
+        .key("settings-account-rows")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .child(section_label(
-            &tr_or(locale, "WORKSPACE & ACCOUNT", "工作区与账号"),
-            None,
+        .child(lang_row)
+        .child(location_row)
+        .child(temp_row);
+    if let Some((msg, is_err)) = state.settings.language_feedback.as_ref() {
+        grouped = grouped.child(feedback_text(
+            "settings-language-feedback",
+            msg,
+            *is_err,
             theme,
-            ui_locale,
         ));
-    if is_mobile_nav {
-        links = links
-            .child(letters_row)
-            .child(about_row)
-            .child(activity_row)
-            .child(location_row)
-            .child(temp_row);
-    } else {
-        links = links
-            .child(temp_row)
-            .child(location_row)
-            .child(letters_row)
-            .child(about_row)
-            .child(activity_row);
     }
+    content = content.child(grouped).child(hairline_divider(theme));
 
-    // Push notifications toggle row
-    let mut push_row = row()
-        .key("settings-push-row")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(10.0)
-        .px(12.0)
-        .py(10.0)
-        .fill(theme.field)
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
-    if let Some(reg) = assets {
-        push_row = push_row.child(assets::desk_icon_el(reg, DeskIcon::Notifications, 20.0));
-    }
-    push_row = push_row
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(tr_or(locale, "Push notifications", "推送提醒"))
-                        .font(theme.font_body_strong())
-                        .color(theme.ink),
-                )
-                .child(
-                    text(tr_or(
-                        locale,
-                        "Notify when briefings or replies finish",
-                        "简报生成完成或秘书回复时提醒",
-                    ))
-                    .w_full()
-                    .min_w(0.0)
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-                ),
-        )
-        .child(
-            TactileSwitch::new(
-                "settings-push-switch",
-                &tr_or(locale, "Push notifications", "推送提醒"),
-                state.settings.push_enabled,
-                theme,
-            )
-            .mobile_touch(is_phone)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| s.toggle_push_notifications()),
-        );
-    links = links.child(push_row);
+    // 2. Secretary avatar picker + "Upload your own" buttons
+    content = content.child(render_avatar_section(
+        state,
+        theme,
+        assets,
+        locale,
+        ui_locale,
+        is_phone,
+        reduced_motion,
+    ));
 
-    if let Some((msg, is_err)) = state.settings.push_feedback.as_ref() {
-        links = links.child(
-            text(msg)
-                .key("settings-push-feedback")
-                .font(theme.font_caption())
-                .color(if *is_err {
-                    theme.danger
-                } else {
-                    theme.accent_badge_ink
-                }),
-        );
-    }
-
-    // Hosted account actions (`Change Password`, `Sign Out`) — strictly hidden in local standalone mode
+    // 3. Hosted account actions (`Change password`, `Sign out`) — hidden in standalone mode
     let can_change_pw = state
         .bootstrap
         .as_ref()
@@ -272,7 +1738,7 @@ pub fn settings_modal(
         .is_some_and(|b| b.gateway.hosted && b.gateway.can_logout);
 
     if can_change_pw || can_logout {
-        let mut acct_row = row().w_full().flex_wrap().gap(8.0).pt(4.0);
+        let mut acct_row = row().w_full().min_w(0.0).flex_wrap().gap(8.0);
         if can_change_pw {
             acct_row = acct_row.child(
                 TactileButton::new(
@@ -284,7 +1750,7 @@ pub fn settings_modal(
                 .kind(ButtonKind::Secondary)
                 .reduced_motion(reduced_motion)
                 .build(|s: &mut GoodMorningAppState| {
-                    let _ = s.open_auth_route("/change-password");
+                    let _ = s.open_auth_route("/password");
                 }),
             );
         }
@@ -301,283 +1767,391 @@ pub fn settings_modal(
                 .build(|s: &mut GoodMorningAppState| s.sign_out()),
             );
         }
-        links = links.child(acct_row);
+        content = content.child(hairline_divider(theme)).child(acct_row);
     }
 
-    // On mobile (`< 760pt`), place Workspace & Account at the top so Letters, About me, Activity
-    // and Location are immediately reachable without scrolling past 12 themes.
-    let mut links_slot = Some(links);
-    if is_mobile_nav && let Some(links_el) = links_slot.take() {
-        content = content.child(links_el);
-    }
+    content
+}
 
-    // 1. Style (`Soft` / `Pixel`) + Language (`English` / `简体中文`) compact row
-    let style_soft_lbl = tr_or(locale, "Soft", "柔和");
-    let style_pixel_lbl = tr_or(locale, "Pixel", "像素");
-    let style_seg_opts = [
-        SegmentOption::new(&style_soft_lbl, StyleKind::Soft),
-        SegmentOption::new(&style_pixel_lbl, StyleKind::Pixel),
-    ];
-
-    let style_section = col()
-        .key("settings-style-section")
-        .min_w(0.0)
-        .gap(8.0)
-        .child(section_label(
-            &tr_or(locale, "STYLE", "界面风格"),
-            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Appearance, 16.0)),
-            theme,
-            ui_locale,
-        ))
-        .child(
-            SegmentedControl::new(
-                "settings-style-control",
-                &tr_or(locale, "Style", "界面风格"),
-                &style_seg_opts,
-                app.style,
-                theme,
-                ui_locale,
-            )
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState, chosen: StyleKind| {
-                let mut next = s.appearance;
-                next.style = chosen;
-                s.set_appearance(next, true);
-            }),
-        );
-
-    let lang_opts = [
-        SegmentOption {
-            value: Locale::En,
-            label: "English",
-        },
-        SegmentOption {
-            value: Locale::ZhCn,
-            label: "简体中文",
-        },
-    ];
-    let lang_section = col()
-        .key("settings-language-section")
-        .min_w(0.0)
-        .gap(8.0)
-        .child(section_label(
-            &tr_or(locale, "LANGUAGE", "界面语言"),
-            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Language, 15.0)),
-            theme,
-            ui_locale,
-        ))
-        .child(
-            SegmentedControl::new(
-                "settings-lang-control",
-                &tr_or(locale, "Language", "界面语言"),
-                &lang_opts,
-                locale,
-                theme,
-                ui_locale,
-            )
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState, chosen: Locale| {
-                s.set_locale(chosen, true);
-            }),
-        );
-
-    if is_phone {
-        content = content.child(style_section).child(lang_section);
+#[allow(clippy::too_many_arguments)]
+fn render_avatar_section(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    assets: Option<&AssetRegistry>,
+    locale: Locale,
+    ui_locale: UiLocale,
+    is_phone: bool,
+    reduced_motion: bool,
+) -> El {
+    let active_id = if state.settings.avatar_id.trim().is_empty() {
+        "f1"
     } else {
-        content = content.child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_start()
-                .gap(20.0)
-                .child(style_section)
-                .child(lang_section),
-        );
+        state.settings.avatar_id.as_str()
+    };
+    let has_custom = state.settings.avatars.iter().any(|a| a.id == "custom")
+        || active_id == "custom"
+        || state.settings.custom_avatar_preview().is_some();
+
+    let mut choices: Vec<(&'static str, Option<SecretaryAvatar>, String)> = vec![
+        (
+            "f1",
+            Some(SecretaryAvatar::F1),
+            tr_args(locale, "Avatar {number}", &[("number", "1")]),
+        ),
+        (
+            "f2",
+            Some(SecretaryAvatar::F2),
+            tr_args(locale, "Avatar {number}", &[("number", "2")]),
+        ),
+        (
+            "m1",
+            Some(SecretaryAvatar::M1),
+            tr_args(locale, "Avatar {number}", &[("number", "3")]),
+        ),
+        (
+            "m2",
+            Some(SecretaryAvatar::M2),
+            tr_args(locale, "Avatar {number}", &[("number", "4")]),
+        ),
+    ];
+    if has_custom {
+        choices.push(("custom", None, tr_or(locale, "Your upload", "你上传的形象")));
     }
 
-    if let Some((msg, is_err)) = state.settings.language_feedback.as_ref() {
-        content = content.child(
-            text(msg)
-                .key("settings-language-feedback")
-                .font(theme.font_caption())
-                .color(if *is_err {
-                    theme.danger
-                } else {
-                    theme.accent_badge_ink
-                }),
-        );
-    }
+    // Keep all 4 built-in avatar portrait cards cleanly on one row at 360-390pt phone width.
+    let portrait_size = if is_phone { 42.0 } else { 54.0 };
+    let card_pad_x = if is_phone { 5.0 } else { 7.0 };
+    let mut cards_row = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(if is_phone { 6.0 } else { 8.0 });
+    let busy = state.settings.avatar_uploading;
 
-    // 2. 6 Day Scheme visual swatch cards
-    content = content.child(
-        col()
-            .key("settings-day-schemes")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .child(section_label(
-                &tr_or(locale, "DAY COLOR SCHEME", "日间配色主题"),
-                assets.map(|r| assets::desk_icon_el(r, DeskIcon::Morning, 16.0)),
-                theme,
-                ui_locale,
-            ))
-            .child(render_day_scheme_grid(
-                app,
-                theme,
-                ui_locale,
-                is_phone,
-                reduced_motion,
-            )),
-    );
-
-    // 3. 6 Night Scheme visual swatch cards
-    content = content.child(
-        col()
-            .key("settings-night-schemes")
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .child(section_label(
-                &tr_or(locale, "NIGHT COLOR SCHEME", "夜间配色主题"),
-                assets.map(|r| assets::desk_icon_el(r, DeskIcon::Evening, 16.0)),
-                theme,
-                ui_locale,
-            ))
-            .child(render_night_scheme_grid(
-                app,
-                theme,
-                ui_locale,
-                is_phone,
-                reduced_motion,
-            )),
-    );
-
-    if let Some((msg, is_err)) = state.settings.appearance_feedback.as_ref() {
-        content = content.child(
-            text(msg)
-                .key("settings-appearance-feedback")
-                .font(theme.font_caption())
-                .color(if *is_err {
-                    theme.danger
-                } else {
-                    theme.accent_badge_ink
-                }),
-        );
-    }
-
-    if let Some(links_el) = links_slot {
-        content = content.child(links_el);
-    }
-
-    let scroll = ThemedScrollPane::new("settings-modal-scroll", theme)
-        .max_h(body_max_h)
-        .edge_fade(20.0)
-        .build(content);
-
-    DrawerSheet::new("settings-modal", &title, theme, ui_locale)
-        .max_w(max_w)
-        .centered(viewport.0 >= 840.0)
-        .focus_return("top-settings-btn")
-        .reduced_motion(reduced_motion)
-        .build(|s: &mut GoodMorningAppState| s.close_overlay(), scroll)
-}
-
-fn section_label(title: &str, icon: Option<El>, theme: &Theme, ui_locale: UiLocale) -> El {
-    let mut r = row().w_full().items_center().gap(6.0);
-    if let Some(ic) = icon {
-        r = r.child(ic);
-    }
-    r.child(
-        text(title)
-            .font(theme.font_eyebrow(ui_locale))
-            .color(theme.muted),
-    )
-}
-
-fn render_day_scheme_grid(
-    current: Appearance,
-    theme: &Theme,
-    ui_locale: UiLocale,
-    is_phone: bool,
-    reduced_motion: bool,
-) -> El {
-    let cols = if is_phone { 2 } else { 3 };
-    let mut grid = col().w_full().min_w(0.0).gap(8.0);
-    for chunk in DayScheme::ALL.chunks(cols) {
-        let mut r = row().w_full().min_w(0.0).gap(8.0);
-        for &scheme in chunk {
-            let pixel_exclusive = matches!(scheme, DayScheme::GrassBlock | DayScheme::Picnic);
-            let preview_style = if pixel_exclusive {
-                StyleKind::Pixel
+    for (id, builtin, a11y_lbl) in choices {
+        let selected = active_id == id;
+        let thumb = if let Some(av) = builtin {
+            if let Some(reg) = assets {
+                PortraitAvatar::new(reg, av, portrait_size, theme).build()
             } else {
-                current.style
-            };
-            let preview_theme =
-                resolve_theme(Appearance::new(preview_style, scheme, current.night), false);
-            let label = to_ui_day_scheme(scheme).label(ui_locale);
-            let active = current.day == scheme;
-            r = r.child(render_scheme_swatch_card(
-                &format!("swatch-day-{}", scheme.as_str()),
-                label,
-                pixel_exclusive,
-                &preview_theme,
-                active,
-                theme,
-                ui_locale,
-                reduced_motion,
-                move |s: &mut GoodMorningAppState| {
-                    let mut next = s.appearance;
-                    next.day = scheme;
-                    s.set_appearance(next, true);
-                },
-            ));
+                el().size(portrait_size, portrait_size)
+                    .fill(theme.accent_wash)
+                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+            }
+        } else if let Some(img) = state.settings.custom_avatar_preview() {
+            let r = if theme.is_pixel() { 0.0 } else { 999.0 };
+            el().a11y_hidden()
+                .size(portrait_size, portrait_size)
+                .radius(r)
+                .clip_rounded(r)
+                .border(1.5, theme.line)
+                .child(
+                    assets::smooth_image_el(img.pixels(), SurfaceFit::Fill)
+                        .w_full()
+                        .h_full(),
+                )
+        } else {
+            el().a11y_hidden()
+                .size(portrait_size, portrait_size)
+                .center()
+                .fill(theme.accent_wash)
+                .border(1.5, theme.line)
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                .child(
+                    text(tr_or(locale, "Custom", "自定义"))
+                        .font(theme.font_badge(ui_locale))
+                        .color(theme.accent_badge_ink),
+                )
+        };
+
+        let indicator = if selected {
+            settings_check_icon(theme.accent, theme.is_pixel())
+        } else {
+            el().a11y_hidden().size(12.0, 12.0)
+        };
+        let card_inner = col().items_center().gap(4.0).child(thumb).child(indicator);
+
+        let mut btn = el()
+            .key(format!("settings-avatar-{id}"))
+            .role("radio")
+            .label(a11y_lbl)
+            .checked(selected)
+            .focusable(!busy)
+            .min_w(portrait_size + card_pad_x * 2.0)
+            .min_h(portrait_size + 24.0)
+            .px(card_pad_x)
+            .py(6.0)
+            .center()
+            .hit()
+            .cursor(if busy {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 2.0, theme.focus_ring);
+        if reduced_motion {
+            btn = btn.instant_changes();
+        } else {
+            btn = btn
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
-        grid = grid.child(r);
+
+        let styled = match (theme.style, selected) {
+            (UiStyleKind::Soft, true) => btn
+                .fill(theme.accent_wash)
+                .border(2.0, theme.accent)
+                .radius(14.0),
+            (UiStyleKind::Soft, false) => {
+                btn.fill(theme.field).border(1.0, theme.line).radius(14.0)
+            }
+            (UiStyleKind::Pixel, true) => attach_notched_frame(
+                btn,
+                theme.accent_wash,
+                theme.accent_high,
+                theme.accent_low,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                false,
+            ),
+            (UiStyleKind::Pixel, false) => {
+                attach_flat_notched_frame(btn, theme.field, theme.outline, theme.pixel_unit)
+            }
+        };
+
+        cards_row = cards_row.child(
+            styled
+                .on_press(move |s: &mut GoodMorningAppState| s.select_avatar(id))
+                .on_a11y_action(
+                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                        if action == A11yAction::Click {
+                            s.select_avatar(id);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
+                .child(card_inner),
+        );
     }
-    grid
+
+    // Keep all 3 upload buttons cleanly on one balanced row at 360-390pt phones without orphan wrap.
+    let upload_disabled = state.settings.avatar_pending || state.settings.avatar_uploading;
+    let upload_specs: [(AvatarUploadVariant, &'static str, String); 3] = [
+        (
+            AvatarUploadVariant::Day,
+            "settings-avatar-upload-day",
+            tr_or(locale, "Day scene", "白天场景"),
+        ),
+        (
+            AvatarUploadVariant::Night,
+            "settings-avatar-upload-night",
+            tr_or(locale, "Night scene", "夜晚场景"),
+        ),
+        (
+            AvatarUploadVariant::Profile,
+            "settings-avatar-upload-profile",
+            tr_or(locale, "Profile", "头像"),
+        ),
+    ];
+    let mut uploads_row = row()
+        .key("settings-avatar-uploads")
+        .w_full()
+        .min_w(0.0)
+        .gap(if is_phone { 6.0 } else { 8.0 });
+    for (variant, key, lbl) in upload_specs {
+        let mut btn = el()
+            .key(key)
+            .role("button")
+            .label(lbl.clone())
+            .focusable(!upload_disabled)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(if is_phone { 40.0 } else { 36.0 })
+            .center()
+            .hit()
+            .cursor(if upload_disabled {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 1.0, theme.focus_ring);
+        if reduced_motion {
+            btn = btn.instant_changes();
+        } else {
+            btn = btn
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+        let styled = match theme.style {
+            UiStyleKind::Soft => btn
+                .px(if is_phone { 6.0 } else { 10.0 })
+                .py(6.0)
+                .fill(theme.field)
+                .border(1.0, theme.line)
+                .radius(10.0),
+            UiStyleKind::Pixel => attach_notched_frame(
+                btn.px(if is_phone { 5.0 } else { 8.0 } + theme.pixel_unit)
+                    .py(5.0 + theme.pixel_unit),
+                theme.button_fill,
+                theme.button_high,
+                theme.button_low,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                false,
+            ),
+        };
+        uploads_row = uploads_row.child(
+            styled
+                .on_press(move |s: &mut GoodMorningAppState| {
+                    if !upload_disabled {
+                        s.pick_avatar_upload(variant);
+                    }
+                })
+                .on_a11y_action(
+                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                        if !upload_disabled && action == A11yAction::Click {
+                            s.pick_avatar_upload(variant);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
+                .child(
+                    text(lbl)
+                        .font(if is_phone {
+                            theme.font_badge(ui_locale)
+                        } else {
+                            theme.font_button(ui_locale, true)
+                        })
+                        .color(if upload_disabled {
+                            theme.muted
+                        } else {
+                            theme.ink
+                        }),
+                ),
+        );
+    }
+
+    let mut sec = col()
+        .key("settings-avatar-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(section_heading(
+            &tr_or(locale, "SECRETARY AVATAR", "秘书形象"),
+            theme,
+            ui_locale,
+        ))
+        .child(cards_row)
+        .child(
+            text(tr_or(locale, "Upload your own", "上传你自己的形象"))
+                .font(theme.font_caption())
+                .color(theme.muted),
+        )
+        .child(uploads_row);
+
+    if let Some((msg, is_err)) = state.settings.avatar_feedback.as_ref() {
+        sec = sec.child(feedback_text(
+            "settings-avatar-feedback",
+            msg,
+            *is_err,
+            theme,
+        ));
+    }
+
+    sec
 }
 
-fn render_night_scheme_grid(
-    current: Appearance,
-    theme: &Theme,
-    ui_locale: UiLocale,
-    is_phone: bool,
-    reduced_motion: bool,
-) -> El {
-    let cols = if is_phone { 2 } else { 3 };
-    let mut grid = col().w_full().min_w(0.0).gap(8.0);
-    for chunk in NightScheme::ALL.chunks(cols) {
-        let mut r = row().w_full().min_w(0.0).gap(8.0);
-        for &scheme in chunk {
-            let pixel_exclusive = matches!(scheme, NightScheme::GrassBlock | NightScheme::Picnic);
-            let preview_style = if pixel_exclusive {
-                StyleKind::Pixel
+// ---------------------------------------------------------------------------
+// Shared Primitives & Helpers
+// ---------------------------------------------------------------------------
+
+fn section_heading(title: &str, theme: &Theme, ui_locale: UiLocale) -> El {
+    text(title)
+        .font(theme.font_eyebrow(ui_locale))
+        .color(theme.muted)
+}
+
+fn hairline_divider(theme: &Theme) -> El {
+    el().a11y_hidden()
+        .w_full()
+        .h(1.0)
+        .fill(theme.line.alpha(0.6))
+}
+
+fn feedback_text(key: &str, msg: &str, is_err: bool, theme: &Theme) -> El {
+    text(msg)
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .font(theme.font_caption())
+        .color(if is_err {
+            theme.danger
+        } else {
+            theme.accent_badge_ink
+        })
+        .wrap()
+}
+
+fn themed_input_frame(raw_input: El, theme: &Theme, fixed_w: f32) -> El {
+    let inner = row()
+        .key("input-content")
+        .w_full()
+        .items_center()
+        .child(raw_input);
+    match theme.style {
+        UiStyleKind::Soft => {
+            let mut r = row()
+                .min_h(38.0)
+                .items_center()
+                .px(10.0)
+                .py(7.0)
+                .fill(theme.field)
+                .border(1.0, theme.line)
+                .radius(theme.control_radius)
+                .focus_within_ring(2.0, 1.0, theme.focus_ring)
+                .child(inner);
+            r = if fixed_w > 0.0 {
+                r.w(fixed_w)
             } else {
-                current.style
+                r.w_full()
             };
-            let preview_theme =
-                resolve_theme(Appearance::new(preview_style, current.day, scheme), true);
-            let label = to_ui_night_scheme(scheme).label(ui_locale);
-            let active = current.night == scheme;
-            r = r.child(render_scheme_swatch_card(
-                &format!("swatch-night-{}", scheme.as_str()),
-                label,
-                pixel_exclusive,
-                &preview_theme,
-                active,
-                theme,
-                ui_locale,
-                reduced_motion,
-                move |s: &mut GoodMorningAppState| {
-                    let mut next = s.appearance;
-                    next.night = scheme;
-                    s.set_appearance(next, true);
-                },
-            ));
+            r
         }
-        grid = grid.child(r);
+        UiStyleKind::Pixel => {
+            let mut base = row()
+                .min_h(38.0)
+                .items_center()
+                .px(10.0 + theme.pixel_unit)
+                .py(6.0 + theme.pixel_unit);
+            base = if fixed_w > 0.0 {
+                base.w(fixed_w)
+            } else {
+                base.w_full()
+            };
+            attach_notched_frame(
+                base,
+                theme.field,
+                theme.bevel_low,
+                theme.field,
+                theme.outline,
+                theme.drop_shadow,
+                theme.pixel_unit,
+                false,
+            )
+            .focus_within_ring(2.0, 1.0, theme.focus_ring)
+            .child(inner)
+        }
     }
-    grid
 }
 
 fn settings_check_icon(color: Color, is_pixel: bool) -> El {
@@ -603,19 +2177,20 @@ fn settings_check_icon(color: Color, is_pixel: bool) -> El {
     .size(12.0, 12.0)
 }
 
-fn settings_arrow_icon(color: Color, is_pixel: bool) -> El {
+fn settings_chevron_icon(color: Color, is_pixel: bool) -> El {
     canvas_with(move |_, _| {
         if is_pixel {
-            Shape::with_capacity(6)
+            Shape::with_capacity(5)
                 .view_box(14.0, 14.0)
-                .rect([2.0, 6.0, 8.0, 2.0], color)
-                .rect([7.0, 3.0, 2.0, 2.0], color)
-                .rect([9.0, 5.0, 2.0, 4.0], color)
-                .rect([7.0, 9.0, 2.0, 2.0], color)
+                .rect([4.0, 2.0, 2.0, 2.0], color)
+                .rect([6.0, 4.0, 2.0, 2.0], color)
+                .rect([8.0, 6.0, 2.0, 2.0], color)
+                .rect([6.0, 8.0, 2.0, 2.0], color)
+                .rect([4.0, 10.0, 2.0, 2.0], color)
         } else {
-            Shape::with_capacity(3).view_box(14.0, 14.0).stroke_svg(
-                "M2.5 7.0 L11.0 7.0 M7.5 3.5 L11.2 7.0 L7.5 10.5",
-                1.6,
+            Shape::with_capacity(2).view_box(14.0, 14.0).stroke_svg(
+                "M5.0 3.0 L9.5 7.0 L5.0 11.0",
+                1.7,
                 LineCap::Round,
                 color,
             )
@@ -623,6 +2198,25 @@ fn settings_arrow_icon(color: Color, is_pixel: bool) -> El {
     })
     .a11y_hidden()
     .size(14.0, 14.0)
+}
+
+/// Formats a Unix timestamp (seconds since 1970-01-01 UTC) as `YYYY-MM-DD` without extra crates.
+fn format_unix_date(ts: f64) -> String {
+    if !ts.is_finite() || ts < 0.0 {
+        return String::new();
+    }
+    let days = (ts / 86_400.0).floor() as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 /// Paints subtle miniature scenery cues behind a scheme swatch (clouds/sun, grass+dirt strata,
@@ -711,268 +2305,4 @@ fn swatch_scenery_overlay(swatch: &Theme) -> El {
     })
     .a11y_hidden()
     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_scheme_swatch_card(
-    key: &str,
-    label: &str,
-    pixel_exclusive: bool,
-    swatch_theme: &Theme,
-    active: bool,
-    host_theme: &Theme,
-    ui_locale: UiLocale,
-    reduced_motion: bool,
-    on_pick: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
-) -> El {
-    // Rich miniature scene/card color swatch previewing scenery hints, surface, key/accent, and ink
-    let mini_radius = if host_theme.is_pixel() { 0.0 } else { 8.0 };
-    let mini_card = el()
-        .a11y_hidden()
-        .w_full()
-        .h(30.0)
-        .fill(swatch_theme.canvas)
-        .border(1.0, swatch_theme.line)
-        .radius(mini_radius)
-        .clip_rounded(mini_radius)
-        .child(swatch_scenery_overlay(swatch_theme))
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(6.0)
-                .py(5.0)
-                .items_center()
-                .gap(5.0)
-                .child(
-                    // Mini elevated paper card inside the scenic canvas
-                    col()
-                        .grow(1.0)
-                        .h_full()
-                        .px(4.0)
-                        .py(3.0)
-                        .gap(2.5)
-                        .fill(swatch_theme.surface.alpha(0.94))
-                        .border(1.0, swatch_theme.line)
-                        .radius(if host_theme.is_pixel() { 0.0 } else { 4.0 })
-                        .child(
-                            el().w_frac(0.68)
-                                .h(3.5)
-                                .fill(swatch_theme.ink.alpha(0.78))
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 2.0 }),
-                        )
-                        .child(
-                            el().w_frac(0.45)
-                                .h(2.5)
-                                .fill(swatch_theme.muted.alpha(0.65))
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 2.0 }),
-                        ),
-                )
-                .child(
-                    // Miniature accent + warm dots
-                    col()
-                        .items_center()
-                        .gap(3.0)
-                        .child(
-                            el().size(8.0, 8.0)
-                                .fill(swatch_theme.key)
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 999.0 }),
-                        )
-                        .child(
-                            el().size(6.5, 6.5)
-                                .fill(swatch_theme.warm)
-                                .radius(if host_theme.is_pixel() { 0.0 } else { 999.0 }),
-                        ),
-                ),
-        );
-
-    let mut lbl_row = row().w_full().min_w(0.0).items_center().gap(4.0).child(
-        text(label)
-            .font(host_theme.font_badge(ui_locale))
-            .color(if active {
-                host_theme.accent_badge_ink
-            } else {
-                host_theme.ink
-            })
-            .grow(1.0)
-            .min_w(0.0)
-            .wrap(),
-    );
-    if pixel_exclusive {
-        lbl_row = lbl_row.child(
-            Badge::new(ui_locale.pick("Pixel", "像素"), host_theme, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
-    }
-    if active {
-        lbl_row = lbl_row.child(settings_check_icon(
-            host_theme.accent,
-            host_theme.is_pixel(),
-        ));
-    }
-
-    let inner = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(5.0)
-        .child(mini_card)
-        .child(lbl_row);
-
-    let mut base = el()
-        .key(key)
-        .role("radio")
-        .label(label.to_string())
-        .checked(active)
-        .focusable(true)
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(52.0)
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.04)
-        .press_brightness(0.95)
-        .focus_ring(2.0, 2.0, host_theme.focus_ring);
-
-    if reduced_motion {
-        base = base.instant_changes();
-    } else {
-        base = base
-            .press_offset(0.0, 1.0)
-            .press_motion(motion::PRESS_DOWN, motion::SNAP);
-    }
-
-    let framed = match (host_theme.style, active) {
-        (UiStyleKind::Soft, true) => base
-            .padding(8.0)
-            .fill(host_theme.accent_wash)
-            .border(2.0, host_theme.accent)
-            .radius(12.0),
-        (UiStyleKind::Soft, false) => base
-            .padding(8.0)
-            .fill(host_theme.field)
-            .border(1.0, host_theme.line)
-            .radius(12.0),
-        (UiStyleKind::Pixel, true) => attach_notched_frame(
-            base.padding(8.0 + host_theme.pixel_unit),
-            host_theme.accent_wash,
-            host_theme.accent_high,
-            host_theme.accent_low,
-            host_theme.outline,
-            host_theme.drop_shadow,
-            host_theme.pixel_unit,
-            true,
-        ),
-        (UiStyleKind::Pixel, false) => attach_flat_notched_frame(
-            base.padding(8.0 + host_theme.pixel_unit),
-            host_theme.field,
-            host_theme.outline,
-            host_theme.pixel_unit,
-        ),
-    };
-
-    let cb_press = on_pick.clone();
-    framed
-        .on_press(move |s: &mut GoodMorningAppState| cb_press(s))
-        .on_a11y_action(
-            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    on_pick(s);
-                    true
-                } else {
-                    false
-                }
-            },
-        )
-        .child(inner)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn quick_link_row(
-    key: &str,
-    title: &str,
-    subtitle: &str,
-    icon: Option<El>,
-    theme: &Theme,
-    reduced_motion: bool,
-    on_click: impl Fn(&mut GoodMorningAppState) + Clone + 'static,
-) -> El {
-    let mut inner = row().w_full().min_w(0.0).items_center().gap(10.0);
-    if let Some(ic) = icon {
-        inner = inner.child(ic);
-    }
-    inner = inner
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(title)
-                        .w_full()
-                        .min_w(0.0)
-                        .font(theme.font_body_strong())
-                        .color(theme.ink)
-                        .wrap(),
-                )
-                .child(
-                    text(subtitle)
-                        .w_full()
-                        .min_w(0.0)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .wrap(),
-                ),
-        )
-        .child(settings_arrow_icon(theme.muted, theme.is_pixel()));
-
-    let mut base = el()
-        .key(key)
-        .role("button")
-        .label(title.to_string())
-        .focusable(true)
-        .w_full()
-        .min_h(48.0)
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.04)
-        .press_brightness(0.95)
-        .focus_ring(2.0, 2.0, theme.focus_ring);
-    if reduced_motion {
-        base = base.instant_changes();
-    } else {
-        base = base
-            .press_offset(0.0, 1.0)
-            .press_motion(motion::PRESS_DOWN, motion::SNAP);
-    }
-
-    let styled = match theme.style {
-        UiStyleKind::Soft => base
-            .px(12.0)
-            .py(10.0)
-            .fill(theme.field)
-            .border(1.0, theme.line)
-            .radius(12.0),
-        UiStyleKind::Pixel => attach_flat_notched_frame(
-            base.px(12.0 + theme.pixel_unit).py(9.0 + theme.pixel_unit),
-            theme.field,
-            theme.outline,
-            theme.pixel_unit,
-        ),
-    };
-
-    let cb_press = on_click.clone();
-    styled
-        .on_press(move |s: &mut GoodMorningAppState| cb_press(s))
-        .on_a11y_action(
-            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    on_click(s);
-                    true
-                } else {
-                    false
-                }
-            },
-        )
-        .child(inner)
 }

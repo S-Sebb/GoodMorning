@@ -219,6 +219,7 @@ fn render_greeting_hero(
         if let Some(reg) = assets {
             speech_row = speech_row.child(
                 PortraitAvatar::new(reg, state.secretary_avatar(), 60.0, theme)
+                    .custom_image(state.active_custom_avatar_profile())
                     .ring(theme.line)
                     .build(),
             );
@@ -258,6 +259,7 @@ fn render_greeting_hero(
         if let Some(reg) = assets {
             speech_row = speech_row.child(
                 PortraitAvatar::new(reg, state.secretary_avatar(), 44.0, theme)
+                    .custom_image(state.active_custom_avatar_profile())
                     .ring(theme.line)
                     .build(),
             );

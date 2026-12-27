@@ -99,6 +99,7 @@ pub fn render_checkin_card<S: 'static>(
                 if is_desktop { 44.0 } else { 38.0 },
                 theme,
             )
+            .custom_image(state.custom_avatar_profile.as_ref())
             .ring(theme.line)
             .build()
             .a11y_hidden();

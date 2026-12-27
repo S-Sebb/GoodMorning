@@ -22,6 +22,7 @@ use crate::format::{
     percent_encode_component, validate_same_origin_api_path, validate_upload_filename,
     validate_upload_id,
 };
+use crate::secondary::{AvatarSettingsResponse, AvatarUploadVariant, MAX_AVATAR_UPLOAD_BYTES};
 use js_sys::futures::JsFuture;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -79,6 +80,37 @@ impl BrowserTransport {
             "/api/chat-uploads/{upload_id}?name={}",
             percent_encode_component(filename)
         );
+        validate_same_origin_api_path(&path).map_err(|e| ApiError::InvalidInput(e.0))?;
+
+        let headers = build_headers(true, Some(csrf_token), Some("application/octet-stream"))?;
+        let init = build_request_init("POST", &headers);
+        init.set_body(blob.as_ref());
+
+        let resp = perform_fetch(&path, &init).await?;
+        parse_json_response(resp)
+    }
+
+    /// Uploads a custom secretary avatar `Blob` / `File` directly to
+    /// `POST /api/avatar/upload/{day|night|profile}` with `Content-Type: application/octet-stream`
+    /// and `X-Briefing-CSRF`.
+    pub async fn upload_avatar_blob_same_origin(
+        &self,
+        variant: AvatarUploadVariant,
+        blob: &web_sys::Blob,
+        csrf_token: &str,
+    ) -> Result<AvatarSettingsResponse, ApiError> {
+        if csrf_token.trim().is_empty() {
+            return Err(ApiError::InvalidInput(
+                "X-Briefing-CSRF token is required for avatar uploads".to_string(),
+            ));
+        }
+        let size = blob.size();
+        if size <= 0.0 || size > MAX_AVATAR_UPLOAD_BYTES as f64 {
+            return Err(ApiError::InvalidInput(
+                "Avatar images must be 5 MB or smaller.".to_string(),
+            ));
+        }
+        let path = format!("/api/avatar/upload/{}", variant.as_str());
         validate_same_origin_api_path(&path).map_err(|e| ApiError::InvalidInput(e.0))?;
 
         let headers = build_headers(true, Some(csrf_token), Some("application/octet-stream"))?;

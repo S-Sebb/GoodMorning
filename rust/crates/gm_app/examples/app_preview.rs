@@ -10,18 +10,19 @@
 
 use std::path::{Path, PathBuf};
 
-use gm_app::{ActiveOverlay, GoodMorningAppState, build_app_spec};
+use gm_app::{ActiveOverlay, GoodMorningAppState, SettingsTab, build_app_spec};
 use gm_core::appearance::{
     AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
 };
 use gm_core::bootstrap::BootstrapResponse;
 use gm_core::briefing::{BriefingBlock, CheckinState, EditionResponse, WeatherHourly, WeekDayChip};
-use gm_core::chat::{ChatDetailResponse, ChatListResponse};
+use gm_core::chat::{AvatarOption, ChatDetailResponse, ChatListResponse};
 use gm_core::format::compute_weather_y_scale;
 use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
-    AboutMeResponse, ActivityItem, ActivityResponse, LetterFinishedGroup, LetterFinishedItem,
-    LetterHabit, LetterWeekSummary, LettersResponse, ProfileStockHolding,
+    AboutMeResponse, ActivityItem, ActivityResponse, AppLinkItem, LetterFinishedGroup,
+    LetterFinishedItem, LetterHabit, LetterWeekSummary, LettersResponse, ProfileStockHolding,
+    PushDeviceItem, PushNotificationSettings, PushOverviewResponse, WidgetTheme,
 };
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use rune::App;
@@ -675,12 +676,13 @@ fn state_declutter_evening_checkin() -> GoodMorningAppState {
     state
 }
 
-fn render_preview(
+fn render_preview_with_hook(
     out_dir: &Path,
     filename: &str,
     size: (f32, f32),
     is_night: bool,
     build_state: impl FnOnce() -> GoodMorningAppState + 'static,
+    post_init: impl FnOnce(&mut GoodMorningAppState),
 ) {
     let spec = build_app_spec(
         "GoodMorning App Preview",
@@ -703,6 +705,7 @@ fn render_preview(
         reg.desk_anim.pause();
         reg.desk_anim.seek_frame(12);
     }
+    harness.update(|s, _| post_init(s));
     harness.step_frames(6);
     harness.assert_a11y_no_horizontal_overflow();
 
@@ -717,10 +720,131 @@ fn render_preview(
     );
 }
 
+fn render_preview(
+    out_dir: &Path,
+    filename: &str,
+    size: (f32, f32),
+    is_night: bool,
+    build_state: impl FnOnce() -> GoodMorningAppState + 'static,
+) {
+    render_preview_with_hook(out_dir, filename, size, is_night, build_state, |_| {});
+}
+
+fn attach_sample_custom_avatar(state: &mut GoodMorningAppState) {
+    let (day_img, night_img, profile_img) = {
+        let Some(reg) = state.assets.as_ref() else {
+            return;
+        };
+        let profile = reg.cache.load_scaled(
+            std::sync::Arc::<[u8]>::from(gm_ui::assets::bundled::PORTRAIT_F2),
+            128.0,
+            2.0,
+        );
+        let day = reg.cache.load_scaled(
+            std::sync::Arc::<[u8]>::from(gm_ui::assets::bundled::PORTRAIT_M2),
+            256.0,
+            2.0,
+        );
+        (day.clone(), day, profile)
+    };
+    state.settings.avatar_id = "custom".into();
+    if !state.settings.avatars.iter().any(|a| a.id == "custom") {
+        state.settings.avatars.push(AvatarOption {
+            id: "custom".into(),
+            night: Some("/api/avatar/image/preview_night.png".into()),
+            day: Some("/api/avatar/image/preview_day.png".into()),
+            night_animated: None,
+            day_animated: None,
+            profile: Some("/api/avatar/image/preview_profile.png".into()),
+        });
+    }
+    state.set_custom_avatar_images(
+        Some(day_img),
+        Some(night_img),
+        Some(profile_img),
+        (
+            Some("/api/avatar/image/preview_day.png".into()),
+            Some("/api/avatar/image/preview_night.png".into()),
+            Some("/api/avatar/image/preview_profile.png".into()),
+        ),
+    );
+}
+
+fn state_hosted_settings_tab(tab: Option<SettingsTab>, style: StyleKind) -> GoodMorningAppState {
+    let app = Appearance::new(style, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, Locale::En);
+    state.set_reduced_motion(true);
+    let mut bs = base_bootstrap(app, Locale::En, false, "Aria");
+    bs.gateway.hosted = true;
+    bs.gateway.can_change_password = true;
+    bs.gateway.can_logout = true;
+    bs.gateway.push.enabled = true;
+    bs.gateway.push.public_key = Some("BPubKeyPreview123".into());
+    bs.gateway.app_link_id = Some("fedcba9876543210".into());
+    bs.location.city = Some("London, GB".into());
+    bs.location.timezone = Some("Europe/London".into());
+    bs.location.offset = Some("UTC+01:00".into());
+    state.apply_bootstrap(bs);
+    state.apply_edition(build_cute_morning_en());
+    state.set_device_id(Some("fedcba9876543210".into()));
+    state.set_current_push_device_id(Some("0123456789abcdef".into()));
+    state.settings.push_enabled = true;
+    state.settings.confirmed_push_enabled = true;
+    state.apply_push_overview(PushOverviewResponse {
+        public_key: "BPubKeyPreview123".into(),
+        devices: vec![PushDeviceItem {
+            id: "0123456789abcdef".into(),
+            label: "Chrome on Linux".into(),
+            created: Some(1_728_518_400.0),
+            linked: false,
+            settings: PushNotificationSettings {
+                briefing: true,
+                waiting: true,
+                chat: true,
+                events: true,
+                lead: 15,
+                gm: true,
+                gm_time: "07:30".into(),
+                gn: true,
+                gn_time: "21:00".into(),
+            },
+        }],
+        links: vec![
+            AppLinkItem {
+                id: "fedcba9876543210".into(),
+                label: "Pixel 9 Pro".into(),
+                created: Some(1_728_518_500.0),
+                used: Some(1_728_604_800.0),
+                notifies: true,
+                settings: PushNotificationSettings::default(),
+                appearance: None,
+                widgets: WidgetTheme::Clock,
+            },
+            AppLinkItem {
+                id: "1122334455667788".into(),
+                label: "Galaxy S24".into(),
+                created: Some(1_727_740_800.0),
+                used: Some(1_728_518_400.0),
+                notifies: false,
+                settings: PushNotificationSettings::default().with_all_disabled(),
+                appearance: None,
+                widgets: WidgetTheme::Phone,
+            },
+        ],
+    });
+    if let Some(t) = tab {
+        state.overlay = ActiveOverlay::Settings;
+        state.settings.active_tab = t;
+    }
+    let _ = state.drain_commands();
+    state
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pixel_icons_only = args.iter().any(|a| a == "--pixel-icons");
     let declutter_suite = args.iter().any(|a| a == "--declutter");
+    let settings_tabs_suite = args.iter().any(|a| a == "--settings-tabs");
     let prefix = args
         .windows(2)
         .find(|w| w[0] == "--prefix")
@@ -743,6 +867,112 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-app-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
+
+    if settings_tabs_suite {
+        render_preview(
+            &out_dir,
+            "header-gear-phone.png",
+            (390.0, 844.0),
+            false,
+            || state_hosted_settings_tab(None, StyleKind::Soft),
+        );
+        render_preview(
+            &out_dir,
+            "header-gear-desktop.png",
+            (1440.0, 900.0),
+            false,
+            || state_hosted_settings_tab(None, StyleKind::Soft),
+        );
+        for (name, tab) in [
+            ("appearance", SettingsTab::Appearance),
+            ("notifications", SettingsTab::Notifications),
+            ("phones", SettingsTab::Phones),
+            ("account", SettingsTab::Account),
+        ] {
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-phone.png"),
+                (390.0, 844.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Soft),
+            );
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-desktop.png"),
+                (1440.0, 900.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Soft),
+            );
+        }
+        render_preview(
+            &out_dir,
+            "settings-appearance-pixel-desktop.png",
+            (1440.0, 900.0),
+            false,
+            || state_hosted_settings_tab(Some(SettingsTab::Appearance), StyleKind::Pixel),
+        );
+        // Pixel phone previews at 390x844 and 360x800 for all 4 tabs
+        for (name, tab) in [
+            ("appearance", SettingsTab::Appearance),
+            ("notifications", SettingsTab::Notifications),
+            ("phones", SettingsTab::Phones),
+            ("account", SettingsTab::Account),
+        ] {
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-pixel-phone-390.png"),
+                (390.0, 844.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Pixel),
+            );
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-pixel-phone-360.png"),
+                (360.0, 800.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Pixel),
+            );
+        }
+        // Soft 360x800 narrow phone checks
+        for (name, tab) in [
+            ("appearance", SettingsTab::Appearance),
+            ("account", SettingsTab::Account),
+        ] {
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-soft-phone-360.png"),
+                (360.0, 800.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Soft),
+            );
+        }
+        // Custom uploaded avatar previews (Settings Account tab + live Morning briefing desk)
+        render_preview_with_hook(
+            &out_dir,
+            "settings-account-custom-avatar-phone.png",
+            (390.0, 844.0),
+            false,
+            || state_hosted_settings_tab(Some(SettingsTab::Account), StyleKind::Soft),
+            attach_sample_custom_avatar,
+        );
+        render_preview_with_hook(
+            &out_dir,
+            "settings-account-custom-avatar-desktop.png",
+            (1440.0, 900.0),
+            false,
+            || state_hosted_settings_tab(Some(SettingsTab::Account), StyleKind::Soft),
+            attach_sample_custom_avatar,
+        );
+        render_preview_with_hook(
+            &out_dir,
+            "briefing-custom-avatar-phone.png",
+            (390.0, 844.0),
+            false,
+            || state_hosted_settings_tab(None, StyleKind::Soft),
+            attach_sample_custom_avatar,
+        );
+        return;
+    }
 
     if declutter_suite {
         let suites: [(&str, bool, fn() -> GoodMorningAppState); 8] = [

@@ -252,6 +252,8 @@ pub struct ScheduleViewState {
     pub secretary_name: Option<String>,
     /// Secretary close-up portrait shown on the floating Quick Chat pill.
     pub secretary_avatar: SecretaryAvatar,
+    /// Optional user-uploaded custom secretary profile portrait (`avatar == "custom"`).
+    pub custom_avatar_profile: Option<rune::Image>,
     /// Whether `schedule_view` paints its own full-bleed `SceneBackdrop` (default `true` for
     /// standalone use; set to `false` when embedded inside `gm_app`'s shared backdrop).
     pub render_backdrop: bool,
@@ -320,6 +322,7 @@ impl ScheduleViewState {
             clock_theme,
             secretary_name: None,
             secretary_avatar: SecretaryAvatar::F1,
+            custom_avatar_profile: None,
             render_backdrop: true,
             hide_floating_controls: false,
             expanded_events: BTreeSet::new(),

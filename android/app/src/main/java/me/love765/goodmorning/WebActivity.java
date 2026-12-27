@@ -38,13 +38,18 @@ import dev.rune.RuneView;
 public class WebActivity extends RuneActivity {
     private static final int REQ_AUTH = 0x4701;
     private static final int REQ_ATTACHMENT = 0x4702;
+    private static final int REQ_AVATAR = 0x4703;
     private static final int MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+    private static final int MAX_AVATAR_BYTES = 5 * 1024 * 1024;
     private static final String LEGACY_AUTH_FILE = "gm_android_auth.json";
+    private static final String STATE_PENDING_AVATAR_VARIANT = "gm_pending_avatar_variant";
 
     /** The conversation the activity was opened to, so leaving it starts its away timer. */
     private String shownChat;
     /** Last system-bar icon contrast requested by the active Rust theme (true = dark icons on light bg). */
     private Boolean lastLightSystemBars;
+    /** Active avatar upload slot (`day`, `night`, or `profile`) while the image picker is open. */
+    private String pendingAvatarVariant;
 
     @Override
     protected String nativeLibraryName() {
@@ -53,6 +58,9 @@ public class WebActivity extends RuneActivity {
 
     @Override
     protected void onCreate(Bundle state) {
+        if (state != null) {
+            pendingAvatarVariant = state.getString(STATE_PENDING_AVATAR_VARIANT);
+        }
         // Delete any legacy plaintext auth file from earlier builds immediately.
         new File(getFilesDir(), LEGACY_AUTH_FILE).delete();
 
@@ -88,6 +96,14 @@ public class WebActivity extends RuneActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (pendingAvatarVariant != null && !pendingAvatarVariant.isEmpty()) {
+            outState.putString(STATE_PENDING_AVATAR_VARIANT, pendingAvatarVariant);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         GmBridge.attach(this);
@@ -95,7 +111,11 @@ public class WebActivity extends RuneActivity {
             applyLightSystemBars(lastLightSystemBars);
         }
         NotificationManager nm = getSystemService(NotificationManager.class);
-        GmBridge.onResumed(nm != null && nm.areNotificationsEnabled());
+        String deviceId = Sync.cached(this).optString("device", "");
+        if (!deviceId.matches("[a-f0-9]{16}")) {
+            deviceId = "";
+        }
+        GmBridge.onResumed(nm != null && nm.areNotificationsEnabled(), deviceId);
     }
 
     @Override
@@ -162,6 +182,20 @@ public class WebActivity extends RuneActivity {
         }
     }
 
+    void launchAvatarPicker(String variant) {
+        pendingAvatarVariant = (variant == null || variant.trim().isEmpty()) ? "night" : variant.trim();
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/png", "image/jpeg", "image/webp"})
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_AVATAR);
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            // Ignore when no document picker exists on the device.
+        }
+    }
+
     /**
      * Updates status-bar and navigation-bar icon polarity on the UI thread via {@link RuneView}
      * (so configuration changes/rotations stay in sync) with a direct Window fallback, ensuring
@@ -222,7 +256,48 @@ public class WebActivity extends RuneActivity {
             }
             return;
         }
+        if (requestCode == REQ_AVATAR) {
+            String variant = pendingAvatarVariant;
+            pendingAvatarVariant = null;
+            if (resultCode == RESULT_OK && data != null && variant != null && !variant.trim().isEmpty()) {
+                List<Uri> picked = extractUris(data, false);
+                if (!picked.isEmpty()) {
+                    Uri uri = picked.get(0);
+                    final String chosenVariant = variant.trim();
+                    new Thread(() -> readAndDeliverAvatar(chosenVariant, uri), "gm-avatar-read").start();
+                }
+            }
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void readAndDeliverAvatar(String variant, Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                GmBridge.onAvatarPicked(variant, new byte[0], "unreadable");
+                return;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int total = 0;
+            for (int n; (n = in.read(buf)) != -1; ) {
+                total += n;
+                if (total > MAX_AVATAR_BYTES) {
+                    GmBridge.onAvatarPicked(variant, new byte[0], "too_large");
+                    return;
+                }
+                out.write(buf, 0, n);
+            }
+            byte[] data = out.toByteArray();
+            if (data.length == 0) {
+                GmBridge.onAvatarPicked(variant, new byte[0], "unreadable");
+            } else {
+                GmBridge.onAvatarPicked(variant, data, "");
+            }
+        } catch (IOException | SecurityException ignored) {
+            GmBridge.onAvatarPicked(variant, new byte[0], "unreadable");
+        }
     }
 
     private void readAndDeliverAttachment(Uri uri) {

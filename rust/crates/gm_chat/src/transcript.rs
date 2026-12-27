@@ -779,7 +779,18 @@ where
     let radius = if t.is_pixel() { 0.0 } else { 18.0 };
     let variant = desk_variant_from_avatar_id(&chat.list.avatar);
 
-    let desk_art = if let Some(custom) = &chat.custom_avatar_image {
+    let custom_desk = if t.is_night {
+        chat.custom_desk_night
+            .as_ref()
+            .or(chat.custom_desk_day.as_ref())
+            .or(chat.custom_avatar_image.as_ref())
+    } else {
+        chat.custom_desk_day
+            .as_ref()
+            .or(chat.custom_desk_night.as_ref())
+            .or(chat.custom_avatar_image.as_ref())
+    };
+    let desk_art = if let Some(custom) = custom_desk {
         let filter = if chat.custom_avatar_is_photo {
             ImageFilter::Linear
         } else {

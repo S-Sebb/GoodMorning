@@ -2,6 +2,7 @@
 //! Patch Notes / Releases, Language, and Idea actions.
 
 use crate::appearance::{EditionKind, Locale};
+use crate::chat::AvatarOption;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -698,4 +699,325 @@ pub struct IdeaCloseResponse {
     pub id: String,
     pub closed: bool,
     pub revision: i64,
+}
+
+// ---------------------------------------------------------------------------
+// Secretary Avatar (`GET /api/avatar`, `POST /api/avatar`, `POST /api/avatar/upload/{variant}`)
+// ---------------------------------------------------------------------------
+
+/// Maximum allowed custom secretary avatar upload size in bytes (5 MiB, matching `avatar_images.py`).
+pub const MAX_AVATAR_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
+
+/// Custom secretary avatar upload slots matching `AVATAR_UPLOAD_ROUTE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AvatarUploadVariant {
+    Day,
+    Night,
+    Profile,
+}
+
+impl AvatarUploadVariant {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Night => "night",
+            Self::Profile => "profile",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "day" => Some(Self::Day),
+            "night" => Some(Self::Night),
+            "profile" => Some(Self::Profile),
+            _ => None,
+        }
+    }
+}
+
+/// Response for `GET /api/avatar` and `POST /api/avatar/upload/{day|night|profile}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AvatarSettingsResponse {
+    pub avatar: String,
+    #[serde(default)]
+    pub avatars: Vec<AvatarOption>,
+}
+
+/// Request body for `POST /api/avatar` (`{"avatar": "<id>"}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarSelectRequest {
+    pub avatar: String,
+}
+
+/// Response for `POST /api/avatar`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarSelectResponse {
+    pub avatar: String,
+}
+
+// ---------------------------------------------------------------------------
+// Push Notifications & Linked Phones (`GET /api/push`, `POST /api/push/*`, `/api/app/*`)
+// ---------------------------------------------------------------------------
+
+/// Allowed event reminder lead times in minutes (`web_push.py::LEADS`).
+pub const PUSH_LEAD_OPTIONS: [u32; 5] = [5, 10, 15, 30, 60];
+
+/// Returns `true` when `raw` matches `web_push.py`'s `HH:MM` 24-hour clock format (`00:00`..`23:59`).
+pub fn is_valid_reminder_time(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return false;
+    }
+    if !bytes[0].is_ascii_digit()
+        || !bytes[1].is_ascii_digit()
+        || !bytes[3].is_ascii_digit()
+        || !bytes[4].is_ascii_digit()
+    {
+        return false;
+    }
+    let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
+    let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
+    hour < 24 && minute < 60
+}
+
+/// Per-device / per-link notification choices matching `web_push.py::DEFAULTS` verbatim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushNotificationSettings {
+    pub briefing: bool,
+    pub waiting: bool,
+    pub chat: bool,
+    pub events: bool,
+    pub lead: u32,
+    pub gm: bool,
+    pub gm_time: String,
+    pub gn: bool,
+    pub gn_time: String,
+}
+
+impl Default for PushNotificationSettings {
+    fn default() -> Self {
+        Self {
+            briefing: true,
+            waiting: true,
+            chat: true,
+            events: true,
+            lead: 15,
+            gm: true,
+            gm_time: "07:00".to_string(),
+            gn: true,
+            gn_time: "21:00".to_string(),
+        }
+    }
+}
+
+impl PushNotificationSettings {
+    /// Returns `true` when at least one notification kind is enabled.
+    pub const fn any_enabled(&self) -> bool {
+        self.briefing || self.waiting || self.chat || self.events || self.gm || self.gn
+    }
+
+    /// Returns a copy with all six notification booleans turned off while preserving lead and times
+    /// (matching `assets/web/app.js` when turning off a linked phone's notifications).
+    pub fn with_all_disabled(&self) -> Self {
+        Self {
+            briefing: false,
+            waiting: false,
+            chat: false,
+            events: false,
+            lead: self.lead,
+            gm: false,
+            gm_time: self.gm_time.clone(),
+            gn: false,
+            gn_time: self.gn_time.clone(),
+        }
+    }
+
+    /// Validates that `lead`, `gm_time`, and `gn_time` satisfy `web_push.py::validated`.
+    pub fn validate(&self) -> Result<(), String> {
+        if !PUSH_LEAD_OPTIONS.contains(&self.lead) {
+            return Err("Invalid reminder lead time".to_string());
+        }
+        if !is_valid_reminder_time(&self.gm_time) || !is_valid_reminder_time(&self.gn_time) {
+            return Err("Use HH:MM format (e.g. 07:00)".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Browser Web Push device item inside `GET /api/push` (`web_push.py::devices`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushDeviceItem {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub created: Option<f64>,
+    #[serde(default)]
+    pub linked: bool,
+    #[serde(default)]
+    pub settings: PushNotificationSettings,
+}
+
+/// Android home-screen widget theme mode matching `app_link.py::WIDGET_THEMES`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetTheme {
+    #[default]
+    Clock,
+    Phone,
+    Day,
+    Night,
+}
+
+impl WidgetTheme {
+    pub const ALL: [Self; 4] = [Self::Clock, Self::Phone, Self::Day, Self::Night];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clock => "clock",
+            Self::Phone => "phone",
+            Self::Day => "day",
+            Self::Night => "night",
+        }
+    }
+}
+
+/// Linked Android phone entry returned inside `GET /api/app/links` and `GET /api/push`
+/// (`app_link.py::links`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppLinkItem {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub created: Option<f64>,
+    #[serde(default)]
+    pub used: Option<f64>,
+    #[serde(default)]
+    pub notifies: bool,
+    #[serde(default)]
+    pub settings: PushNotificationSettings,
+    #[serde(default)]
+    pub appearance: Option<serde_json::Value>,
+    #[serde(default)]
+    pub widgets: WidgetTheme,
+}
+
+/// Response for `GET /api/push`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PushOverviewResponse {
+    #[serde(rename = "publicKey", default)]
+    pub public_key: String,
+    #[serde(default)]
+    pub devices: Vec<PushDeviceItem>,
+    #[serde(default)]
+    pub links: Vec<AppLinkItem>,
+}
+
+/// Target identifier for `POST /api/push/settings` and notification device removal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushTarget {
+    Device(String),
+    Link(String),
+}
+
+impl PushTarget {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Device(id) | Self::Link(id) => id,
+        }
+    }
+}
+
+/// Request body for `POST /api/push/settings` (`{"device": id, "settings": ...}` or
+/// `{"link": id, "settings": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PushSettingsSaveRequest {
+    Device {
+        device: String,
+        settings: PushNotificationSettings,
+    },
+    Link {
+        link: String,
+        settings: PushNotificationSettings,
+    },
+}
+
+/// Response for `POST /api/push/settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSettingsSaveResponse {
+    pub settings: PushNotificationSettings,
+}
+
+/// Request body for `POST /api/push/unsubscribe` (`{"device": id}` or `{"endpoint": url}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PushUnsubscribeRequest {
+    Device { device: String },
+    Endpoint { endpoint: String },
+}
+
+/// Response for `POST /api/push/unsubscribe`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PushUnsubscribeResponse {
+    #[serde(default)]
+    pub devices: Vec<PushDeviceItem>,
+}
+
+/// Response for `GET /api/app/links` and `POST /api/app/unlink`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AppLinksResponse {
+    #[serde(default)]
+    pub links: Vec<AppLinkItem>,
+}
+
+/// Request body for `POST /api/app/link` (`{"code": "ABCD-2345"}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPhoneRequest {
+    pub code: String,
+}
+
+/// Response for `POST /api/app/link`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkPhoneResponse {
+    pub label: String,
+    #[serde(default)]
+    pub links: Vec<AppLinkItem>,
+}
+
+/// Request body for `POST /api/app/unlink` (`{"id": "<16-hex>"}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlinkPhoneRequest {
+    pub id: String,
+}
+
+/// Request body for `POST /api/app/widgets` (`{"link": "<16-hex>", "theme": "clock"}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetThemeSaveRequest {
+    pub link: String,
+    pub theme: WidgetTheme,
+}
+
+/// Response for `POST /api/app/widgets`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetThemeSaveResponse {
+    pub theme: WidgetTheme,
+}
+
+/// Normalizes a typed or pasted phone pairing code into uppercase `ABCD-2345` format
+/// (matching `assets/web/app.js`).
+pub fn format_phone_link_code(raw: &str) -> String {
+    let cleaned: String = raw
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    if cleaned.len() > 4 {
+        format!("{}-{}", &cleaned[..4], &cleaned[4..])
+    } else {
+        cleaned
+    }
 }

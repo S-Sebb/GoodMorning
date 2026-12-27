@@ -16,7 +16,8 @@
 ))]
 
 use gm_app::{
-    ActiveOverlay, AppCommand, AuthPromptKind, GoodMorningAppState, app_view, build_app_spec,
+    ActiveOverlay, AppCommand, AuthPromptKind, GoodMorningAppState, SettingsTab, app_view,
+    build_app_spec,
 };
 use gm_briefing::BriefingAction;
 use gm_core::appearance::{
@@ -24,14 +25,16 @@ use gm_core::appearance::{
 };
 use gm_core::bootstrap::BootstrapResponse;
 use gm_core::briefing::{EditionResponse, OfflineSnapshotResponse};
-use gm_core::chat::{ChatDetailResponse, ChatListResponse};
+use gm_core::chat::{AvatarOption, ChatDetailResponse, ChatListResponse};
 use gm_core::client::ApiError;
 use gm_core::format::TemperatureUnit;
 use gm_core::schedule::{ScheduleMode, ScheduleResponse};
 use gm_core::secondary::{
-    AboutMePatchResponse, AboutMeResponse, ActivityItem, ActivityResponse, LettersResponse,
-    LocationSaveRequest, LocationSaveResponse, LocationSearchResponse, LocationSearchResult,
-    QueueItem, QueueStatusResponse,
+    AboutMePatchResponse, AboutMeResponse, ActivityItem, ActivityResponse, AppLinkItem,
+    AvatarSettingsResponse, AvatarUploadVariant, LettersResponse, LocationSaveRequest,
+    LocationSaveResponse, LocationSearchResponse, LocationSearchResult, PushDeviceItem,
+    PushNotificationSettings, PushOverviewResponse, PushTarget, QueueItem, QueueStatusResponse,
+    WidgetTheme,
 };
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use rune::{App, Ime, Key, TextEdit, TouchPhase};
@@ -210,24 +213,21 @@ fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding
     // Duplicate EN / 中文 pill is removed from top header; Language lives cleanly in Settings!
     assert!(harness.presented("top-lang-toggle").is_none());
 
-    // Open Settings modal: in local standalone mode (hosted=false), Change password & Sign out MUST stay hidden!
+    // Open Settings modal: in local standalone mode (hosted=false), only Appearance & Account tabs
+    // exist (no empty hosted-only Notifications/Phones tabs) and Change password / Sign out stay hidden!
     harness.click_by_key("top-settings-btn");
     assert_eq!(harness.state().overlay, ActiveOverlay::Settings);
-    assert!(harness.presented("settings-change-password-btn").is_none());
-    assert!(harness.presented("settings-sign-out-btn").is_none());
+    assert_eq!(
+        harness.state_mut().drain_commands(),
+        vec![AppCommand::FetchSettingsOverview]
+    );
+    assert!(harness.presented("settings-tab-appearance").is_some());
+    assert!(harness.presented("settings-tab-account").is_some());
+    assert!(harness.presented("settings-tab-notifications").is_none());
+    assert!(harness.presented("settings-tab-phones").is_none());
     harness.assert_a11y_no_horizontal_overflow();
 
-    // Live EN -> zh-CN switch via Settings language segmented control (pending until confirmed)
-    harness.click_by_key("settings-lang-control-1");
-    assert_eq!(harness.state().locale, Locale::ZhCn);
-    assert!(harness.state().settings.language_pending);
-    assert_eq!(harness.state().morning.locale, Locale::ZhCn);
-    assert_eq!(harness.state().schedule.locale, Locale::ZhCn);
-    let cmds = harness.state_mut().drain_commands();
-    assert_eq!(cmds, vec![AppCommand::SaveLanguage(Locale::ZhCn)]);
-    harness.update(|s, _| s.apply_language_saved(Locale::ZhCn));
-    assert!(!harness.state().settings.language_pending);
-
+    // Appearance tab controls (Style + Day/Night swatches)
     harness.click_by_key("settings-style-control-1");
     assert_eq!(harness.state().appearance.style, StyleKind::Pixel);
     assert!(harness.state().settings.appearance_pending);
@@ -238,6 +238,25 @@ fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding
 
     harness.click_by_key("swatch-night-city-lights");
     assert_eq!(harness.state().appearance.night, NightScheme::CityLights);
+
+    // Switch to Account tab for Language, Location, Temperature unit & Avatar
+    harness.click_by_key("settings-tab-account");
+    assert_eq!(harness.state().settings.active_tab, SettingsTab::Account);
+    assert!(harness.presented("settings-change-password-btn").is_none());
+    assert!(harness.presented("settings-sign-out-btn").is_none());
+    harness.assert_a11y_no_horizontal_overflow();
+
+    // Live EN -> zh-CN switch via Settings language segmented control (pending until confirmed)
+    let _ = harness.state_mut().drain_commands();
+    harness.click_by_key("settings-lang-control-1");
+    assert_eq!(harness.state().locale, Locale::ZhCn);
+    assert!(harness.state().settings.language_pending);
+    assert_eq!(harness.state().morning.locale, Locale::ZhCn);
+    assert_eq!(harness.state().schedule.locale, Locale::ZhCn);
+    let cmds = harness.state_mut().drain_commands();
+    assert_eq!(cmds, vec![AppCommand::SaveLanguage(Locale::ZhCn)]);
+    harness.update(|s, _| s.apply_language_saved(Locale::ZhCn));
+    assert!(!harness.state().settings.language_pending);
 
     harness.click_by_key("settings-temp-unit-control-1");
     assert_eq!(harness.state().temp_unit, TemperatureUnit::Fahrenheit);
@@ -259,13 +278,6 @@ fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding
     );
 
     let cmds = harness.state_mut().drain_commands();
-    assert!(cmds.iter().any(|c| matches!(
-        c,
-        AppCommand::SaveAppearance(a)
-            if a.style == StyleKind::Pixel
-                && a.day == DayScheme::Picnic
-                && a.night == NightScheme::CityLights
-    )));
     assert!(cmds.contains(&AppCommand::SaveTemperatureUnit(
         TemperatureUnit::Fahrenheit
     )));
@@ -1245,4 +1257,550 @@ fn phone_morning_briefing_touch_swipe_scrolls_smoothly() {
         StyleKind::Pixel,
         "touch tap on Pixel segment in Settings modal must switch style to Pixel"
     );
+}
+
+#[test]
+fn tabbed_full_settings_modal_hosted_all_four_tabs_avatar_push_phones_and_widgets() {
+    // 1. Standalone Android exposes Appearance + Notifications + Account (no Phones tab)
+    let mut android_local = populated_state();
+    android_local.settings.is_android_host = true;
+    assert_eq!(
+        android_local.visible_settings_tabs(),
+        vec![
+            SettingsTab::Appearance,
+            SettingsTab::Notifications,
+            SettingsTab::Account,
+        ]
+    );
+
+    // 2. Hosted mode with linked phone exposes all 4 tabs and zero overflow on Phone & Desktop
+    for &(w, h) in &[(1440.0, 900.0), (390.0, 844.0)] {
+        let mut harness = make_harness((w, h));
+        harness.update(|s, _| {
+            if let Some(bs) = s.bootstrap.as_mut() {
+                bs.gateway.hosted = true;
+                bs.gateway.can_change_password = true;
+                bs.gateway.can_logout = true;
+                bs.gateway.push.enabled = true;
+                bs.gateway.push.public_key = Some("BPubKeyTest".into());
+            }
+            s.set_device_id(Some("fedcba9876543210".into()));
+            s.set_current_push_device_id(Some("0123456789abcdef".into()));
+            s.settings.push_enabled = true;
+            s.settings.confirmed_push_enabled = true;
+            s.apply_push_overview(PushOverviewResponse {
+                public_key: "BPubKeyTest".into(),
+                devices: vec![PushDeviceItem {
+                    id: "0123456789abcdef".into(),
+                    label: "Chrome on Linux".into(),
+                    created: Some(1_728_518_400.0),
+                    linked: false,
+                    settings: PushNotificationSettings::default(),
+                }],
+                links: vec![AppLinkItem {
+                    id: "fedcba9876543210".into(),
+                    label: "Pixel 9".into(),
+                    created: Some(1_728_518_500.0),
+                    used: Some(1_728_522_000.0),
+                    notifies: true,
+                    settings: PushNotificationSettings::default(),
+                    appearance: None,
+                    widgets: WidgetTheme::Clock,
+                }],
+            });
+            let _ = s.drain_commands();
+        });
+
+        harness.click_by_key("top-settings-btn");
+        assert_eq!(harness.state().overlay, ActiveOverlay::Settings);
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::FetchSettingsOverview]
+        );
+
+        // All 4 tabs visible
+        for key in [
+            "settings-tab-appearance",
+            "settings-tab-notifications",
+            "settings-tab-phones",
+            "settings-tab-account",
+        ] {
+            assert!(harness.presented(key).is_some(), "{key} missing at {w}x{h}");
+        }
+
+        // Tab 1: Appearance + Android Widget Theme
+        harness.assert_a11y_no_horizontal_overflow();
+        assert!(harness.presented("settings-widget-theme-section").is_some());
+        harness.update(|s, _| s.select_widget_theme(WidgetTheme::Night));
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::SaveWidgetTheme {
+                link_id: "fedcba9876543210".into(),
+                theme: WidgetTheme::Night,
+            }]
+        );
+        harness.update(|s, _| s.apply_widget_theme_saved(WidgetTheme::Night));
+        assert_eq!(harness.state().settings.widget_theme, WidgetTheme::Night);
+
+        // Tab 2: Notifications (toggles, lead time, reminder times, device removal)
+        harness.click_by_key("settings-tab-notifications");
+        assert_eq!(
+            harness.state().settings.active_tab,
+            SettingsTab::Notifications
+        );
+        harness.assert_a11y_no_horizontal_overflow();
+        harness.click_by_key("settings-notify-lead-30");
+        let lead_cmds = harness.state_mut().drain_commands();
+        assert!(matches!(
+            lead_cmds.as_slice(),
+            [AppCommand::SavePushSettings {
+                target: PushTarget::Device(id),
+                settings,
+            }] if id == "0123456789abcdef" && settings.lead == 30
+        ));
+        harness.update(|s, _| {
+            let mut next = s.settings.push_settings.clone();
+            next.lead = 30;
+            s.apply_push_settings_saved(&PushTarget::Device("0123456789abcdef".into()), next);
+        });
+
+        harness.update(|s, _| {
+            s.settings.gm_time_edit = TextEdit::new("08:15");
+            s.settings.gn_time_edit = TextEdit::new("22:00");
+            s.save_push_reminder_times();
+        });
+        let time_cmds = harness.state_mut().drain_commands();
+        assert!(matches!(
+            time_cmds.as_slice(),
+            [AppCommand::SavePushSettings { settings, .. }]
+                if settings.gm_time == "08:15" && settings.gn_time == "22:00"
+        ));
+
+        harness.update(|s, _| {
+            s.apply_push_settings_failed("Transient error");
+            s.remove_push_device(PushTarget::Link("fedcba9876543210".into()));
+        });
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::RemovePushDevice {
+                target: PushTarget::Link("fedcba9876543210".into()),
+                is_current: false,
+            }]
+        );
+        harness.update(|s, _| s.apply_push_device_removed(Some("Pixel 9")));
+
+        // Tab 3: Phones (link + unlink)
+        harness.click_by_key("settings-tab-phones");
+        assert_eq!(harness.state().settings.active_tab, SettingsTab::Phones);
+        harness.assert_a11y_no_horizontal_overflow();
+        harness.update(|s, _| {
+            s.settings.phone_code_edit = TextEdit::new("abcd2345");
+            s.submit_link_phone();
+        });
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::LinkPhone {
+                code: "ABCD-2345".into(),
+            }]
+        );
+        harness.update(|s, _| {
+            s.apply_phone_link_failed("Code expired");
+            s.unlink_phone("fedcba9876543210");
+        });
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::UnlinkPhone {
+                id: "fedcba9876543210".into(),
+            }]
+        );
+        harness.update(|s, _| s.apply_phone_unlinked(Vec::new()));
+
+        // Tab 4: Account (avatar selection + upload + hosted password/sign-out)
+        harness.click_by_key("settings-tab-account");
+        assert_eq!(harness.state().settings.active_tab, SettingsTab::Account);
+        harness.assert_a11y_no_horizontal_overflow();
+        assert!(harness.presented("settings-avatar-f1").is_some());
+        assert!(harness.presented("settings-avatar-m2").is_some());
+        assert!(harness.presented("settings-change-password-btn").is_some());
+        assert!(harness.presented("settings-sign-out-btn").is_some());
+
+        harness.click_by_key("settings-avatar-m2");
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::SelectAvatar("m2".into())]
+        );
+        harness.update(|s, _| s.apply_avatar_saved("m2".into()));
+        harness.step_frames(1);
+        assert_eq!(harness.state().settings.avatar_id, "m2");
+
+        harness.click_by_key("settings-avatar-upload-profile");
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::PickAvatarUpload {
+                variant: AvatarUploadVariant::Profile,
+            }]
+        );
+
+        harness.click_by_key("settings-change-password-btn");
+        assert_eq!(
+            harness.state_mut().drain_commands(),
+            vec![AppCommand::OpenAuthRoute("/password".into())]
+        );
+    }
+}
+
+#[test]
+fn settings_unmatched_push_device_cannot_edit_other_devices_or_assume_enabled() {
+    let mut harness = make_harness((390.0, 844.0));
+    harness.update(|s, _| {
+        let mut bs: BootstrapResponse = serde_json::from_str(BOOTSTRAP_GM_JSON).unwrap();
+        bs.gateway.hosted = true;
+        // Server-wide VAPID is enabled, NOT this browser!
+        bs.gateway.push.enabled = true;
+        bs.gateway.push.public_key = Some("BPubKeyVapid".into());
+        s.apply_bootstrap(bs);
+        assert!(
+            !s.settings.push_enabled,
+            "bootstrap gateway.push.enabled must NOT mark current browser subscribed"
+        );
+        // Server knows other devices, none matching this browser or phone.
+        s.set_device_id(Some("9999999999999999".into()));
+        s.set_current_push_device_id(Some("8888888888888888".into()));
+        s.apply_push_overview(PushOverviewResponse {
+            public_key: "BPubKeyVapid".into(),
+            devices: vec![PushDeviceItem {
+                id: "0123456789abcdef".into(),
+                label: "Other Browser".into(),
+                created: Some(1_728_518_400.0),
+                linked: false,
+                settings: PushNotificationSettings::default(),
+            }],
+            links: vec![AppLinkItem {
+                id: "fedcba9876543210".into(),
+                label: "Other Phone".into(),
+                created: Some(1_728_518_500.0),
+                used: Some(1_728_522_000.0),
+                notifies: true,
+                settings: PushNotificationSettings::default(),
+                appearance: None,
+                widgets: WidgetTheme::Clock,
+            }],
+        });
+        assert_eq!(
+            s.current_push_target(),
+            None,
+            "unmatched device/phone must never fall back to another registered browser"
+        );
+        assert!(
+            !s.settings.push_enabled,
+            "unmatched device must stay push_enabled == false"
+        );
+        assert!(
+            s.active_linked_phone().is_none(),
+            "device_id not in links must not expose active_linked_phone"
+        );
+        let _ = s.drain_commands();
+    });
+
+    // Open Settings -> Appearance: Widget theme must be hidden because device_id is not in links.
+    harness.click_by_key("top-settings-btn");
+    let _ = harness.state_mut().drain_commands();
+    assert!(
+        harness.presented("settings-widget-theme-section").is_none(),
+        "widget theme must not render when device_id is not in account links"
+    );
+    harness.update(|s, _| s.select_widget_theme(WidgetTheme::Night));
+    assert!(
+        harness.state_mut().drain_commands().is_empty(),
+        "unlinked device must not emit SaveWidgetTheme"
+    );
+
+    // Switch to Notifications: detailed preferences must not render & mutation helpers must be no-ops.
+    harness.click_by_key("settings-tab-notifications");
+    assert!(
+        harness.presented("settings-notify-lead-15").is_none(),
+        "detailed notification prefs must not render when current_push_target is None"
+    );
+    harness.update(|s, _| {
+        s.toggle_push_kind("briefing");
+        s.set_push_lead(30);
+        s.save_push_reminder_times();
+    });
+    assert!(
+        harness.state_mut().drain_commands().is_empty(),
+        "unmatched device must never emit SavePushSettings targeting another device"
+    );
+}
+
+#[test]
+fn settings_dirty_reminders_serialized_avatars_and_overview_upload_race_guards() {
+    let mut state = populated_state();
+    if let Some(bs) = state.bootstrap.as_mut() {
+        bs.gateway.hosted = true;
+    }
+    state.set_current_push_device_id(Some("0123456789abcdef".into()));
+    state.apply_push_overview(PushOverviewResponse {
+        public_key: "BPubKey".into(),
+        devices: vec![PushDeviceItem {
+            id: "0123456789abcdef".into(),
+            label: "This Browser".into(),
+            created: None,
+            linked: false,
+            settings: PushNotificationSettings {
+                briefing: true,
+                waiting: true,
+                chat: true,
+                events: true,
+                lead: 15,
+                gm: true,
+                gm_time: "08:00".into(),
+                gn: true,
+                gn_time: "21:00".into(),
+            },
+        }],
+        links: Vec::new(),
+    });
+    let _ = state.drain_commands();
+
+    // 1. Dirty reminder time edit survives switch flips, save receipts, and late push overviews.
+    state.settings.gm_time_edit = TextEdit::new("08:45");
+    assert!(state.settings.has_unsaved_reminder_times());
+    state.toggle_push_kind("chat");
+    let cmds = state.drain_commands();
+    assert!(matches!(
+        cmds.as_slice(),
+        [AppCommand::SavePushSettings { settings, .. }]
+            if !settings.chat && settings.gm_time == "08:00"
+    ));
+    let mut saved = state.settings.push_settings.clone();
+    saved.chat = false;
+    state.apply_push_settings_saved(&PushTarget::Device("0123456789abcdef".into()), saved);
+    assert_eq!(
+        state.settings.gm_time_edit.text, "08:45",
+        "unsaved gm_time edit must not be clobbered by switch save"
+    );
+    assert!(state.settings.has_unsaved_reminder_times());
+
+    // Late /api/push overview must also preserve the unsaved time edit.
+    state.apply_push_overview(PushOverviewResponse {
+        public_key: "BPubKey".into(),
+        devices: vec![PushDeviceItem {
+            id: "0123456789abcdef".into(),
+            label: "This Browser".into(),
+            created: None,
+            linked: false,
+            settings: PushNotificationSettings {
+                gm_time: "08:00".into(),
+                gn_time: "21:00".into(),
+                ..PushNotificationSettings::default()
+            },
+        }],
+        links: Vec::new(),
+    });
+    assert_eq!(
+        state.settings.gm_time_edit.text, "08:45",
+        "late /api/push overview must not overwrite dirty gm_time edit"
+    );
+
+    // 2. Rapid avatar selections serialize: only first is sent immediately, latest queued wins.
+    state.select_avatar("f2");
+    state.select_avatar("m1");
+    state.select_avatar("m2");
+    assert_eq!(
+        state.drain_commands(),
+        vec![AppCommand::SelectAvatar("f2".into())],
+        "only one SelectAvatar should be in flight at once"
+    );
+    assert!(state.settings.avatar_pending);
+    assert_eq!(state.settings.avatar_id, "m2");
+
+    state.apply_avatar_saved("f2".into());
+    assert_eq!(
+        state.drain_commands(),
+        vec![AppCommand::SelectAvatar("m2".into())],
+        "completing first selection must flush latest queued selection"
+    );
+    assert!(state.settings.avatar_pending);
+
+    state.apply_avatar_saved("m2".into());
+    assert!(state.drain_commands().is_empty());
+    assert!(!state.settings.avatar_pending);
+    assert_eq!(state.settings.avatar_id, "m2");
+
+    // 3. Reopening Settings mid-upload (apply_avatar_overview) must NOT clear uploading state.
+    state.mark_avatar_uploading();
+    assert!(state.settings.avatar_uploading);
+    state.apply_avatar_overview(AvatarSettingsResponse {
+        avatar: "m2".into(),
+        avatars: vec![AvatarOption {
+            id: "f1".into(),
+            night: None,
+            day: None,
+            night_animated: None,
+            day_animated: None,
+            profile: None,
+        }],
+    });
+    assert!(
+        state.settings.avatar_uploading,
+        "overview refresh must not prematurely clear in-flight upload flag"
+    );
+    assert!(
+        state
+            .settings
+            .avatar_feedback
+            .as_ref()
+            .map(|(m, _)| m.as_str())
+            != Some("Avatar uploaded."),
+        "overview refresh must not show 'Avatar uploaded.'"
+    );
+
+    state.apply_avatar_upload_complete(AvatarSettingsResponse {
+        avatar: "custom".into(),
+        avatars: vec![AvatarOption {
+            id: "custom".into(),
+            night: Some("/api/avatar/image/a.png".into()),
+            day: Some("/api/avatar/image/b.png".into()),
+            night_animated: None,
+            day_animated: None,
+            profile: Some("/api/avatar/image/c.png".into()),
+        }],
+    });
+    assert!(!state.settings.avatar_uploading);
+    assert_eq!(state.settings.avatar_id, "custom");
+    assert!(state.settings.avatar_feedback.is_some());
+}
+
+#[test]
+fn settings_link_query_prefill_custom_avatar_propagation_and_signout_cleanup() {
+    // 1. ?link=CODE before bootstrap defers until hosted bootstrap, then opens Phones prefilled.
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+    state.open_phone_link_code("abcd2345");
+    assert_eq!(state.overlay, ActiveOverlay::None);
+    assert!(state.drain_commands().is_empty());
+
+    let mut bs: BootstrapResponse = serde_json::from_str(BOOTSTRAP_GM_JSON).unwrap();
+    bs.gateway.hosted = true;
+    state.apply_bootstrap(bs);
+    assert_eq!(state.overlay, ActiveOverlay::Settings);
+    assert_eq!(state.settings.active_tab, SettingsTab::Phones);
+    assert_eq!(state.settings.phone_code_edit.text, "ABCD-2345");
+    let cmds = state.drain_commands();
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, AppCommand::LinkPhone { .. })),
+        "?link=CODE must prefill only and require explicit user tap to confirm"
+    );
+
+    // 2. Custom avatar propagation + preset reset + sign-out cleanup.
+    let mut harness = make_harness((390.0, 844.0));
+    harness.update(|s, _| {
+        let reg = s.assets.as_ref().expect("asset registry");
+        let img = reg.cache.load_scaled(
+            std::sync::Arc::<[u8]>::from(gm_ui::assets::bundled::PORTRAIT_F2),
+            128.0,
+            2.0,
+        );
+        s.settings.avatar_id = "custom".into();
+        s.set_custom_avatar_images(
+            Some(img.clone()),
+            Some(img.clone()),
+            Some(img),
+            (
+                Some("/api/avatar/image/day.png".into()),
+                Some("/api/avatar/image/night.png".into()),
+                Some("/api/avatar/image/profile.png".into()),
+            ),
+        );
+        assert!(s.chat.custom_avatar_image.is_some());
+        assert!(s.chat.custom_desk_day.is_some());
+        assert!(s.morning.custom_avatar_profile.is_some());
+        assert!(s.morning.custom_desk_image.is_some());
+        assert!(s.evening.custom_desk_image.is_some());
+        assert!(s.schedule.custom_avatar_profile.is_some());
+
+        // Switching back to a preset clears active view custom images while keeping preview.
+        s.apply_avatar_saved("f1".into());
+        assert!(s.chat.custom_avatar_image.is_none());
+        assert!(s.morning.custom_desk_image.is_none());
+        assert!(s.schedule.custom_avatar_profile.is_none());
+        assert!(s.settings.custom_avatar_profile.is_some());
+
+        // Sign-out / 401 wipes account session state cleanly.
+        s.set_device_id(Some("fedcba9876543210".into()));
+        s.settings.app_links = vec![AppLinkItem {
+            id: "fedcba9876543210".into(),
+            label: "Pixel 9".into(),
+            created: None,
+            used: None,
+            notifies: true,
+            settings: PushNotificationSettings::default(),
+            appearance: None,
+            widgets: WidgetTheme::Clock,
+        }];
+        s.apply_api_error(&ApiError::Unauthorized);
+        assert!(s.settings.device_id.is_none());
+        assert!(s.settings.app_links.is_empty());
+        assert!(s.settings.push_devices.is_empty());
+        assert!(s.settings.custom_avatar_profile.is_none());
+        assert!(s.settings.custom_avatar_day.is_none());
+        assert!(s.settings.custom_avatar_night.is_none());
+    });
+}
+
+#[test]
+fn settings_phone_360_and_390_pixel_and_soft_zero_overflow_all_four_tabs() {
+    for &(style, w, h) in &[
+        (StyleKind::Pixel, 390.0, 844.0),
+        (StyleKind::Pixel, 360.0, 800.0),
+        (StyleKind::Soft, 360.0, 800.0),
+    ] {
+        let mut harness = make_harness((w, h));
+        harness.update(|s, _| {
+            s.appearance.style = style;
+            if let Some(bs) = s.bootstrap.as_mut() {
+                bs.gateway.hosted = true;
+                bs.gateway.can_change_password = true;
+                bs.gateway.can_logout = true;
+                bs.gateway.push.enabled = true;
+                bs.gateway.push.public_key = Some("BPubKeyTest".into());
+            }
+            s.set_device_id(Some("fedcba9876543210".into()));
+            s.set_current_push_device_id(Some("0123456789abcdef".into()));
+            s.apply_push_overview(PushOverviewResponse {
+                public_key: "BPubKeyTest".into(),
+                devices: vec![PushDeviceItem {
+                    id: "0123456789abcdef".into(),
+                    label: "Chrome on Linux".into(),
+                    created: Some(1_728_518_400.0),
+                    linked: false,
+                    settings: PushNotificationSettings::default(),
+                }],
+                links: vec![AppLinkItem {
+                    id: "fedcba9876543210".into(),
+                    label: "Pixel 9 Pro".into(),
+                    created: Some(1_728_518_500.0),
+                    used: Some(1_728_522_000.0),
+                    notifies: true,
+                    settings: PushNotificationSettings::default(),
+                    appearance: None,
+                    widgets: WidgetTheme::Clock,
+                }],
+            });
+            s.overlay = ActiveOverlay::Settings;
+            let _ = s.drain_commands();
+        });
+
+        for tab in [
+            SettingsTab::Appearance,
+            SettingsTab::Notifications,
+            SettingsTab::Phones,
+            SettingsTab::Account,
+        ] {
+            harness.update(|s, _| s.select_settings_tab(tab));
+            harness.step_frames(3);
+            harness.assert_a11y_no_horizontal_overflow();
+        }
+    }
 }

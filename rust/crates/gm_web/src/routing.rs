@@ -16,6 +16,7 @@ pub struct ParsedWebLocation {
     pub schedule_offset: Option<i32>,
     pub chat_id: Option<String>,
     pub letter_week: Option<String>,
+    pub link_code: Option<String>,
     pub preserve_ui_rune: bool,
     pub preserve_cpu: bool,
 }
@@ -29,6 +30,7 @@ impl Default for ParsedWebLocation {
             schedule_offset: None,
             chat_id: None,
             letter_week: None,
+            link_code: None,
             preserve_ui_rune: false,
             preserve_cpu: false,
         }
@@ -92,6 +94,9 @@ pub fn parse_web_location_with_default(
     let query = search.strip_prefix('?').unwrap_or(search);
     let preserve_ui_rune = find_query_param(query, "ui") == Some("rune");
     let preserve_cpu = find_query_param(query, "cpu") == Some("1");
+    let link_code = find_query_param(query, "link")
+        .map(gm_core::secondary::format_phone_link_code)
+        .filter(|s| !s.is_empty());
     let raw_clean = pathname.strip_suffix(".html").unwrap_or(pathname);
     let clean = if matches!(raw_clean, "" | "/" | "/index")
         && let Some(hint) = default_route_hint.filter(|h| h.starts_with('/'))
@@ -102,6 +107,7 @@ pub fn parse_web_location_with_default(
     };
 
     let mut parsed = ParsedWebLocation {
+        link_code,
         preserve_ui_rune,
         preserve_cpu,
         ..ParsedWebLocation::default()
@@ -329,6 +335,11 @@ mod tests {
         let letter = parse_web_location("/letters/2026-10-12", "");
         assert_eq!(letter.route, AppRoute::Letters);
         assert_eq!(letter.letter_week.as_deref(), Some("2026-10-12"));
+
+        let linked = parse_web_location("/chat", "?link=abcd2345&ui=rune");
+        assert_eq!(linked.route, AppRoute::Chat);
+        assert_eq!(linked.link_code.as_deref(), Some("ABCD-2345"));
+        assert!(linked.preserve_ui_rune);
     }
 
     #[test]

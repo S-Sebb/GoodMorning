@@ -31,7 +31,9 @@ use gm_core::chat::{
 };
 use gm_core::client::{ApiError, GoodMorningClient};
 use gm_core::schedule::ScheduleMode;
-use gm_core::secondary::IdeaCloseRequest;
+use gm_core::secondary::{
+    AvatarUploadVariant, IdeaCloseRequest, PushNotificationSettings, PushTarget,
+};
 use rune::AppHandle;
 
 use crate::config::{
@@ -69,6 +71,11 @@ pub enum WorkerMsg {
         filename: String,
         bytes: Vec<u8>,
     },
+    UploadAvatar {
+        variant: AvatarUploadVariant,
+        bytes: Vec<u8>,
+    },
+    PollLinkedPhones,
 }
 
 /// Active briefing generation / queue tracking for incremental preview & queue polling.
@@ -96,7 +103,12 @@ pub struct WorkerShared {
     offline_failures: u32,
     next_offline_retry_at: Option<Instant>,
     bootstrap_succeeded: bool,
+    hosted: bool,
     last_route: Option<AppRoute>,
+    post_link_poll_remaining: u8,
+    post_link_initial_count: usize,
+    next_link_poll_at: Option<Instant>,
+    last_custom_avatar_urls: (Option<String>, Option<String>, Option<String>),
 }
 
 /// Handle to the single background HTTP worker owned by the Android runtime.
@@ -229,6 +241,33 @@ impl AndroidWorker {
         }
         due
     }
+
+    /// Returns the remaining duration until the next post-pairing `/api/app/links` poll, if active.
+    pub fn next_post_link_poll_in(&self) -> Option<Duration> {
+        let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let at = shared.next_link_poll_at?;
+        Some(at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Triggers a bounded `/api/app/links` refresh poll after phone pairing if due.
+    pub fn check_post_link_poll_due(&self) -> bool {
+        let due = {
+            let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+            if shared.post_link_poll_remaining > 0
+                && let Some(at) = shared.next_link_poll_at
+                && Instant::now() >= at
+            {
+                shared.next_link_poll_at = None;
+                true
+            } else {
+                false
+            }
+        };
+        if due {
+            self.send(WorkerMsg::PollLinkedPhones);
+        }
+        due
+    }
 }
 
 /// Applies a warm deep-link target onto [`GoodMorningAppState`] WITHOUT dropping unrelated queued
@@ -265,6 +304,9 @@ pub fn apply_deep_link_to_state(state: &mut GoodMorningAppState, target: &DeepLi
             state.push_command(AppCommand::OpenChat {
                 chat_id: chat_id.clone(),
             });
+        }
+        DeepLinkTarget::LinkPhone { code } => {
+            state.open_phone_link_code(code);
         }
         DeepLinkTarget::Initialize => {
             state.start_initialize_chat();
@@ -310,6 +352,13 @@ fn run_worker_loop(
                             true
                         });
                     }
+                    Some(DeepLinkTarget::LinkPhone { code }) => {
+                        fetch_route_data(&client, &handle, &shared, route);
+                        handle.update_if(move |s, _| {
+                            s.open_phone_link_code(&code);
+                            true
+                        });
+                    }
                     Some(DeepLinkTarget::Route(r)) => {
                         fetch_route_data(&client, &handle, &shared, r);
                     }
@@ -331,6 +380,9 @@ fn run_worker_loop(
                         s.loaded_chats = false;
                         s.active_chat_id = None;
                         s.briefing_polls.clear();
+                        s.post_link_poll_remaining = 0;
+                        s.next_link_poll_at = None;
+                        s.last_custom_avatar_urls = (None, None, None);
                     }
                     let _ = handle_bootstrap(&mut client, &handle, &shared, None);
                 }
@@ -350,11 +402,13 @@ fn run_worker_loop(
             }
             WorkerMsg::AuthComplete { session_cookie } => {
                 client.transport().install_session_cookie(&session_cookie);
-                let route = shared
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .last_route
-                    .unwrap_or(AppRoute::Morning);
+                let route = {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.last_custom_avatar_urls = (None, None, None);
+                    s.post_link_poll_remaining = 0;
+                    s.next_link_poll_at = None;
+                    s.last_route.unwrap_or(AppRoute::Morning)
+                };
                 if handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page()) {
                     fetch_route_data(&client, &handle, &shared, route);
                 }
@@ -398,6 +452,72 @@ fn run_worker_loop(
                             true
                         });
                     }
+                }
+            }
+            WorkerMsg::UploadAvatar { variant, bytes } => {
+                match block_on_immediate(client.upload_avatar(variant, bytes)) {
+                    Ok(resp) => {
+                        let avatars = resp.avatars.clone();
+                        handle.update_if(move |s, _| {
+                            s.apply_avatar_upload_complete(resp);
+                            true
+                        });
+                        sync_custom_avatar_images(&client, &handle, &shared, &avatars);
+                        refresh_widgets_via_sync();
+                    }
+                    Err(err) => {
+                        let raw_msg = match &err {
+                            ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                                Some(message.clone())
+                            }
+                            _ => None,
+                        };
+                        report_global_error(&handle, err);
+                        handle.update_if(move |s, _| {
+                            let localized = match raw_msg {
+                                Some(ref m) => gm_app::tr(s.locale, m),
+                                None => gm_app::tr(
+                                    s.locale,
+                                    "Avatar could not be uploaded. Use a PNG, JPEG or WebP image up to 5 MB.",
+                                ),
+                            };
+                            s.apply_avatar_failed(localized);
+                            true
+                        });
+                    }
+                }
+            }
+            WorkerMsg::PollLinkedPhones => {
+                let (remaining, initial_count) = {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    let rem = s.post_link_poll_remaining;
+                    if rem > 0 {
+                        s.post_link_poll_remaining = rem - 1;
+                    }
+                    (s.post_link_poll_remaining, s.post_link_initial_count)
+                };
+                let mut found = false;
+                if let Ok(resp) = block_on_immediate(client.get_app_links())
+                    && resp.links.len() > initial_count
+                {
+                    found = true;
+                    {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.post_link_poll_remaining = 0;
+                        s.next_link_poll_at = None;
+                    }
+                    let overview = block_on_immediate(client.get_push_overview()).ok();
+                    handle.update_if(move |s, _| {
+                        s.apply_app_links(resp.links);
+                        if let Some(ov) = overview {
+                            s.apply_push_overview(ov);
+                        }
+                        true
+                    });
+                }
+                if !found && remaining > 0 {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.next_link_poll_at = Some(Instant::now() + Duration::from_secs(3));
                 }
             }
             WorkerMsg::Command(cmd) => {
@@ -492,6 +612,7 @@ fn handle_bootstrap(
                 s.offline_failures = 0;
                 s.next_offline_retry_at = None;
                 s.bootstrap_succeeded = true;
+                s.hosted = resp.gateway.hosted;
                 for (kind, date, job_id) in active_jobs {
                     s.briefing_polls
                         .entry(kind)
@@ -503,6 +624,7 @@ fn handle_bootstrap(
                         });
                 }
             }
+            let resp_avatars = resp.secretary.avatars.clone();
             let resp_clone = resp.clone();
             handle.update_if(move |s, _| {
                 s.apply_bootstrap(resp_clone);
@@ -513,6 +635,7 @@ fn handle_bootstrap(
                 s.settings.push_pending = false;
                 true
             });
+            sync_custom_avatar_images(client, handle, shared, &resp_avatars);
             true
         }
         Err(err) => {
@@ -534,6 +657,99 @@ fn handle_bootstrap(
             false
         }
     }
+}
+
+fn sync_custom_avatar_images(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    avatars: &[gm_core::chat::AvatarOption],
+) {
+    let custom = avatars.iter().find(|a| a.id == "custom");
+    let sanitize = |opt: Option<&str>| -> Option<String> {
+        let u = opt?.trim();
+        if u.starts_with('/') && !u.starts_with("//") {
+            Some(u.to_string())
+        } else {
+            None
+        }
+    };
+    let urls = (
+        custom.and_then(|c| sanitize(c.day.as_deref())),
+        custom.and_then(|c| sanitize(c.night.as_deref())),
+        custom.and_then(|c| sanitize(c.profile.as_deref())),
+    );
+    if urls.0.is_none() && urls.1.is_none() && urls.2.is_none() {
+        let had_prev = {
+            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = s.last_custom_avatar_urls != (None, None, None);
+            s.last_custom_avatar_urls = (None, None, None);
+            prev
+        };
+        if had_prev {
+            handle.update_if(|s, _| {
+                s.set_custom_avatar_images(None, None, None, (None, None, None));
+                true
+            });
+        }
+        return;
+    }
+
+    {
+        let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        if s.last_custom_avatar_urls == urls {
+            return;
+        }
+    }
+
+    let mut unique: Vec<String> = Vec::new();
+    for u in [&urls.0, &urls.1, &urls.2].into_iter().flatten() {
+        if !unique.iter().any(|x| x == u) {
+            unique.push(u.clone());
+        }
+    }
+
+    let mut fetched: HashMap<String, Arc<[u8]>> = HashMap::new();
+    for url in unique {
+        match client.transport().fetch_bytes(&url) {
+            Ok(bytes) if !bytes.is_empty() => {
+                fetched.insert(url, Arc::from(bytes));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("gm_android: fetch custom avatar {url} failed: {err}");
+            }
+        }
+    }
+
+    if fetched.is_empty() {
+        return;
+    }
+
+    {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.last_custom_avatar_urls = urls.clone();
+    }
+
+    handle.update_if(move |s, _| {
+        let (day_img, night_img, profile_img) = {
+            let Some(reg) = s.assets.as_ref() else {
+                return false;
+            };
+            let decode = |url: &Option<String>, pt: f32| -> Option<rune::Image> {
+                let u = url.as_ref()?;
+                let bytes = fetched.get(u)?.clone();
+                Some(reg.cache.load_scaled(bytes, pt, 2.0))
+            };
+            (
+                decode(&urls.0, 256.0),
+                decode(&urls.1, 256.0),
+                decode(&urls.2, 128.0),
+            )
+        };
+        s.set_custom_avatar_images(day_img, night_img, profile_img, urls);
+        true
+    });
 }
 
 fn fetch_route_data(
@@ -1225,6 +1441,9 @@ fn dispatch_command(
                         s.briefing_polls.clear();
                         s.loaded_chats = false;
                         s.active_chat_id = None;
+                        s.post_link_poll_remaining = 0;
+                        s.next_link_poll_at = None;
+                        s.last_custom_avatar_urls = (None, None, None);
                     }
                     handle.update_if(|s, _| {
                         s.apply_api_error(&ApiError::Unauthorized);
@@ -1254,11 +1473,247 @@ fn dispatch_command(
                 s.settings.confirmed_push_enabled = actual;
                 s.settings.push_pending = false;
                 s.settings.push_feedback = Some((
-                    "Manage GoodMorning notifications in Android system settings.".to_string(),
+                    gm_app::tr_or(
+                        s.locale,
+                        "Manage GoodMorning notifications in Android system settings.",
+                        "请在 Android 系统设置中管理 GoodMorning 通知。",
+                    ),
                     false,
                 ));
                 true
             });
+        }
+        AppCommand::FetchSettingsOverview => {
+            match block_on_immediate(client.get_avatar_settings()) {
+                Ok(resp) => {
+                    let avatars = resp.avatars.clone();
+                    handle.update_if(move |s, _| {
+                        s.apply_avatar_overview(resp);
+                        true
+                    });
+                    sync_custom_avatar_images(client, handle, shared, &avatars);
+                }
+                Err(err) => {
+                    report_global_error(handle, err);
+                    handle.update_if(|s, _| {
+                        s.settings.loading_overview = false;
+                        true
+                    });
+                }
+            }
+            let hosted = shared.lock().unwrap_or_else(|p| p.into_inner()).hosted;
+            if hosted {
+                match block_on_immediate(client.get_push_overview()) {
+                    Ok(resp) => {
+                        handle.update_if(move |s, _| {
+                            s.apply_push_overview(resp);
+                            true
+                        });
+                    }
+                    Err(err) => report_global_error(handle, err),
+                }
+            }
+        }
+        AppCommand::SelectAvatar(id) => match block_on_immediate(client.select_avatar(&id)) {
+            Ok(resp) => {
+                handle.update_if(move |s, _| {
+                    s.apply_avatar_saved(resp.avatar);
+                    true
+                });
+                refresh_widgets_via_sync();
+            }
+            Err(err) => {
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    let msg = gm_app::tr(s.locale, "Avatar could not be saved. Try again.");
+                    s.apply_avatar_failed(msg);
+                    true
+                });
+            }
+        },
+        AppCommand::PickAvatarUpload { variant } => {
+            jni_bridge::open_avatar_picker(variant.as_str());
+        }
+        AppCommand::SavePushSettings { target, settings } => {
+            match block_on_immediate(client.save_push_settings(&target, &settings)) {
+                Ok(resp) => {
+                    handle.update_if(move |s, _| {
+                        s.apply_push_settings_saved(&target, resp.settings);
+                        true
+                    });
+                }
+                Err(err) => {
+                    let raw_msg = match &err {
+                        ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                            Some(message.clone())
+                        }
+                        _ => None,
+                    };
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        let localized = match raw_msg {
+                            Some(ref m) => gm_app::tr(s.locale, m),
+                            None => gm_app::tr(
+                                s.locale,
+                                "Notification settings could not be saved. Try again.",
+                            ),
+                        };
+                        s.apply_push_settings_failed(localized);
+                        true
+                    });
+                }
+            }
+        }
+        AppCommand::RemovePushDevice { target, .. } => {
+            let res = match &target {
+                PushTarget::Device(id) => {
+                    block_on_immediate(client.remove_push_device(id)).map(|_| ())
+                }
+                PushTarget::Link(id) => {
+                    let disabled = block_on_immediate(client.get_push_overview())
+                        .ok()
+                        .and_then(|ov| ov.links.into_iter().find(|l| l.id == *id))
+                        .map(|l| l.settings.with_all_disabled())
+                        .unwrap_or_else(|| PushNotificationSettings::default().with_all_disabled());
+                    block_on_immediate(client.save_push_settings(&target, &disabled)).map(|_| ())
+                }
+            };
+            match res {
+                Ok(()) => match block_on_immediate(client.get_push_overview()) {
+                    Ok(ov) => {
+                        handle.update_if(move |s, _| {
+                            s.apply_push_overview(ov);
+                            s.apply_push_device_removed(None);
+                            true
+                        });
+                    }
+                    Err(err) => {
+                        report_global_error(handle, err);
+                        handle.update_if(move |s, _| {
+                            s.apply_push_device_removed(None);
+                            true
+                        });
+                    }
+                },
+                Err(err) => {
+                    let raw_msg = match &err {
+                        ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                            Some(message.clone())
+                        }
+                        _ => None,
+                    };
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        let localized = match raw_msg {
+                            Some(ref m) => gm_app::tr(s.locale, m),
+                            None => gm_app::tr(
+                                s.locale,
+                                "Notification settings could not be saved. Try again.",
+                            ),
+                        };
+                        s.apply_push_device_remove_failed(localized);
+                        true
+                    });
+                }
+            }
+        }
+        AppCommand::LinkPhone { code } => match block_on_immediate(client.link_phone(&code)) {
+            Ok(resp) => {
+                let initial_count = resp.links.len();
+                {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.post_link_initial_count = initial_count;
+                    s.post_link_poll_remaining = 8;
+                    s.next_link_poll_at = Some(Instant::now() + Duration::from_secs(3));
+                }
+                handle.update_if(move |s, _| {
+                    s.apply_phone_linked(resp);
+                    true
+                });
+            }
+            Err(err) => {
+                let raw_msg = match &err {
+                    ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                        Some(message.clone())
+                    }
+                    _ => None,
+                };
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    let localized = match raw_msg {
+                        Some(ref m) => gm_app::tr(s.locale, m),
+                        None => gm_app::tr(
+                            s.locale,
+                            "Phone request could not be read. Update the app or try again.",
+                        ),
+                    };
+                    s.apply_phone_link_failed(localized);
+                    true
+                });
+            }
+        },
+        AppCommand::UnlinkPhone { id } => match block_on_immediate(client.unlink_phone(&id)) {
+            Ok(resp) => {
+                let overview = block_on_immediate(client.get_push_overview()).ok();
+                handle.update_if(move |s, _| {
+                    s.apply_phone_unlinked(resp.links);
+                    if let Some(ov) = overview {
+                        s.apply_push_overview(ov);
+                    }
+                    true
+                });
+            }
+            Err(err) => {
+                let raw_msg = match &err {
+                    ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                        Some(message.clone())
+                    }
+                    _ => None,
+                };
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    let localized = match raw_msg {
+                        Some(ref m) => gm_app::tr(s.locale, m),
+                        None => gm_app::tr(
+                            s.locale,
+                            "Phone request could not be read. Update the app or try again.",
+                        ),
+                    };
+                    s.apply_phone_unlink_failed(localized);
+                    true
+                });
+            }
+        },
+        AppCommand::SaveWidgetTheme { link_id, theme } => {
+            match block_on_immediate(client.save_widget_theme(&link_id, theme)) {
+                Ok(resp) => {
+                    handle.update_if(move |s, _| {
+                        s.apply_widget_theme_saved(resp.theme);
+                        true
+                    });
+                    // Trigger Sync.inBackground immediately so home-screen widgets pick up the new theme!
+                    refresh_widgets_via_sync();
+                }
+                Err(err) => {
+                    let raw_msg = match &err {
+                        ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                            Some(message.clone())
+                        }
+                        _ => None,
+                    };
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        let localized = match raw_msg {
+                            Some(ref m) => gm_app::tr(s.locale, m),
+                            None => {
+                                gm_app::tr(s.locale, "Widget theme could not be saved. Try again.")
+                            }
+                        };
+                        s.apply_widget_theme_failed(localized);
+                        true
+                    });
+                }
+            }
         }
         AppCommand::Briefing(action) => dispatch_briefing_action(client, handle, shared, action),
         AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, action),

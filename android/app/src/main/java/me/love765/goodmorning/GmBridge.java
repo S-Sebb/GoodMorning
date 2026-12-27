@@ -80,14 +80,19 @@ final class GmBridge {
         nativeOnAuthComplete(sessionCookie);
     }
 
-    static void onResumed(boolean notificationsEnabled) {
+    static void onResumed(boolean notificationsEnabled, String deviceId) {
         if (!loaded) return;
-        nativeOnResumed(notificationsEnabled);
+        nativeOnResumed(notificationsEnabled, deviceId != null ? deviceId : "");
     }
 
     static void onAttachmentPicked(String name, String mime, byte[] bytes) {
         if (!loaded) return;
         nativeOnAttachmentPicked(name, mime, bytes);
+    }
+
+    static void onAvatarPicked(String variant, byte[] bytes, String errorCode) {
+        if (!loaded) return;
+        nativeOnAvatarPicked(variant, bytes, errorCode != null ? errorCode : "");
     }
 
     // --- Java -> Rust JNI entry points ---
@@ -105,9 +110,11 @@ final class GmBridge {
 
     private static native void nativeOnAuthComplete(String sessionCookie);
 
-    private static native void nativeOnResumed(boolean notificationsEnabled);
+    private static native void nativeOnResumed(boolean notificationsEnabled, String deviceId);
 
     private static native void nativeOnAttachmentPicked(String name, String mime, byte[] bytes);
+
+    private static native void nativeOnAvatarPicked(String variant, byte[] bytes, String errorCode);
 
     // --- Rust -> Java JNI callbacks (invoked from gm_android background worker or UI thread) ---
 
@@ -186,6 +193,14 @@ final class GmBridge {
             WebActivity activity = activeActivity;
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
             activity.launchAttachmentPicker();
+        });
+    }
+
+    static void openAvatarPicker(String variant) {
+        MAIN.post(() -> {
+            WebActivity activity = activeActivity;
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            activity.launchAvatarPicker(variant);
         });
     }
 

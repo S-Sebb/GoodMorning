@@ -12,6 +12,7 @@ use gm_core::briefing::OfflineSnapshotResponse;
 use gm_core::client::{ApiError, HttpResponse, is_json_content_type, parse_json_response};
 use gm_core::format::{TemperatureUnit, validate_same_origin_api_path};
 use gm_core::schedule::ScheduleMode;
+use gm_core::secondary::AvatarUploadVariant;
 use js_sys::futures::JsFuture;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::closure::Closure;
@@ -465,6 +466,94 @@ pub async fn is_push_subscribed() -> bool {
         .ok()
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
+}
+
+/// Computes the 16-hex SHA-256 device id for THIS browser's active `PushSubscription`, if any.
+pub async fn current_push_device_id() -> Option<String> {
+    let ret = call_bridge_method("currentPushDeviceId", &[])?;
+    let promise = ret.dyn_into::<js_sys::Promise>().ok()?;
+    JsFuture::from(promise)
+        .await
+        .ok()
+        .and_then(|v| v.as_string())
+        .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Extracts `GoodMorningLink/<16-hex>` from `navigator.userAgent` when running inside the linked
+/// GoodMorning app WebView.
+pub fn read_user_agent_link_id() -> Option<String> {
+    let ua = web_sys::window()?.navigator().user_agent().ok()?;
+    let marker = "GoodMorningLink/";
+    let idx = ua.find(marker)?;
+    let rest = &ua[idx + marker.len()..];
+    if rest.len() < 16 {
+        return None;
+    }
+    let candidate = &rest[..16];
+    if candidate
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
+/// Opens the hidden avatar image picker (`image/png,image/jpeg,image/webp`) for `variant`.
+pub fn trigger_avatar_picker(variant: AvatarUploadVariant) {
+    let _ = call_bridge_method(
+        "triggerAvatarPicker",
+        &[JsValue::from_str(variant.as_str())],
+    );
+}
+
+/// Removes any `?link=` query parameter from `window.location` via `history.replaceState` after
+/// capturing it into Settings → Phones (matching `assets/web/app.js`).
+pub fn strip_link_query_param() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let loc = window.location();
+    let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+    let search = loc.search().unwrap_or_default();
+    let hash = loc.hash().unwrap_or_default();
+    let raw_query = search.strip_prefix('?').unwrap_or(&search);
+    if raw_query.is_empty() {
+        return;
+    }
+    let mut removed = false;
+    let kept: Vec<&str> = raw_query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            if key == "link" {
+                removed = true;
+                false
+            } else {
+                !pair.is_empty()
+            }
+        })
+        .collect();
+    if !removed {
+        return;
+    }
+    let next = if kept.is_empty() {
+        format!("{pathname}{hash}")
+    } else {
+        format!("{pathname}?{}{hash}", kept.join("&"))
+    };
+    if let Ok(history) = js_sys::Reflect::get(&window, &JsValue::from_str("history"))
+        && let Ok(replace_fn) = js_sys::Reflect::get(&history, &JsValue::from_str("replaceState"))
+        && let Ok(func) = replace_fn.dyn_into::<js_sys::Function>()
+    {
+        let _ = func.call3(
+            &history,
+            &JsValue::NULL,
+            &JsValue::from_str(""),
+            &JsValue::from_str(&next),
+        );
+    }
 }
 
 /// Opens the hidden `<input id="gm-file-input" type="file">` picker in the host shell.

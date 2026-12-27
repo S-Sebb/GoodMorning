@@ -705,19 +705,62 @@ fn more_dots_icon(color: Color, is_pixel: bool) -> El {
         .child(el().size(3.5, 3.5).fill(color).radius(r))
 }
 
+/// Crisp drawn gear icon for the top-right Settings button (vector SVG in Soft mode matching
+/// `language.py`'s `GEAR` silhouette, crisp pixel gear in Pixel mode).
+fn settings_gear_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(14)
+                .view_box(16.0, 16.0)
+                // Top / bottom / left / right teeth
+                .rect([6.0, 1.0, 4.0, 2.0], color)
+                .rect([6.0, 13.0, 4.0, 2.0], color)
+                .rect([1.0, 6.0, 2.0, 4.0], color)
+                .rect([13.0, 6.0, 2.0, 4.0], color)
+                // Diagonal teeth
+                .rect([3.0, 3.0, 2.0, 2.0], color)
+                .rect([11.0, 3.0, 2.0, 2.0], color)
+                .rect([3.0, 11.0, 2.0, 2.0], color)
+                .rect([11.0, 11.0, 2.0, 2.0], color)
+                // Gear ring (4 sides around center hole)
+                .rect([5.0, 3.0, 6.0, 2.0], color)
+                .rect([5.0, 11.0, 6.0, 2.0], color)
+                .rect([3.0, 5.0, 2.0, 6.0], color)
+                .rect([11.0, 5.0, 2.0, 6.0], color)
+        } else {
+            Shape::with_capacity(3)
+                .view_box(24.0, 24.0)
+                .stroke_svg(
+                    "M9.3 5.3 L10.1 2.7 H13.9 L14.7 5.3 L17.2 4.0 L19.9 6.7 L18.6 9.2 L21.2 10.0 V13.8 L18.6 14.6 L19.9 17.1 L17.2 19.8 L14.7 18.5 L13.9 21.1 H10.1 L9.3 18.5 L6.8 19.8 L4.1 17.1 L5.4 14.6 L2.8 13.8 V10.0 L5.4 9.2 L4.1 6.7 L6.8 4.0 Z",
+                    1.7,
+                    rune::LineCap::Round,
+                    color,
+                )
+                .stroke_svg(
+                    "M12 9 A3 3 0 1 0 12 15 A3 3 0 1 0 12 9 Z",
+                    1.7,
+                    rune::LineCap::Round,
+                    color,
+                )
+        }
+    })
+    .a11y_hidden()
+    .size(16.0, 16.0)
+}
+
 fn render_settings_pill(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
-    assets: Option<&AssetRegistry>,
+    _assets: Option<&AssetRegistry>,
     is_phone: bool,
     reduced_motion: bool,
 ) -> El {
     let label = tr_or(locale, "Settings", "设置");
-    let mut content = row().items_center().gap(6.0);
-    if let Some(reg) = assets {
-        content = content.child(assets::desk_icon_el(reg, DeskIcon::Appearance, 17.0));
-    }
+    let mut content = row()
+        .items_center()
+        .gap(6.0)
+        .child(settings_gear_icon(theme.ink, theme.is_pixel()));
     if !is_phone {
         content = content
             .child(
@@ -727,15 +770,16 @@ fn render_settings_pill(
             )
             .child(disclosure_chevron(true, theme));
     }
-    utility_pill_frame(
+    let pill = utility_pill_frame(
         "top-settings-btn",
         label,
         theme,
-        if is_phone { 40.0 } else { 32.0 },
+        if is_phone { 44.0 } else { 32.0 },
         reduced_motion,
         content,
         |s| s.open_settings(),
-    )
+    );
+    if is_phone { pill.min_w(44.0) } else { pill }
 }
 
 fn render_whats_new_pill(
@@ -798,6 +842,7 @@ fn nav_item_icon(
             // Distinct smiling secretary portrait in BOTH Soft and Pixel modes so Secretary
             // never shares the notebook/tasks clipboard icon with Activity or Tasks.
             PortraitAvatar::new(reg, state.secretary_avatar(), size, theme)
+                .custom_image(state.active_custom_avatar_profile())
                 .ring(theme.line)
                 .build()
                 .a11y_hidden()
@@ -1397,7 +1442,13 @@ fn render_initialize_view(
 
     let mut hero = col().w_full().min_w(0.0).items_center().gap(16.0);
 
-    if let Some(reg) = assets
+    if let Some(custom_scene) = state.active_custom_desk_image(theme.is_night) {
+        let sz = if is_phone { 128.0 } else { 156.0 };
+        let r = if theme.is_pixel() { 0.0 } else { 18.0 };
+        hero = hero.child(el().size(sz, sz).radius(r).clip_rounded(r).child(
+            assets::smooth_image_el(custom_scene.pixels(), SurfaceFit::Fit),
+        ));
+    } else if let Some(reg) = assets
         && let Some(apng) = reg.desk_apng(theme.is_night)
     {
         let sz = if is_phone { 128.0 } else { 156.0 };

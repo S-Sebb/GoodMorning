@@ -98,6 +98,15 @@ pub fn open_file_picker() {
     android_impl::call_void_0("openFilePicker");
 }
 
+/// Launches Android's `ACTION_OPEN_DOCUMENT` image picker (`image/*`) for custom secretary avatar
+/// upload (`day`, `night`, or `profile`).
+pub fn open_avatar_picker(variant: &str) {
+    #[cfg(target_os = "android")]
+    android_impl::call_void_1("openAvatarPicker", variant);
+    #[cfg(not(target_os = "android"))]
+    let _ = variant;
+}
+
 /// Switches Android system status/navigation bar icon polarity (`true` = dark icons for Day
 /// themes, `false` = crisp white icons for Night themes).
 pub fn set_light_system_bars(light: bool) {
@@ -284,18 +293,20 @@ mod android_impl {
         }
     }
 
-    /// Notifies the Rust runtime on `Activity.onResume` to refresh OS notification status and
-    /// retry immediately if offline.
+    /// Notifies the Rust runtime on `Activity.onResume` to refresh OS notification status,
+    /// linked-phone `device_id` from `Sync.cached`, and retry immediately if offline.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_me_love765_goodmorning_GmBridge_nativeOnResumed<'local>(
-        env: JNIEnv<'local>,
+        mut env: JNIEnv<'local>,
         bridge_class: JClass<'local>,
         notifications_enabled: jboolean,
+        device_id: JString<'local>,
     ) {
         if let Ok(global) = env.new_global_ref(bridge_class) {
             *bridge_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(global);
         }
-        crate::on_activity_resumed(notifications_enabled != 0);
+        let dev = read_opt_jstring(&mut env, device_id);
+        crate::on_activity_resumed(notifications_enabled != 0, dev);
     }
 
     /// Delivers a file picked through Android's `ACTION_OPEN_DOCUMENT` picker for chat upload.
@@ -320,5 +331,31 @@ mod android_impl {
         if let Ok(raw) = env.convert_byte_array(bytes) {
             crate::on_attachment_picked(filename, mime_opt, raw);
         }
+    }
+
+    /// Delivers an image picked through Android's `ACTION_OPEN_DOCUMENT` picker for custom
+    /// secretary avatar upload (`day`, `night`, or `profile`), with explicit error code
+    /// (`""` on success, `"too_large"`, or `"unreadable"`).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_me_love765_goodmorning_GmBridge_nativeOnAvatarPicked<'local>(
+        mut env: JNIEnv<'local>,
+        bridge_class: JClass<'local>,
+        variant: JString<'local>,
+        bytes: JByteArray<'local>,
+        error_code: JString<'local>,
+    ) {
+        if let Ok(global) = env.new_global_ref(bridge_class) {
+            *bridge_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(global);
+        }
+        let Some(variant_str) = read_opt_jstring(&mut env, variant) else {
+            return;
+        };
+        let err_code = read_opt_jstring(&mut env, error_code);
+        let raw = if bytes.is_null() {
+            Vec::new()
+        } else {
+            env.convert_byte_array(bytes).unwrap_or_default()
+        };
+        crate::on_avatar_picked(variant_str, raw, err_code);
     }
 }
