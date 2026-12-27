@@ -688,11 +688,9 @@ impl ChatPaletteTokens {
     }
 }
 
-/// Section identity hues: one per briefing section, spaced around the wheel so a section is
-/// recognizable from its color alone. Night values are lighter so stripes and icons stay vivid.
-///
-/// Use them through [`Theme::tint_fill`], [`Theme::tint_line`] and [`Theme::tint_ink`]; the raw
-/// values are for decorative bars and dots, not for text.
+/// Section identity hues: one per briefing section, spaced around the wheel. They color the icon
+/// tile in a section header and nothing else; cards, pills, banners and rail bars follow the theme
+/// palette.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SectionTintTokens {
     /// Sunlit gold.
@@ -1799,8 +1797,7 @@ impl Theme {
         self.tint_mix(self.surface, tint, 0.40, 0.42)
     }
 
-    /// Quiet breath of a section tint over a large nested area (`base` is usually `surface` or
-    /// `surface_elevated`): day banners, finished task cards.
+    /// Quiet breath of a section tint over `base` (usually `surface`), for section icon tiles.
     pub fn tint_wash(&self, base: Color, tint: Color) -> Color {
         // Like `tint_fill`, pale tints get less so `muted` text stays readable at Night.
         [0.075, 0.055]
@@ -1848,18 +1845,16 @@ impl Theme {
     /// Opaque stroke color for an open task ring (`TaskMarkerStatus::Open`), softened toward the
     /// card surface only as far as WCAG's `3.0:1` non-text UI threshold (targeting `3.2:1`)
     /// allows on `surface`, `surface_elevated`, and `field`.
-    pub fn open_marker_stroke(&self, tint: Option<Color>) -> Color {
+    pub fn open_marker_stroke(&self) -> Color {
         const RATIO: f32 = 3.2;
         let backgrounds = [self.surface, self.surface_elevated, self.field];
-        let raw = tint.unwrap_or(self.accent);
-        let full = if tint.is_none()
-            && backgrounds
-                .iter()
-                .all(|bg| contrast_ratio(raw, *bg) >= RATIO)
+        let full = if backgrounds
+            .iter()
+            .all(|bg| contrast_ratio(self.accent, *bg) >= RATIO)
         {
-            raw
+            self.accent
         } else {
-            self.tint_ink(raw)
+            self.tint_ink(self.accent)
         };
         for step in 0..=8 {
             let mix_t = (0.60 + (step as f32) * 0.05).min(1.0);
@@ -2440,37 +2435,18 @@ mod tests {
                             t.is_night
                         );
                     }
-                    let stroke = t.open_marker_stroke(Some(tint));
-                    assert_eq!(stroke.a, 1.0, "open marker stroke must stay opaque");
-                    for (bg_name, bg) in [
-                        ("surface", t.surface),
-                        ("surface_elevated", t.surface_elevated),
-                        ("field", t.field),
-                    ] {
-                        let ratio = contrast_ratio(stroke, bg);
-                        assert!(
-                            ratio >= 3.0,
-                            "{style:?} {:?}/{:?} night={} {name} open_marker/{bg_name}: {ratio:.2}",
-                            t.day,
-                            t.night,
-                            t.is_night
-                        );
-                    }
                 }
-                let untinted = t.open_marker_stroke(None);
-                assert_eq!(
-                    untinted.a, 1.0,
-                    "untinted open marker stroke must stay opaque"
-                );
+                let stroke = t.open_marker_stroke();
+                assert_eq!(stroke.a, 1.0, "open marker stroke must stay opaque");
                 for (bg_name, bg) in [
                     ("surface", t.surface),
                     ("surface_elevated", t.surface_elevated),
                     ("field", t.field),
                 ] {
-                    let ratio = contrast_ratio(untinted, bg);
+                    let ratio = contrast_ratio(stroke, bg);
                     assert!(
                         ratio >= 3.0,
-                        "{style:?} {:?}/{:?} night={} untinted open_marker/{bg_name}: {ratio:.2}",
+                        "{style:?} {:?}/{:?} night={} open_marker/{bg_name}: {ratio:.2}",
                         t.day,
                         t.night,
                         t.is_night

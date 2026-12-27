@@ -22,8 +22,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side,
-    Tx, canvas_with, col, el, row, spacer, text,
+    Align, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side, Tx,
+    canvas_with, col, el, row, spacer, text,
 };
 
 use crate::assets::{self, AssetRegistry, DeskIcon};
@@ -65,8 +65,6 @@ pub struct SectionRailItem {
     /// Relative bar length (any positive scale); lengths are clamped so short sections stay
     /// clickable.
     pub weight: f32,
-    /// Section color for the bar, number and preview; the theme accent when `None`.
-    pub tint: Option<Color>,
 }
 
 impl SectionRailItem {
@@ -81,7 +79,6 @@ impl SectionRailItem {
             excerpt: String::new(),
             icon: None,
             weight: 1.0,
-            tint: None,
         }
     }
 
@@ -103,15 +100,6 @@ impl SectionRailItem {
     pub fn weight(mut self, weight: f32) -> Self {
         self.weight = weight;
         self
-    }
-
-    pub fn tint(mut self, tint: Color) -> Self {
-        self.tint = Some(tint);
-        self
-    }
-
-    fn color(&self, t: &Theme) -> Color {
-        self.tint.map_or(t.accent, |tint| t.tint_ink(tint))
     }
 }
 
@@ -657,7 +645,7 @@ impl<'a> SectionScrollRail<'a> {
     ) -> El {
         let t = self.theme;
         let pixel = t.is_pixel();
-        let accent = item.color(t);
+        let accent = t.accent;
         let bar_h = (h - 2.0 * BAR_V_INSET).max(2.0);
         let bar = |suffix: &str| {
             let bar = el()
@@ -749,7 +737,7 @@ impl<'a> SectionScrollRail<'a> {
     ) -> El {
         let t = self.theme;
         let l = self.locale;
-        let accent = item.color(t);
+        let accent = t.accent;
         let mut heading = row().w_full().items_center().gap(10.0);
         if let (Some(icon), Some(reg)) = (item.icon, self.assets) {
             heading = heading.child(assets::desk_icon_el(reg, icon, 26.0));

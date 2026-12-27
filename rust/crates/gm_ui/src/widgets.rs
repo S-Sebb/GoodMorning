@@ -13,13 +13,13 @@ use std::rc::Rc;
 use rune::a11y::Action as A11yAction;
 use rune::{
     Color, Cursor, Drag, El, FocusGroupAxis, Image, ImageFilter, LineCap, Live, LiveRegion,
-    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, ShapeGradient, SurfaceFit, TextEdit,
-    Tx, canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
+    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, SurfaceFit, TextEdit, Tx,
+    canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
 };
 
 use crate::assets::{self, AssetRegistry, SceneArt, SecretaryAvatar};
 use crate::motion::{self, SlideDirection};
-use crate::theme::{Locale, SceneKind, StyleKind, Theme, rgb_hex, rgba_hex};
+use crate::theme::{Locale, SceneKind, StyleKind, Theme, contrast_ratio, rgb_hex, rgba_hex};
 
 // ---------------------------------------------------------------------------
 // Core Pixel Notched Frame Primitives (SebChat-caliber)
@@ -1230,54 +1230,6 @@ impl<'a> Badge<'a> {
 // SurfaceCard & BentoCard
 // ---------------------------------------------------------------------------
 
-/// Stripe height of [`SurfaceCard::accent_tint`].
-const ACCENT_STRIPE_H: f32 = 4.0;
-/// How far down the card its header wash reaches.
-const ACCENT_WASH_H: f32 = 116.0;
-
-/// Paint layer of [`SurfaceCard::accent_tint`]. It draws the card's own corner curve instead of
-/// clipping the card, which would also cut off the card's shadow.
-fn card_accent_tint(t: &Theme, tint: Color) -> El {
-    let strength = if t.is_night { 0.13 } else { 0.15 };
-    let layer = if t.is_pixel() {
-        // Inside the notched outline; three flat steps instead of a gradient.
-        canvas_with(move |[w, h], _| {
-            let step = (ACCENT_WASH_H / 3.0).min(h / 3.0);
-            let mut s = Shape::with_capacity(4);
-            for (i, k) in [1.0, 0.6, 0.28].into_iter().enumerate() {
-                s = s.rect([0.0, step * i as f32, w, step], tint.alpha(strength * k));
-            }
-            s.rect([0.0, 0.0, w, ACCENT_STRIPE_H], tint)
-        })
-    } else {
-        let r = t.card_radius;
-        canvas_with(move |[w, h], _| {
-            // Where the corner arc crosses the stripe's lower edge.
-            let x = r - (r * r - (r - ACCENT_STRIPE_H).powi(2)).max(0.0).sqrt();
-            let wash_h = ACCENT_WASH_H.min(h);
-            Shape::with_capacity(2)
-                .rounded_rect_corners_gradient(
-                    [0.0, 0.0, w, wash_h],
-                    [r, r, 0.0, 0.0],
-                    ShapeGradient::vertical(tint.alpha(strength), tint.alpha(0.0)),
-                )
-                .fill_svg(
-                    &format!(
-                        "M{x} {ACCENT_STRIPE_H}A{r} {r} 0 0 1 {r} 0H{}A{r} {r} 0 0 1 {} {ACCENT_STRIPE_H}Z",
-                        w - r,
-                        w - x,
-                    ),
-                    tint,
-                )
-        })
-    };
-    let inset = Some(t.pixel_unit);
-    layer
-        .key("card-accent-tint")
-        .a11y_hidden()
-        .pin(inset, inset, inset, inset)
-}
-
 /// Base surface container automatically switching between Soft rounded card and Pixel notched
 /// 3D-beveled frame while preserving sibling identity across live Soft ↔ Pixel switches.
 pub struct SurfaceCard<'a> {
@@ -1289,7 +1241,6 @@ pub struct SurfaceCard<'a> {
     pub shadow: bool,
     pub stretch: bool,
     pub accent_bar: Option<Color>,
-    pub accent_tint: Option<Color>,
 }
 
 impl<'a> SurfaceCard<'a> {
@@ -1303,7 +1254,6 @@ impl<'a> SurfaceCard<'a> {
             shadow: true,
             stretch: false,
             accent_bar: None,
-            accent_tint: None,
         }
     }
 
@@ -1343,13 +1293,6 @@ impl<'a> SurfaceCard<'a> {
 
     pub fn accent_bar(mut self, color: Color) -> Self {
         self.accent_bar = Some(color);
-        self
-    }
-
-    /// Section color coding: a stripe along the card's top edge, following its corners, over a wash
-    /// of the same tint that fades out behind the header.
-    pub fn accent_tint(mut self, tint: Color) -> Self {
-        self.accent_tint = Some(tint);
         self
     }
 
@@ -1394,10 +1337,6 @@ impl<'a> SurfaceCard<'a> {
             ),
         };
 
-        if let Some(tint) = self.accent_tint {
-            card = card.child(card_accent_tint(t, tint));
-        }
-
         if let Some(bar_color) = self.accent_bar {
             let (left_inset, v_inset, bar_w, bar_r) = if t.is_pixel() {
                 (t.pixel_unit * 2.0, t.pixel_unit * 2.0, 4.0, 0.0)
@@ -1438,7 +1377,6 @@ pub struct BentoCard<'a> {
     pub eyebrow: Option<&'a str>,
     pub badge: Option<(&'a str, BadgeTone)>,
     pub accent_bar: Option<Color>,
-    pub accent_tint: Option<Color>,
     pub padding: f32,
     pub gap: f32,
     pub stretch: bool,
@@ -1454,7 +1392,6 @@ impl<'a> BentoCard<'a> {
             eyebrow: None,
             badge: None,
             accent_bar: None,
-            accent_tint: None,
             padding: 16.0,
             gap: 12.0,
             stretch: false,
@@ -1480,12 +1417,6 @@ impl<'a> BentoCard<'a> {
 
     pub fn accent_bar(mut self, color: Color) -> Self {
         self.accent_bar = Some(color);
-        self
-    }
-
-    /// See [`SurfaceCard::accent_tint`].
-    pub fn accent_tint(mut self, tint: Color) -> Self {
-        self.accent_tint = Some(tint);
         self
     }
 
@@ -1517,9 +1448,6 @@ impl<'a> BentoCard<'a> {
         }
         if let Some(bar) = self.accent_bar {
             sc = sc.accent_bar(bar);
-        }
-        if let Some(tint) = self.accent_tint {
-            sc = sc.accent_tint(tint);
         }
 
         let mut heading_col = col().gap(2.0).grow(1.0).min_w(0.0);
@@ -3283,10 +3211,10 @@ pub fn scene_backdrop(theme: &Theme, assets: Option<&AssetRegistry>) -> El {
 }
 
 /// Drawn cozy celestial hero emblem matching `morning-mobile.png` & `evening.png`:
-/// - Day (`!is_night`): luminous warm sun peeking behind fluffy cream clouds with twinkling
-///   golden sparkles (or crisp blocky pixel sun + pixel cloud in Pixel style).
-/// - Night (`is_night`): luminous pearlescent crescent moon with twinkling golden stars (or crisp
-///   stepped pixel crescent moon in Pixel style).
+/// - Day (`!is_night`): pixel sun with a pixel cloud and golden sparkles.
+/// - Night (`is_night`): stepped pixel crescent moon with golden sparkles.
+///
+/// Soft and Pixel styles share the same pixel sprites, drawn in whole device pixels.
 pub struct HeroSkyEmblem<'a> {
     pub theme: &'a Theme,
     pub is_night: bool,
@@ -3312,21 +3240,17 @@ impl<'a> HeroSkyEmblem<'a> {
 
     pub fn build(self) -> El {
         let is_night = self.is_night;
-        let is_pixel = self.theme.is_pixel();
-        let arc_color = self.theme.muted.alpha(0.28);
         let warm_spark = if is_night {
             rgb_hex(0xD8BD8B)
         } else {
             rgb_hex(0xD9A85A)
         };
 
-        canvas_with(move |_, _| {
-            let s = Shape::with_capacity(48).view_box(200.0, 145.0);
-            match (is_pixel, is_night) {
-                (true, false) => pixel_sun(s, warm_spark),
-                (true, true) => pixel_moon(s, warm_spark),
-                (false, false) => soft_sun(s, arc_color, warm_spark),
-                (false, true) => soft_moon(s, arc_color, warm_spark),
+        canvas_with(move |size, scale| {
+            if is_night {
+                pixel_moon(size, scale, warm_spark)
+            } else {
+                pixel_sun(size, scale, warm_spark)
             }
         })
         .key(if is_night {
@@ -3339,287 +3263,134 @@ impl<'a> HeroSkyEmblem<'a> {
     }
 }
 
-// The emblems share one geometry in a 200 x 145 view box: body, halo and orbit are all centered on
-// (100, 70), and the larger stars sit on the orbit.
-
-/// Orbit of radius 62 around (100, 70), open at the bottom.
-const SKY_ORBIT: &str = "M43.8 96.2A62 62 0 1 1 156.2 96.2";
-
-fn centered_disc(s: Shape, r: f32, color: Color) -> Shape {
-    s.rounded_rect([100.0 - r, 70.0 - r, r * 2.0, r * 2.0], r, color)
+/// Cell grid shared by everything in one sky emblem. Coordinates are in cells from the center of a
+/// `SUN_CELLS` or `MOON_CELLS` wide body, so body, halo and sparkles stay concentric.
+struct SkyGrid {
+    center: [f32; 2],
+    /// Side of one cell in points: always a whole number of device pixels.
+    cell: f32,
+    /// Half the body width in cells. Its fraction (`.5` for an odd body) is where cell edges lie.
+    half: f32,
 }
 
-/// Four-pointed twinkle star.
-fn twinkle(s: Shape, x: f32, y: f32, r: f32, color: Color) -> Shape {
-    let q = r * 0.16;
-    s.fill_svg(
-        &format!(
-            "M{x} {}Q{} {} {} {y}Q{} {} {x} {}Q{} {} {} {y}Q{} {} {x} {}Z",
-            y - r,
-            x + q,
-            y - q,
-            x + r,
-            x + q,
-            y + q,
-            y + r,
-            x - q,
-            y + q,
-            x - r,
-            x - q,
-            y - q,
-            y - r,
-        ),
-        color,
-    )
-}
+const SUN_CELLS: usize = 13;
+const MOON_CELLS: usize = 16;
 
-fn sky_stars(s: Shape, spark: Color) -> Shape {
-    let s = twinkle(s, 148.0, 30.6, 8.0, spark);
-    let s = twinkle(s, 51.0, 31.6, 5.5, spark);
-    let s = twinkle(s, 163.0, 60.0, 3.2, spark.alpha(0.85));
-    s.rounded_rect([32.0, 58.0, 2.6, 2.6], 1.3, spark.alpha(0.7))
-        .rounded_rect([132.0, 14.0, 2.4, 2.4], 1.2, spark.alpha(0.7))
-}
-
-/// Sun disc of radius 44 around (100, 70), the same presence as [`soft_moon`].
-fn soft_sun(s: Shape, arc: Color, spark: Color) -> Shape {
-    let glow = rgb_hex(0xFFD272);
-    let s = s
-        .stroke_svg(SKY_ORBIT, 1.2, LineCap::Round, arc)
-        .rounded_rect_gradient(
-            [30.0, 0.0, 140.0, 140.0],
-            70.0,
-            ShapeGradient::radial(
-                [100.0, 70.0],
-                70.0,
-                [
-                    (0.0, glow.alpha(0.62)),
-                    (0.62, glow.alpha(0.62)),
-                    (0.80, glow.alpha(0.24)),
-                    (1.0, glow.alpha(0.0)),
-                ],
-            ),
-        )
-        .rounded_rect_gradient(
-            [56.0, 26.0, 88.0, 88.0],
-            44.0,
-            ShapeGradient::radial(
-                [86.0, 53.0],
-                66.0,
-                [
-                    (0.0, rgb_hex(0xFFF4CC)),
-                    (0.45, rgb_hex(0xFBD983)),
-                    (1.0, rgb_hex(0xEFAC55)),
-                ],
-            ),
-        )
-        // Fluffy cloud tucked under the sun's lower left
-        .fill_svg(
-            "M36 128c0-9 7-15 16-15 3-10 12-16 22-16 10 0 18 6 21 14 3-2 6-3 9-3 9 0 16 7 17 15 7 1 12 5 12 5H36Z",
-            rgb_hex(0xF6EAD9),
-        )
-        .fill_svg(
-            "M38 125c0-8 6-14 15-14 3-9 11-15 21-15 9 0 17 5 20 13 3-2 6-3 9-3 8 0 15 6 16 14 6 1 10 4 10 5H38Z",
-            rgb_hex(0xFFFFFF),
-        );
-    sky_stars(s, spark)
-}
-
-/// Crescent: the disc of radius 44 around (100, 70) minus one of radius 36 around (118, 57.4).
-/// Its horns reach past the disc's middle, so the lit shape spans the full disc width and height.
-fn soft_moon(s: Shape, arc: Color, spark: Color) -> Shape {
-    const CRESCENT: &str = "M100.4 26A44 44 0 1 0 141.5 84.7A36 36 0 1 1 100.4 26Z";
-    let mut s = s.stroke_svg(SKY_ORBIT, 1.2, LineCap::Round, arc);
-    let glow = rgb_hex(0xF3E6C8);
-    s = s.rounded_rect_gradient(
-        [32.0, 2.0, 136.0, 136.0],
-        68.0,
-        ShapeGradient::radial(
-            [100.0, 70.0],
-            68.0,
-            [
-                (0.0, glow.alpha(0.0)),
-                (0.62, glow.alpha(0.0)),
-                (0.64, glow.alpha(0.26)),
-                (0.80, glow.alpha(0.09)),
-                (1.0, glow.alpha(0.0)),
-            ],
-        ),
-    );
-    s = centered_disc(s, 53.0, glow.alpha(0.05));
-    // Earthshine keeps the whole disc faintly visible.
-    s = centered_disc(s, 44.0, rgb_hex(0x8C9CC8).alpha(0.20));
-    s = s.fill_svg_gradient(
-        CRESCENT,
-        ShapeGradient::linear(
-            [64.0, 95.0],
-            [118.0, 57.0],
-            [(0.0, rgb_hex(0xFFF8E6)), (1.0, rgb_hex(0xEFDDB6))],
-        ),
-    );
-    // Maria and craters. Each lies wholly between the limb and the terminator.
-    let mare = rgb_hex(0xC4A777);
-    s = s
-        .fill_svg(
-            "M66.5 77C68.5 72.6 75 72.4 79 75.4C83 78.2 84.6 84 81.4 87.4C78.2 90.8 71.4 89.6 68 86C65.6 83.4 65.2 80 66.5 77Z",
-            mare.alpha(0.42),
-        )
-        .fill_svg(
-            "M81 94.6C84.6 91.4 91 92.6 93 96.6C94.8 100.4 91.8 104.4 87.4 104.2C82.6 104 78 97.6 81 94.6Z",
-            mare.alpha(0.36),
-        );
-    for (x, y, r) in [
-        (69.5, 61.5, 5.0),
-        (79.5, 44.5, 3.4),
-        (105.5, 104.5, 4.0),
-        (121.5, 100.0, 2.6),
-        (75.0, 80.0, 2.4),
-    ] {
-        // A shaded bowl with its floor nudged toward the light leaves a crisp shadowed wall.
-        s = s
-            .rounded_rect([x - r, y - r, r * 2.0, r * 2.0], r, mare.alpha(0.62))
-            .rounded_rect(
-                [x - r * 0.95, y - r * 0.55, r * 1.5, r * 1.5],
-                r * 0.75,
-                rgb_hex(0xEBD9B2).alpha(0.85),
-            );
-    }
-    s = s
-        // Terminator: shade that hugs the inner curve and fades into the lit side.
-        .fill_svg_gradient(
-            CRESCENT,
-            ShapeGradient::radial(
-                [118.0, 57.4],
-                52.0,
-                [
-                    (0.0, rgb_hex(0x8E7448).alpha(0.55)),
-                    (0.69, rgb_hex(0x8E7448).alpha(0.55)),
-                    (0.80, rgb_hex(0x8E7448).alpha(0.20)),
-                    (1.0, rgb_hex(0x8E7448).alpha(0.0)),
-                ],
-            ),
-        )
-        // Luminous limb, tapering to nothing at both horns
-        .fill_svg(
-            "M100.4 26A44 44 0 1 0 141.5 84.7A43.4 43.4 0 1 1 100.4 26Z",
-            rgb_hex(0xFFFEF6),
-        );
-    sky_stars(s, spark)
-}
-
-/// Side of one pixel-art cell in the emblems' view box.
-const SPRITE_CELL: f32 = 5.5;
-
-/// Paints rows of one-byte cells from `origin`; `color` maps a byte to its fill.
-fn pixel_sprite(
-    mut s: Shape,
-    sprite: &[&str],
-    origin: [f32; 2],
-    color: impl Fn(u8) -> Option<Color>,
-) -> Shape {
-    const CELL: f32 = SPRITE_CELL;
-    let cell = |x: usize, y: usize| sprite.get(y).and_then(|r| r.as_bytes().get(x)).copied();
-    for (y, line) in sprite.iter().enumerate() {
-        for (x, c) in line.bytes().enumerate() {
-            let Some(fill) = color(c) else { continue };
-            let (px, py) = (origin[0] + x as f32 * CELL, origin[1] + y as f32 * CELL);
-            // Bleed under the neighbors painted next, so fractional scales show no seams.
-            let bleed = |n: Option<u8>| {
-                if n.is_some_and(|n| n != b' ') {
-                    0.6
-                } else {
-                    0.0
-                }
-            };
-            s = s
-                .rect([px, py, CELL + bleed(cell(x + 1, y)), CELL], fill)
-                .rect([px, py, CELL, CELL + bleed(cell(x, y + 1))], fill);
+impl SkyGrid {
+    fn new([w, h]: [f32; 2], scale: f32, body_cells: usize) -> Self {
+        let snap = |v: f32| (v * scale).round() / scale;
+        let cell = snap((w / 36.4).min(h / 26.4)).max(1.0 / scale);
+        let half = body_cells as f32 * 0.5;
+        let center = |len: f32| snap(len * 0.5 - half * cell) + half * cell;
+        Self {
+            center: [center(w), center(h)],
+            cell,
+            half,
         }
     }
-    s
-}
 
-/// Two flat stepped halo rings around (100, 70), built from sprite cells.
-fn pixel_halo(mut s: Shape, color: Color) -> Shape {
-    for radius in [10.3_f32, 9.2] {
-        for row in -11..11 {
-            let dy = row as f32 + 0.5;
-            let half = (radius * radius - dy * dy).max(0.0).sqrt().round() * SPRITE_CELL;
-            if half > 0.0 {
-                s = s.rect(
-                    [
-                        100.0 - half,
-                        70.0 + row as f32 * SPRITE_CELL,
-                        half * 2.0,
-                        SPRITE_CELL,
-                    ],
-                    color,
-                );
+    fn rect(&self, s: Shape, [x, y, w, h]: [f32; 4], color: Color) -> Shape {
+        let ([cx, cy], c) = (self.center, self.cell);
+        s.rect([cx + x * c, cy + y * c, w * c, h * c], color)
+    }
+
+    /// Paints rows of one-byte cells from `origin`; `color` maps a byte to its fill.
+    fn sprite(
+        &self,
+        mut s: Shape,
+        rows: &[&str],
+        [ox, oy]: [f32; 2],
+        color: impl Fn(u8) -> Option<Color>,
+    ) -> Shape {
+        for (y, line) in rows.iter().enumerate() {
+            let mut x = 0;
+            for run in line.as_bytes().chunk_by(|a, b| a == b) {
+                if let Some(fill) = color(run[0]) {
+                    let rect = [ox + x as f32, oy + y as f32, run.len() as f32, 1.0];
+                    s = self.rect(s, rect, fill);
+                }
+                x += run.len();
             }
         }
+        s
     }
-    s
+
+    /// Two flat stepped halo rings around the body.
+    fn halo(&self, mut s: Shape, color: Color) -> Shape {
+        let edge = self.half.fract();
+        for radius in [self.half + 2.3, self.half + 1.2] {
+            let rows = (radius - edge).ceil() + edge;
+            for i in 0..(rows * 2.0) as usize {
+                let y = i as f32 - rows;
+                let dy = y + 0.5;
+                let reach = (radius * radius - dy * dy).max(0.0).sqrt();
+                let half = (reach - edge).round() + edge;
+                if reach > 0.0 && half > 0.0 {
+                    s = self.rect(s, [-half, y, half * 2.0, 1.0], color);
+                }
+            }
+        }
+        s
+    }
+
+    /// Sparkles just outside the halo: one four-pointed star and two single cells.
+    fn sparkles(&self, s: Shape, color: Color) -> Shape {
+        let r = self.half;
+        let s = self.rect(s, [r + 1.0, -r - 1.0, 3.0, 1.0], color);
+        let s = self.rect(s, [r + 2.0, -r - 2.0, 1.0, 3.0], color);
+        let s = self.rect(s, [-r - 2.0, -r, 1.0, 1.0], color);
+        self.rect(s, [r + 3.0, -2.0 - r.fract(), 1.0, 1.0], color.alpha(0.8))
+    }
 }
 
-/// The sun as a 16 x 16 sprite centered on (100, 70), with a cloud on the same cell grid.
-fn pixel_sun(s: Shape, spark: Color) -> Shape {
+/// The sun, with a cloud tucked under its lower left. It has fewer cells than [`pixel_moon`]
+/// because a full disc looks heavier than a crescent of the same width.
+fn pixel_sun(size: [f32; 2], scale: f32, spark: Color) -> Shape {
     // `o` outline, `h` highlight, `m` body, `s` shade
-    const SUN: [&str; 16] = [
-        "     oooooo     ",
-        "   oohhhhmmoo   ",
-        "  ohhhhhmmmmso  ",
-        " ohhhhhmmmmmmso ",
-        " ohhhhmmmmmmmso ",
-        "ohhhhmmmmmmmmsso",
-        "ohhhmmmmmmmmmsso",
-        "ohhmmmmmmmmmmsso",
-        "ohmmmmmmmmmmmsso",
-        "ommmmmmmmmmmssso",
-        "ommmmmmmmmmmssso",
-        " ommmmmmmmmssso ",
-        " osmmmmmmmsssso ",
-        "  osssmmmsssso  ",
-        "   oossssssoo   ",
-        "     oooooo     ",
+    const SUN: [&str; SUN_CELLS] = [
+        "    ooooo    ",
+        "  oohhhmmoo  ",
+        " ohhhhmmmmso ",
+        " ohhhmmmmmso ",
+        "ohhhmmmmmmsso",
+        "ohhmmmmmmmsso",
+        "ohmmmmmmmmsso",
+        "ommmmmmmmmsso",
+        "ommmmmmmmssso",
+        " ommmmmmssso ",
+        " osmmmmsssso ",
+        "  oosssssoo  ",
+        "    ooooo    ",
     ];
     // `w` cloud, `e` its shaded underside
-    const CLOUD: [&str; 6] = [
-        "     wwww         ",
-        "    wwwwwwwww     ",
-        "  wwwwwwwwwwwww   ",
-        " wwwwwwwwwwwwwww  ",
-        "wwwwwwwwwwwwwwwwww",
-        "eeeeeeeeeeeeeeeeee",
+    const CLOUD: [&str; 5] = [
+        "   www   ww   ",
+        "  wwwwwwwwwww ",
+        " wwwwwwwwwwww ",
+        "wwwwwwwwwwwwww",
+        "eeeeeeeeeeeeee",
     ];
-    let s = pixel_halo(s, rgb_hex(0xFFD978).alpha(0.30));
-    let s = pixel_sprite(s, &SUN, [56.0, 26.0], |c| match c {
+    let grid = SkyGrid::new(size, scale, SUN_CELLS);
+    let s = grid.halo(Shape::with_capacity(160), rgb_hex(0xFFD978).alpha(0.30));
+    let s = grid.sprite(s, &SUN, [-grid.half, -grid.half], |c| match c {
         b'o' => Some(rgb_hex(0xD98F3A)),
         b'h' => Some(rgb_hex(0xFFF1BF)),
         b'm' => Some(rgb_hex(0xFAD479)),
         b's' => Some(rgb_hex(0xF2B456)),
         _ => None,
     });
-    let s = pixel_sprite(s, &CLOUD, [34.0, 97.5], |c| match c {
+    let s = grid.sprite(s, &CLOUD, [-9.5, 3.5], |c| match c {
         b'w' => Some(rgb_hex(0xFFFFFF)),
         b'e' => Some(rgb_hex(0xEFE1CE)),
         _ => None,
     });
-    pixel_stars(s, spark)
+    grid.sparkles(s, spark)
 }
 
-fn pixel_stars(s: Shape, spark: Color) -> Shape {
-    s.rect([152.0, 18.0, 4.0, 14.0], spark)
-        .rect([147.0, 23.0, 14.0, 4.0], spark)
-        .rect([42.0, 30.0, 4.0, 10.0], spark)
-        .rect([39.0, 33.0, 10.0, 4.0], spark)
-        .rect([160.0, 58.0, 4.0, 4.0], spark)
-}
-
-/// The moon as a 16 x 16 sprite of 5.5pt cells centered on (100, 70).
-fn pixel_moon(s: Shape, spark: Color) -> Shape {
+fn pixel_moon(size: [f32; 2], scale: f32, spark: Color) -> Shape {
     // `o` outline, `h` lit limb, `m` body, `s` terminator shade, `c` crater, `d` crater wall,
     // `.` unlit disc
-    const SPRITE: [&str; 16] = [
+    const MOON: [&str; MOON_CELLS] = [
         "     ooo...     ",
         "   ooms......   ",
         "  ohms........  ",
@@ -3637,7 +3408,9 @@ fn pixel_moon(s: Shape, spark: Color) -> Shape {
         "   oohhhhhhoo   ",
         "     oooooo     ",
     ];
-    let color = |c: u8| match c {
+    let grid = SkyGrid::new(size, scale, MOON_CELLS);
+    let s = grid.halo(Shape::with_capacity(160), rgb_hex(0xF2DC9B).alpha(0.06));
+    let s = grid.sprite(s, &MOON, [-grid.half, -grid.half], |c| match c {
         b'o' => Some(rgb_hex(0x8F7747)),
         b'h' => Some(rgb_hex(0xFFF8DC)),
         b'm' => Some(rgb_hex(0xF4E2AC)),
@@ -3646,10 +3419,8 @@ fn pixel_moon(s: Shape, spark: Color) -> Shape {
         b'd' => Some(rgb_hex(0xB99C61)),
         b'.' => Some(rgb_hex(0x28355A)),
         _ => None,
-    };
-    let s = pixel_halo(s, rgb_hex(0xF2DC9B).alpha(0.06));
-    let s = pixel_sprite(s, &SPRITE, [56.0, 26.0], color);
-    pixel_stars(s, spark)
+    });
+    grid.sparkles(s, spark)
 }
 
 /// Convenience helper for [`HeroSkyEmblem`].
@@ -3671,13 +3442,13 @@ pub enum SectionHeaderIcon<'a> {
     Custom(El),
 }
 
-/// Quiet metadata pill in a section's tint (`"4 open"`, `"2 done · 1 partial"`, item counts).
-pub fn tint_pill(label: &str, tint: Color, t: &Theme, locale: Locale) -> El {
-    tint_pill_inner(label, tint, t, locale, false)
+/// Quiet metadata pill in the theme accent (`"4 open"`, `"2 done · 1 partial"`, item counts).
+pub fn accent_pill(label: &str, t: &Theme, locale: Locale) -> El {
+    accent_pill_inner(label, t, locale, false)
 }
 
-fn tint_pill_inner(label: &str, tint: Color, t: &Theme, locale: Locale, wrap: bool) -> El {
-    let (fill, line) = (t.tint_fill(tint), t.tint_line(tint));
+fn accent_pill_inner(label: &str, t: &Theme, locale: Locale, wrap: bool) -> El {
+    let (fill, line) = (t.accent_wash, t.tint_line(t.accent));
     let mut base = el().px(9.0 + t.pixel_unit).py(3.0 + t.pixel_unit);
     if wrap {
         base = base.min_w(0.0);
@@ -3689,7 +3460,7 @@ fn tint_pill_inner(label: &str, tint: Color, t: &Theme, locale: Locale, wrap: bo
     };
     let mut lbl = text(label)
         .font(t.font_badge(locale))
-        .color(t.tint_ink(tint));
+        .color(t.accent_badge_ink);
     if wrap {
         lbl = lbl.wrap();
     }
@@ -3742,15 +3513,15 @@ impl<'a> EditorialSectionHeader<'a> {
         self
     }
 
-    /// Short state summary such as `"4 open"`, shown as a tinted pill: beside the index badge, or
+    /// Short state summary such as `"4 open"`, shown as an accent pill: beside the index badge, or
     /// under the title when compact.
     pub fn status(mut self, status: &'a str) -> Self {
         self.status = Some(status);
         self
     }
 
-    /// Section identity color (e.g. `theme.section_tints.weather`) for the icon tile, status pill,
-    /// index badge and rule.
+    /// Section identity color (e.g. `theme.section_tints.weather`). It colors the icon tile only;
+    /// the rest of the header follows the theme palette.
     pub fn tint(mut self, color: Color) -> Self {
         self.icon_tint = Some(color);
         self
@@ -3773,10 +3544,11 @@ impl<'a> EditorialSectionHeader<'a> {
         let t = self.theme;
         let sz = if self.compact { 28.0 } else { 34.0 };
         let base = el().key("sec-number").a11y_hidden().size(sz, sz).center();
-        let (fill, line, ink) = match self.icon_tint {
-            Some(tint) => (t.tint_fill(tint), t.tint_line(tint), t.tint_ink(tint)),
-            None if t.is_pixel() => (t.wash, t.line, t.accent_badge_ink),
-            None => (t.wash, t.accent.alpha(0.55), t.accent_badge_ink),
+        let (fill, ink) = (t.wash, t.accent_badge_ink);
+        let line = if t.is_pixel() {
+            t.line
+        } else {
+            t.accent.alpha(0.55)
         };
         let base = if t.is_pixel() {
             attach_flat_notched_frame(base, fill, line, t.pixel_unit)
@@ -3795,7 +3567,7 @@ impl<'a> EditorialSectionHeader<'a> {
             (48.0, 32.0)
         };
         let tint = self.icon_tint.unwrap_or(t.accent);
-        let (fill, line) = (t.tint_fill(tint), t.tint_line(tint));
+        let (fill, line) = (t.tint_wash(t.surface, tint), t.line);
         let base = el().key("sec-icon").a11y_hidden().size(tile, tile).center();
         let base = if t.is_pixel() {
             attach_flat_notched_frame(base, fill, line, t.pixel_unit)
@@ -3830,14 +3602,7 @@ impl<'a> EditorialSectionHeader<'a> {
 
         let pill_below = self.compact || self.status.is_some_and(|s| s.chars().count() > 22);
         let status = self.status.map(|label| {
-            tint_pill_inner(
-                label,
-                self.icon_tint.unwrap_or(t.accent),
-                t,
-                self.locale,
-                pill_below,
-            )
-            .key("sec-status-pill")
+            accent_pill_inner(label, t, self.locale, pill_below).key("sec-status-pill")
         });
         let top_pb = if pill_below && status.is_some() {
             8.0
@@ -3889,7 +3654,7 @@ impl<'a> EditorialSectionHeader<'a> {
                     .a11y_hidden()
                     .w_full()
                     .h(if t.is_pixel() { 2.0 } else { 1.0 })
-                    .fill(self.icon_tint.map_or(t.line, |tint| t.tint_line(tint))),
+                    .fill(t.line),
             );
         }
         header
@@ -4536,7 +4301,6 @@ pub enum TaskMarkerStatus {
 pub struct TaskCheckMarker<'a> {
     pub status: TaskMarkerStatus,
     pub size: f32,
-    pub tint: Option<Color>,
     pub theme: &'a Theme,
 }
 
@@ -4545,7 +4309,6 @@ impl<'a> TaskCheckMarker<'a> {
         Self {
             status,
             size: 18.0,
-            tint: None,
             theme,
         }
     }
@@ -4555,21 +4318,9 @@ impl<'a> TaskCheckMarker<'a> {
         self
     }
 
-    /// Draws the marker in a section's tint instead of the theme accent.
-    pub fn tint(mut self, tint: Color) -> Self {
-        self.tint = Some(tint);
-        self
-    }
-
     pub fn build(self) -> El {
-        let open_stroke = self.theme.open_marker_stroke(self.tint);
-        let mut t = *self.theme;
-        if let Some(tint) = self.tint {
-            t.accent = t.tint_ink(tint);
-            t.accent_ink = t.surface;
-            t.key = t.accent;
-            t.key_ink = t.surface;
-        }
+        let open_stroke = self.theme.open_marker_stroke();
+        let t = *self.theme;
         let status = self.status;
 
         canvas_with(move |_, _| {
@@ -4577,8 +4328,9 @@ impl<'a> TaskCheckMarker<'a> {
             if t.is_pixel() {
                 let frame = match status {
                     TaskMarkerStatus::Blocked => t.warm,
-                    TaskMarkerStatus::Done | TaskMarkerStatus::Partial => t.outline,
-                    TaskMarkerStatus::Open => t.outline,
+                    // Some Night outlines are near-black and vanish on the card.
+                    _ if contrast_ratio(t.outline, t.surface_elevated) < 3.0 => open_stroke,
+                    _ => t.outline,
                 };
                 // 2px crisp square pixel box
                 s = s
@@ -4593,16 +4345,16 @@ impl<'a> TaskCheckMarker<'a> {
                     TaskMarkerStatus::Partial => {
                         s = s
                             .rect([4.0, 4.0, 16.0, 16.0], t.surface)
-                            .rect([4.0, 4.0, 8.0, 16.0], t.key);
+                            .rect([4.0, 4.0, 8.0, 16.0], t.accent);
                     }
                     TaskMarkerStatus::Done => {
                         s = s
-                            .rect([4.0, 4.0, 16.0, 16.0], t.key)
+                            .rect([4.0, 4.0, 16.0, 16.0], t.accent)
                             // Stepped pixel checkmark
-                            .rect([6.0, 12.0, 3.0, 3.0], t.key_ink)
-                            .rect([9.0, 15.0, 3.0, 3.0], t.key_ink)
-                            .rect([12.0, 12.0, 3.0, 3.0], t.key_ink)
-                            .rect([15.0, 9.0, 3.0, 3.0], t.key_ink);
+                            .rect([6.0, 12.0, 3.0, 3.0], t.accent_ink)
+                            .rect([9.0, 15.0, 3.0, 3.0], t.accent_ink)
+                            .rect([12.0, 12.0, 3.0, 3.0], t.accent_ink)
+                            .rect([15.0, 9.0, 3.0, 3.0], t.accent_ink);
                     }
                     TaskMarkerStatus::Blocked => {
                         s = s

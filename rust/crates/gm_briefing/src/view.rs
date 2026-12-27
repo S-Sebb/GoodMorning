@@ -13,7 +13,7 @@
 //! - Cute icon section anchor pills (`DeskIcon` in both Soft and Pixel) + subtle secondary
 //!   `Regenerate` / `Sections` controls,
 //! - Editorial section cards using `EditorialSectionHeader` (`(01)` index badge + warm serif
-//!   title + large section-tinted left icon tile) under a matching colored top stripe,
+//!   title + large left icon tile) on plain theme surfaces; only the icon tile carries a section hue,
 //! - Floating bottom-right `QuickChatPill` with smiling cropped `SecretaryAvatar` portrait (hidden
 //!   when Offline; circular portrait on phones paired with bottom-left `Sections` FAB).
 
@@ -122,11 +122,6 @@ fn section_icon_spec(section: &BriefingSection, theme: &Theme) -> (DeskIcon, Col
     }
 }
 
-/// Identity color of a section, shared by its card, contents, anchor pill and rail bar.
-pub(crate) fn section_tint(section: &BriefingSection, theme: &Theme) -> Color {
-    section_icon_spec(section, theme).1
-}
-
 /// Item states across a section's task-like blocks.
 #[derive(Default)]
 struct TaskTally {
@@ -187,7 +182,7 @@ impl TaskTally {
 
     /// Slim strip under the recap header: done, then partial, then what is left. The status pill
     /// says the same in words.
-    fn progress_strip(&self, tint: Color, theme: &Theme) -> El {
+    fn progress_strip(&self, theme: &Theme) -> El {
         let soft = !theme.is_pixel();
         let r = if soft { 999.0 } else { 0.0 };
         let left = self.blocked + self.open;
@@ -198,9 +193,9 @@ impl TaskTally {
             .h(6.0)
             .gap(3.0);
         for (n, fill) in [
-            (self.done, tint),
-            (self.partial, theme.surface.mix(tint, 0.45)),
-            (left, theme.tint_fill(tint)),
+            (self.done, theme.accent),
+            (self.partial, theme.surface.mix(theme.accent, 0.45)),
+            (left, theme.tint_fill(theme.accent)),
         ] {
             if n > 0 {
                 strip = strip.child(el().w(0.0).grow(n as f32).h(6.0).radius(r).fill(fill));
@@ -270,27 +265,27 @@ fn resolve_section_header_icon<'a>(
     (icon, tint)
 }
 
-/// Renders the `16pt` section icon on a small section-tinted dot for the hero anchor pills, echoing
-/// the section header's icon tile. Without artwork the dot alone carries the color.
+/// Renders the `16pt` section icon on a small accent-washed dot for the hero anchor pills, which
+/// keeps the artwork readable on the selected pill too.
 fn render_anchor_pill_icon(
     section: &BriefingSection,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
 ) -> El {
-    let (desk, tint) = section_icon_spec(section, theme);
+    let (desk, _) = section_icon_spec(section, theme);
     let Some(reg) = assets else {
         return el()
             .a11y_hidden()
             .size(8.0, 8.0)
             .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
-            .fill(tint);
+            .fill(theme.accent);
     };
     let dot = el().a11y_hidden().size(24.0, 24.0).center();
-    let (fill, line) = (theme.tint_fill(tint), theme.surface.mix(tint, 0.62));
+    let (fill, line) = (theme.accent_wash, theme.line);
     if theme.is_pixel() {
         attach_flat_notched_frame(dot, fill, line, theme.pixel_unit)
     } else {
-        dot.fill(fill).border(1.5, line).radius(999.0)
+        dot.fill(fill).border(1.0, line).radius(999.0)
     }
     .child(assets::desk_icon_el(reg, desk, 16.0))
 }
@@ -1637,7 +1632,7 @@ fn render_open_air_hero<S: 'static>(
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(64.0, 46.0)
+            .size(70.0, 50.0)
             .build()
             .pin(None, Some(-6.0), Some(-2.0), None);
         let top_right = col()
@@ -2464,13 +2459,12 @@ fn build_section_rail_items(
                 (Locale::ZhCn, false) => format!("栏目 {num:02} / 早间版"),
                 (Locale::ZhCn, true) => format!("栏目 {num:02} / 晚间版"),
             };
-            let (desk_icon, tint) = section_icon_spec(sec, theme);
+            let (desk_icon, _) = section_icon_spec(sec, theme);
             let excerpt = section_rail_excerpt(sec);
             let mut item =
                 SectionRailItem::new(pos, format!("briefing-section-{}", sec.index), title)
                     .eyebrow(eyebrow)
                     .icon(desk_icon)
-                    .tint(tint)
                     .weight(estimate_section_height(sec, state));
             if !excerpt.is_empty() {
                 item = item.excerpt(excerpt);
@@ -2733,7 +2727,7 @@ fn render_single_section_card<S: 'static>(
         .min_w(0.0)
         .gap(if is_desktop { 18.0 } else { 12.0 })
         .child(header_builder.build())
-        .children(recap.map(|tally| tally.progress_strip(tint, theme)))
+        .children(recap.map(|tally| tally.progress_strip(theme)))
         .child(body_wrap);
     if effective_stretch {
         content = content.grow(1.0);
@@ -2742,7 +2736,6 @@ fn render_single_section_card<S: 'static>(
         let note_key = format!("sec-{scope}-note");
         content = content.child(
             CommentaryNote::new(note, theme, ui_locale)
-                .accent(tint)
                 .key(&note_key)
                 .build(),
         );
@@ -2750,7 +2743,6 @@ fn render_single_section_card<S: 'static>(
 
     let mut card = SurfaceCard::new(theme)
         .key(&sec_key)
-        .accent_tint(tint)
         .padding(card_pad)
         .gap(12.0)
         .stretch(effective_stretch)

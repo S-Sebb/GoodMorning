@@ -55,12 +55,12 @@ fn day_banner_duplicates_section(day_label: &str, section: &BriefingSection) -> 
         || day_norm.eq_ignore_ascii_case(section.title.trim())
 }
 
-/// Renders a clean borderless day subheading in the schedule tint (`Today — Tuesday, October 13`).
+/// Renders a clean borderless day subheading (`Today — Tuesday, October 13`).
 fn render_day_banner(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
     el().w_full().pt(4.0).pb(2.0).child(
         text(label)
             .font(theme.font_eyebrow(ui_locale))
-            .color(theme.tint_ink(theme.section_tints.schedule))
+            .color(theme.tint_ink(theme.accent))
             .wrap(),
     )
 }
@@ -290,18 +290,17 @@ pub(crate) fn render_events_block(
                 );
             }
 
-            let schedule_tint = theme.section_tints.schedule;
             let rail_color = if !ev.overlaps.is_empty() {
                 theme.warning
             } else {
-                schedule_tint
+                theme.accent
             };
 
             let ev_card = accent_rail_card(
                 format!("{key_prefix}-d{d_idx}-e{e_idx}"),
                 detail_col,
-                theme.tint_fill(schedule_tint),
-                theme.tint_line(schedule_tint),
+                theme.surface_elevated,
+                theme.line,
                 rail_color,
                 theme,
                 pad_x,
@@ -373,13 +372,12 @@ pub(crate) fn render_agenda_block(
                         .wrap(),
                 );
             }
-            let schedule_tint = theme.section_tints.schedule;
             let agenda_card = accent_rail_card(
                 format!("{key_prefix}-d{d_idx}-i{i_idx}"),
                 body,
-                theme.tint_fill(schedule_tint),
-                theme.tint_line(schedule_tint),
-                schedule_tint,
+                theme.surface_elevated,
+                theme.line,
+                theme.accent,
                 theme,
                 pad_x,
                 pad_y,
@@ -523,7 +521,7 @@ pub(crate) fn render_decisions_block<S: 'static>(
         } else if has_error {
             theme.warning
         } else {
-            theme.section_tints.attention
+            theme.accent
         };
 
         stack = stack.child(accent_rail_card(
@@ -584,7 +582,7 @@ pub(crate) fn render_errands_block<S: 'static>(
             inner,
             theme.surface_elevated,
             theme.line,
-            theme.section_tints.attention,
+            theme.accent,
             theme,
             14.0,
             12.0,
