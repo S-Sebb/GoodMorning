@@ -19,10 +19,11 @@ license = "MIT"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Pinned Rune revision matching SebChat (`default-features = false` everywhere so `jspi` is never
-# unified into `wasm32-unknown-unknown` builds, preserving Safari/Firefox/older Chromium support).
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
+# Pinned Rune revision with Direct WebGL2 GPU backend (`default-features = false` everywhere so
+# `jspi` and `wgsl-compiler` are never unified into `wasm32-unknown-unknown` builds, preserving
+# Safari/Firefox/older Chromium support).
+rune = { git = "https://github.com/S-Sebb/rune", rev = "ce9769a4b277533c34e37729215f119a705f7f31", default-features = false }
+rune-kit = { git = "https://github.com/S-Sebb/rune", rev = "ce9769a4b277533c34e37729215f119a705f7f31", default-features = false }
 
 [profile.release]
 opt-level = "s"

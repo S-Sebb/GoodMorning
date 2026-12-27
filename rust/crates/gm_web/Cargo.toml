@@ -36,6 +36,7 @@ rune = { workspace = true, features = [
     "animated",
     "svg",
     "web-browser",
+    "webgl",
 ] }
 serde = { workspace = true }
 serde_json = { workspace = true }
