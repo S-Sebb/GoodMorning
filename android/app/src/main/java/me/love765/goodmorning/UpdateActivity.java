@@ -43,14 +43,21 @@ public class UpdateActivity extends Activity {
         FALLBACK_NEW_TASK
     }
 
+    enum LaunchAction {
+        RESUME_PENDING_CONFIRM,
+        CLEAR_STALE_AND_OFFER,
+        NORMAL_OFFER
+    }
+
+    private static final String STATE_PENDING_CONFIRM_SESSION_ID = "pending_confirm_session_id";
+    private static final String STATE_PENDING_CONFIRM_INTENT = "pending_confirm_intent";
+
     private AlertDialog dialog;
     private ProgressBar progress;
     private Updates.Release release;
     /** Opened from the website's update pill (goodmorning://update) rather than at launch. */
     private boolean asked;
     private boolean resumed;
-    private Intent pendingConfirmIntent;
-    private int pendingConfirmSessionId = UpdateInstallReceiver.INVALID_SESSION_ID;
 
     private static synchronized void setActive(UpdateActivity activity) {
         active = new WeakReference<>(activity);
@@ -71,6 +78,23 @@ public class UpdateActivity extends Activity {
         return activityResumed ? ConfirmDispatch.LAUNCH_FROM_ACTIVITY : ConfirmDispatch.DEFER_UNTIL_RESUME;
     }
 
+    static <T> LaunchAction resolveLaunchAction(
+            int savedSessionId,
+            boolean sessionExistsInInstaller,
+            UpdateInstallReceiver.ConfirmHolder<T> holder) {
+        if (savedSessionId == UpdateInstallReceiver.INVALID_SESSION_ID) {
+            return LaunchAction.NORMAL_OFFER;
+        }
+        if (!sessionExistsInInstaller) {
+            holder.clearForSession(savedSessionId);
+            return LaunchAction.CLEAR_STALE_AND_OFFER;
+        }
+        if (holder.hasForSession(savedSessionId)) {
+            return LaunchAction.RESUME_PENDING_CONFIRM;
+        }
+        return LaunchAction.NORMAL_OFFER;
+    }
+
     static void onInstallUserAction(Context context, Intent confirm, int sessionId) {
         if (confirm == null) {
             if (context != null) {
@@ -81,27 +105,37 @@ public class UpdateActivity extends Activity {
         }
         Context app = context == null ? null : context.getApplicationContext();
         Intent copy = new Intent(confirm);
+        // Save before posting so destruction or BAL suppression never loses the confirmation intent.
+        UpdateInstallReceiver.PENDING_CONFIRM.save(sessionId, copy);
         mainHandler().post(() -> {
             UpdateActivity activity = currentActive();
             boolean alive = activity != null && !activity.isFinishing() && !activity.isDestroyed();
             switch (decideConfirmDispatch(alive, alive && activity.resumed)) {
-                case LAUNCH_FROM_ACTIVITY:
-                    activity.launchConfirmFromActivity(copy, sessionId);
-                    return;
-                case DEFER_UNTIL_RESUME:
-                    activity.pendingConfirmIntent = copy;
-                    activity.pendingConfirmSessionId = sessionId;
-                    return;
-                case FALLBACK_NEW_TASK:
-                    if (app == null) return;
-                    copy.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        app.startActivity(copy);
-                    } catch (ActivityNotFoundException | SecurityException error) {
-                        UpdateInstallReceiver.clearPendingSessionId(app, sessionId);
-                        Updates.snooze(app);
+                case LAUNCH_FROM_ACTIVITY: {
+                    UpdateInstallReceiver.DeferredConfirmation<Intent> deferred =
+                            UpdateInstallReceiver.PENDING_CONFIRM.takeForSession(sessionId);
+                    if (deferred != null) {
+                        activity.launchConfirmFromActivity(deferred.confirmIntent, deferred.sessionId);
                     }
                     return;
+                }
+                case DEFER_UNTIL_RESUME:
+                    // Retained in UpdateInstallReceiver.PENDING_CONFIRM until onResume() launches it.
+                    return;
+                case FALLBACK_NEW_TASK: {
+                    if (app == null) return;
+                    Intent launch = new Intent(copy);
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        app.startActivity(launch);
+                    } catch (ActivityNotFoundException error) {
+                        UpdateInstallReceiver.clearPendingSessionId(app, sessionId);
+                        Updates.snooze(app);
+                    } catch (SecurityException ignored) {
+                        // Android 14+ BAL restriction: keep PENDING_CONFIRM so re-opening UpdateActivity resumes it.
+                    }
+                    return;
+                }
             }
         });
     }
@@ -134,10 +168,34 @@ public class UpdateActivity extends Activity {
     }
 
     @Override
+    @SuppressWarnings("deprecation") // The typed getParcelable needs API 33.
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         setActive(this);
         asked = getIntent() != null && getIntent().getData() != null;
+
+        int savedSessionId = UpdateInstallReceiver.getPendingSessionId(this);
+        if (state != null) {
+            int restoredId = state.getInt(STATE_PENDING_CONFIRM_SESSION_ID, UpdateInstallReceiver.INVALID_SESSION_ID);
+            Intent restoredIntent = state.getParcelable(STATE_PENDING_CONFIRM_INTENT);
+            if (restoredId != UpdateInstallReceiver.INVALID_SESSION_ID
+                    && restoredId == savedSessionId
+                    && restoredIntent != null
+                    && !UpdateInstallReceiver.PENDING_CONFIRM.hasForSession(restoredId)) {
+                UpdateInstallReceiver.PENDING_CONFIRM.save(restoredId, restoredIntent);
+            }
+        }
+        boolean sessionExists = savedSessionId != UpdateInstallReceiver.INVALID_SESSION_ID
+                && getPackageManager().getPackageInstaller().getSessionInfo(savedSessionId) != null;
+        LaunchAction action = resolveLaunchAction(savedSessionId, sessionExists, UpdateInstallReceiver.PENDING_CONFIRM);
+        if (action == LaunchAction.CLEAR_STALE_AND_OFFER) {
+            UpdateInstallReceiver.clearPendingSessionId(this, savedSessionId);
+        } else if (action == LaunchAction.RESUME_PENDING_CONFIRM) {
+            // Committed session already waiting for user confirmation; onResume() launches it without re-downloading.
+            showProgressDialog(true);
+            return;
+        }
+
         release = Updates.pending(this, asked);
         if (release != null) {
             offer();
@@ -162,15 +220,26 @@ public class UpdateActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        int savedSessionId = UpdateInstallReceiver.getPendingSessionId(this);
+        UpdateInstallReceiver.DeferredConfirmation<Intent> deferred =
+                UpdateInstallReceiver.PENDING_CONFIRM.peekForSession(savedSessionId);
+        if (deferred != null) {
+            outState.putInt(STATE_PENDING_CONFIRM_SESSION_ID, deferred.sessionId);
+            outState.putParcelable(STATE_PENDING_CONFIRM_INTENT, deferred.confirmIntent);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if (pendingConfirmIntent != null) {
-            Intent confirm = pendingConfirmIntent;
-            int sessionId = pendingConfirmSessionId;
-            pendingConfirmIntent = null;
-            pendingConfirmSessionId = UpdateInstallReceiver.INVALID_SESSION_ID;
-            launchConfirmFromActivity(confirm, sessionId);
+        int savedSessionId = UpdateInstallReceiver.getPendingSessionId(this);
+        UpdateInstallReceiver.DeferredConfirmation<Intent> deferred =
+                UpdateInstallReceiver.PENDING_CONFIRM.takeForSession(savedSessionId);
+        if (deferred != null) {
+            launchConfirmFromActivity(deferred.confirmIntent, deferred.sessionId);
         }
     }
 
@@ -182,8 +251,7 @@ public class UpdateActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        pendingConfirmIntent = null;
-        pendingConfirmSessionId = UpdateInstallReceiver.INVALID_SESSION_ID;
+        // Keep UpdateInstallReceiver.PENDING_CONFIRM intact across destruction/recreation.
         dismissDialog();
         clearActive(this);
         super.onDestroy();
@@ -249,16 +317,22 @@ public class UpdateActivity extends Activity {
         else failed();
     }
 
-    private void download() {
+    private void showProgressDialog(boolean indeterminate) {
         if (isFinishing() || isDestroyed()) return;
         dismissDialog();
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(indeterminate);
         progress.setPadding(64, 32, 64, 0);
         dialog = new AlertDialog.Builder(this, R.style.Dialog)
                 .setTitle(R.string.update_downloading)
                 .setView(progress)
                 .setCancelable(false)
                 .show();
+    }
+
+    private void download() {
+        if (isFinishing() || isDestroyed()) return;
+        showProgressDialog(false);
         new Thread(() -> {
             try {
                 install();

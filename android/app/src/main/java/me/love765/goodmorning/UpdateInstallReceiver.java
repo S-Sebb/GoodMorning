@@ -23,11 +23,62 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
         FAILURE
     }
 
+    static final class DeferredConfirmation<T> {
+        final int sessionId;
+        final T confirmIntent;
+
+        DeferredConfirmation(int sessionId, T confirmIntent) {
+            this.sessionId = sessionId;
+            this.confirmIntent = confirmIntent;
+        }
+    }
+
+    static final class ConfirmHolder<T> {
+        private DeferredConfirmation<T> pending;
+
+        synchronized void save(int sessionId, T confirmIntent) {
+            if (sessionId == INVALID_SESSION_ID || confirmIntent == null) return;
+            pending = new DeferredConfirmation<>(sessionId, confirmIntent);
+        }
+
+        synchronized boolean hasForSession(int sessionId) {
+            return sessionId != INVALID_SESSION_ID
+                    && pending != null
+                    && pending.sessionId == sessionId;
+        }
+
+        synchronized DeferredConfirmation<T> peekForSession(int sessionId) {
+            if (!hasForSession(sessionId)) return null;
+            return pending;
+        }
+
+        synchronized DeferredConfirmation<T> takeForSession(int sessionId) {
+            if (!hasForSession(sessionId)) return null;
+            DeferredConfirmation<T> result = pending;
+            pending = null;
+            return result;
+        }
+
+        synchronized void clearForSession(int sessionId) {
+            if (pending != null && pending.sessionId == sessionId) {
+                pending = null;
+            }
+        }
+
+        synchronized void clearAll() {
+            pending = null;
+        }
+    }
+
+    /** Process-scoped deferred confirmation so UpdateActivity destruction/recreation never strands a committed install. */
+    static final ConfirmHolder<Intent> PENDING_CONFIRM = new ConfirmHolder<>();
+
     private static SharedPreferences prefs(Context context) {
         return context.getApplicationContext().getSharedPreferences("updates", Context.MODE_PRIVATE);
     }
 
     static void setPendingSessionId(Context context, int sessionId) {
+        PENDING_CONFIRM.clearAll();
         prefs(context).edit().putInt(PREF_SESSION_ID, sessionId).commit();
     }
 
@@ -36,6 +87,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
     }
 
     static void clearPendingSessionId(Context context, int sessionId) {
+        PENDING_CONFIRM.clearForSession(sessionId);
         SharedPreferences prefs = prefs(context);
         if (prefs.getInt(PREF_SESSION_ID, INVALID_SESSION_ID) == sessionId) {
             prefs.edit().remove(PREF_SESSION_ID).apply();

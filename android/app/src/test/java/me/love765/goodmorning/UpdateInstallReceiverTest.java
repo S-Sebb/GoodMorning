@@ -1,6 +1,10 @@
 package me.love765.goodmorning;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import android.content.pm.PackageInstaller;
 
@@ -93,5 +97,46 @@ public class UpdateInstallReceiverTest {
         assertEquals(
                 UpdateActivity.ConfirmDispatch.FALLBACK_NEW_TASK,
                 UpdateActivity.decideConfirmDispatch(false, false));
+    }
+
+    @Test
+    public void deferredConfirmationSurvivesActivityDestructionAndResumesOnRecreation() {
+        UpdateInstallReceiver.ConfirmHolder<String> holder = new UpdateInstallReceiver.ConfirmHolder<>();
+        int sessionId = 42;
+
+        // Broadcast arrives while UpdateActivity is paused -> saved in static holder.
+        holder.save(sessionId, "confirm://session/42");
+        assertTrue(holder.hasForSession(sessionId));
+
+        // UpdateActivity is destroyed (onDestroy does not clear holder) and later recreated/reopened.
+        assertEquals(
+                UpdateActivity.LaunchAction.RESUME_PENDING_CONFIRM,
+                UpdateActivity.resolveLaunchAction(sessionId, true, holder));
+
+        // Recreated UpdateActivity.onResume() consumes the confirmation once.
+        UpdateInstallReceiver.DeferredConfirmation<String> resumed = holder.takeForSession(sessionId);
+        assertNotNull(resumed);
+        assertEquals(sessionId, resumed.sessionId);
+        assertEquals("confirm://session/42", resumed.confirmIntent);
+        assertFalse(holder.hasForSession(sessionId));
+        assertNull(holder.takeForSession(sessionId));
+
+        // Stale OS session (e.g. after process kill or OS expiry) clears stale state and offers fresh download.
+        holder.save(sessionId, "confirm://stale");
+        assertEquals(
+                UpdateActivity.LaunchAction.CLEAR_STALE_AND_OFFER,
+                UpdateActivity.resolveLaunchAction(sessionId, false, holder));
+        assertFalse(holder.hasForSession(sessionId));
+
+        // Terminal install result or new session clears any deferred confirmation for that session.
+        holder.save(sessionId, "confirm://session/42");
+        holder.clearForSession(sessionId);
+        assertEquals(
+                UpdateActivity.LaunchAction.NORMAL_OFFER,
+                UpdateActivity.resolveLaunchAction(sessionId, true, holder));
+
+        holder.save(sessionId, "confirm://session/42");
+        holder.clearAll();
+        assertNull(holder.peekForSession(sessionId));
     }
 }
