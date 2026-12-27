@@ -396,29 +396,17 @@ fn render_top_chrome(
                 ));
         }
 
-        // Row 2: Open-air brand left (backed on Grass Block Day for >= 7:1 contrast) + nav pills right
+        // Row 2: Open-air brand left (backed on Grass Block Day for >= 7:1 contrast) + nav pills right.
+        // Desktop tagline ("A personal secretary just for you") is shown only on the Initialize screen.
         let brand = scenic_header_panel(
             "gm-brand-backing",
             theme,
             10.0,
-            col()
-                .key("gm-brand")
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text("GoodMorning")
-                        .font(theme.font_wordmark(ui_locale))
-                        .color(theme.ink),
-                )
-                .child(
-                    text(tr_or(
-                        locale,
-                        "A personal secretary just for you",
-                        "专属你的温暖私人秘书",
-                    ))
-                    .font(theme.font_subtitle(ui_locale))
-                    .color(theme.muted),
-                ),
+            col().key("gm-brand").min_w(0.0).child(
+                text("GoodMorning")
+                    .font(theme.font_wordmark(ui_locale))
+                    .color(theme.ink),
+            ),
         );
 
         let nav_row = if is_offline {
@@ -910,11 +898,7 @@ fn render_desktop_nav_pill(
     if let Some(ic) = icon {
         inner = inner.child(ic);
     }
-    inner = inner.child(
-        text(label)
-            .font(theme.font_button(ui_locale, false))
-            .color(ink),
-    );
+    inner = inner.child(text(label).font(theme.font_label(ui_locale)).color(ink));
 
     let mut base = el()
         .key(key)
@@ -1416,6 +1400,17 @@ fn render_initialize_view(
                 .color(theme.ink)
                 .w_full()
                 .wrap(),
+        )
+        .child(
+            text(tr_or(
+                locale,
+                "A personal secretary just for you",
+                "专属你的温暖私人秘书",
+            ))
+            .font(theme.font_subtitle(ui_locale))
+            .color(theme.muted)
+            .w_full()
+            .wrap(),
         )
         .child(
             SpeechBubbleCard::new(theme)

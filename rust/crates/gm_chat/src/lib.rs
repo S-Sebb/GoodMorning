@@ -267,6 +267,7 @@ pub(crate) fn is_valid_calendar_date(date: &str) -> bool {
 
 /// Formats a Unix epoch timestamp (seconds) in `timezone` into a compact tabular date-time label.
 /// Never panics on non-finite or out-of-range inputs.
+#[allow(dead_code)]
 pub(crate) fn format_epoch_short(
     epoch_secs: f64,
     timezone: Option<&str>,
@@ -296,6 +297,56 @@ pub(crate) fn format_epoch_short(
             format!("{m} {day}, {hour:02}:{minute:02}")
         }
         Locale::Zh => format!("{month}月{day}日 {hour:02}:{minute:02}"),
+    }
+}
+
+/// Formats a sidebar conversation timestamp concisely: `HH:MM` when on the same local day as
+/// `reference_epoch_secs`, or `Oct 9` / `10月9日` for earlier days.
+pub(crate) fn format_epoch_sidebar(
+    epoch_secs: f64,
+    reference_epoch_secs: f64,
+    timezone: Option<&str>,
+    locale: Locale,
+) -> String {
+    if !epoch_secs.is_finite() || epoch_secs <= 0.0 || epoch_secs > 253_402_300_799.0 {
+        return String::new();
+    }
+    let utc_secs = epoch_secs.floor() as i64;
+    let offset = timezone_offset_seconds(timezone, utc_secs);
+    let local_secs = utc_secs.saturating_add(offset);
+    let days = local_secs.div_euclid(86_400);
+
+    let same_day = if reference_epoch_secs.is_finite()
+        && reference_epoch_secs > 0.0
+        && reference_epoch_secs <= 253_402_300_799.0
+    {
+        let ref_utc = reference_epoch_secs.floor() as i64;
+        let ref_off = timezone_offset_seconds(timezone, ref_utc);
+        ref_utc.saturating_add(ref_off).div_euclid(86_400) == days
+    } else {
+        false
+    };
+
+    if same_day {
+        let secs_of_day = local_secs.rem_euclid(86_400);
+        let hour = secs_of_day / 3600;
+        let minute = (secs_of_day % 3600) / 60;
+        return format!("{hour:02}:{minute:02}");
+    }
+
+    let (_, month, day) = civil_from_days(days);
+    match locale {
+        Locale::En => {
+            const MONTHS: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            let m = MONTHS
+                .get((month as usize).saturating_sub(1))
+                .copied()
+                .unwrap_or("");
+            format!("{m} {day}")
+        }
+        Locale::Zh => format!("{month}月{day}日"),
     }
 }
 

@@ -10,11 +10,10 @@ use gm_ui::assets::{self, AssetRegistry, DeskIcon};
 use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, ThemedScrollPane,
-    attach_notched_frame,
+    ButtonKind, DrawerSheet, TactileButton, ThemedScrollPane, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, col, el, row, spacer, text, text_input};
+use rune::{Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text, text_input};
 
 use crate::state::GoodMorningAppState;
 use crate::{tr, tr_or};
@@ -35,34 +34,21 @@ pub fn location_modal(
     let title = tr_or(locale, "Location & time zone", "位置与时区");
     let current_summary = state.location.current_summary();
 
-    let mut header_row = row().w_full().items_center().gap(10.0);
+    let mut header_row = row().w_full().items_center().gap(8.0);
     if let Some(reg) = assets {
-        header_row = header_row.child(assets::desk_icon_el(reg, DeskIcon::Location, 24.0));
+        header_row = header_row.child(assets::desk_icon_el(reg, DeskIcon::Location, 20.0));
     }
     header_row = header_row.child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(
-                text(if current_summary.is_empty() {
-                    tr_or(locale, "No city saved yet", "尚未设置所在城市")
-                } else {
-                    current_summary
-                })
-                .font(theme.font_body_strong())
-                .color(theme.ink),
-            )
-            .child(
-                text(tr_or(
-                    locale,
-                    "Updates weather, air quality, and local time across all pages.",
-                    "同步更新天气、空气质量数据源与本地时区。",
-                ))
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-            ),
+        text(if current_summary.is_empty() {
+            tr_or(locale, "No city saved yet", "尚未设置所在城市")
+        } else {
+            current_summary
+        })
+        .font(theme.font_body_strong())
+        .color(theme.ink)
+        .grow(1.0)
+        .min_w(0.0)
+        .wrap(),
     );
 
     let search_lbl = if state.location.searching {
@@ -88,7 +74,6 @@ pub fn location_modal(
         .no_focus_ring()
         .single_line()
         .w_full()
-        .min_h(20.0)
         .on_edit_opt(|s: &mut GoodMorningAppState| {
             if s.location.saving {
                 return None;
@@ -156,9 +141,10 @@ pub fn location_modal(
         .child(header_row)
         .child(search_row);
 
-    // Search results list (only shown when matching the active input query)
+    // Search results list (selectable hairline-divided rows with checkmark + UTC offset)
     if state.location.results_match_query() {
-        let mut results_col = col().key("location-results-list").w_full().gap(6.0);
+        let mut results_col = col().key("location-results-list").w_full();
+        let total = state.location.results.len();
         for (idx, cand) in state.location.results.iter().enumerate() {
             let selected = state.location.selected_index == Some(idx);
             let name = if !cand.label.is_empty() {
@@ -171,45 +157,43 @@ pub fn location_modal(
             } else {
                 cand.timezone.clone()
             };
-            let title_ink = if selected { theme.key_ink } else { theme.ink };
-            let sub_ink = if selected {
-                theme.key_ink.alpha(0.85)
-            } else {
-                theme.muted
-            };
 
-            let pick_lbl = if selected {
-                tr_or(locale, "Selected", "已选")
-            } else {
-                tr_or(locale, "Pick", "选择")
-            };
-            let inner = row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(8.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(name.clone())
-                                .font(theme.font_body_strong())
-                                .color(title_ink)
-                                .wrap(),
-                        )
-                        .child(text(meta).font(theme.font_caption()).color(sub_ink).wrap()),
-                )
-                .child(
-                    Badge::new(&pick_lbl, theme, ui_locale)
-                        .tone(if selected {
-                            BadgeTone::Neutral
-                        } else {
-                            BadgeTone::Accent
-                        })
-                        .build(),
-                );
+            let mut inner = row().w_full().min_w(0.0).items_center().gap(8.0).child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(name.clone())
+                            .font(if selected {
+                                theme.font_body_strong()
+                            } else {
+                                theme.font_body()
+                            })
+                            .color(theme.ink)
+                            .wrap(),
+                    )
+                    .child(
+                        text(meta)
+                            .font(theme.font_caption())
+                            .color(theme.muted)
+                            .wrap(),
+                    ),
+            );
+            if selected {
+                let check_c = theme.accent;
+                let check_icon = canvas_with(move |_, _| {
+                    Shape::with_capacity(2).view_box(16.0, 16.0).stroke_svg(
+                        "M3.2 8.4 L6.5 11.7 L12.8 4.4",
+                        2.0,
+                        LineCap::Round,
+                        check_c,
+                    )
+                })
+                .a11y_hidden()
+                .size(16.0, 16.0);
+                inner = inner.child(check_icon);
+            }
 
             let mut base = el()
                 .key(format!("location-candidate-{idx}"))
@@ -219,11 +203,13 @@ pub fn location_modal(
                 .focusable(true)
                 .w_full()
                 .min_h(46.0)
+                .px(10.0)
+                .py(9.0)
                 .hit()
                 .cursor(Cursor::Pointer)
                 .hover_brightness(1.04)
                 .press_brightness(0.95)
-                .focus_ring(2.0, 2.0, theme.focus_ring);
+                .focus_ring(2.0, 1.0, theme.focus_ring);
             if reduced_motion {
                 base = base.instant_changes();
             } else {
@@ -231,38 +217,15 @@ pub fn location_modal(
                     .press_offset(0.0, 1.0)
                     .press_motion(motion::PRESS_DOWN, motion::SNAP);
             }
+            if selected {
+                base =
+                    base.fill(theme.accent_wash)
+                        .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
+            } else if idx + 1 < total {
+                base = base.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
+            }
 
-            let row_btn = match (theme.style, selected) {
-                (StyleKind::Soft, true) => base.px(12.0).py(10.0).fill(theme.key).radius(12.0),
-                (StyleKind::Soft, false) => base
-                    .px(12.0)
-                    .py(10.0)
-                    .fill(theme.field)
-                    .border(1.0, theme.line)
-                    .radius(12.0),
-                (StyleKind::Pixel, true) => attach_notched_frame(
-                    base.px(10.0 + theme.pixel_unit).py(9.0 + theme.pixel_unit),
-                    theme.key,
-                    theme.key_high,
-                    theme.key_low,
-                    theme.outline,
-                    theme.drop_shadow,
-                    theme.pixel_unit,
-                    true,
-                ),
-                (StyleKind::Pixel, false) => attach_notched_frame(
-                    base.px(10.0 + theme.pixel_unit).py(9.0 + theme.pixel_unit),
-                    theme.field,
-                    theme.bevel_high,
-                    theme.bevel_low,
-                    theme.outline,
-                    theme.drop_shadow,
-                    theme.pixel_unit,
-                    false,
-                ),
-            };
-
-            let item = row_btn
+            let item = base
                 .on_press(move |s: &mut GoodMorningAppState| {
                     s.location.selected_index = Some(idx);
                 })

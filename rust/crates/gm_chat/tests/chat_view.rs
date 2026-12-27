@@ -1011,7 +1011,7 @@ fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
     );
     h.settle(10);
 
-    assert!(h.presented("chat-help-btn").is_none());
+    assert!(h.presented("chat-help-btn").is_some());
     assert!(h.presented("chat-jump-latest").is_some());
     h.assert_a11y_no_horizontal_overflow();
 

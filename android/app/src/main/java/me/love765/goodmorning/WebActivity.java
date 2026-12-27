@@ -6,8 +6,12 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -37,6 +41,8 @@ public class WebActivity extends RuneActivity {
 
     /** The conversation the activity was opened to, so leaving it starts its away timer. */
     private String shownChat;
+    /** Last system-bar icon contrast requested by the active Rust theme (true = dark icons on light bg). */
+    private Boolean lastLightSystemBars;
 
     @Override
     protected String nativeLibraryName() {
@@ -83,6 +89,9 @@ public class WebActivity extends RuneActivity {
     protected void onResume() {
         super.onResume();
         GmBridge.attach(this);
+        if (lastLightSystemBars != null) {
+            applyLightSystemBars(lastLightSystemBars);
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         GmBridge.onResumed(nm != null && nm.areNotificationsEnabled());
     }
@@ -140,6 +149,39 @@ public class WebActivity extends RuneActivity {
             startActivityForResult(intent, REQ_ATTACHMENT);
         } catch (ActivityNotFoundException | SecurityException ignored) {
             // Ignore when no document picker exists on the device.
+        }
+    }
+
+    /**
+     * Updates status-bar and navigation-bar icon polarity on the UI thread so dark Night themes
+     * display crisp white system icons while light Day themes display dark system icons.
+     */
+    @SuppressWarnings("deprecation")
+    void applyLightSystemBars(boolean light) {
+        lastLightSystemBars = light;
+        Window window = getWindow();
+        if (window == null) return;
+        View decor = window.getDecorView();
+        if (decor == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } else {
+            int flags = decor.getSystemUiVisibility();
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                lightFlags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            if (light) {
+                flags |= lightFlags;
+            } else {
+                flags &= ~lightFlags;
+            }
+            decor.setSystemUiVisibility(flags);
         }
     }
 

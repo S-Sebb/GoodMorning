@@ -91,8 +91,8 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
 /// Soft sessions transfer 0 bytes of `fusion-pixel-zh.woff2` (Pixel stacks still request it).
 #[cfg(not(target_arch = "wasm32"))]
 pub const FONT_FAMILIES: (&str, &str) = (
-    "Inter, \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", \"Fusion Pixel 12px Prop zh-Hans\"",
-    "ui-monospace, \"Fusion Pixel 12px Prop zh-Hans\"",
+    "Inter, \"Roboto\", \"Noto Sans\", \"Liberation Sans\", \"DejaVu Sans\", \"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", sans-serif, \"Fusion Pixel 12px Prop zh-Hans\"",
+    "ui-monospace, \"Roboto Mono\", \"DejaVu Sans Mono\", monospace, \"Fusion Pixel 12px Prop zh-Hans\"",
 );
 #[cfg(target_arch = "wasm32")]
 pub const FONT_FAMILIES: (&str, &str) = (
@@ -1764,13 +1764,10 @@ impl Theme {
             }
             (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
             (StyleKind::Pixel, Locale::En) => {
-                if size >= 28.0 {
-                    TextStyle::new(size.min(38.0), 400.0).family(FAMILY_JERSEY10)
-                } else {
-                    TextStyle::new(size.clamp(14.0, 24.0), 400.0)
-                        .family(FAMILY_PIXELIFY)
-                        .features("'liga' 0, 'clig' 0, 'dlig' 0")
-                }
+                // Use Silkscreen across Pixel headlines & metrics so numerals (`09:30`, `15:00`,
+                // `18°`) always render unmistakably (Pixelify's `5` reads like `S`).
+                let px = (size * 0.68).clamp(12.5, 28.0);
+                TextStyle::new(px, 400.0).family(FAMILY_SILKSCREEN)
             }
             (StyleKind::Pixel, Locale::Zh) => {
                 let snapped = if size >= 30.0 {
@@ -1868,6 +1865,17 @@ impl Theme {
             (StyleKind::Soft, _) => {
                 TextStyle::new(if compact { 13.0 } else { 14.0 }, 600.0).family(FAMILY_SANS)
             }
+        }
+    }
+
+    /// Consistent upright UI label typography for nav pills, section chips, and control labels.
+    pub const fn font_label(&self, locale: Locale) -> TextStyle {
+        match (self.style, locale) {
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN),
+            (StyleKind::Pixel, Locale::Zh) => {
+                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+            }
+            (StyleKind::Soft, _) => TextStyle::new(13.0, 600.0).family(FAMILY_SANS),
         }
     }
 

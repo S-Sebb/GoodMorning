@@ -368,14 +368,6 @@ where
             .wrap(),
         );
 
-    if field.tidy {
-        title_row = title_row.child(
-            Badge::new(l.pick("Tidy up", "整理清理"), t, l)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
-    }
-
     if let Some(min_n) = field.min_items
         && min_n > 0
         && field.field_type.as_deref() == Some("multiselect")
@@ -414,7 +406,7 @@ where
                 }
             }
         };
-        title_row = title_row.child(Badge::new(&hint, t, l).tone(BadgeTone::Neutral).build());
+        title_row = title_row.child(text(hint).font(t.font_caption()).color(t.muted));
     }
 
     let mut field_col = col()
@@ -881,8 +873,15 @@ where
     let submitting = chat.permission_submitting.contains(req_id);
     let perm_error = chat.permission_errors.get(req_id);
     let special = t.chat.special_answer;
-    let special_ink = special_label_ink(t, special);
     let icon = permission_icon(&perm.resources);
+    let headline = if !perm.action.trim().is_empty() {
+        perm.action.trim().to_owned()
+    } else if icon == DeskIcon::Schedule {
+        l.pick("Add to your calendar?", "添加到你的日历吗？")
+            .to_owned()
+    } else {
+        tr(l, "Permission needed")
+    };
 
     let header = row()
         .key("perm-header")
@@ -898,21 +897,12 @@ where
             if props.compact { 28.0 } else { 32.0 },
         ))
         .child(
-            col()
+            text(headline)
+                .font(t.font_display(l, if props.compact { 16.0 } else { 18.0 }))
+                .color(t.ink)
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(l.pick("Approval", "确认请求"))
-                        .font(t.font_eyebrow(l))
-                        .color(special_ink),
-                )
-                .child(
-                    text(tr(l, "Permission needed"))
-                        .font(t.font_display(l, if props.compact { 16.5 } else { 18.5 }))
-                        .color(t.ink)
-                        .wrap(),
-                ),
+                .wrap(),
         );
 
     let mut body = col()
@@ -920,13 +910,7 @@ where
         .w_full()
         .min_w(0.0)
         .gap(10.0)
-        .child(header)
-        .child(
-            text(perm.action.as_str())
-                .font(t.font_body())
-                .color(t.ink)
-                .wrap(),
-        );
+        .child(header);
 
     if !perm.resources.is_empty() {
         let mut res_col = col().key("perm-resources").w_full().min_w(0.0).gap(4.0);
@@ -939,7 +923,6 @@ where
                     .px(10.0)
                     .py(6.0)
                     .fill(t.wash)
-                    .border(1.0, t.line)
                     .radius(if t.is_pixel() { 0.0 } else { 8.0 })
                     .child(
                         text(label)
@@ -948,7 +931,7 @@ where
                             } else {
                                 t.font_caption()
                             })
-                            .color(if is_mono { t.inline_code_ink } else { t.ink })
+                            .color(if is_mono { t.inline_code_ink } else { t.muted })
                             .wrap(),
                     ),
             );
@@ -1184,13 +1167,20 @@ where
             );
         }
         SettingClaimStatus::Claimed(note) => {
-            let display = if note.trim().is_empty() {
-                tr(l, "Done.")
-            } else {
-                tr(l, note)
-            };
-            // Normal body ink guarantees >= 4.5:1 WCAG AA readability across all 12 themes.
-            body = body.child(text(display).font(t.font_caption()).color(t.ink).wrap());
+            let trimmed = note.trim();
+            let redundant = trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("Applied on this device.")
+                || trimmed.eq_ignore_ascii_case("Done.")
+                || trimmed == "已在此设备上应用。"
+                || trimmed == "已完成。";
+            if !redundant {
+                body = body.child(
+                    text(tr(l, trimmed))
+                        .font(t.font_caption())
+                        .color(t.ink)
+                        .wrap(),
+                );
+            }
         }
         SettingClaimStatus::UsedElsewhere => {
             body = body.child(

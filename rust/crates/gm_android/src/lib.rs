@@ -34,6 +34,7 @@ struct RuntimeSlot {
     last_poll_secs: f64,
     last_chat_poll_secs: f64,
     last_briefing_poll_secs: f64,
+    last_light_system_bars: Option<bool>,
 }
 
 impl Default for RuntimeSlot {
@@ -44,7 +45,30 @@ impl Default for RuntimeSlot {
             last_poll_secs: 0.0,
             last_chat_poll_secs: 0.0,
             last_briefing_poll_secs: 0.0,
+            last_light_system_bars: None,
         }
+    }
+}
+
+/// Returns whether Android system bars should use dark icons on a light canvas (`true` for Day
+/// themes, `false` for Night themes where crisp white icons are needed).
+pub fn light_system_bars_for_state(state: &GoodMorningAppState) -> bool {
+    !state.effective_is_night()
+}
+
+fn sync_system_bars(state: &GoodMorningAppState) {
+    let light = light_system_bars_for_state(state);
+    let changed = {
+        let mut slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+        if slot.last_light_system_bars != Some(light) {
+            slot.last_light_system_bars = Some(light);
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        jni_bridge::set_light_system_bars(light);
     }
 }
 
@@ -56,6 +80,7 @@ fn runtime_slot() -> &'static Mutex<RuntimeSlot> {
 
 /// Renders [`gm_app::app_view`] inside Android's edge-to-edge safe area and soft keyboard inset.
 pub fn android_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -> El {
+    sync_system_bars(state);
     let [top, right, bottom, left] = cx.safe_area();
     let bottom_pad = bottom.max(cx.keyboard_inset());
     let theme = state.resolved_theme();
@@ -177,6 +202,7 @@ fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
     if let Some(DeepLinkTarget::Chat { ref chat_id }) = initial_target {
         state.chat.select_chat(chat_id);
     }
+    sync_system_bars(state);
 
     let mut slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(handle) = slot.handle.clone() {
@@ -190,6 +216,7 @@ fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
 }
 
 fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> bool {
+    sync_system_bars(state);
     let mut changed = false;
 
     let (dt_ms, should_poll_chat, should_poll_briefing, has_briefing_poll, offline_retry_in) = {
@@ -512,6 +539,21 @@ mod tests {
         assert_eq!(
             schedule_idle_wake(&state, true, Some(Duration::from_secs(3)), &mut tx),
             Some(Duration::from_millis(120))
+        );
+    }
+
+    #[test]
+    fn system_bars_switch_to_white_icons_on_night_themes() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+        assert!(
+            light_system_bars_for_state(&state),
+            "Morning Day theme should use dark status-bar icons (light=true)"
+        );
+        state.navigate(AppRoute::Evening);
+        assert!(
+            !light_system_bars_for_state(&state),
+            "Evening Night theme should use white status-bar icons (light=false)"
         );
     }
 }

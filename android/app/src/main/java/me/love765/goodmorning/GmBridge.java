@@ -179,4 +179,18 @@ final class GmBridge {
             activity.launchAttachmentPicker();
         });
     }
+
+    /**
+     * Switches Android system bar icon contrast to match the active GoodMorning theme.
+     *
+     * @param light {@code true} for light Day themes (dark status/nav bar icons); {@code false}
+     *              for dark Night themes (crisp white status/nav bar icons).
+     */
+    static void setLightSystemBars(boolean light) {
+        MAIN.post(() -> {
+            WebActivity activity = activeActivity;
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            activity.applyLightSystemBars(light);
+        });
+    }
 }
