@@ -3236,10 +3236,14 @@ pub fn hero_sky_emblem(theme: &Theme, is_night: bool) -> El {
 }
 
 /// Icon payload for [`EditorialSectionHeader`]'s tinted right-hand icon box.
+///
+/// Both Soft and Pixel styles use the same [`SectionHeaderIcon::Desk`] artwork (matching
+/// `assets/web/briefing.css` + `assets/web/pixel.css`); [`SectionHeaderIcon::Gen`] is reserved
+/// for briefing-generation / waiting-room / activity-desk illustrations.
 pub enum SectionHeaderIcon<'a> {
-    /// Cute kawaii `desk-*.svg` icon (rendered smoothly).
+    /// Cute kawaii `desk-*.svg` icon (rendered smoothly in both Soft and Pixel styles).
     Desk(&'a Image),
-    /// Cute kawaii pixel-art `gen-*.png` icon (rendered with `ImageFilter::Nearest`).
+    /// Generation / waiting-room / activity-desk `gen-*.png` illustration (`ImageFilter::Nearest`).
     Gen(&'a Image),
     /// Arbitrary custom icon element.
     Custom(El),
@@ -3247,8 +3251,8 @@ pub enum SectionHeaderIcon<'a> {
 
 /// GoodMorning's signature editorial section header matching `weather.png`, `tasks.png`,
 /// `news.png`, and `stocks.png`:
-/// `(01)` circular badge + warm editorial serif title (`Weather`, `Tasks`) + pastel-tinted
-/// right-hand icon box (`DeskIcon` or `GenIcon`) + delicate horizontal hairline rule.
+/// `(01)` circular/notched badge + warm editorial title (`Weather`, `Tasks`) + pastel-tinted
+/// right-hand icon box (`DeskIcon` in both Soft and Pixel) + delicate horizontal hairline rule.
 pub struct EditorialSectionHeader<'a> {
     pub number: &'a str,
     pub title: &'a str,

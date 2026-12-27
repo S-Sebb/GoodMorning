@@ -2,7 +2,7 @@
 //!
 //! Renders GoodMorning's warm, cozy personal-secretary Schedule view (Week unified cream sheet on
 //! desktop / responsive sheet on tablet & phone, plus editorial 2-panel Day view) over full-bleed
-//! [`SceneBackdrop`] scenery, paired with kawaii `DeskIcon` / `GenIcon` / `TodoIcon` artwork,
+//! [`SceneBackdrop`] scenery, paired with kawaii `DeskIcon` / `TodoIcon` artwork,
 //! editorial serif headings, circular `TaskCheckMarker` rings (`○` / `◐` / `✓`), floating portrait
 //! [`QuickChatPill`], keyed spring row reordering (`motion::SETTLE`) that holds just-ticked rows
 //! in place while Undo is active, non-fade upward scale-pop Undo [`ToastBanner`], and non-blocking
@@ -14,9 +14,7 @@ use gm_core::schedule::{
     ScheduleDay, ScheduleEvent, ScheduleHoliday, ScheduleMode, SchedulePlanError, ScheduleResponse,
     ScheduleTask,
 };
-use gm_ui::assets::{
-    AssetRegistry, DeskIcon, GenIcon, TodoIcon, desk_icon_el, gen_icon_el, todo_icon_el,
-};
+use gm_ui::assets::{AssetRegistry, DeskIcon, TodoIcon, desk_icon_el, todo_icon_el};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -662,12 +660,8 @@ fn build_header<S: 'static>(
     }
 }
 
-fn schedule_title_icon(reg: &AssetRegistry, t: &Theme, size: f32) -> El {
-    if t.is_pixel() {
-        gen_icon_el(reg, GenIcon::Schedule, size)
-    } else {
-        desk_icon_el(reg, DeskIcon::Schedule, size)
-    }
+fn schedule_title_icon(reg: &AssetRegistry, _t: &Theme, size: f32) -> El {
+    desk_icon_el(reg, DeskIcon::Schedule, size)
 }
 
 /// Compact labelled icon-only Refresh button for phone Schedule viewports so the header stays
@@ -772,28 +766,17 @@ fn build_clock_pill(
     let is_night = state.clock_theme == EditionKind::Gn;
 
     let icon_el = if let Some(reg) = assets {
-        let ic = if t.is_pixel() {
-            gen_icon_el(
-                reg,
-                if is_night {
-                    GenIcon::DeskEvening
-                } else {
-                    GenIcon::DeskMorning
-                },
-                18.0,
-            )
-        } else {
-            desk_icon_el(
-                reg,
-                if is_night {
-                    DeskIcon::Evening
-                } else {
-                    DeskIcon::Morning
-                },
-                18.0,
-            )
-        };
-        ic.key("clock-theme-icon").a11y_hidden()
+        desk_icon_el(
+            reg,
+            if is_night {
+                DeskIcon::Evening
+            } else {
+                DeskIcon::Morning
+            },
+            18.0,
+        )
+        .key("clock-theme-icon")
+        .a11y_hidden()
     } else {
         el().key("clock-theme-pip")
             .a11y_hidden()
@@ -1380,7 +1363,7 @@ fn build_unified_week_column<S: 'static>(
         day_header = day_header.child(hol_wrap);
     }
 
-    // Events section with cute miniature DeskIcon::Schedule / GenIcon::Schedule + calm "—" empty state
+    // Events section with cute miniature DeskIcon::Schedule + calm "—" empty state
     let events_section = build_week_events_section(
         state,
         sched,
@@ -1395,7 +1378,7 @@ fn build_unified_week_column<S: 'static>(
         lens.clone(),
     );
 
-    // To-dos section with cute miniature DeskIcon::Secretary / GenIcon::Tasks + TaskCheckMarker + TodoIcon
+    // To-dos section with cute miniature DeskIcon::Secretary + TaskCheckMarker + TodoIcon
     let tasks_section = build_week_tasks_section(
         state,
         day,
@@ -1615,27 +1598,15 @@ fn build_week_mini_heading(
 ) -> El {
     let mut heading = row().items_center().gap(6.0);
     if let Some(reg) = assets {
-        let icon_el = if t.is_pixel() {
-            gen_icon_el(
-                reg,
-                if is_todos {
-                    GenIcon::Tasks
-                } else {
-                    GenIcon::Schedule
-                },
-                16.0,
-            )
-        } else {
-            desk_icon_el(
-                reg,
-                if is_todos {
-                    DeskIcon::Secretary
-                } else {
-                    DeskIcon::Schedule
-                },
-                16.0,
-            )
-        };
+        let icon_el = desk_icon_el(
+            reg,
+            if is_todos {
+                DeskIcon::Secretary
+            } else {
+                DeskIcon::Schedule
+            },
+            16.0,
+        );
         heading = heading.child(icon_el.a11y_hidden());
     }
     heading.child(text(label).font(t.font_eyebrow(ui_locale)).color(t.muted))
@@ -2215,13 +2186,7 @@ fn build_day_events_panel<S: 'static>(
         tr.t_args(core_locale, "{count} events", &[("count", &c)])
     };
 
-    let header_icon = assets.map(|reg| {
-        if t.is_pixel() {
-            SectionHeaderIcon::Gen(reg.gen_icon(GenIcon::Schedule))
-        } else {
-            SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Schedule))
-        }
-    });
+    let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Schedule)));
 
     let header = EditorialSectionHeader::new(
         "01",
@@ -2720,13 +2685,7 @@ fn build_day_tasks_panel<S: 'static>(
         parts.join(" · ")
     };
 
-    let header_icon = assets.map(|reg| {
-        if t.is_pixel() {
-            SectionHeaderIcon::Gen(reg.gen_icon(GenIcon::Tasks))
-        } else {
-            SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Done))
-        }
-    });
+    let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Done)));
 
     let todos_title = tr.t(core_locale, "To-dos");
     let mut header_builder =
@@ -2771,13 +2730,7 @@ fn build_day_tasks_panel<S: 'static>(
         } else {
             None
         };
-        let empty_icon = assets.map(|reg| {
-            if t.is_pixel() {
-                gen_icon_el(reg, GenIcon::Tasks, 34.0)
-            } else {
-                desk_icon_el(reg, DeskIcon::Habit, 34.0)
-            }
-        });
+        let empty_icon = assets.map(|reg| desk_icon_el(reg, DeskIcon::Habit, 34.0));
         content = content.child(
             EmptyState::new(
                 "day-tasks-empty",

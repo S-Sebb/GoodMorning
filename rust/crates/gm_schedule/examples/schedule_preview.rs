@@ -2,7 +2,7 @@
 //!
 //! Renders 4 crisp 2× HiDPI showcase PNGs covering Week unified cream sheet & Day editorial views,
 //! Soft & Pixel themes, EN & `zh-CN` localization, desktop & phone viewports, cute `DeskIcon` /
-//! `GenIcon` / `TodoIcon` artwork, `TaskCheckMarker` rings (`○` / `◐` / `✓`), floating portrait
+//! `TodoIcon` artwork, `TaskCheckMarker` rings (`○` / `◐` / `✓`), floating portrait
 //! `QuickChatPill`, and active Undo toasts:
 //!
 //! 1. `schedule-cute-week-soft-warm-en.png` (`1280×950`, Week view, Soft Warm Day, EN)
@@ -347,8 +347,8 @@ fn build_cute_week_soft_warm_en() -> ScheduleViewState {
 }
 
 /// Preview 2 (`schedule-cute-day-pixel-picnic-zh.png`): Pixel Picnic Day (`zh-CN`) with gingham
-/// tablecloth, berry 3D bevels, kawaii `GenIcon` pixel icons, editorial headers, and active Undo
-/// toast.
+/// tablecloth, berry 3D bevels, unified `DeskIcon` icons inside Pixel frames, editorial headers,
+/// and active Undo toast.
 fn build_cute_day_pixel_picnic_zh_with_undo() -> ScheduleViewState {
     let mut day: ScheduleResponse =
         serde_json::from_str(DAY_FIXTURE).expect("valid schedule_day.json");
