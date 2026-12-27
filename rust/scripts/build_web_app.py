@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -259,32 +260,80 @@ def stage_rune_inter_fonts(bundle_dir: Path) -> dict[str, int]:
     return staged
 
 
-def stage_web_fonts(fonts_dir: Path) -> dict[str, int]:
-    """Stages startup web WOFF2 fonts under `<bundle_hash>/fonts/` for immutable serving."""
+def compute_file_hash(path: Path) -> str:
+    """Returns the 16-hex SHA-256 content hash for a single static asset file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+def compute_bytes_hash(data: bytes) -> str:
+    """Returns the 16-hex SHA-256 content hash for raw asset bytes."""
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _validate_shared_rel_path(rel_path: str) -> str:
+    normalized = rel_path.strip().lstrip("/")
+    if (
+        not normalized
+        or "\\" in normalized
+        or ".." in normalized.split("/")
+        or normalized.endswith("/")
+    ):
+        raise ValueError(f"Unsafe shared asset relative path: {rel_path!r}")
+    return normalized
+
+
+def stage_shared_bytes(
+    data: bytes, rel_path: str, shared_root: Path
+) -> tuple[str, Path]:
+    """Stages deploy-invariant bytes at `shared/<sha16>/<rel_path>` and returns `(manifest_rel, path)`."""
+    normalized = _validate_shared_rel_path(rel_path)
+    sha16 = compute_bytes_hash(data)
+    dst = shared_root / sha16 / normalized
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(data)
+    return f"shared/{sha16}/{normalized}", dst
+
+
+def stage_shared_file(
+    src: Path, rel_path: str, shared_root: Path
+) -> tuple[str, Path, int]:
+    """Stages a deploy-invariant file at `shared/<sha16>/<rel_path>`."""
+    data = src.read_bytes()
+    manifest_rel, dst = stage_shared_bytes(data, rel_path, shared_root)
+    return manifest_rel, dst, len(data)
+
+
+def stage_web_fonts(
+    shared_root: Path,
+) -> tuple[dict[str, str], dict[str, int]]:
+    """Stages startup web WOFF2 fonts under `shared/<sha16>/fonts/` for deploy-invariant immutable caching."""
     src_dir = ROOT / "assets" / "web" / "fonts"
-    staged: dict[str, int] = {}
+    staged_paths: dict[str, str] = {}
+    staged_sizes: dict[str, int] = {}
     for name in STAGED_WEB_FONTS:
         src = src_dir / name
         if not src.is_file():
             raise FileNotFoundError(f"Required startup web font not found: {src}")
-        fonts_dir.mkdir(parents=True, exist_ok=True)
-        dst = fonts_dir / name
-        shutil.copy2(src, dst)
-        staged[name] = dst.stat().st_size
-    return staged
+        rel_key = f"fonts/{name}"
+        manifest_rel, _dst, size = stage_shared_file(src, rel_key, shared_root)
+        staged_paths[rel_key] = manifest_rel
+        staged_sizes[name] = size
+    return staged_paths, staged_sizes
 
 
-def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
+def generate_scaled_web_apngs(
+    shared_root: Path,
+) -> tuple[dict[str, str], dict[str, dict[str, int]]]:
     """Pre-scales GoodMorning's 1024x1024 desk secretary APNGs to crisp 384x384 web copies.
 
-    Originals under `assets/web/` stay untouched; the scaled copies are staged under
-    `<bundle_hash>/media/` so they inherit content-addressed immutable caching across both
-    `briefing_server.py` and `briefing_gateway.py`.
+    Originals under `assets/web/` stay untouched; each scaled copy is staged under
+    `shared/<sha16>/media/<name>` so unchanged APNGs survive Rust/JS deploys in browser
+    and Service Worker caches without re-downloading.
     """
     assets_dir = ROOT / "assets" / "web"
     sources = sorted(assets_dir.glob("desk-secretary*-animated.png"))
     if not sources:
-        return {}
+        return {}, {}
     try:
         from PIL import Image, ImageSequence  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -293,7 +342,7 @@ def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
             "(run with `--with 'Pillow>=10,<13'`)"
         ) from exc
 
-    media_dir.mkdir(parents=True, exist_ok=True)
+    media_paths: dict[str, str] = {}
     sizes: dict[str, dict[str, int]] = {}
     for src in sources:
         with Image.open(src) as im:
@@ -308,9 +357,9 @@ def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
                 frames.append(rgba)
         if not frames:
             continue
-        dst = media_dir / src.name
+        buf = io.BytesIO()
         frames[0].save(
-            dst,
+            buf,
             format="PNG",
             save_all=True,
             append_images=frames[1:],
@@ -318,14 +367,19 @@ def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
             loop=loop,
             optimize=True,
         )
+        encoded = buf.getvalue()
+        manifest_rel, _dst = stage_shared_bytes(
+            encoded, f"media/{src.name}", shared_root
+        )
+        media_paths[src.name] = manifest_rel
         sizes[src.name] = {
             "source_raw": src.stat().st_size,
-            "scaled_raw": dst.stat().st_size,
+            "scaled_raw": len(encoded),
             "frames": len(frames),
             "width": WEB_APNG_SIZE[0],
             "height": WEB_APNG_SIZE[1],
         }
-    return sizes
+    return media_paths, sizes
 
 
 def compute_directory_hash(bundle_dir: Path) -> str:
@@ -486,17 +540,24 @@ def main() -> int:
     shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
     shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
     inter_font_metrics = stage_rune_inter_fonts(raw_bundle)
-    media_metrics = generate_scaled_web_apngs(raw_bundle / "media")
-    font_metrics = stage_web_fonts(raw_bundle / "fonts")
 
-    # Content-address the entire bundle (including wasm-bindgen `snippets/...` and pre-scaled
-    # 384x384 web APNGs under `media/...`) under one immutable directory `<bundle_hash>/` so every
-    # file can safely carry `immutable` caching.
+    # Content-address deploy-variant bundle files (WASM, JS, bridge, CSS, wasm-bindgen
+    # `snippets/...`, and Rune's relative-fetched `Inter-*.ttf` faces) under `<bundle_hash>/`,
+    # while deploy-invariant shared fonts and scaled 384x384 APNGs live under per-file
+    # `shared/<sha16>/...` so unchanged assets stay cached across version updates.
     bundle_hash = compute_directory_hash(raw_bundle)
     bundle_dir = stage_tmp / bundle_hash
     raw_bundle.rename(bundle_dir)
 
-    # Emit build-time precompressed `.br` and `.gz` sidecars for all `.wasm`, `.js`, and `.css`.
+    shared_root = stage_tmp / "shared"
+    media_paths, media_metrics = generate_scaled_web_apngs(shared_root)
+    font_paths, font_metrics = stage_web_fonts(shared_root)
+    shared_entries: dict[str, str] = {}
+    shared_entries.update(media_paths)
+    shared_entries.update(font_paths)
+
+    # Emit build-time precompressed `.br` and `.gz` sidecars for compressible assets
+    # (`.wasm`, `.js`, `.css`, `.ttf`; never `.woff2` or `.png`).
     asset_metrics: dict[str, dict[str, int | None]] = {}
     sidecar_count = 0
     for asset_file in sorted(p for p in bundle_dir.rglob("*") if p.is_file()):
@@ -516,10 +577,30 @@ def main() -> int:
             sidecar_count += 1
         if asset_file.with_name(asset_file.name + ".br").is_file():
             sidecar_count += 1
+    if shared_root.is_dir():
+        for shared_file in sorted(p for p in shared_root.rglob("*") if p.is_file()):
+            if shared_file.suffix.lower() not in COMPRESSIBLE_SUFFIXES:
+                continue
+            write_sidecars_and_measure(shared_file)
+            if shared_file.with_name(shared_file.name + ".gz").is_file():
+                sidecar_count += 1
+            if shared_file.with_name(shared_file.name + ".br").is_file():
+                sidecar_count += 1
+
+    snippet_rel_paths = (
+        sorted(
+            f"{bundle_hash}/{p.relative_to(bundle_dir).as_posix()}"
+            for p in (bundle_dir / "snippets").rglob("*.js")
+            if p.is_file()
+        )
+        if (bundle_dir / "snippets").is_dir()
+        else []
+    )
 
     html_template = (WEB_SRC_DIR / "index.html").read_text(encoding="utf-8")
     rendered_html = (
-        html_template.replace("__GM_WASM_JS__", f"{bundle_hash}/gm_web.js")
+        html_template.replace("__GM_BUNDLE_HASH__", bundle_hash)
+        .replace("__GM_WASM_JS__", f"{bundle_hash}/gm_web.js")
         .replace("__GM_WASM_BIN__", f"{bundle_hash}/gm_web_bg.wasm")
         .replace("__GM_BRIDGE_JS__", f"{bundle_hash}/gm_web_bridge.js")
         .replace("__GM_SHELL_CSS__", f"{bundle_hash}/gm_web_shell.css")
@@ -542,17 +623,14 @@ def main() -> int:
                 *RUNE_INTER_FONTS,
             )
         },
+        "snippets": snippet_rel_paths,
         "inter_fonts": {
             name: f"{bundle_hash}/{name}" for name in sorted(inter_font_metrics)
         },
-        "media": {
-            name: f"{bundle_hash}/media/{name}" for name in sorted(media_metrics)
-        },
+        "shared": dict(sorted(shared_entries.items())),
+        "media": dict(sorted(media_paths.items())),
         "media_sizes": media_metrics,
-        "fonts": {
-            f"fonts/{name}": f"{bundle_hash}/fonts/{name}"
-            for name in sorted(font_metrics)
-        },
+        "fonts": dict(sorted(font_paths.items())),
         "font_sizes": font_metrics,
         "sizes": asset_metrics,
         "precompressed_sidecars": sidecar_count,

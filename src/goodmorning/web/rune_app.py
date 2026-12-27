@@ -31,13 +31,26 @@ from goodmorning.web.briefing_resources import ByteCache
 from goodmorning.web.chat_theme import clock_theme
 
 RUNE_APP_ROUTE = re.compile(
-    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json|ttf)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png|[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2)"
+    r"/rune-app/("
+    r"(?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json|ttf)"
+    r"|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png"
+    r"|[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2"
+    r"|shared/[0-9a-f]{16}/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:woff2|png|svg|webp|ttf|css|js|wasm|json)"
+    r")"
 )
-# Only files nested inside a content-hashed 16-hex `<bundle_hash>/` directory receive
-# 1-year `immutable` caching; unhashed top-level paths always stay `no-cache`.
-IMMUTABLE_BUNDLE_RE = re.compile(r"^[0-9a-f]{16}/")
-STAGED_MEDIA_REL_RE = re.compile(r"^[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png$")
-STAGED_FONT_REL_RE = re.compile(r"^[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2$")
+# Only files nested inside a content-hashed 16-hex `<bundle_hash>/` or `shared/<sha16>/`
+# directory receive 1-year `immutable` caching; unhashed top-level paths always stay `no-cache`.
+IMMUTABLE_BUNDLE_RE = re.compile(r"^(?:[0-9a-f]{16}|shared/[0-9a-f]{16})/")
+SHARED_ASSET_REL_RE = re.compile(
+    r"^shared/[0-9a-f]{16}/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:woff2|png|svg|webp|ttf|css|js|wasm|json)$"
+)
+BUNDLE_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
+STAGED_MEDIA_REL_RE = re.compile(
+    r"^(?:[0-9a-f]{16}|shared/[0-9a-f]{16})/media/[A-Za-z0-9_.-]+\.png$"
+)
+STAGED_FONT_REL_RE = re.compile(
+    r"^(?:[0-9a-f]{16}|shared/[0-9a-f]{16})/fonts/[A-Za-z0-9_.-]+\.woff2$"
+)
 RUNE_PAGE_ROUTES = re.compile(
     r"^(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/schedule|/chat|/letters(?:/\d{4}-\d{2}-\d{2})?|/about-me|/initialize|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn))$"
 )
@@ -72,17 +85,14 @@ _MIME_BY_SUFFIX = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".png": "image/png",
+    ".svg": "image/svg+xml",
     ".ttf": "font/ttf",
+    ".webp": "image/webp",
     ".woff2": "font/woff2",
 }
 
 _WEB_ASSET_SUFFIXES = (".woff2", ".svg", ".webp", ".png")
-_MANIFEST_MEDIA_CACHE: tuple[tuple[str, int, int, int, int], dict[str, str]] | None = (
-    None
-)
-_MANIFEST_FONTS_CACHE: tuple[tuple[str, int, int, int, int], dict[str, str]] | None = (
-    None
-)
+_MANIFEST_CACHE: tuple[tuple[str, int, int, int, int], dict[str, object]] | None = None
 
 # Bounded thread-safe caches keyed by `(resolved_path, st_ino, st_mtime_ns, st_ctime_ns, st_size, encoding)`.
 # Hot precompressed assets (e.g. ~4-6 MB `.wasm.br`, JS/CSS sidecars) share a single immutable
@@ -112,14 +122,13 @@ _STATIC_INFLIGHT: dict[tuple[str, int, int, int, int, str | None], _InflightLoad
 
 
 def clear_static_asset_cache() -> None:
-    """Clears cached Rune static asset bytes and ETags."""
-    global _MANIFEST_MEDIA_CACHE, _MANIFEST_FONTS_CACHE
+    """Clears cached Rune static asset bytes, ETags, and parsed manifest metadata."""
+    global _MANIFEST_CACHE
     with _STATIC_CACHE_LOCK:
         _STATIC_ASSET_CACHE.items.clear()
         _STATIC_ASSET_CACHE.size = 0
         _STATIC_ETAG_CACHE.clear()
-        _MANIFEST_MEDIA_CACHE = None
-        _MANIFEST_FONTS_CACHE = None
+        _MANIFEST_CACHE = None
 
 
 def dist_dir() -> Path:
@@ -254,26 +263,50 @@ def accepts_encoding(header: str, name: str) -> bool:
     return encodings.get("*", 0.0) > 0.0
 
 
-def _read_manifest_media(root: Path) -> dict[str, str]:
-    """Reads validated immutable `/rune-app/<bundle_hash>/media/*.png` URLs from `manifest.json`."""
-    global _MANIFEST_MEDIA_CACHE
+def _read_manifest_data(root: Path) -> dict[str, object]:
+    """Reads and validates `manifest.json` metadata with stat-based cache invalidation."""
+    global _MANIFEST_CACHE
     manifest = root / "manifest.json"
+    empty: dict[str, object] = {
+        "bundle_hash": "",
+        "media": {},
+        "fonts": {},
+        "shared": {},
+        "precache_bundle": [],
+    }
     if manifest.is_symlink() or not manifest.is_file():
-        return {}
+        return empty
     try:
         st = manifest.stat()
     except OSError:
-        return {}
+        return empty
     sig = (str(manifest), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     with _STATIC_CACHE_LOCK:
-        if _MANIFEST_MEDIA_CACHE is not None and _MANIFEST_MEDIA_CACHE[0] == sig:
-            return dict(_MANIFEST_MEDIA_CACHE[1])
-    media_urls: dict[str, str] = {}
+        if _MANIFEST_CACHE is not None and _MANIFEST_CACHE[0] == sig:
+            cached = _MANIFEST_CACHE[1]
+            return {
+                "bundle_hash": cached["bundle_hash"],
+                "media": dict(cached["media"]),
+                "fonts": dict(cached["fonts"]),
+                "shared": dict(cached["shared"]),
+                "precache_bundle": list(cached["precache_bundle"]),
+            }
     try:
         payload = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         payload = {}
-    raw_media = payload.get("media") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        payload = {}
+
+    raw_hash = payload.get("bundle_hash")
+    bundle_hash = (
+        raw_hash
+        if isinstance(raw_hash, str) and BUNDLE_HASH_RE.fullmatch(raw_hash)
+        else ""
+    )
+
+    media_urls: dict[str, str] = {}
+    raw_media = payload.get("media")
     if isinstance(raw_media, dict):
         for name, rel in raw_media.items():
             if (
@@ -283,31 +316,9 @@ def _read_manifest_media(root: Path) -> dict[str, str]:
                 and _safe_resolved_file(root, root / rel) is not None
             ):
                 media_urls[name] = f"/rune-app/{rel}"
-    with _STATIC_CACHE_LOCK:
-        _MANIFEST_MEDIA_CACHE = (sig, dict(media_urls))
-    return media_urls
 
-
-def _read_manifest_fonts(root: Path) -> dict[str, str]:
-    """Reads validated immutable `/rune-app/<bundle_hash>/fonts/*.woff2` URLs from `manifest.json`."""
-    global _MANIFEST_FONTS_CACHE
-    manifest = root / "manifest.json"
-    if manifest.is_symlink() or not manifest.is_file():
-        return {}
-    try:
-        st = manifest.stat()
-    except OSError:
-        return {}
-    sig = (str(manifest), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
-    with _STATIC_CACHE_LOCK:
-        if _MANIFEST_FONTS_CACHE is not None and _MANIFEST_FONTS_CACHE[0] == sig:
-            return dict(_MANIFEST_FONTS_CACHE[1])
     font_urls: dict[str, str] = {}
-    try:
-        payload = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        payload = {}
-    raw_fonts = payload.get("fonts") if isinstance(payload, dict) else None
+    raw_fonts = payload.get("fonts")
     if isinstance(raw_fonts, dict):
         for name, rel in raw_fonts.items():
             if (
@@ -317,16 +328,113 @@ def _read_manifest_fonts(root: Path) -> dict[str, str]:
                 and _safe_resolved_file(root, root / rel) is not None
             ):
                 font_urls[name] = f"/rune-app/{rel}"
+
+    shared_urls: dict[str, str] = {}
+    raw_shared = payload.get("shared")
+    if isinstance(raw_shared, dict):
+        for name, rel in raw_shared.items():
+            if (
+                isinstance(name, str)
+                and isinstance(rel, str)
+                and SHARED_ASSET_REL_RE.fullmatch(rel)
+                and _safe_resolved_file(root, root / rel) is not None
+            ):
+                shared_urls[name] = f"/rune-app/{rel}"
+
+    # Collect validated versioned bundle URLs for Visit #1 SW warming (`gm-precache-urls`).
+    precache_bundle: list[str] = []
+    seen_precache: set[str] = set()
+
+    def _add_bundle_rel(rel: object) -> None:
+        if not isinstance(rel, str) or not IMMUTABLE_BUNDLE_RE.match(rel):
+            return
+        url = f"/rune-app/{rel}"
+        if (
+            url in seen_precache
+            or not RUNE_APP_ROUTE.fullmatch(url)
+            or _safe_resolved_file(root, root / rel) is None
+        ):
+            return
+        seen_precache.add(url)
+        precache_bundle.append(url)
+
+    raw_assets = payload.get("assets")
+    if isinstance(raw_assets, dict):
+        for name in (
+            "gm_web_bg.wasm",
+            "gm_web.js",
+            "gm_web_bridge.js",
+            "gm_web_shell.css",
+            "Inter-Regular.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+        ):
+            if name in raw_assets:
+                _add_bundle_rel(raw_assets[name])
+        for name in sorted(raw_assets):
+            _add_bundle_rel(raw_assets[name])
+    elif bundle_hash:
+        for name in (
+            "gm_web_bg.wasm",
+            "gm_web.js",
+            "gm_web_bridge.js",
+            "gm_web_shell.css",
+            "Inter-Regular.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+        ):
+            _add_bundle_rel(f"{bundle_hash}/{name}")
+
+    raw_snippets = payload.get("snippets")
+    if isinstance(raw_snippets, list):
+        for rel in raw_snippets:
+            _add_bundle_rel(rel)
+    elif bundle_hash:
+        snippets_dir = root / bundle_hash / "snippets"
+        if snippets_dir.is_dir() and not snippets_dir.is_symlink():
+            for path in sorted(snippets_dir.rglob("*.js")):
+                if path.is_file() and not path.is_symlink():
+                    _add_bundle_rel(path.relative_to(root).as_posix())
+
+    parsed = {
+        "bundle_hash": bundle_hash,
+        "media": media_urls,
+        "fonts": font_urls,
+        "shared": shared_urls,
+        "precache_bundle": precache_bundle,
+    }
     with _STATIC_CACHE_LOCK:
-        _MANIFEST_FONTS_CACHE = (sig, dict(font_urls))
-    return font_urls
+        _MANIFEST_CACHE = (sig, parsed)
+    return {
+        "bundle_hash": bundle_hash,
+        "media": dict(media_urls),
+        "fonts": dict(font_urls),
+        "shared": dict(shared_urls),
+        "precache_bundle": list(precache_bundle),
+    }
+
+
+def _read_manifest_media(root: Path) -> dict[str, str]:
+    """Reads validated immutable media URLs from `manifest.json`."""
+    return dict(_read_manifest_data(root)["media"])
+
+
+def _read_manifest_fonts(root: Path) -> dict[str, str]:
+    """Reads validated immutable startup font URLs from `manifest.json`."""
+    return dict(_read_manifest_data(root)["fonts"])
+
+
+def _read_manifest_shared(root: Path) -> dict[str, str]:
+    """Reads validated immutable `/rune-app/shared/<sha16>/...` URLs from `manifest.json`."""
+    return dict(_read_manifest_data(root)["shared"])
 
 
 def _build_web_asset_urls(
     root: Path, asset_urls: dict[str, str] | None
 ) -> dict[str, str]:
     """Builds the static asset URL map consumed by `gm_web` (immutable `/assets/<sha256>/...`
-    plus staged 384x384 `/rune-app/<bundle_hash>/media/...` APNG and `/rune-app/<bundle_hash>/fonts/...` overrides)."""
+    plus staged 384x384 APNGs and startup WOFF2 fonts under `/rune-app/shared/<sha16>/...`
+    or legacy `/rune-app/<bundle_hash>/...`)."""
     mapped: dict[str, str] = {}
     if asset_urls:
         for name, url in asset_urls.items():
@@ -339,10 +447,40 @@ def _build_web_asset_urls(
             ):
                 continue
             mapped[name] = url
-    # Prefer staged 384x384 immutable web APNGs and startup WOFF2 fonts under `/rune-app/<bundle_hash>/`.
-    mapped.update(_read_manifest_media(root))
-    mapped.update(_read_manifest_fonts(root))
+    manifest_data = _read_manifest_data(root)
+    mapped.update(manifest_data["media"])
+    mapped.update(manifest_data["fonts"])
+    mapped.update(manifest_data["shared"])
     return mapped
+
+
+def _build_precache_urls(
+    root: Path,
+    web_assets: dict[str, str],
+    asset_urls: dict[str, str] | None = None,
+) -> list[str]:
+    """Builds the deterministic list of immutable startup URLs for Visit #1 SW warming."""
+    urls: list[str] = []
+    seen: set[str] = set()
+
+    def _add(url: str | None) -> None:
+        if not isinstance(url, str) or not url.startswith("/") or url in seen:
+            return
+        seen.add(url)
+        urls.append(url)
+
+    for url in _read_manifest_data(root)["precache_bundle"]:
+        _add(url)
+    # Include startup serif WOFF2 fonts (always fetched on first frame) and app icon;
+    # optional pixel/CJK fonts and non-active desk APNG variants stay lazy so Visit #1
+    # never downloads unused assets.
+    for key in ("fonts/ebgaramond-regular.woff2", "fonts/lora-italic.woff2"):
+        _add(web_assets.get(key))
+    if asset_urls:
+        icon_url = asset_urls.get("icons/app-32.png")
+        if isinstance(icon_url, str) and icon_url.startswith("/assets/"):
+            _add(icon_url)
+    return urls
 
 
 def render_shell(
@@ -378,6 +516,27 @@ def render_shell(
         json.dumps(web_assets, separators=(",", ":"), sort_keys=True), quote=True
     )
     text = text.replace("__GM_ASSET_URLS__", asset_map_json)
+    bundle_hash = html.escape(str(_read_manifest_data(root)["bundle_hash"]), quote=True)
+    if "__GM_BUNDLE_HASH__" in text:
+        text = text.replace("__GM_BUNDLE_HASH__", bundle_hash)
+    elif 'name="gm-bundle-hash"' not in text:
+        text = text.replace(
+            "</head>",
+            f'<meta name="gm-bundle-hash" content="{bundle_hash}" /></head>',
+            1,
+        )
+    precache_urls = _build_precache_urls(root, web_assets, asset_urls)
+    precache_json = html.escape(
+        json.dumps(precache_urls, separators=(",", ":")), quote=True
+    )
+    if "__GM_PRECACHE_URLS__" in text:
+        text = text.replace("__GM_PRECACHE_URLS__", precache_json)
+    elif 'name="gm-precache-urls"' not in text:
+        text = text.replace(
+            "</head>",
+            f'<meta name="gm-precache-urls" content="{precache_json}" /></head>',
+            1,
+        )
     if asset_urls and isinstance(asset_urls.get("icons/app-32.png"), str):
         icon_url = html.escape(asset_urls["icons/app-32.png"], quote=True)
         text = text.replace('href="/icons/app-32.png"', f'href="{icon_url}"')
@@ -448,13 +607,20 @@ def read_static_asset(
     root = dist_dir()
     if not root.is_dir() or root.is_symlink():
         return None
-    is_immutable = bool(IMMUTABLE_BUNDLE_RE.match(rel_path))
+    is_immutable = bool(
+        IMMUTABLE_BUNDLE_RE.match(rel_path) or SHARED_ASSET_REL_RE.fullmatch(rel_path)
+    )
+    if rel_path.startswith("shared/") and not SHARED_ASSET_REL_RE.fullmatch(rel_path):
+        return None
     resolved = _safe_resolved_file(root, root / rel_path)
     if resolved is None and STAGED_MEDIA_REL_RE.fullmatch(rel_path):
-        # Across redeploys, a long-lived tab may request an old `<16-hex>/media/<name>.png`.
-        # Fall back to the current staged bundle's validated media file with `no-cache` (never immutable).
+        # Across redeploys, a long-lived tab may request an old `<16-hex>/media/<name>.png`
+        # or `shared/<old-sha16>/media/<name>.png`. Fall back to the current staged manifest's
+        # validated media file with `no-cache` (never immutable).
         media_name = rel_path.rsplit("/", 1)[-1]
-        current_url = _read_manifest_media(root).get(media_name)
+        current_url = _read_manifest_media(root).get(
+            media_name
+        ) or _read_manifest_shared(root).get(media_name)
         if current_url and current_url.startswith("/rune-app/"):
             current_rel = current_url.removeprefix("/rune-app/")
             if STAGED_MEDIA_REL_RE.fullmatch(current_rel):
@@ -462,10 +628,23 @@ def read_static_asset(
                 is_immutable = False
     if resolved is None and STAGED_FONT_REL_RE.fullmatch(rel_path):
         font_name = "fonts/" + rel_path.rsplit("/", 1)[-1]
-        current_url = _read_manifest_fonts(root).get(font_name)
+        current_url = _read_manifest_fonts(root).get(
+            font_name
+        ) or _read_manifest_shared(root).get(font_name)
         if current_url and current_url.startswith("/rune-app/"):
             current_rel = current_url.removeprefix("/rune-app/")
             if STAGED_FONT_REL_RE.fullmatch(current_rel):
+                resolved = _safe_resolved_file(root, root / current_rel)
+                is_immutable = False
+    if resolved is None and SHARED_ASSET_REL_RE.fullmatch(rel_path):
+        shared_subpath = rel_path.split("/", 2)[2]
+        shared_map = _read_manifest_shared(root)
+        current_url = shared_map.get(shared_subpath) or shared_map.get(
+            shared_subpath.rsplit("/", 1)[-1]
+        )
+        if current_url and current_url.startswith("/rune-app/"):
+            current_rel = current_url.removeprefix("/rune-app/")
+            if SHARED_ASSET_REL_RE.fullmatch(current_rel):
                 resolved = _safe_resolved_file(root, root / current_rel)
                 is_immutable = False
     if resolved is None:

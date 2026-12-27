@@ -100,6 +100,7 @@ function noteHandoverSettled() {
   if (handoverDone) return;
   handoverDone = true;
   maybeScheduleLazyAdapterProbe();
+  maybeTriggerIdleServiceWorkerSync();
 }
 
 if (typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function') {
@@ -132,6 +133,167 @@ if (params.get('cpu') === '1') {
 function readMeta(name) {
   const el = document.querySelector(`meta[name="${name}"]`);
   return el && el.content ? el.content.trim() : '';
+}
+
+const BUNDLE_HASH_RE = /^[0-9a-f]{16}$/;
+const RUNE_BUNDLE_PATH_RE = /^\/rune-app\/([0-9a-f]{16})\/.+$/;
+const RUNE_SHARED_PATH_RE = /^\/rune-app\/shared\/[0-9a-f]{16}\/.+$/;
+const STATIC_ASSET_PATH_RE = /^\/assets\/[0-9a-f]{64}\/.+$/;
+const RELOAD_GUARD_PREFIX = 'gm:bundle-reload:';
+
+function readBundleHash() {
+  const explicit = readMeta('gm-bundle-hash');
+  if (BUNDLE_HASH_RE.test(explicit)) return explicit;
+  const jsUrl = readMeta('gm-wasm-js');
+  const match = RUNE_BUNDLE_PATH_RE.exec(jsUrl);
+  return match ? match[1] : '';
+}
+
+function readJsonMeta(name, fallback) {
+  const raw = readMeta(name);
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function sameOriginPathname(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    if (parsed.origin !== window.location.origin) return null;
+    return parsed.pathname;
+  } catch {
+    return null;
+  }
+}
+
+function collectCacheSyncPayload() {
+  const bundleHash = readBundleHash();
+  if (!BUNDLE_HASH_RE.test(bundleHash)) return null;
+  const precacheUrls = new Set();
+  const sharedUrls = new Set();
+  const validSharedUrls = new Set();
+
+  const classifyWarmUrl = (rawUrl) => {
+    const pathname = sameOriginPathname(rawUrl);
+    if (!pathname) return;
+    const bundleMatch = RUNE_BUNDLE_PATH_RE.exec(pathname);
+    if (bundleMatch) {
+      if (bundleMatch[1] === bundleHash) precacheUrls.add(pathname);
+      return;
+    }
+    if (RUNE_SHARED_PATH_RE.test(pathname)) {
+      sharedUrls.add(pathname);
+      validSharedUrls.add(pathname);
+      return;
+    }
+    if (STATIC_ASSET_PATH_RE.test(pathname)) {
+      sharedUrls.add(pathname);
+    }
+  };
+
+  const metaPrecache = readJsonMeta('gm-precache-urls', []);
+  if (Array.isArray(metaPrecache)) {
+    for (const url of metaPrecache) classifyWarmUrl(url);
+  }
+  classifyWarmUrl(readMeta('gm-wasm-js'));
+  classifyWarmUrl(readMeta('gm-wasm-bin'));
+
+  const assetMap = readJsonMeta('gm-asset-urls', {});
+  if (assetMap && typeof assetMap === 'object') {
+    for (const url of Object.values(assetMap)) {
+      const pathname = sameOriginPathname(url);
+      if (pathname && RUNE_SHARED_PATH_RE.test(pathname)) {
+        validSharedUrls.add(pathname);
+      }
+    }
+  }
+
+  // Merge immutable bundle/shared/static resources actually loaded by this visit
+  // (e.g. active desk APNG, icons, scenery, active style fonts) so Visit #1 warms
+  // them straight from the HTTP cache without prefetching unused variants.
+  if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+    try {
+      for (const entry of performance.getEntriesByType('resource')) {
+        if (entry && typeof entry.name === 'string') classifyWarmUrl(entry.name);
+      }
+    } catch {
+      // Ignore environments without Resource Timing support.
+    }
+  }
+
+  return {
+    type: 'sync-rune-cache',
+    bundleHash,
+    precacheUrls: [...precacheUrls],
+    sharedUrls: [...sharedUrls],
+    validSharedUrls: [...validSharedUrls],
+  };
+}
+
+function reloadGuardKey(bundleHash) {
+  return `${RELOAD_GUARD_PREFIX}${bundleHash || readMeta('gm-wasm-js') || 'default'}`;
+}
+
+function isMidDeployAssetError(err) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (!err) return false;
+  if (err.isBundleAssetError === true || err.redirected === true) return true;
+  if (err.status === 404 || err.status === 410) return true;
+  if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.CompileError === 'function' && err instanceof WebAssembly.CompileError) {
+    return true;
+  }
+  const msg = String(err.message || err).toLowerCase();
+  if (err.name === 'TypeError') {
+    return (
+      msg.includes('failed to fetch') ||
+      msg.includes('importing a module script failed') ||
+      msg.includes('dynamically imported module') ||
+      msg.includes('load failed') ||
+      msg.includes('networkerror') ||
+      msg.includes('mime')
+    );
+  }
+  return msg.includes('failed to fetch dynamically imported module');
+}
+
+function tryMidDeployReload(reason, err) {
+  if (err !== undefined && !isMidDeployAssetError(err)) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const bundleHash = readBundleHash();
+  const key = reloadGuardKey(bundleHash);
+  try {
+    if (typeof window.sessionStorage === 'undefined' || window.sessionStorage === null) {
+      return false;
+    }
+    if (window.sessionStorage.getItem(key) === '1') {
+      return false;
+    }
+    window.sessionStorage.setItem(key, '1');
+  } catch {
+    // If sessionStorage is unavailable, refuse to reload to guarantee zero reload loops.
+    return false;
+  }
+  metrics.midDeployReload = { bundleHash, reason };
+  window.location.reload();
+  return true;
+}
+
+function cleanupStaleReloadGuards() {
+  const currentKey = reloadGuardKey(readBundleHash());
+  try {
+    if (typeof window.sessionStorage === 'undefined' || window.sessionStorage === null) return;
+    for (const key of Object.keys(window.sessionStorage)) {
+      if (key.startsWith(RELOAD_GUARD_PREFIX) && key !== currentKey) {
+        window.sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
 }
 
 function resolveBootstrapPage() {
@@ -174,19 +336,77 @@ if (initialBootstrapPage) {
   };
 }
 
-// Defer Service Worker registration until after `first_frame` / idle so cold load
-// never contends with SW script evaluation & precache fetches.
+// Defer Service Worker registration and Visit #1 cache warming until after
+// `first_frame` / handover / idle so cold load never contends with SW evaluation
+// or precache fetches.
 let swRegistrationScheduled = false;
+let swSyncStarted = false;
+let swFallbackTimer = null;
+
+async function syncRuneCache() {
+  if (swSyncStarted || !('serviceWorker' in navigator)) return false;
+  swSyncStarted = true;
+  if (swFallbackTimer !== null) {
+    window.clearTimeout(swFallbackTimer);
+    swFallbackTimer = null;
+  }
+  try {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    const readyReg = await navigator.serviceWorker.ready;
+    const worker =
+      (readyReg && readyReg.active) ||
+      (reg && reg.active) ||
+      navigator.serviceWorker.controller;
+    const payload = collectCacheSyncPayload();
+    if (worker && payload) {
+      worker.postMessage(payload);
+      return true;
+    }
+  } catch {
+    // Service Worker registration or messaging failure must never disrupt the app.
+  }
+  return false;
+}
+
 function scheduleServiceWorkerRegistration() {
   if (swRegistrationScheduled || !('serviceWorker' in navigator)) return;
   swRegistrationScheduled = true;
-  const doRegister = () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  const runIdleSync = () => {
+    if (swSyncStarted) return;
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => {
+        syncRuneCache();
+      }, { timeout: 2500 });
+    } else {
+      window.setTimeout(() => {
+        syncRuneCache();
+      }, 1500);
+    }
   };
-  if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(doRegister, { timeout: 2500 });
+  if (handoverDone && routeDataReady) {
+    runIdleSync();
   } else {
-    window.setTimeout(doRegister, 1500);
+    // Ensure Visit #1 warming still runs even if `web.handover.done` never fires
+    // (e.g. WebGL2 / CPU-only fallback or browsers without buffered mark observer).
+    swFallbackTimer = window.setTimeout(runIdleSync, 2500);
+  }
+}
+
+function maybeTriggerIdleServiceWorkerSync() {
+  if (!swRegistrationScheduled || swSyncStarted) return;
+  if (!handoverDone || !routeDataReady) return;
+  if (swFallbackTimer !== null) {
+    window.clearTimeout(swFallbackTimer);
+    swFallbackTimer = null;
+  }
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(() => {
+      syncRuneCache();
+    }, { timeout: 2500 });
+  } else {
+    window.setTimeout(() => {
+      syncRuneCache();
+    }, 1500);
   }
 }
 
@@ -371,8 +591,13 @@ const bridge = {
         handoverDone = true;
       }
       maybeScheduleLazyAdapterProbe();
+      maybeTriggerIdleServiceWorkerSync();
     }
   },
+
+  collectCacheSyncPayload,
+  syncRuneCache,
+  tryMidDeployReload,
 
   takePrefetchedBootstrap(expectedPage) {
     const entry = window.__gmBootstrapPrefetch;
@@ -500,15 +725,108 @@ const bridge = {
 
 window.__gmWebBridge = bridge;
 
+async function compileWasmModule(wasmUrl) {
+  const res = await fetch(wasmUrl, { credentials: 'same-origin' });
+  const contentType = ((res.headers && res.headers.get('content-type')) || '').toLowerCase();
+  if (!res.ok) {
+    const err = new Error(`Failed to fetch WASM (${res.status})`);
+    err.status = res.status;
+    err.isBundleAssetError = res.status === 404 || res.status === 410;
+    throw err;
+  }
+  if (res.redirected) {
+    const err = new Error('Unexpected redirect while loading WASM');
+    err.redirected = true;
+    err.isBundleAssetError = true;
+    throw err;
+  }
+  if (contentType.includes('text/html')) {
+    const err = new Error(`Unexpected HTML response for WASM (${contentType})`);
+    err.isBundleAssetError = true;
+    throw err;
+  }
+  if (
+    typeof WebAssembly !== 'undefined' &&
+    typeof WebAssembly.compileStreaming === 'function' &&
+    contentType.includes('application/wasm')
+  ) {
+    try {
+      return await WebAssembly.compileStreaming(res);
+    } catch (streamErr) {
+      // Fall back to arrayBuffer + WebAssembly.compile if streaming fails
+      // (e.g. engine streaming error or response MIME quirk).
+      const fallbackRes = await fetch(wasmUrl, { credentials: 'same-origin' });
+      const fallbackType = (
+        (fallbackRes.headers && fallbackRes.headers.get('content-type')) || ''
+      ).toLowerCase();
+      if (!fallbackRes.ok) {
+        const err = new Error(`Failed to fetch WASM (${fallbackRes.status})`);
+        err.status = fallbackRes.status;
+        err.isBundleAssetError = fallbackRes.status === 404 || fallbackRes.status === 410;
+        throw err;
+      }
+      if (fallbackRes.redirected || fallbackType.includes('text/html')) {
+        const err = new Error('Unexpected non-WASM response during WASM fallback fetch');
+        err.isBundleAssetError = true;
+        throw err;
+      }
+      const bytes = await fallbackRes.arrayBuffer();
+      return await WebAssembly.compile(bytes);
+    }
+  }
+  const bytes = await res.arrayBuffer();
+  return await WebAssembly.compile(bytes);
+}
+
+bridge.compileWasmModule = compileWasmModule;
+
+// Catch mid-deploy versioned asset failures on lazy script/stylesheet loads.
+window.addEventListener(
+  'error',
+  (event) => {
+    const target = event && event.target;
+    if (!target || target === window) return;
+    const assetUrl = target.src || target.href || '';
+    const pathname = sameOriginPathname(assetUrl);
+    const bundleHash = readBundleHash();
+    if (pathname && bundleHash && pathname.startsWith(`/rune-app/${bundleHash}/`)) {
+      tryMidDeployReload('resource-error', { isBundleAssetError: true });
+    }
+  },
+  true,
+);
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event && event.reason;
+  if (!reason) return;
+  const bundleHash = readBundleHash();
+  const msg = String(reason.message || reason);
+  if (
+    isMidDeployAssetError(reason) &&
+    (reason.isBundleAssetError === true ||
+      (bundleHash && msg.includes(`/rune-app/${bundleHash}/`)))
+  ) {
+    tryMidDeployReload('lazy-import', reason);
+  }
+});
+
 async function boot() {
   const jsUrl = readMeta('gm-wasm-js') || '/rune-app/gm_web.js';
   const wasmUrl = readMeta('gm-wasm-bin') || '/rune-app/gm_web_bg.wasm';
 
   bridge.mark('import_start');
-  const wasmMod = await import(jsUrl);
+  // Overlap WASM fetch + streaming compilation with JS glue module import so the
+  // compiled `WebAssembly.Module` is ready as soon as `gm_web.js` resolves.
+  const wasmCompilePromise = compileWasmModule(wasmUrl);
+  wasmCompilePromise.catch(() => {});
+  const [wasmMod, compiledModule] = await Promise.all([
+    import(jsUrl),
+    wasmCompilePromise,
+  ]);
   bridge.mark('import_done');
-  await wasmMod.default({ module_or_path: wasmUrl });
+  await wasmMod.default({ module_or_path: compiledModule });
   bridge.mark('wasm_initialized');
+  cleanupStaleReloadGuards();
   window.__gmWebWasm = wasmMod;
 
   const uploadFiles = async (fileList) => {
@@ -562,6 +880,7 @@ async function boot() {
 }
 
 boot().catch((err) => {
+  if (tryMidDeployReload('boot', err)) return;
   console.error('[gm_web] failed to boot:', err);
   showFatalBanner(`Failed to start GoodMorning Web WASM: ${err}`);
 });

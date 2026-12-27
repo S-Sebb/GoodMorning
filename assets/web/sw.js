@@ -4,9 +4,14 @@
 const COPIES = ['/offline/gm', '/offline/gn'];
 const PREFIX = 'offline-';
 const RUNE_CACHE = 'rune-app-v1';
-const RUNE_IMMUTABLE_RE = /^\/rune-app\/([0-9a-f]{16})\/.+$/;
+const STATIC_CACHE = 'static-assets-v1';
+const RUNE_META_PATH = '/__gm_sw_meta__/rune-state.json';
+const BUNDLE_HASH_RE = /^[0-9a-f]{16}$/;
+const RUNE_BUNDLE_RE = /^\/rune-app\/([0-9a-f]{16})\/.+$/;
+const RUNE_SHARED_RE = /^\/rune-app\/shared\/([0-9a-f]{16})\/.+$/;
+const STATIC_IMMUTABLE_RE = /^\/assets\/([0-9a-f]{64})\/.+$/;
 const RUNE_MAX_HASHES = 2;
-const recentRuneHashes = [];
+const STATIC_MAX_ASSETS = 160;
 let runePruneQueue = Promise.resolve();
 let refreshing = null;
 let again = false;
@@ -18,17 +23,23 @@ self.addEventListener('install', () => self.skipWaiting());
 // The page that registered this worker already loaded, so the first copies are fetched now.
 self.addEventListener('activate', event => event.waitUntil(Promise.all([self.clients.claim(), update()])));
 // Finishing a briefing in place does not navigate, so browser.js asks for an offline refresh here.
+// Rune web pages send `sync-rune-cache` after boot/handover to warm Visit #1 and prune old bundles.
 self.addEventListener('message', event => {
   if (event.data?.type === 'refresh-offline') event.waitUntil(updateWhenQuiet());
+  else if (event.data?.type === 'sync-rune-cache') event.waitUntil(syncRuneCache(event.data, event.source));
 });
 
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
-  const runeMatch = RUNE_IMMUTABLE_RE.exec(url.pathname);
+  const runeMatch = RUNE_BUNDLE_RE.exec(url.pathname);
   if (runeMatch) {
-    event.respondWith(runeAsset(request, runeMatch[1], event));
+    event.respondWith(immutableAsset(request, RUNE_CACHE, runeMatch[1], event));
+    return;
+  }
+  if (RUNE_SHARED_RE.test(url.pathname) || STATIC_IMMUTABLE_RE.test(url.pathname)) {
+    event.respondWith(immutableAsset(request, STATIC_CACHE, null, event));
     return;
   }
   if (request.mode === 'navigate') {
@@ -47,61 +58,377 @@ self.addEventListener('fetch', event => {
   }
 });
 
-// Cache-first immutable storage for content-hashed `/rune-app/<16-hex-hash>/*` assets.
-// Retains at most the 2 most recently observed hashes via a serialized prune queue so a late
-// response from an older open tab never evicts a newer active bundle, while all Cache Storage
-// failures gracefully fall through to live network fetches.
-function rememberRuneHash(hash) {
-  if (recentRuneHashes.includes(hash)) return false;
-  recentRuneHashes.push(hash);
-  while (recentRuneHashes.length > RUNE_MAX_HASHES) recentRuneHashes.shift();
+function parseCacheControlTokens(headerValue) {
+  return (headerValue || '')
+    .toLowerCase()
+    .split(',')
+    .map(part => part.trim().split('=')[0].trim())
+    .filter(Boolean);
+}
+
+// Strict cache-poisoning guard for immutable caches (`rune-app-v1` and `static-assets-v1`):
+// accepts only same-origin 200 basic non-redirected responses with `immutable`, rejecting
+// `Set-Cookie`, `private`, `no-store`, and `text/html` (CSRF shell) payloads.
+function isCacheableImmutableResponse(requestUrl, response) {
+  if (!response || !response.ok || response.status !== 200) return false;
+  if (response.type !== 'basic' || response.redirected) return false;
+  const reqUrl = new URL(requestUrl, self.location.origin);
+  if (reqUrl.origin !== self.location.origin) return false;
+  if (response.url) {
+    const finalUrl = new URL(response.url, self.location.origin);
+    if (finalUrl.origin !== self.location.origin || finalUrl.pathname !== reqUrl.pathname) {
+      return false;
+    }
+  }
+  const headers = response.headers;
+  if (!headers || typeof headers.get !== 'function') return false;
+  if (headers.get('Set-Cookie')) return false;
+  const ccTokens = parseCacheControlTokens(headers.get('Cache-Control'));
+  if (!ccTokens.includes('immutable')) return false;
+  if (ccTokens.includes('private') || ccTokens.includes('no-store')) return false;
+  const contentType = (headers.get('Content-Type') || '').toLowerCase();
+  if (contentType.includes('text/html')) return false;
   return true;
 }
 
-function scheduleRunePrune(cache) {
-  const keep = new Set(recentRuneHashes);
-  runePruneQueue = runePruneQueue
-    .then(async () => {
-      try {
-        for (const entry of await cache.keys()) {
-          const match = RUNE_IMMUTABLE_RE.exec(new URL(entry.url).pathname);
-          if (!match || !keep.has(match[1])) await cache.delete(entry);
+function runeMetaUrl() {
+  return self.location.origin + RUNE_META_PATH;
+}
+
+function defaultRuneMeta() {
+  return {
+    activeHash: null,
+    previousHash: null,
+    recentHashes: [],
+    sharedByHash: {},
+    clientHashes: {},
+  };
+}
+
+function makeJsonResponse(payload) {
+  const serialized = JSON.stringify(payload);
+  if (typeof Response === 'function') {
+    return new Response(serialized, {headers: {'Content-Type': 'application/json'}});
+  }
+  return {
+    status: 200,
+    ok: true,
+    type: 'basic',
+    headers: {get: key => (key.toLowerCase() === 'content-type' ? 'application/json' : null)},
+    text: async () => serialized,
+    json: async () => JSON.parse(serialized),
+  };
+}
+
+async function readRuneMeta(cache) {
+  const meta = defaultRuneMeta();
+  try {
+    const entry = await cache.match(runeMetaUrl());
+    if (!entry) return meta;
+    const raw = typeof entry.json === 'function'
+      ? await entry.json()
+      : JSON.parse(typeof entry.text === 'function' ? await entry.text() : String(entry.body || '{}'));
+    if (!raw || typeof raw !== 'object') return meta;
+    if (typeof raw.activeHash === 'string' && BUNDLE_HASH_RE.test(raw.activeHash)) {
+      meta.activeHash = raw.activeHash;
+    }
+    if (typeof raw.previousHash === 'string' && BUNDLE_HASH_RE.test(raw.previousHash)) {
+      meta.previousHash = raw.previousHash;
+    }
+    if (Array.isArray(raw.recentHashes)) {
+      for (const h of raw.recentHashes) {
+        if (typeof h === 'string' && BUNDLE_HASH_RE.test(h) && !meta.recentHashes.includes(h)) {
+          meta.recentHashes.push(h);
         }
-      } catch {
-        // Cache Storage failure must never break asset loading or worker stability.
       }
-    })
+    }
+    if (raw.sharedByHash && typeof raw.sharedByHash === 'object') {
+      for (const [h, list] of Object.entries(raw.sharedByHash)) {
+        if (!BUNDLE_HASH_RE.test(h) || !Array.isArray(list)) continue;
+        meta.sharedByHash[h] = [...new Set(list.filter(p => typeof p === 'string' && RUNE_SHARED_RE.test(p)))];
+      }
+    }
+    if (raw.clientHashes && typeof raw.clientHashes === 'object') {
+      for (const [cid, h] of Object.entries(raw.clientHashes)) {
+        if (typeof cid === 'string' && typeof h === 'string' && BUNDLE_HASH_RE.test(h)) {
+          meta.clientHashes[cid] = h;
+        }
+      }
+    }
+  } catch {
+    return defaultRuneMeta();
+  }
+  return meta;
+}
+
+async function writeRuneMeta(cache, meta) {
+  await cache.put(runeMetaUrl(), makeJsonResponse(meta));
+}
+
+async function pruneRuneCacheKeys(runeCache, keepHashes) {
+  for (const entry of await runeCache.keys()) {
+    const pathname = new URL(entry.url).pathname;
+    if (pathname === RUNE_META_PATH) continue;
+    const match = RUNE_BUNDLE_RE.exec(pathname);
+    if (!match || !keepHashes.has(match[1])) await runeCache.delete(entry);
+  }
+}
+
+async function boundStaticAssetsCache(staticCache) {
+  try {
+    const assetEntries = [];
+    for (const entry of await staticCache.keys()) {
+      const pathname = new URL(entry.url).pathname;
+      if (STATIC_IMMUTABLE_RE.test(pathname)) assetEntries.push(entry);
+    }
+    while (assetEntries.length > STATIC_MAX_ASSETS) {
+      const oldest = assetEntries.shift();
+      await staticCache.delete(oldest);
+    }
+  } catch {
+    // Ignore Cache Storage errors.
+  }
+}
+
+function enqueueRuneOp(fn) {
+  runePruneQueue = runePruneQueue
+    .then(fn)
     .catch(() => {});
   return runePruneQueue;
 }
 
-async function runeAsset(request, hash, event) {
+// Restart-safe hash tracking on direct fetches: reads persisted metadata from `rune-app-v1`
+// so a late response from an older open tab after a Service Worker restart never evicts a
+// newer active bundle.
+function recordObservedBundleHash(runeCache, hash) {
+  return enqueueRuneOp(async () => {
+    try {
+      const meta = await readRuneMeta(runeCache);
+      if (meta.recentHashes.includes(hash)) return;
+      meta.recentHashes.push(hash);
+      while (meta.recentHashes.length > RUNE_MAX_HASHES) meta.recentHashes.shift();
+      if (meta.activeHash && meta.activeHash !== hash) {
+        meta.previousHash = meta.activeHash;
+      }
+      meta.activeHash = hash;
+      await writeRuneMeta(runeCache, meta);
+      await pruneRuneCacheKeys(runeCache, new Set(meta.recentHashes));
+    } catch {
+      // Cache Storage failure must never break asset loading or worker stability.
+    }
+  });
+}
+
+function normalizeSameOriginPath(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl, self.location.origin);
+    if (parsed.origin !== self.location.origin) return null;
+    return parsed.pathname;
+  } catch {
+    return null;
+  }
+}
+
+async function warmCacheUrl(cache, pathname) {
+  const fullUrl = self.location.origin + pathname;
+  try {
+    const existing = await cache.match(fullUrl, {ignoreVary: true});
+    if (existing) return;
+    const response = await fetch(fullUrl, {credentials: 'same-origin'});
+    if (isCacheableImmutableResponse(fullUrl, response)) {
+      await cache.put(fullUrl, response);
+    }
+  } catch {
+    // Individual asset warming failure must never abort warming remaining assets.
+  }
+}
+
+// Visit #1 warming and restart-safe multi-tab pruning triggered by `gm_web_bridge.js`.
+// Warms active bundle and shared/static assets FIRST, then prunes superseded hashes:
+// - <= 1 open tab/client: immediately deletes all superseded `<bundle_hash>` entries.
+// - > 1 open tabs/clients: retains at most 1 prior `<bundle_hash>` so open tabs don't break.
+// - Unreferenced `/rune-app/shared/<sha16>/` entries are pruned only once all retained
+//   bundles have known shared sets so no active or retained tab loses a shared asset.
+async function syncRuneCache(message, sourceClient) {
+  const bundleHash = typeof message?.bundleHash === 'string' ? message.bundleHash.trim() : '';
+  if (!BUNDLE_HASH_RE.test(bundleHash)) return;
+
+  const bundleToWarm = new Set();
+  const staticToWarm = new Set();
+  const validSharedPaths = new Set();
+  const hasExplicitValidShared = Array.isArray(message.validSharedUrls);
+
+  const classify = rawUrl => {
+    const pathname = normalizeSameOriginPath(rawUrl);
+    if (!pathname) return;
+    const bundleMatch = RUNE_BUNDLE_RE.exec(pathname);
+    if (bundleMatch) {
+      if (bundleMatch[1] === bundleHash) bundleToWarm.add(pathname);
+      return;
+    }
+    if (RUNE_SHARED_RE.test(pathname)) {
+      staticToWarm.add(pathname);
+      validSharedPaths.add(pathname);
+      return;
+    }
+    if (STATIC_IMMUTABLE_RE.test(pathname)) {
+      staticToWarm.add(pathname);
+    }
+  };
+
+  if (Array.isArray(message.precacheUrls)) {
+    for (const url of message.precacheUrls) classify(url);
+  }
+  if (Array.isArray(message.sharedUrls)) {
+    for (const url of message.sharedUrls) classify(url);
+  }
+  if (hasExplicitValidShared) {
+    for (const url of message.validSharedUrls) {
+      const pathname = normalizeSameOriginPath(url);
+      if (pathname && RUNE_SHARED_RE.test(pathname)) validSharedPaths.add(pathname);
+    }
+  }
+
+  let runeCache;
+  let staticCache;
+  try {
+    [runeCache, staticCache] = await Promise.all([
+      caches.open(RUNE_CACHE),
+      caches.open(STATIC_CACHE),
+    ]);
+  } catch {
+    return;
+  }
+
+  // Warm active bundle and shared/static assets BEFORE pruning anything.
+  for (const pathname of bundleToWarm) await warmCacheUrl(runeCache, pathname);
+  for (const pathname of staticToWarm) await warmCacheUrl(staticCache, pathname);
+
+  await enqueueRuneOp(async () => {
+    try {
+      const meta = await readRuneMeta(runeCache);
+      let openClients = [];
+      try {
+        openClients = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+      } catch {
+        openClients = [];
+      }
+      const liveIds = new Set(openClients.map(client => client && client.id).filter(Boolean));
+      const nextClientHashes = {};
+      for (const [cid, h] of Object.entries(meta.clientHashes)) {
+        if (liveIds.has(cid)) nextClientHashes[cid] = h;
+      }
+      const sourceId = sourceClient && typeof sourceClient.id === 'string' ? sourceClient.id : null;
+      if (sourceId) nextClientHashes[sourceId] = bundleHash;
+      meta.clientHashes = nextClientHashes;
+
+      const keepHashes = new Set([bundleHash]);
+      let retainedPrior = null;
+      if (openClients.length > 1) {
+        // Prefer the immediately preceding active hash so upgrades prune older deploys first;
+        // if this sync repeats the already-active hash, retain a live peer client's prior hash.
+        if (meta.activeHash && meta.activeHash !== bundleHash) {
+          retainedPrior = meta.activeHash;
+        }
+        if (!retainedPrior) {
+          const peerHashes = Object.entries(nextClientHashes)
+            .filter(([cid, h]) => cid !== sourceId && h !== bundleHash && BUNDLE_HASH_RE.test(h))
+            .map(([, h]) => h);
+          if (peerHashes.length > 0) {
+            retainedPrior = peerHashes[peerHashes.length - 1];
+          }
+        }
+        if (!retainedPrior && meta.previousHash && meta.previousHash !== bundleHash) {
+          retainedPrior = meta.previousHash;
+        }
+        if (!retainedPrior) {
+          for (let i = meta.recentHashes.length - 1; i >= 0; i--) {
+            if (meta.recentHashes[i] !== bundleHash) {
+              retainedPrior = meta.recentHashes[i];
+              break;
+            }
+          }
+        }
+        if (retainedPrior) keepHashes.add(retainedPrior);
+      }
+
+      meta.activeHash = bundleHash;
+      meta.previousHash = retainedPrior;
+      meta.recentHashes = retainedPrior ? [retainedPrior, bundleHash] : [bundleHash];
+
+      if (hasExplicitValidShared) {
+        meta.sharedByHash[bundleHash] = [...validSharedPaths];
+      } else if (validSharedPaths.size > 0) {
+        meta.sharedByHash[bundleHash] = [
+          ...new Set([...(meta.sharedByHash[bundleHash] || []), ...validSharedPaths]),
+        ];
+      }
+      for (const h of Object.keys(meta.sharedByHash)) {
+        if (!keepHashes.has(h)) delete meta.sharedByHash[h];
+      }
+
+      await writeRuneMeta(runeCache, meta);
+      await pruneRuneCacheKeys(runeCache, keepHashes);
+
+      const allKeptHaveSharedSets = [...keepHashes].every(h => Array.isArray(meta.sharedByHash[h]));
+      if (allKeptHaveSharedSets) {
+        const referencedShared = new Set();
+        for (const h of keepHashes) {
+          for (const p of meta.sharedByHash[h]) referencedShared.add(p);
+        }
+        for (const entry of await staticCache.keys()) {
+          const pathname = new URL(entry.url).pathname;
+          if (RUNE_SHARED_RE.test(pathname) && !referencedShared.has(pathname)) {
+            await staticCache.delete(entry);
+          }
+        }
+      }
+      await boundStaticAssetsCache(staticCache);
+    } catch {
+      // Cache Storage failure must never destabilize the worker.
+    }
+  });
+}
+
+async function immutableAsset(request, cacheName, bundleHash, event) {
+  const url = new URL(request.url);
+  const cacheKey = url.origin + url.pathname;
   let cache = null;
   try {
-    cache = await caches.open(RUNE_CACHE);
-    const hit = await cache.match(request, {ignoreVary: true});
+    cache = await caches.open(cacheName);
+    const hit = await cache.match(cacheKey, {ignoreVary: true});
     if (hit) {
-      if (rememberRuneHash(hash)) event.waitUntil(scheduleRunePrune(cache));
+      if (bundleHash) event.waitUntil(recordObservedBundleHash(cache, bundleHash));
       return hit;
     }
   } catch {
     cache = null;
   }
-  const response = await fetch(request);
-  const finalPath = response.url ? new URL(response.url).pathname : '';
-  if (
-    cache &&
-    response.status === 200 &&
-    response.type === 'basic' &&
-    !response.redirected &&
-    finalPath === new URL(request.url).pathname &&
-    (response.headers.get('Cache-Control') || '').includes('immutable')
-  ) {
+  let response;
+  try {
+    response = await fetch(request);
+  } catch {
+    if (cacheName === STATIC_CACHE) {
+      const offlineHit = await (await kept())?.match(request, {ignoreVary: true});
+      if (offlineHit) return offlineHit;
+    }
+    return Response.error();
+  }
+  if (cacheName === STATIC_CACHE && failed(response)) {
+    const offlineHit = await (await kept())?.match(request, {ignoreVary: true});
+    if (offlineHit) return offlineHit;
+  }
+  if (cache && isCacheableImmutableResponse(request.url, response)) {
     const copy = response.clone();
     event.waitUntil((async () => {
       try {
-        await cache.put(request, copy);
-        if (rememberRuneHash(hash)) await scheduleRunePrune(cache);
+        await cache.put(cacheKey, copy);
+        if (bundleHash) {
+          await recordObservedBundleHash(cache, bundleHash);
+        } else if (STATIC_IMMUTABLE_RE.test(url.pathname)) {
+          await boundStaticAssetsCache(cache);
+        }
       } catch {
         // Ignore quota / private-mode / corrupt Cache Storage write errors.
       }

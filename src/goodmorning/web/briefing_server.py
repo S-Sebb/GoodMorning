@@ -2411,10 +2411,19 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     )
                     if found is not None:
                         data, mime, is_immutable, pre_enc, asset_etag = found
+                        compressible_mime = mime.startswith(
+                            (
+                                "text/",
+                                "application/json",
+                                "application/wasm",
+                                "image/svg+xml",
+                                "font/ttf",
+                            )
+                        )
                         return self.respond(
                             data,
                             content_type=mime,
-                            compress=pre_enc is None,
+                            compress=pre_enc is None and compressible_mime,
                             precompressed_encoding=pre_enc,
                             vary="Accept-Encoding",
                             etag=asset_etag,
