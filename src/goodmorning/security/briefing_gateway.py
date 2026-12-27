@@ -2961,6 +2961,7 @@ def handler_for(gateway):
             vary=None,
             csp=None,
             content_encoding=None,
+            clear_cache=False,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict) and isinstance(data.get("error"), str):
@@ -3031,6 +3032,10 @@ def handler_for(gateway):
                 self.send_header("ETag", etag)
             if owner:
                 self.send_header("X-GoodMorning-Owner", owner)
+            if clear_cache:
+                # Clears personal HTTP disk cache entries (e.g. `private, no-cache` JSON APIs)
+                # on sign-out while preserving Service Worker Cache Storage (`rune-app-v1`, `static-assets-v1`).
+                self.send_header("Clear-Site-Data", '"cache"')
             if attachment:
                 self.send_header(
                     "Content-Disposition", f'attachment; filename="{attachment}"'
@@ -3098,6 +3103,32 @@ def handler_for(gateway):
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
+
+        def respond_private_json(self, payload, user_id, *, send_owner=False):
+            owner = hashlib.sha256(("offline-owner:" + user_id).encode()).hexdigest()[
+                :32
+            ]
+            payload_bytes = json.dumps(payload, separators=(",", ":")).encode()
+            tag = (
+                'W/"'
+                + hashlib.sha256(owner.encode() + b"\0" + payload_bytes).hexdigest()[
+                    :32
+                ]
+                + '"'
+            )
+            unchanged = any(
+                value.strip().removeprefix("W/") in (tag.removeprefix("W/"), "*")
+                for value in self.headers.get("If-None-Match", "").split(",")
+            )
+            return self.respond(
+                b"" if unchanged else payload_bytes,
+                304 if unchanged else 200,
+                "application/json",
+                cache="private, no-cache",
+                etag=tag,
+                owner=owner if send_owner else None,
+                vary="Accept-Encoding, Cookie",
+            )
 
         def host(self):
             if len(self.headers.get_all("Host", [])) != 1:
@@ -3664,7 +3695,9 @@ def handler_for(gateway):
                 if path == "/api/queue":
                     return self.respond(gateway.queue_status(session["user_id"]))
                 if path == "/api/activity":
-                    return self.respond(gateway.activity(session["user_id"]))
+                    return self.respond_private_json(
+                        gateway.activity(session["user_id"]), session["user_id"]
+                    )
                 if path == "/api/app/links":
                     return self.respond(
                         {"links": app_link.links(gateway.accounts, session["user_id"])}
@@ -3682,8 +3715,21 @@ def handler_for(gateway):
                         }
                     )
                 if path == "/api/ui/bootstrap":
+                    # Strip client If-None-Match before proxying so the backend returns full
+                    # JSON for gateway enrichment (CSRF, owner tag, release_seen, push key),
+                    # then revalidate against the owner-scoped weak ETag of the enriched payload.
+                    bootstrap_headers = {
+                        k: v
+                        for k, v in self.headers.items()
+                        if k.lower() != "if-none-match"
+                    }
                     status, headers, data = gateway.proxy(
-                        session["user_id"], host, self.path, "GET", None, self.headers
+                        session["user_id"],
+                        host,
+                        self.path,
+                        "GET",
+                        None,
+                        bootstrap_headers,
                     )
                     owner = hashlib.sha256(
                         ("offline-owner:" + session["user_id"]).encode()
@@ -3709,7 +3755,9 @@ def handler_for(gateway):
                         release_seen=gateway.accounts.release_seen(session["user_id"]),
                         version=VERSION,
                     )
-                    return self.respond(payload, 200, owner=owner)
+                    return self.respond_private_json(
+                        payload, session["user_id"], send_owner=True
+                    )
                 if re.fullmatch(r"/(?:api/)?offline/(?:gm|gn)", path):
                     # The read-only copy sw.js keeps for reading offline gets no session token or account controls.
                     # Its owner tag lets the device drop it when another account signs in here.
@@ -3787,6 +3835,7 @@ def handler_for(gateway):
                         status,
                         mime,
                         cache="no-store",
+                        vary="Accept-Encoding, Cookie",
                         csp=rune_app.RUNE_SHELL_CSP,
                         ui_cookie=explicit_ui,
                     )
@@ -3842,18 +3891,40 @@ def handler_for(gateway):
                     if status == 200:
                         with gateway.html_lock:
                             gateway.html_cache.put(cache_key, data, len(data))
-                # Personal pages/media never enter durable browser or shared proxy caches.
+                # Personal pages/media never enter durable browser or shared proxy caches;
+                # read-only JSON APIs with owner-scoped weak ETags preserve `private, no-cache`
+                # and `Vary: ..., Cookie` so conditional 304 revalidation works through the gateway.
                 static = path.startswith("/assets/")
+                backend_cache = headers.get("Cache-Control", "")
+                backend_etag = headers.get("ETag")
+                private_revalidated_json = (
+                    mime.startswith("application/json")
+                    and backend_cache == "private, no-cache"
+                    and isinstance(backend_etag, str)
+                    and backend_etag.startswith('W/"')
+                    and backend_etag.endswith('"')
+                )
+                if private_revalidated_json:
+                    raw_vary = headers.get("Vary") or ""
+                    vary_tokens = [v.strip() for v in raw_vary.split(",") if v.strip()]
+                    existing_lower = {token.lower() for token in vary_tokens}
+                    for required in ("Accept-Encoding", "Cookie"):
+                        if required.lower() not in existing_lower:
+                            vary_tokens.append(required)
+                            existing_lower.add(required.lower())
+                    vary_header = ", ".join(vary_tokens)
+                else:
+                    vary_header = headers.get("Vary")
                 return self.respond(
                     data,
                     status,
                     mime,
-                    cache=headers.get("Cache-Control", "no-store")
-                    if static
+                    cache=backend_cache
+                    if (static or private_revalidated_json) and backend_cache
                     else "no-store",
-                    etag=headers.get("ETag") if static else None,
+                    etag=backend_etag if (static or private_revalidated_json) else None,
                     ui_cookie=explicit_ui if mime.startswith("text/html") else None,
-                    vary=headers.get("Vary"),
+                    vary=vary_header,
                 )
             except Limited as error:
                 return self.respond({"error": str(error)}, 429)
@@ -4088,7 +4159,7 @@ def handler_for(gateway):
                     )
                 if path == "/api/auth/logout":
                     gateway.accounts.logout(session)
-                    return self.respond({"next": "/login"}, token="")
+                    return self.respond({"next": "/login"}, token="", clear_cache=True)
                 if session["temporary"]:
                     raise Denied("Change your temporary password first")
                 if path == "/api/app/link":

@@ -501,15 +501,15 @@ function runHarness(opts = {}) {
   assert.equal(r0.status, 200);
   assert.equal(broken.getFetchCount(), 1);
 
-  // 2. Out-of-order late response from older tab H1 must NEVER evict newer bundle H2;
-  //    loading H3 prunes H1 while retaining {H2, H3}; pre-existing disk hash H0 is pruned on H1.
+  // 2. Direct fetches cache-first without evicting existing live bundles;
+  //    completed `sync-rune-cache` performs pruning cleanly.
   const h = runHarness();
   const cacheMap = new Map();
   h.stores.set('rune-app-v1', cacheMap);
   cacheMap.set('https://gm.example.test/rune-app/0000000000000000/old.wasm', { status: 200 });
 
   await h.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
-  assert.ok(!cacheMap.has('https://gm.example.test/rune-app/0000000000000000/old.wasm'), 'H0 pruned');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/0000000000000000/old.wasm'), 'Direct fetch never evicts H0');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 cached');
 
   // Repeat H1 fetch is cache-first (no extra network fetch).
@@ -517,7 +517,7 @@ function runHarness(opts = {}) {
   await h.dispatchFetch('/rune-app/1111111111111111/gm_web_bg.wasm');
   assert.equal(h.getFetchCount(), beforeHit);
 
-  // New tab loads H2 -> keeps {H1, H2}.
+  // New tab fetches H2 -> both H1 and H2 remain cached.
   await h.dispatchFetch('/rune-app/2222222222222222/gm_web_bg.wasm');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'));
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'));
@@ -526,18 +526,23 @@ function runHarness(opts = {}) {
   await h.dispatchFetch('/rune-app/1111111111111111/media/late.png');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 preserved');
 
-  // Deploy 3 (H3) arrives -> prunes oldest H1, retains {H2, H3}.
+  // Deploy 3 (H3) fetch arrives -> direct fetch still does NOT evict H1 or H2 before sync.
   await h.dispatchFetch('/rune-app/3333333333333333/gm_web_bg.wasm');
-  assert.ok(!cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 pruned on H3');
-  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 retained');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/1111111111111111/gm_web_bg.wasm'), 'H1 preserved on fetch');
+  assert.ok(cacheMap.has('https://gm.example.test/rune-app/2222222222222222/gm_web_bg.wasm'), 'H2 preserved on fetch');
   assert.ok(cacheMap.has('https://gm.example.test/rune-app/3333333333333333/gm_web_bg.wasm'), 'H3 cached');
 
-  // Redirected / non-immutable responses are never cached.
+  // Redirected / non-public / non-immutable responses are never cached.
   const redir = runHarness({
     customFetch: (url, makeResp) => makeResp('https://gm.example.test/login', 'login', { redirected: true }),
   });
   await redir.dispatchFetch('/rune-app/4444444444444444/gm_web_bg.wasm');
   assert.equal((redir.stores.get('rune-app-v1') || new Map()).size, 0);
+  const nonPublic = runHarness({
+    customFetch: (url, makeResp) => makeResp(url, 'wasm', { cc: 'max-age=31536000, immutable' }),
+  });
+  await nonPublic.dispatchFetch('/rune-app/4444444444444444/gm_web_bg.wasm');
+  assert.equal((nonPublic.stores.get('rune-app-v1') || new Map()).size, 0);
 })();
 """
         proc = subprocess.run(
@@ -664,21 +669,23 @@ function runHarness(opts = {}) {
 
     def test_gateway_logout_requires_valid_csrf_and_invalidates_session(self):
         self.permanent()
-        # Missing / invalid CSRF must be rejected.
-        status, _, _ = self.request(
+        # Missing / invalid CSRF must be rejected without Clear-Site-Data.
+        status, headers, _ = self.request(
             "/api/auth/logout",
             {},
             headers={"X-Briefing-CSRF": "wrong-token"},
         )
         self.assertEqual(status, 403)
+        self.assertIsNone(headers.get("Clear-Site-Data"))
         # Session is still valid.
         status, _, _ = self.request("/gm")
         self.assertEqual(status, 200)
 
-        # Valid CSRF logs out cleanly and clears session cookie.
+        # Valid CSRF logs out cleanly, clears session cookie, and clears HTTP disk cache only.
         status, headers, _ = self.request("/api/auth/logout", {})
         self.assertEqual(status, 200)
         self.assertIn("Max-Age=0", headers.get("Set-Cookie", ""))
+        self.assertEqual(headers.get("Clear-Site-Data"), '"cache"')
         # Old cookie is now rejected.
         status, headers, _ = self.request("/gm")
         self.assertEqual((status, headers["Location"]), (302, "/login"))
@@ -1308,6 +1315,489 @@ function runHarness(opts = {}) {
         mod.write_sidecars_and_measure(woff2)
         self.assertFalse(woff2.with_name(woff2.name + ".br").exists())
         self.assertFalse(woff2.with_name(woff2.name + ".gz").exists())
+
+    def test_shared_assets_generation_serving_validation_and_backward_compatibility(
+        self,
+    ):
+        import html as html_mod
+        import importlib.util
+        import re
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "scripts"
+            / "build_web_app.py"
+        )
+        spec = importlib.util.spec_from_file_location("build_web_app_shared", script)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+
+        # 1. `build_web_app.py` stages startup WOFF2 fonts and scaled 384x384 APNGs under
+        #    deterministic per-file `shared/<sha16>/...` paths with zero `.woff2`/`.png` sidecars.
+        shared_dir = self.dist_root / "shared"
+        font_paths_1, font_sizes_1 = mod.stage_web_fonts(shared_dir)
+        font_paths_2, _ = mod.stage_web_fonts(shared_dir)
+        self.assertEqual(font_paths_1, font_paths_2)
+        eb_rel = font_paths_1["fonts/ebgaramond-regular.woff2"]
+        self.assertRegex(
+            eb_rel, r"^shared/[0-9a-f]{16}/fonts/ebgaramond-regular\.woff2$"
+        )
+        eb_file = self.dist_root / eb_rel
+        self.assertTrue(eb_file.is_file())
+        self.assertEqual(
+            font_sizes_1["ebgaramond-regular.woff2"], eb_file.stat().st_size
+        )
+        self.assertEqual(
+            eb_rel.split("/")[1],
+            hashlib.sha256(eb_file.read_bytes()).hexdigest()[:16],
+        )
+        self.assertFalse(eb_file.with_name(eb_file.name + ".br").exists())
+        self.assertFalse(eb_file.with_name(eb_file.name + ".gz").exists())
+
+        media_paths, media_sizes = mod.generate_scaled_web_apngs(shared_dir)
+        self.assertIn("desk-secretary-day-animated.png", media_paths)
+        apng_rel = media_paths["desk-secretary-day-animated.png"]
+        self.assertRegex(
+            apng_rel,
+            r"^shared/[0-9a-f]{16}/media/desk-secretary-day-animated\.png$",
+        )
+        apng_file = self.dist_root / apng_rel
+        self.assertTrue(apng_file.is_file())
+        self.assertEqual(
+            apng_rel.split("/")[1],
+            hashlib.sha256(apng_file.read_bytes()).hexdigest()[:16],
+        )
+        self.assertEqual(media_sizes["desk-secretary-day-animated.png"]["width"], 384)
+        self.assertFalse(apng_file.with_name(apng_file.name + ".br").exists())
+        self.assertFalse(apng_file.with_name(apng_file.name + ".gz").exists())
+
+        # Unsafe relative paths are rejected by stage_shared_bytes.
+        with self.assertRaises(ValueError):
+            mod.stage_shared_bytes(b"bad", "../escape.woff2", shared_dir)
+
+        # Also stage a compressible shared CSS file with `.br`/`.gz` sidecars to test encoding negotiation.
+        css_rel, css_path = mod.stage_shared_bytes(
+            b":root { --gm-shared: 1; }\n" * 64, "styles/shared.css", shared_dir
+        )
+        mod.write_sidecars_and_measure(css_path)
+        self.assertTrue(css_path.with_name(css_path.name + ".gz").is_file())
+
+        # Write real index.html template and updated manifest.json with `shared` entries.
+        real_index = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "crates"
+            / "gm_web"
+            / "web"
+            / "index.html"
+        ).read_text(encoding="utf-8")
+        rendered_template = (
+            real_index.replace("__GM_BUNDLE_HASH__", self.bundle_hash)
+            .replace("__GM_WASM_JS__", f"{self.bundle_hash}/gm_web.js")
+            .replace("__GM_WASM_BIN__", f"{self.bundle_hash}/gm_web_bg.wasm")
+            .replace("__GM_BRIDGE_JS__", f"{self.bundle_hash}/gm_web_bridge.js")
+            .replace("__GM_SHELL_CSS__", f"{self.bundle_hash}/gm_web_shell.css")
+        )
+        (self.dist_root / "index.html").write_text(rendered_template, encoding="utf-8")
+        (self.dist_root / self.bundle_hash / "gm_web_bridge.js").write_text(
+            "export {};\n", encoding="utf-8"
+        )
+        (self.dist_root / self.bundle_hash / "gm_web_shell.css").write_text(
+            "body{}\n", encoding="utf-8"
+        )
+        shared_map = {**media_paths, **font_paths_1, "styles/shared.css": css_rel}
+        manifest_payload = {
+            "bundle_hash": self.bundle_hash,
+            "assets": {
+                "gm_web_bg.wasm": f"{self.bundle_hash}/gm_web_bg.wasm",
+                "gm_web.js": f"{self.bundle_hash}/gm_web.js",
+                "gm_web_bridge.js": f"{self.bundle_hash}/gm_web_bridge.js",
+                "gm_web_shell.css": f"{self.bundle_hash}/gm_web_shell.css",
+                "Inter-Regular.ttf": f"{self.bundle_hash}/Inter-Regular.ttf",
+            },
+            "snippets": [
+                f"{self.bundle_hash}/snippets/rune-web-deadbeef/src/helper.js"
+            ],
+            "shared": shared_map,
+            "media": media_paths,
+            "fonts": font_paths_1,
+        }
+        (self.dist_root / "manifest.json").write_text(
+            json.dumps(manifest_payload), encoding="utf-8"
+        )
+        rune_app.clear_static_asset_cache()
+
+        # 2. Shell emits `gm-bundle-hash`, `gm-precache-urls`, `modulepreload` for bridge + glue,
+        #    and resolves shared font/APNG URLs to `/rune-app/shared/<sha16>/...`.
+        rendered = rune_app.render_shell(
+            self.csrf, "en", asset_urls=self.gateway.icons.urls
+        ).decode("utf-8")
+        self.assertIn(
+            f'<meta name="gm-bundle-hash" content="{self.bundle_hash}" />', rendered
+        )
+        self.assertIn(
+            f'<link rel="modulepreload" href="/rune-app/{self.bundle_hash}/gm_web.js" />',
+            rendered,
+        )
+        self.assertIn(
+            f'<link rel="modulepreload" href="/rune-app/{self.bundle_hash}/gm_web_bridge.js" />',
+            rendered,
+        )
+        guard_pos = rendered.find('<script src="/rune-app/boot-guard.js"></script>')
+        bridge_pos = rendered.find(
+            f'<script type="module" src="/rune-app/{self.bundle_hash}/gm_web_bridge.js" data-gm-bridge-script="1"></script>'
+        )
+        self.assertGreater(guard_pos, 0, "boot-guard.js script tag missing")
+        self.assertGreater(
+            bridge_pos, guard_pos, "boot-guard.js must precede gm_web_bridge.js"
+        )
+        precache_m = re.search(
+            r'<meta name="gm-precache-urls" content="([^"]+)"', rendered
+        )
+        self.assertIsNotNone(precache_m)
+        precache_urls = json.loads(html_mod.unescape(precache_m[1]))
+        self.assertIn(f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm", precache_urls)
+        self.assertIn(f"/rune-app/{self.bundle_hash}/gm_web.js", precache_urls)
+        self.assertIn(f"/rune-app/{self.bundle_hash}/gm_web_bridge.js", precache_urls)
+        self.assertIn(
+            f"/rune-app/{self.bundle_hash}/snippets/rune-web-deadbeef/src/helper.js",
+            precache_urls,
+        )
+        self.assertIn(f"/rune-app/{eb_rel}", precache_urls)
+        # Unused desk APNGs and pixel fonts are NOT eagerly added to startup precache list.
+        self.assertNotIn(f"/rune-app/{apng_rel}", precache_urls)
+
+        asset_m = re.search(r'<meta name="gm-asset-urls" content="([^"]+)"', rendered)
+        self.assertIsNotNone(asset_m)
+        asset_map = json.loads(html_mod.unescape(asset_m[1]))
+        self.assertEqual(
+            asset_map["fonts/ebgaramond-regular.woff2"], f"/rune-app/{eb_rel}"
+        )
+        self.assertEqual(
+            asset_map["desk-secretary-day-animated.png"], f"/rune-app/{apng_rel}"
+        )
+
+        # 3. Gateway serves `/rune-app/shared/<sha16>/...` and `/rune-app/boot-guard.js` directly
+        #    with auth gate, immutable headers, ETag/304, encoding negotiation, strict validation,
+        #    and ZERO `Set-Cookie` headers on immutable routes.
+        status, headers, _ = self.request(f"/rune-app/{eb_rel}")
+        self.assertEqual((status, headers["Location"]), (302, "/login"))
+        status, headers, _ = self.request("/rune-app/boot-guard.js")
+        self.assertEqual((status, headers["Location"]), (302, "/login"))
+
+        self.permanent()
+        status, headers, body = self.request("/rune-app/boot-guard.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertIn(b"gm:bundle-reload:", body)
+        guard_etag = headers["ETag"]
+        status, _, body = self.request(
+            "/rune-app/boot-guard.js", headers={"If-None-Match": guard_etag}
+        )
+        self.assertEqual((status, body), (304, b""))
+
+        status, headers, body = self.request(
+            f"/rune-app/{eb_rel}", headers={"Accept-Encoding": "gzip, br"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/woff2")
+        self.assertIsNone(headers.get("Content-Encoding"))
+        self.assertEqual(
+            headers["Cache-Control"], "public, max-age=31536000, immutable"
+        )
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertEqual(headers.get("Vary"), "Accept-Encoding")
+        self.assertEqual(body, eb_file.read_bytes())
+        eb_etag = headers["ETag"]
+        status, _, body = self.request(
+            f"/rune-app/{eb_rel}", headers={"If-None-Match": eb_etag}
+        )
+        self.assertEqual((status, body), (304, b""))
+
+        # Verify `/rune-app/<hash>/*` and `/assets/<sha64>/*` also emit explicit `public` + `immutable`
+        # and ZERO `Set-Cookie` headers on gateway.
+        for imm_url in (
+            f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm",
+            self.gateway.icons.urls["fonts/lora-italic.woff2"],
+        ):
+            st_i, hdr_i, _ = self.request(imm_url)
+            self.assertEqual(st_i, 200, imm_url)
+            self.assertEqual(
+                hdr_i["Cache-Control"], "public, max-age=31536000, immutable", imm_url
+            )
+            self.assertIsNone(hdr_i.get("Set-Cookie"), imm_url)
+
+        status, headers, body = self.request(
+            f"/rune-app/{css_rel}", headers={"Accept-Encoding": "gzip"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        self.assertEqual(
+            headers["Cache-Control"], "public, max-age=31536000, immutable"
+        )
+        self.assertEqual(gzip.decompress(body), css_path.read_bytes())
+
+        # Strict path validation rejects bad hashes and traversal.
+        for bad_rel in (
+            "shared/0123456789abcde/fonts/ebgaramond-regular.woff2",
+            "shared/0123456789abcdef0/fonts/ebgaramond-regular.woff2",
+            "shared/0123456789ABCDEF/fonts/ebgaramond-regular.woff2",
+            f"shared/{eb_rel.split('/')[1]}/../manifest.json",
+            f"shared/{eb_rel.split('/')[1]}/fonts/.hidden.woff2",
+            f"shared/{eb_rel.split('/')[1]}/fonts/a..b.woff2",
+            f"shared/{eb_rel.split('/')[1]}/fonts\\ebgaramond-regular.woff2",
+        ):
+            self.assertIsNone(
+                rune_app.RUNE_APP_ROUTE.fullmatch(f"/rune-app/{bad_rel}"), bad_rel
+            )
+            self.assertIsNone(rune_app.read_static_asset(bad_rel), bad_rel)
+
+        # Stale shared hash falls back to current file with `no-cache` (never immutable).
+        stale_shared = (
+            "/rune-app/shared/0000000000000000/fonts/ebgaramond-regular.woff2"
+        )
+        status, headers, body = self.request(stale_shared)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        self.assertNotIn("immutable", headers["Cache-Control"])
+        self.assertEqual(body, eb_file.read_bytes())
+
+        # Standalone briefing_server.py serves shared assets with immutable headers and skips gzip on woff2.
+        runtime = self.root / "shared-assets-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(
+            Request(
+                base + f"/rune-app/{eb_rel}", headers={"Accept-Encoding": "gzip, br"}
+            )
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(
+                resp.headers["Cache-Control"], "public, max-age=31536000, immutable"
+            )
+            self.assertIsNone(resp.headers.get("Content-Encoding"))
+            self.assertIsNone(resp.headers.get("Set-Cookie"))
+            self.assertEqual(resp.read(), eb_file.read_bytes())
+        for imm_url in (
+            f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm",
+            app.resources.urls["fonts/lora-italic.woff2"],
+        ):
+            with urlopen(
+                Request(base + imm_url, headers={"Accept-Encoding": "gzip, br"})
+            ) as resp:
+                self.assertEqual(resp.status, 200, imm_url)
+                self.assertEqual(
+                    resp.headers["Cache-Control"],
+                    "public, max-age=31536000, immutable",
+                    imm_url,
+                )
+                self.assertIsNone(resp.headers.get("Set-Cookie"), imm_url)
+                self.assertGreater(len(resp.read()), 0, imm_url)
+        with urlopen(Request(base + "/rune-app/boot-guard.js")) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+            self.assertIsNone(resp.headers.get("Set-Cookie"))
+            self.assertIn(b"gm:bundle-reload:", resp.read())
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(base + "/rune-app/shared/0000000000000000/fonts/unknown.woff2")
+        self.assertEqual(ctx.exception.code, 404)
+        ctx.exception.close()
+
+        # 4. Backward compatibility: manifest lacking `shared` entries still resolves legacy paths.
+        legacy_manifest = {
+            "bundle_hash": self.bundle_hash,
+            "media": {
+                "desk-secretary-day-animated.png": f"{self.bundle_hash}/media/desk-secretary-day-animated.png"
+            },
+            "fonts": {
+                "fonts/ebgaramond-regular.woff2": f"{self.bundle_hash}/fonts/ebgaramond-regular.woff2"
+            },
+        }
+        (self.dist_root / "manifest.json").write_text(
+            json.dumps(legacy_manifest), encoding="utf-8"
+        )
+        rune_app.clear_static_asset_cache()
+        legacy_rendered = rune_app.render_shell(
+            self.csrf, "en", asset_urls=self.gateway.icons.urls
+        ).decode("utf-8")
+        legacy_assets = json.loads(
+            html_mod.unescape(
+                re.search(
+                    r'<meta name="gm-asset-urls" content="([^"]+)"', legacy_rendered
+                )[1]
+            )
+        )
+        self.assertEqual(
+            legacy_assets["fonts/ebgaramond-regular.woff2"],
+            f"/rune-app/{self.bundle_hash}/fonts/ebgaramond-regular.woff2",
+        )
+        self.assertEqual(
+            legacy_assets["desk-secretary-day-animated.png"],
+            f"/rune-app/{self.bundle_hash}/media/desk-secretary-day-animated.png",
+        )
+
+    def test_gateway_html_uncompressed_and_readonly_json_weak_etag_304_parity(self):
+        from goodmorning.security import briefing_gateway
+
+        self.permanent()
+        runtime = self.root / "gateway-parity-alice"
+        runtime.mkdir()
+        (runtime / "daily").mkdir()
+        (runtime / "daily" / "2026-10-13.gm.json").write_text(GM, encoding="utf-8")
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime, now=lambda: datetime(2026, 10, 13, 9, 0, tzinfo=UTC))
+        real_backend = start_server(
+            app, gateway_key=self.key, public_origins=("https://gm.example.test",)
+        )
+        self.addCleanup(real_backend.server_close)
+        self.addCleanup(real_backend.shutdown)
+
+        # Provision Bob on a separate runtime so cross-user ETag isolation is verified end-to-end.
+        bob_id = self.other
+        bob_temp = "temporary-bob-secret1"
+        bob_key = "b" * 43
+        bob_runtime = self.root / "gateway-parity-bob"
+        bob_runtime.mkdir()
+        (bob_runtime / "daily").mkdir()
+        (bob_runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        bob_app = BrowserApp(
+            bob_runtime, now=lambda: datetime(2026, 10, 13, 9, 0, tzinfo=UTC)
+        )
+        bob_backend = start_server(
+            bob_app, gateway_key=bob_key, public_origins=("https://gm.example.test",)
+        )
+        self.addCleanup(bob_backend.server_close)
+        self.addCleanup(bob_backend.shutdown)
+        (self.root / "backends.json").write_text(
+            json.dumps(
+                {
+                    self.id: {"port": real_backend.server_port, "key": self.key},
+                    bob_id: {"port": bob_backend.server_port, "key": bob_key},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bob_tok, _ = self.store.anonymous("gm.example.test")
+        bob_pre = self.store.session(bob_tok, "gm.example.test")
+        bob_tok, _, _ = self.store.login(
+            "bob", bob_temp, "gm.example.test", "192.0.2.9", bob_pre
+        )
+        bob_sess = self.store.session(bob_tok, "gm.example.test")
+        bob_tok, _ = self.store.change_password(
+            bob_sess, bob_temp, "permanent-bob-secret1", "192.0.2.9"
+        )
+        bob_cookie = f"{briefing_gateway.COOKIE}={bob_tok}"
+
+        # 1. Rune HTML shell through gateway stays uncompressed (BREACH defense), no-store, Vary Accept-Encoding, Cookie.
+        for page_path in ("/gm", "/gn"):
+            status, headers, body = self.request(
+                page_path, headers={"Accept-Encoding": "gzip, br"}
+            )
+            self.assertEqual(status, 200)
+            self.assertIsNone(headers.get("Content-Encoding"))
+            self.assertEqual(headers.get("Cache-Control"), "no-store")
+            self.assertIn("Accept-Encoding", headers.get("Vary", ""))
+            self.assertIn("Cookie", headers.get("Vary", ""))
+            self.assertIn(f'name="briefing-csrf" content="{self.csrf}"', body.decode())
+
+        # 2. Read-only JSON APIs through gateway emit owner-scoped weak ETag, private/no-cache,
+        #    Vary Accept-Encoding + Cookie, and return 304 on matching If-None-Match without gzip work.
+        endpoints = [
+            "/api/ui/bootstrap?page=gm",
+            "/api/activity",
+            "/api/edition/2026-10-13/gm?format=json",
+            "/api/schedule?format=json",
+            "/api/chats",
+            "/api/about-me",
+            "/api/letters",
+        ]
+        alice_etags = {}
+        for ep in endpoints:
+            status, headers, body = self.request(
+                ep,
+                headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+            )
+            self.assertEqual(status, 200, ep)
+            self.assertEqual(headers.get("Cache-Control"), "private, no-cache", ep)
+            vary = headers.get("Vary", "")
+            self.assertIn("Accept-Encoding", vary, ep)
+            self.assertIn("Cookie", vary, ep)
+            etag = headers.get("ETag", "")
+            self.assertTrue(etag.startswith('W/"') and etag.endswith('"'), (ep, etag))
+            alice_etags[ep] = etag
+            raw = (
+                gzip.decompress(body)
+                if headers.get("Content-Encoding") == "gzip"
+                else body
+            )
+            self.assertIsInstance(json.loads(raw), dict, ep)
+
+            with patch.object(
+                briefing_gateway.gzip, "compress", wraps=briefing_gateway.gzip.compress
+            ) as spy_gzip:
+                status_304, headers_304, body_304 = self.request(
+                    ep,
+                    headers={
+                        "Accept": "application/json",
+                        "Accept-Encoding": "gzip",
+                        "If-None-Match": etag,
+                    },
+                )
+                self.assertEqual((status_304, body_304), (304, b""), ep)
+                self.assertEqual(headers_304.get("ETag"), etag, ep)
+                self.assertEqual(
+                    headers_304.get("Cache-Control"), "private, no-cache", ep
+                )
+                self.assertEqual(spy_gzip.call_count, 0, ep)
+
+        # 3. Cross-user owner isolation: Bob replaying Alice's weak ETag gets 200 and his own distinct ETag.
+        for ep in ("/api/ui/bootstrap?page=gm", "/api/activity", "/api/chats"):
+            status_bob, headers_bob, _ = self.request(
+                ep,
+                headers={
+                    "Cookie": bob_cookie,
+                    "Accept": "application/json",
+                    "If-None-Match": alice_etags[ep],
+                },
+            )
+            self.assertEqual(status_bob, 200, ep)
+            self.assertNotEqual(headers_bob.get("ETag"), alice_etags[ep], ep)
+
+    def test_node_web_caching_suite_passes(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is required for test_web_caching.mjs")
+        test_file = Path(__file__).resolve().parent / "test_web_caching.mjs"
+        proc = subprocess.run(
+            [node, "--test", str(test_file)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
 
 
 if __name__ == "__main__":
