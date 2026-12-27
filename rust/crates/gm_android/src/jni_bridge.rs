@@ -98,6 +98,15 @@ pub fn open_file_picker() {
     android_impl::call_void_0("openFilePicker");
 }
 
+/// Launches Android's `ACTION_OPEN_DOCUMENT` image picker (`image/*`) for custom secretary avatar
+/// upload (`day`, `night`, or `profile`).
+pub fn open_avatar_picker(variant: &str) {
+    #[cfg(target_os = "android")]
+    android_impl::call_void_1("openAvatarPicker", variant);
+    #[cfg(not(target_os = "android"))]
+    let _ = variant;
+}
+
 /// Switches Android system status/navigation bar icon polarity (`true` = dark icons for Day
 /// themes, `false` = crisp white icons for Night themes).
 pub fn set_light_system_bars(light: bool) {
@@ -320,5 +329,26 @@ mod android_impl {
         if let Ok(raw) = env.convert_byte_array(bytes) {
             crate::on_attachment_picked(filename, mime_opt, raw);
         }
+    }
+
+    /// Delivers an image picked through Android's `ACTION_OPEN_DOCUMENT` picker for custom
+    /// secretary avatar upload (`day`, `night`, or `profile`).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_me_love765_goodmorning_GmBridge_nativeOnAvatarPicked<'local>(
+        mut env: JNIEnv<'local>,
+        bridge_class: JClass<'local>,
+        variant: JString<'local>,
+        bytes: JByteArray<'local>,
+    ) {
+        if let Ok(global) = env.new_global_ref(bridge_class) {
+            *bridge_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(global);
+        }
+        let variant_str = read_opt_jstring(&mut env, variant).unwrap_or_else(|| "night".into());
+        if bytes.is_null() {
+            crate::on_avatar_picked(variant_str, Vec::new());
+            return;
+        }
+        let raw = env.convert_byte_array(bytes).unwrap_or_default();
+        crate::on_avatar_picked(variant_str, raw);
     }
 }

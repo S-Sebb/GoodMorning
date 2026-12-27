@@ -90,6 +90,11 @@ final class GmBridge {
         nativeOnAttachmentPicked(name, mime, bytes);
     }
 
+    static void onAvatarPicked(String variant, byte[] bytes) {
+        if (!loaded) return;
+        nativeOnAvatarPicked(variant, bytes);
+    }
+
     // --- Java -> Rust JNI entry points ---
 
     private static native void nativeSetLaunchState(
@@ -108,6 +113,8 @@ final class GmBridge {
     private static native void nativeOnResumed(boolean notificationsEnabled);
 
     private static native void nativeOnAttachmentPicked(String name, String mime, byte[] bytes);
+
+    private static native void nativeOnAvatarPicked(String variant, byte[] bytes);
 
     // --- Rust -> Java JNI callbacks (invoked from gm_android background worker or UI thread) ---
 
@@ -186,6 +193,14 @@ final class GmBridge {
             WebActivity activity = activeActivity;
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
             activity.launchAttachmentPicker();
+        });
+    }
+
+    static void openAvatarPicker(String variant) {
+        MAIN.post(() -> {
+            WebActivity activity = activeActivity;
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            activity.launchAvatarPicker(variant);
         });
     }
 

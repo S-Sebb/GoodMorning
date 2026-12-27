@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gm_app::{ActiveOverlay, GoodMorningAppState, build_app_spec};
+use gm_app::{ActiveOverlay, GoodMorningAppState, SettingsTab, build_app_spec};
 use gm_core::appearance::{
     AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
 };
@@ -20,8 +20,9 @@ use gm_core::chat::{ChatDetailResponse, ChatListResponse};
 use gm_core::format::compute_weather_y_scale;
 use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
-    AboutMeResponse, ActivityItem, ActivityResponse, LetterFinishedGroup, LetterFinishedItem,
-    LetterHabit, LetterWeekSummary, LettersResponse, ProfileStockHolding,
+    AboutMeResponse, ActivityItem, ActivityResponse, AppLinkItem, LetterFinishedGroup,
+    LetterFinishedItem, LetterHabit, LetterWeekSummary, LettersResponse, ProfileStockHolding,
+    PushDeviceItem, PushNotificationSettings, PushOverviewResponse, WidgetTheme,
 };
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use rune::App;
@@ -717,10 +718,81 @@ fn render_preview(
     );
 }
 
+fn state_hosted_settings_tab(tab: Option<SettingsTab>, style: StyleKind) -> GoodMorningAppState {
+    let app = Appearance::new(style, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, Locale::En);
+    state.set_reduced_motion(true);
+    let mut bs = base_bootstrap(app, Locale::En, false, "Aria");
+    bs.gateway.hosted = true;
+    bs.gateway.can_change_password = true;
+    bs.gateway.can_logout = true;
+    bs.gateway.push.enabled = true;
+    bs.gateway.push.public_key = Some("BPubKeyPreview123".into());
+    bs.gateway.app_link_id = Some("fedcba9876543210".into());
+    bs.location.city = Some("London, GB".into());
+    bs.location.timezone = Some("Europe/London".into());
+    bs.location.offset = Some("UTC+01:00".into());
+    state.apply_bootstrap(bs);
+    state.apply_edition(build_cute_morning_en());
+    state.set_device_id(Some("fedcba9876543210".into()));
+    state.set_current_push_device_id(Some("0123456789abcdef".into()));
+    state.settings.push_enabled = true;
+    state.settings.confirmed_push_enabled = true;
+    state.apply_push_overview(PushOverviewResponse {
+        public_key: "BPubKeyPreview123".into(),
+        devices: vec![PushDeviceItem {
+            id: "0123456789abcdef".into(),
+            label: "Chrome on Linux".into(),
+            created: Some(1_728_518_400.0),
+            linked: false,
+            settings: PushNotificationSettings {
+                briefing: true,
+                waiting: true,
+                chat: true,
+                events: true,
+                lead: 15,
+                gm: true,
+                gm_time: "07:30".into(),
+                gn: true,
+                gn_time: "21:00".into(),
+            },
+        }],
+        links: vec![
+            AppLinkItem {
+                id: "fedcba9876543210".into(),
+                label: "Pixel 9 Pro".into(),
+                created: Some(1_728_518_500.0),
+                used: Some(1_728_604_800.0),
+                notifies: true,
+                settings: PushNotificationSettings::default(),
+                appearance: None,
+                widgets: WidgetTheme::Clock,
+            },
+            AppLinkItem {
+                id: "1122334455667788".into(),
+                label: "Galaxy S24".into(),
+                created: Some(1_727_740_800.0),
+                used: Some(1_728_518_400.0),
+                notifies: false,
+                settings: PushNotificationSettings::default().with_all_disabled(),
+                appearance: None,
+                widgets: WidgetTheme::Phone,
+            },
+        ],
+    });
+    if let Some(t) = tab {
+        state.overlay = ActiveOverlay::Settings;
+        state.settings.active_tab = t;
+    }
+    let _ = state.drain_commands();
+    state
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pixel_icons_only = args.iter().any(|a| a == "--pixel-icons");
     let declutter_suite = args.iter().any(|a| a == "--declutter");
+    let settings_tabs_suite = args.iter().any(|a| a == "--settings-tabs");
     let prefix = args
         .windows(2)
         .find(|w| w[0] == "--prefix")
@@ -743,6 +815,52 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-app-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
+
+    if settings_tabs_suite {
+        render_preview(
+            &out_dir,
+            "header-gear-phone.png",
+            (390.0, 844.0),
+            false,
+            || state_hosted_settings_tab(None, StyleKind::Soft),
+        );
+        render_preview(
+            &out_dir,
+            "header-gear-desktop.png",
+            (1440.0, 900.0),
+            false,
+            || state_hosted_settings_tab(None, StyleKind::Soft),
+        );
+        for (name, tab) in [
+            ("appearance", SettingsTab::Appearance),
+            ("notifications", SettingsTab::Notifications),
+            ("phones", SettingsTab::Phones),
+            ("account", SettingsTab::Account),
+        ] {
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-phone.png"),
+                (390.0, 844.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Soft),
+            );
+            render_preview(
+                &out_dir,
+                &format!("settings-{name}-desktop.png"),
+                (1440.0, 900.0),
+                false,
+                move || state_hosted_settings_tab(Some(tab), StyleKind::Soft),
+            );
+        }
+        render_preview(
+            &out_dir,
+            "settings-appearance-pixel-desktop.png",
+            (1440.0, 900.0),
+            false,
+            || state_hosted_settings_tab(Some(SettingsTab::Appearance), StyleKind::Pixel),
+        );
+        return;
+    }
 
     if declutter_suite {
         let suites: [(&str, bool, fn() -> GoodMorningAppState); 8] = [

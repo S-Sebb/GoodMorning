@@ -19,9 +19,14 @@ use crate::format::{
 use crate::schedule::{ScheduleResponse, ScheduleTickRequest, ScheduleTickResponse};
 use crate::secondary::{
     AboutMePatchRequest, AboutMePatchResponse, AboutMeResponse, ActivityResponse, ActivitySnapshot,
-    IdeaCloseRequest, IdeaCloseResponse, IdeasStateResponse, LanguagePayload, LocationSaveRequest,
-    LocationSaveResponse, LocationSearchResponse, LocationSettings, QueueStatusResponse,
-    ReleaseInfoResponse, ReleaseSeenRequest, ReleaseSeenResponse,
+    AppLinksResponse, AvatarSelectRequest, AvatarSelectResponse, AvatarSettingsResponse,
+    AvatarUploadVariant, IdeaCloseRequest, IdeaCloseResponse, IdeasStateResponse, LanguagePayload,
+    LinkPhoneRequest, LinkPhoneResponse, LocationSaveRequest, LocationSaveResponse,
+    LocationSearchResponse, LocationSettings, MAX_AVATAR_UPLOAD_BYTES, PushNotificationSettings,
+    PushOverviewResponse, PushSettingsSaveRequest, PushSettingsSaveResponse, PushTarget,
+    PushUnsubscribeRequest, PushUnsubscribeResponse, QueueStatusResponse, ReleaseInfoResponse,
+    ReleaseSeenRequest, ReleaseSeenResponse, UnlinkPhoneRequest, WidgetTheme,
+    WidgetThemeSaveRequest, WidgetThemeSaveResponse,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -720,6 +725,191 @@ impl<T: HttpTransport> GoodMorningClient<T> {
         )
         .await
     }
+
+    // --- Secretary Avatar (`/api/avatar`, `/api/avatar/upload/{day|night|profile}`) ---
+
+    pub async fn get_avatar_settings(&self) -> Result<AvatarSettingsResponse, ApiError> {
+        self.get_json("/api/avatar").await
+    }
+
+    pub async fn select_avatar(&self, avatar: &str) -> Result<AvatarSelectResponse, ApiError> {
+        let trimmed = avatar.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ApiError::InvalidInput(
+                "Choose a secretary avatar".to_string(),
+            ));
+        }
+        self.post_json(
+            "/api/avatar",
+            &AvatarSelectRequest {
+                avatar: trimmed.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// Raw binary avatar upload matching `briefing_server.py` (`AVATAR_UPLOAD_ROUTE`):
+    /// `POST /api/avatar/upload/{day|night|profile}` with `Content-Type: application/octet-stream`
+    /// and `X-Briefing-CSRF`.
+    pub async fn upload_avatar(
+        &self,
+        variant: AvatarUploadVariant,
+        bytes: Vec<u8>,
+    ) -> Result<AvatarSettingsResponse, ApiError> {
+        if bytes.is_empty() || bytes.len() > MAX_AVATAR_UPLOAD_BYTES {
+            return Err(ApiError::InvalidInput(
+                "Avatar images must be 5 MB or smaller.".to_string(),
+            ));
+        }
+        let csrf = self
+            .csrf
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError::InvalidInput(
+                    "X-Briefing-CSRF token is required for avatar uploads".to_string(),
+                )
+            })?;
+        let path = format!("/api/avatar/upload/{}", variant.as_str());
+        validate_same_origin_api_path(&path).map_err(|e| ApiError::InvalidInput(e.0))?;
+        let resp = self
+            .transport
+            .execute(HttpRequest {
+                method: HttpMethod::Post,
+                path,
+                csrf: Some(csrf.to_string()),
+                accept_json: true,
+                body: HttpBody::OctetStream(bytes),
+            })
+            .await?;
+        parse_json_response(resp)
+    }
+
+    // --- Notifications & Push Devices (`/api/push`, `/api/push/settings`, `/api/push/unsubscribe`) ---
+
+    pub async fn get_push_overview(&self) -> Result<PushOverviewResponse, ApiError> {
+        self.get_json("/api/push").await
+    }
+
+    pub async fn save_push_settings(
+        &self,
+        target: &PushTarget,
+        settings: &PushNotificationSettings,
+    ) -> Result<PushSettingsSaveResponse, ApiError> {
+        settings.validate().map_err(ApiError::InvalidInput)?;
+        let id = target.id().trim();
+        if id.is_empty() {
+            return Err(ApiError::InvalidInput(
+                "Invalid notification target".to_string(),
+            ));
+        }
+        let req = match target {
+            PushTarget::Device(_) => PushSettingsSaveRequest::Device {
+                device: id.to_string(),
+                settings: settings.clone(),
+            },
+            PushTarget::Link(_) => PushSettingsSaveRequest::Link {
+                link: id.to_string(),
+                settings: settings.clone(),
+            },
+        };
+        self.post_json("/api/push/settings", &req).await
+    }
+
+    pub async fn remove_push_device(
+        &self,
+        device_id: &str,
+    ) -> Result<PushUnsubscribeResponse, ApiError> {
+        let trimmed = device_id.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::InvalidInput("Invalid device id".to_string()));
+        }
+        self.post_json(
+            "/api/push/unsubscribe",
+            &PushUnsubscribeRequest::Device {
+                device: trimmed.to_string(),
+            },
+        )
+        .await
+    }
+
+    pub async fn unsubscribe_push_endpoint(
+        &self,
+        endpoint: &str,
+    ) -> Result<PushUnsubscribeResponse, ApiError> {
+        let trimmed = endpoint.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::InvalidInput(
+                "Invalid push subscription endpoint".to_string(),
+            ));
+        }
+        self.post_json(
+            "/api/push/unsubscribe",
+            &PushUnsubscribeRequest::Endpoint {
+                endpoint: trimmed.to_string(),
+            },
+        )
+        .await
+    }
+
+    // --- Linked Phones & Android Widget Theme (`/api/app/links`, `/api/app/link`, `/api/app/unlink`, `/api/app/widgets`) ---
+
+    pub async fn get_app_links(&self) -> Result<AppLinksResponse, ApiError> {
+        self.get_json("/api/app/links").await
+    }
+
+    pub async fn link_phone(&self, code: &str) -> Result<LinkPhoneResponse, ApiError> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::InvalidInput(
+                "Enter the code shown in the GoodMorning app.".to_string(),
+            ));
+        }
+        self.post_json(
+            "/api/app/link",
+            &LinkPhoneRequest {
+                code: trimmed.to_string(),
+            },
+        )
+        .await
+    }
+
+    pub async fn unlink_phone(&self, link_id: &str) -> Result<AppLinksResponse, ApiError> {
+        let trimmed = link_id.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::InvalidInput("Invalid phone".to_string()));
+        }
+        self.post_json(
+            "/api/app/unlink",
+            &UnlinkPhoneRequest {
+                id: trimmed.to_string(),
+            },
+        )
+        .await
+    }
+
+    pub async fn save_widget_theme(
+        &self,
+        link_id: &str,
+        theme: WidgetTheme,
+    ) -> Result<WidgetThemeSaveResponse, ApiError> {
+        let trimmed = link_id.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::InvalidInput("Invalid phone".to_string()));
+        }
+        self.post_json(
+            "/api/app/widgets",
+            &WidgetThemeSaveRequest {
+                link: trimmed.to_string(),
+                theme,
+            },
+        )
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -967,5 +1157,236 @@ mod tests {
             Err(ApiError::InvalidInput(_))
         ));
         assert!(client.transport().last_request.borrow().is_none());
+    }
+
+    #[test]
+    fn avatar_settings_select_and_binary_upload_match_python_contract() {
+        let get_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"avatar":"f2","avatars":[{"id":"f1","day":"/desk-secretary-day.png","night":"/desk-secretary.png","profile":"/desk-secretary-profile.png"},{"id":"custom","day":"/api/avatar/image/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","night":"/api/avatar/image/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","profile":null}]}"#.into(),
+        }));
+        let client = GoodMorningClient::with_csrf(get_mock, "csrf-av");
+        let got = block_on(client.get_avatar_settings()).unwrap();
+        assert_eq!(got.avatar, "f2");
+        assert_eq!(got.avatars.len(), 2);
+        assert_eq!(got.avatars[1].id, "custom");
+        assert_eq!(
+            client
+                .transport()
+                .last_request
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .path,
+            "/api/avatar"
+        );
+
+        let sel_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"avatar":"m1"}"#.into(),
+        }));
+        let sel_client = GoodMorningClient::with_csrf(sel_mock, "csrf-av");
+        let selected = block_on(sel_client.select_avatar("m1")).unwrap();
+        assert_eq!(selected.avatar, "m1");
+        let req = sel_client
+            .transport()
+            .last_request
+            .borrow()
+            .clone()
+            .unwrap();
+        assert_eq!(req.method, HttpMethod::Post);
+        assert_eq!(req.path, "/api/avatar");
+        assert_eq!(req.csrf.as_deref(), Some("csrf-av"));
+        assert_eq!(req.body, HttpBody::Json(r#"{"avatar":"m1"}"#.into()));
+
+        let up_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 201,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"avatar":"custom","avatars":[{"id":"custom","day":"/api/avatar/image/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png","night":"/api/avatar/image/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png","profile":null}]}"#.into(),
+        }));
+        let up_client = GoodMorningClient::with_csrf(up_mock, "csrf-av");
+        let uploaded =
+            block_on(up_client.upload_avatar(AvatarUploadVariant::Profile, vec![0x89, b'P']))
+                .unwrap();
+        assert_eq!(uploaded.avatar, "custom");
+        let up_req = up_client.transport().last_request.borrow().clone().unwrap();
+        assert_eq!(up_req.method, HttpMethod::Post);
+        assert_eq!(up_req.path, "/api/avatar/upload/profile");
+        assert_eq!(up_req.csrf.as_deref(), Some("csrf-av"));
+        assert_eq!(up_req.body, HttpBody::OctetStream(vec![0x89, b'P']));
+    }
+
+    #[test]
+    fn push_overview_settings_and_unsubscribe_match_gateway_contract() {
+        let overview_json = r#"{
+            "publicKey": "BPubKey123",
+            "devices": [{
+                "id": "0123456789abcdef",
+                "label": "Chrome on Linux",
+                "created": 1728518400.0,
+                "linked": false,
+                "settings": {
+                    "briefing": true, "waiting": true, "chat": false, "events": true,
+                    "lead": 10, "gm": true, "gm_time": "08:00", "gn": false, "gn_time": "21:30"
+                }
+            }],
+            "links": [{
+                "id": "fedcba9876543210",
+                "label": "Pixel 9",
+                "created": 1728518500.0,
+                "used": 1728522000.0,
+                "notifies": true,
+                "settings": {
+                    "briefing": true, "waiting": true, "chat": true, "events": true,
+                    "lead": 15, "gm": true, "gm_time": "07:00", "gn": true, "gn_time": "21:00"
+                },
+                "appearance": null,
+                "widgets": "phone"
+            }]
+        }"#;
+        let get_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: overview_json.into(),
+        }));
+        let client = GoodMorningClient::with_csrf(get_mock, "csrf-push");
+        let overview = block_on(client.get_push_overview()).unwrap();
+        assert_eq!(overview.public_key, "BPubKey123");
+        assert_eq!(overview.devices.len(), 1);
+        assert_eq!(overview.devices[0].settings.lead, 10);
+        assert_eq!(overview.devices[0].settings.gm_time, "08:00");
+        assert_eq!(overview.links.len(), 1);
+        assert_eq!(overview.links[0].widgets, WidgetTheme::Phone);
+
+        let save_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"settings":{"briefing":true,"waiting":false,"chat":true,"events":true,"lead":30,"gm":true,"gm_time":"07:30","gn":true,"gn_time":"21:00"}}"#.into(),
+        }));
+        let save_client = GoodMorningClient::with_csrf(save_mock, "csrf-push");
+        let next = PushNotificationSettings {
+            briefing: true,
+            waiting: false,
+            chat: true,
+            events: true,
+            lead: 30,
+            gm: true,
+            gm_time: "07:30".into(),
+            gn: true,
+            gn_time: "21:00".into(),
+        };
+        let saved = block_on(
+            save_client.save_push_settings(&PushTarget::Link("fedcba9876543210".into()), &next),
+        )
+        .unwrap();
+        assert_eq!(saved.settings.lead, 30);
+        let req = save_client
+            .transport()
+            .last_request
+            .borrow()
+            .clone()
+            .unwrap();
+        assert_eq!(req.path, "/api/push/settings");
+        let HttpBody::Json(raw_body) = req.body else {
+            panic!("expected json body");
+        };
+        let val: serde_json::Value = serde_json::from_str(&raw_body).unwrap();
+        assert_eq!(val["link"], "fedcba9876543210");
+        assert!(val.get("device").is_none());
+        assert_eq!(val["settings"]["lead"], 30);
+        assert_eq!(val["settings"]["gm_time"], "07:30");
+
+        let unsub_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"devices":[]}"#.into(),
+        }));
+        let unsub_client = GoodMorningClient::with_csrf(unsub_mock, "csrf-push");
+        let unsub = block_on(unsub_client.remove_push_device("0123456789abcdef")).unwrap();
+        assert!(unsub.devices.is_empty());
+        let unsub_req = unsub_client
+            .transport()
+            .last_request
+            .borrow()
+            .clone()
+            .unwrap();
+        assert_eq!(unsub_req.path, "/api/push/unsubscribe");
+        assert_eq!(
+            unsub_req.body,
+            HttpBody::Json(r#"{"device":"0123456789abcdef"}"#.into())
+        );
+    }
+
+    #[test]
+    fn linked_phones_and_widget_theme_match_gateway_contract() {
+        let link_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"label":"Pixel 9","links":[]}"#.into(),
+        }));
+        let link_client = GoodMorningClient::with_csrf(link_mock, "csrf-ph");
+        let linked = block_on(link_client.link_phone("ABCD-2345")).unwrap();
+        assert_eq!(linked.label, "Pixel 9");
+        let req = link_client
+            .transport()
+            .last_request
+            .borrow()
+            .clone()
+            .unwrap();
+        assert_eq!(req.path, "/api/app/link");
+        assert_eq!(req.body, HttpBody::Json(r#"{"code":"ABCD-2345"}"#.into()));
+
+        let unlink_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"links":[]}"#.into(),
+        }));
+        let unlink_client = GoodMorningClient::with_csrf(unlink_mock, "csrf-ph");
+        let unlinked = block_on(unlink_client.unlink_phone("fedcba9876543210")).unwrap();
+        assert!(unlinked.links.is_empty());
+        let ureq = unlink_client
+            .transport()
+            .last_request
+            .borrow()
+            .clone()
+            .unwrap();
+        assert_eq!(ureq.path, "/api/app/unlink");
+        assert_eq!(
+            ureq.body,
+            HttpBody::Json(r#"{"id":"fedcba9876543210"}"#.into())
+        );
+
+        let widget_mock = MockTransport::returning(Ok(HttpResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            retry_after: None,
+            body: r#"{"theme":"night"}"#.into(),
+        }));
+        let widget_client = GoodMorningClient::with_csrf(widget_mock, "csrf-ph");
+        let saved_theme =
+            block_on(widget_client.save_widget_theme("fedcba9876543210", WidgetTheme::Night))
+                .unwrap();
+        assert_eq!(saved_theme.theme, WidgetTheme::Night);
+        let wreq = widget_client
+            .transport()
+            .last_request
+            .borrow()
+            .clone()
+            .unwrap();
+        assert_eq!(wreq.path, "/api/app/widgets");
+        assert_eq!(
+            wreq.body,
+            HttpBody::Json(r#"{"link":"fedcba9876543210","theme":"night"}"#.into())
+        );
     }
 }

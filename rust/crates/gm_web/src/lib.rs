@@ -41,6 +41,7 @@ mod wasm_entry {
         let initial_appearance = browser::read_initial_appearance().unwrap_or_default();
         let initial_locale = browser::read_initial_locale();
         let initial_temp_unit = browser::read_temp_unit();
+        let initial_link_id = browser::read_user_agent_link_id();
 
         let mut spec = AppSpec::new(
             "GoodMorning",
@@ -62,6 +63,7 @@ mod wasm_entry {
                     GoodMorningAppState::new(initial_route, initial_appearance, initial_locale);
                 state.set_reduced_motion(browser::prefers_reduced_motion());
                 state.set_temperature_unit(initial_temp_unit, false);
+                state.set_device_id(initial_link_id);
                 if let Some(mode) = initial_loc.schedule_mode {
                     state.schedule.mode = mode;
                 }
@@ -105,7 +107,19 @@ mod wasm_entry {
     pub fn gm_web_set_push_result(enabled: bool, error: Option<String>) {
         host::apply_external_push_result(enabled, error);
     }
+
+    /// Browser JS bridge: uploads a picked custom secretary avatar image (`day`, `night`, or
+    /// `profile`) directly to `POST /api/avatar/upload/{variant}` (`application/octet-stream`).
+    #[wasm_bindgen]
+    pub fn gm_web_upload_avatar(variant: String, file: web_sys::File) -> js_sys::Promise {
+        js_sys::futures::future_to_promise(async move {
+            host::handle_browser_avatar_upload(variant, file)
+                .await
+                .map(|json| JsValue::from_str(&json))
+                .map_err(|err| JsValue::from_str(&err))
+        })
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use wasm_entry::{gm_web_set_push_result, gm_web_upload_file, start};
+pub use wasm_entry::{gm_web_set_push_result, gm_web_upload_avatar, gm_web_upload_file, start};

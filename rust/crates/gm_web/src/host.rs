@@ -32,7 +32,10 @@ use gm_core::chat::{
     FormReplyRequest,
 };
 use gm_core::client::{ApiError, GoodMorningClient};
-use gm_core::secondary::IdeaCloseRequest;
+use gm_core::secondary::{
+    AvatarUploadVariant, IdeaCloseRequest, MAX_AVATAR_UPLOAD_BYTES, PushNotificationSettings,
+    PushTarget, WidgetTheme,
+};
 use gm_core::wasm_transport::BrowserTransport;
 use gm_ui::assets::{self, AssetRegistry, DeskVariant};
 use js_sys::futures::spawn_local;
@@ -618,6 +621,92 @@ pub fn apply_external_push_result(enabled: bool, error: Option<String>) {
     });
 }
 
+/// Uploads a custom secretary avatar `File` picked from Settings → Account to
+/// `POST /api/avatar/upload/{day|night|profile}` (`application/octet-stream` + `X-Briefing-CSRF`).
+pub async fn handle_browser_avatar_upload(
+    variant_raw: String,
+    file: web_sys::File,
+) -> Result<String, String> {
+    let Some(variant) = AvatarUploadVariant::from_str_code(&variant_raw) else {
+        return Err("Invalid avatar upload slot.".to_string());
+    };
+    let handle = current_handle().ok_or_else(|| "App is not ready yet.".to_string())?;
+    let size = file.size();
+    if size <= 0.0 || size > MAX_AVATAR_UPLOAD_BYTES as f64 {
+        let msg = "Avatar images must be 5 MB or smaller.".to_string();
+        let err_ui = msg.clone();
+        handle.update_if(move |state, _tx| {
+            state.apply_avatar_failed(err_ui);
+            true
+        });
+        return Err(msg);
+    }
+    let csrf = with_host(|h| {
+        if h.csrf.is_none() {
+            h.csrf = BrowserTransport::read_page_csrf_token();
+        }
+        h.csrf.clone()
+    })
+    .ok_or_else(|| "Missing CSRF token — reload the page and try again.".to_string())?;
+
+    handle.update_if(|state, _tx| {
+        state.mark_avatar_uploading();
+        true
+    });
+
+    let blob: &web_sys::Blob = file.as_ref();
+    let transport = BrowserTransport::new();
+    match transport
+        .upload_avatar_blob_same_origin(variant, blob, &csrf)
+        .await
+    {
+        Ok(resp) => {
+            let json = serde_json::to_string(&resp).map_err(|e| e.to_string())?;
+            handle.update_if(move |state, _tx| {
+                state.apply_avatar_settings(resp);
+                sync_custom_avatar_preview(state);
+                true
+            });
+            Ok(json)
+        }
+        Err(err) => {
+            let msg = match &err {
+                ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                    message.clone()
+                }
+                _ => "Avatar could not be uploaded. Use a PNG, JPEG or WebP image up to 5 MB."
+                    .to_string(),
+            };
+            let err_ui = msg.clone();
+            handle.update_if(move |state, _tx| {
+                state.apply_api_error(&err);
+                state.apply_avatar_failed(err_ui);
+                true
+            });
+            Err(msg)
+        }
+    }
+}
+
+fn sync_custom_avatar_preview(state: &mut GoodMorningAppState) {
+    let custom_url = state
+        .settings
+        .avatars
+        .iter()
+        .find(|a| a.id == "custom")
+        .and_then(|a| {
+            a.profile
+                .as_deref()
+                .or(a.day.as_deref())
+                .or(a.night.as_deref())
+        })
+        .filter(|u| u.starts_with('/') && !u.starts_with("//"))
+        .map(str::to_string);
+    if let (Some(url), Some(reg)) = (custom_url, state.assets.as_ref()) {
+        state.settings.custom_avatar_image = Some(reg.cache.url(&url, 128.0, 2.0));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Command Execution
 // ---------------------------------------------------------------------------
@@ -764,17 +853,369 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
                 .as_ref()
                 .and_then(|b| b.gateway.push.public_key.clone());
             let csrf = with_host(|h| h.csrf.clone()).unwrap_or_default();
+            let hosted = state.is_hosted();
             spawn_local(async move {
                 match browser::toggle_push_notifications(enable, public_key.as_deref(), &csrf).await
                 {
-                    Ok(actual) => apply_external_push_result(actual, None),
+                    Ok(actual) => {
+                        let dev_id = if actual {
+                            browser::current_push_device_id().await
+                        } else {
+                            None
+                        };
+                        if let Some(handle) = current_handle() {
+                            handle.update_if(move |state, _tx| {
+                                state.set_current_push_device_id(dev_id);
+                                state.apply_push_saved(actual);
+                                true
+                            });
+                        }
+                        if hosted {
+                            spawn_fetch_push_overview();
+                        }
+                    }
                     Err(err) => apply_external_push_result(!enable, Some(err)),
                 }
             });
         }
+        AppCommand::FetchSettingsOverview => {
+            spawn_fetch_avatar_settings();
+            if state.is_hosted() {
+                spawn_sync_push_subscription();
+                spawn_fetch_push_overview();
+            }
+        }
+        AppCommand::SelectAvatar(id) => {
+            spawn_select_avatar(id);
+        }
+        AppCommand::PickAvatarUpload { variant } => {
+            browser::trigger_avatar_picker(variant);
+        }
+        AppCommand::SavePushSettings { target, settings } => {
+            spawn_save_push_settings(target, settings);
+        }
+        AppCommand::RemovePushDevice { target, is_current } => {
+            let link_disabled_settings = match &target {
+                PushTarget::Link(id) => state
+                    .settings
+                    .app_links
+                    .iter()
+                    .find(|l| &l.id == id)
+                    .map(|l| (l.label.clone(), l.settings.with_all_disabled())),
+                PushTarget::Device(id) => state
+                    .settings
+                    .push_devices
+                    .iter()
+                    .find(|d| &d.id == id)
+                    .map(|d| (d.label.clone(), d.settings.clone())),
+            };
+            spawn_remove_push_device(target, is_current, link_disabled_settings);
+        }
+        AppCommand::LinkPhone { code } => {
+            spawn_link_phone(code);
+        }
+        AppCommand::UnlinkPhone { id } => {
+            spawn_unlink_phone(id);
+        }
+        AppCommand::SaveWidgetTheme { link_id, theme } => {
+            spawn_save_widget_theme(link_id, theme);
+        }
         AppCommand::Briefing(action) => execute_briefing_action(action, state),
         AppCommand::Chat(action) => execute_chat_action(action, state, tx),
     }
+}
+
+fn spawn_fetch_avatar_settings() {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.get_avatar_settings().await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_avatar_settings(resp);
+                    sync_custom_avatar_preview(state);
+                    true
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    state.settings.loading_overview = false;
+                    state.apply_api_error(&err);
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_select_avatar(avatar_id: String) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.select_avatar(&avatar_id).await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_avatar_saved(resp.avatar);
+                    maybe_load_active_desk_apng(state);
+                    true
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_avatar_failed("Avatar could not be saved. Try again.");
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_fetch_push_overview() {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        let dev_id = browser::current_push_device_id().await;
+        match client.get_push_overview().await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.set_current_push_device_id(dev_id);
+                    state.apply_push_overview(resp);
+                    true
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    state.settings.loading_overview = false;
+                    state.apply_api_error(&err);
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_save_push_settings(target: PushTarget, settings: PushNotificationSettings) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.save_push_settings(&target, &settings).await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_push_settings_saved(&target, resp.settings);
+                    true
+                });
+            }
+            Err(err) => {
+                let msg = match &err {
+                    ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                        message.clone()
+                    }
+                    _ => "Notification settings could not be saved. Try again.".to_string(),
+                };
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_push_settings_failed(msg);
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_remove_push_device(
+    target: PushTarget,
+    is_current: bool,
+    info: Option<(String, PushNotificationSettings)>,
+) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let csrf = with_host(|h| h.csrf.clone()).unwrap_or_default();
+    let client = build_client();
+    let label = info.as_ref().map(|(l, _)| l.clone());
+    spawn_local(async move {
+        let res: Result<(), String> = match &target {
+            PushTarget::Device(_) if is_current => {
+                browser::toggle_push_notifications(false, None, &csrf)
+                    .await
+                    .map(|_| ())
+            }
+            PushTarget::Device(id) => client
+                .remove_push_device(id)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            PushTarget::Link(_) => {
+                let disabled = info
+                    .map(|(_, s)| s)
+                    .unwrap_or_else(|| PushNotificationSettings::default().with_all_disabled());
+                client
+                    .save_push_settings(&target, &disabled)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        };
+        match res {
+            Ok(()) => {
+                let overview = client.get_push_overview().await.ok();
+                let dev_id = browser::current_push_device_id().await;
+                handle.update_if(move |state, _tx| {
+                    if is_current && matches!(target, PushTarget::Device(_)) {
+                        state.settings.push_enabled = false;
+                        state.settings.confirmed_push_enabled = false;
+                    }
+                    state.set_current_push_device_id(dev_id);
+                    if let Some(ov) = overview {
+                        state.apply_push_overview(ov);
+                    }
+                    state.apply_push_device_removed(label.as_deref());
+                    true
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_push_device_remove_failed(err);
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_link_phone(code: String) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.link_phone(&code).await {
+            Ok(resp) => {
+                let initial_count = resp.links.len();
+                handle.update_if(move |state, _tx| {
+                    state.apply_phone_linked(resp);
+                    true
+                });
+                // The phone claims its token a few seconds later; poll /api/app/links briefly.
+                browser::set_timeout(3000, move || {
+                    spawn_poll_linked_phones_after_pair(initial_count, 0);
+                });
+            }
+            Err(err) => {
+                let msg = match &err {
+                    ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                        message.clone()
+                    }
+                    _ => {
+                        "Phone request could not be read. Update the app or try again.".to_string()
+                    }
+                };
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_phone_link_failed(msg);
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_poll_linked_phones_after_pair(initial_count: usize, attempt: u8) {
+    if attempt >= 8 {
+        return;
+    }
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        if let Ok(resp) = client.get_app_links().await {
+            let count = resp.links.len();
+            if count > initial_count {
+                handle.update_if(move |state, _tx| {
+                    state.apply_app_links(resp.links);
+                    true
+                });
+                spawn_fetch_push_overview();
+                return;
+            }
+        }
+        browser::set_timeout(3000, move || {
+            spawn_poll_linked_phones_after_pair(initial_count, attempt + 1);
+        });
+    });
+}
+
+fn spawn_unlink_phone(link_id: String) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.unlink_phone(&link_id).await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_phone_unlinked(resp.links);
+                    true
+                });
+                spawn_fetch_push_overview();
+            }
+            Err(err) => {
+                let msg = match &err {
+                    ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                        message.clone()
+                    }
+                    _ => {
+                        "Phone request could not be read. Update the app or try again.".to_string()
+                    }
+                };
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_phone_unlink_failed(msg);
+                    true
+                });
+            }
+        }
+    });
+}
+
+fn spawn_save_widget_theme(link_id: String, theme: WidgetTheme) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.save_widget_theme(&link_id, theme).await {
+            Ok(resp) => {
+                handle.update_if(move |state, _tx| {
+                    state.apply_widget_theme_saved(resp.theme);
+                    true
+                });
+            }
+            Err(err) => {
+                let msg = match &err {
+                    ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                        message.clone()
+                    }
+                    _ => "Widget theme could not be saved. Try again.".to_string(),
+                };
+                handle.update_if(move |state, _tx| {
+                    state.apply_api_error(&err);
+                    state.apply_widget_theme_failed(msg);
+                    true
+                });
+            }
+        }
+    });
 }
 
 fn spawn_sign_out() {
@@ -1091,11 +1532,17 @@ fn spawn_sync_push_subscription() {
     };
     spawn_local(async move {
         let subscribed = browser::is_push_subscribed().await;
+        let dev_id = if subscribed {
+            browser::current_push_device_id().await
+        } else {
+            None
+        };
         handle.update_if(move |state, _tx| {
             if !state.settings.push_pending {
                 state.settings.push_enabled = subscribed;
                 state.settings.confirmed_push_enabled = subscribed;
             }
+            state.set_current_push_device_id(dev_id);
             true
         });
     });

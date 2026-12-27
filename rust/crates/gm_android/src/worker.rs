@@ -31,7 +31,9 @@ use gm_core::chat::{
 };
 use gm_core::client::{ApiError, GoodMorningClient};
 use gm_core::schedule::ScheduleMode;
-use gm_core::secondary::IdeaCloseRequest;
+use gm_core::secondary::{
+    AvatarUploadVariant, IdeaCloseRequest, PushNotificationSettings, PushTarget,
+};
 use rune::AppHandle;
 
 use crate::config::{
@@ -69,6 +71,10 @@ pub enum WorkerMsg {
         filename: String,
         bytes: Vec<u8>,
     },
+    UploadAvatar {
+        variant: AvatarUploadVariant,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Active briefing generation / queue tracking for incremental preview & queue polling.
@@ -96,6 +102,7 @@ pub struct WorkerShared {
     offline_failures: u32,
     next_offline_retry_at: Option<Instant>,
     bootstrap_succeeded: bool,
+    hosted: bool,
     last_route: Option<AppRoute>,
 }
 
@@ -400,6 +407,31 @@ fn run_worker_loop(
                     }
                 }
             }
+            WorkerMsg::UploadAvatar { variant, bytes } => {
+                match block_on_immediate(client.upload_avatar(variant, bytes)) {
+                    Ok(resp) => {
+                        handle.update_if(move |s, _| {
+                            s.apply_avatar_settings(resp);
+                            true
+                        });
+                        refresh_widgets_via_sync();
+                    }
+                    Err(err) => {
+                        let msg = match &err {
+                            ApiError::HttpStatus { message, .. } if !message.trim().is_empty() => {
+                                message.clone()
+                            }
+                            _ => "Avatar could not be uploaded. Use a PNG, JPEG or WebP image up to 5 MB."
+                                .to_string(),
+                        };
+                        report_global_error(&handle, err);
+                        handle.update_if(move |s, _| {
+                            s.apply_avatar_failed(msg);
+                            true
+                        });
+                    }
+                }
+            }
             WorkerMsg::Command(cmd) => {
                 dispatch_command(&mut client, &handle, &shared, cmd);
             }
@@ -492,6 +524,7 @@ fn handle_bootstrap(
                 s.offline_failures = 0;
                 s.next_offline_retry_at = None;
                 s.bootstrap_succeeded = true;
+                s.hosted = resp.gateway.hosted;
                 for (kind, date, job_id) in active_jobs {
                     s.briefing_polls
                         .entry(kind)
@@ -1259,6 +1292,164 @@ fn dispatch_command(
                 ));
                 true
             });
+        }
+        AppCommand::FetchSettingsOverview => {
+            match block_on_immediate(client.get_avatar_settings()) {
+                Ok(resp) => {
+                    handle.update_if(move |s, _| {
+                        s.apply_avatar_settings(resp);
+                        true
+                    });
+                }
+                Err(err) => {
+                    report_global_error(handle, err);
+                    handle.update_if(|s, _| {
+                        s.settings.loading_overview = false;
+                        true
+                    });
+                }
+            }
+            let hosted = shared.lock().unwrap_or_else(|p| p.into_inner()).hosted;
+            if hosted {
+                match block_on_immediate(client.get_push_overview()) {
+                    Ok(resp) => {
+                        handle.update_if(move |s, _| {
+                            s.apply_push_overview(resp);
+                            true
+                        });
+                    }
+                    Err(err) => report_global_error(handle, err),
+                }
+            }
+        }
+        AppCommand::SelectAvatar(id) => match block_on_immediate(client.select_avatar(&id)) {
+            Ok(resp) => {
+                handle.update_if(move |s, _| {
+                    s.apply_avatar_saved(resp.avatar);
+                    true
+                });
+                refresh_widgets_via_sync();
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    s.apply_avatar_failed(msg);
+                    true
+                });
+            }
+        },
+        AppCommand::PickAvatarUpload { variant } => {
+            jni_bridge::open_avatar_picker(variant.as_str());
+        }
+        AppCommand::SavePushSettings { target, settings } => {
+            match block_on_immediate(client.save_push_settings(&target, &settings)) {
+                Ok(resp) => {
+                    handle.update_if(move |s, _| {
+                        s.apply_push_settings_saved(&target, resp.settings);
+                        true
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.apply_push_settings_failed(msg);
+                        true
+                    });
+                }
+            }
+        }
+        AppCommand::RemovePushDevice { target, .. } => {
+            let res = match &target {
+                PushTarget::Device(id) => {
+                    block_on_immediate(client.remove_push_device(id)).map(|_| ())
+                }
+                PushTarget::Link(id) => {
+                    let disabled = block_on_immediate(client.get_push_overview())
+                        .ok()
+                        .and_then(|ov| ov.links.into_iter().find(|l| l.id == *id))
+                        .map(|l| l.settings.with_all_disabled())
+                        .unwrap_or_else(|| PushNotificationSettings::default().with_all_disabled());
+                    block_on_immediate(client.save_push_settings(&target, &disabled)).map(|_| ())
+                }
+            };
+            match res {
+                Ok(()) => {
+                    let overview = block_on_immediate(client.get_push_overview()).ok();
+                    handle.update_if(move |s, _| {
+                        if let Some(ov) = overview {
+                            s.apply_push_overview(ov);
+                        }
+                        s.apply_push_device_removed(None);
+                        true
+                    });
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.apply_push_device_remove_failed(msg);
+                        true
+                    });
+                }
+            }
+        }
+        AppCommand::LinkPhone { code } => match block_on_immediate(client.link_phone(&code)) {
+            Ok(resp) => {
+                handle.update_if(move |s, _| {
+                    s.apply_phone_linked(resp);
+                    true
+                });
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    s.apply_phone_link_failed(msg);
+                    true
+                });
+            }
+        },
+        AppCommand::UnlinkPhone { id } => match block_on_immediate(client.unlink_phone(&id)) {
+            Ok(resp) => {
+                let overview = block_on_immediate(client.get_push_overview()).ok();
+                handle.update_if(move |s, _| {
+                    s.apply_phone_unlinked(resp.links);
+                    if let Some(ov) = overview {
+                        s.apply_push_overview(ov);
+                    }
+                    true
+                });
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                report_global_error(handle, err);
+                handle.update_if(move |s, _| {
+                    s.apply_phone_unlink_failed(msg);
+                    true
+                });
+            }
+        },
+        AppCommand::SaveWidgetTheme { link_id, theme } => {
+            match block_on_immediate(client.save_widget_theme(&link_id, theme)) {
+                Ok(resp) => {
+                    handle.update_if(move |s, _| {
+                        s.apply_widget_theme_saved(resp.theme);
+                        true
+                    });
+                    // Trigger Sync.inBackground immediately so home-screen widgets pick up the new theme!
+                    refresh_widgets_via_sync();
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    report_global_error(handle, err);
+                    handle.update_if(move |s, _| {
+                        s.apply_widget_theme_failed(msg);
+                        true
+                    });
+                }
+            }
         }
         AppCommand::Briefing(action) => dispatch_briefing_action(client, handle, shared, action),
         AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, action),

@@ -178,6 +178,8 @@ fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
     let staged = take_in_memory_launch().unwrap_or_default();
     let temp_unit = load_temperature_unit(files_dir.as_deref());
     state.set_temperature_unit(temp_unit, false);
+    state.settings.is_android_host = true;
+    state.set_device_id(staged.launch.device_id.clone());
     state.settings.push_enabled = staged.notifications_enabled;
     state.settings.confirmed_push_enabled = staged.notifications_enabled;
 
@@ -399,6 +401,37 @@ pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u
         filename,
         bytes,
     });
+}
+
+/// Called via JNI (`GmBridge.nativeOnAvatarPicked`) after the user picks an avatar image in
+/// Android's `ACTION_OPEN_DOCUMENT` picker.
+pub fn on_avatar_picked(variant_raw: String, bytes: Vec<u8>) {
+    let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(handle) = slot.handle.clone() else {
+        return;
+    };
+    let Some(worker) = slot.worker.as_ref() else {
+        return;
+    };
+    let Some(variant) = gm_core::secondary::AvatarUploadVariant::from_str_code(&variant_raw) else {
+        handle.update_if(|s, _| {
+            s.apply_avatar_failed("Invalid avatar slot.");
+            true
+        });
+        return;
+    };
+    if bytes.is_empty() || bytes.len() > gm_core::secondary::MAX_AVATAR_UPLOAD_BYTES {
+        handle.update_if(|s, _| {
+            s.apply_avatar_failed("Avatar images must be 5 MB or smaller.");
+            true
+        });
+        return;
+    }
+    handle.update_if(|s, _| {
+        s.mark_avatar_uploading();
+        true
+    });
+    worker.send(WorkerMsg::UploadAvatar { variant, bytes });
 }
 
 /// Builds the Android [`AppSpec`] with bundled WOFF2 fonts, safe-area wrapper, Back key handler,
