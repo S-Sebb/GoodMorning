@@ -117,8 +117,6 @@ function scheduleServiceWorkerRegistration() {
     window.setTimeout(doRegister, 1500);
   }
 }
-// Safety net in case first_frame is delayed by an error or slow network.
-window.setTimeout(scheduleServiceWorkerRegistration, 6000);
 
 let bootShellDismissed = false;
 function dismissBootShell() {

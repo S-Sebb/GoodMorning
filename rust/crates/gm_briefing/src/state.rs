@@ -899,6 +899,10 @@ pub struct BriefingViewState {
     pub custom_avatar_profile: Option<Image>,
     /// Optional user-uploaded custom secretary day/night desk scene (`avatar == "custom"`).
     pub custom_desk_image: Option<Image>,
+    /// Whether the active desk secretary avatar is confirmed (`true` on native/tests/Android;
+    /// on `wasm32` starts `false` until bootstrap confirms the chosen avatar or custom image loads,
+    /// preventing a transient default F1 flash/fetch for non-F1 or custom-avatar users).
+    pub avatar_ready: bool,
     /// Suppresses floating Quick Chat / Sections pills (e.g. while an overlay drawer is open).
     pub hide_floating_controls: bool,
 }
@@ -941,6 +945,7 @@ impl BriefingViewState {
             secretary_avatar: SecretaryAvatar::F1,
             custom_avatar_profile: None,
             custom_desk_image: None,
+            avatar_ready: !cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets"))),
             hide_floating_controls: false,
         };
         state.sync_checkin_draft();

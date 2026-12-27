@@ -657,6 +657,9 @@ pub struct ChatViewState {
     pub custom_avatar_image: Option<Image>,
     pub custom_desk_day: Option<Image>,
     pub custom_desk_night: Option<Image>,
+    /// `true` once `GET /api/chats` has been applied (used on `wasm32` to avoid flashing/fetching
+    /// empty-chat desk art before the conversation list & avatar settle).
+    pub list_loaded: bool,
     pub avatar_variant_images: HashMap<(DeskVariant, bool), Image>,
     pub attachment_thumbnails: BTreeMap<String, Image>,
     pub error_banner: Option<String>,
@@ -729,6 +732,7 @@ impl ChatViewState {
             custom_avatar_image: None,
             custom_desk_day: None,
             custom_desk_night: None,
+            list_loaded: false,
             avatar_variant_images: HashMap::new(),
             attachment_thumbnails: BTreeMap::new(),
             error_banner: None,
@@ -837,6 +841,7 @@ impl ChatViewState {
         list.chats.sort_by(|a, b| b.active.total_cmp(&a.active));
         self.custom_avatar_is_photo = list.avatar == "custom";
         self.list = list;
+        self.list_loaded = true;
     }
 
     /// Applies a `GET /api/chats/<id>` response ONLY when `detail.chat` matches the currently

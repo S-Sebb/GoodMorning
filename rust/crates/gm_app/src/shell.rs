@@ -142,7 +142,8 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
             .reduced_motion(reduced_motion)
             .overlay_covering(
                 state.overlay != ActiveOverlay::None || state.has_blocking_overlay(),
-            );
+            )
+            .avatar_ready(state.is_desk_avatar_ready(theme.is_night));
         let route_owns_launcher = matches!(
             state.route,
             AppRoute::Morning | AppRoute::Evening | AppRoute::Schedule
@@ -329,6 +330,7 @@ fn render_active_route(
                 .assets(assets)
                 .reduced_motion(reduced_motion)
                 .overlay_covering(overlay_covering)
+                .avatar_ready(state.is_desk_avatar_ready(theme.is_night))
                 .today_iso(today_iso)
                 .build(
                     &state.chat,
@@ -345,6 +347,7 @@ fn render_active_route(
             viewport,
             reduced_motion,
             !overlay_covering && !reduced_motion,
+            state.is_desk_avatar_ready(theme.is_night),
         ),
     }
 }
@@ -1440,6 +1443,7 @@ fn render_initialize_view(
     viewport: (f32, f32),
     reduced_motion: bool,
     allow_web_apng: bool,
+    avatar_ready: bool,
 ) -> El {
     let locale = state.locale;
     let ui_locale = state.ui_locale();
@@ -1459,12 +1463,21 @@ fn render_initialize_view(
 
     let mut hero = col().w_full().min_w(0.0).items_center().gap(16.0);
 
+    let sz = if is_phone { 128.0 } else { 156.0 };
     if let Some(custom_scene) = state.active_custom_desk_image(theme.is_night) {
-        let sz = if is_phone { 128.0 } else { 156.0 };
         let r = if theme.is_pixel() { 0.0 } else { 18.0 };
-        hero = hero.child(el().size(sz, sz).radius(r).clip_rounded(r).child(
-            assets::smooth_image_el(custom_scene.pixels(), SurfaceFit::Fit),
-        ));
+        hero = hero.child(
+            el().key("init-desk-custom")
+                .size(sz, sz)
+                .radius(r)
+                .clip_rounded(r)
+                .child(assets::smooth_image_el(
+                    custom_scene.pixels(),
+                    SurfaceFit::Fit,
+                )),
+        );
+    } else if !avatar_ready {
+        hero = hero.child(el().key("init-desk-placeholder").size(sz, sz));
     } else if let Some(reg) = assets
         && let Some(desk_el) = reg.desk_scene_el(
             gm_ui::assets::DeskVariant::from_avatar(state.secretary_avatar()),
@@ -1473,8 +1486,7 @@ fn render_initialize_view(
             allow_web_apng,
         )
     {
-        let sz = if is_phone { 128.0 } else { 156.0 };
-        hero = hero.child(el().size(sz, sz).child(desk_el));
+        hero = hero.child(el().key("init-desk-scene").size(sz, sz).child(desk_el));
     }
 
     hero = hero

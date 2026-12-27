@@ -339,7 +339,10 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let show_section_picker = sections.len() >= 2;
     let is_offline = state.is_offline();
 
-    if (reduced_motion || !state.is_desk_hero_visible())
+    // When embedded inside `gm_app` (`render_backdrop == false`), `GoodMorningAppState::sync_desk_animation`
+    // is the single source of truth so opening Quick Chat over a scrolled-off briefing cannot desync playback.
+    if state.render_backdrop
+        && (reduced_motion || !state.is_desk_hero_visible())
         && let Some(reg) = assets
     {
         reg.desk_anim.pause();
@@ -1104,6 +1107,7 @@ fn render_open_air_desk_secretary<S: 'static>(
     assets: Option<&AssetRegistry>,
     custom_desk: Option<&rune::Image>,
     secretary_avatar: gm_ui::assets::SecretaryAvatar,
+    avatar_ready: bool,
     is_night: bool,
     size: f32,
     theme: &Theme,
@@ -1146,7 +1150,8 @@ fn render_open_air_desk_secretary<S: 'static>(
 
     let inner = if let Some(custom_scene) = custom_desk {
         let r = if theme.is_pixel() { 0.0 } else { 16.0 };
-        el().w_full()
+        el().key("desk-custom-scene")
+            .w_full()
             .h_full()
             .radius(r)
             .clip_rounded(r)
@@ -1154,6 +1159,10 @@ fn render_open_air_desk_secretary<S: 'static>(
                 custom_scene.pixels(),
                 SurfaceFit::Fit,
             ))
+    } else if !avatar_ready {
+        // Hold the exact same box behind `glow_canvas` until bootstrap/custom avatar resolves
+        // (zero layout shift and zero transient F1 flash or fetch).
+        el().key("desk-avatar-placeholder").w_full().h_full()
     } else if let Some(reg) = assets
         && let Some(desk_el) = reg.desk_scene_el(
             gm_ui::assets::DeskVariant::from_avatar(secretary_avatar),
@@ -1260,6 +1269,7 @@ fn render_open_air_hero<S: 'static>(
             assets,
             state.custom_desk_image.as_ref(),
             state.secretary_avatar,
+            state.avatar_ready,
             is_night,
             132.0,
             theme,
@@ -1299,6 +1309,7 @@ fn render_open_air_hero<S: 'static>(
             assets,
             state.custom_desk_image.as_ref(),
             state.secretary_avatar,
+            state.avatar_ready,
             is_night,
             72.0,
             theme,

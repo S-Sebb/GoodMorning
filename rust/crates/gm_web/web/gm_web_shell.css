@@ -265,6 +265,27 @@ body {
   color: var(--gm-muted);
 }
 
+.gm-boot-recovery {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--gm-muted);
+  opacity: 0;
+  pointer-events: none;
+  animation: gm-boot-recovery-show 240ms ease-out 7s forwards;
+}
+
+.gm-boot-recovery a {
+  color: var(--gm-ink);
+  text-decoration: underline;
+}
+
+@keyframes gm-boot-recovery-show {
+  to {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 @keyframes gm-boot-pulse {
   0%, 100% {
     opacity: 0.62;
@@ -300,6 +321,15 @@ body {
     animation: none;
     opacity: 0.8;
   }
+  .gm-boot-recovery {
+    animation: gm-boot-recovery-show 0ms linear 7s forwards;
+  }
+}
+
+@media (scripting: none) {
+  #gm-boot-shell {
+    display: none;
+  }
 }
 
 #gm-fatal-banner {
@@ -324,6 +354,8 @@ body {
 }
 
 .gm-noscript {
+  position: relative;
+  z-index: 9500;
   max-width: 480px;
   margin: 72px auto;
   padding: 24px;

@@ -73,6 +73,64 @@ def find_wasm_opt() -> str | None:
     return shutil.which("wasm-opt")
 
 
+def find_wasm_dis(wasm_opt_bin: str | None) -> str | None:
+    if wasm_opt_bin:
+        sibling = Path(wasm_opt_bin).resolve().with_name("wasm-dis")
+        if sibling.is_file() and os.access(sibling, os.X_OK):
+            return str(sibling)
+    return shutil.which("wasm-dis")
+
+
+def detect_wasm_simd128(wasm_file: Path, wasm_opt_bin: str | None) -> bool | None:
+    """Inspects `wasm_file` for emitted WASM SIMD128 (`v128`) instructions.
+
+    Uses Binaryen `wasm-dis` when available, falling back to `wasm-opt` feature validation
+    without `--enable-simd`. Returns `None` only when neither Binaryen tool is installed.
+    """
+    wasm_dis_bin = find_wasm_dis(wasm_opt_bin)
+    if wasm_dis_bin:
+        proc = subprocess.run(
+            [wasm_dis_bin, *WASM_OPT_FEATURE_FLAGS, str(wasm_file)],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        return any(
+            token in proc.stdout
+            for token in (
+                "v128.",
+                "i8x16.",
+                "i16x8.",
+                "i32x4.",
+                "i64x2.",
+                "f32x4.",
+                "f64x2.",
+            )
+        )
+    if wasm_opt_bin:
+        no_simd_flags = [f for f in WASM_OPT_FEATURE_FLAGS if f != "--enable-simd"]
+        probe_out = wasm_file.with_name(wasm_file.name + ".simd-probe")
+        try:
+            proc = subprocess.run(
+                [
+                    wasm_opt_bin,
+                    "--validate",
+                    *no_simd_flags,
+                    str(wasm_file),
+                    "-o",
+                    str(probe_out),
+                ],
+                text=True,
+                capture_output=True,
+            )
+            return (
+                proc.returncode != 0 and "simd" in (proc.stderr + proc.stdout).lower()
+            )
+        finally:
+            probe_out.unlink(missing_ok=True)
+    return None
+
+
 def optimize_wasm(
     wasm_file: Path, wasm_opt_bin: str, flags: list[str]
 ) -> tuple[int, int]:
@@ -335,10 +393,10 @@ def main() -> int:
 
     wasm_opt_info: dict[str, object]
     wasm_bg = raw_bundle / "gm_web_bg.wasm"
+    wasm_opt_bin = find_wasm_opt()
     if args.no_wasm_opt:
         wasm_opt_info = {"applied": False, "reason": "disabled"}
     else:
-        wasm_opt_bin = find_wasm_opt()
         if wasm_opt_bin is None:
             wasm_opt_info = {"applied": False, "reason": "not_found"}
         else:
@@ -352,6 +410,13 @@ def main() -> int:
                 "raw_after": after_raw,
                 "raw_saved": before_raw - after_raw,
             }
+
+    simd128_detected = detect_wasm_simd128(wasm_bg, wasm_opt_bin)
+    if not args.skip_build and simd128_detected is False:
+        shutil.rmtree(stage_tmp, ignore_errors=True)
+        raise RuntimeError(
+            f"Expected WASM SIMD128 instructions in {wasm_bg}, but none were detected"
+        )
 
     shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
     shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
@@ -396,7 +461,7 @@ def main() -> int:
     manifest = {
         "profile": args.profile,
         "bundle_hash": bundle_hash,
-        "simd128": True,
+        "simd128": simd128_detected,
         "jspi_suspending_count": 0,
         "wasm_opt": wasm_opt_info,
         "assets": {

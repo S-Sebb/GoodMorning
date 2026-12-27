@@ -627,15 +627,6 @@ pub fn native_apng_limits() -> ImageLimits {
         .with_mips(false)
 }
 
-/// Pure-Rust `wasm32` animation limit (`256 MiB` eager budget without unused mipmaps since
-/// pixel-art APNGs render with `ImageFilter::Nearest`), kept as a clean fallback if pure-Rust
-/// APNG decoding is ever invoked on `wasm32`.
-pub fn wasm_scaled_apng_limits() -> ImageLimits {
-    ImageLimits::new()
-        .with_stream_animations_over(256 * 1024 * 1024)
-        .with_mips(false)
-}
-
 #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
 type WebAssetSlot = std::cell::OnceCell<Image>;
 
@@ -1094,25 +1085,6 @@ impl AssetRegistry {
         }
     }
 
-    /// Decodes fetched APNG bytes using pure-Rust scaled decoding (`wasm32`-safe across Chromium,
-    /// Firefox, and Safari) and installs the resulting animated [`Image`] for Day or Night.
-    pub fn install_apng_bytes_scaled(
-        &mut self,
-        is_night: bool,
-        bytes: Arc<[u8]>,
-        display_pt: f32,
-        scale: f32,
-    ) {
-        let img =
-            self.cache
-                .load_scaled_with_limits(bytes, display_pt, scale, wasm_scaled_apng_limits());
-        if is_night {
-            self.desk_apng_night = Some(img);
-        } else {
-            self.desk_apng_day = Some(img);
-        }
-    }
-
     /// Loads an arbitrary user avatar (PNG/WebP/etc.) from memory; render via [`smooth_image_el`].
     pub fn load_avatar_bytes(&self, bytes: impl Into<Arc<[u8]>>) -> Image {
         self.cache.load(bytes.into())
@@ -1167,15 +1139,26 @@ impl AssetRegistry {
         {
             if allow_web_apng {
                 let url = resolve_asset_url(&self.base_prefix, variant.animated_apng_path(is_night));
+                let key = format!("desk-web-apng-{url}");
+                // On opaque `CpuCanvas` (`suppress_under_punch == true`), Rune `fe9b5cf`'s
+                // `record_web_image` skips spilling an enclosing scroll `SpatialScope` and drops
+                // the DOM `<img>` instead. Marking the leaf `paint_contained_self()` triggers the
+                // intended scroll-scope spill on retry so the browser `<img>` stays visible across
+                // delayed bootstrap paints, scrolls, and overlay open/close cycles.
                 Some(
-                    el().w_full()
+                    el().key(key)
+                        .w_full()
                         .h_full()
                         .web_image_fit(url, fit)
-                        .image_filter(ImageFilter::Nearest),
+                        .image_filter(ImageFilter::Nearest)
+                        .paint_contained_self(),
                 )
             } else {
                 let img = self.desk_static_png(variant, is_night);
-                Some(pixel_image_el(img.pixels(), fit))
+                Some(
+                    pixel_image_el(img.pixels(), fit)
+                        .key(format!("desk-static-png-{variant:?}-{is_night}")),
+                )
             }
         }
         #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]

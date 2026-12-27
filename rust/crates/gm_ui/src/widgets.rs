@@ -2101,9 +2101,14 @@ impl<'a> DrawerSheet<'a> {
         if self.reduced_motion {
             overlay = overlay.mount_whole().instant_changes();
         } else {
+            let exit_anim = if cfg!(target_arch = "wasm32") {
+                rune::Anim::INSTANT
+            } else {
+                rune::Anim::from(motion::EXIT_TWEEN)
+            };
             overlay = overlay
                 .animated_changes()
-                .transition_motion(motion::POP, motion::EXIT_TWEEN);
+                .transition_motion(motion::POP, exit_anim);
         }
 
         let mut sheet_host = col()

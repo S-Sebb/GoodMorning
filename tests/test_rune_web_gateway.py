@@ -979,17 +979,89 @@ function runHarness(opts = {}) {
             self.assertEqual(spy_gzip.call_count, 0)
             self.assertEqual(spy_colors.call_count, 0)
 
-            # 4. Identity request on oversized (> _MAX_ASSET_ENTRY_BYTES) raw WASM must NOT call gzip.compress.
-            req_raw = Request(
-                base + wasm_url,
-                headers={"Accept-Encoding": "identity"},
-            )
-            with urlopen(req_raw) as resp:
-                self.assertEqual(resp.status, 200)
-                self.assertIsNone(resp.headers.get("Content-Encoding"))
-                self.assertEqual(resp.read(), self.wasm_raw)
-            self.assertEqual(spy_gzip.call_count, 0)
-            self.assertEqual(spy_colors.call_count, 0)
+            # 4. Identity request on oversized (> _MAX_ASSET_ENTRY_BYTES) raw WASM must NOT call
+            # gzip.compress and must use the O(1) path+size ETag fast path without hashing 4.5 MB.
+            rune_app.clear_static_asset_cache()
+            with (
+                patch.object(rune_app, "_MAX_ASSET_ENTRY_BYTES", 1_000_000),
+                patch.object(
+                    rune_app.hashlib, "sha256", wraps=rune_app.hashlib.sha256
+                ) as spy_sha256,
+            ):
+                req_raw = Request(
+                    base + wasm_url,
+                    headers={"Accept-Encoding": "identity"},
+                )
+                with urlopen(req_raw) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIsNone(resp.headers.get("Content-Encoding"))
+                    self.assertIn("ETag", resp.headers)
+                    self.assertEqual(resp.read(), self.wasm_raw)
+                self.assertEqual(spy_gzip.call_count, 0)
+                self.assertEqual(spy_colors.call_count, 0)
+                self.assertEqual(spy_sha256.call_count, 1)
+                expected_etag_input = (
+                    f"{self.bundle_hash}/gm_web_bg.wasm:{len(self.wasm_raw)}".encode()
+                )
+                self.assertEqual(spy_sha256.call_args.args[0], expected_etag_input)
+
+    def test_stale_hash_rune_media_falls_back_with_no_cache_and_rejects_traversal(
+        self,
+    ):
+        from urllib.error import HTTPError
+
+        self.permanent()
+        stale_hash = "0" * 16
+        stale_media = f"/rune-app/{stale_hash}/media/desk-secretary-day-animated.png"
+        expected_bytes = (
+            self.dist_root
+            / self.bundle_hash
+            / "media"
+            / "desk-secretary-day-animated.png"
+        ).read_bytes()
+
+        # 1. Gateway serves stale-hash media from current bundle with `no-cache` (never `immutable`).
+        status, headers, body = self.request(
+            stale_media, headers={"Accept-Encoding": "identity"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertIn("no-cache", headers["Cache-Control"])
+        self.assertNotIn("immutable", headers["Cache-Control"])
+        self.assertEqual(body, expected_bytes)
+
+        # 2. Unknown filename or traversal under a stale hash is rejected.
+        self.assertIsNone(
+            rune_app.read_static_asset(f"{stale_hash}/media/does-not-exist.png")
+        )
+        self.assertIsNone(
+            rune_app.read_static_asset(f"{stale_hash}/media/../gm_web.js")
+        )
+        self.assertIsNone(
+            rune_app.read_static_asset(f"{stale_hash}/media/../../etc/passwd.png")
+        )
+
+        # 3. Standalone briefing_server.py also serves stale-hash media with `no-cache` and 404s unknown names.
+        runtime = self.root / "stale-rune-media-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(base + stale_media) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers["Content-Type"], "image/png")
+            self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+            self.assertNotIn("immutable", resp.headers["Cache-Control"])
+            self.assertEqual(resp.read(), expected_bytes)
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(base + f"/rune-app/{stale_hash}/media/does-not-exist.png")
+        self.assertEqual(ctx.exception.code, 404)
 
     def test_rune_shell_injects_night_edition_and_scheme_attrs_without_inline_scripts(
         self,
@@ -1024,10 +1096,34 @@ function runHarness(opts = {}) {
         self.assertIn('data-night-scheme="midnight-violet"', rendered_gn)
         self.assertIn('id="gm-boot-shell"', rendered_gn)
         self.assertIn("正在打开你的书桌…", rendered_gn)
+        self.assertIn("打开经典 HTML 视图", rendered_gn)
         self.assertNotIn("__GM_BOOT_STATUS__", rendered_gn)
         self.assertNotIn("__GM_BOOT_SUBTITLE__", rendered_gn)
+        self.assertNotIn("__GM_BOOT_RECOVERY_PREFIX__", rendered_gn)
+        self.assertNotIn("__GM_BOOT_RECOVERY_LINK__", rendered_gn)
         # Strict CSP: zero inline scripts (only external `<script type="module" src="...">`).
         self.assertNotRegex(rendered_gn, r"<script(?![^>]*\bsrc=)")
+
+        # Secondary routes follow local-clock day/night window (night at 21:00, day at 09:00).
+        night_chat = rune_app.render_shell(
+            self.csrf,
+            "en",
+            default_route="/chat",
+            timezone="UTC",
+            now=datetime(2026, 10, 13, 21, 0, tzinfo=UTC),
+            asset_urls=self.gateway.icons.urls,
+        ).decode("utf-8")
+        self.assertIn('data-edition="gn"', night_chat)
+
+        day_schedule = rune_app.render_shell(
+            self.csrf,
+            "en",
+            default_route="/schedule",
+            timezone="UTC",
+            now=datetime(2026, 10, 13, 9, 0, tzinfo=UTC),
+            asset_urls=self.gateway.icons.urls,
+        ).decode("utf-8")
+        self.assertIn('data-edition="gm"', day_schedule)
 
 
 if __name__ == "__main__":

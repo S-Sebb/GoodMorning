@@ -2453,6 +2453,8 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             else None,
                             is_offline=is_offline,
                             asset_urls=app.resources.urls,
+                            timezone=app.zone,
+                            now=app.now() if app.now else None,
                         ),
                         content_type="text/html; charset=utf-8",
                         csp=rune_app.RUNE_SHELL_CSP,

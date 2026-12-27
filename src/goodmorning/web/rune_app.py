@@ -21,12 +21,14 @@ import re
 import stat as stat_mod
 import threading
 from collections import OrderedDict
+from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from goodmorning.briefings.briefing_web import ASSETS
 from goodmorning.web.briefing_resources import ByteCache
+from goodmorning.web.chat_theme import clock_theme
 
 RUNE_APP_ROUTE = re.compile(
     r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png)"
@@ -310,6 +312,8 @@ def render_shell(
     default_route: str | None = None,
     is_offline: bool = False,
     asset_urls: dict[str, str] | None = None,
+    timezone: str | None = None,
+    now: datetime | None = None,
 ) -> bytes:
     """Renders the staged `gm_web` HTML shell with per-request CSRF, appearance, route, asset map, and lang."""
     root = dist_dir()
@@ -338,8 +342,20 @@ def render_shell(
         text = text.replace('href="/icons/app-32.png"', f'href="{icon_url}"')
     lang_code = html.escape(language or "en", quote=True)
     route_raw = (default_route or "").strip()
-    is_night_route = route_raw in ("/gn", "/offline/gn") or route_raw.endswith("/gn")
-    edition = "gn" if is_night_route else "gm"
+    if route_raw in ("/gn", "/offline/gn") or route_raw.endswith("/gn"):
+        edition = "gn"
+    elif route_raw in (
+        "",
+        "/",
+        "/index.html",
+        "/gm",
+        "/offline/gm",
+    ) or route_raw.endswith("/gm"):
+        edition = "gm"
+    else:
+        # Secondary routes (`/chat`, `/schedule`, `/letters`, `/about-me`, `/initialize`)
+        # follow GoodMorning's local-clock day/night window so `#gm-boot-shell` never flashes Day at night.
+        edition = clock_theme(timezone, now)["theme"]
     html_attrs = (
         f'<html lang="{lang_code}" '
         f'data-edition="{edition}" '
@@ -353,8 +369,12 @@ def render_shell(
         "专属你的温暖私人秘书" if is_zh else "A personal secretary just for you"
     )
     boot_status = "正在打开你的书桌…" if is_zh else "Opening your desk…"
+    recovery_prefix = "加载时间较长？" if is_zh else "Still loading?"
+    recovery_link = "打开经典 HTML 视图" if is_zh else "Open classic HTML view"
     text = text.replace("__GM_BOOT_SUBTITLE__", boot_subtitle)
     text = text.replace("__GM_BOOT_STATUS__", boot_status)
+    text = text.replace("__GM_BOOT_RECOVERY_PREFIX__", recovery_prefix)
+    text = text.replace("__GM_BOOT_RECOVERY_LINK__", recovery_link)
     return text.encode("utf-8")
 
 
@@ -387,13 +407,23 @@ def read_static_asset(
     root = dist_dir()
     if not root.is_dir() or root.is_symlink():
         return None
+    is_immutable = bool(IMMUTABLE_BUNDLE_RE.match(rel_path))
     resolved = _safe_resolved_file(root, root / rel_path)
+    if resolved is None and STAGED_MEDIA_REL_RE.fullmatch(rel_path):
+        # Across redeploys, a long-lived tab may request an old `<16-hex>/media/<name>.png`.
+        # Fall back to the current staged bundle's validated media file with `no-cache` (never immutable).
+        media_name = rel_path.rsplit("/", 1)[-1]
+        current_url = _read_manifest_media(root).get(media_name)
+        if current_url and current_url.startswith("/rune-app/"):
+            current_rel = current_url.removeprefix("/rune-app/")
+            if STAGED_MEDIA_REL_RE.fullmatch(current_rel):
+                resolved = _safe_resolved_file(root, root / current_rel)
+                is_immutable = False
     if resolved is None:
         return None
     mime = _MIME_BY_SUFFIX.get(resolved.suffix.lower())
     if not mime:
         return None
-    is_immutable = bool(IMMUTABLE_BUNDLE_RE.match(rel_path))
 
     # Prefer build-time precompressed `.br` or `.gz` sidecar directly from disk.
     encoding: str | None = None
