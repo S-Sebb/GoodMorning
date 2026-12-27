@@ -1,7 +1,8 @@
 //! GoodMorning Live Web WASM Host (`gm_web`, Issue #504 Phase 4A).
 //!
 //! Thin `cdylib` mounting [`gm_app::GoodMorningAppState`] in a real web browser via `rune::App`
-//! (`CpuFirst::Auto`, supporting `?cpu=1` -> `window.RUNE_CPU_FIRST = 'only'`) with:
+//! (`CpuFirst::Auto`, supporting `?cpu=1` -> `window.RUNE_CPU_FIRST = 'only'` and `?webgl2=1` ->
+//! `window.RUNE_FORCE_WEBGL2 = true`) with:
 //! - **ZERO `jspi`** (`js_sys::futures::spawn_local` + `AppHandle::update_if` only, preserving
 //!   Safari, Firefox, and older Chromium compatibility),
 //! - **ZERO `wgsl-compiler`** and **ZERO embedded binary assets**,
@@ -141,7 +142,7 @@ mod wasm_entry {
                 state
             })
             .cpu_first(CpuFirst::Auto)
-            .wheel_curve(rune::WheelCurve::Spring(rune::Spring::new(0.28, 0.0)))
+            .wheel_curve(rune::WheelCurve::Chromium)
             .on_ready(|_| host::on_app_ready())
             .on_url_change(host::on_browser_url_change)
             .on_visibility(host::on_visibility_change)

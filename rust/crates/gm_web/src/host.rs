@@ -74,6 +74,7 @@ struct WebHost {
     default_route_hint: Option<String>,
     preserve_ui_rune: bool,
     preserve_cpu: bool,
+    preserve_webgl2: bool,
     visible: bool,
     bootstrap_loaded: bool,
     startup_bootstrap_started: bool,
@@ -119,6 +120,7 @@ impl Default for WebHost {
             default_route_hint: browser::read_default_route_hint(),
             preserve_ui_rune: false,
             preserve_cpu: false,
+            preserve_webgl2: false,
             visible: !browser::is_document_hidden(),
             bootstrap_loaded: false,
             startup_bootstrap_started: false,
@@ -239,6 +241,7 @@ pub fn configure_host(
         h.handle = Some(handle);
         h.preserve_ui_rune = initial_loc.preserve_ui_rune;
         h.preserve_cpu = initial_loc.preserve_cpu;
+        h.preserve_webgl2 = initial_loc.preserve_webgl2;
         h.visible = !browser::is_document_hidden();
         h.csrf = BrowserTransport::read_page_csrf_token();
         h.last_font_key = Some((initial_style, initial_locale));
@@ -333,6 +336,9 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
         }
         if parsed.preserve_cpu {
             h.preserve_cpu = true;
+        }
+        if parsed.preserve_webgl2 {
+            h.preserve_webgl2 = true;
         }
     });
 
@@ -3545,7 +3551,8 @@ fn push_route_url(
     chat_id: Option<&str>,
     letter_week: Option<&str>,
 ) {
-    let (preserve_ui, preserve_cpu) = with_host(|h| (h.preserve_ui_rune, h.preserve_cpu));
+    let (preserve_ui, preserve_cpu, preserve_webgl2) =
+        with_host(|h| (h.preserve_ui_rune, h.preserve_cpu, h.preserve_webgl2));
     let url = format_web_url(
         route,
         edition_date,
@@ -3553,6 +3560,7 @@ fn push_route_url(
         letter_week,
         preserve_ui,
         preserve_cpu,
+        preserve_webgl2,
     );
     let should_push = with_host(|h| {
         if h.last_pushed_url == url {

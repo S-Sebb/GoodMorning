@@ -19,6 +19,7 @@ pub struct ParsedWebLocation {
     pub link_code: Option<String>,
     pub preserve_ui_rune: bool,
     pub preserve_cpu: bool,
+    pub preserve_webgl2: bool,
 }
 
 impl Default for ParsedWebLocation {
@@ -33,6 +34,7 @@ impl Default for ParsedWebLocation {
             link_code: None,
             preserve_ui_rune: false,
             preserve_cpu: false,
+            preserve_webgl2: false,
         }
     }
 }
@@ -94,6 +96,7 @@ pub fn parse_web_location_with_default(
     let query = search.strip_prefix('?').unwrap_or(search);
     let preserve_ui_rune = find_query_param(query, "ui") == Some("rune");
     let preserve_cpu = find_query_param(query, "cpu") == Some("1");
+    let preserve_webgl2 = find_query_param(query, "webgl2") == Some("1");
     let link_code = find_query_param(query, "link")
         .map(gm_core::secondary::format_phone_link_code)
         .filter(|s| !s.is_empty());
@@ -110,6 +113,7 @@ pub fn parse_web_location_with_default(
         link_code,
         preserve_ui_rune,
         preserve_cpu,
+        preserve_webgl2,
         ..ParsedWebLocation::default()
     };
 
@@ -199,8 +203,8 @@ pub fn parse_web_location_with_default(
     parsed
 }
 
-/// Formats a canonical root-relative browser URL for `history.pushState`, preserving `?ui=rune`
-/// and `?cpu=1` flags when the session was launched with them.
+/// Formats a canonical root-relative browser URL for `history.pushState`, preserving `?ui=rune`,
+/// `?cpu=1`, and `?webgl2=1` flags when the session was launched with them.
 pub fn format_web_url(
     route: AppRoute,
     edition_date: Option<&str>,
@@ -208,6 +212,7 @@ pub fn format_web_url(
     letter_week: Option<&str>,
     preserve_ui_rune: bool,
     preserve_cpu: bool,
+    preserve_webgl2: bool,
 ) -> String {
     let mut query_parts: Vec<String> = Vec::new();
 
@@ -255,6 +260,9 @@ pub fn format_web_url(
     if preserve_cpu {
         query_parts.push("cpu=1".to_string());
     }
+    if preserve_webgl2 {
+        query_parts.push("webgl2=1".to_string());
+    }
 
     if query_parts.is_empty() {
         base_path
@@ -290,11 +298,12 @@ mod tests {
             AppRoute::Chat
         );
         assert_eq!(
-            parse_web_location("/gm", "?ui=rune&cpu=1"),
+            parse_web_location("/gm", "?ui=rune&cpu=1&webgl2=1"),
             ParsedWebLocation {
                 route: AppRoute::Morning,
                 preserve_ui_rune: true,
                 preserve_cpu: true,
+                preserve_webgl2: true,
                 ..Default::default()
             }
         );
@@ -343,9 +352,9 @@ mod tests {
     }
 
     #[test]
-    fn formats_urls_preserving_ui_and_cpu_flags() {
+    fn formats_urls_preserving_ui_cpu_and_webgl2_flags() {
         assert_eq!(
-            format_web_url(AppRoute::Schedule, None, None, None, true, false),
+            format_web_url(AppRoute::Schedule, None, None, None, true, false, false),
             "/schedule?ui=rune"
         );
         assert_eq!(
@@ -355,17 +364,22 @@ mod tests {
                 None,
                 None,
                 true,
-                true
+                true,
+                false
             ),
             "/d/2026-10-12/gm?ui=rune&cpu=1"
         );
+        assert_eq!(
+            format_web_url(AppRoute::Evening, None, None, None, false, false, true),
+            "/gn?webgl2=1"
+        );
         let cid = "b".repeat(32);
         assert_eq!(
-            format_web_url(AppRoute::Chat, None, Some(&cid), None, true, false),
-            format!("/chat?id={cid}&ui=rune")
+            format_web_url(AppRoute::Chat, None, Some(&cid), None, true, false, true),
+            format!("/chat?id={cid}&ui=rune&webgl2=1")
         );
         assert_eq!(
-            format_web_url(AppRoute::Initialize, None, None, None, true, false),
+            format_web_url(AppRoute::Initialize, None, None, None, true, false, false),
             "/chat?mode=initialize&ui=rune"
         );
         assert_eq!(
@@ -374,6 +388,7 @@ mod tests {
                 None,
                 None,
                 Some("2026-10-12"),
+                false,
                 false,
                 false
             ),

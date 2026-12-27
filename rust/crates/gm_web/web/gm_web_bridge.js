@@ -129,6 +129,9 @@ if (params.get('cpu') === '1') {
   window.RUNE_CPU_FIRST = 'only';
   handoverDone = true;
 }
+if (params.get('webgl2') === '1') {
+  window.RUNE_FORCE_WEBGL2 = true;
+}
 
 function readMeta(name) {
   const el = document.querySelector(`meta[name="${name}"]`);
