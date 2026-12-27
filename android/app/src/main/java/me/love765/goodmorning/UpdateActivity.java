@@ -3,6 +3,7 @@ package me.love765.goodmorning;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
@@ -26,14 +27,30 @@ import java.net.URL;
  * confirm. Android accepts it only when it is signed with this app's release key.
  */
 public class UpdateActivity extends Activity {
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static Handler mainHandler;
     private static WeakReference<UpdateActivity> active;
+
+    private static synchronized Handler mainHandler() {
+        if (mainHandler == null) {
+            mainHandler = new Handler(Looper.getMainLooper());
+        }
+        return mainHandler;
+    }
+
+    enum ConfirmDispatch {
+        LAUNCH_FROM_ACTIVITY,
+        DEFER_UNTIL_RESUME,
+        FALLBACK_NEW_TASK
+    }
 
     private AlertDialog dialog;
     private ProgressBar progress;
     private Updates.Release release;
     /** Opened from the website's update pill (goodmorning://update) rather than at launch. */
     private boolean asked;
+    private boolean resumed;
+    private Intent pendingConfirmIntent;
+    private int pendingConfirmSessionId = UpdateInstallReceiver.INVALID_SESSION_ID;
 
     private static synchronized void setActive(UpdateActivity activity) {
         active = new WeakReference<>(activity);
@@ -49,8 +66,48 @@ public class UpdateActivity extends Activity {
         return active == null ? null : active.get();
     }
 
+    static ConfirmDispatch decideConfirmDispatch(boolean activityAlive, boolean activityResumed) {
+        if (!activityAlive) return ConfirmDispatch.FALLBACK_NEW_TASK;
+        return activityResumed ? ConfirmDispatch.LAUNCH_FROM_ACTIVITY : ConfirmDispatch.DEFER_UNTIL_RESUME;
+    }
+
+    static void onInstallUserAction(Context context, Intent confirm, int sessionId) {
+        if (confirm == null) {
+            if (context != null) {
+                UpdateInstallReceiver.clearPendingSessionId(context, sessionId);
+            }
+            onInstallFailed(context);
+            return;
+        }
+        Context app = context == null ? null : context.getApplicationContext();
+        Intent copy = new Intent(confirm);
+        mainHandler().post(() -> {
+            UpdateActivity activity = currentActive();
+            boolean alive = activity != null && !activity.isFinishing() && !activity.isDestroyed();
+            switch (decideConfirmDispatch(alive, alive && activity.resumed)) {
+                case LAUNCH_FROM_ACTIVITY:
+                    activity.launchConfirmFromActivity(copy, sessionId);
+                    return;
+                case DEFER_UNTIL_RESUME:
+                    activity.pendingConfirmIntent = copy;
+                    activity.pendingConfirmSessionId = sessionId;
+                    return;
+                case FALLBACK_NEW_TASK:
+                    if (app == null) return;
+                    copy.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        app.startActivity(copy);
+                    } catch (ActivityNotFoundException | SecurityException error) {
+                        UpdateInstallReceiver.clearPendingSessionId(app, sessionId);
+                        Updates.snooze(app);
+                    }
+                    return;
+            }
+        });
+    }
+
     static void onInstallSucceeded() {
-        MAIN.post(() -> {
+        mainHandler().post(() -> {
             UpdateActivity activity = currentActive();
             if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
                 activity.dismissDialog();
@@ -61,7 +118,7 @@ public class UpdateActivity extends Activity {
 
     static void onInstallFailed(Context context) {
         Context app = context == null ? null : context.getApplicationContext();
-        MAIN.post(() -> {
+        mainHandler().post(() -> {
             UpdateActivity activity = currentActive();
             if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
                 activity.failed();
@@ -105,10 +162,41 @@ public class UpdateActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (pendingConfirmIntent != null) {
+            Intent confirm = pendingConfirmIntent;
+            int sessionId = pendingConfirmSessionId;
+            pendingConfirmIntent = null;
+            pendingConfirmSessionId = UpdateInstallReceiver.INVALID_SESSION_ID;
+            launchConfirmFromActivity(confirm, sessionId);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        pendingConfirmIntent = null;
+        pendingConfirmSessionId = UpdateInstallReceiver.INVALID_SESSION_ID;
         dismissDialog();
         clearActive(this);
         super.onDestroy();
+    }
+
+    private void launchConfirmFromActivity(Intent confirm, int sessionId) {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            startActivity(new Intent(confirm));
+        } catch (ActivityNotFoundException | SecurityException error) {
+            UpdateInstallReceiver.clearPendingSessionId(this, sessionId);
+            failed();
+        }
     }
 
     private void dismissDialog() {

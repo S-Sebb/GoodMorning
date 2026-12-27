@@ -81,4 +81,17 @@ public class UpdateInstallReceiverTest {
             }
         }
     }
+
+    @Test
+    public void installerConfirmDispatchRespectsActivityResumeStateForBalSafety() {
+        assertEquals(
+                UpdateActivity.ConfirmDispatch.LAUNCH_FROM_ACTIVITY,
+                UpdateActivity.decideConfirmDispatch(true, true));
+        assertEquals(
+                UpdateActivity.ConfirmDispatch.DEFER_UNTIL_RESUME,
+                UpdateActivity.decideConfirmDispatch(true, false));
+        assertEquals(
+                UpdateActivity.ConfirmDispatch.FALLBACK_NEW_TASK,
+                UpdateActivity.decideConfirmDispatch(false, false));
+    }
 }

@@ -186,14 +186,21 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
             let has_briefing = slot
                 .worker
                 .as_ref()
-                .is_some_and(AndroidWorker::has_active_briefing_poll);
+                .is_some_and(AndroidWorker::has_due_briefing_poll);
             let offline_in = slot.worker.as_ref().and_then(|w| {
-                match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                }
+                let briefing_backoff = if has_briefing {
+                    None
+                } else {
+                    w.next_briefing_poll_in()
+                };
+                [
+                    w.next_offline_retry_in(),
+                    w.next_post_link_poll_in(),
+                    briefing_backoff,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             });
             (has_briefing, offline_in)
         };
@@ -288,7 +295,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
             let has_briefing = slot
                 .worker
                 .as_ref()
-                .is_some_and(AndroidWorker::has_active_briefing_poll);
+                .is_some_and(AndroidWorker::has_due_briefing_poll);
             let poll_briefing =
                 if has_briefing && now_secs - slot.last_briefing_poll_secs >= POLL_INTERVAL_SECS {
                     slot.last_briefing_poll_secs = now_secs;
@@ -300,12 +307,19 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
             let offline_in = slot.worker.as_ref().and_then(|w| {
                 let _ = w.check_offline_retry_due();
                 let _ = w.check_post_link_poll_due();
-                match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                }
+                let briefing_backoff = if has_briefing {
+                    None
+                } else {
+                    w.next_briefing_poll_in()
+                };
+                [
+                    w.next_offline_retry_in(),
+                    w.next_post_link_poll_in(),
+                    briefing_backoff,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             });
 
             (dt, poll_chat, poll_briefing, has_briefing, offline_in)
@@ -474,6 +488,35 @@ pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u
     });
 }
 
+/// Surfaces an attachment read/size error in the chat error banner without mutating any
+/// concurrent in-flight message send (`sending` / `in_flight_send_chat`).
+fn apply_attachment_failure(
+    state: &mut GoodMorningAppState,
+    filename: &str,
+    error_code: Option<&str>,
+) {
+    let msg = match error_code {
+        Some("too_large") => gm_app::tr_or(
+            state.locale,
+            "Files must be 50 MB or smaller.",
+            "文件大小不能超过 50 MB。",
+        ),
+        _ if !filename.trim().is_empty() => match state.locale {
+            Locale::ZhCn => format!("没能读取“{}”。请重新添加一次。", filename.trim()),
+            Locale::En => format!(
+                "Couldn't read \"{}\". Try attaching it again.",
+                filename.trim()
+            ),
+        },
+        _ => gm_app::tr_or(
+            state.locale,
+            "Could not read the selected file. Try again.",
+            "无法读取所选文件，请再试一次。",
+        ),
+    };
+    state.chat.error_banner = Some(msg);
+}
+
 /// Called via JNI (`GmBridge.nativeOnAttachmentFailed`) when Android rejects or cannot read a
 /// picked attachment (e.g. `too_large` or `unreadable`).
 pub fn on_attachment_failed(filename: String, error_code: Option<String>) {
@@ -485,23 +528,7 @@ pub fn on_attachment_failed(filename: String, error_code: Option<String>) {
         handle
     };
     handle.update_if(move |s, _| {
-        let msg = match error_code.as_deref() {
-            Some("too_large") => gm_app::tr_or(
-                s.locale,
-                "Files must be 50 MB or smaller.",
-                "文件大小不能超过 50 MB。",
-            ),
-            _ if !filename.trim().is_empty() => match s.locale {
-                Locale::ZhCn => format!("没能读取“{}”。请重新添加一次。", filename.trim()),
-                Locale::En => format!("Couldn't read \"{}\". Try attaching it again.", filename.trim()),
-            },
-            _ => gm_app::tr_or(
-                s.locale,
-                "Could not read the selected file. Try again.",
-                "无法读取所选文件，请再试一次。",
-            ),
-        };
-        s.chat.on_send_failed(msg);
+        apply_attachment_failure(s, &filename, error_code.as_deref());
         true
     });
 }
@@ -813,6 +840,26 @@ mod tests {
                 .iter()
                 .any(|a| a.id == "upload-1"),
             "attachment must be staged on chat state"
+        );
+    }
+
+    #[test]
+    fn attachment_failure_sets_error_banner_without_unlocking_inflight_send() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let chat_id = "c".repeat(32);
+        state.chat.select_chat(&chat_id);
+        state.chat.sending = true;
+
+        apply_attachment_failure(&mut state, "video.mp4", Some("too_large"));
+
+        assert_eq!(
+            state.chat.error_banner.as_deref(),
+            Some("Files must be 50 MB or smaller.")
+        );
+        assert!(
+            state.chat.sending,
+            "attachment error must not clear concurrent sending flag"
         );
     }
 }

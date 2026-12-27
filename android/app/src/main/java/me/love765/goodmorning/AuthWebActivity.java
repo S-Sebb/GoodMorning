@@ -145,6 +145,8 @@ public class AuthWebActivity extends Activity {
             if (loopback != null) {
                 return loopback;
             }
+        } else if (WebActivity.isLoopbackOrigin(extraServerUrl)) {
+            return null;
         }
         if (savedServerUrl == null || savedServerUrl.trim().isEmpty()) {
             return null;
@@ -152,6 +154,9 @@ public class AuthWebActivity extends Activity {
         String requestedOrigin = Server.origin(extraServerUrl);
         String savedOrigin = Server.origin(savedServerUrl);
         if (requestedOrigin == null || savedOrigin == null || !requestedOrigin.equals(savedOrigin)) {
+            return null;
+        }
+        if (!isDebug && WebActivity.isLoopbackOrigin(requestedOrigin)) {
             return null;
         }
         return requestedOrigin;

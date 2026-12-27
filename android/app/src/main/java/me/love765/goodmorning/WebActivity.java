@@ -19,6 +19,8 @@ import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -313,23 +315,26 @@ public class WebActivity extends RuneActivity {
     }
 
     private void readAndDeliverAttachment(Uri uri) {
-        String name = queryDisplayName(uri);
-        String mime = getContentResolver().getType(uri);
-        long knownSize = queryAttachmentSize(uri);
-        if (knownSize > MAX_ATTACHMENT_BYTES) {
-            reportAttachmentError(name, "too_large");
-            return;
-        }
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) {
-                reportAttachmentError(name, "unreadable");
+        String name = "attachment";
+        try {
+            name = queryDisplayName(uri);
+            String mime = getContentResolver().getType(uri);
+            long knownSize = queryAttachmentSize(uri);
+            if (knownSize > MAX_ATTACHMENT_BYTES) {
+                reportAttachmentError(name, "too_large");
                 return;
             }
-            byte[] data = readBoundedBytes(in, knownSize, MAX_ATTACHMENT_BYTES);
-            GmBridge.onAttachmentPicked(name, mime, data);
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    reportAttachmentError(name, "unreadable");
+                    return;
+                }
+                byte[] data = readBoundedBytes(in, knownSize, MAX_ATTACHMENT_BYTES, getCacheDir());
+                GmBridge.onAttachmentPicked(name, mime, data);
+            }
         } catch (AttachmentTooLargeException tooLarge) {
             reportAttachmentError(name, "too_large");
-        } catch (IOException | SecurityException | OutOfMemoryError error) {
+        } catch (IOException | RuntimeException | OutOfMemoryError error) {
             reportAttachmentError(name, "unreadable");
         }
     }
@@ -358,14 +363,17 @@ public class WebActivity extends RuneActivity {
 
     /**
      * Reads up to {@code maxBytes} from {@code in} without {@link ByteArrayOutputStream} doubling
-     * spikes. When {@code knownSize} is known and within {@code maxBytes}, allocates an exact
-     * buffer once and returns it directly with zero extra copy when the stream matches.
+     * spikes. When {@code knownSize} is positive and within {@code maxBytes}, allocates an exact
+     * buffer once and returns it directly with zero extra copy when the stream matches. For
+     * unknown-size streams (or streams exceeding a smaller declared size), spools through a bounded
+     * temp file in {@code spoolDir} so peak Java heap stays at 1x the payload size.
      */
-    static byte[] readBoundedBytes(InputStream in, long knownSize, int maxBytes) throws IOException {
+    static byte[] readBoundedBytes(InputStream in, long knownSize, int maxBytes, File spoolDir)
+            throws IOException {
         if (knownSize > maxBytes) {
             throw new AttachmentTooLargeException();
         }
-        if (knownSize >= 0) {
+        if (knownSize > 0) {
             int expected = (int) knownSize;
             byte[] exact = new byte[expected];
             int offset = 0;
@@ -383,53 +391,67 @@ public class WebActivity extends RuneActivity {
             if (expected >= maxBytes) {
                 throw new AttachmentTooLargeException();
             }
-            // Stream reported a smaller size than its actual contents; continue in bounded chunks.
-            List<byte[]> chunks = new ArrayList<>();
-            chunks.add(exact);
-            byte[] firstOverflow = new byte[1];
-            firstOverflow[0] = (byte) extra;
-            chunks.add(firstOverflow);
-            return finishChunkedRead(in, chunks, expected + 1, maxBytes);
+            // Stream reported a smaller size than its actual contents; spool to temp file to avoid 2x heap.
+            return spoolBoundedToBytes(in, exact, extra, maxBytes, spoolDir);
         }
-        return finishChunkedRead(in, new ArrayList<>(), 0, maxBytes);
+        int first = in.read();
+        if (first == -1) {
+            return new byte[0];
+        }
+        if (maxBytes <= 0) {
+            throw new AttachmentTooLargeException();
+        }
+        return spoolBoundedToBytes(in, null, first, maxBytes, spoolDir);
     }
 
-    private static byte[] finishChunkedRead(InputStream in, List<byte[]> chunks, int total, int maxBytes)
+    private static byte[] spoolBoundedToBytes(
+            InputStream in, byte[] prefix, int firstExtraByte, int maxBytes, File spoolDir)
             throws IOException {
-        final int chunkSize = 64 * 1024;
-        while (true) {
-            int remaining = maxBytes - total;
-            int toRead = Math.min(chunkSize, remaining + 1);
-            byte[] chunk = new byte[toRead];
+        File temp = File.createTempFile("gm-attach-", ".tmp", spoolDir);
+        try {
+            int total = 0;
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                if (prefix != null && prefix.length > 0) {
+                    if (prefix.length > maxBytes) {
+                        throw new AttachmentTooLargeException();
+                    }
+                    out.write(prefix);
+                    total += prefix.length;
+                }
+                if (firstExtraByte >= 0) {
+                    if (total + 1 > maxBytes) {
+                        throw new AttachmentTooLargeException();
+                    }
+                    out.write(firstExtraByte);
+                    total += 1;
+                }
+                byte[] buf = new byte[64 * 1024];
+                for (int n; (n = in.read(buf)) != -1; ) {
+                    if (n > maxBytes - total) {
+                        throw new AttachmentTooLargeException();
+                    }
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+            }
+            // Release caller prefix reference before allocating the exact final buffer.
+            prefix = null;
+            byte[] result = new byte[total];
             int offset = 0;
-            while (offset < toRead) {
-                int n = in.read(chunk, offset, toRead - offset);
-                if (n == -1) {
-                    break;
+            try (FileInputStream fis = new FileInputStream(temp)) {
+                while (offset < total) {
+                    int n = fis.read(result, offset, total - offset);
+                    if (n == -1) {
+                        return Arrays.copyOf(result, offset);
+                    }
+                    offset += n;
                 }
-                offset += n;
-                if (total + offset > maxBytes) {
-                    throw new AttachmentTooLargeException();
-                }
             }
-            if (offset == 0) {
-                break;
-            }
-            chunks.add(offset == chunk.length ? chunk : Arrays.copyOf(chunk, offset));
-            total += offset;
-            if (offset < toRead) {
-                break;
-            }
+            return result;
+        } finally {
+            // Always remove spooled attachment data from cacheDir.
+            temp.delete();
         }
-        byte[] result = new byte[total];
-        int pos = 0;
-        for (int i = 0; i < chunks.size(); i++) {
-            byte[] chunk = chunks.get(i);
-            System.arraycopy(chunk, 0, result, pos, chunk.length);
-            pos += chunk.length;
-            chunks.set(i, null);
-        }
-        return result;
     }
 
     private void reportAttachmentError(String name, String errorCode) {
@@ -505,12 +527,12 @@ public class WebActivity extends RuneActivity {
         return server + "/gm";
     }
 
-    /** True only for loopback/emulator origins (`127.0.0.1`, `localhost`, `10.0.2.2`). */
+    /** True only for loopback/emulator origins (`127.0.0.1`, `localhost`, `[::1]`, `10.0.2.2`). */
     static boolean isLoopbackOrigin(String raw) {
         return normalizeLoopbackOrigin(raw) != null;
     }
 
-    /** Normalizes a loopback/emulator origin (`http(s)://127.0.0.1|localhost|10.0.2.2[:port]`), or null. */
+    /** Normalizes a loopback/emulator origin (`http(s)://127.0.0.1|localhost|[::1]|10.0.2.2[:port]`), or null. */
     static String normalizeLoopbackOrigin(String raw) {
         if (raw == null) return null;
         String trimmed = raw.trim();
@@ -531,11 +553,17 @@ public class WebActivity extends RuneActivity {
             String lowerHost = host.toLowerCase(Locale.ROOT);
             if (!"127.0.0.1".equals(lowerHost)
                     && !"localhost".equals(lowerHost)
+                    && !"[::1]".equals(lowerHost)
+                    && !"::1".equals(lowerHost)
                     && !"10.0.2.2".equals(lowerHost)) {
                 return null;
             }
+            String lowerScheme = scheme.toLowerCase(Locale.ROOT);
             int port = uri.getPort();
-            return scheme.toLowerCase(Locale.ROOT) + "://" + lowerHost + (port == -1 ? "" : ":" + port);
+            boolean defaultPort = ("http".equals(lowerScheme) && port == 80)
+                    || ("https".equals(lowerScheme) && port == 443);
+            String portPart = (port == -1 || defaultPort) ? "" : ":" + port;
+            return lowerScheme + "://" + lowerHost + portPart;
         } catch (URISyntaxException error) {
             return null;
         }

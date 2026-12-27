@@ -1,6 +1,5 @@
 package me.love765.goodmorning;
 
-import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -80,14 +79,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
             case IGNORE:
                 return;
             case LAUNCH_CONFIRM:
-                Intent launch = new Intent(confirm);
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                try {
-                    context.startActivity(launch);
-                } catch (ActivityNotFoundException | SecurityException error) {
-                    clearPendingSessionId(context, receivedId);
-                    UpdateActivity.onInstallFailed(context);
-                }
+                UpdateActivity.onInstallUserAction(context, confirm, receivedId);
                 return;
             case SUCCESS:
                 clearPendingSessionId(context, receivedId);

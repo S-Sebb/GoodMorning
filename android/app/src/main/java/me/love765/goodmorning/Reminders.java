@@ -29,6 +29,7 @@ public class Reminders extends BroadcastReceiver {
     static final long FIRED_TTL_MS = 30L * 24 * 60 * 60 * 1000L;
     private static final String PREF_FIRED_LEGACY = "fired";
     private static final String PREF_FIRED_AT = "fired_at";
+    private static final Object FIRED_LOCK = new Object();
 
     private static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("reminders", Context.MODE_PRIVATE);
@@ -123,51 +124,58 @@ public class Reminders extends BroadcastReceiver {
         if (events == null || settings == null) return;
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         SharedPreferences prefs = prefs(context);
-        Set<String> scheduled = Sync.strings(prefs, "scheduled");
-        long now = System.currentTimeMillis();
-        JSONObject fired = loadFired(prefs, now);
-        List<String> wanted = new ArrayList<>();
-        long lead = settings.optLong("lead", 15) * 60_000L;
-        if (settings.optBoolean("events", true)) {
-            for (int i = 0; i < events.length(); i++) {
-                JSONObject event = events.optJSONObject(i);
-                String key = event.optString("key");
-                long starts = (long) (event.optDouble("starts") * 1000);
-                if (key.isEmpty() || starts <= now || fired.has(key)) continue;
-                wanted.add(key);
-                PendingIntent intent = alarm(context, key, event);
-                long at = Math.max(starts - lead, now);
-                if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent);
-                else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent);
+        synchronized (FIRED_LOCK) {
+            Set<String> scheduled = Sync.strings(prefs, "scheduled");
+            long now = System.currentTimeMillis();
+            JSONObject fired = loadFired(prefs, now);
+            List<String> wanted = new ArrayList<>();
+            long lead = settings.optLong("lead", 15) * 60_000L;
+            if (settings.optBoolean("events", true)) {
+                for (int i = 0; i < events.length(); i++) {
+                    JSONObject event = events.optJSONObject(i);
+                    String key = event.optString("key");
+                    long starts = (long) (event.optDouble("starts") * 1000);
+                    if (key.isEmpty() || starts <= now || fired.has(key)) continue;
+                    wanted.add(key);
+                    PendingIntent intent = alarm(context, key, event);
+                    long at = Math.max(starts - lead, now);
+                    if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent);
+                    else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent);
+                }
             }
+            for (String key : scheduled) {
+                if (!wanted.contains(key)) alarms.cancel(alarm(context, key, null));  // Moved, deleted or switched off.
+            }
+            prefs.edit()
+                    .putStringSet("scheduled", new java.util.HashSet<>(wanted))
+                    .putString(PREF_FIRED_AT, fired.toString())
+                    .remove(PREF_FIRED_LEGACY)
+                    .apply();
         }
-        for (String key : scheduled) {
-            if (!wanted.contains(key)) alarms.cancel(alarm(context, key, null));  // Moved, deleted or switched off.
-        }
-        prefs.edit()
-                .putStringSet("scheduled", new java.util.HashSet<>(wanted))
-                .putString(PREF_FIRED_AT, fired.toString())
-                .remove(PREF_FIRED_LEGACY)
-                .apply();
     }
 
     static void cancelAll(Context context) {
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
-        for (String key : Sync.strings(prefs(context), "scheduled")) alarms.cancel(alarm(context, key, null));
-        prefs(context).edit().clear().apply();
+        SharedPreferences prefs = prefs(context);
+        synchronized (FIRED_LOCK) {
+            for (String key : Sync.strings(prefs, "scheduled")) alarms.cancel(alarm(context, key, null));
+            prefs.edit().clear().apply();
+        }
     }
 
     @Override
     public void onReceive(Context context, Intent intent) {
         String key = intent.getAction();
         SharedPreferences prefs = prefs(context);
-        long now = System.currentTimeMillis();
-        JSONObject fired = loadFired(prefs, now);
-        if (!recordFired(fired, key, now)) return;
-        prefs.edit()
-                .putString(PREF_FIRED_AT, fired.toString())
-                .remove(PREF_FIRED_LEGACY)
-                .apply();
+        synchronized (FIRED_LOCK) {
+            long now = System.currentTimeMillis();
+            JSONObject fired = loadFired(prefs, now);
+            if (!recordFired(fired, key, now)) return;
+            prefs.edit()
+                    .putString(PREF_FIRED_AT, fired.toString())
+                    .remove(PREF_FIRED_LEGACY)
+                    .apply();
+        }
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return;
         context = Language.apply(context);

@@ -29,6 +29,7 @@ final class Server {
 
     /** Returns the https origin of a typed address, or null when it is not one. */
     static String origin(String typed) {
+        if (typed == null) return null;
         String text = typed.trim();
         if (!text.contains("://")) text = "https://" + text;
         try {
@@ -36,7 +37,9 @@ final class Server {
             String path = uri.getRawPath() == null ? "" : uri.getRawPath();
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
                     || !path.replace("/", "").isEmpty() || uri.getRawQuery() != null || uri.getRawFragment() != null) return null;
-            return "https://" + uri.getHost().toLowerCase(Locale.ROOT) + (uri.getPort() == -1 ? "" : ":" + uri.getPort());
+            int port = uri.getPort();
+            String portPart = (port == -1 || port == 443) ? "" : ":" + port;
+            return "https://" + uri.getHost().toLowerCase(Locale.ROOT) + portPart;
         } catch (URISyntaxException error) {
             return null;
         }
