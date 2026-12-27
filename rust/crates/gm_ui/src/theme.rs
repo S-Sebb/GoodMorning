@@ -1843,6 +1843,42 @@ impl Theme {
             .unwrap_or(self.ink)
     }
 
+    /// Opaque stroke color for an open task ring (`TaskMarkerStatus::Open`), softened toward the
+    /// card surface only as far as WCAG's `3.0:1` non-text UI threshold (targeting `3.2:1`)
+    /// allows on `surface`, `surface_elevated`, and `field`.
+    pub fn open_marker_stroke(&self, tint: Option<Color>) -> Color {
+        const RATIO: f32 = 3.2;
+        let backgrounds = [self.surface, self.surface_elevated, self.field];
+        let raw = tint.unwrap_or(self.accent);
+        let full = if tint.is_none()
+            && backgrounds
+                .iter()
+                .all(|bg| contrast_ratio(raw, *bg) >= RATIO)
+        {
+            raw
+        } else {
+            self.tint_ink(raw)
+        };
+        for step in 0..=8 {
+            let mix_t = (0.60 + (step as f32) * 0.05).min(1.0);
+            let candidate = self.surface.mix(full, mix_t);
+            if backgrounds
+                .iter()
+                .all(|bg| contrast_ratio(candidate, *bg) >= RATIO)
+            {
+                return candidate;
+            }
+        }
+        if backgrounds
+            .iter()
+            .all(|bg| contrast_ratio(full, *bg) >= 3.0)
+        {
+            full
+        } else {
+            self.ink
+        }
+    }
+
     /// Text color for a gain (`positive == true`) or a loss, `>= 4.5:1` on `surface`, `field`,
     /// `surface_elevated` and `wash`. English shows gains green; `zh-CN` shows gains red, as
     /// Chinese brokers do.
@@ -2371,6 +2407,38 @@ mod tests {
                             t.is_night
                         );
                     }
+                    let stroke = t.open_marker_stroke(Some(tint));
+                    assert_eq!(stroke.a, 1.0, "open marker stroke must stay opaque");
+                    for (bg_name, bg) in [
+                        ("surface", t.surface),
+                        ("surface_elevated", t.surface_elevated),
+                        ("field", t.field),
+                    ] {
+                        let ratio = contrast_ratio(stroke, bg);
+                        assert!(
+                            ratio >= 3.0,
+                            "{style:?} {:?}/{:?} night={} {name} open_marker/{bg_name}: {ratio:.2}",
+                            t.day,
+                            t.night,
+                            t.is_night
+                        );
+                    }
+                }
+                let untinted = t.open_marker_stroke(None);
+                assert_eq!(untinted.a, 1.0, "untinted open marker stroke must stay opaque");
+                for (bg_name, bg) in [
+                    ("surface", t.surface),
+                    ("surface_elevated", t.surface_elevated),
+                    ("field", t.field),
+                ] {
+                    let ratio = contrast_ratio(untinted, bg);
+                    assert!(
+                        ratio >= 3.0,
+                        "{style:?} {:?}/{:?} night={} untinted open_marker/{bg_name}: {ratio:.2}",
+                        t.day,
+                        t.night,
+                        t.is_night
+                    );
                 }
             }
         }

@@ -3607,18 +3607,27 @@ pub enum SectionHeaderIcon<'a> {
 
 /// Quiet metadata pill in a section's tint (`"4 open"`, `"2 done · 1 partial"`, item counts).
 pub fn tint_pill(label: &str, tint: Color, t: &Theme, locale: Locale) -> El {
+    tint_pill_inner(label, tint, t, locale, false)
+}
+
+fn tint_pill_inner(label: &str, tint: Color, t: &Theme, locale: Locale, wrap: bool) -> El {
     let (fill, line) = (t.tint_fill(tint), t.tint_line(tint));
-    let base = el().px(9.0 + t.pixel_unit).py(3.0 + t.pixel_unit);
+    let mut base = el().px(9.0 + t.pixel_unit).py(3.0 + t.pixel_unit);
+    if wrap {
+        base = base.min_w(0.0);
+    }
     let base = if t.is_pixel() {
         attach_flat_notched_frame(base, fill, line, t.pixel_unit)
     } else {
         base.fill(fill).border(1.0, line).radius(t.pill_radius)
     };
-    base.child(
-        text(label)
-            .font(t.font_badge(locale))
-            .color(t.tint_ink(tint)),
-    )
+    let mut lbl = text(label)
+        .font(t.font_badge(locale))
+        .color(t.tint_ink(tint));
+    if wrap {
+        lbl = lbl.wrap();
+    }
+    base.child(lbl)
 }
 
 /// GoodMorning's signature editorial section header matching `weather.png`, `tasks.png`,
@@ -3756,33 +3765,55 @@ impl<'a> EditorialSectionHeader<'a> {
             title_block = title_block.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
         }
 
-        let status = self
-            .status
-            .map(|label| tint_pill(label, self.icon_tint.unwrap_or(t.accent), t, self.locale));
+        let pill_below = self.compact || self.status.is_some_and(|s| s.chars().count() > 22);
+        let status = self.status.map(|label| {
+            tint_pill_inner(
+                label,
+                self.icon_tint.unwrap_or(t.accent),
+                t,
+                self.locale,
+                pill_below,
+            )
+            .key("sec-status-pill")
+        });
+        let top_pb = if pill_below && status.is_some() {
+            8.0
+        } else if self.compact {
+            10.0
+        } else {
+            14.0
+        };
         let mut top_row = row()
             .w_full()
             .items_center()
             .gap(if self.compact { 10.0 } else { 14.0 })
-            .pb(if self.compact { 10.0 } else { 14.0 });
+            .pb(top_pb);
         if let Some(ic) = icon {
             top_row = top_row.child(ic);
         }
-        if self.compact {
-            if let Some(pill) = status {
-                title_block = title_block.child(row().pt(3.0).child(pill));
-            }
-            top_row = top_row.child(title_block);
+        top_row = top_row.child(title_block);
+        let below_pill = if pill_below {
+            status
         } else {
-            top_row = top_row.child(title_block);
             if let Some(pill) = status {
                 top_row = top_row.child(pill);
             }
-        }
+            None
+        };
         if !self.number.is_empty() {
             top_row = top_row.child(self.number_badge());
         }
 
-        let mut header = col().w_full().child(top_row);
+        let mut header = col().w_full().min_w(0.0).child(top_row);
+        if let Some(pill) = below_pill {
+            header = header.child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .pb(if self.compact { 10.0 } else { 14.0 })
+                    .child(pill),
+            );
+        }
         if self.show_rule {
             header = header.child(
                 el().key("sec-rule")
@@ -4462,6 +4493,7 @@ impl<'a> TaskCheckMarker<'a> {
     }
 
     pub fn build(self) -> El {
+        let open_stroke = self.theme.open_marker_stroke(self.tint);
         let mut t = *self.theme;
         if let Some(tint) = self.tint {
             t.accent = t.tint_ink(tint);
@@ -4516,7 +4548,7 @@ impl<'a> TaskCheckMarker<'a> {
                             "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
                             2.0,
                             LineCap::Round,
-                            t.accent.alpha(0.52),
+                            open_stroke,
                         );
                     }
                     TaskMarkerStatus::Partial => {

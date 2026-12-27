@@ -1015,3 +1015,93 @@ fn cozy_goodmorning_primitives_render_across_all_scenes_and_quick_chat_pill_clic
         assert_eq!(h.state().quick_chat_clicks, 1);
     }
 }
+
+#[test]
+fn editorial_section_header_long_status_pill_does_not_overflow_phone() {
+    #[derive(Clone)]
+    struct HeaderCase {
+        style: StyleKind,
+        locale: Locale,
+        status: &'static str,
+        compact: bool,
+    }
+
+    impl Default for HeaderCase {
+        fn default() -> Self {
+            Self {
+                style: StyleKind::Pixel,
+                locale: Locale::En,
+                status: "2 done · 1 partial · 1 blocked · 3 open",
+                compact: true,
+            }
+        }
+    }
+
+    for (name, case, w) in [
+        (
+            "pixel en phone 390",
+            HeaderCase {
+                style: StyleKind::Pixel,
+                locale: Locale::En,
+                status: "2 done · 1 partial · 1 blocked · 3 open",
+                compact: true,
+            },
+            390.0_f32,
+        ),
+        (
+            "soft zh phone 360",
+            HeaderCase {
+                style: StyleKind::Soft,
+                locale: Locale::Zh,
+                status: "2 项完成 · 1 项部分完成 · 1 项受阻 · 3 项未完成",
+                compact: true,
+            },
+            360.0_f32,
+        ),
+        (
+            "pixel en paired desktop 440",
+            HeaderCase {
+                style: StyleKind::Pixel,
+                locale: Locale::En,
+                status: "2 done · 1 partial · 1 blocked · 3 open",
+                compact: false,
+            },
+            440.0_f32,
+        ),
+    ] {
+        let mut spec = AppSpec::new(
+            "Header Status",
+            (w, 480.0),
+            HeaderCase::default,
+            |s: &HeaderCase, _cx| {
+                let t = Theme::resolve(s.style, DayScheme::MorningSky, NightScheme::Starry, true);
+                el().key("hdr-card").w_full().padding(16.0).child(
+                    EditorialSectionHeader::new("01", "Today", None, &t, s.locale)
+                        .tint(t.section_tints.today)
+                        .status(s.status)
+                        .compact(s.compact)
+                        .build(),
+                )
+            },
+        );
+        assets::apply_spec_fonts(&mut spec);
+        let init = case.clone();
+        let app = App::new(spec).init(move || init.clone());
+        let mut h = UiTestHarness::layout_only(app, HarnessConfig::default().size(w, 480.0));
+        h.step_frames(3);
+        let card = h.presented("hdr-card").expect("hdr-card missing").0;
+        let pill = h
+            .presented("sec-status-pill")
+            .expect("sec-status-pill missing")
+            .0;
+        let num = h.presented("sec-number").expect("sec-number missing").0;
+        assert!(
+            pill[0] >= card[0] - 0.5 && pill[0] + pill[2] <= card[0] + card[2] + 0.5,
+            "{name}: status pill {pill:?} overflows card {card:?}"
+        );
+        assert!(
+            pill[1] >= num[1] + num[3] - 1.0,
+            "{name}: status pill {pill:?} overlaps top row number badge {num:?}"
+        );
+    }
+}
