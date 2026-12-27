@@ -18,9 +18,9 @@ use gm_core::chat::{PermissionDecision, PermissionRequest, QuestionField, Questi
 use gm_ui::assets::AssetRegistry;
 use gm_ui::theme::{StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, BentoCard, ButtonKind, FilterPill, PortraitAvatar, SpeechBubbleCard,
-    SpeechTailSide, SurfaceCard, TactileButton, TactileSwitch, TextInputBox, attach_notched_frame,
-    disclosure_chevron,
+    Badge, BadgeTone, BentoCard, ButtonKind, FilterPill, PortraitAvatar, ProgressBar,
+    SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton, TactileSwitch, TextInputBox,
+    attach_flat_notched_frame, attach_notched_frame, disclosure_chevron,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{Cursor, El, col, el, row, text, text_input};
@@ -73,60 +73,36 @@ pub fn render_checkin_card<S: 'static>(
             "How did today feel? Tick off what you finished and I’ll weave it into tonight’s note.",
             "今天过得怎么样？勾一下完成的事项，我来帮你写进今晚的晚报里。",
         );
-        let bubble = SpeechBubbleCard::new(theme)
-            .key("checkin-secretary-bubble")
-            .tail_side(if is_desktop && assets.is_some() {
-                SpeechTailSide::Left
-            } else {
-                SpeechTailSide::Top
-            })
-            .pointer_x(26.0)
-            .pointer_y(14.0)
-            .padding(10.0)
-            .build(
-                col().w_full().min_w(0.0).child(
-                    text(prompt_copy)
-                        .w_full()
-                        .font(theme.font_commentary(ui_locale))
-                        .color(theme.ink)
-                        .wrap(),
-                ),
+        let prompt = text(prompt_copy)
+            .font(theme.font_commentary(ui_locale))
+            .color(theme.ink)
+            .wrap();
+        // Phones already show the secretary right above this card, so only the words repeat.
+        if is_desktop && let Some(reg) = assets {
+            let bubble = SpeechBubbleCard::new(theme)
+                .key("checkin-secretary-bubble")
+                .tail_side(SpeechTailSide::Left)
+                .pointer_y(14.0)
+                .padding(10.0)
+                .hug(true)
+                .build(prompt);
+            let avatar = PortraitAvatar::new(reg, state.secretary_avatar, 44.0, theme)
+                .custom_image(state.custom_avatar_profile.as_ref())
+                .ring(theme.line)
+                .build()
+                .a11y_hidden();
+            stack = stack.child(
+                row()
+                    .key("checkin-secretary-intro")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(10.0)
+                    .child(avatar)
+                    .child(col().grow(1.0).min_w(0.0).child(bubble)),
             );
-        if let Some(reg) = assets {
-            let avatar = PortraitAvatar::new(
-                reg,
-                state.secretary_avatar,
-                if is_desktop { 44.0 } else { 38.0 },
-                theme,
-            )
-            .custom_image(state.custom_avatar_profile.as_ref())
-            .ring(theme.line)
-            .build()
-            .a11y_hidden();
-            if is_desktop {
-                stack = stack.child(
-                    row()
-                        .key("checkin-secretary-intro")
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .gap(10.0)
-                        .child(avatar)
-                        .child(col().grow(1.0).min_w(0.0).child(bubble)),
-                );
-            } else {
-                stack = stack.child(
-                    col()
-                        .key("checkin-secretary-intro")
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(6.0)
-                        .child(avatar)
-                        .child(bubble),
-                );
-            }
         } else {
-            stack = stack.child(bubble);
+            stack = stack.child(prompt.w_full().min_w(0.0));
         }
     }
 
@@ -154,13 +130,13 @@ pub fn render_checkin_card<S: 'static>(
                     ))
                     .font(theme.font_caption())
                     .color(theme.muted)
-                    .grow(1.0)
+                    .shrink()
                     .min_w(0.0)
                     .wrap(),
                 )
                 .child(
                     TactileButton::new("checkin-recover", &translated_btn, theme, ui_locale)
-                        .kind(ButtonKind::Compact)
+                        .kind(ButtonKind::Ghost)
                         .reduced_motion(reduced_motion)
                         .build(move |s: &mut S| {
                             cb(
@@ -557,8 +533,7 @@ fn render_structured_evening_body<S: 'static>(
     let tidy_fields: Vec<&QuestionField> = checkin.fields.iter().filter(|f| f.tidy).collect();
     let details_field = checkin.fields.iter().find(|f| f.key == "details");
 
-    // 1. Due today verdicts: plain text header (`Due today · 0 of 2`) + whitespace-separated rows
-    //    with equal-width >= 44pt Done / Not done buttons below title on phone!
+    // 1. Due today verdicts: heading with a gentle progress strip, then one card per task.
     let due_field = checkin.fields.iter().find(|f| f.key == "completed");
     if !due_items.is_empty() {
         let answered_due = due_items
@@ -571,18 +546,41 @@ fn render_structured_evening_body<S: 'static>(
             .filter(|s| !s.is_empty())
             .map(|t| tr(locale, t))
             .unwrap_or_else(|| tr_or(locale, "Due today", "今日到期"));
-        let due_head_txt = match locale {
-            gm_core::appearance::Locale::En => {
-                format!("{due_title} · {answered_due} of {}", due_items.len())
-            }
-            gm_core::appearance::Locale::ZhCn => {
-                format!("{due_title} · 已选 {answered_due}/{}", due_items.len())
-            }
+        let total = due_items.len();
+        let count_txt = match (locale, answered_due) {
+            (_, n) if n == total => tr_or(locale, "All answered, thank you", "都答完啦，谢谢你"),
+            (gm_core::appearance::Locale::En, 0) => format!("{total} to look back on"),
+            (gm_core::appearance::Locale::En, n) => format!("{n} of {total} answered"),
+            (gm_core::appearance::Locale::ZhCn, 0) => format!("有 {total} 项等你回顾"),
+            (gm_core::appearance::Locale::ZhCn, n) => format!("已回顾 {n}/{total} 项"),
         };
-        let mut due_col = col().w_full().min_w(0.0).child(
-            text(&due_head_txt)
-                .font(theme.font_eyebrow(ui_locale))
-                .color(theme.muted),
+        let progress_lbl = tr_or(locale, "Check-in progress", "回顾进度");
+        let mut due_col = col().w_full().min_w(0.0).gap(9.0).child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .child(
+                    text(&due_title)
+                        .font(theme.font_body_strong())
+                        .color(theme.ink),
+                )
+                .child(
+                    ProgressBar::fixed(answered_due as f32 / total as f32, 72.0, theme)
+                        .key("checkin-due-progress")
+                        .label(&progress_lbl)
+                        .height(6.0)
+                        .build(),
+                )
+                .child(
+                    text(&count_txt)
+                        .font(theme.font_caption())
+                        .color(theme.muted)
+                        .shrink()
+                        .min_w(0.0)
+                        .wrap(),
+                ),
         );
         if let Some(desc) = due_field
             .and_then(|f| f.description.as_deref())
@@ -621,12 +619,14 @@ fn render_structured_evening_body<S: 'static>(
                 );
             }
 
+            let done_lbl = tr_or(locale, "Done", "已完成");
             let done_btn = TactileButton::new(
                 &format!("checkin-due-{idx}-done"),
-                &tr_or(locale, "Done", "已完成"),
+                &tr_or(locale, "✓ Done", "✓ 已完成"),
                 theme,
                 ui_locale,
             )
+            .a11y_label(&done_lbl)
             .kind(ButtonKind::Compact)
             .active(verdict == Some(true))
             .enabled(!is_pending)
@@ -653,37 +653,56 @@ fn render_structured_evening_body<S: 'static>(
                 d.validation_error = None;
             });
 
-            let due_row = if is_desktop {
-                row()
-                    .key(format!("checkin-due-row-{idx}"))
-                    .w_full()
-                    .items_center()
-                    .gap(10.0)
-                    .py(9.0)
-                    .child(item_info)
-                    .child(
-                        row()
-                            .items_center()
-                            .gap(6.0)
-                            .child(done_btn)
-                            .child(not_done_btn),
-                    )
+            // Until answered, Done carries a soft accent tint and Not done stays plain.
+            let done_btn = if verdict.is_none() && !theme.is_pixel() {
+                done_btn
+                    .fill(theme.tint_fill(theme.accent))
+                    .border(1.0, theme.tint_line(theme.accent))
             } else {
-                col()
-                    .key(format!("checkin-due-row-{idx}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .py(10.0)
-                    .child(item_info)
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .gap(8.0)
-                            .child(done_btn.w(0.0).grow(1.0).min_h(44.0))
-                            .child(not_done_btn.w(0.0).grow(1.0).min_h(44.0)),
-                    )
+                done_btn
+            };
+            let (card_fill, card_line) = match verdict {
+                Some(true) => (
+                    theme.tint_fill(theme.success),
+                    theme.tint_line(theme.success),
+                ),
+                Some(false) => (theme.wash, theme.line),
+                None => (theme.surface_elevated, theme.line),
+            };
+            let card = if is_desktop { row() } else { col().min_w(0.0) }
+                .key(format!("checkin-due-row-{idx}"))
+                .w_full();
+            let card = match theme.style {
+                StyleKind::Soft => card
+                    .px(14.0)
+                    .py(11.0)
+                    .fill(card_fill)
+                    .border(1.0, card_line)
+                    .radius(12.0),
+                StyleKind::Pixel => attach_flat_notched_frame(
+                    card.px(14.0 + theme.pixel_unit).py(11.0 + theme.pixel_unit),
+                    card_fill,
+                    card_line,
+                    theme.pixel_unit,
+                ),
+            };
+            let due_row = if is_desktop {
+                card.items_center().gap(12.0).child(item_info).child(
+                    row()
+                        .items_center()
+                        .gap(8.0)
+                        .child(done_btn.min_w(86.0))
+                        .child(not_done_btn.min_w(86.0)),
+                )
+            } else {
+                card.gap(10.0).child(item_info).child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(8.0)
+                        .child(done_btn.w(0.0).grow(1.0).min_h(44.0))
+                        .child(not_done_btn.w(0.0).grow(1.0).min_h(44.0)),
+                )
             };
             due_col = due_col.child(due_row);
         }

@@ -73,7 +73,6 @@ impl GalleryState {
 struct WeatherTileSpec<'a> {
     kind: WeatherTileKind,
     eyebrow: &'a str,
-    source: &'a str,
     big_value: &'a str,
     sub_value: &'a str,
     detail: &'a str,
@@ -82,25 +81,10 @@ struct WeatherTileSpec<'a> {
 /// Renders a single cute pastel weather tile matching `assets/web/briefing.css` & `weather.png`.
 fn weather_tile_card(spec: WeatherTileSpec<'_>, chart: El, t: &Theme, l: Locale) -> El {
     let (bg, accent) = t.weather_tiles.pair(spec.kind);
-    let source_pill = el()
-        .px(8.0)
-        .py(3.0)
-        .border(1.0, accent.alpha(0.42))
-        .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-        .child(text(spec.source).font(t.font_badge(l)).color(accent));
-
     let body = col()
         .w_full()
         .gap(6.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(6.0)
-                .child(text(spec.eyebrow).font(t.font_eyebrow(l)).color(accent))
-                .child(spacer())
-                .child(source_pill),
-        )
+        .child(text(spec.eyebrow).font(t.font_eyebrow(l)).color(accent))
         .child(
             text(spec.big_value)
                 .font(t.font_display(
@@ -495,10 +479,9 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                         .child(weather_tile_card(
                             WeatherTileSpec {
                                 kind: WeatherTileKind::Cool,
-                                eyebrow: l.pick("TEMPERATURE", "气温"),
-                                source: "Open-Meteo ↗",
-                                big_value: "18°",
-                                sub_value: l.pick("High · low 12°", "最高 18° · 最低 12°"),
+                                eyebrow: l.pick("Temperature", "气温"),
+                                big_value: "18° / 12°",
+                                sub_value: l.pick("High / low", "最高 / 最低"),
                                 detail: l.pick(
                                     "A cool start, softer afternoon.",
                                     "微凉清晨，午后舒适。",
@@ -511,8 +494,7 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                         .child(weather_tile_card(
                             WeatherTileSpec {
                                 kind: WeatherTileKind::Precipitation,
-                                eyebrow: l.pick("PRECIPITATION", "降水"),
-                                source: "Open-Meteo ↗",
+                                eyebrow: l.pick("Precipitation", "降水"),
                                 big_value: l.pick("Dry until 15:00", "15:00 前无雨"),
                                 sub_value: l.pick("Rain likely · 70%", "午后阵雨 · 70%"),
                                 detail: l.pick("Pack a small umbrella.", "回家路上备把小伞。"),
@@ -525,7 +507,6 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                             WeatherTileSpec {
                                 kind: WeatherTileKind::Air,
                                 eyebrow: "AQI",
-                                source: "WAQI ↗",
                                 big_value: l.pick("Good", "空气优"),
                                 sub_value: l.pick("AQI 22–35 today", "全天 AQI 22–35"),
                                 detail: l.pick("Comfortable for a walk.", "很适合出去散散步。"),
@@ -538,6 +519,14 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                             &t,
                             l,
                         )),
+                )
+                .child(
+                    text(l.pick(
+                        "Weather: Open-Meteo · Air: WAQI",
+                        "天气：Open-Meteo · 空气：WAQI",
+                    ))
+                    .font(t.font_caption())
+                    .color(t.muted),
                 ),
         );
 
@@ -1201,6 +1190,9 @@ fn page_view(s: &PageState, cx: &mut Cx<PageState>) -> El {
             .items_center()
             .px(16.0)
             .py(10.0)
+            .fill(t.surface_elevated)
+            .border(1.0, t.line)
+            .radius(if t.is_pixel() { 0.0 } else { 12.0 })
             .child(line(name, meta).grow(1.0).min_w(0.0))
             .child(
                 text(amount)
@@ -1208,26 +1200,21 @@ fn page_view(s: &PageState, cx: &mut Cx<PageState>) -> El {
                     .color(if up { gain } else { loss }),
             )
     };
-    let rule = || el().w_full().h(1.0).fill(t.line);
     let holdings = col()
         .w_full()
-        .fill(t.surface_elevated)
-        .border(1.0, t.line)
-        .radius(if t.is_pixel() { 0.0 } else { 14.0 })
+        .gap(8.0)
         .child(holding(
             "Northwind",
             "NWND · 40 shares · $182.10",
             "+$912.00",
             true,
         ))
-        .child(rule())
         .child(holding(
             "Contoso",
             "CNTS · 25 shares · $96.44",
             "−$118.50",
             false,
         ))
-        .child(rule())
         .child(holding(
             "Fabrikam",
             "FBKM · 60 shares · $41.02",

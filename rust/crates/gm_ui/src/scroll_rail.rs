@@ -29,7 +29,7 @@ use rune::{
 use crate::assets::{self, AssetRegistry, DeskIcon};
 use crate::motion;
 use crate::theme::{Locale, Theme};
-use crate::widgets::attach_notched_frame;
+use crate::widgets::{attach_flat_notched_frame, attach_notched_frame};
 
 /// Pointer column width.
 const RAIL_W: f32 = 44.0;
@@ -40,7 +40,14 @@ const BAR_ACTIVE: f32 = 10.0 / BAR_W;
 /// Empty half-gap above and below each bar (part of the segment's hit area).
 const BAR_V_INSET: f32 = 3.0;
 const SEGMENT_MIN_H: f32 = 28.0;
-const PREVIEW_W: f32 = 288.0;
+const PREVIEW_W: f32 = 236.0;
+/// Gap between the bars and the edge of the capsule behind them.
+const CAPSULE_PAD: f32 = 5.0;
+/// Distance from the rail's right edge to the bars.
+const BAR_RIGHT: f32 = 6.0;
+/// The active section's number chip, left of the capsule.
+const CHIP_W: f32 = 26.0;
+const CHIP_H: f32 = 22.0;
 /// Transparent hover bridge between a preview card and its segment.
 const PREVIEW_GAP: f32 = 10.0;
 const PREVIEW_SLIDE: f32 = 8.0;
@@ -653,11 +660,32 @@ impl<'a> SectionScrollRail<'a> {
             column = column.child(self.segment(i, item, h, &seg_key, &segments[i], &on_jump));
             previews.push(self.preview(i, item, &seg_key, &segments[i], &on_jump));
         }
+        // A quiet card-colored capsule keeps the bars legible over scenic backdrops.
+        let capsule = el()
+            .key(format!("{}-capsule", self.key))
+            .a11y_hidden()
+            .pin(
+                None,
+                Some(-CAPSULE_PAD),
+                Some(BAR_RIGHT - CAPSULE_PAD),
+                Some(-CAPSULE_PAD),
+            )
+            .w(BAR_W + 2.0 * CAPSULE_PAD);
+        let t = self.theme;
+        let capsule = if t.is_pixel() {
+            attach_flat_notched_frame(capsule, t.surface, t.rail_edge(), t.pixel_unit)
+        } else {
+            capsule
+                .fill(t.surface.alpha(0.90))
+                .border(1.0, t.line_strong())
+                .radius(999.0)
+        };
         // Previews follow the track so they paint above it, and are its siblings so that hovering
         // a card never counts as hovering a segment.
         root.pin(None, Some(top), Some(self.right_inset), None)
             .w(RAIL_W)
             .h(rail_h)
+            .child(capsule)
             .child(column)
             .children(previews)
     }
@@ -679,7 +707,7 @@ impl<'a> SectionScrollRail<'a> {
             let bar = el()
                 .key(format!("{seg_key}-{suffix}"))
                 .a11y_hidden()
-                .pin(None, Some(BAR_V_INSET), Some(6.0), None)
+                .pin(None, Some(BAR_V_INSET), Some(BAR_RIGHT), None)
                 .size(BAR_W, bar_h)
                 .radius(if pixel { 0.0 } else { 999.0 })
                 .origin(1.0, 0.0);
@@ -692,15 +720,31 @@ impl<'a> SectionScrollRail<'a> {
         let base = bar("bar").fill(t.control_idle());
         let glow = bar("active").fill(accent.alpha(0.38));
         let read = bar("read").fill(accent).live_h_frac(&live.progress);
+        // The chip brings its own card surface, so the number reads on any backdrop.
+        let chip = el().size(CHIP_W, CHIP_H).center();
+        let chip = if pixel {
+            attach_flat_notched_frame(chip, t.surface, t.rail_edge(), t.pixel_unit)
+        } else {
+            chip.fill(t.surface)
+                .border(1.5, t.rail_edge())
+                .radius(CHIP_H * 0.5)
+        };
         let number = el()
             .key(format!("{seg_key}-number"))
             .a11y_hidden()
-            .pin(None, Some(0.0), Some(BAR_W + 9.0), Some(0.0))
+            .pin(
+                None,
+                Some(0.0),
+                Some(BAR_RIGHT + BAR_W + CAPSULE_PAD + 3.0),
+                Some(0.0),
+            )
             .items_center()
             .child(
-                text(item.number_label.as_str())
-                    .font(t.font_badge(self.locale))
-                    .color(accent),
+                chip.child(
+                    text(item.number_label.as_str())
+                        .font(t.font_badge(self.locale))
+                        .color(t.ink),
+                ),
             );
         let (glow, number) = if self.reduced_motion {
             (
@@ -767,13 +811,13 @@ impl<'a> SectionScrollRail<'a> {
         let t = self.theme;
         let l = self.locale;
         let accent = t.accent;
-        let mut heading = row().w_full().items_center().gap(10.0);
+        let mut heading = row().w_full().items_center().gap(8.0);
         if let (Some(icon), Some(reg)) = (item.icon, self.assets) {
-            heading = heading.child(assets::desk_icon_el(reg, icon, 26.0));
+            heading = heading.child(assets::desk_icon_el(reg, icon, 22.0));
         }
         heading = heading.child(
             text(item.title.as_str())
-                .font(t.font_display(l, if t.is_pixel() { 17.0 } else { 23.0 }))
+                .font(t.font_display(l, if t.is_pixel() { 17.0 } else { 20.0 }))
                 .color(t.ink)
                 .max_lines(2)
                 .grow(1.0)
@@ -782,10 +826,7 @@ impl<'a> SectionScrollRail<'a> {
         let mut copy = col().w_full().gap(6.0);
         if !item.edition_eyebrow.is_empty() {
             let mut font = t.font_eyebrow(l);
-            if !t.is_pixel() {
-                font.size = 11.0;
-                font.tracking = 0.9;
-            }
+            font.size = 11.0;
             copy = copy.child(
                 text(item.edition_eyebrow.as_str())
                     .font(font)
@@ -802,7 +843,6 @@ impl<'a> SectionScrollRail<'a> {
                     .max_lines(2),
             );
         }
-        let wire = |w: f32| el().size(w, 2.0).fill(t.line_strong());
         let arrow = canvas_with(move |_, _| {
             Shape::new().stroke_svg(
                 "M 2 8 L 8 2 M 3.4 2 L 8 2 L 8 6.6",
@@ -816,13 +856,6 @@ impl<'a> SectionScrollRail<'a> {
             .w_full()
             .items_center()
             .gap(6.0)
-            .child(
-                col()
-                    .gap(4.0)
-                    .child(wire(44.0))
-                    .child(wire(34.0))
-                    .child(wire(22.0)),
-            )
             .child(spacer())
             .child(
                 text(l.pick("Jump", "跳转"))
@@ -833,8 +866,8 @@ impl<'a> SectionScrollRail<'a> {
         let card = col()
             .key(format!("{seg_key}-card"))
             .w_full()
-            .padding(18.0)
-            .gap(12.0);
+            .padding(14.0)
+            .gap(8.0);
         let card = if t.is_pixel() {
             attach_notched_frame(
                 card,

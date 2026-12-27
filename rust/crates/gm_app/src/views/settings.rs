@@ -23,8 +23,9 @@ use gm_ui::assets::{self, AssetRegistry, SecretaryAvatar};
 use gm_ui::motion;
 use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, SceneKind, StyleKind as UiStyleKind, Theme};
 use gm_ui::widgets::{
-    ButtonKind, DrawerSheet, PortraitAvatar, SegmentOption, SegmentedControl, TactileButton,
-    TactileSwitch, ThemedScrollPane, attach_flat_notched_frame, attach_notched_frame,
+    Badge, ButtonKind, DrawerSheet, HeroSkyEmblem, PortraitAvatar, SegmentOption, SegmentedControl,
+    TactileButton, TactileSwitch, ThemedScrollPane, attach_flat_notched_frame,
+    attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
@@ -35,6 +36,10 @@ use rune::{
 
 use crate::state::{GoodMorningAppState, SettingsTab};
 use crate::{resolve_theme, to_ui_day_scheme, to_ui_night_scheme, tr_args, tr_or};
+
+/// Room for the scrollbar. The scroll pane reaches this far into the sheet's own padding, so tabs
+/// that fit without scrolling show no empty strip on their right.
+const SCROLL_GUTTER: f32 = 14.0;
 
 /// Renders the 4-tab Settings modal (`DrawerSheet`).
 pub fn settings_modal(
@@ -122,7 +127,8 @@ pub fn settings_modal(
         .max_h(body_max_h)
         .edge_fade(16.0)
         .reduced_motion(reduced_motion)
-        .build(tab_slot);
+        .build(tab_slot)
+        .w(sheet_inner_width(panel_w, theme) + SCROLL_GUTTER);
 
     let sheet_body = col()
         .key("settings-modal-shell")
@@ -144,6 +150,16 @@ pub fn settings_modal(
 // Top Horizontal Tab Bar
 // ---------------------------------------------------------------------------
 
+/// Width inside the `DrawerSheet` padding (`18` each side, plus the frame in Pixel).
+fn sheet_inner_width(panel_w: f32, theme: &Theme) -> f32 {
+    let frame = if theme.is_pixel() {
+        theme.pixel_unit * 2.0
+    } else {
+        0.0
+    };
+    panel_w - 36.0 - frame
+}
+
 fn tab_label(tab: SettingsTab, locale: Locale) -> String {
     match tab {
         SettingsTab::Appearance => tr_or(locale, "Appearance", "外观"),
@@ -162,29 +178,15 @@ fn render_tab_bar(
     is_phone: bool,
     reduced_motion: bool,
 ) -> El {
-    let mut bar = row()
-        .key("settings-tab-bar")
-        .role("tablist")
-        .label(tr_or(locale, "Settings sections", "设置分组"))
-        .items_center()
-        .gap(if is_phone {
-            if theme.is_pixel() { 4.0 } else { 2.0 }
-        } else {
-            6.0
-        });
-
-    if !is_phone {
-        bar = bar.w_full().min_w(0.0);
-    }
+    // Phones stack the tabs two per row so every destination stays readable without scrolling.
+    let gap = if theme.is_pixel() { 6.0 } else { 4.0 };
+    let mut cells = Vec::with_capacity(tabs.len());
 
     for &tab in tabs {
         let selected = tab == active;
         let label = tab_label(tab, locale);
         let key = format!("settings-tab-{}", tab.key_suffix());
-        let mut font = theme.font_button(ui_locale, true);
-        if is_phone && !theme.is_pixel() {
-            font.size = 12.5;
-        }
+        let font = theme.font_button(ui_locale, true);
 
         let mut btn = el()
             .key(key)
@@ -192,6 +194,9 @@ fn render_tab_bar(
             .label(label.clone())
             .a11y_selected(selected)
             .focusable(true)
+            .w(0.0)
+            .grow(1.0)
+            .min_w(0.0)
             .min_h(if is_phone { 44.0 } else { 40.0 })
             .center()
             .hit()
@@ -199,10 +204,6 @@ fn render_tab_bar(
             .hover_brightness(1.04)
             .press_brightness(0.96)
             .focus_ring(2.0, 1.0, theme.focus_ring);
-
-        if !is_phone {
-            btn = btn.grow(1.0).min_w(0.0);
-        }
 
         if reduced_motion {
             btn = btn
@@ -268,36 +269,39 @@ fn render_tab_bar(
             } else {
                 theme.muted
             }));
-        bar = bar.child(item);
+        cells.push(item);
     }
 
-    let inner = if is_phone {
-        el().key("settings-tab-scroll")
-            .w_full()
-            .min_w(0.0)
-            .scroll_x()
-            .scroll_edge_fade(12.0)
-            .child(bar)
-    } else {
-        bar
-    };
+    let per_row = if is_phone { 2 } else { cells.len().max(1) };
+    let mut bar = col()
+        .key("settings-tab-bar")
+        .role("tablist")
+        .label(tr_or(locale, "Settings sections", "设置分组"))
+        .w_full()
+        .min_w(0.0)
+        .gap(gap);
+    let mut cells = cells.into_iter().peekable();
+    while cells.peek().is_some() {
+        bar = bar.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(gap)
+                .children(cells.by_ref().take(per_row)),
+        );
+    }
 
+    let frame = el().key("settings-tab-frame").w_full().min_w(0.0);
     if theme.is_pixel() {
-        el().key("settings-tab-frame")
-            .w_full()
-            .min_w(0.0)
-            .pb(6.0)
-            .border_sides([0.0, 0.0, 2.0, 0.0], theme.outline)
-            .child(inner)
+        frame.child(bar)
     } else {
-        el().key("settings-tab-frame")
-            .w_full()
-            .min_w(0.0)
+        frame
             .padding(3.0)
             .fill(theme.field)
             .border(1.0, theme.line)
             .radius(12.0)
-            .child(inner)
+            .child(bar)
     }
 }
 
@@ -317,16 +321,9 @@ fn render_appearance_tab(
     let app = state.appearance;
     let cols = if is_phone { 2 } else { 3 };
     let col_gap = if is_phone { 8.0 } else { 10.0 };
-    // DrawerSheet horizontal padding (`18` each side + `pixel_unit` in Pixel) + body right scroll
-    // clearance (`18`), then divide by column count and subtract swatch inner padding (`4` each side)
-    // to derive the exact 16:10 thumbnail height from the real rendered card width.
-    let drawer_pad_x = 36.0
-        + if theme.is_pixel() {
-            theme.pixel_unit * 2.0
-        } else {
-            0.0
-        };
-    let content_w = (panel_w - drawer_pad_x - 18.0).max(200.0);
+    // Divide the sheet's inner width by the column count and subtract the swatch's inner padding
+    // (`4` each side) to derive the exact 16:10 thumbnail height from the rendered card width.
+    let content_w = sheet_inner_width(panel_w, theme).max(200.0);
     let card_outer_w = (content_w - col_gap * (cols as f32 - 1.0)) / cols as f32;
     let thumb_w = (card_outer_w - 8.0).max(80.0);
     let thumb_h = (thumb_w * 10.0 / 16.0).round();
@@ -335,7 +332,7 @@ fn render_appearance_tab(
         .key("settings-tab-body-appearance")
         .w_full()
         .min_w(0.0)
-        .pr(18.0)
+        .pr(SCROLL_GUTTER)
         .pb(2.0)
         .gap(18.0);
 
@@ -347,7 +344,7 @@ fn render_appearance_tab(
             .min_w(0.0)
             .gap(8.0)
             .child(section_heading(
-                &tr_or(locale, "STYLE", "样式"),
+                &tr_or(locale, "Style", "样式"),
                 theme,
                 ui_locale,
             ))
@@ -371,7 +368,7 @@ fn render_appearance_tab(
             .min_w(0.0)
             .gap(8.0)
             .child(section_heading(
-                &tr_or(locale, "DAY COLOR SCHEME", "日间配色"),
+                &tr_or(locale, "Day color scheme", "日间配色"),
                 theme,
                 ui_locale,
             ))
@@ -395,7 +392,7 @@ fn render_appearance_tab(
             .min_w(0.0)
             .gap(8.0)
             .child(section_heading(
-                &tr_or(locale, "NIGHT COLOR SCHEME", "夜间配色"),
+                &tr_or(locale, "Night color scheme", "夜间配色"),
                 theme,
                 ui_locale,
             ))
@@ -661,7 +658,17 @@ fn render_mini_page_swatch(
         .border(border_w, border_c)
         .radius(mini_radius)
         .clip_rounded(mini_radius)
-        .child(mini_page_preview_canvas(swatch_theme, pixel_preview));
+        .child(mini_page_preview_canvas(swatch_theme, pixel_preview))
+        .child(
+            // The same pixel sun or moon as the briefing's hero.
+            el().a11y_hidden()
+                .pin(None, Some(thumb_h * 0.22), Some(4.0), None)
+                .child(
+                    HeroSkyEmblem::new(swatch_theme, swatch_theme.is_night)
+                        .size(thumb_h * 0.64, thumb_h * 0.46)
+                        .build(),
+                ),
+        );
 
     if active {
         let badge_r = if host_theme.is_pixel() { 0.0 } else { 999.0 };
@@ -700,9 +707,9 @@ fn render_mini_page_swatch(
     );
     if let Some(tag) = sub_tag {
         lbl_row = lbl_row.child(
-            text(tag)
-                .font(host_theme.font_badge(ui_locale))
-                .color(host_theme.muted),
+            Badge::new(tag, host_theme, ui_locale)
+                .build()
+                .shrink_by(0.0),
         );
     }
 
@@ -792,7 +799,7 @@ fn render_widget_theme_section(
         .min_w(0.0)
         .gap(8.0)
         .child(section_heading(
-            &tr_or(locale, "ANDROID WIDGET THEME", "小组件主题"),
+            &tr_or(locale, "Android widget theme", "小组件主题"),
             theme,
             ui_locale,
         ));
@@ -925,7 +932,7 @@ fn render_notifications_tab(
         .key("settings-tab-body-notifications")
         .w_full()
         .min_w(0.0)
-        .pr(18.0)
+        .pr(SCROLL_GUTTER)
         .pb(2.0)
         .gap(12.0);
 
@@ -1015,7 +1022,7 @@ fn render_notifications_tab(
             .w_full()
             .min_w(0.0)
             .child(section_heading(
-                &tr_or(locale, "NOTIFY ME WHEN", "什么时候通知我"),
+                &tr_or(locale, "Notify me when", "什么时候通知我"),
                 theme,
                 ui_locale,
             ));
@@ -1055,22 +1062,24 @@ fn render_notifications_tab(
         let kinds_group = settings_group_box("settings-notify-kinds-group", theme, kinds_col);
 
         // Event reminder lead time pills (5m · 10m · 15m · 30m · 60m)
-        let mut lead_row = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
+        let mut lead_row = row().w_full().min_w(0.0).gap(6.0);
         for minutes in PUSH_LEAD_OPTIONS {
             let selected = prefs.lead == minutes;
-            let pill_lbl = if locale == Locale::ZhCn {
-                format!("{minutes} 分钟")
+            let (pill_lbl, pill_a11y) = if locale == Locale::ZhCn {
+                (format!("{minutes} 分"), format!("{minutes} 分钟"))
             } else {
-                format!("{minutes}m")
+                (format!("{minutes}m"), format!("{minutes} minutes"))
             };
             let mut pill = el()
                 .key(format!("settings-notify-lead-{minutes}"))
                 .role("radio")
-                .label(pill_lbl.clone())
+                .label(pill_a11y)
                 .checked(selected)
                 .focusable(!disabled)
-                .min_h(34.0)
-                .px(12.0)
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(if is_phone { 40.0 } else { 34.0 })
                 .py(6.0)
                 .center()
                 .hit()
@@ -1228,7 +1237,7 @@ fn render_notifications_tab(
             .min_w(0.0)
             .gap(8.0)
             .child(section_heading(
-                &tr_or(locale, "BRIEFING REMINDERS", "简报提醒"),
+                &tr_or(locale, "Briefing reminders", "简报提醒"),
                 theme,
                 ui_locale,
             ))
@@ -1277,7 +1286,7 @@ fn render_notifications_tab(
             .min_w(0.0)
             .gap(6.0)
             .child(section_heading(
-                &tr_or(locale, "DEVICES WITH NOTIFICATIONS", "已开启通知的设备"),
+                &tr_or(locale, "Devices with notifications", "已开启通知的设备"),
                 theme,
                 ui_locale,
             ));
@@ -1290,7 +1299,7 @@ fn render_notifications_tab(
                 label
             };
             let subtitle = created.map(|ts| {
-                let date_str = format_unix_date(ts);
+                let date_str = format_unix_date(ts, locale);
                 tr_args(locale, "Added {date}", &[("date", &date_str)])
             });
             let removing = state.settings.removing_push_id.as_deref() == Some(target.id());
@@ -1461,7 +1470,7 @@ fn render_phones_tab(
         .key("settings-tab-body-phones")
         .w_full()
         .min_w(0.0)
-        .pr(18.0)
+        .pr(SCROLL_GUTTER)
         .pb(2.0)
         .gap(12.0);
 
@@ -1522,7 +1531,7 @@ fn render_phones_tab(
         .min_w(0.0)
         .gap(8.0)
         .child(section_heading(
-            &tr_or(locale, "LINK A PHONE", "关联手机"),
+            &tr_or(locale, "Link a phone", "关联手机"),
             theme,
             ui_locale,
         ))
@@ -1562,7 +1571,7 @@ fn render_phones_tab(
         .min_w(0.0)
         .gap(6.0)
         .child(section_heading(
-            &tr_or(locale, "LINKED PHONES", "已关联的手机"),
+            &tr_or(locale, "Linked phones", "已关联的手机"),
             theme,
             ui_locale,
         ));
@@ -1588,7 +1597,7 @@ fn render_phones_tab(
                 .wrap(),
             );
             if let Some(created) = link.created {
-                let date_str = format_unix_date(created);
+                let date_str = format_unix_date(created, locale);
                 info = info.child(
                     text(tr_args(locale, "Linked {date}", &[("date", &date_str)]))
                         .font(theme.font_caption())
@@ -1645,7 +1654,7 @@ fn render_account_tab(
         .key("settings-tab-body-account")
         .w_full()
         .min_w(0.0)
-        .pr(18.0)
+        .pr(SCROLL_GUTTER)
         .pb(2.0)
         .gap(12.0);
 
@@ -1691,10 +1700,37 @@ fn render_account_tab(
 
     let loc_summary = state.location.current_summary();
     let loc_val = if loc_summary.is_empty() {
-        tr_or(locale, "Not set", "未设置")
+        tr_or(locale, "Add your city", "添加所在城市")
     } else {
         loc_summary
     };
+    // Narrow sheets put the time zone under the city so neither runs into the chevron.
+    let (loc_main, loc_zone) = match loc_val.split_once(" · ") {
+        Some((city, zone)) if is_phone => (city.to_string(), Some(zone.to_string())),
+        _ => (loc_val.clone(), None),
+    };
+    let mut loc_value = col()
+        .key("settings-location-value")
+        .grow(1.0)
+        .min_w(0.0)
+        .items_end()
+        .gap(1.0)
+        .child(
+            text(loc_main)
+                .font(theme.font_body())
+                .color(theme.muted)
+                .align(rune::Align::End)
+                .wrap(),
+        );
+    if let Some(zone) = loc_zone {
+        loc_value = loc_value.child(
+            text(super::wrappable_zone(&zone))
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .align(rune::Align::End)
+                .wrap(),
+        );
+    }
     let mut loc_btn = el()
         .key("settings-link-location")
         .role("button")
@@ -1730,11 +1766,11 @@ fn render_account_tab(
                 .child(
                     text(tr_or(locale, "Location", "位置"))
                         .font(theme.font_body_strong())
-                        .color(theme.ink),
+                        .color(theme.ink)
+                        .shrink_by(0.0),
                 )
-                .child(spacer())
-                .child(text(loc_val).font(theme.font_body()).color(theme.muted))
-                .child(settings_chevron_icon(theme.muted, theme.is_pixel())),
+                .child(loc_value)
+                .child(settings_chevron_icon(theme.muted, theme.is_pixel()).shrink_by(0.0)),
         );
 
     let temp_opts = [
@@ -1843,7 +1879,7 @@ fn render_account_tab(
                     theme,
                     ui_locale,
                 )
-                .kind(ButtonKind::Danger)
+                .kind(ButtonKind::Secondary)
                 .reduced_motion(reduced_motion)
                 .build(|s: &mut GoodMorningAppState| s.sign_out()),
             );
@@ -1899,13 +1935,17 @@ fn render_avatar_section(
         choices.push(("custom", None, tr_or(locale, "Your upload", "你上传的形象")));
     }
 
-    // Keep all 4 built-in avatar portrait cards cleanly on one row at 360-390pt phone width.
-    let portrait_size = if is_phone { 42.0 } else { 54.0 };
-    let card_pad_x = if is_phone { 5.0 } else { 7.0 };
+    // Phones share one row equally, with smaller portraits once an upload adds a fifth tile.
+    let portrait_size = match (is_phone, choices.len()) {
+        (true, 5..) => 36.0,
+        (true, _) => 42.0,
+        _ => 54.0,
+    };
+    let card_pad_x = if is_phone { 0.0 } else { 7.0 };
     let mut cards_row = row()
+        .key("settings-avatar-choices")
         .w_full()
         .min_w(0.0)
-        .flex_wrap()
         .gap(if is_phone { 6.0 } else { 8.0 });
     let busy = state.settings.avatar_uploading;
 
@@ -1958,7 +1998,6 @@ fn render_avatar_section(
             .label(a11y_lbl)
             .checked(selected)
             .focusable(!busy)
-            .min_w(portrait_size + card_pad_x * 2.0)
             .min_h(portrait_size + 24.0)
             .px(card_pad_x)
             .py(6.0)
@@ -1972,6 +2011,11 @@ fn render_avatar_section(
             .hover_brightness(1.04)
             .press_brightness(0.95)
             .focus_ring(2.0, 2.0, theme.focus_ring);
+        btn = if is_phone {
+            btn.w(0.0).grow(1.0).min_w(0.0)
+        } else {
+            btn.min_w(portrait_size + card_pad_x * 2.0)
+        };
         if reduced_motion {
             btn = btn
                 .instant_changes()
@@ -2027,7 +2071,7 @@ fn render_avatar_section(
         );
     }
 
-    // Keep all 3 upload buttons cleanly on one balanced row at 360-390pt phones without orphan wrap.
+    // Phones pair the two scenes and give the profile picture its own full-width button.
     let upload_disabled = state.settings.avatar_pending || state.settings.avatar_uploading;
     let upload_specs: [(AvatarUploadVariant, &'static str, String); 3] = [
         (
@@ -2046,20 +2090,17 @@ fn render_avatar_section(
             tr_or(locale, "Profile", "头像"),
         ),
     ];
-    let mut uploads_row = row()
-        .key("settings-avatar-uploads")
-        .w_full()
-        .min_w(0.0)
-        .gap(if is_phone { 6.0 } else { 8.0 });
+    let mut upload_btns = Vec::with_capacity(3);
     for (variant, key, lbl) in upload_specs {
         let mut btn = el()
             .key(key)
             .role("button")
             .label(lbl.clone())
             .focusable(!upload_disabled)
+            .w(0.0)
             .grow(1.0)
             .min_w(0.0)
-            .min_h(if is_phone { 40.0 } else { 36.0 })
+            .min_h(if is_phone { 42.0 } else { 36.0 })
             .center()
             .hit()
             .cursor(if upload_disabled {
@@ -2103,7 +2144,7 @@ fn render_avatar_section(
                 false,
             ),
         };
-        uploads_row = uploads_row.child(
+        upload_btns.push(
             styled
                 .on_press(move |s: &mut GoodMorningAppState| {
                     if !upload_disabled {
@@ -2120,19 +2161,29 @@ fn render_avatar_section(
                         }
                     },
                 )
-                .child(
-                    text(lbl)
-                        .font(if is_phone {
-                            theme.font_badge(ui_locale)
-                        } else {
-                            theme.font_button(ui_locale, true)
-                        })
-                        .color(if upload_disabled {
-                            theme.muted
-                        } else {
-                            theme.ink
-                        }),
-                ),
+                .child(text(lbl).font(theme.font_button(ui_locale, true)).color(
+                    if upload_disabled {
+                        theme.muted
+                    } else {
+                        theme.ink
+                    },
+                )),
+        );
+    }
+
+    let mut upload_btns = upload_btns.into_iter().peekable();
+    let mut uploads = col()
+        .key("settings-avatar-uploads")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0);
+    while upload_btns.peek().is_some() {
+        uploads = uploads.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .children(upload_btns.by_ref().take(if is_phone { 2 } else { 3 })),
         );
     }
 
@@ -2142,7 +2193,7 @@ fn render_avatar_section(
         .min_w(0.0)
         .gap(10.0)
         .child(section_heading(
-            &tr_or(locale, "SECRETARY AVATAR", "秘书形象"),
+            &tr_or(locale, "Secretary avatar", "秘书形象"),
             theme,
             ui_locale,
         ))
@@ -2152,7 +2203,7 @@ fn render_avatar_section(
                 .font(theme.font_caption())
                 .color(theme.muted),
         )
-        .child(uploads_row);
+        .child(uploads);
 
     if let Some((msg, is_err)) = state.settings.avatar_feedback.as_ref() {
         sec = sec.child(feedback_text(
@@ -2307,8 +2358,11 @@ fn settings_chevron_icon(color: Color, is_pixel: bool) -> El {
     .size(14.0, 14.0)
 }
 
-/// Formats a Unix timestamp (seconds since 1970-01-01 UTC) as `YYYY-MM-DD` without extra crates.
-fn format_unix_date(ts: f64) -> String {
+/// Formats a Unix timestamp (seconds since 1970-01-01 UTC) as `Oct 10, 2024` / `2024年10月10日`.
+fn format_unix_date(ts: f64, locale: Locale) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     if !ts.is_finite() || ts < 0.0 {
         return String::new();
     }
@@ -2321,9 +2375,12 @@ fn format_unix_date(ts: f64) -> String {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as usize;
     let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}")
+    match locale {
+        Locale::En => format!("{} {d}, {year}", MONTHS[m - 1]),
+        Locale::ZhCn => format!("{year}年{m}月{d}日"),
+    }
 }
 
 /// Paints a complete miniature GoodMorning page preview matching `assets/web/color-schemes.css`:
@@ -2335,7 +2392,6 @@ fn format_unix_date(ts: f64) -> String {
 fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
     let scene = swatch.scene;
     let is_night = swatch.is_night;
-    let sw_bg = swatch.canvas;
     let sw_surface = swatch.surface;
     let sw_ink = swatch.ink;
     let sw_accent = swatch.accent;
@@ -2369,9 +2425,6 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                         [0.0, 0.0, w, h * 0.30],
                         Color::srgb_u8(0xA6, 0xD2, 0xF5).alpha(0.50),
                     );
-                // Warm sun glow upper right
-                s = dot(s, w * 0.80, h * 0.25, h * 0.14, sw_warm.alpha(0.28));
-                s = dot(s, w * 0.80, h * 0.25, h * 0.08, sw_warm.alpha(0.92));
                 // Soft fluffy clouds
                 s = dot(s, w * 0.68, h * 0.44, h * 0.11, Color::WHITE.alpha(0.86));
                 s = dot(s, w * 0.77, h * 0.42, h * 0.14, Color::WHITE.alpha(0.90));
@@ -2389,9 +2442,6 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                         [0.0, 0.0, w, h * 0.30],
                         Color::srgb_u8(0xF6, 0xBA, 0x99).alpha(0.45),
                     );
-                // Warm sunrise sun + horizon glow
-                s = dot(s, w * 0.72, h * 0.34, h * 0.18, sw_warm.alpha(0.28));
-                s = dot(s, w * 0.72, h * 0.34, h * 0.095, sw_warm.alpha(0.88));
                 // Soft layered dawn hill silhouettes
                 s = s.rounded_rect(
                     [w * 0.38, h * 0.52, w * 0.72, h * 0.36],
@@ -2409,12 +2459,6 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                 let grass_h = (h * 0.15).max(7.0).round();
                 s = s
                     .rect([0.0, 0.0, w, sky_h], Color::srgb_u8(0x9C, 0xCB, 0xF3))
-                    // Square pixel sun + white pixel cloud
-                    .rect(
-                        [w - 22.0, 6.0, 10.0, 10.0],
-                        Color::srgb_u8(0xFF, 0xE1, 0x69),
-                    )
-                    .rect([w * 0.52, 8.0, 18.0, 6.0], Color::WHITE.alpha(0.88))
                     // Grass turf top + stepped turf overhangs
                     .rect([0.0, sky_h, w, grass_h], Color::srgb_u8(0x5E, 0xA8, 0x3A))
                     .rect(
@@ -2435,8 +2479,7 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                 let grass_h = (h * 0.14).max(6.0).round();
                 s = s
                     .rect([0.0, 0.0, w, sky_h], Color::srgb_u8(0x14, 0x1A, 0x38))
-                    // Square pixel moon + stars
-                    .rect([w - 22.0, 6.0, 9.0, 9.0], Color::srgb_u8(0xFF, 0xE8, 0xA3))
+                    // Stars
                     .rect([w * 0.56, 9.0, 2.0, 2.0], Color::WHITE.alpha(0.85))
                     .rect([w * 0.66, 15.0, 2.0, 2.0], sw_warm.alpha(0.85))
                     .rect([0.0, sky_h, w, grass_h], Color::srgb_u8(0x36, 0x62, 0x38))
@@ -2478,7 +2521,7 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                 }
             }
             SceneKind::Starry => {
-                // Soft nebula glow + crisp stars + warm crescent moon
+                // Soft nebula glow + crisp stars
                 s = dot(
                     s,
                     w * 0.66,
@@ -2496,9 +2539,6 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
                 ] {
                     s = dot(s, w * fx, h * fy, r, Color::WHITE.alpha(0.88));
                 }
-                // Warm moon glow on right
-                s = dot(s, w * 0.82, h * 0.30, h * 0.10, sw_warm.alpha(0.90));
-                s = dot(s, w * 0.85, h * 0.27, h * 0.085, sw_bg);
             }
             SceneKind::CityLights => {
                 // Warm twilight horizon + dark skyline silhouette + lit golden windows
@@ -2530,7 +2570,6 @@ fn mini_page_preview_canvas(swatch: &Theme, pixel_preview: bool) -> El {
             }
             SceneKind::MidnightViolet => {
                 s = dot(s, w * 0.78, h * 0.24, h * 0.38, sw_accent.alpha(0.22));
-                s = dot(s, w * 0.82, h * 0.28, h * 0.075, sw_warm.alpha(0.85));
             }
         }
 

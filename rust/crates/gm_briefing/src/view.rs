@@ -26,10 +26,10 @@ use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme, rgb_hex};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, CommentaryNote, DrawerSheet, EditorialSectionHeader, EmptyState,
-    HeroSkyEmblem, LoadingSkeleton, ProgressBar, QuickChatPill, SectionHeaderIcon, SectionRailItem,
-    SectionScrollRail, SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton,
-    ThemedScrollPane, ToastBanner, attach_flat_notched_frame, attach_notched_frame, scene_backdrop,
-    scenic_header_panel,
+    HeroSkyEmblem, LoadingSkeleton, PortraitAvatar, ProgressBar, QuickChatPill, SectionHeaderIcon,
+    SectionRailItem, SectionScrollRail, SpeechBubbleCard, SpeechTailSide, SurfaceCard,
+    TactileButton, ThemedScrollPane, ToastBanner, attach_flat_notched_frame, attach_notched_frame,
+    scene_backdrop, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
@@ -395,6 +395,29 @@ fn localize_section_title(
     base_localized
 }
 
+/// Binds clock times to the word before them and a short last word to its neighbor, so a wrapped
+/// headline never leaves `15:00` or one stray word alone on a line.
+fn bind_headline_tail(raw: &str) -> String {
+    let words: Vec<&str> = raw.split(' ').collect();
+    let last = words.len() - 1;
+    // A lone "A" or "I" stays with the word it introduces.
+    let is_single = |w: &str| w.len() == 1 && w.starts_with(|c: char| c.is_ascii_alphabetic());
+    let mut out = String::with_capacity(raw.len() + 8);
+    for (i, word) in words.iter().enumerate() {
+        if i > 0 {
+            let is_time = word.contains(':') && word.starts_with(|c: char| c.is_ascii_digit());
+            let short_tail = i == last && last >= 3 && word.chars().count() <= 8;
+            out.push(if is_time || short_tail || is_single(words[i - 1]) {
+                '\u{a0}'
+            } else {
+                ' '
+            });
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 /// Renders the complete Morning, Evening, Live Preview, Waiting Room, or Offline Briefing view.
 pub fn briefing_view<S: 'static>(
     state: &BriefingViewState,
@@ -529,6 +552,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
             week_days,
             state.edition_kind(),
             is_desktop,
+            vw >= 1000.0,
             &theme,
             locale,
             ui_locale,
@@ -553,6 +577,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         assets,
         &theme,
         is_desktop,
+        vw,
         waiting_room_shown,
         reduced_motion,
         allow_web_apng,
@@ -571,6 +596,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 message,
                 *kind,
                 date.clone(),
+                secretary_portrait(state, assets, &theme, 64.0),
                 &theme,
                 locale,
                 ui_locale,
@@ -596,6 +622,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 0,
                 0,
                 assets,
+                secretary_portrait(state, assets, &theme, 44.0),
                 &theme,
                 locale,
                 ui_locale,
@@ -614,6 +641,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 prev.resolved,
                 prev.planned,
                 assets,
+                secretary_portrait(state, assets, &theme, 44.0),
                 &theme,
                 locale,
                 ui_locale,
@@ -632,6 +660,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 0,
                 0,
                 assets,
+                secretary_portrait(state, assets, &theme, 44.0),
                 &theme,
                 locale,
                 ui_locale,
@@ -644,16 +673,22 @@ pub fn briefing_view_with_chrome<S: 'static>(
 
     // 6. Active Evening Check-in Form (when online & active)
     if let Some(checkin) = state.active_checkin() {
-        doc = doc.child(render_checkin_card(
-            checkin,
-            state,
-            assets,
-            &theme,
-            is_desktop,
-            reduced_motion,
-            lens.clone(),
-            on_action.clone(),
-        ));
+        // A comfortable reading width keeps each task title beside its answer buttons.
+        doc = doc.child(
+            col().w_full().min_w(0.0).items_center().child(
+                render_checkin_card(
+                    checkin,
+                    state,
+                    assets,
+                    &theme,
+                    is_desktop,
+                    reduced_motion,
+                    lens.clone(),
+                    on_action.clone(),
+                )
+                .max_w(800.0),
+            ),
+        );
     }
 
     // 7. Generation-time `job.forms` and `job.permissions` (when online)
@@ -1208,6 +1243,7 @@ fn render_floating_day_tiles<S: 'static>(
     days: &[WeekDayChip],
     kind: EditionKind,
     is_desktop: bool,
+    one_line: bool,
     theme: &Theme,
     locale: Locale,
     ui_locale: gm_ui::theme::Locale,
@@ -1269,25 +1305,28 @@ fn render_floating_day_tiles<S: 'static>(
             theme.ink
         };
 
-        let tile_inner = col()
-            .key("day-tile-body")
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .gap(1.0)
-            .child(
-                text(&top_txt)
-                    .font(theme.font_badge(ui_locale))
-                    .color(top_color),
-            )
-            .child(
-                text(&bottom_txt)
-                    .font(theme.font_body_strong())
-                    .color(num_color),
-            );
+        // Seven tiles only fit weekday and date side by side on wide windows.
+        let tile_inner = if one_line {
+            row().gap(7.0)
+        } else {
+            col().gap(0.0)
+        }
+        .key("day-tile-body")
+        .min_w(0.0)
+        .center()
+        .child(
+            text(&top_txt)
+                .font(theme.font_badge(ui_locale))
+                .color(top_color),
+        )
+        .child(
+            text(&bottom_txt)
+                .font(theme.font_body_strong())
+                .color(num_color),
+        );
 
-        let py = if is_desktop { 10.0 } else { 6.0 };
-        let px = if is_desktop { 10.0 } else { 3.0 };
+        let py = if is_desktop { 7.0 } else { 3.0 };
+        let px = if is_desktop { 6.0 } else { 3.0 };
         let tile_base = el()
             .key(format!("week-day-{idx}"))
             .role("button")
@@ -1417,28 +1456,61 @@ fn render_open_air_desk_secretary<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
+    let is_pixel = theme.is_pixel();
+    let step = theme.pixel_unit.max(2.0) * 3.0;
     let glow_canvas = canvas_with(move |[w, h], _| {
         if w <= 0.0 || h <= 0.0 {
             return Shape::new();
         }
-        let mut s = Shape::with_capacity(4);
-        let cx = w * 0.5;
-        let cy = h * 0.52;
-        let max_r = w.min(h) * 0.54;
-        let glow_col = if is_night {
+        let center = [w * 0.5, h * 0.5];
+        let max_r = w.min(h) * 0.5;
+        let glow = if is_night {
             rgb_hex(0xF6D99B)
         } else {
-            Color::WHITE
+            rgb_hex(0xFFEBC2)
         };
-        // 3 concentric soft glow rings match the diffused lamp/sky halo with 4x less overdraw.
-        let rings: [(f32, f32); 3] = if is_night {
-            [(1.0, 0.036), (0.68, 0.044), (0.38, 0.048)]
-        } else {
-            [(1.0, 0.06), (0.68, 0.072), (0.38, 0.08)]
-        };
-        for (scale, alpha) in rings {
+        if !is_pixel {
+            // Fades to nothing at the rim, so the glow never shows an edge.
+            let peak = if is_night { 0.20 } else { 0.62 };
+            let stops = [
+                (0.0, glow.alpha(peak)),
+                (0.45, glow.alpha(peak * 0.62)),
+                (0.75, glow.alpha(peak * 0.20)),
+                (1.0, glow.alpha(0.0)),
+            ];
+            let rect = [
+                center[0] - max_r,
+                center[1] - max_r,
+                max_r * 2.0,
+                max_r * 2.0,
+            ];
+            return Shape::with_capacity(4).rounded_rect_gradient(
+                rect,
+                max_r,
+                rune::ShapeGradient::radial(center, max_r, stops),
+            );
+        }
+        // Pixel: three stepped discs built from whole blocks.
+        let alpha = if is_night { 0.05 } else { 0.16 };
+        let mut s = Shape::with_capacity(96);
+        for scale in [1.0_f32, 0.8, 0.6] {
             let r = max_r * scale;
-            s = s.rounded_rect([cx - r, cy - r, r * 2.0, r * 2.0], r, glow_col.alpha(alpha));
+            let rows = (r / step).floor() as i32;
+            for i in -rows..rows {
+                let mid = (i as f32 + 0.5) * step;
+                let half = ((r * r - mid * mid).max(0.0).sqrt() / step).floor() * step;
+                if half > 0.0 {
+                    s = s.rect(
+                        [
+                            center[0] - half,
+                            center[1] + i as f32 * step,
+                            half * 2.0,
+                            step,
+                        ],
+                        glow.alpha(alpha),
+                    );
+                }
+            }
         }
         s
     })
@@ -1447,16 +1519,38 @@ fn render_open_air_desk_secretary<S: 'static>(
     .pin(Some(-12.0), Some(-12.0), Some(-12.0), Some(-12.0));
 
     let inner = if let Some(custom_scene) = custom_desk {
+        // Uploaded art has no desk of its own: a warm mat gives it the built-in scene's footprint.
+        let side = (size * 0.86).round();
+        let mat = if theme.is_pixel() {
+            attach_flat_notched_frame(
+                el().size(side, side).padding(8.0),
+                theme.surface_elevated,
+                theme.outline,
+                theme.pixel_unit,
+            )
+        } else {
+            el().size(side, side)
+                .padding(7.0)
+                .fill(theme.surface_elevated)
+                .border(1.0, theme.line_strong())
+                .radius(22.0)
+                .box_shadow(theme.card_shadow())
+        };
         let r = if theme.is_pixel() { 0.0 } else { 16.0 };
-        el().key("desk-custom-scene")
-            .w_full()
-            .h_full()
-            .radius(r)
-            .clip_rounded(r)
-            .child(assets::smooth_image_el(
-                custom_scene.pixels(),
-                SurfaceFit::Fit,
-            ))
+        el().w_full().h_full().center().child(
+            mat.child(
+                el().key("desk-custom-scene")
+                    .w_full()
+                    .h_full()
+                    .fill(theme.wash)
+                    .radius(r)
+                    .clip_rounded(r)
+                    .child(assets::smooth_image_el(
+                        custom_scene.pixels(),
+                        SurfaceFit::Fit,
+                    )),
+            ),
+        )
     } else if !avatar_ready {
         // Hold the exact same box behind `glow_canvas` until bootstrap/custom avatar resolves
         // (zero layout shift and zero transient F1 flash or fetch).
@@ -1511,6 +1605,7 @@ fn render_open_air_hero<S: 'static>(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    viewport_w: f32,
     waiting_room_shown: bool,
     reduced_motion: bool,
     allow_web_apng: bool,
@@ -1535,11 +1630,18 @@ fn render_open_air_hero<S: 'static>(
         }
     };
 
-    let greeting_el = text(&greeting_text)
+    let small_phone = viewport_w < 380.0;
+    let greeting_size = match (is_desktop, small_phone) {
+        (true, _) if viewport_w < 1000.0 => 34.0,
+        (true, _) => 43.0,
+        (false, false) => 27.0,
+        (false, true) => 24.0,
+    };
+    let greeting_el = text(bind_headline_tail(&greeting_text))
         .key("briefing-greeting")
         .w_full()
         .min_w(0.0)
-        .font(theme.font_display(ui_locale, if is_desktop { 56.0 } else { 28.0 }))
+        .font(theme.font_display(ui_locale, greeting_size))
         .color(theme.ink)
         .wrap();
 
@@ -1549,21 +1651,19 @@ fn render_open_air_hero<S: 'static>(
     let speech_bubble_opt = (!opening.is_empty() && !waiting_room_shown).then(|| {
         let mut builder = SpeechBubbleCard::new(theme)
             .key("briefing-opening-bubble")
-            .padding(if is_desktop { 16.0 } else { 11.0 });
+            .hug(true)
+            .padding(if is_desktop { 13.0 } else { 10.0 });
         if is_desktop {
             builder = builder.tail_side(SpeechTailSide::Left).pointer_y(18.0);
         } else {
             builder = builder.tail_side(SpeechTailSide::Top).pointer_x(42.0);
         }
         builder.build(
-            col().w_full().min_w(0.0).child(
-                text(opening)
-                    .key("briefing-opening")
-                    .w_full()
-                    .font(theme.font_commentary(ui_locale))
-                    .color(theme.ink)
-                    .wrap(),
-            ),
+            text(bind_headline_tail(opening))
+                .key("briefing-opening")
+                .font(theme.font_commentary(ui_locale))
+                .color(theme.ink)
+                .wrap(),
         )
     });
 
@@ -1573,8 +1673,8 @@ fn render_open_air_hero<S: 'static>(
         .key("briefing-hero-card")
         .w_full()
         .min_w(0.0)
-        .pt(if is_desktop { 12.0 } else { 6.0 })
-        .gap(if is_desktop { 16.0 } else { 10.0 });
+        .pt(if is_desktop { 2.0 } else { 0.0 })
+        .gap(if is_desktop { 12.0 } else { 8.0 });
 
     if is_desktop {
         let desk_el = render_open_air_desk_secretary(
@@ -1583,7 +1683,7 @@ fn render_open_air_hero<S: 'static>(
             state.secretary_avatar,
             state.avatar_ready,
             is_night,
-            236.0,
+            188.0,
             theme,
             ui_locale,
             allow_web_apng,
@@ -1594,15 +1694,15 @@ fn render_open_air_hero<S: 'static>(
         let title_block = scenic_header_panel(
             "briefing-hero-backing",
             theme,
-            14.0,
+            10.0,
             col().w_full().min_w(0.0).child(greeting_el),
         );
-        let mut center_col = col().grow(1.0).min_w(0.0).gap(16.0).child(title_block);
+        let mut center_col = col().grow(1.0).min_w(0.0).gap(12.0).child(title_block);
         if let Some(bubble) = speech_bubble_opt {
-            center_col = center_col.child(el().w_full().max_w(680.0).child(bubble));
+            center_col = center_col.child(el().w_full().max_w(780.0).child(bubble));
         }
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(180.0, 128.0)
+            .size(146.0, 106.0)
             .build();
 
         hero_stack = hero_stack.child(
@@ -1610,21 +1710,21 @@ fn render_open_air_hero<S: 'static>(
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(28.0)
+                .gap(22.0)
                 .child(desk_el)
                 .child(center_col)
                 .child(emblem),
         );
     } else {
-        // Phone hero: generous desk illustration (`120×120pt`) beside crisp `28pt` greeting + sky
-        // emblem, with Lora opening bubble cleanly below.
+        // Phone hero: desk illustration, greeting, then the sky emblem in its own column so the
+        // headline never runs under it, with the opening bubble below.
         let desk_el = render_open_air_desk_secretary(
             assets,
             state.custom_desk_image.as_ref(),
             state.secretary_avatar,
             state.avatar_ready,
             is_night,
-            120.0,
+            if small_phone { 86.0 } else { 104.0 },
             theme,
             ui_locale,
             allow_web_apng,
@@ -1633,28 +1733,25 @@ fn render_open_air_hero<S: 'static>(
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(70.0, 50.0)
+            .size(62.0, 46.0)
             .build()
-            .pin(None, Some(-6.0), Some(-2.0), None);
-        let top_right = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .child(emblem)
-            .child(scenic_header_panel(
-                "briefing-hero-backing",
-                theme,
-                8.0,
-                col().w_full().min_w(0.0).pr(56.0).child(greeting_el),
-            ));
+            .shrink_by(0.0);
+        let headline = col().grow(1.0).min_w(0.0).child(scenic_header_panel(
+            "briefing-hero-backing",
+            theme,
+            8.0,
+            col().w_full().min_w(0.0).child(greeting_el),
+        ));
 
         hero_stack = hero_stack.child(
             row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(12.0)
+                .gap(8.0)
                 .child(desk_el)
-                .child(top_right),
+                .child(headline)
+                .child(emblem),
         );
         if let Some(bubble) = speech_bubble_opt {
             hero_stack = hero_stack.child(bubble);
@@ -1680,6 +1777,7 @@ fn render_open_air_hero<S: 'static>(
                 icon_rest,
                 icon_active,
                 active_live,
+                !is_desktop,
                 theme,
                 ui_locale,
                 reduced_motion,
@@ -1777,18 +1875,17 @@ fn render_open_air_hero<S: 'static>(
         }
     } else {
         if !section_pills.is_empty() {
-            let mut strip_row = row().key("briefing-anchor-bar").items_center().gap(6.0);
-            for pill in section_pills {
-                strip_row = strip_row.child(pill);
-            }
-            let scroll_strip = el()
-                .key("briefing-anchor-scroll")
-                .w_full()
-                .min_w(0.0)
-                .scroll_x()
-                .scroll_edge_fade(16.0)
-                .child(strip_row);
-            hero_stack = hero_stack.child(scroll_strip);
+            // Every section stays in view: pills wrap onto a second line instead of scrolling off.
+            hero_stack = hero_stack.child(
+                row()
+                    .key("briefing-anchor-bar")
+                    .w_full()
+                    .min_w(0.0)
+                    .flex_wrap()
+                    .items_center()
+                    .gap(7.0)
+                    .children(section_pills),
+            );
         }
         if !secondary_controls.is_empty() {
             let mut sec_row = row()
@@ -1816,18 +1913,24 @@ fn render_section_anchor_pill<S: 'static>(
     icon_rest: El,
     icon_active: El,
     active_live: rune::Live<f32>,
+    compact: bool,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
     on_click: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
 ) -> El {
+    let (gap, pad_l, pad_r) = if compact {
+        (5.0, 7.0, 10.0)
+    } else {
+        (7.0, 8.0, 14.0)
+    };
     let make_inner = |icon: El, fg: Color, inner_key: &'static str| {
         row()
             .key(inner_key)
             .items_center()
-            .gap(7.0)
-            .pl(8.0)
-            .pr(14.0)
+            .gap(gap)
+            .pl(pad_l)
+            .pr(pad_r)
             .py(6.0)
             .child(icon)
             .child(text(label).font(theme.font_label(ui_locale)).color(fg))
@@ -1948,6 +2051,7 @@ fn render_waiting_room<S: 'static>(
     resolved: usize,
     planned: usize,
     assets: Option<&AssetRegistry>,
+    portrait: Option<El>,
     theme: &Theme,
     locale: Locale,
     ui_locale: gm_ui::theme::Locale,
@@ -1983,6 +2087,8 @@ fn render_waiting_room<S: 'static>(
     {
         let gen_ic = waiting_room_gen_icon(kind, job, plan);
         head = head.child(assets::gen_icon_el(reg, gen_ic, 34.0).a11y_hidden());
+    } else if let Some(portrait) = portrait {
+        head = head.child(portrait);
     }
     head = head.child(
         text(&status_text)
@@ -2146,11 +2252,28 @@ fn render_waiting_room<S: 'static>(
         .w_full()
 }
 
+/// The secretary's portrait for empty and error states, so they still feel personal.
+fn secretary_portrait(
+    state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
+    theme: &Theme,
+    size: f32,
+) -> Option<El> {
+    assets.map(|reg| {
+        PortraitAvatar::new(reg, state.secretary_avatar, size, theme)
+            .custom_image(state.custom_avatar_profile.as_ref())
+            .ring(theme.line)
+            .build()
+            .a11y_hidden()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_error_state<S: 'static>(
     message: &str,
     kind: EditionKind,
     date: Option<String>,
+    portrait: Option<El>,
     theme: &Theme,
     locale: Locale,
     ui_locale: gm_ui::theme::Locale,
@@ -2166,7 +2289,7 @@ fn render_error_state<S: 'static>(
         ui_locale,
     )
     .build(
-        None,
+        portrait,
         Some(
             TactileButton::new(
                 "briefing-retry-btn",
@@ -2523,18 +2646,6 @@ fn plan_bento_sections<'a>(
     is_night: bool,
     gap: f32,
 ) -> BentoPlan<'a> {
-    if !two_col {
-        return BentoPlan {
-            top_bands: sections.iter().collect(),
-            day_left: Vec::new(),
-            day_right: Vec::new(),
-            paired_day_row: false,
-            stocks_bands: Vec::new(),
-            news_bands: Vec::new(),
-            extras: Vec::new(),
-        };
-    }
-
     let mut top_bands: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
     let mut day_left_ranked: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
     let mut day_right_ranked: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
@@ -2579,6 +2690,24 @@ fn plan_bento_sections<'a>(
         day_left_ranked.into_iter().map(|(_, _, s)| s).collect();
     let mut day_right: Vec<&'a BriefingSection> =
         day_right_ranked.into_iter().map(|(_, _, s)| s).collect();
+
+    // One column reads in the same order as the desktop grid.
+    if !two_col {
+        let mut ordered: Vec<&'a BriefingSection> =
+            top_bands.into_iter().map(|(_, _, s)| s).collect();
+        for group in [day_left, day_right, stocks_bands, news_bands, extras] {
+            ordered.extend(group);
+        }
+        return BentoPlan {
+            top_bands: ordered,
+            day_left: Vec::new(),
+            day_right: Vec::new(),
+            paired_day_row: false,
+            stocks_bands: Vec::new(),
+            news_bands: Vec::new(),
+            extras: Vec::new(),
+        };
+    }
 
     // Smart slack rebalancing (§2.4): if one column has a single short card and the other is over
     // 1.6x its estimated height, move the lowest-ranked card from the tall column to the short one.

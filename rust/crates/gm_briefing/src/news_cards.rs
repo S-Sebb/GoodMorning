@@ -43,17 +43,12 @@ fn format_category_label(block: &NewsBlock) -> String {
 }
 
 fn render_category_header(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
-    row()
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .child(
-            text(label)
-                .font(theme.font_eyebrow(ui_locale))
-                .color(theme.tint_ink(theme.accent))
-                .wrap(),
-        )
+    row().w_full().min_w(0.0).items_center().gap(8.0).child(
+        text(label)
+            .font(theme.font_eyebrow(ui_locale))
+            .color(theme.tint_ink(theme.accent))
+            .wrap(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -163,7 +158,8 @@ pub(crate) fn render_news_blocks<S: 'static>(
             .gap(12.0);
 
         if !cat_header_label.is_empty() {
-            group_col = group_col.child(render_category_header(&cat_header_label, theme, ui_locale));
+            group_col =
+                group_col.child(render_category_header(&cat_header_label, theme, ui_locale));
         }
 
         let use_two_col = is_desktop && !paired && block.stories.len() >= 2;
@@ -262,13 +258,14 @@ fn render_news_story<S: 'static>(
     let l_a11y = lens;
     let key_a11y = key_owned.clone();
 
-    let has_image = story.image.is_some();
     let loaded_img = story.image.as_ref().and_then(|img| {
         img.small_src
             .as_deref()
             .and_then(|s| state.loaded_media.get(s))
             .or_else(|| state.loaded_media.get(&img.src))
     });
+
+    let has_image = loaded_img.is_some();
 
     let detail_font = TextStyle::new(13.5, 400.0).family(FAMILY_SANS);
 
@@ -394,9 +391,8 @@ fn render_news_story<S: 'static>(
                     .hover_fill(theme.line.alpha(0.35))
                     .hover_motion(motion::SNAP, motion::SNAP);
             }
-            source_row = source_row.child(
-                chip.child(text(lbl).font(theme.font_caption()).color(theme.accent)),
-            );
+            source_row = source_row
+                .child(chip.child(text(lbl).font(theme.font_caption()).color(theme.accent)));
         } else {
             let mut chip = el()
                 .key(format!("{story_key}-src-{idx}"))
@@ -426,10 +422,10 @@ fn render_news_story<S: 'static>(
         copy_col = copy_col.grow(1.0);
     }
 
-    // Always show the thumbnail slot whenever `story.image.is_some()`:
-    // decoded image when loaded, calm tinted loading frame while fetching/decoding.
-    let mut inner = if let Some(img) = story.image.as_ref() {
-        let thumb = render_news_thumbnail(img, loaded_img, is_desktop, theme);
+    // The thumbnail appears only once its image is decoded, so a story whose image is missing or
+    // failed to load never shows an empty box.
+    let mut inner = if let (Some(img), Some(loaded)) = (story.image.as_ref(), loaded_img) {
+        let thumb = render_news_thumbnail(img, loaded, is_desktop, theme);
         if is_desktop {
             row()
                 .w_full()
@@ -487,11 +483,10 @@ fn render_news_story<S: 'static>(
 }
 
 /// Renders a crisp visible news story thumbnail (`108×110pt` rounded card on desktop, full-width
-/// `136pt` banner on phone) directly on the `.news-card`. When the decoded image is not yet in
-/// `loaded_media`, renders a calm tinted loading frame so the slot never vanishes.
+/// `136pt` banner on phone) directly on the `.news-card`.
 fn render_news_thumbnail(
     img: &CachedImage,
-    handle: Option<&rune::Image>,
+    loaded: &rune::Image,
     is_desktop: bool,
     theme: &Theme,
 ) -> El {
@@ -517,9 +512,5 @@ fn render_news_thumbnail(
     } else {
         frame = frame.a11y_hidden();
     }
-    if let Some(loaded) = handle {
-        frame.child(assets::smooth_image_el(loaded.pixels(), SurfaceFit::Fill))
-    } else {
-        frame
-    }
+    frame.child(assets::smooth_image_el(loaded.pixels(), SurfaceFit::Fill))
 }

@@ -136,12 +136,11 @@ pub const FAMILY_PIXELIFY: Family = Family::Named("Pixelify Sans");
 pub const FAMILY_SILKSCREEN: Family = Family::Named("Silkscreen");
 pub const FAMILY_JERSEY10: Family = Family::Named("Jersey 10");
 pub const FAMILY_PIXEL_ZH: Family = Family::Named("Fusion Pixel 12px Prop zh-Hans");
-/// Pixel `zh-CN` heading/control stack: puts crisp pixel `Silkscreen` ahead of `Fusion Pixel 12px
-/// Prop zh-Hans` so mixed Latin/numerals (`72%`, `30%`, `GoodMorning`, `rune-kit`) render in pixel
-/// glyphs alongside CJK rather than dropping into smooth sans fallback.
+/// Pixel `zh-CN` control stack for `12pt` labels. `Fusion Pixel` carries CJK only, and a pixel
+/// Latin face is unreadable at this size, so Latin and numerals (`72%`, `15:00`) use the body sans.
 pub const FAMILY_PIXEL_ZH_MIXED: Family =
-    Family::Named("Silkscreen, \"Fusion Pixel 12px Prop zh-Hans\"");
-/// Pixel `zh-CN` wordmark stack: bold `Jersey 10` for Latin wordmarks paired with CJK pixel glyphs.
+    Family::Named("\"Fusion Pixel 12px Prop zh-Hans\", Inter, \"Noto Sans\", sans-serif");
+/// Pixel `zh-CN` heading stack: `Jersey 10` for Latin and numerals paired with CJK pixel glyphs.
 pub const FAMILY_PIXEL_ZH_TITLE: Family =
     Family::Named("\"Jersey 10\", \"Fusion Pixel 12px Prop zh-Hans\"");
 
@@ -1762,23 +1761,34 @@ impl Theme {
             .mix(self.muted, if self.is_night { 0.22 } else { 0.30 })
     }
 
-    /// Resting fill of a bare control drawn straight on the page (section-rail bars): `muted`
-    /// softened toward the page as far as 3.2:1 allows on both `canvas` and `canvas_alt` (WCAG
-    /// asks 3:1 of non-text controls), leaving the accent room to stand out.
+    /// Resting fill of a quiet control on the page or a card (section-rail bars): `muted` softened
+    /// toward the page as far as 3.2:1 allows on `canvas`, `canvas_alt` and `surface` (WCAG asks 3:1
+    /// of non-text controls), leaving the accent room to stand out.
     pub fn control_idle(&self) -> Color {
         const RATIO: f32 = 3.2;
-        let (a, b) = (
+        let (a, b, c) = (
             relative_luminance(self.canvas),
             relative_luminance(self.canvas_alt),
+            relative_luminance(self.surface),
         );
         let target = if self.is_night {
-            (a.max(b) + 0.05) * RATIO - 0.05
+            (a.max(b).max(c) + 0.05) * RATIO - 0.05
         } else {
-            (a.min(b) + 0.05) / RATIO - 0.05
+            (a.min(b).min(c) + 0.05) / RATIO - 0.05
         };
         // `mix` is linear in light, so luminance is too.
         let t = (target - a) / (relative_luminance(self.muted) - a);
         self.canvas.mix(self.muted, t.clamp(0.0, 1.0))
+    }
+
+    /// Edge of the section rail's backing and number chip: the Pixel outline where it clears 3:1 on
+    /// the card surface, else the accent (some Night outlines are near-black).
+    pub fn rail_edge(&self) -> Color {
+        if contrast_ratio(self.outline, self.surface) >= 3.0 {
+            self.outline
+        } else {
+            self.accent
+        }
     }
 
     /// Opaque pastel tile fill for a section tint (`section_tints.*`) sitting on `surface`.
@@ -2028,10 +2038,10 @@ impl Theme {
                 .features("'lnum' 1"),
             (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
             (StyleKind::Pixel, Locale::En) => {
-                // Use Silkscreen across Pixel headlines & metrics so numerals (`09:30`, `15:00`,
-                // `18°`) always render unmistakably (Pixelify's `5` reads like `S`).
-                let px = (size * 0.68).clamp(12.5, 28.0);
-                TextStyle::new(px, 400.0).family(FAMILY_SILKSCREEN)
+                // `Jersey 10` has real lowercase and an unmistakable `5` (`Silkscreen` is caps-only
+                // and its `5` reads like `8`). Its strokes land on whole pixels at multiples of 10.
+                let px = ((size * 0.12 + 0.5) as i32 as f32 * 10.0).clamp(20.0, 50.0);
+                TextStyle::new(px, 400.0).family(FAMILY_JERSEY10)
             }
             (StyleKind::Pixel, Locale::Zh) => {
                 let snapped = if size >= 30.0 {
@@ -2041,29 +2051,30 @@ impl Theme {
                 } else {
                     12.0
                 };
-                TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+                if size >= 18.0 {
+                    TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_TITLE)
+                } else {
+                    TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+                }
             }
         }
     }
 
     /// Section / card heading typography: warm editorial serif (`Georgia` / serif) on Soft EN so
     /// cards inherit GoodMorning's cozy magazine warmth, clean CJK sans on Soft `zh-CN`, and crisp
-    /// `Silkscreen` / `Fusion Pixel 12px` in Pixel mode.
+    /// `Jersey 10` / `Fusion Pixel 12px` in Pixel mode.
     pub const fn font_heading(&self, locale: Locale, size: f32) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Pixel, Locale::En) => {
-                let px = if size >= 17.0 {
-                    15.0
-                } else if size >= 15.0 {
-                    13.5
-                } else {
-                    12.0
-                };
-                TextStyle::new(px, 400.0).family(FAMILY_SILKSCREEN)
+                let px = if size >= 20.0 { 30.0 } else { 20.0 };
+                TextStyle::new(px, 400.0).family(FAMILY_JERSEY10)
             }
             (StyleKind::Pixel, Locale::Zh) => {
-                let snapped = if size >= 16.5 { 24.0 } else { 12.0 };
-                TextStyle::new(snapped, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+                if size >= 16.5 {
+                    TextStyle::new(24.0, 400.0).family(FAMILY_PIXEL_ZH_TITLE)
+                } else {
+                    TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
+                }
             }
             (StyleKind::Soft, Locale::En) => {
                 if size >= 17.0 {
@@ -2084,7 +2095,8 @@ impl Theme {
     }
 
     /// Warm italicized `Lora` commentary note typography matching the closing commentary strips at
-    /// the bottom of GoodMorning's Weather, Tasks, News, and Stocks sections.
+    /// the bottom of GoodMorning's Weather, Tasks, News, and Stocks sections. Pixel prose uses the
+    /// readable body font.
     pub const fn font_commentary(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Soft, Locale::En) => TextStyle::new(19.5, 400.0)
@@ -2094,47 +2106,41 @@ impl Theme {
             (StyleKind::Soft, Locale::Zh) => {
                 TextStyle::new(16.5, 400.0).family(FAMILY_SANS).lh(26.4)
             }
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0)
-                .family(FAMILY_PIXELIFY)
-                .features("'liga' 0, 'clig' 0, 'dlig' 0"),
-            (StyleKind::Pixel, Locale::Zh) => TextStyle::new(14.0, 400.0).family(FAMILY_SANS),
+            (StyleKind::Pixel, _) => TextStyle::new(16.0, 400.0).family(FAMILY_SANS).lh(25.5),
         }
     }
 
-    /// Small uppercase eyebrow / weather tile label typography.
-    pub const fn font_eyebrow(&self, locale: Locale) -> TextStyle {
-        match (self.style, locale) {
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN),
-            (StyleKind::Pixel, Locale::Zh) => {
-                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
-            }
-            (StyleKind::Soft, _) => TextStyle::new(12.5, 600.0).family(FAMILY_SANS),
-        }
+    /// Small eyebrow / weather tile label typography, readable sans in both styles.
+    pub const fn font_eyebrow(&self, _locale: Locale) -> TextStyle {
+        TextStyle::new(12.5, 600.0).family(FAMILY_SANS)
     }
 
-    /// Editorial subtitle typography (`Lora` italic on Soft EN, crisp Pixel/Sans otherwise).
+    /// Dense utility metadata such as chart ticks, times and counts, always in the body font so
+    /// digits stay unmistakable in Pixel mode.
+    pub const fn font_meta(&self) -> TextStyle {
+        TextStyle::new(12.5, 600.0).family(FAMILY_SANS)
+    }
+
+    /// Editorial subtitle typography (`Lora` italic on Soft EN, readable sans otherwise).
     pub const fn font_subtitle(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Soft, Locale::En) => TextStyle::new(17.5, 400.0)
                 .italic()
                 .family(FAMILY_LORA)
                 .lh(26.25),
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(11.5, 400.0).family(FAMILY_SILKSCREEN),
-            (StyleKind::Pixel, Locale::Zh) => {
-                TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
-            }
+            (StyleKind::Pixel, _) => TextStyle::new(14.0, 500.0).family(FAMILY_SANS).lh(21.0),
             (StyleKind::Soft, Locale::Zh) => {
                 TextStyle::new(15.5, 400.0).family(FAMILY_SANS).lh(23.25)
             }
         }
     }
 
-    /// Interactive button / segmented tab label typography (`Silkscreen` in Pixel EN and mixed
-    /// `Silkscreen + Fusion Pixel` in Pixel `zh-CN`).
+    /// Interactive button / segmented tab label typography (`Jersey 10` in Pixel EN and `Fusion
+    /// Pixel` in Pixel `zh-CN`).
     pub const fn font_button(&self, locale: Locale, compact: bool) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Pixel, Locale::En) => {
-                TextStyle::new(if compact { 10.5 } else { 11.5 }, 400.0).family(FAMILY_SILKSCREEN)
+                TextStyle::new(if compact { 18.0 } else { 20.0 }, 400.0).family(FAMILY_JERSEY10)
             }
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
@@ -2148,7 +2154,7 @@ impl Theme {
     /// Consistent upright UI label typography for nav pills, section chips, and control labels.
     pub const fn font_label(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN),
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(18.0, 400.0).family(FAMILY_JERSEY10),
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
@@ -2156,15 +2162,10 @@ impl Theme {
         }
     }
 
-    /// Headline typography for News & Schedule event cards (`18px` / `~1.42` in Soft matching
-    /// `v0.22`'s `.news-copy h4` and `.event-copy h4`, crisp `Silkscreen` in Pixel mode).
+    /// Headline typography for News & Schedule event cards (`18px` / `~1.42`, matching `v0.22`'s
+    /// `.news-copy h4` and `.event-copy h4`). Titles carry times and names, so Pixel keeps the sans.
     pub const fn font_card_title(&self) -> TextStyle {
-        match self.style {
-            StyleKind::Soft => TextStyle::new(18.0, 600.0).family(FAMILY_SANS).lh(25.5),
-            StyleKind::Pixel => TextStyle::new(14.0, 400.0)
-                .family(FAMILY_SILKSCREEN)
-                .lh(20.0),
-        }
+        TextStyle::new(18.0, 600.0).family(FAMILY_SANS).lh(25.5)
     }
 
     /// Readable body copy (always smooth sans for sustained reading comfort).
@@ -2182,11 +2183,11 @@ impl Theme {
         TextStyle::new(14.0, 500.0).family(FAMILY_SANS).lh(21.0)
     }
 
-    /// Compact pill / badge / numeric count text (`Silkscreen` in Pixel EN & mixed `Silkscreen +
-    /// Fusion Pixel` in Pixel `zh-CN` for crystal-clear `0123456789` numerals).
+    /// Compact pill / badge / numeric count text (`Jersey 10` in Pixel EN & `Fusion Pixel`
+    /// with sans numerals in Pixel `zh-CN`).
     pub const fn font_badge(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Pixel, Locale::En) => TextStyle::new(10.5, 400.0).family(FAMILY_SILKSCREEN),
+            (StyleKind::Pixel, Locale::En) => TextStyle::new(16.0, 400.0).family(FAMILY_JERSEY10),
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }

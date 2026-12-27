@@ -4,15 +4,15 @@
 //! cute `GenIcon::ActivityDesk` header, showing `/api/activity` items and `/api/queue` positions
 //! with jump & refresh actions.
 
-use gm_core::appearance::Locale;
-use gm_ui::assets::{self, AssetRegistry, GenIcon};
-use gm_ui::theme::Theme;
+use gm_core::appearance::{EditionKind, Locale};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
+use gm_ui::theme::{StyleKind, Theme};
 use gm_ui::widgets::{
     ButtonKind, DrawerSheet, EmptyState, LoadingSkeleton, SurfaceCard, TactileButton,
-    ThemedScrollPane,
+    ThemedScrollPane, attach_flat_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, Shape, canvas_with, col, el, row, spacer, text};
 
 use crate::state::{AppCommand, GoodMorningAppState};
 use crate::tr_or;
@@ -113,25 +113,15 @@ pub fn activity_drawer(
             } else {
                 theme.muted
             };
-            let state_font = if is_waiting || is_alert {
-                theme.font_body_strong()
-            } else {
-                theme.font_caption()
-            };
             let url = item.url.clone();
             let url_a = url.clone();
             let row_label = format!("{mode_lbl} · {state_lbl}");
 
-            let row_btn = el()
+            let row_btn = activity_card_frame(theme)
                 .key(format!("activity-open-{idx}"))
                 .role("button")
                 .label(row_label.clone())
                 .focusable(true)
-                .w_full()
-                .min_w(0.0)
-                .min_h(44.0)
-                .px(6.0)
-                .py(10.0)
                 .hit()
                 .cursor(Cursor::Pointer)
                 .hover_brightness(1.04)
@@ -148,29 +138,16 @@ pub fn activity_drawer(
                         }
                     },
                 )
-                .child(
-                    row()
-                        .key(format!("activity-item-{idx}"))
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .gap(8.0)
-                        .child(
-                            text(mode_lbl)
-                                .font(theme.font_body_strong())
-                                .color(theme.ink),
-                        )
-                        .child(text("·").font(theme.font_caption()).color(theme.muted))
-                        .child(
-                            text(state_lbl)
-                                .font(state_font)
-                                .color(state_color)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .wrap(),
-                        )
-                        .child(text(chevron).font(theme.font_body()).color(theme.muted)),
-                );
+                .child(activity_card_row(
+                    format!("activity-item-{idx}"),
+                    activity_mode_icon(&item.mode, assets),
+                    mode_lbl,
+                    activity_state_icon(&item.state, state_color, theme.is_pixel()),
+                    state_lbl,
+                    state_color,
+                    chevron,
+                    theme,
+                ));
             list_col = list_col.child(row_btn);
         }
 
@@ -178,7 +155,7 @@ pub fn activity_drawer(
         if !state.activity.queue.is_empty() {
             list_col = list_col.child(
                 el().pt(10.0).pb(4.0).px(6.0).child(
-                    text(tr_or(locale, "QUEUED", "排队中"))
+                    text(tr_or(locale, "Waiting in line", "排队中"))
                         .font(theme.font_eyebrow(ui_locale))
                         .color(theme.muted),
                 ),
@@ -190,25 +167,26 @@ pub fn activity_drawer(
                     Locale::ZhCn => format!("第 {} 位", q.position),
                 }];
                 if let Some(d) = q.date.as_deref() {
-                    meta.push(d.to_string());
+                    meta.push(short_date(d, locale));
                 }
-                if let Some(ed) = q.edition {
-                    meta.push(ed.label().to_string());
+                // The row title already names the edition for briefings.
+                if let Some(ed) = q.edition
+                    && !matches!(q.work.as_str(), "gm" | "gn")
+                {
+                    meta.push(match ed {
+                        EditionKind::Gm => tr_or(locale, "Morning", "早报"),
+                        EditionKind::Gn => tr_or(locale, "Evening", "晚报"),
+                    });
                 }
                 let meta_str = meta.join(" · ");
                 let q_owned = q.clone();
                 let q_a = q.clone();
 
-                let q_btn = el()
+                let q_btn = activity_card_frame(theme)
                     .key(format!("queue-open-{idx}"))
                     .role("button")
                     .label(format!("{work_lbl} · {meta_str}"))
                     .focusable(true)
-                    .w_full()
-                    .min_w(0.0)
-                    .min_h(44.0)
-                    .px(6.0)
-                    .py(10.0)
                     .hit()
                     .cursor(Cursor::Pointer)
                     .hover_brightness(1.04)
@@ -225,31 +203,16 @@ pub fn activity_drawer(
                             }
                         },
                     )
-                    .child(
-                        row()
-                            .key(format!("queue-item-{idx}"))
-                            .w_full()
-                            .min_w(0.0)
-                            .items_center()
-                            .gap(8.0)
-                            .child(
-                                col()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .gap(2.0)
-                                    .child(
-                                        text(work_lbl)
-                                            .font(theme.font_body_strong())
-                                            .color(theme.ink),
-                                    )
-                                    .child(
-                                        text(meta_str)
-                                            .font(theme.font_caption())
-                                            .color(theme.muted),
-                                    ),
-                            )
-                            .child(text(chevron).font(theme.font_body()).color(theme.muted)),
-                    );
+                    .child(activity_card_row(
+                        format!("queue-item-{idx}"),
+                        activity_mode_icon(&q.work, assets),
+                        work_lbl,
+                        activity_state_icon("queued", theme.muted, theme.is_pixel()),
+                        meta_str,
+                        theme.muted,
+                        chevron,
+                        theme,
+                    ));
                 list_col = list_col.child(q_btn);
             }
         }
@@ -303,6 +266,142 @@ pub fn activity_drawer(
         .focus_return(focus_return)
         .reduced_motion(reduced_motion)
         .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)
+}
+
+/// Bordered card shared by running and queued rows.
+fn activity_card_frame(theme: &Theme) -> El {
+    let card = el().w_full().min_w(0.0).min_h(52.0);
+    match theme.style {
+        StyleKind::Soft => card
+            .px(12.0)
+            .py(9.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(12.0),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            card.px(12.0 + theme.pixel_unit).py(8.0 + theme.pixel_unit),
+            theme.field,
+            theme.outline,
+            theme.pixel_unit,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activity_card_row(
+    key: String,
+    icon: Option<El>,
+    title: String,
+    state_icon: El,
+    detail: String,
+    detail_color: Color,
+    chevron: &str,
+    theme: &Theme,
+) -> El {
+    let mut r = row().key(key).w_full().min_w(0.0).items_center().gap(12.0);
+    if let Some(icon) = icon {
+        r = r.child(icon.shrink_by(0.0));
+    }
+    r.child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(
+                text(title)
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(5.0)
+                    .child(state_icon.shrink_by(0.0))
+                    .child(
+                        text(detail)
+                            .font(theme.font_meta())
+                            .color(detail_color)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            ),
+    )
+    .child(
+        text(chevron)
+            .font(theme.font_body())
+            .color(theme.muted)
+            .shrink_by(0.0),
+    )
+}
+
+/// `2026-10-13` as `Oct 13` / `10月13日`; anything else is shown unchanged.
+fn short_date(iso: &str, locale: Locale) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut parts = iso.splitn(3, '-').skip(1).map(str::parse::<usize>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(m @ 1..=12)), Some(Ok(d))) => match locale {
+            Locale::En => format!("{} {d}", MONTHS[m - 1]),
+            Locale::ZhCn => format!("{m}月{d}日"),
+        },
+        _ => iso.to_string(),
+    }
+}
+
+fn activity_mode_icon(mode: &str, assets: Option<&AssetRegistry>) -> Option<El> {
+    let icon = match mode {
+        "gm" => DeskIcon::Morning,
+        "gn" => DeskIcon::Evening,
+        "todo" => DeskIcon::Done,
+        "eureka" => DeskIcon::Idea,
+        _ => DeskIcon::Secretary,
+    };
+    assets.map(|r| assets::desk_icon_el(r, icon, 24.0))
+}
+
+/// Status glyph beside the status words: three dots while working, a speech bubble when the
+/// secretary needs an answer, a clock in the queue and an exclamation mark for trouble.
+fn activity_state_icon(state: &str, color: Color, is_pixel: bool) -> El {
+    enum Glyph {
+        Dots,
+        Bubble,
+        Clock,
+        Alert,
+    }
+    let glyph = match state {
+        "waiting" => Glyph::Bubble,
+        "queued" => Glyph::Clock,
+        "uncertain" | "unavailable" => Glyph::Alert,
+        _ => Glyph::Dots,
+    };
+    let r = if is_pixel { 0.0 } else { 1.0 };
+    canvas_with(move |_, _| {
+        let s = Shape::with_capacity(6).view_box(12.0, 12.0);
+        match glyph {
+            Glyph::Dots => [1.0, 5.0, 9.0]
+                .into_iter()
+                .fold(s, |s, x| s.rounded_rect([x, 5.0, 2.0, 2.0], r, color)),
+            Glyph::Bubble => s
+                .rounded_rect([1.0, 2.0, 10.0, 7.0], r * 2.0, color)
+                .rect([3.0, 9.0, 2.0, 2.0], color),
+            Glyph::Clock => s
+                .rounded_rect([1.0, 1.0, 10.0, 10.0], r * 5.0, color.alpha(0.28))
+                .rect([5.0, 3.0, 1.5, 4.0], color)
+                .rect([5.0, 5.5, 4.0, 1.5], color),
+            Glyph::Alert => s.rounded_rect([5.0, 1.0, 2.0, 7.0], r, color).rounded_rect(
+                [5.0, 9.0, 2.0, 2.0],
+                r,
+                color,
+            ),
+        }
+    })
+    .a11y_hidden()
+    .size(12.0, 12.0)
 }
 
 fn activity_mode_label(mode: &str, locale: Locale) -> String {

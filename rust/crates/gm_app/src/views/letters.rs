@@ -49,21 +49,15 @@ pub fn letters_view(
 
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Letters)));
 
-    let mut page = col()
-        .key("letters-page")
+    // Archive (280) + gap (24) + reading column (720), centered as one spread.
+    let mut spread = col()
+        .key("letters-spread")
         .w_full()
-        .max_w(1360.0)
+        .max_w(1024.0)
         .min_w(0.0)
-        .px(pad_x)
-        .pt(if is_desktop { 16.0 } else { 10.0 })
-        .gap(if is_desktop { 22.0 } else { 14.0 })
-        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
-            if !s.record_letters_layout(None, Some(rect[3]), show_qc_pill) {
-                tx.live_only();
-            }
-        });
+        .gap(if is_desktop { 22.0 } else { 14.0 });
 
-    page = page.child(scenic_header_panel(
+    spread = spread.child(scenic_header_panel(
         "letters-header-backing",
         theme,
         if is_desktop { 10.0 } else { 8.0 },
@@ -80,7 +74,7 @@ pub fn letters_view(
     ));
 
     if let Some(err) = state.letters.error.as_deref() {
-        page = page.child(
+        spread = spread.child(
             SurfaceCard::new(theme)
                 .key("letters-error-card")
                 .accent_bar(theme.danger)
@@ -122,7 +116,7 @@ pub fn letters_view(
     }
 
     if state.letters.loading && state.letters.data.is_none() {
-        page = page.child(
+        spread = spread.child(
             SurfaceCard::new(theme)
                 .key("letters-loading")
                 .padding(if is_desktop { 26.0 } else { 20.0 })
@@ -130,7 +124,7 @@ pub fn letters_view(
         );
     } else if let Some(data) = state.letters.data.as_ref() {
         if !data.enabled {
-            page = page.child(
+            spread = spread.child(
                 EmptyState::new(
                     "letters-disabled",
                     &tr_or(locale, "Weekly letters are turned off", "每周来信尚未开启"),
@@ -160,7 +154,7 @@ pub fn letters_view(
                 ),
             );
         } else if data.weeks.is_empty() && data.letter.is_none() {
-            page = page.child(
+            spread = spread.child(
                 EmptyState::new(
                     "letters-empty",
                     &tr_or(locale, "Your first letter is on its way", "第一封来信正在准备中"),
@@ -214,7 +208,7 @@ pub fn letters_view(
             };
 
             if is_desktop && !data.weeks.is_empty() {
-                page = page.child(
+                spread = spread.child(
                     row()
                         .key("letters-desktop-split")
                         .w_full()
@@ -230,7 +224,7 @@ pub fn letters_view(
                                     "letters-archive-heading-backing",
                                     theme,
                                     8.0,
-                                    text(tr_or(locale, "ARCHIVE", "往期来信"))
+                                    text(tr_or(locale, "Past letters", "往期来信"))
                                         .font(theme.font_eyebrow(ui_locale))
                                         .color(theme.muted),
                                 ))
@@ -247,9 +241,9 @@ pub fn letters_view(
                 );
             } else {
                 if !data.weeks.is_empty() {
-                    page = page.child(selector);
+                    spread = spread.child(selector);
                 }
-                page = page.child(
+                spread = spread.child(
                     col()
                         .key("letters-reader-pane")
                         .w_full()
@@ -260,7 +254,7 @@ pub fn letters_view(
             }
         }
     } else {
-        page = page.child(
+        spread = spread.child(
             EmptyState::new(
                 "letters-unloaded",
                 &tr_or(locale, "Weekly letters", "每周来信"),
@@ -291,6 +285,21 @@ pub fn letters_view(
             ),
         );
     }
+
+    let page = col()
+        .key("letters-page")
+        .w_full()
+        .max_w(1360.0)
+        .min_w(0.0)
+        .px(pad_x)
+        .items_center()
+        .pt(if is_desktop { 16.0 } else { 10.0 })
+        .on_layout_tx(move |s: &mut GoodMorningAppState, rect, tx| {
+            if !s.record_letters_layout(None, Some(rect[3]), show_qc_pill) {
+                tx.live_only();
+            }
+        })
+        .child(spread);
 
     let centered = col()
         .key("letters-center")
@@ -523,7 +532,38 @@ fn render_letter_sheet(
     if show_range_in_sheet {
         masthead = masthead.child(text(range).font(theme.font_caption()).color(theme.muted));
     }
-    body = body.child(masthead);
+    let mut masthead_row = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(12.0)
+        .child(masthead.grow(1.0).min_w(0.0));
+    if let Some(reg) = assets {
+        // Postage-stamp corner, like the top of a real letter.
+        let stamp = el()
+            .a11y_hidden()
+            .shrink_by(0.0)
+            .size(
+                if is_desktop { 52.0 } else { 42.0 },
+                if is_desktop { 58.0 } else { 46.0 },
+            )
+            .center();
+        let stamp = match theme.style {
+            StyleKind::Soft => stamp
+                .fill(theme.accent_wash)
+                .border(1.5, theme.tint_line(theme.accent))
+                .radius(6.0),
+            StyleKind::Pixel => {
+                attach_flat_notched_frame(stamp, theme.accent_wash, theme.outline, theme.pixel_unit)
+            }
+        };
+        masthead_row = masthead_row.child(stamp.child(assets::desk_icon_el(
+            reg,
+            DeskIcon::Letters,
+            if is_desktop { 30.0 } else { 24.0 },
+        )));
+    }
+    body = body.child(masthead_row);
 
     // Aria portrait + tailed speech bubble for the opening note
     if !letter.opening.trim().is_empty() {
@@ -561,19 +601,12 @@ fn render_letter_sheet(
         body = body.child(opening_row);
     }
 
-    // One cozy icon summary line (`5 finished · 2 habits · 2 ideas`) replacing 3 boxed stat tiles
+    // Three equal chips: what got finished, the habits kept, the ideas noted.
     let mut counts_line = row()
         .key("letter-counts-row")
         .w_full()
         .min_w(0.0)
-        .flex_wrap()
-        .items_center()
-        .gap(14.0)
-        .px(16.0)
-        .py(12.0)
-        .fill(theme.wash)
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 12.0 });
+        .gap(if is_desktop { 10.0 } else { 6.0 });
     let count_items: [(DeskIcon, String); 3] = [
         (
             DeskIcon::Done,
@@ -603,17 +636,38 @@ fn render_letter_sheet(
             },
         ),
     ];
-    for (idx, (icon_kind, label)) in count_items.into_iter().enumerate() {
-        if idx > 0 {
-            counts_line =
-                counts_line.child(text("·").font(theme.font_caption()).color(theme.muted));
-        }
-        let mut item = row().items_center().gap(5.0);
+    for (icon_kind, label) in count_items {
+        let chip = row()
+            .w(0.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .justify_center()
+            .gap(5.0)
+            .px(4.0 + theme.pixel_unit)
+            .py(8.0 + theme.pixel_unit);
+        let mut chip = match theme.style {
+            StyleKind::Soft => chip.fill(theme.wash).border(1.0, theme.line).radius(12.0),
+            StyleKind::Pixel => {
+                attach_flat_notched_frame(chip, theme.wash, theme.line, theme.pixel_unit)
+            }
+        };
         if let Some(reg) = assets {
-            item = item.child(assets::desk_icon_el(reg, icon_kind, 15.0));
+            chip = chip.child(assets::desk_icon_el(reg, icon_kind, 15.0).shrink_by(0.0));
         }
-        item = item.child(text(label).font(theme.font_body_strong()).color(theme.ink));
-        counts_line = counts_line.child(item);
+        counts_line = counts_line.child(
+            chip.child(
+                text(label)
+                    .font(if is_desktop {
+                        theme.font_body_strong()
+                    } else {
+                        theme.font_meta()
+                    })
+                    .color(theme.ink)
+                    .min_w(0.0)
+                    .wrap(),
+            ),
+        );
     }
     body = body.child(counts_line);
 
@@ -800,12 +854,10 @@ fn render_letter_sheet(
         tr_or(locale, "Your secretary", "你的私人秘书")
     };
 
-    let sig_row = col()
-        .key("letter-signature")
-        .w_full()
+    let sig_text = col()
+        .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .pt(12.0)
         .child(
             text(&letter.signoff)
                 .font(theme.font_commentary(ui_locale))
@@ -817,8 +869,25 @@ fn render_letter_sheet(
                 .font(theme.font_caption())
                 .color(theme.muted),
         );
-
-    body = body.child(sig_row);
+    let mut sig_row = row()
+        .key("letter-signature")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(12.0)
+        .pt(8.0);
+    // The opening bubble already shows the portrait; sign with it only when there is no opening.
+    if let Some(reg) = assets
+        && letter.opening.trim().is_empty()
+    {
+        sig_row = sig_row.child(
+            PortraitAvatar::new(reg, state.secretary_avatar(), 40.0, theme)
+                .custom_image(state.active_custom_avatar_profile())
+                .ring(theme.line)
+                .build(),
+        );
+    }
+    body = body.child(sig_row.child(sig_text));
 
     SurfaceCard::new(theme)
         .key("weekly-letter-card")

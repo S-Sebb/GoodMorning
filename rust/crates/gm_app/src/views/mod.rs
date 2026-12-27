@@ -13,3 +13,11 @@ pub use letters::letters_view;
 pub use location::location_modal;
 pub use patch_notes::patch_notes_modal;
 pub use settings::settings_modal;
+
+/// Lets a time zone such as `America/Argentina/Comodoro_Rivadavia` wrap at its separators on
+/// narrow cards, and keeps `UTC-03:00` in one piece.
+pub(crate) fn wrappable_zone(zone: &str) -> String {
+    zone.replace('/', "/\u{200b}")
+        .replace('_', "_\u{200b}")
+        .replace("UTC-", "UTC\u{2212}")
+}

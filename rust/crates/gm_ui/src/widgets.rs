@@ -1856,9 +1856,11 @@ impl<'a> ToastBanner<'a> {
             content = content.child(
                 TactileButton::new(&dismiss_key, "×", t, self.locale)
                     .a11y_label(lbl)
-                    .kind(ButtonKind::Ghost)
+                    .kind(ButtonKind::Compact)
                     .reduced_motion(self.reduced_motion)
-                    .build(cb),
+                    .build(cb)
+                    .min_w(32.0)
+                    .shrink_by(0.0),
             );
         }
 
@@ -2274,6 +2276,7 @@ impl<'a> EmptyState<'a> {
                 text(self.description)
                     .font(t.font_body())
                     .color(t.muted)
+                    .align(rune::Align::Center)
                     .wrap(),
             );
         if let Some(act) = action {
@@ -3706,6 +3709,7 @@ pub struct SpeechBubbleCard<'a> {
     pub pointer_x: f32,
     pub pointer_y: f32,
     pub padding: f32,
+    pub hug: bool,
     pub theme: &'a Theme,
 }
 
@@ -3717,6 +3721,7 @@ impl<'a> SpeechBubbleCard<'a> {
             pointer_x: 44.0,
             pointer_y: 16.0,
             padding: 14.0,
+            hug: false,
             theme,
         }
     }
@@ -3749,9 +3754,35 @@ impl<'a> SpeechBubbleCard<'a> {
         self
     }
 
+    /// Sizes the bubble to its text (up to the parent's width) instead of filling the row.
+    pub fn hug(mut self, hug: bool) -> Self {
+        self.hug = hug;
+        self
+    }
+
     pub fn build(self, content: El) -> El {
+        if self.hug {
+            return row().w_full().min_w(0.0).child(
+                self.build_card(content.min_w(0.0).shrink())
+                    .min_w(0.0)
+                    .shrink(),
+            );
+        }
+        self.build_card(content).w_full()
+    }
+
+    fn build_card(self, content: El) -> El {
         let t = *self.theme;
         let fill = t.surface;
+        let hug = self.hug;
+        let body_base = move || {
+            let body = el().key("speech-body");
+            if hug {
+                body.min_w(0.0).shrink()
+            } else {
+                body.w_full()
+            }
+        };
         let line_c = if t.is_pixel() { t.outline } else { t.line };
         let px = t.pixel_unit.max(2.0);
 
@@ -3761,9 +3792,7 @@ impl<'a> SpeechBubbleCard<'a> {
                     let tail_w: f32 = 8.0;
                     let bw: f32 = 1.0;
                     let tail_top = self.pointer_y.max(10.0);
-                    let body_card = el()
-                        .key("speech-body")
-                        .w_full()
+                    let body_card = body_base()
                         .min_w(0.0)
                         .padding(self.padding)
                         .fill(fill)
@@ -3793,12 +3822,7 @@ impl<'a> SpeechBubbleCard<'a> {
                     .pin(Some(0.0), Some(tail_top), None, None)
                     .size(canvas_w, 16.0);
 
-                    let mut wrap = el()
-                        .w_full()
-                        .min_w(0.0)
-                        .pl(tail_w)
-                        .child(body_card)
-                        .child(tail);
+                    let mut wrap = el().min_w(0.0).pl(tail_w).child(body_card).child(tail);
                     if let Some(k) = self.key {
                         wrap = wrap.key(k);
                     }
@@ -3809,10 +3833,7 @@ impl<'a> SpeechBubbleCard<'a> {
                     let tail_w = steps * px;
                     let tail_top = self.pointer_y.max(5.0 * px);
                     let body_card = attach_notched_frame(
-                        el().key("speech-body")
-                            .w_full()
-                            .min_w(0.0)
-                            .padding(self.padding + t.pixel_unit),
+                        body_base().min_w(0.0).padding(self.padding + t.pixel_unit),
                         fill,
                         t.bevel_high,
                         t.bevel_low,
@@ -3854,12 +3875,7 @@ impl<'a> SpeechBubbleCard<'a> {
                     .pin(Some(0.0), Some(tail_top), None, None)
                     .size(canvas_w, canvas_h);
 
-                    let mut wrap = el()
-                        .w_full()
-                        .min_w(0.0)
-                        .pl(tail_w)
-                        .child(body_card)
-                        .child(tail);
+                    let mut wrap = el().min_w(0.0).pl(tail_w).child(body_card).child(tail);
                     if let Some(k) = self.key {
                         wrap = wrap.key(k);
                     }
@@ -3870,9 +3886,7 @@ impl<'a> SpeechBubbleCard<'a> {
 
         let ptr_x = self.pointer_x.max(16.0);
         let body_card = match t.style {
-            StyleKind::Soft => el()
-                .key("speech-body")
-                .w_full()
+            StyleKind::Soft => body_base()
                 .padding(self.padding)
                 .fill(fill)
                 .border(1.0, line_c)
@@ -3880,9 +3894,7 @@ impl<'a> SpeechBubbleCard<'a> {
                 .box_shadow(t.card_shadow())
                 .child(content),
             StyleKind::Pixel => attach_notched_frame(
-                el().key("speech-body")
-                    .w_full()
-                    .padding(self.padding + t.pixel_unit),
+                body_base().padding(self.padding + t.pixel_unit),
                 fill,
                 t.bevel_high,
                 t.bevel_low,
@@ -3928,7 +3940,6 @@ impl<'a> SpeechBubbleCard<'a> {
         .h(14.0);
 
         let mut wrap = col()
-            .w_full()
             .pt(if t.is_pixel() { 8.0 } else { 9.0 })
             .child(body_card)
             .child(pointer);
@@ -4121,8 +4132,8 @@ pub fn portrait_avatar(
     PortraitAvatar::new(assets, avatar, size, theme).build()
 }
 
-/// GoodMorning's signature floating bottom-right `"Ask Aria"` pill (or compact circular orb on
-/// phone/narrow widths) featuring the cute smiling circular portrait + warm elevation.
+/// GoodMorning's signature floating bottom-right `"Ask Aria"` portrait button. It stays a compact
+/// orb so it never covers content; desktop reveals its label beside it on hover or focus.
 pub struct QuickChatPill<'a> {
     pub key: &'a str,
     pub assets: &'a AssetRegistry,
@@ -4164,8 +4175,8 @@ impl<'a> QuickChatPill<'a> {
         self
     }
 
-    /// Renders as a compact circular avatar-only orb (ideal for `< 840pt` phones) while keeping
-    /// the full accessible `label` in Rune's `[data-rune-a11y]` tree.
+    /// Drops the hover label for touch layouts. The full accessible `label` always stays in Rune's
+    /// `[data-rune-a11y]` tree.
     pub fn compact_orb(mut self, compact: bool) -> Self {
         self.compact_orb = compact;
         self
@@ -4183,55 +4194,51 @@ impl<'a> QuickChatPill<'a> {
 
     pub fn build<S: 'static>(self, on_click: impl Fn(&mut S) + Clone + 'static) -> El {
         let t = self.theme;
-        let avatar_sz = if self.compact_orb { 42.0 } else { 34.0 };
+        let avatar_sz = 42.0;
         let avatar_el = PortraitAvatar::new(self.assets, self.avatar, avatar_sz, t)
             .custom_image(self.custom_image)
             .build()
             .a11y_hidden();
 
-        let content = if self.compact_orb {
-            let mut slot = el()
-                .key("qc-pill-inner")
-                .size(avatar_sz, avatar_sz)
-                .center()
-                .child(avatar_el);
-            if self.unread {
-                slot = slot.child(
-                    el().key("qc-unread-dot")
-                        .a11y_hidden()
-                        .size(10.0, 10.0)
-                        .fill(t.warm)
-                        .border(2.0, t.surface_elevated)
-                        .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-                        .pin(None, Some(-1.0), Some(-1.0), None),
-                );
-            }
-            slot
-        } else {
-            let mut r = row()
-                .key("qc-pill-inner")
-                .items_center()
-                .gap(9.0)
-                .pl(6.0)
-                .pr(16.0)
-                .py(6.0)
-                .child(avatar_el)
-                .child(
-                    text(self.label)
-                        .font(t.font_button(self.locale, true))
-                        .color(t.ink),
-                );
-            if self.unread {
-                r = r.child(
-                    el().key("qc-unread-dot")
-                        .a11y_hidden()
-                        .size(8.0, 8.0)
-                        .fill(t.warm)
-                        .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
-                );
-            }
-            r
-        };
+        let mut content = el()
+            .key("qc-pill-inner")
+            .size(avatar_sz, avatar_sz)
+            .center()
+            .child(avatar_el);
+        if self.unread {
+            content = content.child(
+                el().key("qc-unread-dot")
+                    .a11y_hidden()
+                    .size(10.0, 10.0)
+                    .fill(t.warm)
+                    .border(2.0, t.surface_elevated)
+                    .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+                    .pin(None, Some(-1.0), Some(-1.0), None),
+            );
+        }
+        // Desktop names the button on hover or focus, floated beside it so nothing moves.
+        let hover_label = (!self.compact_orb).then(|| {
+            let bubble = el()
+                .key("qc-hover-label")
+                .a11y_hidden()
+                .pin(None, Some(9.0), Some(60.0), None)
+                .h(34.0)
+                .px(14.0)
+                .center();
+            let bubble = if t.is_pixel() {
+                attach_flat_notched_frame(bubble, t.surface_elevated, t.outline, t.pixel_unit)
+            } else {
+                bubble
+                    .fill(t.surface_elevated)
+                    .border(1.0, t.line_strong())
+                    .radius(999.0)
+            };
+            bubble.group_opacity(0.0, 1.0).child(
+                text(self.label)
+                    .font(t.font_button(self.locale, true))
+                    .color(t.ink),
+            )
+        });
 
         let mut base = el()
             .key(self.key)
@@ -4244,11 +4251,10 @@ impl<'a> QuickChatPill<'a> {
             .hover_brightness(1.04)
             .press_brightness(0.95)
             .focus_ring(2.0, 2.0, t.focus_ring);
-        base = if self.compact_orb {
-            base.size(52.0, 52.0)
-        } else {
-            base.min_h(46.0)
-        };
+        base = base.size(52.0, 52.0);
+        if hover_label.is_some() {
+            base = base.hover_group();
+        }
 
         let mut pill = match t.style {
             StyleKind::Soft => base
@@ -4281,7 +4287,11 @@ impl<'a> QuickChatPill<'a> {
 
         // Omit `.on_a11y_action` so Rune's web a11y mirror emits a native `<button>` wired directly
         // to `on_press` in `[data-rune-a11y]`.
-        pill.on_press(move |s: &mut S| on_click(s)).child(content)
+        let pill = pill.on_press(move |s: &mut S| on_click(s)).child(content);
+        match hover_label {
+            Some(label) => pill.child(label),
+            None => pill,
+        }
     }
 }
 
