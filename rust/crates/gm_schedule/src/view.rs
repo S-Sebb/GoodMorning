@@ -130,7 +130,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
         172.0
     } else if has_toast {
         112.0
-    } else if state.needs_extra_clearance() {
+    } else if state.needs_extra_clearance_for(show_quick_chat_pill) {
         if show_quick_chat_pill { 108.0 } else { 48.0 }
     } else {
         24.0

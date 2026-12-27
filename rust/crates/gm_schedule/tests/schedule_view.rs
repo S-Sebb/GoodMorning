@@ -737,7 +737,54 @@ fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masth
     week.days[4]
         .events
         .push(sample_ev("e5", "Tea with Sam", "15:00", "Garden café", "next"));
+    let sample_task = |id: &str, title: &str, done: bool| gm_core::schedule::ScheduleTask {
+        id: id.to_string(),
+        task_id: Some(id.to_string()),
+        revision: Some(1),
+        title: title.to_string(),
+        status: if done { "done" } else { "open" }.to_string(),
+        done,
+        tickable: true,
+        kind: "todo".to_string(),
+        icon: "project".to_string(),
+        icon_hint: String::new(),
+        category: Some("day".to_string()),
+        section: "flexible".to_string(),
+        optional: false,
+        project: String::new(),
+        cadence: String::new(),
+        time_of_day: String::new(),
+        time_label: String::new(),
+        timezone: Some("Europe/London".to_string()),
+        when: None,
+        trigger_label: String::new(),
+        due_date: None,
+        due_at: None,
+        due_soft: false,
+        due_label: String::new(),
+        marker: None,
+        closed: false,
+        detail: String::new(),
+        report_detail: String::new(),
+    };
+    week.days[0]
+        .tasks
+        .push(sample_task("t1", "Review the outline", true));
+    week.days[1]
+        .tasks
+        .push(sample_task("t2", "Draft methods", false));
+    week.days[1]
+        .tasks
+        .push(sample_task("t3", "Take a short walk", false));
+    week.days[1]
+        .tasks
+        .push(sample_task("t4", "Pick up books", true));
+    week.days[5]
+        .tasks
+        .push(sample_task("t5", "Water plants", false));
     week.totals.events = 5;
+    week.totals.tasks = 5;
+    week.totals.done = 2;
 
     let mut state = ScheduleViewState::new(
         Some(week.clone()),
@@ -760,7 +807,26 @@ fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masth
         content[3],
         vp[3]
     );
-    assert!(!harness.state().schedule.needs_extra_clearance());
+    assert!(!harness.state().schedule.needs_extra_clearance_for(true));
+
+    // Toggling show_quick_chat_pill updates clearance immediately from stored metrics even without
+    // a new layout callback, and same-mode refresh preserves the measured corner rect.
+    let mut toggle_state = ScheduleViewState::new(
+        Some(week.clone()),
+        Locale::En,
+        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+    );
+    toggle_state.record_pane_rect([0.0, 0.0, 1280.0, 720.0], false);
+    toggle_state.record_page_rect([0.0, 0.0, 1280.0, 670.0], false);
+    toggle_state.record_corner_rect([1000.0, 0.0, 200.0, 660.0], false);
+    assert!(!toggle_state.needs_extra_clearance_for(false));
+    assert!(toggle_state.needs_extra_clearance_for(true));
+    toggle_state.set_schedule(week.clone());
+    assert!(
+        toggle_state.needs_extra_clearance_for(true),
+        "same-mode schedule refresh must preserve valid corner measurement"
+    );
+    assert!(!toggle_state.needs_extra_clearance_for(false));
 
     let bar_opacity = harness
         .presented("schedule-scroll-scrollbar-hit")
