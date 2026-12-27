@@ -34,7 +34,7 @@ use gm_core::secondary::{
     QueueItem, QueueStatusResponse,
 };
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
-use rune::{App, Ime, Key, TextEdit};
+use rune::{App, Ime, Key, TextEdit, TouchPhase};
 
 const BOOTSTRAP_GM_JSON: &str = include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json");
 const MORNING_EN_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_morning_en.json");
@@ -1069,4 +1069,180 @@ fn patch_notes_lazy_fetches_defers_mark_seen_until_loaded_and_caches_after_apply
     state.open_patch_notes();
     let cmds2 = state.drain_commands();
     assert!(!cmds2.contains(&AppCommand::FetchReleaseInfo));
+}
+
+#[test]
+fn route_switch_unmounts_outgoing_route_immediately_without_ghost_frame() {
+    let spec = build_app_spec(
+        "GoodMorning Motion Test",
+        (411.0, 914.0),
+        GoodMorningAppState::default,
+    );
+    let app = App::new(spec).init(|| {
+        let mut s = populated_state();
+        s.set_reduced_motion(false);
+        s
+    });
+    let mut harness = UiTestHarness::layout_only(
+        app,
+        HarnessConfig::default()
+            .size(411.0, 914.0)
+            .scale(2.625)
+            .reduced_motion(false),
+    );
+    harness.step_frames(3);
+    assert!(harness.presented("route-morning").is_some());
+
+    let transitions = [
+        (
+            "nav-evening",
+            AppRoute::Evening,
+            "route-morning",
+            "route-evening",
+        ),
+        (
+            "nav-schedule",
+            AppRoute::Schedule,
+            "route-evening",
+            "route-schedule",
+        ),
+        ("nav-chat", AppRoute::Chat, "route-schedule", "route-chat"),
+        (
+            "nav-morning",
+            AppRoute::Morning,
+            "route-chat",
+            "route-morning",
+        ),
+    ];
+
+    for (nav_btn, next_route, old_key, new_key) in transitions {
+        // Settle the current route completely before clicking the next tab, matching real user taps.
+        harness.step_frames(30);
+        harness.click_by_key(nav_btn);
+        assert_eq!(harness.state().route, next_route);
+        // `click_by_key` advances 1 frame (16.7ms): the outgoing route must already be unmounted
+        // with zero ghosting elements on top of the incoming route.
+        assert!(
+            harness.presented(old_key).is_none(),
+            "outgoing route {old_key:?} must unmount immediately with zero ghost frame when switching to {next_route:?} (got {:?})",
+            harness.presented(old_key)
+        );
+        let exiting_keys: Vec<_> = harness
+            .runtime()
+            .elements()
+            .into_iter()
+            .filter(|e| e.exiting)
+            .map(|e| e.key)
+            .collect();
+        assert!(
+            exiting_keys.is_empty(),
+            "switching to {next_route:?} must leave zero exiting ghost elements (got {exiting_keys:?})"
+        );
+        assert!(
+            harness.presented(new_key).is_some(),
+            "incoming route {new_key:?} must be mounted immediately"
+        );
+        // Settle the entrance tween and verify the incoming route lands flush at x = 0.0.
+        harness.step_frames(15);
+        let (settled_rect, settled_alpha) = harness
+            .presented(new_key)
+            .expect("settled incoming route presented");
+        assert!(
+            settled_rect[0].abs() < 0.5 && (settled_alpha - 1.0).abs() < 0.01,
+            "incoming route {new_key:?} must settle flush at x=0, alpha=1 (got rect={settled_rect:?}, alpha={settled_alpha})"
+        );
+    }
+}
+
+#[test]
+fn phone_morning_briefing_touch_swipe_scrolls_smoothly() {
+    let spec = build_app_spec(
+        "GoodMorning Touch Scroll Test",
+        (411.0, 914.0),
+        GoodMorningAppState::default,
+    );
+    let app = App::new(spec).init(|| {
+        let mut s = populated_state();
+        s.set_reduced_motion(false);
+        s
+    });
+    let mut harness = UiTestHarness::layout_only(
+        app,
+        HarnessConfig::default()
+            .size(411.0, 914.0)
+            .scale(2.625)
+            .reduced_motion(false),
+    );
+    harness.step_frames(3);
+
+    let before_anchor_y = harness
+        .presented("briefing-anchor-bar")
+        .expect("briefing-anchor-bar visible before swipe")
+        .0[1];
+
+    // Mirror `adb shell input swipe 540 1550 540 500 900` on 1080x2400 @ 420dpi (scale=2.625)
+    let x = 540.0 / 2.625;
+    let y0 = 1550.0 / 2.625;
+    let y1 = 500.0 / 2.625;
+    let steps = 18;
+    harness
+        .runtime_mut()
+        .touch(1, TouchPhase::Started, x, y0, 1.0);
+    harness.step_frames(1);
+    for i in 1..=steps {
+        let frac = i as f32 / steps as f32;
+        let y = y0 + (y1 - y0) * frac;
+        let t = 1.0 + 0.9 * f64::from(frac);
+        harness.runtime_mut().touch(1, TouchPhase::Moved, x, y, t);
+        harness.step_frames(1);
+    }
+    harness
+        .runtime_mut()
+        .touch(1, TouchPhase::Ended, x, y1, 1.92);
+    harness.step_frames(10);
+
+    let after_anchor_y = harness
+        .presented("briefing-anchor-bar")
+        .expect("briefing-anchor-bar tracked after swipe")
+        .0[1];
+    assert!(
+        after_anchor_y < before_anchor_y - 200.0,
+        "touch swipe must move content upward (before={before_anchor_y}, after={after_anchor_y})"
+    );
+    assert!(
+        harness.state().morning.reading_progress > 0.05,
+        "touch swipe on phone Morning Briefing must scroll briefing-scroll (got progress={})",
+        harness.state().morning.reading_progress
+    );
+
+    // Open Settings via touch tap, tap Pixel toggle via touch, and verify Escape/Back dismisses it!
+    let (sx, sy) = harness
+        .find_key("top-settings-btn")
+        .expect("top-settings-btn");
+    harness
+        .runtime_mut()
+        .touch(2, TouchPhase::Started, sx, sy, 3.0);
+    harness.step_frames(1);
+    harness
+        .runtime_mut()
+        .touch(2, TouchPhase::Ended, sx, sy, 3.05);
+    harness.step_frames(15);
+    assert_eq!(harness.state().overlay, ActiveOverlay::Settings);
+
+    let (px, py) = harness
+        .find_key("settings-style-control-1")
+        .expect("settings-style-control-1");
+    harness
+        .runtime_mut()
+        .touch(3, TouchPhase::Started, px, py, 4.0);
+    harness.step_frames(1);
+    harness
+        .runtime_mut()
+        .touch(3, TouchPhase::Ended, px, py, 4.05);
+    harness.step_frames(5);
+    assert_eq!(
+        harness.state().appearance.style,
+        StyleKind::Pixel,
+        "touch tap on Pixel segment in Settings modal must switch style to Pixel"
+    );
 }

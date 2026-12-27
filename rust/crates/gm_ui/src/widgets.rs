@@ -2726,6 +2726,8 @@ impl<'a> SceneBackdrop<'a> {
         let t = self.theme;
         let mut layer = el()
             .key("gm-scene-backdrop")
+            .instant_changes()
+            .motion(rune::Spring::NONE)
             .a11y_hidden()
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(t.canvas);

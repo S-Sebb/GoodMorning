@@ -61,6 +61,8 @@ pub fn android_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState
     let theme = state.resolved_theme();
 
     el().key("gm-android-safe-root")
+        .instant_changes()
+        .motion(rune::Spring::NONE)
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -78,7 +80,7 @@ pub fn android_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState
 /// Consumes Back to dismiss active overlays, Quick Chat, or inline About Me edits, or to return
 /// from a secondary route back to Morning Briefing. Returns `false` when at the root screen so
 /// `RuneActivity` moves the task to the background while preserving live app state.
-pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
@@ -95,6 +97,7 @@ pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, _tx: &mut 
         return true;
     }
     if !state.has_blocking_overlay() && state.route != AppRoute::Morning {
+        tx.color_motion(rune::Spring::NONE);
         state.navigate(AppRoute::Morning);
         return true;
     }
@@ -410,10 +413,38 @@ mod tests {
         state.open_settings();
         assert_eq!(state.overlay, ActiveOverlay::Settings);
 
-        let mut rt = Runtime::new(state, android_view, (411.0, 914.0), Env::new(false, 2.625));
-        rt.set_safe_area([36.0, 0.0, 24.0, 0.0]);
-        rt.set_keyboard_inset(280.0);
+        let mut rt = Runtime::new(
+            state,
+            android_view,
+            (411.43, 914.29),
+            Env::new(false, 2.625),
+        );
+        rt.set_safe_area([48.76, 0.0, 24.0, 0.0]);
+        rt.set_keyboard_inset(0.0);
         rt.frame(0.0);
+        rt.frame(0.5);
+
+        // Verify touch tap at Settings Pixel segment switches style even with non-zero safe_area.
+        let pixel_rect = rt
+            .presented("settings-style-control-1")
+            .expect("settings-style-control-1 must be presented inside safe_area")
+            .0;
+        let px = pixel_rect[0] + pixel_rect[2] * 0.5;
+        let py = pixel_rect[1] + pixel_rect[3] * 0.5;
+        rt.touch(1, rune::TouchPhase::Started, px, py, 1.0);
+        rt.frame(1.016);
+        rt.touch(1, rune::TouchPhase::Ended, px, py, 1.05);
+        rt.frame(1.066);
+        assert_eq!(
+            rt.state.appearance.style,
+            gm_core::appearance::StyleKind::Pixel,
+            "touch tap on Pixel inside android_view safe_area must switch style (rect={pixel_rect:?}, phys=({:.0}, {:.0}))",
+            px * 2.625,
+            py * 2.625
+        );
+
+        rt.set_keyboard_inset(280.0);
+        rt.frame(1.1);
 
         let mut tx = Tx::default();
         let consumed = android_on_key(

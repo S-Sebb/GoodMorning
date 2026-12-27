@@ -608,10 +608,13 @@ impl SceneArt {
     }
 }
 
-/// Native `StreamMotion` animation streaming limit (`16 MiB`), verified in Phase 0 for
-/// GoodMorning's 54-frame 1024×1024 APNGs (`~288 MiB` expanded).
+/// Native `StreamMotion` animation streaming limit (`16 MiB`, without unused CPU mipmaps since
+/// [`animated_apng_el`] always renders with `ImageFilter::Nearest`), paired with `336×336` scaled
+/// decoding so GoodMorning's 54-frame desk APNGs stream cleanly at ~9× lower per-frame cost.
 pub fn native_apng_limits() -> ImageLimits {
-    ImageLimits::new().with_stream_animations_over(16 * 1024 * 1024)
+    ImageLimits::new()
+        .with_stream_animations_over(16 * 1024 * 1024)
+        .with_mips(false)
 }
 
 /// Pure-Rust `wasm32` animation limit (`256 MiB` eager budget for scaled-down APNG decoding via
@@ -794,10 +797,18 @@ impl AssetRegistry {
         {
             let apng_limits = native_apng_limits();
             Self {
-                desk_apng_day: Some(cache.load_with_limits(bundled::DESK_APNG_DAY, apng_limits)),
-                desk_apng_night: Some(
-                    cache.load_with_limits(bundled::DESK_APNG_NIGHT, apng_limits),
-                ),
+                desk_apng_day: Some(cache.load_scaled_with_limits(
+                    bundled::DESK_APNG_DAY,
+                    168.0,
+                    2.0,
+                    apng_limits,
+                )),
+                desk_apng_night: Some(cache.load_scaled_with_limits(
+                    bundled::DESK_APNG_NIGHT,
+                    168.0,
+                    2.0,
+                    apng_limits,
+                )),
                 portrait_f1: cache.load(bundled::PORTRAIT_F1),
                 portrait_f2: cache.load(bundled::PORTRAIT_F2),
                 portrait_m1: cache.load(bundled::PORTRAIT_M1),

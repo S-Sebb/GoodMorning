@@ -1490,6 +1490,7 @@ impl GoodMorningAppState {
             }
             AppRoute::Schedule => {
                 if self.schedule.schedule.is_none() {
+                    self.schedule.loading = true;
                     self.pending_commands.push(AppCommand::FetchSchedule {
                         mode: self.schedule.requested_mode(),
                         offset: 0,

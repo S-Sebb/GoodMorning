@@ -71,8 +71,16 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     );
 
     // 2. Active route body wrapped in zero-ghosting solid-opacity `screen_enter` transition
+    //    with explicit `Anim::INSTANT` removal so `Effect::kit_rules` never fades an outgoing
+    //    route on top of the incoming screen, and `.mount_whole().instant_changes()` so inner
+    //    subtrees mount cleanly as a single unit without cross-fade ghosting.
     let route_key = route_container_key(state.route);
     let route_body = render_active_route(state, cx, &theme, assets, viewport, reduced_motion);
+    let enter_anim = if reduced_motion {
+        rune::Anim::INSTANT
+    } else {
+        rune::Anim::from(motion::ENTER_TWEEN)
+    };
     let route_slot = col()
         .key(route_key)
         .w_full()
@@ -80,8 +88,10 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         .shrink()
         .min_w(0.0)
         .min_h(0.0)
+        .animated_changes()
         .transition(motion::screen_enter(state.transition_dir, reduced_motion))
-        .child(route_body);
+        .transition_motion(enter_anim, rune::Anim::INSTANT)
+        .child(route_body.mount_whole().instant_changes());
 
     let main_shell = col()
         .key("gm-app-shell")
@@ -98,6 +108,8 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     );
     let mut root = el()
         .key("gm-app-root")
+        .instant_changes()
+        .motion(rune::Spring::NONE)
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -521,6 +533,8 @@ fn render_top_chrome(
 
     col()
         .key("gm-top-chrome")
+        .instant_changes()
+        .motion(rune::Spring::NONE)
         .role("navigation")
         .label(tr_or(locale, "GoodMorning navigation", "GoodMorning 导航"))
         .w_full()
@@ -988,10 +1002,14 @@ fn render_desktop_nav_pill(
     };
 
     styled
-        .on_press(move |s: &mut GoodMorningAppState| s.navigate(target))
+        .on_press(move |s: &mut GoodMorningAppState, tx: &mut rune::Tx| {
+            tx.color_motion(rune::Spring::NONE);
+            s.navigate(target);
+        })
         .on_a11y_action(
-            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+            move |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut rune::Tx| {
                 if action == A11yAction::Click {
+                    tx.color_motion(rune::Spring::NONE);
                     s.navigate(target);
                     true
                 } else {
@@ -1100,10 +1118,14 @@ fn render_phone_nav_bar(
         };
 
         let item = styled
-            .on_press(move |s: &mut GoodMorningAppState| s.navigate(target))
+            .on_press(move |s: &mut GoodMorningAppState, tx: &mut rune::Tx| {
+                tx.color_motion(rune::Spring::NONE);
+                s.navigate(target);
+            })
             .on_a11y_action(
-                move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                move |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut rune::Tx| {
                     if action == A11yAction::Click {
+                        tx.color_motion(rune::Spring::NONE);
                         s.navigate(target);
                         true
                     } else {
