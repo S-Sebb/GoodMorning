@@ -45,6 +45,7 @@ public class UpdateActivity extends Activity {
 
     enum LaunchAction {
         RESUME_PENDING_CONFIRM,
+        ABANDON_ORPHAN_AND_OFFER,
         CLEAR_STALE_AND_OFFER,
         NORMAL_OFFER
     }
@@ -92,7 +93,7 @@ public class UpdateActivity extends Activity {
         if (holder.hasForSession(savedSessionId)) {
             return LaunchAction.RESUME_PENDING_CONFIRM;
         }
-        return LaunchAction.NORMAL_OFFER;
+        return LaunchAction.ABANDON_ORPHAN_AND_OFFER;
     }
 
     static void onInstallUserAction(Context context, Intent confirm, int sessionId) {
@@ -188,7 +189,14 @@ public class UpdateActivity extends Activity {
         boolean sessionExists = savedSessionId != UpdateInstallReceiver.INVALID_SESSION_ID
                 && getPackageManager().getPackageInstaller().getSessionInfo(savedSessionId) != null;
         LaunchAction action = resolveLaunchAction(savedSessionId, sessionExists, UpdateInstallReceiver.PENDING_CONFIRM);
-        if (action == LaunchAction.CLEAR_STALE_AND_OFFER) {
+        if (action == LaunchAction.ABANDON_ORPHAN_AND_OFFER) {
+            try {
+                getPackageManager().getPackageInstaller().abandonSession(savedSessionId);
+            } catch (SecurityException | IllegalArgumentException ignored) {
+                // Already finalized or gone; clear our stored ID below.
+            }
+            UpdateInstallReceiver.clearPendingSessionId(this, savedSessionId);
+        } else if (action == LaunchAction.CLEAR_STALE_AND_OFFER) {
             UpdateInstallReceiver.clearPendingSessionId(this, savedSessionId);
         } else if (action == LaunchAction.RESUME_PENDING_CONFIRM) {
             // Committed session already waiting for user confirmation; onResume() launches it without re-downloading.
@@ -345,6 +353,14 @@ public class UpdateActivity extends Activity {
     /** Streams the APK straight into an installer session, so it never lands in shared storage. */
     private void install() throws IOException {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
+        int previousId = UpdateInstallReceiver.getPendingSessionId(this);
+        if (previousId != UpdateInstallReceiver.INVALID_SESSION_ID) {
+            try {
+                installer.abandonSession(previousId);
+            } catch (SecurityException | IllegalArgumentException ignored) {
+            }
+            UpdateInstallReceiver.clearPendingSessionId(this, previousId);
+        }
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(getPackageName());
         int id = installer.createSession(params);

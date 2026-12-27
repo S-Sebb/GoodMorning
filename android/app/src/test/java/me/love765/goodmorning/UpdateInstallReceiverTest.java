@@ -128,11 +128,16 @@ public class UpdateInstallReceiverTest {
                 UpdateActivity.resolveLaunchAction(sessionId, false, holder));
         assertFalse(holder.hasForSession(sessionId));
 
-        // Terminal install result or new session clears any deferred confirmation for that session.
+        // No saved session ID offers a fresh download normally.
+        assertEquals(
+                UpdateActivity.LaunchAction.NORMAL_OFFER,
+                UpdateActivity.resolveLaunchAction(UpdateInstallReceiver.INVALID_SESSION_ID, false, holder));
+
+        // Live OS session with an empty holder (e.g. after process death) abandons the orphan before offering retry.
         holder.save(sessionId, "confirm://session/42");
         holder.clearForSession(sessionId);
         assertEquals(
-                UpdateActivity.LaunchAction.NORMAL_OFFER,
+                UpdateActivity.LaunchAction.ABANDON_ORPHAN_AND_OFFER,
                 UpdateActivity.resolveLaunchAction(sessionId, true, holder));
 
         holder.save(sessionId, "confirm://session/42");
