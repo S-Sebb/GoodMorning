@@ -672,38 +672,54 @@ fn render_news_story<S: 'static>(
             .gap(if is_desktop { 6.0 } else { 5.0 })
     };
 
-    let headline_btn = el()
-        .key(toggle_key)
-        .role("button")
-        .label(story.headline.clone())
-        .expanded(open)
-        .focusable(true)
-        .w_full()
-        .min_w(0.0)
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.04)
-        .focus_ring(2.0, 1.0, theme.focus_ring)
-        .on_press(move |s: &mut S| l_press(s).toggle_news_story(key_owned.clone(), default_open))
-        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
-            if action == A11yAction::Click {
-                l_a11y(s).toggle_news_story(key_a11y.clone(), default_open);
-                true
-            } else {
-                false
-            }
-        })
-        .child(
-            text(&story.headline)
-                .w_full()
-                .min_w(0.0)
-                .font(theme.font_body_strong())
-                .color(theme.ink)
-                .wrap(),
-        );
-    copy_col = copy_col.child(headline_btn);
+    let has_summary = !story.summary.trim().is_empty();
+    let headline_el = if has_summary {
+        el().key(toggle_key)
+            .role("button")
+            .label(story.headline.clone())
+            .expanded(open)
+            .focusable(true)
+            .w_full()
+            .min_w(0.0)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .focus_ring(2.0, 1.0, theme.focus_ring)
+            .on_press(move |s: &mut S| {
+                l_press(s).toggle_news_story(key_owned.clone(), default_open)
+            })
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    l_a11y(s).toggle_news_story(key_a11y.clone(), default_open);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(
+                text(&story.headline)
+                    .w_full()
+                    .min_w(0.0)
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .wrap(),
+            )
+    } else {
+        el().key(format!("{story_key}-headline"))
+            .w_full()
+            .min_w(0.0)
+            .child(
+                text(&story.headline)
+                    .w_full()
+                    .min_w(0.0)
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .wrap(),
+            )
+    };
+    copy_col = copy_col.child(headline_el);
 
-    if open && !story.summary.trim().is_empty() {
+    if open && has_summary {
         let mut story_body = col()
             .key(format!("{story_key}-body"))
             .w_full()

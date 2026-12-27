@@ -31,7 +31,7 @@ from goodmorning.web.briefing_resources import ByteCache
 from goodmorning.web.chat_theme import clock_theme
 
 RUNE_APP_ROUTE = re.compile(
-    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png|[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2)"
+    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json|ttf)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png|[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2)"
 )
 # Only files nested inside a content-hashed 16-hex `<bundle_hash>/` directory receive
 # 1-year `immutable` caching; unhashed top-level paths always stay `no-cache`.
@@ -72,6 +72,7 @@ _MIME_BY_SUFFIX = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".png": "image/png",
+    ".ttf": "font/ttf",
     ".woff2": "font/woff2",
 }
 

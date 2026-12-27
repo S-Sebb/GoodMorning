@@ -14,7 +14,10 @@ use gm_core::format::{
     normalize_weather_y,
 };
 use gm_ui::motion;
-use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme, WeatherTileKind};
+use gm_ui::theme::{
+    FAMILY_PIXEL_ZH_MIXED, FAMILY_SANS, FAMILY_SILKSCREEN, Locale as UiLocale, StyleKind, Theme,
+    WeatherTileKind,
+};
 use gm_ui::widgets::{Badge, BadgeTone, SurfaceCard};
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
@@ -913,17 +916,29 @@ fn pick_hourly_label_indices(n: usize, priority: &[usize]) -> Vec<usize> {
 }
 
 /// Renders the `This morning · This afternoon · This evening` daypart footer row under each
-/// weather chart (matching `assets/readme/weather.png`).
+/// weather chart (matching `assets/readme/weather.png`). On narrow Pixel cards (`< 760pt`),
+/// uses concise daypart tokens (`Morning` / `Afternoon` / `Evening` or `上午` / `下午` / `晚上`)
+/// and compact Pixel typography so 360px / 390px viewports never collide across column borders.
 fn render_daypart_periods_row(
     key_prefix: &str,
     hourly: &WeatherHourly,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    wide_grid: bool,
 ) -> Option<El> {
     if hourly.periods.is_empty() {
         return None;
     }
+    let compact_pixel = theme.is_pixel() && !wide_grid;
+    let label_font = if compact_pixel {
+        match ui_locale {
+            UiLocale::En => TextStyle::new(9.0, 400.0).family(FAMILY_SILKSCREEN),
+            UiLocale::Zh => TextStyle::new(10.5, 400.0).family(FAMILY_PIXEL_ZH_MIXED),
+        }
+    } else {
+        theme.font_badge(ui_locale)
+    };
     let count = hourly.periods.len().min(3);
     let mut strip = el()
         .key(format!("{key_prefix}-periods"))
@@ -932,25 +947,54 @@ fn render_daypart_periods_row(
         .pt(4.0)
         .equal_columns(count);
     for (idx, raw) in hourly.periods.iter().take(count).enumerate() {
-        let label = localize_weather_ui_token(raw, locale);
+        let label = if compact_pixel {
+            compact_daypart_token(raw, locale)
+        } else {
+            localize_weather_ui_token(raw, locale)
+        };
         let mut cell = el()
             .key(format!("{key_prefix}-per-{idx}"))
             .w_full()
             .min_w(0.0)
-            .px(4.0)
+            .px(if compact_pixel { 2.0 } else { 4.0 })
             .center();
         if idx > 0 {
             cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.line.alpha(0.8));
         }
-        cell = cell.child(
-            text(&label)
-                .font(theme.font_badge(ui_locale))
-                .color(theme.muted)
-                .wrap(),
-        );
+        cell = cell.child(text(&label).font(label_font).color(theme.muted).wrap());
         strip = strip.child(cell);
     }
     Some(strip)
+}
+
+fn compact_daypart_token(raw: &str, locale: Locale) -> String {
+    let trimmed = raw.trim();
+    match (trimmed, locale) {
+        ("今天上午" | "This morning" | "明天上午" | "Tomorrow morning" | "Morning", Locale::En) => {
+            "Morning".to_string()
+        }
+        (
+            "今天上午" | "This morning" | "明天上午" | "Tomorrow morning" | "Morning" | "上午",
+            Locale::ZhCn,
+        ) => "上午".to_string(),
+        (
+            "今天下午" | "This afternoon" | "明天下午" | "Tomorrow afternoon" | "Afternoon",
+            Locale::En,
+        ) => "Afternoon".to_string(),
+        (
+            "今天下午" | "This afternoon" | "明天下午" | "Tomorrow afternoon" | "Afternoon"
+            | "下午",
+            Locale::ZhCn,
+        ) => "下午".to_string(),
+        ("今天傍晚" | "This evening" | "明天傍晚" | "Tomorrow evening" | "Evening", Locale::En) => {
+            "Evening".to_string()
+        }
+        (
+            "今天傍晚" | "This evening" | "明天傍晚" | "Tomorrow evening" | "Evening" | "晚上",
+            Locale::ZhCn,
+        ) => "晚上".to_string(),
+        _ => localize_weather_ui_token(trimmed, locale),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1130,7 +1174,8 @@ fn render_temp_mini_chart(
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, ui_locale,
         ));
-    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale)
+    if let Some(periods) =
+        render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale, wide_grid)
     {
         chart_col = chart_col.child(periods);
     }
@@ -1262,7 +1307,8 @@ fn render_precip_mini_chart(
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, ui_locale,
         ));
-    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale)
+    if let Some(periods) =
+        render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale, wide_grid)
     {
         chart_col = chart_col.child(periods);
     }
@@ -1457,7 +1503,8 @@ fn render_aqi_mini_chart(
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, ui_locale,
         ));
-    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale)
+    if let Some(periods) =
+        render_daypart_periods_row(key_prefix, hourly, theme, locale, ui_locale, wide_grid)
     {
         chart_col = chart_col.child(periods);
     }

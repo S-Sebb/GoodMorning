@@ -21,12 +21,13 @@ use gm_core::format::TemperatureUnit;
 use gm_core::secondary::{AvatarUploadVariant, PUSH_LEAD_OPTIONS, PushTarget, WidgetTheme};
 use gm_ui::assets::{self, AssetRegistry, SecretaryAvatar};
 use gm_ui::motion;
-use gm_ui::theme::{Locale as UiLocale, SceneKind, StyleKind as UiStyleKind, Theme};
+use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, SceneKind, StyleKind as UiStyleKind, Theme};
 use gm_ui::widgets::{
     ButtonKind, DrawerSheet, PortraitAvatar, SegmentOption, SegmentedControl, TactileButton,
     TactileSwitch, ThemedScrollPane, attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
+use rune::tok::TextStyle;
 use rune::{
     Color, Cursor, El, LineCap, Shape, SurfaceFit, canvas_with, col, el, row, spacer, text,
     text_input,
@@ -67,10 +68,17 @@ pub fn settings_modal(
         reduced_motion,
     );
 
+    let panel_w = max_w.min((viewport.0 - 32.0).max(240.0));
     let tab_body = match active_tab {
-        SettingsTab::Appearance => {
-            render_appearance_tab(state, theme, locale, ui_locale, is_phone, reduced_motion)
-        }
+        SettingsTab::Appearance => render_appearance_tab(
+            state,
+            theme,
+            locale,
+            ui_locale,
+            is_phone,
+            panel_w,
+            reduced_motion,
+        ),
         SettingsTab::Notifications => {
             render_notifications_tab(state, theme, locale, ui_locale, is_phone, reduced_motion)
         }
@@ -280,9 +288,25 @@ fn render_appearance_tab(
     locale: Locale,
     ui_locale: UiLocale,
     is_phone: bool,
+    panel_w: f32,
     reduced_motion: bool,
 ) -> El {
     let app = state.appearance;
+    let cols = if is_phone { 2 } else { 3 };
+    let col_gap = if is_phone { 8.0 } else { 10.0 };
+    // DrawerSheet horizontal padding (`18` each side + `pixel_unit` in Pixel) + body right scroll
+    // clearance (`18`), then divide by column count and subtract swatch inner padding (`4` each side)
+    // to derive the exact 16:10 thumbnail height from the real rendered card width.
+    let drawer_pad_x = 36.0
+        + if theme.is_pixel() {
+            theme.pixel_unit * 2.0
+        } else {
+            0.0
+        };
+    let content_w = (panel_w - drawer_pad_x - 18.0).max(200.0);
+    let card_outer_w = (content_w - col_gap * (cols as f32 - 1.0)) / cols as f32;
+    let thumb_w = (card_outer_w - 8.0).max(80.0);
+    let thumb_h = (thumb_w * 10.0 / 16.0).round();
 
     let mut content = col()
         .key("settings-tab-body-appearance")
@@ -310,6 +334,8 @@ fn render_appearance_tab(
                 locale,
                 ui_locale,
                 is_phone,
+                col_gap,
+                thumb_h,
                 reduced_motion,
             )),
     );
@@ -331,7 +357,9 @@ fn render_appearance_tab(
                 locale,
                 theme,
                 ui_locale,
-                is_phone,
+                cols,
+                col_gap,
+                thumb_h,
                 reduced_motion,
             )),
     );
@@ -353,7 +381,9 @@ fn render_appearance_tab(
                 locale,
                 theme,
                 ui_locale,
-                is_phone,
+                cols,
+                col_gap,
+                thumb_h,
                 reduced_motion,
             )),
     );
@@ -383,12 +413,15 @@ fn render_appearance_tab(
     content
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_style_preview_section(
     current: Appearance,
     host_theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
     is_phone: bool,
+    col_gap: f32,
+    thumb_h: f32,
     reduced_motion: bool,
 ) -> El {
     let soft_preview = resolve_theme(
@@ -403,13 +436,13 @@ fn render_style_preview_section(
     let soft_lbl = tr_or(locale, "Soft", "柔和");
     let pixel_lbl = tr_or(locale, "Pixel", "像素");
 
-    row()
+    let mut strip = row()
         .key("settings-style-control")
         .role("radiogroup")
         .label(tr_or(locale, "Style", "样式"))
         .w_full()
         .min_w(0.0)
-        .gap(if is_phone { 10.0 } else { 12.0 })
+        .gap(col_gap)
         .child(render_mini_page_swatch(
             "settings-style-control-0",
             &soft_lbl,
@@ -419,7 +452,7 @@ fn render_style_preview_section(
             current.style == StyleKind::Soft,
             host_theme,
             ui_locale,
-            if is_phone { 58.0 } else { 70.0 },
+            thumb_h,
             reduced_motion,
             |s: &mut GoodMorningAppState| {
                 let mut next = s.appearance;
@@ -436,22 +469,31 @@ fn render_style_preview_section(
             current.style == StyleKind::Pixel,
             host_theme,
             ui_locale,
-            if is_phone { 58.0 } else { 70.0 },
+            thumb_h,
             reduced_motion,
             |s: &mut GoodMorningAppState| {
                 let mut next = s.appearance;
                 next.style = StyleKind::Pixel;
                 s.set_appearance(next, true);
             },
-        ))
+        ));
+    // Match the 3-column grid width of Day/Night thumbnails on desktop so Style cards keep exact
+    // 16:10 proportions instead of stretching into wide horizontal strips.
+    if !is_phone {
+        strip = strip.child(el().a11y_hidden().grow(1.0).min_w(0.0));
+    }
+    strip
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_day_scheme_section(
     current: Appearance,
     locale: Locale,
     theme: &Theme,
     ui_locale: UiLocale,
-    is_phone: bool,
+    cols: usize,
+    col_gap: f32,
+    thumb_h: f32,
     reduced_motion: bool,
 ) -> El {
     let all = [
@@ -463,16 +505,11 @@ fn render_day_scheme_section(
         (DayScheme::Picnic, true),
     ];
 
-    let cols = if is_phone { 2 } else { 3 };
-    let thumb_h = if is_phone { 56.0 } else { 66.0 };
     let pixel_tag = tr_or(locale, "Pixel", "像素");
     let mut wrap = col().w_full().min_w(0.0).gap(10.0);
 
     for chunk in all.chunks(cols) {
-        let mut r = row()
-            .w_full()
-            .min_w(0.0)
-            .gap(if is_phone { 8.0 } else { 10.0 });
+        let mut r = row().w_full().min_w(0.0).gap(col_gap);
         for &(scheme, is_pixel_scene) in chunk {
             let preview_style = if is_pixel_scene {
                 StyleKind::Pixel
@@ -507,12 +544,15 @@ fn render_day_scheme_section(
     wrap
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_night_scheme_section(
     current: Appearance,
     locale: Locale,
     theme: &Theme,
     ui_locale: UiLocale,
-    is_phone: bool,
+    cols: usize,
+    col_gap: f32,
+    thumb_h: f32,
     reduced_motion: bool,
 ) -> El {
     let all = [
@@ -524,16 +564,11 @@ fn render_night_scheme_section(
         (NightScheme::Picnic, true),
     ];
 
-    let cols = if is_phone { 2 } else { 3 };
-    let thumb_h = if is_phone { 56.0 } else { 66.0 };
     let pixel_tag = tr_or(locale, "Pixel", "像素");
     let mut wrap = col().w_full().min_w(0.0).gap(10.0);
 
     for chunk in all.chunks(cols) {
-        let mut r = row()
-            .w_full()
-            .min_w(0.0)
-            .gap(if is_phone { 8.0 } else { 10.0 });
+        let mut r = row().w_full().min_w(0.0).gap(col_gap);
         for &(scheme, is_pixel_scene) in chunk {
             let preview_style = if is_pixel_scene {
                 StyleKind::Pixel
@@ -612,11 +647,11 @@ fn render_mini_page_swatch(
         preview_box = preview_box.child(
             el().key("swatch-active-check")
                 .a11y_hidden()
-                .pin(Some(4.0), Some(4.0), None, None)
-                .size(16.0, 16.0)
+                .pin(None, None, Some(5.0), Some(5.0))
+                .size(18.0, 18.0)
                 .center()
                 .fill(host_theme.accent)
-                .border(1.0, host_theme.surface_elevated)
+                .border(1.5, host_theme.surface_elevated)
                 .radius(badge_r)
                 .child(settings_check_icon(
                     host_theme.accent_ink,
@@ -625,13 +660,14 @@ fn render_mini_page_swatch(
         );
     }
 
+    let label_font = if host_theme.is_pixel() {
+        host_theme.font_label(ui_locale)
+    } else {
+        TextStyle::new(13.5, if active { 600.0 } else { 500.0 }).family(FAMILY_SANS)
+    };
     let mut lbl_row = row().w_full().min_w(0.0).items_center().gap(4.0).child(
         text(label)
-            .font(if active {
-                host_theme.font_label(ui_locale)
-            } else {
-                host_theme.font_caption()
-            })
+            .font(label_font)
             .color(if active {
                 host_theme.ink
             } else {
@@ -799,13 +835,14 @@ fn render_widget_theme_section(
                 }
             };
 
+            let chip_font = if theme.is_pixel() {
+                theme.font_label(ui_locale)
+            } else {
+                TextStyle::new(13.5, if selected { 600.0 } else { 500.0 }).family(FAMILY_SANS)
+            };
             let mut chip_content = row().items_center().gap(6.0).child(
                 text(lbl)
-                    .font(if selected {
-                        theme.font_label(ui_locale)
-                    } else {
-                        theme.font_caption()
-                    })
+                    .font(chip_font)
                     .color(if selected {
                         theme.accent_badge_ink
                     } else {

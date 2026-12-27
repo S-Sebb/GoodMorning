@@ -1,9 +1,9 @@
 //! Unified GoodMorning asset & font registry (`gm_ui::assets`).
 //!
 //! Manages:
-//! - GoodMorning's 5 WOFF2 fonts (`lora-italic`, `pixelify-sans`, `silkscreen`, `jersey-10`, and
-//!   lazy CJK `fusion-pixel-zh` via `App::font_url_for` on `wasm32`, or embedded under
-//!   `embedded-assets` for hermetic headless tests & gallery renders),
+//! - GoodMorning's 6 WOFF2 fonts (`ebgaramond-regular`, `lora-italic`, `pixelify-sans`,
+//!   `silkscreen`, `jersey-10`, and lazy CJK `fusion-pixel-zh` via `App::font_url_for` on `wasm32`,
+//!   or embedded under `embedded-assets` for hermetic headless tests & gallery renders),
 //! - 54-frame APNG desk scenes using native `StreamMotion` (`16 MiB` streaming threshold) and
 //!   pure-Rust `load_scaled_with_limits` (`256 MiB` eager budget) on `wasm32`,
 //! - All 4 cropped smiling secretary close-up portraits (`SecretaryAvatar`),

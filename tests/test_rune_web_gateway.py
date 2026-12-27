@@ -53,6 +53,17 @@ def _create_fake_rune_dist(
     (media_dir / "desk-secretary-day-animated.png").write_bytes(
         b"\x89PNG\r\n\x1a\nFAKE-SCALED-384-APNG"
     )
+    fonts_dir = bundle_dir / "fonts"
+    fonts_dir.mkdir(parents=True, exist_ok=True)
+    # Already-compressed WOFF2 staged without `.br`/`.gz` sidecars to test identity fallback.
+    (fonts_dir / "ebgaramond-regular.woff2").write_bytes(b"wOF2FAKE-EB-GARAMOND")
+    # Synthetic Rune full Inter TTF staged beside `gm_web.js` with precompressed `.br`/`.gz`.
+    inter_ttf_raw = b"\x00\x01\x00\x00FAKE-INTER-REGULAR-TTF" * 8
+    (bundle_dir / "Inter-Regular.ttf").write_bytes(inter_ttf_raw)
+    (bundle_dir / "Inter-Regular.ttf.gz").write_bytes(
+        gzip.compress(inter_ttf_raw, compresslevel=9, mtime=0)
+    )
+    (bundle_dir / "Inter-Regular.ttf.br").write_bytes(b"FAKE-BROTLI-INTER-REGULAR")
     (snippet_dir / "helper.js").write_text(
         "export const ok = true;\n", encoding="utf-8"
     )
@@ -177,6 +188,45 @@ class RuneWebGatewayTests(GatewayFixture):
         self.assertEqual(headers["Cache-Control"], "no-cache")
 
         # None of the `/rune-app/` requests hit the per-user backend!
+        self.assertEqual(self.received, [])
+
+    def test_gateway_serves_rune_inter_ttf_immutable_with_brotli_and_woff2_fallback(
+        self,
+    ):
+        self.permanent()
+        ttf_path = f"/rune-app/{self.bundle_hash}/Inter-Regular.ttf"
+
+        # Brotli precompressed `.ttf.br` sidecar served with `font/ttf` and `immutable`.
+        status, headers, body = self.request(
+            ttf_path, headers={"Accept-Encoding": "gzip, deflate, br"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/ttf")
+        self.assertEqual(headers.get("Content-Encoding"), "br")
+        self.assertEqual(headers.get("Vary"), "Accept-Encoding")
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertEqual(body, b"FAKE-BROTLI-INTER-REGULAR")
+
+        # Identity fallback serves raw `.ttf` with `font/ttf` and `immutable`.
+        status, headers, body = self.request(
+            ttf_path, headers={"Accept-Encoding": "identity"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/ttf")
+        self.assertIsNone(headers.get("Content-Encoding"))
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertTrue(body.startswith(b"\x00\x01\x00\x00FAKE-INTER-REGULAR-TTF"))
+
+        # Staged `.woff2` without `.br`/`.gz` sidecars serves cleanly even when `br` is accepted.
+        woff2_path = f"/rune-app/{self.bundle_hash}/fonts/ebgaramond-regular.woff2"
+        status, headers, body = self.request(
+            woff2_path, headers={"Accept-Encoding": "gzip, deflate, br"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/woff2")
+        self.assertIsNone(headers.get("Content-Encoding"))
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertEqual(body, b"wOF2FAKE-EB-GARAMOND")
         self.assertEqual(self.received, [])
 
     def test_gateway_preserves_ui_rune_query_on_root_and_uses_header_not_body_sniffing(

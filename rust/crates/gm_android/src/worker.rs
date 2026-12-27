@@ -1995,7 +1995,8 @@ fn dispatch_briefing_action(
         | BriefingAction::OpenExternalUrl(_)
         | BriefingAction::Navigate(_)
         | BriefingAction::OpenQuickChat { .. }
-        | BriefingAction::ScrollToSection(_) => {}
+        | BriefingAction::ScrollToSection(_)
+        | BriefingAction::CloseSectionPicker => {}
     }
 }
 

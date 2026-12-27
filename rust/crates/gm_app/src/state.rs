@@ -1359,6 +1359,17 @@ impl GoodMorningAppState {
         !self.effective_reduced_motion() && self.overlay_closing_until_ms > self.host_now_ms
     }
 
+    /// Returns whether the active briefing route's Sections picker drawer is currently open.
+    pub const fn is_section_picker_open(&self) -> bool {
+        match self.route {
+            AppRoute::Morning => self.morning.section_picker_open,
+            AppRoute::Evening => self.evening.section_picker_open,
+            AppRoute::Offline(EditionKind::Gm) => self.offline_morning.section_picker_open,
+            AppRoute::Offline(EditionKind::Gn) => self.offline_evening.section_picker_open,
+            _ => false,
+        }
+    }
+
     /// Pushes a typed [`AppCommand`] onto the outbound host queue.
     pub fn push_command(&mut self, cmd: AppCommand) {
         self.pending_commands.push(cmd);
@@ -1449,6 +1460,9 @@ impl GoodMorningAppState {
             BriefingAction::Reload { kind, date } => {
                 self.pending_commands
                     .push(AppCommand::FetchEdition { date, kind });
+            }
+            BriefingAction::CloseSectionPicker => {
+                self.note_overlay_closed();
             }
             other => {
                 self.pending_commands.push(AppCommand::Briefing(other));

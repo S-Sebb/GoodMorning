@@ -851,7 +851,6 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .size(18.0, 18.0);
 
         let top_lbl = tr_or(locale, "Back to top", "回到顶部");
-        let l_top = lens.clone();
         let mut top_btn_base = el()
             .key("briefing-back-to-top-btn")
             .role("button")
@@ -894,8 +893,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 true,
             ),
         }
-        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
-            l_top(s).set_reading_progress(0.0);
+        .on_press(move |_s: &mut S, tx: &mut rune::Tx| {
             if reduced_motion {
                 tx.scroll_to_y("briefing-scroll", 0.0);
             } else {
@@ -2150,6 +2148,7 @@ fn render_section_picker_drawer<S: 'static>(
             st.current_section = sec_idx;
             st.section_picker_open = false;
             st.set_reading_progress(frac);
+            cb_jump(s, BriefingAction::CloseSectionPicker);
             cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
         })
         .w_full()
@@ -2175,6 +2174,7 @@ fn render_section_picker_drawer<S: 'static>(
     };
 
     let l_close = lens;
+    let cb_close = on_action;
     DrawerSheet::new(
         "briefing-section-picker-drawer",
         &tr_or(locale, "Jump to section", "跳转到章节"),
@@ -2187,6 +2187,7 @@ fn render_section_picker_drawer<S: 'static>(
     .build(
         move |s: &mut S| {
             l_close(s).section_picker_open = false;
+            cb_close(s, BriefingAction::CloseSectionPicker);
         },
         scroll_list,
     )

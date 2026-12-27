@@ -281,6 +281,7 @@ pub enum BriefingAction {
         prompt: Option<String>,
     },
     ScrollToSection(usize),
+    CloseSectionPicker,
 }
 
 // ---------------------------------------------------------------------------
