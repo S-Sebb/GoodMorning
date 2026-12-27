@@ -5,6 +5,13 @@
 //! Where a raw CSS hairline or muted token falls short of WCAG AA contrast (`4.5:1` for text,
 //! `3.0:1` for UI controls) on a filled control, badge, or input field, intentional adjustments are
 //! documented inline and enforced by [`tests::all_12_palettes_have_wcag_aa_contrast_and_distinct_tokens`].
+//!
+//! # Surface ladder
+//!
+//! `canvas` (page) → `surface` (section card) → `field` (recessed list/input) or
+//! `surface_elevated` (raised nested card, popover) → `wash` (tinted summary panel). Raw CSS put
+//! several of these within ~1% of each other, so nested cards vanished; the palettes below widen
+//! the steps and [`tests::surface_ladder_keeps_nested_cards_visible`] keeps them apart.
 
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
@@ -892,13 +899,13 @@ impl RawPalette {
             DayScheme::Classic => Self {
                 scene: SceneKind::ClassicDay,
                 pixel_font_flavor: PixelFontFlavor::Standard,
-                canvas: rgb_hex(0xF4F2EC),
-                canvas_alt: rgb_hex(0xECEAE2),
+                canvas: rgb_hex(0xF0EDE4),
+                canvas_alt: rgb_hex(0xE7E4D9),
                 surface: rgb_hex(0xFFFEFA),
                 surface_elevated: rgb_hex(0xFFFFFF),
-                field: rgb_hex(0xF8F7F2),
-                wash: rgb_hex(0xE8EEE3),
-                skeleton: rgb_hex(0xDDE4D8),
+                field: rgb_hex(0xF6F5EE),
+                wash: rgb_hex(0xE6EDE0),
+                skeleton: rgb_hex(0xD9E1D3),
                 scrim: rgba_hex(0x101820, 0x80),
                 ink: rgb_hex(0x233C36),
                 muted: rgb_hex(0x4E6058),
@@ -910,7 +917,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0xFFFEFA),
                 accent_badge_ink: rgb_hex(0x1E4B39),
                 inline_code_ink: rgb_hex(0x225640),
-                line: rgb_hex(0xD8DFD4),
+                line: rgb_hex(0xCFD8CA),
                 outline: rgb_hex(0x233C36),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xCED8C9),
@@ -946,12 +953,12 @@ impl RawPalette {
             DayScheme::Warm => Self {
                 scene: SceneKind::WarmDay,
                 pixel_font_flavor: PixelFontFlavor::Standard,
-                canvas: rgb_hex(0xF6EEE3),
-                canvas_alt: rgb_hex(0xFBF4E9),
+                canvas: rgb_hex(0xF4EADC),
+                canvas_alt: rgb_hex(0xFAF1E4),
                 surface: rgb_hex(0xFFFBF5),
-                surface_elevated: rgb_hex(0xFFFDF9),
-                field: rgb_hex(0xFFFDF9),
-                wash: rgb_hex(0xF1E4D4),
+                surface_elevated: rgb_hex(0xFFFFFF),
+                field: rgb_hex(0xFBF4EA),
+                wash: rgb_hex(0xF2E4D3),
                 skeleton: rgb_hex(0xE4D3BE),
                 scrim: rgba_hex(0x261B14, 0x80),
                 ink: rgb_hex(0x554032),
@@ -964,7 +971,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0xFFFBF5),
                 accent_badge_ink: rgb_hex(0x553A28),
                 inline_code_ink: rgb_hex(0x6A4730),
-                line: rgb_hex(0xE0CBB8),
+                line: rgb_hex(0xDFC9B4),
                 outline: rgb_hex(0x554032),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xDEC5AE),
@@ -997,13 +1004,13 @@ impl RawPalette {
             DayScheme::MorningSky => Self {
                 scene: SceneKind::MorningSky,
                 pixel_font_flavor: PixelFontFlavor::Standard,
-                canvas: rgb_hex(0xF3F8F9),
-                canvas_alt: rgb_hex(0xE8F1F5),
+                canvas: rgb_hex(0xE8F1F6),
+                canvas_alt: rgb_hex(0xDDEAF1),
                 surface: rgb_hex(0xFFFDF7),
                 surface_elevated: rgb_hex(0xFFFFFF),
-                field: rgb_hex(0xF9FCFD),
-                wash: rgb_hex(0xE5EEF3),
-                skeleton: rgb_hex(0xD5E3EB),
+                field: rgb_hex(0xF5F8F8),
+                wash: rgb_hex(0xE2EDF3),
+                skeleton: rgb_hex(0xD0E0E9),
                 scrim: rgba_hex(0x142230, 0x80),
                 ink: rgb_hex(0x293E50),
                 muted: rgb_hex(0x304758),
@@ -1015,7 +1022,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0xFFFDF7),
                 accent_badge_ink: rgb_hex(0x1D374B),
                 inline_code_ink: rgb_hex(0x1E3A50),
-                line: rgb_hex(0xCFDAE0),
+                line: rgb_hex(0xC4D3DC),
                 outline: rgb_hex(0x293E50),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xC5D4DD),
@@ -1052,9 +1059,9 @@ impl RawPalette {
                 canvas_alt: rgb_hex(0xECE2D3),
                 surface: rgb_hex(0xFFFAF5),
                 surface_elevated: rgb_hex(0xFFFFFF),
-                field: rgb_hex(0xFCF7F0),
-                wash: rgb_hex(0xF4EBDC),
-                skeleton: rgb_hex(0xE4D8C4),
+                field: rgb_hex(0xFAF3E9),
+                wash: rgb_hex(0xF3E8D7),
+                skeleton: rgb_hex(0xE2D5BF),
                 scrim: rgba_hex(0x241E18, 0x80),
                 ink: rgb_hex(0x48443C),
                 muted: rgb_hex(0x594F43),
@@ -1066,7 +1073,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0xFFFAF5),
                 accent_badge_ink: rgb_hex(0x54321E),
                 inline_code_ink: rgb_hex(0x633B24),
-                line: rgb_hex(0xE3D8C7),
+                line: rgb_hex(0xDCCFBB),
                 outline: rgb_hex(0x48443C),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xDBCDB8),
@@ -1108,8 +1115,8 @@ impl RawPalette {
                 canvas_alt: rgb_hex(0xBDD9EE),
                 surface: rgb_hex(0xFBF6E9),
                 surface_elevated: rgb_hex(0xFFFDF6),
-                field: rgb_hex(0xFFFDF6),
-                wash: rgb_hex(0xF1E8D0),
+                field: rgb_hex(0xF6F0DD),
+                wash: rgb_hex(0xF0E6CC),
                 skeleton: rgb_hex(0xDFD3B5),
                 scrim: rgba_hex(0x181410, 0x80),
                 ink: rgb_hex(0x2D2620),
@@ -1157,13 +1164,13 @@ impl RawPalette {
             DayScheme::Picnic => Self {
                 scene: SceneKind::PicnicDay,
                 pixel_font_flavor: PixelFontFlavor::Picnic,
-                canvas: rgb_hex(0xFBE9D6),
-                canvas_alt: rgb_hex(0xF8E2CC),
+                canvas: rgb_hex(0xFAE4CD),
+                canvas_alt: rgb_hex(0xF6DBC1),
                 surface: rgb_hex(0xFFF7E8),
                 surface_elevated: rgb_hex(0xFFFBF2),
-                field: rgb_hex(0xFFFBF2),
-                wash: rgb_hex(0xFDEEDB),
-                skeleton: rgb_hex(0xEED8BE),
+                field: rgb_hex(0xFDF1DE),
+                wash: rgb_hex(0xFBE7D1),
+                skeleton: rgb_hex(0xEDD4B7),
                 scrim: rgba_hex(0x2E1A0E, 0x73),
                 ink: rgb_hex(0x4A2F22),
                 muted: rgb_hex(0x684936),
@@ -1175,7 +1182,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0xFFFFFF),
                 accent_badge_ink: rgb_hex(0x7D263C),
                 inline_code_ink: rgb_hex(0x96324A),
-                line: rgb_hex(0xECD0AE),
+                line: rgb_hex(0xE6C8A3),
                 outline: rgb_hex(0x5B331C),
                 bevel_high: rgb_hex(0xFFFFFF),
                 bevel_low: rgb_hex(0xE7C9A4),
@@ -1215,11 +1222,11 @@ impl RawPalette {
                 pixel_font_flavor: PixelFontFlavor::Standard,
                 canvas: rgb_hex(0x111C2A),
                 canvas_alt: rgb_hex(0x152233),
-                surface: rgb_hex(0x192638),
-                surface_elevated: rgb_hex(0x203047),
-                field: rgb_hex(0x142030),
-                wash: rgb_hex(0x223248),
-                skeleton: rgb_hex(0x2C3F59),
+                surface: rgb_hex(0x1B2A3F),
+                surface_elevated: rgb_hex(0x253853),
+                field: rgb_hex(0x152234),
+                wash: rgb_hex(0x283B57),
+                skeleton: rgb_hex(0x324868),
                 scrim: rgba_hex(0x040810, 0x99),
                 ink: rgb_hex(0xEDECE7),
                 muted: rgb_hex(0xB5C0CF),
@@ -1227,11 +1234,11 @@ impl RawPalette {
                 accent: rgb_hex(0xD8BD8B),
                 accent_high: rgb_hex(0xEBDAAD),
                 accent_low: rgb_hex(0x9C8357),
-                accent_wash: rgb_hex(0x2C3542),
+                accent_wash: rgb_hex(0x323C4B),
                 accent_ink: rgb_hex(0x111C2A),
                 accent_badge_ink: rgb_hex(0xF2E2BE),
                 inline_code_ink: rgb_hex(0xEBDAAD),
-                line: rgb_hex(0x334156),
+                line: rgb_hex(0x3C4D67),
                 outline: rgb_hex(0x6D82A1),
                 bevel_high: rgb_hex(0x2F4461),
                 bevel_low: rgb_hex(0x0E1622),
@@ -1239,7 +1246,7 @@ impl RawPalette {
                 soft_shadow: rgba_hex(0x040810, 0x52),
                 switch_off_border: rgb_hex(0x7B90AC),
                 switch_off_thumb: rgb_hex(0xD4DFED),
-                button_fill: rgb_hex(0x223248),
+                button_fill: rgb_hex(0x283B57),
                 button_high: rgb_hex(0x344B6A),
                 button_low: rgb_hex(0x111C2A),
                 button_ink: rgb_hex(0xEDECE7),
@@ -1266,11 +1273,11 @@ impl RawPalette {
                 pixel_font_flavor: PixelFontFlavor::Standard,
                 canvas: rgb_hex(0x080F20),
                 canvas_alt: rgb_hex(0x0C152B),
-                surface: rgb_hex(0x111C32),
-                surface_elevated: rgb_hex(0x172542),
-                field: rgb_hex(0x0D1629),
-                wash: rgb_hex(0x1B2A44),
-                skeleton: rgb_hex(0x243759),
+                surface: rgb_hex(0x131F38),
+                surface_elevated: rgb_hex(0x1C2C4D),
+                field: rgb_hex(0x0E182D),
+                wash: rgb_hex(0x203253),
+                skeleton: rgb_hex(0x2A3F65),
                 scrim: rgba_hex(0x02050D, 0x9E),
                 ink: rgb_hex(0xEEF2FB),
                 muted: rgb_hex(0xB4C2DB),
@@ -1278,11 +1285,11 @@ impl RawPalette {
                 accent: rgb_hex(0xB8C9F4),
                 accent_high: rgb_hex(0xD6E1FC),
                 accent_low: rgb_hex(0x7A90C4),
-                accent_wash: rgb_hex(0x1E2F50),
+                accent_wash: rgb_hex(0x243861),
                 accent_ink: rgb_hex(0x080F20),
                 accent_badge_ink: rgb_hex(0xDCE6FF),
                 inline_code_ink: rgb_hex(0xD2DFFD),
-                line: rgb_hex(0x2D3D59),
+                line: rgb_hex(0x36496B),
                 outline: rgb_hex(0x6880AA),
                 bevel_high: rgb_hex(0x26385C),
                 bevel_low: rgb_hex(0x080F1E),
@@ -1290,7 +1297,7 @@ impl RawPalette {
                 soft_shadow: rgba_hex(0x02050D, 0x58),
                 switch_off_border: rgb_hex(0x798FB5),
                 switch_off_thumb: rgb_hex(0xD5E0F5),
-                button_fill: rgb_hex(0x1B2A44),
+                button_fill: rgb_hex(0x203253),
                 button_high: rgb_hex(0x2C4269),
                 button_low: rgb_hex(0x0B1324),
                 button_ink: rgb_hex(0xEEF2FB),
@@ -1317,11 +1324,11 @@ impl RawPalette {
                 pixel_font_flavor: PixelFontFlavor::Standard,
                 canvas: rgb_hex(0x0B1020),
                 canvas_alt: rgb_hex(0x10162B),
-                surface: rgb_hex(0x151B31),
-                surface_elevated: rgb_hex(0x1C2440),
-                field: rgb_hex(0x101528),
-                wash: rgb_hex(0x1D2442),
-                skeleton: rgb_hex(0x283157),
+                surface: rgb_hex(0x181F3A),
+                surface_elevated: rgb_hex(0x222B50),
+                field: rgb_hex(0x111730),
+                wash: rgb_hex(0x262F58),
+                skeleton: rgb_hex(0x313B68),
                 scrim: rgba_hex(0x03050C, 0x9E),
                 ink: rgb_hex(0xF2EFE8),
                 muted: rgb_hex(0xBDB9CB),
@@ -1329,11 +1336,11 @@ impl RawPalette {
                 accent: rgb_hex(0xF2C27B),
                 accent_high: rgb_hex(0xFAD8A5),
                 accent_low: rgb_hex(0xB48746),
-                accent_wash: rgb_hex(0x2C283B),
+                accent_wash: rgb_hex(0x363149),
                 accent_ink: rgb_hex(0x0B1020),
                 accent_badge_ink: rgb_hex(0xFCE0B3),
                 inline_code_ink: rgb_hex(0xF7D29A),
-                line: rgb_hex(0x2E3452),
+                line: rgb_hex(0x3C446C),
                 outline: rgb_hex(0x7078A2),
                 bevel_high: rgb_hex(0x2B3357),
                 bevel_low: rgb_hex(0x0B0F1F),
@@ -1341,7 +1348,7 @@ impl RawPalette {
                 soft_shadow: rgba_hex(0x03050C, 0x58),
                 switch_off_border: rgb_hex(0x7B83AD),
                 switch_off_thumb: rgb_hex(0xDBD8E6),
-                button_fill: rgb_hex(0x1D2442),
+                button_fill: rgb_hex(0x262F58),
                 button_high: rgb_hex(0x313C66),
                 button_low: rgb_hex(0x0D1224),
                 button_ink: rgb_hex(0xF2EFE8),
@@ -1368,11 +1375,11 @@ impl RawPalette {
                 pixel_font_flavor: PixelFontFlavor::Standard,
                 canvas: rgb_hex(0x1F2029),
                 canvas_alt: rgb_hex(0x242530),
-                surface: rgb_hex(0x2A2B37),
-                surface_elevated: rgb_hex(0x323444),
-                field: rgb_hex(0x232430),
-                wash: rgb_hex(0x33354A),
-                skeleton: rgb_hex(0x3E4159),
+                surface: rgb_hex(0x2B2D3A),
+                surface_elevated: rgb_hex(0x383A4D),
+                field: rgb_hex(0x232531),
+                wash: rgb_hex(0x3B3E57),
+                skeleton: rgb_hex(0x484B66),
                 scrim: rgba_hex(0x0A0A10, 0x9E),
                 ink: rgb_hex(0xF8F8F2),
                 muted: rgb_hex(0xBDC2DB),
@@ -1380,11 +1387,11 @@ impl RawPalette {
                 accent: rgb_hex(0xFF79C6),
                 accent_high: rgb_hex(0xFFA6DA),
                 accent_low: rgb_hex(0xB54788),
-                accent_wash: rgb_hex(0x45304A),
+                accent_wash: rgb_hex(0x4E3654),
                 accent_ink: rgb_hex(0x1F2029),
                 accent_badge_ink: rgb_hex(0xFFD6EE),
                 inline_code_ink: rgb_hex(0xFF9ED5),
-                line: rgb_hex(0x3D4052),
+                line: rgb_hex(0x4C5069),
                 outline: rgb_hex(0x7C81A6),
                 bevel_high: rgb_hex(0x41445B),
                 bevel_low: rgb_hex(0x191A24),
@@ -1392,7 +1399,7 @@ impl RawPalette {
                 soft_shadow: rgba_hex(0x0A0A10, 0x58),
                 switch_off_border: rgb_hex(0x8D92B6),
                 switch_off_thumb: rgb_hex(0xE2E4F0),
-                button_fill: rgb_hex(0x33354A),
+                button_fill: rgb_hex(0x3B3E57),
                 button_high: rgb_hex(0x494C69),
                 button_low: rgb_hex(0x1E1F2B),
                 button_ink: rgb_hex(0xF8F8F2),
@@ -1422,10 +1429,10 @@ impl RawPalette {
                 canvas: rgb_hex(0x141A38),
                 canvas_alt: rgb_hex(0x1C2242),
                 surface: rgb_hex(0x262B45),
-                surface_elevated: rgb_hex(0x2C3150),
+                surface_elevated: rgb_hex(0x31375C),
                 field: rgb_hex(0x1E233C),
-                wash: rgb_hex(0x30365A),
-                skeleton: rgb_hex(0x3A416B),
+                wash: rgb_hex(0x363D66),
+                skeleton: rgb_hex(0x434B7A),
                 scrim: rgba_hex(0x060916, 0x9E),
                 ink: rgb_hex(0xEEF0F8),
                 muted: rgb_hex(0xC2C8E0),
@@ -1437,7 +1444,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0x141A38),
                 accent_badge_ink: rgb_hex(0xFFE59E),
                 inline_code_ink: rgb_hex(0xFFD97D),
-                line: rgb_hex(0x444B70),
+                line: rgb_hex(0x4B527B),
                 outline: rgb_hex(0x07091A),
                 bevel_high: rgb_hex(0x474F7A),
                 bevel_low: rgb_hex(0x171B2E),
@@ -1473,10 +1480,10 @@ impl RawPalette {
                 canvas: rgb_hex(0x271D3A),
                 canvas_alt: rgb_hex(0x2F2344),
                 surface: rgb_hex(0x362A4C),
-                surface_elevated: rgb_hex(0x3D3055),
-                field: rgb_hex(0x2E2242),
-                wash: rgb_hex(0x403257),
-                skeleton: rgb_hex(0x4C3C66),
+                surface_elevated: rgb_hex(0x443661),
+                field: rgb_hex(0x2D2141),
+                wash: rgb_hex(0x4A3B65),
+                skeleton: rgb_hex(0x564573),
                 scrim: rgba_hex(0x0F091A, 0x9E),
                 ink: rgb_hex(0xF8EEFF),
                 muted: rgb_hex(0xD6C8E8),
@@ -1488,7 +1495,7 @@ impl RawPalette {
                 accent_ink: rgb_hex(0x271D3A),
                 accent_badge_ink: rgb_hex(0xFFE0EA),
                 inline_code_ink: rgb_hex(0xFFC7D6),
-                line: rgb_hex(0x54446E),
+                line: rgb_hex(0x614F7E),
                 outline: rgb_hex(0x140B1F),
                 bevel_high: rgb_hex(0x5A4878),
                 bevel_low: rgb_hex(0x231934),
@@ -1496,7 +1503,7 @@ impl RawPalette {
                 soft_shadow: rgba_hex(0x0F091A, 0x58),
                 switch_off_border: rgb_hex(0xA492C2),
                 switch_off_thumb: rgb_hex(0xEFE3FA),
-                button_fill: rgb_hex(0x403257),
+                button_fill: rgb_hex(0x4A3B65),
                 button_high: rgb_hex(0x5B4A78),
                 button_low: rgb_hex(0x2A1F3C),
                 button_ink: rgb_hex(0xF8EEFF),
@@ -1699,8 +1706,8 @@ impl Theme {
             },
             StyleKind::Soft => Shadow {
                 x: 0.0,
-                y: 6.0,
-                blur: 20.0,
+                y: 4.0,
+                blur: 16.0,
                 spread: 0.0,
                 color: self.soft_shadow,
                 inset: false,
@@ -1713,6 +1720,76 @@ impl Theme {
                 color: self.drop_shadow,
                 inset: false,
             },
+        }
+    }
+
+    /// Border for floating chrome and hovered cards: one clear step stronger than `line`.
+    pub fn line_strong(&self) -> Color {
+        self.line
+            .mix(self.muted, if self.is_night { 0.22 } else { 0.30 })
+    }
+
+    /// Resting fill of a bare control drawn straight on the page (section-rail bars): `muted`
+    /// softened toward the page as far as 3.2:1 allows on both `canvas` and `canvas_alt` (WCAG
+    /// asks 3:1 of non-text controls), leaving the accent room to stand out.
+    pub fn control_idle(&self) -> Color {
+        const RATIO: f32 = 3.2;
+        let (a, b) = (
+            relative_luminance(self.canvas),
+            relative_luminance(self.canvas_alt),
+        );
+        let target = if self.is_night {
+            (a.max(b) + 0.05) * RATIO - 0.05
+        } else {
+            (a.min(b) + 0.05) / RATIO - 0.05
+        };
+        // `mix` is linear in light, so luminance is too.
+        let t = (target - a) / (relative_luminance(self.muted) - a);
+        self.canvas.mix(self.muted, t.clamp(0.0, 1.0))
+    }
+
+    /// Opaque pastel tile fill for a section tint (`section_tints.*`) sitting on `surface`, matching
+    /// `.sec-icon`'s `color-mix(tint 16%, surface)`.
+    pub fn tint_fill(&self, tint: Color) -> Color {
+        self.surface
+            .mix(tint, if self.is_night { 0.09 } else { 0.17 })
+    }
+
+    /// Hairline that pairs with [`Self::tint_fill`].
+    pub fn tint_line(&self, tint: Color) -> Color {
+        self.surface
+            .mix(tint, if self.is_night { 0.22 } else { 0.38 })
+    }
+
+    /// Text color for a gain (`positive == true`) or a loss, `>= 4.5:1` on `surface`, `field`,
+    /// `surface_elevated` and `wash`. English shows gains green; `zh-CN` shows gains red, as
+    /// Chinese brokers do.
+    pub const fn gain_loss(&self, positive: bool, locale: Locale) -> Color {
+        let green = positive == matches!(locale, Locale::En);
+        match (green, self.is_night) {
+            (true, false) => rgb_hex(0x226B42),
+            (false, false) => rgb_hex(0xB3342D),
+            (true, true) => rgb_hex(0x7FD3A0),
+            (false, true) => rgb_hex(0xF7A39C),
+        }
+    }
+
+    /// Elevation for floating cards (rail previews, popovers): a deeper single-pass shadow than
+    /// [`Self::card_shadow`]. Use it on at most one or two visible elements at a time.
+    pub const fn popover_shadow(&self) -> Shadow {
+        match self.style {
+            StyleKind::Soft if !self.cpu_painter => Shadow {
+                x: 0.0,
+                y: 10.0,
+                blur: 28.0,
+                spread: 0.0,
+                color: Color {
+                    a: if self.is_night { 0.50 } else { 0.18 },
+                    ..self.soft_shadow
+                },
+                inset: false,
+            },
+            _ => self.card_shadow(),
         }
     }
 
@@ -1861,9 +1938,9 @@ impl Theme {
                 .italic()
                 .family(FAMILY_LORA)
                 .lh(31.2),
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(16.5, 400.0)
-                .family(FAMILY_SANS)
-                .lh(26.4),
+            (StyleKind::Soft, Locale::Zh) => {
+                TextStyle::new(16.5, 400.0).family(FAMILY_SANS).lh(26.4)
+            }
             (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0)
                 .family(FAMILY_PIXELIFY)
                 .features("'liga' 0, 'clig' 0, 'dlig' 0"),
@@ -1893,9 +1970,9 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(15.5, 400.0)
-                .family(FAMILY_SANS)
-                .lh(23.25),
+            (StyleKind::Soft, Locale::Zh) => {
+                TextStyle::new(15.5, 400.0).family(FAMILY_SANS).lh(23.25)
+            }
         }
     }
 
@@ -1931,7 +2008,9 @@ impl Theme {
     pub const fn font_card_title(&self) -> TextStyle {
         match self.style {
             StyleKind::Soft => TextStyle::new(18.0, 600.0).family(FAMILY_SANS).lh(25.5),
-            StyleKind::Pixel => TextStyle::new(14.0, 400.0).family(FAMILY_SILKSCREEN).lh(20.0),
+            StyleKind::Pixel => TextStyle::new(14.0, 400.0)
+                .family(FAMILY_SILKSCREEN)
+                .lh(20.0),
         }
     }
 
@@ -1982,6 +2061,8 @@ mod tests {
             ("muted on wash", t.muted, t.wash),
             ("key_ink on key", t.key_ink, t.key),
             ("danger_ink on danger", t.danger_ink, t.danger),
+            ("gain on wash", t.gain_loss(true, Locale::En), t.wash),
+            ("loss on wash", t.gain_loss(false, Locale::En), t.wash),
             ("danger on surface", t.danger, t.surface),
             ("danger on surface_elevated", t.danger, t.surface_elevated),
             ("danger on wash", t.danger, t.wash),
@@ -2143,6 +2224,69 @@ mod tests {
         assert_eq!(mv_t.weather_tiles.air_accent, rgb_hex(0x50FA7B));
         assert_eq!(mv_t.chat.your_bubble, rgb_hex(0x45304A));
         assert_eq!(mv_t.chat.special_question, rgb_hex(0xF1FA8C));
+    }
+
+    #[test]
+    fn control_idle_meets_non_text_contrast_on_every_page() {
+        for style in StyleKind::ALL {
+            let days = DayScheme::ALL.map(|d| Theme::resolve(style, d, NightScheme::Starry, false));
+            let nights =
+                NightScheme::ALL.map(|n| Theme::resolve(style, DayScheme::MorningSky, n, true));
+            for t in days.into_iter().chain(nights) {
+                for page in [t.canvas, t.canvas_alt] {
+                    let ratio = contrast_ratio(t.control_idle(), page);
+                    assert!(
+                        ratio >= 3.0,
+                        "{style:?} {:?}/{:?} night={}: {ratio:.2}",
+                        t.day,
+                        t.night,
+                        t.is_night
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surface_ladder_keeps_nested_cards_visible() {
+        let check = |label: String, t: Theme| {
+            // Day headroom above near-white `surface` is tiny, so Day nests with `wash`/`line`.
+            let (canvas_min, wash_min, line_min, raised_min) = if t.is_night {
+                (1.15, 1.25, 1.65, 1.17)
+            } else {
+                (1.11, 1.12, 1.44, 1.0)
+            };
+            for (step, a, b, min) in [
+                ("surface/canvas", t.surface, t.canvas, canvas_min),
+                ("wash/surface", t.wash, t.surface, wash_min),
+                ("line/surface", t.line, t.surface, line_min),
+                ("line/wash", t.line, t.wash, 1.2),
+                ("field/surface", t.field, t.surface, 1.04),
+                (
+                    "surface_elevated/surface",
+                    t.surface_elevated,
+                    t.surface,
+                    raised_min,
+                ),
+            ] {
+                let ratio = contrast_ratio(a, b);
+                assert!(ratio >= min, "{label}: {step} {ratio:.3} < {min}");
+            }
+        };
+        for day in DayScheme::ALL {
+            let t = Theme::resolve(StyleKind::Soft, day, NightScheme::Starry, false);
+            check(format!("day {day:?}"), t);
+        }
+        for night in NightScheme::ALL {
+            let t = Theme::resolve(StyleKind::Soft, DayScheme::MorningSky, night, true);
+            check(format!("night {night:?}"), t);
+        }
+        let t = Appearance::default().resolve(false);
+        assert_eq!(
+            t.gain_loss(true, Locale::Zh),
+            t.gain_loss(false, Locale::En),
+            "zh-CN shows gains in red"
+        );
     }
 
     #[test]

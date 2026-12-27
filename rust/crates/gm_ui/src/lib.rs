@@ -10,12 +10,15 @@
 //!   that respect `prefers_reduced_motion`.
 //! - [`widgets`]: Tactile Soft & Pixel widget library with AccessKit roles, keyboard interaction,
 //!   and spring physics.
+//! - [`scroll_rail`]: Right-edge segmented section rail with hover previews and zero-rebuild live
+//!   scroll updates (re-exported from [`widgets`]).
 //! - [`assets`]: Unified WOFF2 font, 54-frame APNG desk scene, WebP cloud backdrop, SVG, and pixel
 //!   art asset registry.
 //! - [`testing`]: Reusable headless visual & AccessKit test harness (non-wasm32/non-android host).
 
 pub mod assets;
 pub mod motion;
+pub mod scroll_rail;
 pub mod theme;
 pub mod widgets;
 
@@ -28,6 +31,7 @@ pub mod testing;
 pub use assets::{
     AssetRegistry, DeskIcon, DeskVariant, GenIcon, PixelIcon, SceneArt, SecretaryAvatar, TodoIcon,
 };
+pub use scroll_rail::{RailScrollUpdate, SectionRailItem, SectionRailState, SectionScrollRail};
 pub use theme::{
     Appearance, ChartTokens, ChatPaletteTokens, DayScheme, Locale, NightScheme, SceneKind,
     SectionTintTokens, StyleKind, Theme, WeatherTileKind, WeatherTileTokens, serif_font_stack,

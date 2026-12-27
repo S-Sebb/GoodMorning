@@ -1239,6 +1239,7 @@ pub struct SurfaceCard<'a> {
     pub gap: f32,
     pub elevated: bool,
     pub shadow: bool,
+    pub stretch: bool,
     pub accent_bar: Option<Color>,
 }
 
@@ -1251,6 +1252,7 @@ impl<'a> SurfaceCard<'a> {
             gap: 12.0,
             elevated: false,
             shadow: true,
+            stretch: false,
             accent_bar: None,
         }
     }
@@ -1280,6 +1282,15 @@ impl<'a> SurfaceCard<'a> {
         self
     }
 
+    /// Takes a share of the free height in its parent `col()`, so paired bento columns end flush.
+    ///
+    /// With [`Self::build_with`] the keyed `card-body` wrapper stretches too; give `content`
+    /// `.grow(1.0)` and put a `spacer()` before a closing note to pin that note to the bottom edge.
+    pub fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
+        self
+    }
+
     pub fn accent_bar(mut self, color: Color) -> Self {
         self.accent_bar = Some(color);
         self
@@ -1295,6 +1306,9 @@ impl<'a> SurfaceCard<'a> {
             t.surface
         };
         let mut container = col().gap(self.gap);
+        if self.stretch {
+            container = container.grow(1.0);
+        }
         if let Some(k) = self.key {
             container = container.key(k);
         }
@@ -1348,14 +1362,11 @@ impl<'a> SurfaceCard<'a> {
     /// live Soft ↔ Pixel toggle.
     pub fn build_with(self, content: El) -> El {
         let gap = self.gap;
-        self.build().child(
-            col()
-                .key("card-body")
-                .w_full()
-                .min_w(0.0)
-                .gap(gap)
-                .child(content),
-        )
+        let mut body = col().key("card-body").w_full().min_w(0.0).gap(gap);
+        if self.stretch {
+            body = body.grow(1.0);
+        }
+        self.build().child(body.child(content))
     }
 }
 
@@ -1368,6 +1379,7 @@ pub struct BentoCard<'a> {
     pub accent_bar: Option<Color>,
     pub padding: f32,
     pub gap: f32,
+    pub stretch: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
 }
@@ -1382,6 +1394,7 @@ impl<'a> BentoCard<'a> {
             accent_bar: None,
             padding: 16.0,
             gap: 12.0,
+            stretch: false,
             locale,
             theme,
         }
@@ -1417,10 +1430,19 @@ impl<'a> BentoCard<'a> {
         self
     }
 
+    /// See [`SurfaceCard::stretch`]; `body` sits in a stretched wrapper.
+    pub fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
+        self
+    }
+
     /// Builds the bento card with a consistently keyed content wrapper across Soft & Pixel styles.
     pub fn build(self, body: El) -> El {
         let t = self.theme;
-        let mut sc = SurfaceCard::new(t).padding(self.padding).gap(self.gap);
+        let mut sc = SurfaceCard::new(t)
+            .padding(self.padding)
+            .gap(self.gap)
+            .stretch(self.stretch);
         if let Some(k) = self.key {
             sc = sc.key(k);
         }
@@ -1453,13 +1475,13 @@ impl<'a> BentoCard<'a> {
             header = header.child(Badge::new(badge_label, t, self.locale).tone(tone).build());
         }
 
-        let content = col()
-            .w_full()
-            .min_w(0.0)
-            .gap(self.gap)
-            .child(header)
-            .child(col().key("bento-body").w_full().min_w(0.0).child(body));
-        sc.build_with(content)
+        let mut content = col().w_full().min_w(0.0).gap(self.gap);
+        let mut body_wrap = col().key("bento-body").w_full().min_w(0.0);
+        if self.stretch {
+            content = content.grow(1.0);
+            body_wrap = body_wrap.grow(1.0);
+        }
+        sc.build_with(content.child(header).child(body_wrap.child(body)))
     }
 }
 
@@ -2429,11 +2451,17 @@ impl<'a> TextInputBox<'a> {
     }
 }
 
+pub use crate::scroll_rail::{
+    RailScrollUpdate, SectionRailItem, SectionRailState, SectionScrollRail,
+};
+
 // ---------------------------------------------------------------------------
 // ThemedScrollPane (ported & generalized from SebChat's picnic_scroll_pane)
 // ---------------------------------------------------------------------------
 
-const SCROLLBAR_W: f32 = 10.0;
+/// Full (hovered / dragged) thumb width; at rest the thumb draws [`SCROLLBAR_REST_W`] wide.
+const SCROLLBAR_W: f32 = 9.0;
+const SCROLLBAR_REST_W: f32 = 6.0;
 const SCROLLBAR_HIT_W: f32 = 14.0;
 const SCROLLBAR_RIGHT_INSET: f32 = 4.0;
 const SCROLLBAR_V_INSET: f32 = 6.0;
@@ -2453,6 +2481,10 @@ struct ThemedScrollBarState {
     track: Live<[f32; 4]>,
     thumb: Live<[f32; 4]>,
     thumb_fill: Live<Color>,
+    /// Drawn thumb width as a fraction of [`SCROLLBAR_W`], sprung between rest and active.
+    thumb_w: Live<f32>,
+    /// Track visibility: hidden at rest, faded in while hovered or dragged.
+    track_opacity: Live<f32>,
     opacity: Live<f32>,
     rest_color: Cell<Color>,
     active_color: Cell<Color>,
@@ -2469,6 +2501,8 @@ impl ThemedScrollBarState {
             track: Live::new([0.0; 4]),
             thumb: Live::new([0.0; 4]),
             thumb_fill: Live::new(rest),
+            thumb_w: Live::new(SCROLLBAR_REST_W / SCROLLBAR_W),
+            track_opacity: Live::new(0.0),
             opacity: Live::new(0.0),
             rest_color: Cell::new(rest),
             active_color: Cell::new(active),
@@ -2482,21 +2516,33 @@ impl ThemedScrollBarState {
     fn update_colors(&self, rest: Color, active: Color) {
         self.rest_color.set(rest);
         self.active_color.set(active);
-        self.sync_thumb_fill();
+        self.thumb_fill
+            .snap(if self.engaged() { active } else { rest });
     }
 
-    fn sync_thumb_fill(&self) {
-        let c = if self.hovered.get() || self.pressed.get() {
+    fn engaged(&self) -> bool {
+        self.hovered.get() || self.pressed.get()
+    }
+
+    /// Retargets thumb color, width, and track fade; bound springs animate them.
+    fn sync_engaged(&self) {
+        let on = self.engaged();
+        self.thumb_fill.set(if on {
             self.active_color.get()
         } else {
             self.rest_color.get()
-        };
-        self.thumb_fill.snap(c);
+        });
+        self.thumb_w.set(if on {
+            1.0
+        } else {
+            SCROLLBAR_REST_W / SCROLLBAR_W
+        });
+        self.track_opacity.set(if on { 1.0 } else { 0.0 });
     }
 
     fn set_hovered(&self, inside: bool) {
         self.hovered.set(inside);
-        self.sync_thumb_fill();
+        self.sync_engaged();
     }
 
     fn update_scroll(&self, pos: ScrollPos) {
@@ -2521,7 +2567,7 @@ impl ThemedScrollBarState {
             self.metrics.set(None);
             self.pressed.set(false);
             self.hovered.set(false);
-            self.sync_thumb_fill();
+            self.sync_engaged();
             return;
         }
         let content_h = vh + max_y;
@@ -2538,7 +2584,8 @@ impl ThemedScrollBarState {
         self.hit_rect
             .snap([hit_x, SCROLLBAR_V_INSET, SCROLLBAR_HIT_W, track_h]);
         self.track.snap([track_local_x, 0.0, SCROLLBAR_W, track_h]);
-        self.thumb.snap([0.0, thumb_y, SCROLLBAR_W, thumb_h]);
+        self.thumb
+            .snap([track_local_x, thumb_y, SCROLLBAR_W, thumb_h]);
         self.opacity.snap(1.0);
         self.metrics.set(Some(ScrollBarMetrics {
             thumb_y,
@@ -2555,7 +2602,7 @@ impl ThemedScrollBarState {
                     return;
                 };
                 self.pressed.set(true);
-                self.sync_thumb_fill();
+                self.sync_engaged();
                 if d.y >= m.thumb_y && d.y <= m.thumb_y + m.thumb_h {
                     self.drag_start_thumb_y.set(m.thumb_y);
                 } else {
@@ -2586,7 +2633,7 @@ impl ThemedScrollBarState {
             }
             Phase::Up => {
                 self.pressed.set(false);
-                self.sync_thumb_fill();
+                self.sync_engaged();
             }
         }
     }
@@ -2621,6 +2668,7 @@ pub struct ThemedScrollPane<'a> {
     pub max_h: Option<f32>,
     pub stick_bottom: bool,
     pub edge_fade: f32,
+    pub reduced_motion: bool,
     pub theme: &'a Theme,
 }
 
@@ -2632,6 +2680,7 @@ impl<'a> ThemedScrollPane<'a> {
             max_h: None,
             stick_bottom: false,
             edge_fade: 0.0,
+            reduced_motion: false,
             theme,
         }
     }
@@ -2648,6 +2697,12 @@ impl<'a> ThemedScrollPane<'a> {
 
     pub fn stick_bottom(mut self, stick: bool) -> Self {
         self.stick_bottom = stick;
+        self
+    }
+
+    /// Snaps the thumb between its resting and hovered width instead of springing.
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
         self
     }
 
@@ -2675,14 +2730,20 @@ impl<'a> ThemedScrollPane<'a> {
         }
 
         let t = *self.theme;
+        let reduced = self.reduced_motion;
         let rest_color = if t.is_pixel() {
             t.key_high
         } else {
-            t.muted.alpha(0.45)
+            t.muted.alpha(0.42)
         };
-        let active_color = t.key;
+        let active_color = if t.is_pixel() {
+            t.key
+        } else {
+            t.accent.alpha(0.85)
+        };
         let radius = if t.is_pixel() { 0.0 } else { 999.0 };
-        let border_w = if t.is_pixel() { t.pixel_unit } else { 1.0 };
+        // A 6pt Pixel thumb still needs a visible core between its two outline edges.
+        let border_w = if t.is_pixel() { 1.0 } else { 0.0 };
         let track_border = if t.is_pixel() {
             t.line
         } else {
@@ -2730,25 +2791,35 @@ impl<'a> ThemedScrollPane<'a> {
             let bar_hover = Rc::clone(&bar);
             let bar_drag = Rc::clone(&bar);
             let drag_target = target.clone();
-            let thumb = el()
+            // `live_rect` places the thumb exactly on scroll; only its width and color spring.
+            let mut thumb = el()
                 .key(thumb_key.clone())
                 .absolute(0.0, 0.0)
                 .live_rect(&bar.thumb)
-                .live_fill(&bar.thumb_fill)
                 .border(border_w, thumb_border)
                 .radius(radius);
-            let track = el()
+            let mut track = el()
                 .key(track_key.clone())
+                .a11y_hidden()
                 .absolute(0.0, 0.0)
-                .live_rect(&bar.track)
+                .live_rect(&bar.track);
+            if reduced {
+                thumb = thumb.live_fill(&bar.thumb_fill).live_w_frac(&bar.thumb_w);
+                track = track.live_opacity(&bar.track_opacity);
+            } else {
+                thumb = thumb
+                    .live_fill(bar.thumb_fill.smooth(motion::RAIL_WIDEN))
+                    .live_w_frac(bar.thumb_w.smooth(motion::RAIL_WIDEN));
+                track = track.live_opacity(bar.track_opacity.smooth(motion::RAIL_WIDEN));
+            }
+            let track = track
                 .fill(if t.is_pixel() {
                     t.field
                 } else {
                     t.wash.alpha(0.55)
                 })
                 .border(border_w, track_border)
-                .radius(radius)
-                .child(thumb);
+                .radius(radius);
             let hit_strip = el()
                 .key(hit_key.clone())
                 .absolute(0.0, 0.0)
@@ -2765,7 +2836,8 @@ impl<'a> ThemedScrollPane<'a> {
                     tx.live_only();
                     bar_drag.handle_drag(&drag_target, d, tx);
                 })
-                .child(track);
+                .child(track)
+                .child(thumb);
             patch.child(hit_strip);
         })
     }
@@ -3331,7 +3403,8 @@ pub enum SectionHeaderIcon<'a> {
 /// GoodMorning's signature editorial section header matching `weather.png`, `tasks.png`,
 /// `news.png`, and `stocks.png`:
 /// `(01)` circular/notched badge + warm editorial title (`Weather`, `Tasks`) + pastel-tinted
-/// right-hand icon box (`DeskIcon` in both Soft and Pixel) + delicate horizontal hairline rule.
+/// right-hand icon tile (`DeskIcon` in both Soft and Pixel) + delicate horizontal hairline rule.
+/// Pass an empty `number` on unnumbered pages: the icon tile then leads the title instead.
 pub struct EditorialSectionHeader<'a> {
     pub number: &'a str,
     pub title: &'a str,
@@ -3381,21 +3454,65 @@ impl<'a> EditorialSectionHeader<'a> {
         self
     }
 
-    /// Uses phone-sized heading (`22pt`) and tighter bottom spacing when `true`; desktop editorial
-    /// scale (`29pt` serif heading + `26pt` icon + `16pt` rule breathing room) when `false`.
+    /// Phone scale (`22pt` title, `28pt` number badge, `36pt` icon tile) when `true`; desktop
+    /// editorial scale (`29pt` title, `34pt` badge, `42pt` tile) when `false`.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
     }
 
-    pub fn build(self) -> El {
+    /// `(01)` ring badge (a square-cornered plate in Pixel mode).
+    fn number_badge(&self) -> El {
         let t = self.theme;
-        let _ = (self.number, self.icon_tint);
-        let title_size = if self.compact { 22.0 } else { 29.0 };
-        let desk_sz = if self.compact { 22.0 } else { 26.0 };
-        let gen_sz = if self.compact { 22.0 } else { 26.0 };
+        let sz = if self.compact { 28.0 } else { 34.0 };
+        let base = el().key("sec-number").a11y_hidden().size(sz, sz).center();
+        let base = if t.is_pixel() {
+            attach_flat_notched_frame(base, t.wash, t.line, t.pixel_unit)
+        } else {
+            base.fill(t.wash)
+                .border(1.0, t.accent.alpha(0.55))
+                .radius(999.0)
+        };
+        base.child(
+            text(self.number)
+                .font(t.font_badge(self.locale))
+                .color(t.accent_badge_ink),
+        )
+    }
 
-        let mut title_block = col().grow(1.0).min_w(0.0).gap(2.0).child(
+    /// Pastel icon tile (`.sec-icon`) tinted by [`Self::tint`].
+    fn icon_tile(&self, icon: SectionHeaderIcon<'_>) -> El {
+        let t = self.theme;
+        let (tile, art) = if self.compact {
+            (36.0, 23.0)
+        } else {
+            (42.0, 27.0)
+        };
+        let tint = self.icon_tint.unwrap_or(t.accent);
+        let (fill, line) = (t.tint_fill(tint), t.tint_line(tint));
+        let base = el().key("sec-icon").a11y_hidden().size(tile, tile).center();
+        let base = if t.is_pixel() {
+            attach_flat_notched_frame(base, fill, line, t.pixel_unit)
+        } else {
+            base.fill(fill).border(1.0, line).radius(13.0)
+        };
+        base.child(match icon {
+            SectionHeaderIcon::Desk(img) => el()
+                .size(art, art)
+                .child(assets::smooth_image_el(img.pixels(), SurfaceFit::Fit)),
+            SectionHeaderIcon::Gen(img) => el()
+                .size(art, art)
+                .child(assets::pixel_image_el(img.pixels(), SurfaceFit::Fit)),
+            SectionHeaderIcon::Custom(custom) => custom,
+        })
+    }
+
+    pub fn build(mut self) -> El {
+        let t = self.theme;
+        let title_size = if self.compact { 22.0 } else { 29.0 };
+        let icon = self.icon.take().map(|ic| self.icon_tile(ic));
+
+        let mut title_block = col().grow(1.0).min_w(0.0).gap(1.0).child(
             text(self.title)
                 .font(t.font_display(self.locale, title_size))
                 .color(t.ink)
@@ -3409,26 +3526,20 @@ impl<'a> EditorialSectionHeader<'a> {
             .w_full()
             .items_center()
             .gap(if self.compact { 10.0 } else { 14.0 })
-            .pb(if self.compact { 10.0 } else { 16.0 });
-        if let Some(ic) = self.icon {
-            let icon_inner = match ic {
-                SectionHeaderIcon::Desk(img) => el()
-                    .key("sec-icon")
-                    .a11y_hidden()
-                    .size(desk_sz, desk_sz)
-                    .child(assets::smooth_image_el(img.pixels(), SurfaceFit::Fit)),
-                SectionHeaderIcon::Gen(img) => el()
-                    .key("sec-icon")
-                    .a11y_hidden()
-                    .size(gen_sz, gen_sz)
-                    .child(assets::pixel_image_el(img.pixels(), SurfaceFit::Fit)),
-                SectionHeaderIcon::Custom(custom) => {
-                    el().key("sec-icon").a11y_hidden().child(custom)
-                }
-            };
-            top_row = top_row.child(icon_inner);
+            .pb(if self.compact { 10.0 } else { 14.0 });
+        // Numbered briefing sections read `(01) Title …… [icon]`; unnumbered pages lead with the
+        // icon tile so the title never floats without an anchor.
+        if self.number.is_empty() {
+            if let Some(ic) = icon {
+                top_row = top_row.child(ic);
+            }
+            top_row = top_row.child(title_block);
+        } else {
+            top_row = top_row.child(self.number_badge()).child(title_block);
+            if let Some(ic) = icon {
+                top_row = top_row.child(ic);
+            }
         }
-        top_row = top_row.child(title_block);
 
         let mut header = col().w_full().child(top_row);
         if self.show_rule {
@@ -3437,7 +3548,7 @@ impl<'a> EditorialSectionHeader<'a> {
                     .a11y_hidden()
                     .w_full()
                     .h(if t.is_pixel() { 2.0 } else { 1.0 })
-                    .fill(t.line.alpha(if t.is_pixel() { 1.0 } else { 0.85 })),
+                    .fill(t.line),
             );
         }
         header
