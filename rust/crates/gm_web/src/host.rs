@@ -18,12 +18,12 @@
 #![cfg(target_arch = "wasm32")]
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gm_app::{ActiveOverlay, AppCommand, GoodMorningAppState};
 use gm_briefing::{BriefingAction, BriefingSource};
-use gm_chat::state::{desk_variant_from_avatar_id, generate_page_token};
+use gm_chat::state::generate_page_token;
 use gm_chat::{ChatAction, ChatTurnStatus};
 use gm_core::appearance::{AppRoute, EditionKind, Locale, StyleKind};
 use gm_core::briefing::{BriefingBlock, BriefingRegenerateRequest, OfflineSnapshotResponse};
@@ -37,7 +37,7 @@ use gm_core::secondary::{
     PushTarget, WidgetTheme,
 };
 use gm_core::wasm_transport::BrowserTransport;
-use gm_ui::assets::{self, AssetRegistry, DeskVariant};
+use gm_ui::assets::{self, AssetRegistry};
 use js_sys::futures::spawn_local;
 use rune::{AppHandle, Tx};
 
@@ -103,9 +103,7 @@ struct WebHost {
     activity_seq: u64,
     location_seq: u64,
     offline_cache: HashMap<EditionKind, (Option<String>, OfflineSnapshotResponse)>,
-    loaded_apng: HashSet<(DeskVariant, bool)>,
-    in_flight_apng: HashSet<(DeskVariant, bool)>,
-    failed_apng: HashSet<(DeskVariant, bool)>,
+    reduced_motion_listener_installed: bool,
 }
 
 impl Default for WebHost {
@@ -146,9 +144,7 @@ impl Default for WebHost {
             activity_seq: 0,
             location_seq: 0,
             offline_cache: HashMap::new(),
-            loaded_apng: HashSet::new(),
-            in_flight_apng: HashSet::new(),
-            failed_apng: HashSet::new(),
+            reduced_motion_listener_installed: false,
         }
     }
 }
@@ -226,14 +222,32 @@ fn cancel_queue_polling_for(kind: EditionKind) {
 /// parallel bootstrap consumption so API data arrives alongside first-frame rendering.
 pub fn configure_host(handle: AppHandle<GoodMorningAppState>, initial_loc: ParsedWebLocation) {
     let route = initial_loc.route;
-    with_host(|h| {
+    let install_mql = with_host(|h| {
         h.handle = Some(handle);
         h.preserve_ui_rune = initial_loc.preserve_ui_rune;
         h.preserve_cpu = initial_loc.preserve_cpu;
         h.visible = !browser::is_document_hidden();
         h.csrf = BrowserTransport::read_page_csrf_token();
         h.startup_bootstrap_started = true;
+        let first = !h.reduced_motion_listener_installed;
+        h.reduced_motion_listener_installed = true;
+        first
     });
+    if install_mql {
+        browser::install_reduced_motion_listener(|reduced| {
+            let Some(handle) = current_handle() else {
+                return;
+            };
+            handle.update_if(move |state, _tx| {
+                if state.prefers_reduced_motion == reduced {
+                    return false;
+                }
+                state.set_reduced_motion(reduced);
+                state.sync_desk_animation(state.effective_reduced_motion());
+                true
+            });
+        });
+    }
     if let AppRoute::Offline(kind) = route {
         spawn_fetch_offline(kind);
     } else {
@@ -457,13 +471,10 @@ pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool
     // 6. Lazily load Pixel display fonts (and `fusion-pixel-zh.woff2` ONLY for Pixel + zh-CN).
     ensure_active_style_fonts(state);
 
-    // 7. Lazily load ONLY the active desk secretary APNG when a desk scene is visible, and keep
-    // reduced-motion & playback state synchronized with the browser media query.
-    let reduced = browser::prefers_reduced_motion();
-    if state.prefers_reduced_motion != reduced {
-        state.set_reduced_motion(reduced);
-    }
-    maybe_load_active_desk_apng(state);
+    // 7. Synchronize animation playback strictly on state transitions (reduced-motion is synced
+    // once at startup, via MediaQueryList `"change"`, and on `visibilitychange`, avoiding
+    // per-frame `window.matchMedia(...)` JS interop; desk APNGs render via browser-native
+    // `El::web_image_fit` with zero WASM main-thread decoding).
     state.sync_desk_animation(state.effective_reduced_motion());
 
     // 8. Keep `document.title` and `<html lang data-edition>` synchronized.
@@ -1030,7 +1041,6 @@ fn spawn_select_avatar(avatar_id: String) {
                 handle.update_if(move |state, _tx| {
                     state.apply_avatar_saved(resp.avatar);
                     spawn_sync_custom_avatar_images(state);
-                    maybe_load_active_desk_apng(state);
                     true
                 });
             }
@@ -1700,9 +1710,7 @@ fn load_route_data_after_bootstrap(state: &mut GoodMorningAppState, live_loc: &P
         AppRoute::AboutMe => {
             spawn_fetch_about_me();
         }
-        AppRoute::Initialize => {
-            maybe_load_active_desk_apng(state);
-        }
+        AppRoute::Initialize => {}
     }
 }
 
@@ -3151,103 +3159,8 @@ fn spawn_mark_release_seen(version: String) {
 }
 
 // ---------------------------------------------------------------------------
-// Lazy Active Desk APNG & Single-Size Media Loading
+// Single-Size Media Loading (Desk APNGs render via browser-native `El::web_image_fit`)
 // ---------------------------------------------------------------------------
-
-fn route_needs_desk_apng(state: &GoodMorningAppState) -> bool {
-    let (bootstrap_loaded, chats_loaded) = with_host(|h| (h.bootstrap_loaded, h.chats_loaded));
-    if !bootstrap_loaded {
-        return false;
-    }
-    let chat_is_empty = state
-        .chat
-        .detail
-        .as_ref()
-        .is_none_or(|d| d.messages.is_empty());
-    if state.is_quick_chat_open() && chats_loaded && chat_is_empty {
-        return true;
-    }
-    match state.route {
-        AppRoute::Initialize | AppRoute::Morning | AppRoute::Evening => true,
-        AppRoute::Chat => chats_loaded && chat_is_empty,
-        _ => false,
-    }
-}
-
-/// Fetches ONLY the active `(DeskVariant, is_night)` 54-frame APNG when a desk scene is visible
-/// and decodes it in pure Rust via `AssetRegistry::install_apng_bytes_scaled`.
-/// If a content-hashed `/rune-app/<bundle_hash>/media/...` URL fails (e.g. across a deploy),
-/// retries ONCE with the unhashed fallback path; if that also fails, marks the variant permanently
-/// failed for this session so polls never retry infinitely.
-fn maybe_load_active_desk_apng(state: &GoodMorningAppState) {
-    if !route_needs_desk_apng(state) {
-        return;
-    }
-    let avatar_id = state
-        .bootstrap
-        .as_ref()
-        .map(|b| b.secretary.avatar.as_str())
-        .unwrap_or(&state.chat.list.avatar);
-    let variant = desk_variant_from_avatar_id(avatar_id);
-    let is_night = state.effective_is_night();
-    let key = (variant, is_night);
-
-    let should_fetch = with_host(|h| {
-        if h.loaded_apng.contains(&key)
-            || h.in_flight_apng.contains(&key)
-            || h.failed_apng.contains(&key)
-        {
-            return false;
-        }
-        h.in_flight_apng.insert(key);
-        true
-    });
-    if !should_fetch {
-        return;
-    }
-
-    let Some(handle) = current_handle() else {
-        return;
-    };
-    let avatar_id_owned = avatar_id.to_string();
-    let rel = variant.animated_apng_path(is_night);
-    let primary_path = assets::resolve_asset_url("/", rel);
-    let fallback_path = assets::join_asset_prefix("/", rel);
-    spawn_local(async move {
-        let fetched = match browser::fetch_bytes_same_origin(&primary_path).await {
-            Ok(bytes) => Ok(bytes),
-            Err(first_err) if primary_path != fallback_path => {
-                browser::fetch_bytes_same_origin(&fallback_path)
-                    .await
-                    .map_err(|_| first_err)
-            }
-            Err(err) => Err(err),
-        };
-        with_host(|h| {
-            h.in_flight_apng.remove(&key);
-            if fetched.is_ok() {
-                h.loaded_apng.insert(key);
-            } else {
-                h.failed_apng.insert(key);
-            }
-        });
-        if let Ok(bytes) = fetched {
-            let shared: Arc<[u8]> = bytes.into();
-            handle.update_if(move |state, _tx| {
-                let Some(reg) = state.assets.as_mut() else {
-                    return false;
-                };
-                reg.install_apng_bytes_scaled(is_night, shared, 168.0, 2.0);
-                if let Some(img) = reg.desk_apng(is_night).cloned() {
-                    state
-                        .chat
-                        .register_avatar_variant_image(&avatar_id_owned, is_night, img);
-                }
-                true
-            });
-        }
-    });
-}
 
 fn sync_briefing_media(state: &mut GoodMorningAppState, kind: EditionKind) {
     let Some(reg) = state.assets.as_ref() else {

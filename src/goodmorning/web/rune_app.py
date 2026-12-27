@@ -21,12 +21,14 @@ import re
 import stat as stat_mod
 import threading
 from collections import OrderedDict
+from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from goodmorning.briefings.briefing_web import ASSETS
 from goodmorning.web.briefing_resources import ByteCache
+from goodmorning.web.chat_theme import clock_theme
 
 RUNE_APP_ROUTE = re.compile(
     r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png)"
@@ -80,7 +82,7 @@ _MANIFEST_MEDIA_CACHE: tuple[tuple[str, int, int, int, int], dict[str, str]] | N
 # Hot precompressed assets (e.g. ~4-6 MB `.wasm.br`, JS/CSS sidecars) share a single immutable
 # `bytes` object across concurrent requests instead of allocating a fresh copy and re-hashing
 # SHA-256 on every request.
-_MAX_ASSET_CACHE_BYTES = 24 * 1024 * 1024
+_MAX_ASSET_CACHE_BYTES = 32 * 1024 * 1024
 _MAX_ASSET_ENTRY_BYTES = 12 * 1024 * 1024
 _MAX_ASSET_CACHE_ENTRIES = 64
 _MAX_ETAG_CACHE_ENTRIES = 128
@@ -310,6 +312,8 @@ def render_shell(
     default_route: str | None = None,
     is_offline: bool = False,
     asset_urls: dict[str, str] | None = None,
+    timezone: str | None = None,
+    now: datetime | None = None,
 ) -> bytes:
     """Renders the staged `gm_web` HTML shell with per-request CSRF, appearance, route, asset map, and lang."""
     root = dist_dir()
@@ -319,12 +323,12 @@ def render_shell(
     text = index.read_text(encoding="utf-8")
     token = "" if is_offline or not csrf else html.escape(csrf, quote=True)
     text = text.replace("__GM_CSRF__", token)
-    appearance_str = ""
-    if appearance:
-        style = appearance.get("style", "soft")
-        day = appearance.get("day", "morning-sky")
-        night = appearance.get("night", "starry")
-        appearance_str = html.escape(f"{style}.{day}.{night}", quote=True)
+    style = (appearance or {}).get("style", "soft")
+    day = (appearance or {}).get("day", "morning-sky")
+    night = (appearance or {}).get("night", "starry")
+    appearance_str = (
+        html.escape(f"{style}.{day}.{night}", quote=True) if appearance else ""
+    )
     text = text.replace("__GM_APPEARANCE__", appearance_str)
     route_str = html.escape(default_route or "", quote=True)
     text = text.replace("__GM_DEFAULT_ROUTE__", route_str)
@@ -337,7 +341,40 @@ def render_shell(
         icon_url = html.escape(asset_urls["icons/app-32.png"], quote=True)
         text = text.replace('href="/icons/app-32.png"', f'href="{icon_url}"')
     lang_code = html.escape(language or "en", quote=True)
-    text = text.replace('<html lang="en"', f'<html lang="{lang_code}"', 1)
+    route_raw = (default_route or "").strip()
+    if route_raw in ("/gn", "/offline/gn") or route_raw.endswith("/gn"):
+        edition = "gn"
+    elif route_raw in (
+        "",
+        "/",
+        "/index.html",
+        "/gm",
+        "/offline/gm",
+    ) or route_raw.endswith("/gm"):
+        edition = "gm"
+    else:
+        # Secondary routes (`/chat`, `/schedule`, `/letters`, `/about-me`, `/initialize`)
+        # follow GoodMorning's local-clock day/night window so `#gm-boot-shell` never flashes Day at night.
+        edition = clock_theme(timezone, now)["theme"]
+    html_attrs = (
+        f'<html lang="{lang_code}" '
+        f'data-edition="{edition}" '
+        f'data-style="{html.escape(style, quote=True)}" '
+        f'data-day-scheme="{html.escape(day, quote=True)}" '
+        f'data-night-scheme="{html.escape(night, quote=True)}"'
+    )
+    text = text.replace('<html lang="en"', html_attrs, 1)
+    is_zh = (language or "").lower().startswith("zh")
+    boot_subtitle = (
+        "专属你的温暖私人秘书" if is_zh else "A personal secretary just for you"
+    )
+    boot_status = "正在打开你的书桌…" if is_zh else "Opening your desk…"
+    recovery_prefix = "加载时间较长？" if is_zh else "Still loading?"
+    recovery_link = "打开经典 HTML 视图" if is_zh else "Open classic HTML view"
+    text = text.replace("__GM_BOOT_SUBTITLE__", boot_subtitle)
+    text = text.replace("__GM_BOOT_STATUS__", boot_status)
+    text = text.replace("__GM_BOOT_RECOVERY_PREFIX__", recovery_prefix)
+    text = text.replace("__GM_BOOT_RECOVERY_LINK__", recovery_link)
     return text.encode("utf-8")
 
 
@@ -370,13 +407,23 @@ def read_static_asset(
     root = dist_dir()
     if not root.is_dir() or root.is_symlink():
         return None
+    is_immutable = bool(IMMUTABLE_BUNDLE_RE.match(rel_path))
     resolved = _safe_resolved_file(root, root / rel_path)
+    if resolved is None and STAGED_MEDIA_REL_RE.fullmatch(rel_path):
+        # Across redeploys, a long-lived tab may request an old `<16-hex>/media/<name>.png`.
+        # Fall back to the current staged bundle's validated media file with `no-cache` (never immutable).
+        media_name = rel_path.rsplit("/", 1)[-1]
+        current_url = _read_manifest_media(root).get(media_name)
+        if current_url and current_url.startswith("/rune-app/"):
+            current_rel = current_url.removeprefix("/rune-app/")
+            if STAGED_MEDIA_REL_RE.fullmatch(current_rel):
+                resolved = _safe_resolved_file(root, root / current_rel)
+                is_immutable = False
     if resolved is None:
         return None
     mime = _MIME_BY_SUFFIX.get(resolved.suffix.lower())
     if not mime:
         return None
-    is_immutable = bool(IMMUTABLE_BUNDLE_RE.match(rel_path))
 
     # Prefer build-time precompressed `.br` or `.gz` sidecar directly from disk.
     encoding: str | None = None
@@ -471,6 +518,14 @@ def read_static_asset(
         stable = post_key == fd_key and len(data) == post_st.st_size
         if cached_etag is not None and stable:
             etag = cached_etag
+        elif is_immutable and len(data) > _MAX_ASSET_ENTRY_BYTES:
+            # Content-hashed `<16-hex>/...` assets above the byte-cache cap (e.g. uncompressed
+            # ~18 MB `.wasm` identity fallback) skip hashing the entire payload on every miss.
+            digest = hashlib.sha256(
+                f"{rel_path}:{post_st.st_size}".encode()
+            ).hexdigest()[:32]
+            suffix = f"-{encoding}" if encoding else ""
+            etag = f'"{digest}{suffix}"'
         else:
             digest = hashlib.sha256(data).hexdigest()[:32]
             suffix = f"-{encoding}" if encoding else ""

@@ -733,6 +733,13 @@ pub struct ChartTokens {
     pub axis_label: Color,
 }
 
+/// Returns `true` strictly on `wasm32` when running on Rune's software `CpuPainter` (no hardware
+/// GPU adapter), leaving hardware WebGPU, native desktop, headless tests, and Android untouched.
+#[inline]
+pub fn is_wasm_cpu_painter<S>(cx: &rune::Cx<S>) -> bool {
+    cfg!(target_arch = "wasm32") && cx.gpu_adapter_info().is_none()
+}
+
 /// Complete resolved GoodMorning theme tokens for the active style, color scheme, and polarity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -742,6 +749,10 @@ pub struct Theme {
     pub is_night: bool,
     pub scene: SceneKind,
     pub pixel_font_flavor: PixelFontFlavor,
+    /// `true` strictly on `wasm32` when running on Rune's software `CpuPainter` (no hardware GPU
+    /// adapter), allowing expensive Gaussian blur shadows and initial entrance animations to adapt
+    /// while leaving hardware GPU, native desktop, headless tests, and Android untouched.
+    pub cpu_painter: bool,
 
     // Surfaces
     pub canvas: Color,
@@ -1598,6 +1609,7 @@ impl Theme {
             is_night,
             scene: raw.scene,
             pixel_font_flavor: raw.pixel_font_flavor,
+            cpu_painter: false,
             canvas: raw.canvas,
             canvas_alt: raw.canvas_alt,
             surface: raw.surface,
@@ -1661,6 +1673,12 @@ impl Theme {
         matches!(self.style, StyleKind::Pixel)
     }
 
+    /// Marks whether this frame is being painted by `wasm32` software `CpuPainter`.
+    pub const fn with_cpu_painter(mut self, cpu_painter: bool) -> Self {
+        self.cpu_painter = cpu_painter;
+        self
+    }
+
     /// Returns `true` when open-air headers and hero copy sit over high-contrast scenic artwork
     /// (such as Grass Block Day's brown dirt & green hills) and therefore need a warm cream
     /// backing panel to guarantee >= 7:1 WCAG AAA text legibility.
@@ -1668,9 +1686,18 @@ impl Theme {
         matches!(self.scene, SceneKind::GrassBlockDay)
     }
 
-    /// Card elevation shadow adapting cleanly to Soft vs. Pixel chrome.
+    /// Card elevation shadow adapting cleanly to Soft vs. Pixel chrome (and flat 2px elevation
+    /// without per-pixel Gaussian `erf()` blur on `wasm32` `CpuPainter`).
     pub const fn card_shadow(&self) -> Shadow {
         match self.style {
+            StyleKind::Soft if self.cpu_painter => Shadow {
+                x: 0.0,
+                y: 2.0,
+                blur: 0.0,
+                spread: 0.0,
+                color: self.soft_shadow,
+                inset: false,
+            },
             StyleKind::Soft => Shadow {
                 x: 0.0,
                 y: 6.0,
@@ -1690,9 +1717,17 @@ impl Theme {
         }
     }
 
-    /// Tactile button elevation shadow for Soft vs. Pixel.
+    /// Tactile button elevation shadow for Soft vs. Pixel (flat crisp lift on `wasm32` `CpuPainter`).
     pub const fn button_shadow(&self, pressed: bool) -> Shadow {
         match self.style {
+            StyleKind::Soft if self.cpu_painter => Shadow {
+                x: 0.0,
+                y: if pressed { 0.0 } else { 1.0 },
+                blur: 0.0,
+                spread: 0.0,
+                color: self.soft_shadow,
+                inset: false,
+            },
             StyleKind::Soft => Shadow {
                 x: 0.0,
                 y: if pressed { 1.0 } else { 2.0 },

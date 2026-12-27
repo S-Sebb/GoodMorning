@@ -17,6 +17,44 @@
   <link rel="stylesheet" href="/rune-app/__GM_SHELL_CSS__" />
 </head>
 <body>
+  <div id="gm-boot-shell" class="gm-boot-shell" aria-busy="true" aria-live="polite">
+    <div class="gm-boot-inner">
+      <header class="gm-boot-header">
+        <div class="gm-boot-brand">
+          <span class="gm-boot-wordmark">GoodMorning</span>
+          <span class="gm-boot-subtitle">__GM_BOOT_SUBTITLE__</span>
+        </div>
+        <div class="gm-boot-pills" aria-hidden="true">
+          <span class="gm-boot-pill gm-boot-shimmer"></span>
+          <span class="gm-boot-pill gm-boot-shimmer"></span>
+          <span class="gm-boot-pill gm-boot-shimmer"></span>
+        </div>
+      </header>
+      <section class="gm-boot-hero" aria-hidden="true">
+        <div class="gm-boot-avatar gm-boot-shimmer"></div>
+        <div class="gm-boot-hero-lines">
+          <div class="gm-boot-line gm-boot-line-lg gm-boot-shimmer"></div>
+          <div class="gm-boot-line gm-boot-line-md gm-boot-shimmer"></div>
+        </div>
+      </section>
+      <div class="gm-boot-grid" aria-hidden="true">
+        <div class="gm-boot-card">
+          <div class="gm-boot-line gm-boot-line-sm gm-boot-shimmer"></div>
+          <div class="gm-boot-line gm-boot-line-full gm-boot-shimmer"></div>
+          <div class="gm-boot-line gm-boot-line-md gm-boot-shimmer"></div>
+        </div>
+        <div class="gm-boot-card">
+          <div class="gm-boot-line gm-boot-line-sm gm-boot-shimmer"></div>
+          <div class="gm-boot-line gm-boot-line-full gm-boot-shimmer"></div>
+          <div class="gm-boot-line gm-boot-line-md gm-boot-shimmer"></div>
+        </div>
+      </div>
+      <p class="gm-boot-status">__GM_BOOT_STATUS__</p>
+      <p class="gm-boot-recovery">
+        __GM_BOOT_RECOVERY_PREFIX__ <a href="?ui=legacy">__GM_BOOT_RECOVERY_LINK__</a>
+      </p>
+    </div>
+  </div>
   <div id="gm-fatal-banner" hidden role="alert"></div>
   <input id="gm-file-input" type="file" multiple hidden />
   <noscript>

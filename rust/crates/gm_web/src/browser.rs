@@ -225,6 +225,23 @@ pub fn prefers_reduced_motion() -> bool {
         .is_some_and(|mql| mql.matches())
 }
 
+/// Registers a one-time `MediaQueryList` `"change"` listener for `(prefers-reduced-motion: reduce)`
+/// so per-frame `poll_app` never calls `window.matchMedia(...)` JS interop on every frame.
+pub fn install_reduced_motion_listener(on_change: impl Fn(bool) + 'static) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(Some(mql)) = window.match_media("(prefers-reduced-motion: reduce)") else {
+        return;
+    };
+    let mql_for_cb = mql.clone();
+    let cb = Closure::<dyn FnMut()>::new(move || {
+        on_change(mql_for_cb.matches());
+    });
+    let _ = mql.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
 /// Updates `document.title`, `<html lang="...">`, and `<html data-edition="...">`.
 pub fn sync_document_metadata(title: &str, locale: Locale, is_night: bool) {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {

@@ -2101,9 +2101,14 @@ impl<'a> DrawerSheet<'a> {
         if self.reduced_motion {
             overlay = overlay.mount_whole().instant_changes();
         } else {
+            let exit_anim = if cfg!(target_arch = "wasm32") {
+                rune::Anim::INSTANT
+            } else {
+                rune::Anim::from(motion::EXIT_TWEEN)
+            };
             overlay = overlay
                 .animated_changes()
-                .transition_motion(motion::POP, motion::EXIT_TWEEN);
+                .transition_motion(motion::POP, exit_anim);
         }
 
         let mut sheet_host = col()
@@ -2818,16 +2823,15 @@ impl<'a> SceneBackdrop<'a> {
                         .gradient(rgb_hex(0xCFE4F3).alpha(0.62), rgb_hex(0xCFE4F3).alpha(0.0)),
                 );
                 if let Some(reg) = self.assets {
-                    // Paint the upper Morning Sky cloud artwork and dissolve its lower 260pt
-                    // directly into exact `t.canvas` with a real linear gradient scrim so there
-                    // is never a horizontal cutoff seam at y = 480pt in live Chromium CpuPainter.
+                    // Paint the upper Morning Sky cloud artwork directly (avoiding an isolated
+                    // full-viewport opacity layer allocation in CpuPainter) and dissolve its lower
+                    // 260pt smoothly into `t.canvas` with a real linear gradient scrim.
                     layer = layer
                         .child(
                             el().key("scene-clouds-top")
                                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                                 .w_full()
                                 .h(480.0)
-                                .opacity(0.84)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::MorningCloudsWebp).pixels(),
                                     SurfaceFit::Fill,

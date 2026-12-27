@@ -330,6 +330,16 @@ impl DeskVariant {
         }
     }
 
+    /// Converts a [`SecretaryAvatar`] into its matching [`DeskVariant`].
+    pub const fn from_avatar(avatar: SecretaryAvatar) -> Self {
+        match avatar {
+            SecretaryAvatar::F1 => Self::Default,
+            SecretaryAvatar::F2 => Self::F2,
+            SecretaryAvatar::M1 => Self::M1,
+            SecretaryAvatar::M2 => Self::M2,
+        }
+    }
+
     /// Converts this desk variant into its matching smiling close-up [`SecretaryAvatar`].
     pub const fn portrait(self) -> SecretaryAvatar {
         match self {
@@ -617,12 +627,6 @@ pub fn native_apng_limits() -> ImageLimits {
         .with_mips(false)
 }
 
-/// Pure-Rust `wasm32` animation limit (`256 MiB` eager budget for scaled-down APNG decoding via
-/// `ImageCache::load_scaled_with_limits`), verified in Phase 0 across Chromium, Firefox, and Safari.
-pub fn wasm_scaled_apng_limits() -> ImageLimits {
-    ImageLimits::new().with_stream_animations_over(256 * 1024 * 1024)
-}
-
 #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
 type WebAssetSlot = std::cell::OnceCell<Image>;
 
@@ -718,6 +722,15 @@ pub struct AssetRegistry {
     pub desk_apng_day: Option<Image>,
     pub desk_apng_night: Option<Image>,
     base_prefix: String,
+
+    desk_static_f1_day: WebAssetSlot,
+    desk_static_f1_night: WebAssetSlot,
+    desk_static_f2_day: WebAssetSlot,
+    desk_static_f2_night: WebAssetSlot,
+    desk_static_m1_day: WebAssetSlot,
+    desk_static_m1_night: WebAssetSlot,
+    desk_static_m2_day: WebAssetSlot,
+    desk_static_m2_night: WebAssetSlot,
 
     portrait_f1: WebAssetSlot,
     portrait_f2: WebAssetSlot,
@@ -893,6 +906,14 @@ impl AssetRegistry {
                 desk_apng_day: None,
                 desk_apng_night: None,
                 base_prefix: base_prefix.to_string(),
+                desk_static_f1_day: WebAssetSlot::new(),
+                desk_static_f1_night: WebAssetSlot::new(),
+                desk_static_f2_day: WebAssetSlot::new(),
+                desk_static_f2_night: WebAssetSlot::new(),
+                desk_static_m1_day: WebAssetSlot::new(),
+                desk_static_m1_night: WebAssetSlot::new(),
+                desk_static_m2_day: WebAssetSlot::new(),
+                desk_static_m2_night: WebAssetSlot::new(),
                 portrait_f1: WebAssetSlot::new(),
                 portrait_f2: WebAssetSlot::new(),
                 portrait_m1: WebAssetSlot::new(),
@@ -1064,25 +1085,6 @@ impl AssetRegistry {
         }
     }
 
-    /// Decodes fetched APNG bytes using pure-Rust scaled decoding (`wasm32`-safe across Chromium,
-    /// Firefox, and Safari) and installs the resulting animated [`Image`] for Day or Night.
-    pub fn install_apng_bytes_scaled(
-        &mut self,
-        is_night: bool,
-        bytes: Arc<[u8]>,
-        display_pt: f32,
-        scale: f32,
-    ) {
-        let img =
-            self.cache
-                .load_scaled_with_limits(bytes, display_pt, scale, wasm_scaled_apng_limits());
-        if is_night {
-            self.desk_apng_night = Some(img);
-        } else {
-            self.desk_apng_day = Some(img);
-        }
-    }
-
     /// Loads an arbitrary user avatar (PNG/WebP/etc.) from memory; render via [`smooth_image_el`].
     pub fn load_avatar_bytes(&self, bytes: impl Into<Arc<[u8]>>) -> Image {
         self.cache.load(bytes.into())
@@ -1094,6 +1096,76 @@ impl AssetRegistry {
             self.desk_apng_night.as_ref()
         } else {
             self.desk_apng_day.as_ref()
+        }
+    }
+
+    /// Lazily fetches the single-frame static desk PNG for `(variant, is_night)` on `wasm32`
+    /// (used when a canvas modal/drawer covers the scene or when `prefers-reduced-motion` is on).
+    #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+    pub fn desk_static_png(&self, variant: DeskVariant, is_night: bool) -> &Image {
+        let slot = match (variant, is_night) {
+            (DeskVariant::Default, false) => &self.desk_static_f1_day,
+            (DeskVariant::Default, true) => &self.desk_static_f1_night,
+            (DeskVariant::F2, false) => &self.desk_static_f2_day,
+            (DeskVariant::F2, true) => &self.desk_static_f2_night,
+            (DeskVariant::M1, false) => &self.desk_static_m1_day,
+            (DeskVariant::M1, true) => &self.desk_static_m1_night,
+            (DeskVariant::M2, false) => &self.desk_static_m2_day,
+            (DeskVariant::M2, true) => &self.desk_static_m2_night,
+        };
+        self.lazy_file(slot, variant.static_png_path(is_night), 168.0)
+    }
+
+    /// Renders the desk secretary scene (54-frame animated APNG or static canvas fallback).
+    ///
+    /// - On `wasm32` (non-embedded web builds):
+    ///   - When `allow_web_apng` is `true` (`!reduced_motion` and NO canvas overlay, drawer,
+    ///     modal, or popover is covering the canvas), renders via browser-native
+    ///     `El::web_image_fit(apng_url, fit).image_filter(ImageFilter::Nearest)` so the browser
+    ///     composites the 54-frame APNG with zero WASM decode stall, zero 49 MiB RAM spike, and
+    ///     zero idle `CpuPainter` wakes.
+    ///   - When `allow_web_apng` is `false`, renders the single-frame static canvas PNG so canvas
+    ///     modals paint cleanly over the desk scene and reduced-motion stays still.
+    /// - On native, headless, embedded-assets, and Android builds:
+    ///   renders the loaded `desk_apng(is_night)` via [`animated_apng_el`].
+    pub fn desk_scene_el(
+        &self,
+        variant: DeskVariant,
+        is_night: bool,
+        fit: SurfaceFit,
+        allow_web_apng: bool,
+    ) -> Option<El> {
+        #[cfg(all(target_arch = "wasm32", not(feature = "embedded-assets")))]
+        {
+            if allow_web_apng {
+                let url = resolve_asset_url(&self.base_prefix, variant.animated_apng_path(is_night));
+                let key = format!("desk-web-apng-{url}");
+                // On opaque `CpuCanvas` (`suppress_under_punch == true`), Rune `fe9b5cf`'s
+                // `record_web_image` skips spilling an enclosing scroll `SpatialScope` and drops
+                // the DOM `<img>` instead. Marking the leaf `paint_contained_self()` triggers the
+                // intended scroll-scope spill on retry so the browser `<img>` stays visible across
+                // delayed bootstrap paints, scrolls, and overlay open/close cycles.
+                Some(
+                    el().key(key)
+                        .w_full()
+                        .h_full()
+                        .web_image_fit(url, fit)
+                        .image_filter(ImageFilter::Nearest)
+                        .paint_contained_self(),
+                )
+            } else {
+                let img = self.desk_static_png(variant, is_night);
+                Some(
+                    pixel_image_el(img.pixels(), fit)
+                        .key(format!("desk-static-png-{variant:?}-{is_night}")),
+                )
+            }
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(feature = "embedded-assets"))))]
+        {
+            let _ = (variant, allow_web_apng);
+            self.desk_apng(is_night)
+                .map(|apng| animated_apng_el(apng, &self.desk_anim, fit))
         }
     }
 

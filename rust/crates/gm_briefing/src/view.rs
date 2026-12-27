@@ -330,14 +330,19 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let reduced_motion = state
         .reduced_motion_override
         .unwrap_or_else(|| cx.is_reduced_motion());
-    let theme = state.resolved_theme();
+    let theme = state
+        .resolved_theme()
+        .with_cpu_painter(gm_ui::theme::is_wasm_cpu_painter(cx));
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let sections = state.sections();
     let show_section_picker = sections.len() >= 2;
     let is_offline = state.is_offline();
 
-    if (reduced_motion || !state.is_desk_hero_visible())
+    // When embedded inside `gm_app` (`render_backdrop == false`), `GoodMorningAppState::sync_desk_animation`
+    // is the single source of truth so opening Quick Chat over a scrolled-off briefing cannot desync playback.
+    if state.render_backdrop
+        && (reduced_motion || !state.is_desk_hero_visible())
         && let Some(reg) = assets
     {
         reg.desk_anim.pause();
@@ -406,6 +411,11 @@ pub fn briefing_view_with_chrome<S: 'static>(
         BriefingSource::WaitingRoom { .. } | BriefingSource::LivePreview(_)
     ) || matches!(&state.source, BriefingSource::Edition(ed) if ed.missing && sections.is_empty());
 
+    // On wasm32, only render the browser-native `<img>` APNG layer when NO overlay/drawer/modal
+    // is covering the canvas and reduced-motion is off (since DOM `<img>` sits above `<canvas>`).
+    let allow_web_apng =
+        show_floating_controls && !state.section_picker_open && !reduced_motion && !is_offline;
+
     doc = doc.child(render_open_air_hero(
         state,
         assets,
@@ -414,6 +424,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         show_section_picker,
         waiting_room_shown,
         reduced_motion,
+        allow_web_apng,
         lens.clone(),
         on_action.clone(),
     ));
@@ -1091,20 +1102,24 @@ fn render_floating_day_tiles<S: 'static>(
 /// directly on the open-air scene backdrop (matching `morning-mobile.png` and `evening.png`),
 /// observing real viewport intersection via Rune's `on_intersection` so playback pauses as soon
 /// as the hero scrolls completely out of view.
+#[allow(clippy::too_many_arguments)]
 fn render_open_air_desk_secretary<S: 'static>(
     assets: Option<&AssetRegistry>,
     custom_desk: Option<&rune::Image>,
+    secretary_avatar: gm_ui::assets::SecretaryAvatar,
+    avatar_ready: bool,
     is_night: bool,
     size: f32,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
+    allow_web_apng: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
     let glow_canvas = canvas_with(move |[w, h], _| {
         if w <= 0.0 || h <= 0.0 {
             return Shape::new();
         }
-        let mut s = Shape::with_capacity(14);
+        let mut s = Shape::with_capacity(4);
         let cx = w * 0.5;
         let cy = h * 0.52;
         let max_r = w.min(h) * 0.54;
@@ -1113,14 +1128,18 @@ fn render_open_air_desk_secretary<S: 'static>(
         } else {
             Color::WHITE
         };
-        let step_alpha = if is_night { 0.011 } else { 0.018 };
-        for i in 0..12 {
-            let t = 1.0 - (i as f32 / 12.0);
-            let r = max_r * t;
+        // 3 concentric soft glow rings match the diffused lamp/sky halo with 4x less overdraw.
+        let rings: [(f32, f32); 3] = if is_night {
+            [(1.0, 0.036), (0.68, 0.044), (0.38, 0.048)]
+        } else {
+            [(1.0, 0.06), (0.68, 0.072), (0.38, 0.08)]
+        };
+        for (scale, alpha) in rings {
+            let r = max_r * scale;
             s = s.rounded_rect(
                 [cx - r, cy - r, r * 2.0, r * 2.0],
                 r,
-                glow_col.alpha(step_alpha),
+                glow_col.alpha(alpha),
             );
         }
         s
@@ -1131,7 +1150,8 @@ fn render_open_air_desk_secretary<S: 'static>(
 
     let inner = if let Some(custom_scene) = custom_desk {
         let r = if theme.is_pixel() { 0.0 } else { 16.0 };
-        el().w_full()
+        el().key("desk-custom-scene")
+            .w_full()
             .h_full()
             .radius(r)
             .clip_rounded(r)
@@ -1139,10 +1159,19 @@ fn render_open_air_desk_secretary<S: 'static>(
                 custom_scene.pixels(),
                 SurfaceFit::Fit,
             ))
+    } else if !avatar_ready {
+        // Hold the exact same box behind `glow_canvas` until bootstrap/custom avatar resolves
+        // (zero layout shift and zero transient F1 flash or fetch).
+        el().key("desk-avatar-placeholder").w_full().h_full()
     } else if let Some(reg) = assets
-        && let Some(apng) = reg.desk_apng(is_night)
+        && let Some(desk_el) = reg.desk_scene_el(
+            gm_ui::assets::DeskVariant::from_avatar(secretary_avatar),
+            is_night,
+            SurfaceFit::Fit,
+            allow_web_apng,
+        )
     {
-        assets::animated_apng_el(apng, &reg.desk_anim, SurfaceFit::Fit)
+        desk_el
     } else {
         el().w_full().h_full().center().child(
             text(if is_night { "☾" } else { "☀" })
@@ -1172,6 +1201,7 @@ fn render_open_air_hero<S: 'static>(
     show_section_picker: bool,
     waiting_room_shown: bool,
     reduced_motion: bool,
+    allow_web_apng: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
@@ -1238,10 +1268,13 @@ fn render_open_air_hero<S: 'static>(
         let desk_el = render_open_air_desk_secretary(
             assets,
             state.custom_desk_image.as_ref(),
+            state.secretary_avatar,
+            state.avatar_ready,
             is_night,
             132.0,
             theme,
             ui_locale,
+            allow_web_apng,
             lens.clone(),
         );
         let title_block = scenic_header_panel(
@@ -1275,10 +1308,13 @@ fn render_open_air_hero<S: 'static>(
         let desk_el = render_open_air_desk_secretary(
             assets,
             state.custom_desk_image.as_ref(),
+            state.secretary_avatar,
+            state.avatar_ready,
             is_night,
             72.0,
             theme,
             ui_locale,
+            allow_web_apng,
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
@@ -1907,7 +1943,7 @@ fn render_single_section_card<S: 'static>(
         .build_with(content)
         .w_full();
 
-    if progressive {
+    if progressive && !theme.cpu_painter {
         card = card.transition(motion::inline_reveal(reduced_motion));
         if !reduced_motion {
             card = card.animated_changes();

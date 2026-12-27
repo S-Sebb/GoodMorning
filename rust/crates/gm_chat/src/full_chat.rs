@@ -33,6 +33,8 @@ pub struct FullChatView<'a> {
     pub locale: Locale,
     pub assets: Option<&'a AssetRegistry>,
     pub reduced_motion: bool,
+    pub overlay_covering: bool,
+    pub avatar_ready: bool,
     pub viewport: (f32, f32),
     pub today_iso: Option<&'a str>,
 }
@@ -44,6 +46,8 @@ impl<'a> FullChatView<'a> {
             locale,
             assets: None,
             reduced_motion: false,
+            overlay_covering: false,
+            avatar_ready: true,
             viewport,
             today_iso: None,
         }
@@ -56,6 +60,16 @@ impl<'a> FullChatView<'a> {
 
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn overlay_covering(mut self, covering: bool) -> Self {
+        self.overlay_covering = covering;
+        self
+    }
+
+    pub fn avatar_ready(mut self, ready: bool) -> Self {
+        self.avatar_ready = ready;
         self
     }
 
@@ -941,6 +955,8 @@ where
             compact: !is_desktop,
             max_h: None,
             reduced_motion: props.reduced_motion,
+            overlay_covering: props.overlay_covering,
+            avatar_ready: props.avatar_ready,
             locale: l,
             theme: t,
             assets: props.assets,

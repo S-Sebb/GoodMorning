@@ -77,6 +77,8 @@ pub struct TranscriptProps<'a> {
     pub compact: bool,
     pub max_h: Option<f32>,
     pub reduced_motion: bool,
+    pub overlay_covering: bool,
+    pub avatar_ready: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
     pub assets: Option<&'a AssetRegistry>,
@@ -810,8 +812,23 @@ where
                     .pixels_fit(custom.pixels(), SurfaceFit::Fill)
                     .image_filter(filter),
             )
+    } else if cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets")))
+        && (!props.avatar_ready || !chat.list_loaded)
+    {
+        // Hold the exact same-size placeholder box until bootstrap & chats confirm the active
+        // avatar and empty state (zero layout shift and zero F1 flash/fetch).
+        el().key("chat-desk-placeholder")
+            .size(scene_sz, scene_sz)
+            .fill(t.wash)
+            .border(
+                if t.is_pixel() { t.pixel_unit } else { 1.0 },
+                if t.is_pixel() { t.outline } else { t.line },
+            )
+            .radius(radius)
+            .clip_rounded(radius)
     } else if let Some(variant_img) = chat.avatar_variant_images.get(&(variant, t.is_night)) {
-        el().size(scene_sz, scene_sz)
+        el().key("chat-desk-variant")
+            .size(scene_sz, scene_sz)
             .fill(t.wash)
             .border(
                 if t.is_pixel() { t.pixel_unit } else { 1.0 },
@@ -823,11 +840,21 @@ where
                 variant_img.pixels(),
                 SurfaceFit::Fill,
             ))
-    } else if variant == DeskVariant::Default
-        && let Some(reg) = props.assets
-        && let Some(apng) = reg.desk_apng(t.is_night)
+    } else if let Some(reg) = props.assets
+        && (cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets")))
+            || variant == DeskVariant::Default)
+        && let Some(desk_el) = reg.desk_scene_el(
+            variant,
+            t.is_night,
+            SurfaceFit::Fill,
+            !props.reduced_motion
+                && !props.overlay_covering
+                && !chat.help_guide_open
+                && !chat.mobile_sidebar_open,
+        )
     {
-        el().size(scene_sz, scene_sz)
+        el().key("chat-desk-scene")
+            .size(scene_sz, scene_sz)
             .fill(t.wash)
             .border(
                 if t.is_pixel() { t.pixel_unit } else { 1.0 },
@@ -835,11 +862,7 @@ where
             )
             .radius(radius)
             .clip_rounded(radius)
-            .child(assets::animated_apng_el(
-                apng,
-                &reg.desk_anim,
-                SurfaceFit::Fill,
-            ))
+            .child(desk_el)
     } else {
         secretary_avatar(chat, t, l, props.assets, scene_sz * 0.68)
     };

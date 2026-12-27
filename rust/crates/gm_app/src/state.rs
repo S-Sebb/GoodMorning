@@ -1068,6 +1068,9 @@ pub struct GoodMorningAppState {
     /// Latest OS/browser reduced-motion signal observed from `Cx::is_reduced_motion()` so `poll`
     /// and `visibilitychange` hooks never unpause animations when system reduced motion is active.
     system_reduced_motion: Cell<bool>,
+    /// Tracks the last `(asset_registry_ptr, playing)` state sent to `desk_anim` so
+    /// `sync_desk_animation` only acquires the animation mutex on actual state transitions.
+    last_desk_anim_playing: Cell<Option<(usize, bool)>>,
     /// Whether the host window/tab is currently visible (`!document.hidden` on web).
     pub host_visible: bool,
     pub route: AppRoute,
@@ -1182,6 +1185,7 @@ impl GoodMorningAppState {
             clock_is_night,
             prefers_reduced_motion: false,
             system_reduced_motion: Cell::new(false),
+            last_desk_anim_playing: Cell::new(None),
             host_visible: true,
             route,
             transition_dir: SlideDirection::None,
@@ -1888,14 +1892,23 @@ impl GoodMorningAppState {
         }
     }
 
-    /// Synchronizes `AssetRegistry::desk_anim` playback state (O(1) no-op when already matching).
+    /// Synchronizes `AssetRegistry::desk_anim` playback state on state transitions only
+    /// (zero mutex locking on steady-state frames).
     pub fn sync_desk_animation(&self, reduced_motion: bool) {
-        if let Some(reg) = self.assets.as_ref() {
-            if self.should_play_desk_animation(reduced_motion) {
-                reg.desk_anim.play();
-            } else {
-                reg.desk_anim.pause();
-            }
+        let Some(reg) = self.assets.as_ref() else {
+            self.last_desk_anim_playing.set(None);
+            return;
+        };
+        let should_play = self.should_play_desk_animation(reduced_motion);
+        let key = (reg as *const AssetRegistry as usize, should_play);
+        if self.last_desk_anim_playing.get() == Some(key) {
+            return;
+        }
+        self.last_desk_anim_playing.set(Some(key));
+        if should_play {
+            reg.desk_anim.play();
+        } else {
+            reg.desk_anim.pause();
         }
     }
 
@@ -2110,8 +2123,27 @@ impl GoodMorningAppState {
         self.sync_custom_avatar_to_views();
     }
 
-    /// Propagates (or clears) custom uploaded avatar images across Chat, Briefings, and Schedule
-    /// based on whether `avatar_id == "custom"`.
+    /// Returns whether the active desk secretary avatar is confirmed for `is_night`.
+    ///
+    /// On native/headless/Android builds this is always `true`. On `wasm32` (non-embedded), waits
+    /// until bootstrap (or an offline snapshot) resolves — and, when `avatar_id == "custom"`,
+    /// waits until the custom desk image finishes loading — so non-F1 and custom-avatar users
+    /// never flash or fetch the default F1 desk art.
+    pub fn is_desk_avatar_ready(&self, is_night: bool) -> bool {
+        if !cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets"))) {
+            return true;
+        }
+        if !self.is_offline_route() && self.bootstrap.is_none() {
+            return false;
+        }
+        if self.settings.avatar_id == "custom" {
+            return self.active_custom_desk_image(is_night).is_some();
+        }
+        true
+    }
+
+    /// Propagates (or clears) custom uploaded avatar images and avatar-readiness across Chat,
+    /// Briefings, and Schedule based on whether `avatar_id == "custom"`.
     pub fn sync_custom_avatar_to_views(&mut self) {
         let is_custom = self.settings.avatar_id == "custom";
         let profile = if is_custom {
@@ -2138,6 +2170,9 @@ impl GoodMorningAppState {
             None
         };
 
+        let day_ready = self.is_desk_avatar_ready(false);
+        let night_ready = self.is_desk_avatar_ready(true);
+
         self.chat.custom_avatar_is_photo = is_custom;
         self.chat.custom_avatar_image = profile.clone();
         self.chat.custom_desk_day = day_scene.clone();
@@ -2145,12 +2180,16 @@ impl GoodMorningAppState {
 
         self.morning.custom_avatar_profile = profile.clone();
         self.morning.custom_desk_image = day_scene.clone();
+        self.morning.avatar_ready = day_ready;
         self.evening.custom_avatar_profile = profile.clone();
         self.evening.custom_desk_image = night_scene.clone();
+        self.evening.avatar_ready = night_ready;
         self.offline_morning.custom_avatar_profile = profile.clone();
         self.offline_morning.custom_desk_image = day_scene;
+        self.offline_morning.avatar_ready = day_ready;
         self.offline_evening.custom_avatar_profile = profile.clone();
         self.offline_evening.custom_desk_image = night_scene;
+        self.offline_evening.avatar_ready = night_ready;
         self.schedule.custom_avatar_profile = profile;
     }
 
@@ -2922,6 +2961,7 @@ impl GoodMorningAppState {
         self.auth_required = None;
         let hosted = resp.gateway.hosted;
         self.bootstrap = Some(resp);
+        self.sync_custom_avatar_to_views();
         if hosted && let Some(code) = self.settings.pending_link_code.take() {
             self.open_phone_link_code(&code);
         }

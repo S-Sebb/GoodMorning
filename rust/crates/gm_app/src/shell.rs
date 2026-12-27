@@ -46,7 +46,8 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     let system_reduced = cx.is_reduced_motion();
     state.sync_system_reduced_motion(system_reduced);
     let reduced_motion = state.effective_reduced_motion();
-    let theme = state.resolved_theme();
+    let is_cpu_painter = gm_ui::theme::is_wasm_cpu_painter(cx);
+    let theme = state.resolved_theme().with_cpu_painter(is_cpu_painter);
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let assets = state.assets.as_ref();
@@ -76,22 +77,27 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     //    subtrees mount cleanly as a single unit without cross-fade ghosting.
     let route_key = route_container_key(state.route);
     let route_body = render_active_route(state, cx, &theme, assets, viewport, reduced_motion);
-    let enter_anim = if reduced_motion {
+    let skip_route_anim =
+        reduced_motion || (is_cpu_painter && state.transition_dir == motion::SlideDirection::None);
+    let enter_anim = if skip_route_anim {
         rune::Anim::INSTANT
     } else {
         rune::Anim::from(motion::ENTER_TWEEN)
     };
-    let route_slot = col()
+    let mut route_slot = col()
         .key(route_key)
         .w_full()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .min_h(0.0)
-        .animated_changes()
-        .transition(motion::screen_enter(state.transition_dir, reduced_motion))
-        .transition_motion(enter_anim, rune::Anim::INSTANT)
-        .child(route_body.mount_whole().instant_changes());
+        .min_h(0.0);
+    if !skip_route_anim {
+        route_slot = route_slot
+            .animated_changes()
+            .transition(motion::screen_enter(state.transition_dir, reduced_motion))
+            .transition_motion(enter_anim, rune::Anim::INSTANT);
+    }
+    let route_slot = route_slot.child(route_body.mount_whole().instant_changes());
 
     let main_shell = col()
         .key("gm-app-shell")
@@ -133,7 +139,11 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     if !is_offline && state.route != AppRoute::Chat {
         let qc_props = QuickChatView::new(&theme, ui_locale, viewport)
             .assets(assets)
-            .reduced_motion(reduced_motion);
+            .reduced_motion(reduced_motion)
+            .overlay_covering(
+                state.overlay != ActiveOverlay::None || state.has_blocking_overlay(),
+            )
+            .avatar_ready(state.is_desk_avatar_ready(theme.is_night));
         let route_owns_launcher = matches!(
             state.route,
             AppRoute::Morning | AppRoute::Evening | AppRoute::Schedule
@@ -263,10 +273,11 @@ fn render_active_route(
     reduced_motion: bool,
 ) -> El {
     let phone_more_active = viewport.0 < DESKTOP_NAV_BREAKPOINT && state.phone_more_open;
-    let show_floating_controls = !state.is_quick_chat_open()
-        && state.overlay == ActiveOverlay::None
-        && !phone_more_active
-        && !state.has_blocking_overlay();
+    let overlay_covering = state.is_quick_chat_open()
+        || state.overlay != ActiveOverlay::None
+        || phone_more_active
+        || state.has_blocking_overlay();
+    let show_floating_controls = !overlay_covering;
 
     match state.route {
         AppRoute::Morning => briefing_view_with_chrome(
@@ -318,6 +329,8 @@ fn render_active_route(
             FullChatView::new(theme, state.ui_locale(), chat_vp)
                 .assets(assets)
                 .reduced_motion(reduced_motion)
+                .overlay_covering(overlay_covering)
+                .avatar_ready(state.is_desk_avatar_ready(theme.is_night))
                 .today_iso(today_iso)
                 .build(
                     &state.chat,
@@ -327,9 +340,15 @@ fn render_active_route(
         }
         AppRoute::Letters => letters_view(state, theme, assets, viewport, reduced_motion),
         AppRoute::AboutMe => about_me_view(state, theme, assets, viewport, reduced_motion),
-        AppRoute::Initialize => {
-            render_initialize_view(state, theme, assets, viewport, reduced_motion)
-        }
+        AppRoute::Initialize => render_initialize_view(
+            state,
+            theme,
+            assets,
+            viewport,
+            reduced_motion,
+            !overlay_covering && !reduced_motion,
+            state.is_desk_avatar_ready(theme.is_night),
+        ),
     }
 }
 
@@ -1423,6 +1442,8 @@ fn render_initialize_view(
     assets: Option<&AssetRegistry>,
     viewport: (f32, f32),
     reduced_motion: bool,
+    allow_web_apng: bool,
+    avatar_ready: bool,
 ) -> El {
     let locale = state.locale;
     let ui_locale = state.ui_locale();
@@ -1442,21 +1463,30 @@ fn render_initialize_view(
 
     let mut hero = col().w_full().min_w(0.0).items_center().gap(16.0);
 
+    let sz = if is_phone { 128.0 } else { 156.0 };
     if let Some(custom_scene) = state.active_custom_desk_image(theme.is_night) {
-        let sz = if is_phone { 128.0 } else { 156.0 };
         let r = if theme.is_pixel() { 0.0 } else { 18.0 };
-        hero = hero.child(el().size(sz, sz).radius(r).clip_rounded(r).child(
-            assets::smooth_image_el(custom_scene.pixels(), SurfaceFit::Fit),
-        ));
+        hero = hero.child(
+            el().key("init-desk-custom")
+                .size(sz, sz)
+                .radius(r)
+                .clip_rounded(r)
+                .child(assets::smooth_image_el(
+                    custom_scene.pixels(),
+                    SurfaceFit::Fit,
+                )),
+        );
+    } else if !avatar_ready {
+        hero = hero.child(el().key("init-desk-placeholder").size(sz, sz));
     } else if let Some(reg) = assets
-        && let Some(apng) = reg.desk_apng(theme.is_night)
-    {
-        let sz = if is_phone { 128.0 } else { 156.0 };
-        hero = hero.child(el().size(sz, sz).child(assets::animated_apng_el(
-            apng,
-            &reg.desk_anim,
+        && let Some(desk_el) = reg.desk_scene_el(
+            gm_ui::assets::DeskVariant::from_avatar(state.secretary_avatar()),
+            theme.is_night,
             SurfaceFit::Fit,
-        )));
+            allow_web_apng,
+        )
+    {
+        hero = hero.child(el().key("init-desk-scene").size(sz, sz).child(desk_el));
     }
 
     hero = hero

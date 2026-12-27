@@ -883,6 +883,248 @@ function runHarness(opts = {}) {
             urlopen(base + f"/assets/{stale_hash}/does-not-exist.svg")
         self.assertEqual(ctx.exception.code, 404)
 
+    def test_briefing_server_skips_gzip_compress_when_client_omits_gzip_and_skips_disk_prefs_on_static(
+        self,
+    ):
+        from urllib.request import Request
+
+        from goodmorning.web import briefing_server
+
+        runtime = self.root / "perf-hotpath-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        (runtime / "website-language.json").write_text(
+            '{"language": "en"}\n', encoding="utf-8"
+        )
+        (runtime / "website-color-schemes.json").write_text(
+            '{"style": "soft", "day": "morning-sky", "night": "starry"}\n',
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        # Create a bundle asset without .br/.gz sidecars so `compress=True` is exercised in respond().
+        no_sidecar = (
+            self.dist_root
+            / self.bundle_hash
+            / "snippets"
+            / "rune-web-deadbeef"
+            / "src"
+            / "helper.js"
+        )
+        self.assertTrue(no_sidecar.is_file())
+        helper_url = (
+            f"/rune-app/{self.bundle_hash}/snippets/rune-web-deadbeef/src/helper.js"
+        )
+        wasm_url = f"/rune-app/{self.bundle_hash}/gm_web_bg.wasm"
+        static_asset_url = app.resources.urls["fonts/lora-italic.woff2"]
+
+        with (
+            patch.object(
+                briefing_server.gzip, "compress", wraps=briefing_server.gzip.compress
+            ) as spy_gzip,
+            patch.object(
+                briefing_server.site_colors,
+                "read",
+                wraps=briefing_server.site_colors.read,
+            ) as spy_colors,
+        ):
+            # 1. Identity request (no gzip in Accept-Encoding) must NEVER call gzip.compress.
+            req = Request(
+                base + helper_url,
+                headers={"Accept-Encoding": "identity"},
+            )
+            with urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.headers.get("Content-Encoding"))
+                self.assertIn("immutable", resp.headers["Cache-Control"])
+                self.assertIn("ETag", resp.headers)
+                self.assertIn("Content-Security-Policy", resp.headers)
+                self.assertEqual(resp.headers.get("Vary"), "Accept-Encoding")
+                self.assertEqual(resp.read(), b"export const ok = true;\n")
+            self.assertEqual(spy_gzip.call_count, 0)
+            self.assertEqual(spy_colors.call_count, 0)
+
+            # 2. Precompressed .br WASM request must NOT call gzip.compress or read color schemes.
+            req_br = Request(
+                base + wasm_url,
+                headers={"Accept-Encoding": "gzip, br"},
+            )
+            with urlopen(req_br) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Encoding"), "br")
+                self.assertEqual(resp.headers.get("Content-Type"), "application/wasm")
+                self.assertIn("immutable", resp.headers["Cache-Control"])
+                self.assertIn("ETag", resp.headers)
+                self.assertEqual(resp.read(), self.wasm_br)
+            self.assertEqual(spy_gzip.call_count, 0)
+            self.assertEqual(spy_colors.call_count, 0)
+
+            # 3. Static `/assets/<sha256>/...` hit skips color-scheme disk read and preserves headers.
+            req_asset = Request(
+                base + static_asset_url,
+                headers={"Accept-Encoding": "identity"},
+            )
+            with urlopen(req_asset) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("immutable", resp.headers["Cache-Control"])
+                self.assertIn("ETag", resp.headers)
+                self.assertGreater(len(resp.read()), 0)
+            self.assertEqual(spy_gzip.call_count, 0)
+            self.assertEqual(spy_colors.call_count, 0)
+
+            # 4. Identity request on oversized (> _MAX_ASSET_ENTRY_BYTES) raw WASM must NOT call
+            # gzip.compress and must use the O(1) path+size ETag fast path without hashing 4.5 MB.
+            rune_app.clear_static_asset_cache()
+            with (
+                patch.object(rune_app, "_MAX_ASSET_ENTRY_BYTES", 1_000_000),
+                patch.object(
+                    rune_app.hashlib, "sha256", wraps=rune_app.hashlib.sha256
+                ) as spy_sha256,
+            ):
+                req_raw = Request(
+                    base + wasm_url,
+                    headers={"Accept-Encoding": "identity"},
+                )
+                with urlopen(req_raw) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIsNone(resp.headers.get("Content-Encoding"))
+                    self.assertIn("ETag", resp.headers)
+                    self.assertEqual(resp.read(), self.wasm_raw)
+                self.assertEqual(spy_gzip.call_count, 0)
+                self.assertEqual(spy_colors.call_count, 0)
+                self.assertEqual(spy_sha256.call_count, 1)
+                expected_etag_input = (
+                    f"{self.bundle_hash}/gm_web_bg.wasm:{len(self.wasm_raw)}".encode()
+                )
+                self.assertEqual(spy_sha256.call_args.args[0], expected_etag_input)
+
+    def test_stale_hash_rune_media_falls_back_with_no_cache_and_rejects_traversal(
+        self,
+    ):
+        from urllib.error import HTTPError
+
+        self.permanent()
+        stale_hash = "0" * 16
+        stale_media = f"/rune-app/{stale_hash}/media/desk-secretary-day-animated.png"
+        expected_bytes = (
+            self.dist_root
+            / self.bundle_hash
+            / "media"
+            / "desk-secretary-day-animated.png"
+        ).read_bytes()
+
+        # 1. Gateway serves stale-hash media from current bundle with `no-cache` (never `immutable`).
+        status, headers, body = self.request(
+            stale_media, headers={"Accept-Encoding": "identity"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertIn("no-cache", headers["Cache-Control"])
+        self.assertNotIn("immutable", headers["Cache-Control"])
+        self.assertEqual(body, expected_bytes)
+
+        # 2. Unknown filename or traversal under a stale hash is rejected.
+        self.assertIsNone(
+            rune_app.read_static_asset(f"{stale_hash}/media/does-not-exist.png")
+        )
+        self.assertIsNone(
+            rune_app.read_static_asset(f"{stale_hash}/media/../gm_web.js")
+        )
+        self.assertIsNone(
+            rune_app.read_static_asset(f"{stale_hash}/media/../../etc/passwd.png")
+        )
+
+        # 3. Standalone briefing_server.py also serves stale-hash media with `no-cache` and 404s unknown names.
+        runtime = self.root / "stale-rune-media-runtime"
+        runtime.mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime)
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(base + stale_media) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers["Content-Type"], "image/png")
+            self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+            self.assertNotIn("immutable", resp.headers["Cache-Control"])
+            self.assertEqual(resp.read(), expected_bytes)
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(base + f"/rune-app/{stale_hash}/media/does-not-exist.png")
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_rune_shell_injects_night_edition_and_scheme_attrs_without_inline_scripts(
+        self,
+    ):
+        # Copy real index.html template into fake dist to verify progressive loading shell handoff.
+        real_index = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "crates"
+            / "gm_web"
+            / "web"
+            / "index.html"
+        ).read_text(encoding="utf-8")
+        (self.dist_root / "index.html").write_text(real_index, encoding="utf-8")
+
+        rendered_gn = rune_app.render_shell(
+            self.csrf,
+            "zh-CN",
+            appearance={
+                "style": "pixel",
+                "day": "warm",
+                "night": "midnight-violet",
+            },
+            default_route="/gn",
+            asset_urls=self.gateway.icons.urls,
+        ).decode("utf-8")
+
+        self.assertIn('lang="zh-CN"', rendered_gn)
+        self.assertIn('data-edition="gn"', rendered_gn)
+        self.assertIn('data-style="pixel"', rendered_gn)
+        self.assertIn('data-day-scheme="warm"', rendered_gn)
+        self.assertIn('data-night-scheme="midnight-violet"', rendered_gn)
+        self.assertIn('id="gm-boot-shell"', rendered_gn)
+        self.assertIn("正在打开你的书桌…", rendered_gn)
+        self.assertIn("打开经典 HTML 视图", rendered_gn)
+        self.assertNotIn("__GM_BOOT_STATUS__", rendered_gn)
+        self.assertNotIn("__GM_BOOT_SUBTITLE__", rendered_gn)
+        self.assertNotIn("__GM_BOOT_RECOVERY_PREFIX__", rendered_gn)
+        self.assertNotIn("__GM_BOOT_RECOVERY_LINK__", rendered_gn)
+        # Strict CSP: zero inline scripts (only external `<script type="module" src="...">`).
+        self.assertNotRegex(rendered_gn, r"<script(?![^>]*\bsrc=)")
+
+        # Secondary routes follow local-clock day/night window (night at 21:00, day at 09:00).
+        night_chat = rune_app.render_shell(
+            self.csrf,
+            "en",
+            default_route="/chat",
+            timezone="UTC",
+            now=datetime(2026, 10, 13, 21, 0, tzinfo=UTC),
+            asset_urls=self.gateway.icons.urls,
+        ).decode("utf-8")
+        self.assertIn('data-edition="gn"', night_chat)
+
+        day_schedule = rune_app.render_shell(
+            self.csrf,
+            "en",
+            default_route="/schedule",
+            timezone="UTC",
+            now=datetime(2026, 10, 13, 9, 0, tzinfo=UTC),
+            asset_urls=self.gateway.icons.urls,
+        ).decode("utf-8")
+        self.assertIn('data-edition="gm"', day_schedule)
+
 
 if __name__ == "__main__":
     unittest.main()

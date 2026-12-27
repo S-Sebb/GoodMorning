@@ -29,6 +29,8 @@ pub struct QuickChatView<'a> {
     pub locale: Locale,
     pub assets: Option<&'a AssetRegistry>,
     pub reduced_motion: bool,
+    pub overlay_covering: bool,
+    pub avatar_ready: bool,
     pub viewport: (f32, f32),
 }
 
@@ -39,6 +41,8 @@ impl<'a> QuickChatView<'a> {
             locale,
             assets: None,
             reduced_motion: false,
+            overlay_covering: false,
+            avatar_ready: true,
             viewport,
         }
     }
@@ -50,6 +54,16 @@ impl<'a> QuickChatView<'a> {
 
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn overlay_covering(mut self, covering: bool) -> Self {
+        self.overlay_covering = covering;
+        self
+    }
+
+    pub fn avatar_ready(mut self, ready: bool) -> Self {
+        self.avatar_ready = ready;
         self
     }
 
@@ -420,6 +434,8 @@ where
             compact: true,
             max_h: Some(transcript_max_h),
             reduced_motion: props.reduced_motion,
+            overlay_covering: props.overlay_covering,
+            avatar_ready: props.avatar_ready,
             locale: l,
             theme: t,
             assets: props.assets,
@@ -509,9 +525,14 @@ where
     if props.reduced_motion {
         overlay = overlay.mount_whole().instant_changes();
     } else {
+        let exit_anim = if cfg!(target_arch = "wasm32") {
+            rune::Anim::INSTANT
+        } else {
+            rune::Anim::from(motion::EXIT_TWEEN)
+        };
         overlay = overlay
             .animated_changes()
-            .transition_motion(motion::POP, motion::EXIT_TWEEN);
+            .transition_motion(motion::POP, exit_anim);
     }
 
     overlay
