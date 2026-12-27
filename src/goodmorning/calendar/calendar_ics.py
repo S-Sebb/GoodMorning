@@ -302,7 +302,7 @@ def events(feed, start, end, tz):
     for name, params, value in lines(feed):
         if name == "BEGIN":
             if current is None:
-                if value.upper() == "VEVENT":
+                if value.strip().upper() == "VEVENT":
                     current, depth = [], 0
             else:
                 depth += 1
@@ -310,7 +310,7 @@ def events(feed, start, end, tz):
             if current is not None:
                 if depth > 0:
                     depth -= 1
-                elif value.upper() == "VEVENT":
+                elif value.strip().upper() == "VEVENT":
                     components.append(current)
                     current = None
         elif current is not None and depth == 0:

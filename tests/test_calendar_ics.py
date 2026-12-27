@@ -1095,6 +1095,27 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(found[0].subject, "Real meeting")
         self.assertEqual(found[0].notes, "Real notes")
 
+    def test_component_whitespace_normalized_between_validator_and_parser(self):
+        feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT ",
+                "UID:ws-event",
+                "DTSTART:20261019T120000Z",
+                "DTEND:20261019T130000Z",
+                "SUMMARY:Padded component",
+                "END:VEVENT ",
+                "END:VCALENDAR",
+            ]
+        )
+        calendar_ics._validate_ics(feed)
+        found = calendar_ics.events(
+            feed, self.start, self.start + timedelta(days=30), LONDON
+        )
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].subject, "Padded component")
+
 
 if __name__ == "__main__":
     unittest.main()
