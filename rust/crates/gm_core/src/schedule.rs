@@ -447,8 +447,13 @@ impl ScheduleTickController {
         let previous_done = task.done;
         let previous_status = task.status.clone();
         let target_done = !previous_done;
-        // `POST /api/schedule/tick` expects `task_id` (not the occurrence `id`).
-        let tick_id = task.task_id.clone().unwrap_or_else(|| task.id.clone());
+        // `POST /api/schedule/tick` expects `task_id` (not the occurrence `id`), falling back to
+        // `task.id` whenever `task_id` is absent or empty.
+        let tick_id = task
+            .task_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| task.id.clone());
         let map_key = (date.to_string(), tick_id.clone());
         if self.pending.contains_key(&map_key) {
             return Err(TickActionError::AlreadyInFlight);
@@ -943,6 +948,24 @@ mod tests {
         assert_eq!(sched.totals.done, 0);
         assert_eq!(ctrl.last_failure(), Some(TickFailureKind::Conflict));
         assert!(ctrl.needs_refresh());
+    }
+
+    #[test]
+    fn begin_tick_falls_back_to_task_id_when_canonical_task_id_is_empty() {
+        let mut sched = sample_schedule();
+        sched.days[0].tasks[0].task_id = Some(String::new());
+        let mut ctrl = ScheduleTickController::new();
+
+        let req = ctrl
+            .begin_tick(
+                &mut sched,
+                "2026-10-10",
+                "oc_0123456789abcdef",
+                "retry_key_12345678",
+            )
+            .unwrap();
+        assert_eq!(req.id, "oc_0123456789abcdef");
+        assert!(ctrl.is_pending("2026-10-10", "oc_0123456789abcdef"));
     }
 
     #[test]

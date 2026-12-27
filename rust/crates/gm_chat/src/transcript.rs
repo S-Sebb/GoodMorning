@@ -694,9 +694,9 @@ where
         .min_w(0.0)
         .min_h(0.0);
     if let Some(mh) = props.max_h {
-        wrap = wrap.max_h(mh);
+        wrap = wrap.max_h(mh).shrink();
     } else {
-        wrap = wrap.grow(1.0);
+        wrap = wrap.grow(1.0).shrink();
     }
     wrap = wrap.child(pane.build(feed));
 

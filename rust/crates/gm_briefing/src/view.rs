@@ -1141,6 +1141,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
             &ordered_sections,
             state,
             &theme,
+            vw,
             reduced_motion,
             lens,
             on_action,
@@ -2850,6 +2851,7 @@ fn render_section_picker_drawer<S: 'static>(
     ordered_sections: &[&BriefingSection],
     state: &BriefingViewState,
     theme: &Theme,
+    viewport_w: f32,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -2886,7 +2888,7 @@ fn render_section_picker_drawer<S: 'static>(
             let st = l_jump(s);
             st.current_section = sec_idx;
             st.section_picker_open = false;
-            st.set_reading_progress(frac);
+            st.set_scroll_progress(frac, viewport_w);
             cb_jump(s, BriefingAction::CloseSectionPicker);
             cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
         })

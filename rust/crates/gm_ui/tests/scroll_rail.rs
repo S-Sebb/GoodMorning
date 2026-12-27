@@ -264,6 +264,16 @@ fn rail_hides_when_the_page_fits() {
     h.update(|s, _| s.sections = vec![600.0, 900.0]);
     h.settle(120);
     assert!(h.presented("rail-seg-1").is_some());
+    assert!(
+        h.find_by_role_and_name(rune::a11y::Role::Navigation, "Page sections")
+            .is_some(),
+        "scroll rail track must expose navigation role"
+    );
+    assert!(
+        h.find_by_role_and_name(rune::a11y::Role::Button, "01 Section 0")
+            .is_some(),
+        "scroll rail segment must expose button role"
+    );
 }
 
 struct Cards(StyleKind);

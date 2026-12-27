@@ -26,7 +26,16 @@ use crate::format::{
 };
 use crate::secondary::{AvatarSettingsResponse, AvatarUploadVariant, MAX_AVATAR_UPLOAD_BYTES};
 use js_sys::futures::JsFuture;
-use wasm_bindgen::{JsCast, JsValue};
+use std::cell::Cell;
+use std::rc::Rc;
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+/// Default request timeout for ordinary browser JSON `fetch()` calls (milliseconds).
+const FETCH_TIMEOUT_MS: i32 = 30_000;
+
+/// Generous timeout for binary attachment/avatar uploads (10 minutes, milliseconds) so large
+/// transfers on slower connections are not aborted by the 30 s JSON timeout.
+const UPLOAD_TIMEOUT_MS: i32 = 600_000;
 
 /// Browser `window.fetch` transport for `wasm32-unknown-unknown`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -88,7 +97,7 @@ impl BrowserTransport {
         let init = build_request_init("POST", &headers);
         init.set_body(blob.as_ref());
 
-        let resp = perform_fetch(&path, &init).await?;
+        let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
         parse_json_response(resp)
     }
 
@@ -119,7 +128,7 @@ impl BrowserTransport {
         let init = build_request_init("POST", &headers);
         init.set_body(blob.as_ref());
 
-        let resp = perform_fetch(&path, &init).await?;
+        let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
         parse_json_response(resp)
     }
 }
@@ -164,13 +173,85 @@ fn build_request_init(method: &str, headers: &web_sys::Headers) -> web_sys::Requ
     init
 }
 
-async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpResponse, ApiError> {
+fn parse_retry_after_header(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(seconds) = trimmed.parse::<u64>() {
+        return Some(seconds);
+    }
+    let parsed_ms = js_sys::Date::parse(trimmed);
+    if !parsed_ms.is_finite() {
+        return None;
+    }
+    let diff_secs = ((parsed_ms - js_sys::Date::now()) / 1000.0).ceil();
+    if diff_secs <= 0.0 {
+        Some(0)
+    } else {
+        Some(diff_secs as u64)
+    }
+}
+
+struct FetchTimeoutGuard {
+    window: web_sys::Window,
+    timeout_id: Option<i32>,
+    _closure: Option<Closure<dyn FnMut()>>,
+}
+
+impl Drop for FetchTimeoutGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.timeout_id.take() {
+            self.window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
+async fn perform_fetch(
+    path: &str,
+    init: &web_sys::RequestInit,
+    timeout_ms: Option<i32>,
+) -> Result<HttpResponse, ApiError> {
     let window = web_sys::window()
         .ok_or_else(|| ApiError::Network("No browser Window available".to_string()))?;
+
+    let timed_out = Rc::new(Cell::new(false));
+    let timeout_secs = timeout_ms.unwrap_or(0) / 1000;
+    let _timeout_guard = if let Some(ms) = timeout_ms
+        && let Ok(controller) = web_sys::AbortController::new()
+    {
+        init.set_signal(Some(&controller.signal()));
+        let timed_out_cb = Rc::clone(&timed_out);
+        let controller_cb = controller;
+        let closure = Closure::once(move || {
+            timed_out_cb.set(true);
+            controller_cb.abort();
+        });
+        let timeout_id = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                closure.as_ref().unchecked_ref(),
+                ms,
+            )
+            .ok();
+        Some(FetchTimeoutGuard {
+            window: window.clone(),
+            timeout_id,
+            _closure: Some(closure),
+        })
+    } else {
+        None
+    };
+
     let promise = window.fetch_with_str_and_init(path, init);
     let resp: web_sys::Response = JsFuture::from(promise)
         .await
-        .map_err(|e| ApiError::Network(format!("fetch({path}) failed: {e:?}")))?
+        .map_err(|e| {
+            if timed_out.get() {
+                ApiError::Network(format!("fetch({path}) timed out after {timeout_secs}s"))
+            } else {
+                ApiError::Network(format!("fetch({path}) failed: {e:?}"))
+            }
+        })?
         .dyn_into()
         .map_err(|_| ApiError::Network("Unexpected non-Response value from fetch".to_string()))?;
 
@@ -181,14 +262,22 @@ async fn perform_fetch(path: &str, init: &web_sys::RequestInit) -> Result<HttpRe
         .get("retry-after")
         .ok()
         .flatten()
-        .and_then(|v| v.trim().parse::<u64>().ok());
+        .and_then(|v| parse_retry_after_header(&v));
 
     let text_promise = resp
         .text()
         .map_err(|e| ApiError::Network(format!("response.text() failed: {e:?}")))?;
     let body = JsFuture::from(text_promise)
         .await
-        .map_err(|e| ApiError::Network(format!("reading response body failed: {e:?}")))?
+        .map_err(|e| {
+            if timed_out.get() {
+                ApiError::Network(format!(
+                    "reading response body for {path} timed out after {timeout_secs}s"
+                ))
+            } else {
+                ApiError::Network(format!("reading response body failed: {e:?}"))
+            }
+        })?
         .as_string()
         .unwrap_or_default();
 
@@ -235,6 +324,10 @@ impl HttpTransport for BrowserTransport {
             }
         }
 
-        perform_fetch(&request.path, &init).await
+        let timeout_ms = match &request.body {
+            HttpBody::OctetStream(_) => Some(UPLOAD_TIMEOUT_MS),
+            _ => Some(FETCH_TIMEOUT_MS),
+        };
+        perform_fetch(&request.path, &init, timeout_ms).await
     }
 }

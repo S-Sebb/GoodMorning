@@ -624,6 +624,15 @@ pub enum ChatAction {
     CloseQuickChat,
 }
 
+/// Snapshot of composer text & uploaded attachment IDs captured when a send begins so that:
+/// - follow-up edits typed while `sending == true` are never wiped on completion, and
+/// - switching chats mid-send still clears only the originating chat's submitted content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InFlightSendSnapshot {
+    pub text: String,
+    pub attachment_ids: Vec<String>,
+}
+
 /// Complete client-side UI state for both Full Secretary Chat (`/chat`) and Floating Quick Chat.
 pub struct ChatViewState {
     pub list: ChatListResponse,
@@ -668,6 +677,7 @@ pub struct ChatViewState {
     pub render_backdrop: bool,
     pub pending_actions: Vec<ChatAction>,
     pub(crate) in_flight_send_chat: Option<Option<String>>,
+    pub(crate) in_flight_sends: BTreeMap<Option<String>, InFlightSendSnapshot>,
     pub(crate) empty_edit: TextEdit,
 }
 
@@ -739,6 +749,7 @@ impl ChatViewState {
             render_backdrop: true,
             pending_actions: Vec::new(),
             in_flight_send_chat: None,
+            in_flight_sends: BTreeMap::new(),
             empty_edit: TextEdit::new(""),
         }
     }
@@ -778,7 +789,7 @@ impl ChatViewState {
     }
 
     fn restore_draft(&mut self, key: &Option<String>) {
-        if let Some(saved) = self.drafts.get(key).cloned() {
+        if let Some(saved) = self.drafts.remove(key) {
             self.composer = TextEdit::new(saved.text);
             self.pending_attachments = saved.attachments;
         } else {
@@ -798,8 +809,8 @@ impl ChatViewState {
         self.active_chat_id = Some(target_id);
         self.detail = None;
         self.turn_status = ChatTurnStatus::Idle;
-        self.sending = false;
-        self.in_flight_send_chat = None;
+        self.sending = self.in_flight_sends.contains_key(&self.active_chat_id);
+        self.in_flight_send_chat = self.sending.then(|| self.active_chat_id.clone());
         self.has_more = false;
         self.loading_older = false;
         self.history_limit = DEFAULT_CHAT_LIMIT;
@@ -823,8 +834,8 @@ impl ChatViewState {
         self.active_chat_id = None;
         self.detail = None;
         self.turn_status = ChatTurnStatus::Idle;
-        self.sending = false;
-        self.in_flight_send_chat = None;
+        self.sending = self.in_flight_sends.contains_key(&None);
+        self.in_flight_send_chat = self.sending.then_some(None);
         self.has_more = false;
         self.loading_older = false;
         self.history_limit = DEFAULT_CHAT_LIMIT;
@@ -985,32 +996,56 @@ impl ChatViewState {
         );
     }
 
-    /// Completes a `POST /api/chats` or `POST /api/chats/<id>/messages` send (including HTTP 202
-    /// hosted gateway queued receipts), clearing the draft/attachments only now that the server
-    /// accepted the message.
+    /// Completes a `POST /api/chats` or `POST /api/chats/<id>/messages` send for the active
+    /// in-flight origin recorded by [`Self::submit_composer`]. Never falls back to
+    /// `self.active_chat_id` when no in-flight origin is recorded, preventing cross-chat corruption
+    /// when a user switches conversations mid-send.
     pub fn on_send_succeeded(&mut self, receipt: &ChatRefResponse) {
-        self.sending = false;
-        self.error_banner = None;
-        let origin_key = self
-            .in_flight_send_chat
-            .take()
-            .unwrap_or_else(|| self.active_chat_id.clone());
+        let Some(origin_key) = self.in_flight_send_chat.take() else {
+            return;
+        };
+        self.on_send_succeeded_for_origin(origin_key.as_deref(), receipt);
+    }
 
-        if self.active_chat_id == origin_key {
-            self.composer = TextEdit::new("");
-            self.pending_attachments.retain(|a| !a.is_uploaded());
-        } else if let Some(saved) = self.drafts.get_mut(&origin_key) {
-            saved.text.clear();
-            saved.attachments.retain(|a| !a.is_uploaded());
-            if saved.text.is_empty() && saved.attachments.is_empty() {
-                self.drafts.remove(&origin_key);
-            }
+    /// Request-correlated send completion for an explicit originating conversation (`None` for a
+    /// newly started conversation, `Some(chat_id)` for an existing one).
+    ///
+    /// Preserves any follow-up text typed while `sending == true` (by comparing against the
+    /// submitted text snapshot) and routes draft cleanup to `self.drafts[origin]` if the user
+    /// already switched to another conversation.
+    pub fn on_send_succeeded_for_origin(
+        &mut self,
+        origin_chat_id: Option<&str>,
+        receipt: &ChatRefResponse,
+    ) {
+        let origin_key = origin_chat_id.map(str::to_owned);
+        let snapshot = self.in_flight_sends.remove(&origin_key);
+        if self.in_flight_send_chat.as_ref() == Some(&origin_key) {
+            self.in_flight_send_chat = None;
         }
 
-        // Only update the currently displayed chat's status if the user did not switch away.
-        let still_on_origin = self.active_chat_id == origin_key
-            || (origin_key.is_none() && self.active_chat_id.is_none());
-        if still_on_origin {
+        let clear_submitted_attachments = |attachments: &mut Vec<PendingAttachment>,
+                                           snap: Option<&InFlightSendSnapshot>| {
+            if let Some(s) = snap {
+                if !s.attachment_ids.is_empty() {
+                    attachments.retain(|a| !s.attachment_ids.iter().any(|id| id == &a.id));
+                }
+            } else {
+                attachments.retain(|a| !a.is_uploaded());
+            }
+        };
+
+        if self.active_chat_id == origin_key {
+            self.sending = false;
+            self.error_banner = None;
+            if snapshot
+                .as_ref()
+                .is_none_or(|snap| self.composer.text == snap.text)
+            {
+                self.composer = TextEdit::new("");
+            }
+            clear_submitted_attachments(&mut self.pending_attachments, snapshot.as_ref());
+
             self.transcript_scrolled_up = false;
             self.help_guide_open = false;
             if !receipt.chat.is_empty() {
@@ -1034,6 +1069,14 @@ impl ChatViewState {
                 self.active_queued = None;
                 self.turn_status = ChatTurnStatus::Running { label: None };
             }
+        } else if let Some(saved) = self.drafts.get_mut(&origin_key) {
+            if snapshot.as_ref().is_none_or(|snap| saved.text == snap.text) {
+                saved.text.clear();
+            }
+            clear_submitted_attachments(&mut saved.attachments, snapshot.as_ref());
+            if saved.text.is_empty() && saved.attachments.is_empty() {
+                self.drafts.remove(&origin_key);
+            }
         }
     }
 
@@ -1042,12 +1085,31 @@ impl ChatViewState {
         self.on_send_succeeded(receipt);
     }
 
-    /// Handles a failed send request: re-enables composer, preserves the user's draft text and
-    /// attachments intact, and displays the error message.
+    /// Handles a failed send request for the active in-flight origin: re-enables composer,
+    /// preserves the user's draft text and attachments intact, and displays the error message
+    /// only if still viewing the originating chat.
     pub fn on_send_failed(&mut self, err: impl Into<String>) {
-        self.sending = false;
-        self.in_flight_send_chat = None;
-        self.error_banner = Some(err.into());
+        let Some(origin_key) = self.in_flight_send_chat.take() else {
+            return;
+        };
+        self.on_send_failed_for_origin(origin_key.as_deref(), err);
+    }
+
+    /// Request-correlated send failure handler for an explicit originating conversation.
+    pub fn on_send_failed_for_origin(
+        &mut self,
+        origin_chat_id: Option<&str>,
+        err: impl Into<String>,
+    ) {
+        let origin_key = origin_chat_id.map(str::to_owned);
+        self.in_flight_sends.remove(&origin_key);
+        if self.in_flight_send_chat.as_ref() == Some(&origin_key) {
+            self.in_flight_send_chat = None;
+        }
+        if self.active_chat_id == origin_key {
+            self.sending = false;
+            self.error_banner = Some(err.into());
+        }
     }
 
     /// Clears any active queued override (for example, when `GET /api/queue` confirms dequeue).
@@ -1123,27 +1185,100 @@ impl ChatViewState {
         origin_chat_id: Option<&str>,
         upload: &ChatUploadResponse,
     ) -> bool {
-        let target_list = if self.active_chat_id.as_deref() == origin_chat_id {
-            Some(&mut self.pending_attachments)
-        } else {
-            self.drafts
-                .get_mut(&origin_chat_id.map(str::to_owned))
-                .map(|d| &mut d.attachments)
-        };
-        let Some(list) = target_list else {
-            return false;
-        };
-        if let Some(existing) = list
-            .iter_mut()
-            .find(|a| a.id == upload.id && a.is_uploading())
-        {
+        let apply = |existing: &mut PendingAttachment| {
             existing.name = upload.name.clone();
             existing.size = upload.size;
             existing.mime = upload.mime.clone();
             existing.state = AttachmentUploadState::Uploaded;
-            true
-        } else {
-            false
+        };
+
+        if (self.active_chat_id.as_deref() == origin_chat_id || origin_chat_id.is_none())
+            && let Some(existing) = self
+                .pending_attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+        {
+            apply(existing);
+            return true;
+        }
+        if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned))
+            && let Some(existing) = saved
+                .attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+        {
+            apply(existing);
+            return true;
+        }
+        // Fallback: if an upload started in New Chat (`origin == None`), received an assigned
+        // chat ID mid-flight, and the user then switched away, the attachment now lives under
+        // `drafts[Some(assigned_id)]`. Upload IDs are unique tokens, so scan background drafts.
+        for (chat_key, saved) in &mut self.drafts {
+            if chat_key == &self.active_chat_id {
+                continue;
+            }
+            if let Some(existing) = saved
+                .attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+            {
+                apply(existing);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Marks an in-flight upload as failed in the originating conversation (routing to
+    /// `self.drafts[origin]` — or locating by unique `upload_id` across `self.drafts` if a New
+    /// Chat received an ID before the user switched away) and only updates `error_banner` when
+    /// still viewing the conversation holding that upload.
+    pub fn on_upload_failed(
+        &mut self,
+        origin_chat_id: Option<&str>,
+        upload_id: &str,
+        err: impl Into<String>,
+    ) {
+        let msg = err.into();
+        if self.active_chat_id.as_deref() == origin_chat_id || origin_chat_id.is_none() {
+            let mut matched = false;
+            for att in &mut self.pending_attachments {
+                if att.id == upload_id {
+                    att.state = AttachmentUploadState::Failed(msg.clone());
+                    matched = true;
+                }
+            }
+            if matched {
+                self.error_banner = Some(msg);
+                return;
+            }
+        }
+        if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned)) {
+            let mut matched = false;
+            for att in &mut saved.attachments {
+                if att.id == upload_id {
+                    att.state = AttachmentUploadState::Failed(msg.clone());
+                    matched = true;
+                }
+            }
+            if matched {
+                return;
+            }
+        }
+        for (chat_key, saved) in &mut self.drafts {
+            if chat_key == &self.active_chat_id {
+                continue;
+            }
+            let mut matched = false;
+            for att in &mut saved.attachments {
+                if att.id == upload_id {
+                    att.state = AttachmentUploadState::Failed(msg.clone());
+                    matched = true;
+                }
+            }
+            if matched {
+                return;
+            }
         }
     }
 
@@ -1261,11 +1396,20 @@ impl ChatViewState {
         if text.is_empty() && attachment_ids.is_empty() {
             return None;
         }
+        let raw_text = self.composer.text.clone();
+        let origin_key = self.active_chat_id.clone();
         self.sending = true;
-        self.in_flight_send_chat = Some(self.active_chat_id.clone());
+        self.in_flight_send_chat = Some(origin_key.clone());
+        self.in_flight_sends.insert(
+            origin_key.clone(),
+            InFlightSendSnapshot {
+                text: raw_text,
+                attachment_ids: attachment_ids.clone(),
+            },
+        );
         self.error_banner = None;
         Some(ChatAction::SendMessage {
-            chat_id: self.active_chat_id.clone(),
+            chat_id: origin_key,
             text,
             attachment_ids,
         })
@@ -1623,6 +1767,93 @@ mod tests {
     }
 
     #[test]
+    fn switching_chat_mid_send_and_followup_typing_never_corrupt_drafts() {
+        let mut st = ChatViewState::new();
+        st.select_chat("chat_a");
+        st.composer = TextEdit::new("Message for A");
+        let _ = st.submit_composer().expect("send emitted for A");
+
+        // Switch to chat B while A's send is in flight and type a draft for B
+        st.select_chat("chat_b");
+        st.composer = TextEdit::new("Draft for B");
+
+        // Uncorrelated on_send_succeeded must NOT fall back to active chat B!
+        st.on_send_succeeded(&ChatRefResponse {
+            chat: "chat_a".into(),
+            queued: false,
+            position: None,
+            depth: None,
+        });
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_b"));
+        assert_eq!(st.composer.text, "Draft for B");
+        assert_eq!(st.turn_status, ChatTurnStatus::Idle);
+
+        // Origin-correlated completion clears A's saved draft while leaving B untouched
+        st.on_send_succeeded_for_origin(
+            Some("chat_a"),
+            &ChatRefResponse {
+                chat: "chat_a".into(),
+                queued: false,
+                position: None,
+                depth: None,
+            },
+        );
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_b"));
+        assert_eq!(st.composer.text, "Draft for B");
+        assert!(!st.drafts.contains_key(&Some("chat_a".to_string())));
+
+        // Follow-up text typed while sending == true must NOT be wiped when send completes
+        let _ = st.submit_composer().expect("send emitted for B");
+        st.composer = TextEdit::new("Follow-up thought typed mid-send");
+        st.on_send_succeeded_for_origin(
+            Some("chat_b"),
+            &ChatRefResponse {
+                chat: "chat_b".into(),
+                queued: false,
+                position: None,
+                depth: None,
+            },
+        );
+        assert!(!st.sending);
+        assert_eq!(st.composer.text, "Follow-up thought typed mid-send");
+
+        // Upload failure in origin chat A while viewing chat B routes to drafts[A] without setting error_banner on B
+        st.select_chat("chat_a");
+        st.stage_upload("up_err", "doc.pdf", 42, None, None);
+        st.select_chat("chat_b");
+        st.on_upload_failed(Some("chat_a"), "up_err", "Upload rejected");
+        assert!(st.error_banner.is_none());
+        let saved_a = st.drafts.get(&Some("chat_a".to_string())).expect("draft A");
+        assert_eq!(
+            saved_a.attachments[0].state,
+            AttachmentUploadState::Failed("Upload rejected".to_string())
+        );
+
+        // New Chat upload (`origin == None`) still completes/fails cleanly if New Chat receives an ID mid-upload
+        st.start_new_chat();
+        st.stage_upload("up_new_ok", "ok.png", 12, Some("image/png".into()), None);
+        st.stage_upload("up_new_err", "bad.png", 12, Some("image/png".into()), None);
+        st.active_chat_id = Some("chat_newly_created".into());
+        assert!(st.on_upload_completed(
+            None,
+            &ChatUploadResponse {
+                id: "up_new_ok".into(),
+                name: "ok.png".into(),
+                size: 12,
+                mime: Some("image/png".into()),
+                removed: false,
+            }
+        ));
+        assert!(st.pending_attachments[0].is_uploaded());
+        st.on_upload_failed(None, "up_new_err", "Too large");
+        assert_eq!(
+            st.pending_attachments[1].state,
+            AttachmentUploadState::Failed("Too large".to_string())
+        );
+        assert_eq!(st.error_banner.as_deref(), Some("Too large"));
+    }
+
+    #[test]
     fn queued_202_persists_across_idle_poll_and_auto_claims_ordinary_settings() {
         let mut st = ChatViewState::new();
         st.select_chat("chat_q");
@@ -1723,5 +1954,131 @@ mod tests {
         );
         // Second call produces none (already Claiming)
         assert!(st.pending_auto_claims().is_empty());
+    }
+
+    #[test]
+    fn new_chat_mid_send_upload_updates_assigned_draft_after_switching_away() {
+        let mut st = ChatViewState::default();
+        assert_eq!(st.active_chat_id, None);
+
+        // User starts sending a first message in New Chat (`origin == None`).
+        st.composer = TextEdit::new("Hello from new chat");
+        assert!(st.submit_composer().is_some());
+
+        // While that send is in flight, user stages two follow-up uploads (both capture origin = None).
+        st.stage_upload("up_mid_ok", "ok.png", 128, Some("image/png".into()), None);
+        st.stage_upload("up_mid_err", "bad.pdf", 256, Some("application/pdf".into()), None);
+
+        // First send succeeds and assigns `chat_assigned` as `active_chat_id`.
+        st.on_send_succeeded_for_origin(
+            None,
+            &ChatRefResponse {
+                chat: "chat_assigned".into(),
+                queued: false,
+                position: None,
+                depth: None,
+            },
+        );
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_assigned"));
+
+        // User switches away to another chat -> mid-send uploads move to `drafts[Some("chat_assigned")]`.
+        st.select_chat("chat_other");
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_other"));
+        assert!(st.pending_attachments.is_empty());
+
+        // Uploads finish / fail with original `origin = None`.
+        let completed = st.on_upload_completed(
+            None,
+            &ChatUploadResponse {
+                id: "up_mid_ok".into(),
+                name: "ok.png".into(),
+                size: 128,
+                mime: Some("image/png".into()),
+                removed: false,
+            },
+        );
+        assert!(
+            completed,
+            "on_upload_completed must locate upload moved into drafts[Some(assigned_id)]"
+        );
+        st.on_upload_failed(None, "up_mid_err", "Upload failed");
+        assert_eq!(
+            st.error_banner, None,
+            "failing background draft upload must not show error_banner in chat_other"
+        );
+
+        // Returning to `chat_assigned` restores both updated attachment states.
+        st.select_chat("chat_assigned");
+        assert_eq!(st.pending_attachments.len(), 2);
+        assert_eq!(st.pending_attachments[0].id, "up_mid_ok");
+        assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
+        assert_eq!(st.pending_attachments[1].id, "up_mid_err");
+        assert_eq!(
+            st.pending_attachments[1].state,
+            AttachmentUploadState::Failed("Upload failed".into())
+        );
+    }
+
+    #[test]
+    fn new_chat_mid_send_upload_updates_assigned_draft_after_starting_fresh_new_chat() {
+        let mut st = ChatViewState::default();
+        assert_eq!(st.active_chat_id, None);
+
+        // User starts sending a first message in New Chat (`origin == None`).
+        st.composer = TextEdit::new("Hello from new chat");
+        assert!(st.submit_composer().is_some());
+
+        // While that send is in flight, user stages two follow-up uploads (both capture origin = None).
+        st.stage_upload("up_fresh_ok", "ok.png", 128, Some("image/png".into()), None);
+        st.stage_upload("up_fresh_err", "bad.pdf", 256, Some("application/pdf".into()), None);
+
+        // First send succeeds and assigns `chat_assigned` as `active_chat_id`.
+        st.on_send_succeeded_for_origin(
+            None,
+            &ChatRefResponse {
+                chat: "chat_assigned".into(),
+                queued: false,
+                position: None,
+                depth: None,
+            },
+        );
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_assigned"));
+
+        // User opens a fresh New Chat -> mid-send uploads move to `drafts[Some("chat_assigned")]`.
+        st.start_new_chat();
+        assert_eq!(st.active_chat_id, None);
+        assert!(st.pending_attachments.is_empty());
+
+        // Uploads finish / fail with original `origin = None`.
+        let completed = st.on_upload_completed(
+            None,
+            &ChatUploadResponse {
+                id: "up_fresh_ok".into(),
+                name: "ok.png".into(),
+                size: 128,
+                mime: Some("image/png".into()),
+                removed: false,
+            },
+        );
+        assert!(
+            completed,
+            "on_upload_completed must scan drafts when fresh new chat lacks upload_id"
+        );
+        st.on_upload_failed(None, "up_fresh_err", "Upload failed");
+        assert_eq!(
+            st.error_banner, None,
+            "failing background draft upload must not show error_banner in fresh new chat"
+        );
+
+        // Returning to `chat_assigned` restores both updated attachment states.
+        st.select_chat("chat_assigned");
+        assert_eq!(st.pending_attachments.len(), 2);
+        assert_eq!(st.pending_attachments[0].id, "up_fresh_ok");
+        assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
+        assert_eq!(st.pending_attachments[1].id, "up_fresh_err");
+        assert_eq!(
+            st.pending_attachments[1].state,
+            AttachmentUploadState::Failed("Upload failed".into())
+        );
     }
 }

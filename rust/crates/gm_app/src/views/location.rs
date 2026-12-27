@@ -51,7 +51,11 @@ pub fn location_modal(
         .wrap(),
     );
 
-    let search_lbl = if state.location.searching {
+    let dirty_edit = state.location.has_unobserved_edit();
+    let is_searching = state.location.searching && !dirty_edit;
+    let show_no_matches = state.location.no_matches && !dirty_edit;
+
+    let search_lbl = if is_searching {
         tr_or(locale, "Searching…", "搜索中…")
     } else {
         tr(locale, "Search")
@@ -129,7 +133,7 @@ pub fn location_modal(
         .child(
             TactileButton::new("location-search-btn", &search_lbl, theme, ui_locale)
                 .kind(ButtonKind::Secondary)
-                .enabled(!state.location.saving && !state.location.searching)
+                .enabled(!state.location.saving && !is_searching)
                 .reduced_motion(reduced_motion)
                 .build(|s: &mut GoodMorningAppState| s.submit_location_search()),
         );
@@ -247,7 +251,7 @@ pub fn location_modal(
                 .reduced_motion(reduced_motion)
                 .build(results_col),
         );
-    } else if state.location.no_matches {
+    } else if show_no_matches {
         body = body.child(
             text(tr_or(
                 locale,
@@ -260,7 +264,7 @@ pub fn location_modal(
         );
     }
 
-    if let Some((msg, is_err)) = state.location.notice.as_ref() {
+    if !dirty_edit && let Some((msg, is_err)) = state.location.notice.as_ref() {
         body = body.child(
             text(msg)
                 .key("location-feedback-text")

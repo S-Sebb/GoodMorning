@@ -39,6 +39,10 @@ use crate::{tr, tr_or};
 /// Viewport width (logical points) separating desktop open-air nav chrome from phone 4-col bar.
 pub const DESKTOP_NAV_BREAKPOINT: f32 = 760.0;
 
+/// Viewport width (logical points) at which secondary desktop nav links (`Letters`, `About me`)
+/// show inline in the top bar rather than inside the compact desktop `More` overflow drawer.
+pub const SECONDARY_NAV_BREAKPOINT: f32 = 1020.0;
+
 /// Renders the complete unified GoodMorning Rune application.
 pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -> El {
     let viewport = cx.window_size();
@@ -119,6 +123,23 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         .min_h(0.0)
         .fill(theme.canvas);
     root = root.instant_changes().motion(rune::Spring::NONE);
+    let stale_phone_more = is_desktop && state.phone_more_open;
+    let stale_desktop_more =
+        (!is_desktop || viewport.0 >= SECONDARY_NAV_BREAKPOINT) && state.desktop_more_open;
+    if stale_phone_more || stale_desktop_more {
+        let vw = viewport.0;
+        root = root.child(
+            el().key("responsive-nav-drawer-cleanup")
+                .a11y_hidden()
+                .absolute(0.0, 0.0)
+                .size(0.0, 0.0)
+                .on_layout_tx(move |s: &mut GoodMorningAppState, _, tx| {
+                    if !s.sync_viewport_width(vw) {
+                        tx.live_only();
+                    }
+                }),
+        );
+    }
     root = root
         .child(
             SceneBackdrop::new(&theme, assets)
@@ -135,12 +156,16 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     // - Whenever Quick Chat is opened from ANY non-Chat/non-Offline route, `gm_app` mounts the
     //   single shared `quick_chat_drawer` modal above the shell.
     let phone_more_active = !is_desktop && state.phone_more_open;
+    let desktop_more_active =
+        is_desktop && viewport.0 < SECONDARY_NAV_BREAKPOINT && state.desktop_more_open;
     if !is_offline && state.route != AppRoute::Chat {
         let qc_props = QuickChatView::new(&theme, ui_locale, viewport)
             .assets(assets)
             .reduced_motion(reduced_motion)
             .overlay_covering(
                 state.overlay != ActiveOverlay::None
+                    || phone_more_active
+                    || desktop_more_active
                     || state.has_blocking_overlay()
                     || state.is_overlay_closing(),
             )
@@ -153,6 +178,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
             && !state.is_quick_chat_open()
             && state.overlay == ActiveOverlay::None
             && !phone_more_active
+            && !desktop_more_active
         {
             root = root.child(
                 quick_chat_launcher(&state.chat, qc_props, |s: &mut GoodMorningAppState| {
@@ -171,11 +197,21 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         }
     }
 
-    // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`, Phone `More`)
+    // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`, Phone/Desktop `More`)
     // Suppressed whenever a blocking global overlay (Maintenance 503 or Auth 401/403) is active.
     if !state.has_blocking_overlay() {
         if phone_more_active {
             root = root.child(render_phone_more_drawer(
+                state,
+                &theme,
+                locale,
+                ui_locale,
+                assets,
+                viewport,
+                reduced_motion,
+            ));
+        } else if desktop_more_active {
+            root = root.child(render_desktop_more_drawer(
                 state,
                 &theme,
                 locale,
@@ -274,9 +310,13 @@ fn render_active_route(
     reduced_motion: bool,
 ) -> El {
     let phone_more_active = viewport.0 < DESKTOP_NAV_BREAKPOINT && state.phone_more_open;
+    let desktop_more_active = viewport.0 >= DESKTOP_NAV_BREAKPOINT
+        && viewport.0 < SECONDARY_NAV_BREAKPOINT
+        && state.desktop_more_open;
     let overlay_covering = state.is_quick_chat_open()
         || state.overlay != ActiveOverlay::None
         || phone_more_active
+        || desktop_more_active
         || state.has_blocking_overlay()
         || state.is_overlay_closing();
     let show_floating_controls = !overlay_covering;
@@ -951,7 +991,7 @@ fn render_desktop_nav_pills(
     viewport_w: f32,
     reduced_motion: bool,
 ) -> El {
-    let show_secondary_in_bar = viewport_w >= 1020.0;
+    let show_secondary_in_bar = viewport_w >= SECONDARY_NAV_BREAKPOINT;
     let routes: &[AppRoute] = if show_secondary_in_bar {
         &[
             AppRoute::Morning,
@@ -1056,6 +1096,75 @@ fn render_desktop_nav_pills(
             reduced_motion,
             target,
         ));
+    }
+    if !show_secondary_in_bar {
+        let more_active = state.desktop_more_open
+            || matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+        let more_label = tr_or(locale, "More", "更多");
+        let more_ink = if more_active {
+            theme.key_ink
+        } else {
+            theme.ink
+        };
+        let mut more_btn = el()
+            .key("nav-desktop-more")
+            .role("button")
+            .label(tr_or(locale, "More sections", "更多栏目"))
+            .expanded(state.desktop_more_open)
+            .focusable(true)
+            .min_h(40.0)
+            .px(12.0)
+            .py(6.0)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.06)
+            .press_brightness(0.94)
+            .focus_ring(2.0, 2.0, theme.focus_ring);
+        more_btn = match theme.style {
+            StyleKind::Soft => {
+                if more_active {
+                    more_btn
+                        .fill(theme.key)
+                        .radius(999.0)
+                        .box_shadow(theme.button_shadow(false))
+                } else {
+                    more_btn.radius(999.0)
+                }
+            }
+            StyleKind::Pixel => {
+                if more_active {
+                    more_btn
+                        .fill(theme.key)
+                        .border(theme.pixel_unit, theme.outline)
+                } else {
+                    more_btn
+                }
+            }
+        };
+        if reduced_motion {
+            more_btn = more_btn
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        }
+        bar = bar.child(
+            more_btn
+                .on_press(|s: &mut GoodMorningAppState| s.open_desktop_more())
+                .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                    if action == A11yAction::Click {
+                        s.open_desktop_more();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .child(
+                    text(format!("{more_label} ▾"))
+                        .font(theme.font_label(ui_locale))
+                        .color(more_ink),
+                ),
+        );
     }
     if !reduced_motion {
         bar = bar.animated_changes().motion(motion::SWITCH);
@@ -1530,6 +1639,118 @@ fn render_phone_more_drawer(
         .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_desktop_more_drawer(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: UiLocale,
+    assets: Option<&AssetRegistry>,
+    viewport: (f32, f32),
+    reduced_motion: bool,
+) -> El {
+    let title = tr_or(locale, "More", "更多");
+    let max_w = (viewport.0 - 24.0).clamp(280.0, 400.0);
+    let chevron = if theme.is_pixel() { ">" } else { "›" };
+
+    let make_row = |key: &'static str,
+                    label: String,
+                    sub: String,
+                    icon: Option<El>,
+                    on_click: fn(&mut GoodMorningAppState)| {
+        let mut inner = row().w_full().min_w(0.0).items_center().gap(10.0);
+        if let Some(ic) = icon {
+            inner = inner.child(ic);
+        }
+        inner = inner
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(label.clone()).font(theme.font_body_strong()).color(theme.ink))
+                    .child(
+                        text(sub)
+                            .font(theme.font_caption())
+                            .color(theme.muted)
+                            .wrap(),
+                    ),
+            )
+            .child(text(chevron).font(theme.font_body()).color(theme.muted));
+
+        let base = el()
+            .key(key)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .w_full()
+            .min_h(52.0)
+            .px(12.0)
+            .py(10.0)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .press_brightness(0.95)
+            .focus_ring(2.0, 1.0, theme.focus_ring);
+        let styled = match theme.style {
+            StyleKind::Soft => base
+                .fill(theme.surface)
+                .border(1.0, theme.line)
+                .radius(theme.card_radius.min(14.0)),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                base,
+                theme.surface,
+                theme.outline,
+                theme.pixel_unit,
+            ),
+        };
+        styled
+            .on_press(move |s: &mut GoodMorningAppState| on_click(s))
+            .on_a11y_action(
+                move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                    if action == A11yAction::Click {
+                        on_click(s);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
+            .child(inner)
+    };
+
+    let body = col()
+        .key("desktop-more-list")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(make_row(
+            "desktop-more-letters",
+            tr_or(locale, "Weekly letters", "每周来信"),
+            tr_or(locale, "Read Sunday recap letters", "阅读往期周记来信"),
+            nav_item_icon(AppRoute::Letters, state, theme, assets, 20.0),
+            |s| s.navigate(AppRoute::Letters),
+        ))
+        .child(make_row(
+            "desktop-more-about-me",
+            tr_or(locale, "About me", "关于我"),
+            tr_or(
+                locale,
+                "Profile, memory, extras & holidays",
+                "资料、记忆与拓展",
+            ),
+            nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0),
+            |s| s.navigate(AppRoute::AboutMe),
+        ));
+
+    DrawerSheet::new("desktop-more-drawer", &title, theme, ui_locale)
+        .max_w(max_w)
+        .centered(true)
+        .focus_return("nav-desktop-more")
+        .reduced_motion(reduced_motion)
+        .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)
+}
+
 fn render_offline_edition_pills(
     current: AppRoute,
     theme: &Theme,
@@ -1862,6 +2083,30 @@ fn render_auth_overlay(
         ),
     };
 
+    let mut actions = row().w_full().items_center().gap(10.0).child(
+        TactileButton::new("auth-action-btn", &cta_lbl, theme, ui_locale)
+            .kind(ButtonKind::Primary)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut GoodMorningAppState| {
+                let _ = s.open_auth_route(target_route);
+            }),
+    );
+    if auth != AuthPromptKind::Unauthorized {
+        actions = actions.child(
+            TactileButton::new(
+                "auth-dismiss-btn",
+                &tr(locale, "Dismiss"),
+                theme,
+                ui_locale,
+            )
+            .kind(ButtonKind::Secondary)
+            .reduced_motion(reduced_motion)
+            .build(|s: &mut GoodMorningAppState| {
+                s.auth_required = None;
+            }),
+        );
+    }
+
     let content = col()
         .w_full()
         .gap(12.0)
@@ -1888,33 +2133,7 @@ fn render_auth_overlay(
                 .color(theme.muted)
                 .wrap(),
         )
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(10.0)
-                .child(
-                    TactileButton::new("auth-action-btn", &cta_lbl, theme, ui_locale)
-                        .kind(ButtonKind::Primary)
-                        .reduced_motion(reduced_motion)
-                        .build(move |s: &mut GoodMorningAppState| {
-                            let _ = s.open_auth_route(target_route);
-                        }),
-                )
-                .child(
-                    TactileButton::new(
-                        "auth-dismiss-btn",
-                        &tr(locale, "Dismiss"),
-                        theme,
-                        ui_locale,
-                    )
-                    .kind(ButtonKind::Secondary)
-                    .reduced_motion(reduced_motion)
-                    .build(|s: &mut GoodMorningAppState| {
-                        s.auth_required = None;
-                    }),
-                ),
-        );
+        .child(actions);
 
     let card = SurfaceCard::new(theme)
         .key("auth-overlay-card")

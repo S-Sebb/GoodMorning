@@ -355,18 +355,43 @@ where
     let drawer_max_w = (vw - outer_pad * 2.0).clamp(260.0, 460.0);
     let drawer_max_h = (vh - outer_pad * 2.0).max(200.0);
 
-    // Reserve exact vertical space for merged header + composer (+ optional attachments) so the
-    // composer NEVER overflows below the viewport even on 844x390 or 390x480 screens. Starter
-    // suggestion chips live inside the empty transcript and stay collapsed once messages exist.
+    // Reserve vertical space for merged header + composer (+ wrapped attachment chips, upload
+    // hint, and inline error banner) AND allow the transcript well to shrink cleanly inside
+    // `max_h(drawer_max_h)` so the composer/error never overflow off-screen on short viewports.
     let header_h = if is_phone { 46.0 } else { 36.0 };
-    let composer_h = if is_phone { 62.0 } else { 58.0 }
-        + if chat.pending_attachments.is_empty() {
-            0.0
-        } else {
-            54.0
-        };
+    let att_count = chat.pending_attachments.len();
+    let att_rows = if att_count == 0 {
+        0
+    } else if drawer_max_w < 360.0 {
+        att_count
+    } else {
+        att_count.div_ceil(2)
+    };
+    let attachments_h = if att_rows > 0 {
+        (att_rows as f32 * 44.0 + 10.0).min(140.0)
+    } else {
+        0.0
+    };
+    let upload_hint_h = if chat.has_uploading_attachment() {
+        26.0
+    } else {
+        0.0
+    };
+    let error_banner_h = if chat
+        .error_banner
+        .as_deref()
+        .is_some_and(|e| !e.trim().is_empty())
+    {
+        36.0
+    } else {
+        0.0
+    };
+    let composer_h = (if is_phone { 62.0 } else { 58.0 })
+        + attachments_h
+        + upload_hint_h
+        + error_banner_h;
     let chrome_overhead = outer_pad * 2.0 + panel_pad * 2.0 + header_h + composer_h + 44.0;
-    let transcript_max_h = (vh - chrome_overhead).clamp(64.0, 380.0);
+    let transcript_max_h = (vh - chrome_overhead).clamp(56.0, 380.0);
 
     let title = chat.active_title(l);
 
@@ -448,6 +473,7 @@ where
         .key("qc-transcript-well")
         .w_full()
         .min_w(0.0)
+        .shrink()
         .min_h(0.0)
         .fill(t.chat.chat_paper)
         .radius(if t.is_pixel() { 0.0 } else { 12.0 })
@@ -458,6 +484,7 @@ where
         .key("drawer-content")
         .w_full()
         .min_w(0.0)
+        .shrink()
         .min_h(0.0)
         .gap(if is_short { 8.0 } else { 10.0 })
         .mount_whole()
@@ -492,7 +519,9 @@ where
         .focus_return("quick-chat-launcher")
         .w_full()
         .max_w(drawer_max_w)
-        .max_h(drawer_max_h);
+        .max_h(drawer_max_h)
+        .shrink()
+        .min_h(0.0);
     if props.reduced_motion {
         panel_base = panel_base.mount_whole().instant_changes();
     }

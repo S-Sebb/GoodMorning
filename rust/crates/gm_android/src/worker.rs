@@ -120,6 +120,7 @@ struct CachedAvatarSlot {
 /// Shared worker metadata & in-flight polling gates readable from `android_poll` without blocking.
 #[derive(Debug, Default)]
 pub struct WorkerShared {
+    session_gen: u64,
     today: Option<String>,
     chat_page_token: String,
     active_chat_id: Option<String>,
@@ -428,15 +429,7 @@ fn run_worker_loop(
                     && client.transport().set_base_url(&origin)
                 {
                     client.set_csrf(None);
-                    {
-                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        s.loaded_chats = false;
-                        s.active_chat_id = None;
-                        s.briefing_polls.clear();
-                        s.post_link_poll_remaining = 0;
-                        s.next_link_poll_at = None;
-                        s.custom_avatar_cache = Default::default();
-                    }
+                    invalidate_worker_session(&shared);
                     let _ = handle_bootstrap(&mut client, &handle, &shared, None);
                 }
                 let target_for_ui = target.clone();
@@ -498,10 +491,10 @@ fn run_worker_loop(
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        report_global_error(&handle, err);
+                        report_global_error(&handle, &shared, err);
                         handle.update_if(move |s, _| {
-                            s.chat.remove_pending_attachment(&upload_id);
-                            s.chat.error_banner = Some(msg);
+                            s.chat
+                                .on_upload_failed(origin_chat_id.as_deref(), &upload_id, msg);
                             true
                         });
                     }
@@ -525,7 +518,7 @@ fn run_worker_loop(
                             }
                             _ => None,
                         };
-                        report_global_error(&handle, err);
+                        report_global_error(&handle, &shared, err);
                         handle.update_if(move |s, _| {
                             let localized = match raw_msg {
                                 Some(ref m) => gm_app::tr(s.locale, m),
@@ -587,7 +580,33 @@ fn is_terminal_job_state(state: &str) -> bool {
     )
 }
 
-fn report_global_error(handle: &AppHandle<GoodMorningAppState>, err: ApiError) {
+fn current_session_gen(shared: &Arc<Mutex<WorkerShared>>) -> u64 {
+    shared
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .session_gen
+}
+
+fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    s.session_gen = s.session_gen.wrapping_add(1);
+    s.briefing_polls.clear();
+    s.loaded_chats = false;
+    s.active_chat_id = None;
+    s.bootstrap_succeeded = false;
+    s.post_link_poll_remaining = 0;
+    s.next_link_poll_at = None;
+    s.custom_avatar_cache = Default::default();
+}
+
+fn report_global_error(
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    err: ApiError,
+) {
+    if matches!(err, ApiError::Unauthorized) {
+        invalidate_worker_session(shared);
+    }
     if matches!(
         err,
         ApiError::Unauthorized | ApiError::PasswordChangeRequired | ApiError::Maintenance { .. }
@@ -639,8 +658,12 @@ fn handle_bootstrap(
     shared: &Arc<Mutex<WorkerShared>>,
     page: Option<&str>,
 ) -> bool {
+    let worker_gen = current_session_gen(shared);
     match block_on_immediate(client.bootstrap(page)) {
         Ok(resp) => {
+            if current_session_gen(shared) != worker_gen {
+                return false;
+            }
             if !resp.csrf.trim().is_empty() {
                 client.set_csrf(Some(resp.csrf.clone()));
             }
@@ -661,6 +684,9 @@ fn handle_bootstrap(
 
             {
                 let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                if s.session_gen != worker_gen {
+                    return false;
+                }
                 s.today = resp.briefings.today.clone().or_else(|| resp.today.clone());
                 s.offline_failures = 0;
                 s.next_offline_retry_at = None;
@@ -681,7 +707,11 @@ fn handle_bootstrap(
             }
             let resp_avatars = resp.secretary.avatars.clone();
             let resp_clone = resp.clone();
+            let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
+                if current_session_gen(&shared_ui) != worker_gen {
+                    return false;
+                }
                 s.apply_bootstrap(resp_clone);
                 // Keep Android's real OS notification toggle synchronized after bootstrap.
                 let os_notifs = jni_bridge::are_notifications_enabled();
@@ -711,7 +741,7 @@ fn handle_bootstrap(
                         s.briefing_polls.clear();
                     }
                 }
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
             } else {
                 record_offline_bootstrap_error(handle, shared, err.to_string());
             }
@@ -871,11 +901,11 @@ fn fetch_route_data(
     match route {
         AppRoute::Morning => fetch_edition(client, handle, shared, None, EditionKind::Gm),
         AppRoute::Evening => fetch_edition(client, handle, shared, None, EditionKind::Gn),
-        AppRoute::Offline(kind) => fetch_offline(client, handle, kind),
-        AppRoute::Schedule => fetch_schedule(client, handle, ScheduleMode::Week, 0),
+        AppRoute::Offline(kind) => fetch_offline(client, handle, shared, kind),
+        AppRoute::Schedule => fetch_schedule(client, handle, shared, ScheduleMode::Week, 0),
         AppRoute::Chat => fetch_chat_list(client, handle, shared, None),
-        AppRoute::Letters => fetch_letters(client, handle, None),
-        AppRoute::AboutMe => fetch_about_me(client, handle),
+        AppRoute::Letters => fetch_letters(client, handle, shared, None),
+        AppRoute::AboutMe => fetch_about_me(client, handle, shared),
         AppRoute::Initialize => {}
     }
 }
@@ -941,7 +971,7 @@ fn fetch_edition(
                     | ApiError::PasswordChangeRequired
                     | ApiError::Maintenance { .. }
             ) {
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
             } else {
                 handle.update_if(move |s, _| {
                     let target = match kind {
@@ -1084,7 +1114,7 @@ fn poll_active_briefings(
                     }
                     Err(err) => {
                         let action = record_briefing_poll_error(shared, kind, &err);
-                        report_global_error(handle, err);
+                        report_global_error(handle, shared, err);
                         if let BriefingPollErrorAction::FetchEdition { date } = action {
                             let refresh_date = (!date.is_empty()).then_some(date);
                             fetch_edition(client, handle, shared, refresh_date, kind);
@@ -1137,7 +1167,7 @@ fn poll_active_briefings(
                                 }
                         ) {
                             let action = record_briefing_poll_error(shared, kind, &err);
-                            report_global_error(handle, err);
+                            report_global_error(handle, shared, err);
                             if let BriefingPollErrorAction::FetchEdition { date } = action {
                                 let refresh_date = (!date.is_empty()).then_some(date);
                                 fetch_edition(client, handle, shared, refresh_date, kind);
@@ -1180,7 +1210,7 @@ fn poll_active_briefings(
                             refresh_widgets_via_sync();
                         } else if let Some(err) = tick_error {
                             let _ = record_briefing_poll_error(shared, kind, &err);
-                            report_global_error(handle, err);
+                            report_global_error(handle, shared, err);
                         } else {
                             let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                             if let Some(ActiveBriefingPoll::Queued {
@@ -1197,7 +1227,7 @@ fn poll_active_briefings(
                     Err(err) => {
                         let msg = err.to_string();
                         let action = record_briefing_poll_error(shared, kind, &err);
-                        report_global_error(handle, err);
+                        report_global_error(handle, shared, err);
                         if let BriefingPollErrorAction::FetchEdition { date } = action {
                             handle.update_if(move |s, _| {
                                 let target = match kind {
@@ -1222,6 +1252,7 @@ fn poll_active_briefings(
 fn fetch_offline(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
     kind: EditionKind,
 ) {
     match block_on_immediate(client.offline_snapshot(kind)) {
@@ -1233,7 +1264,7 @@ fn fetch_offline(
         }
         Err(err) => {
             eprintln!("gm_android: offline({kind:?}) failed: {err}");
-            report_global_error(handle, err);
+            report_global_error(handle, shared, err);
         }
     }
 }
@@ -1241,6 +1272,7 @@ fn fetch_offline(
 fn fetch_schedule(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
     mode: ScheduleMode,
     offset: i32,
 ) {
@@ -1257,7 +1289,7 @@ fn fetch_schedule(
         }
         Err(err) => {
             eprintln!("gm_android: schedule({mode:?}, {offset}) failed: {err}");
-            report_global_error(handle, err);
+            report_global_error(handle, shared, err);
         }
     }
 }
@@ -1312,7 +1344,7 @@ fn fetch_chat_list(
         }
         Err(err) => {
             eprintln!("gm_android: list_chats failed: {err}");
-            report_global_error(handle, err);
+            report_global_error(handle, shared, err);
         }
     }
 }
@@ -1336,7 +1368,7 @@ fn fetch_chat_detail(
         }
         Err(err) => {
             eprintln!("gm_android: get_chat({chat_id}) failed: {err}");
-            report_global_error(handle, err);
+            report_global_error(handle, shared, err);
         }
     }
 }
@@ -1344,6 +1376,7 @@ fn fetch_chat_detail(
 fn fetch_letters(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
     week: Option<&str>,
 ) {
     match block_on_immediate(client.letters(week)) {
@@ -1356,7 +1389,7 @@ fn fetch_letters(
         Err(err) => {
             eprintln!("gm_android: letters failed: {err}");
             let msg = err.to_string();
-            report_global_error(handle, err);
+            report_global_error(handle, shared, err);
             handle.update_if(move |s, _| {
                 s.letters.set_error(msg);
                 true
@@ -1368,6 +1401,7 @@ fn fetch_letters(
 fn fetch_about_me(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
 ) {
     match block_on_immediate(client.about_me()) {
         Ok(resp) => {
@@ -1379,7 +1413,7 @@ fn fetch_about_me(
         Err(err) => {
             eprintln!("gm_android: about_me failed: {err}");
             let msg = err.to_string();
-            report_global_error(handle, err);
+            report_global_error(handle, shared, err);
             handle.update_if(move |s, _| {
                 s.about_me.loading = false;
                 s.about_me.error = Some(msg);
@@ -1432,14 +1466,14 @@ fn dispatch_command(
                 Ok(receipt) => {
                     let chat_id = receipt.chat.clone();
                     handle.update_if(move |s, _| {
-                        s.chat.apply_send_receipt(&receipt);
+                        s.chat.on_send_succeeded_for_origin(None, &receipt);
                         true
                     });
                     if !chat_id.is_empty() {
                         fetch_chat_detail(client, handle, shared, &chat_id, None);
                     }
                 }
-                Err(err) => report_global_error(handle, err),
+                Err(err) => report_global_error(handle, shared, err),
             }
         }
         AppCommand::OpenChat { chat_id } => {
@@ -1492,14 +1526,14 @@ fn dispatch_command(
                         refresh_widgets_via_sync();
                     }
                 }
-                Err(err) => report_global_error(handle, err),
+                Err(err) => report_global_error(handle, shared, err),
             }
         }
         AppCommand::FetchOffline(kind) => {
-            fetch_offline(client, handle, kind);
+            fetch_offline(client, handle, shared, kind);
         }
         AppCommand::FetchSchedule { mode, offset } => {
-            fetch_schedule(client, handle, mode, offset);
+            fetch_schedule(client, handle, shared, mode, offset);
         }
         AppCommand::SubmitScheduleTick(req) => {
             let date = req.date.clone();
@@ -1520,7 +1554,7 @@ fn dispatch_command(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.apply_schedule_tick_failed(&date, &id, Some(msg));
                         true
@@ -1528,9 +1562,9 @@ fn dispatch_command(
                 }
             }
         }
-        AppCommand::FetchLetters => fetch_letters(client, handle, None),
-        AppCommand::FetchLetter { week } => fetch_letters(client, handle, Some(&week)),
-        AppCommand::FetchAboutMe => fetch_about_me(client, handle),
+        AppCommand::FetchLetters => fetch_letters(client, handle, shared, None),
+        AppCommand::FetchLetter { week } => fetch_letters(client, handle, shared, Some(&week)),
+        AppCommand::FetchAboutMe => fetch_about_me(client, handle, shared),
         AppCommand::SaveAboutMe(req) => {
             let field = req.field.clone();
             match block_on_immediate(client.patch_about_me(&req)) {
@@ -1543,7 +1577,7 @@ fn dispatch_command(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.apply_about_me_failed(&field, msg);
                         true
@@ -1558,7 +1592,14 @@ fn dispatch_command(
                     true
                 });
             }
-            Err(err) => report_global_error(handle, err),
+            Err(err) => {
+                let msg = err.to_string();
+                report_global_error(handle, shared, err);
+                handle.update_if(move |s, _| {
+                    s.apply_activity_error(msg);
+                    true
+                });
+            }
         },
         AppCommand::FetchQueue => match block_on_immediate(client.get_queue()) {
             Ok(resp) => {
@@ -1567,7 +1608,19 @@ fn dispatch_command(
                     true
                 });
             }
-            Err(err) => report_global_error(handle, err),
+            Err(err) => {
+                let is_404 = matches!(err, ApiError::HttpStatus { status: 404, .. });
+                let msg = err.to_string();
+                report_global_error(handle, shared, err);
+                handle.update_if(move |s, _| {
+                    if !s.is_hosted() && is_404 {
+                        s.activity.clear_queue_unavailable();
+                    } else {
+                        s.apply_queue_error(msg);
+                    }
+                    true
+                });
+            }
         },
         AppCommand::SearchLocation { query } => {
             match block_on_immediate(client.search_locations(&query)) {
@@ -1579,7 +1632,7 @@ fn dispatch_command(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.apply_location_search_error(msg);
                         true
@@ -1601,7 +1654,7 @@ fn dispatch_command(
             }
             Err(err) => {
                 let msg = err.to_string();
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     s.apply_location_save_error(msg);
                     true
@@ -1619,7 +1672,7 @@ fn dispatch_command(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.apply_appearance_failed(msg);
                         true
@@ -1637,7 +1690,7 @@ fn dispatch_command(
             }
             Err(err) => {
                 let msg = err.to_string();
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     s.apply_language_failed(msg);
                     true
@@ -1656,7 +1709,7 @@ fn dispatch_command(
             }
             Err(err) => {
                 let msg = err.to_string();
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     s.apply_release_info_failed(msg);
                     true
@@ -1678,15 +1731,7 @@ fn dispatch_command(
                     client.set_csrf(None);
                     let base = client.transport().base_url();
                     jni_bridge::on_signed_out(&base);
-                    {
-                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        s.briefing_polls.clear();
-                        s.loaded_chats = false;
-                        s.active_chat_id = None;
-                        s.post_link_poll_remaining = 0;
-                        s.next_link_poll_at = None;
-                        s.custom_avatar_cache = Default::default();
-                    }
+                    invalidate_worker_session(shared);
                     handle.update_if(|s, _| {
                         s.apply_api_error(&ApiError::Unauthorized);
                         true
@@ -1736,7 +1781,7 @@ fn dispatch_command(
                     sync_custom_avatar_images(client, handle, shared, &avatars);
                 }
                 Err(err) => {
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(|s, _| {
                         s.settings.loading_overview = false;
                         true
@@ -1752,7 +1797,7 @@ fn dispatch_command(
                             true
                         });
                     }
-                    Err(err) => report_global_error(handle, err),
+                    Err(err) => report_global_error(handle, shared, err),
                 }
             }
         }
@@ -1765,7 +1810,7 @@ fn dispatch_command(
                 refresh_widgets_via_sync();
             }
             Err(err) => {
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     let msg = gm_app::tr(s.locale, "Avatar could not be saved. Try again.");
                     s.apply_avatar_failed(msg);
@@ -1791,7 +1836,7 @@ fn dispatch_command(
                         }
                         _ => None,
                     };
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         let localized = match raw_msg {
                             Some(ref m) => gm_app::tr(s.locale, m),
@@ -1830,7 +1875,7 @@ fn dispatch_command(
                         });
                     }
                     Err(err) => {
-                        report_global_error(handle, err);
+                        report_global_error(handle, shared, err);
                         handle.update_if(move |s, _| {
                             s.apply_push_device_removed(None);
                             true
@@ -1844,7 +1889,7 @@ fn dispatch_command(
                         }
                         _ => None,
                     };
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         let localized = match raw_msg {
                             Some(ref m) => gm_app::tr(s.locale, m),
@@ -1880,7 +1925,7 @@ fn dispatch_command(
                     }
                     _ => None,
                 };
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(s.locale, m),
@@ -1912,7 +1957,7 @@ fn dispatch_command(
                     }
                     _ => None,
                 };
-                report_global_error(handle, err);
+                report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(s.locale, m),
@@ -1943,7 +1988,7 @@ fn dispatch_command(
                         }
                         _ => None,
                     };
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         let localized = match raw_msg {
                             Some(ref m) => gm_app::tr(s.locale, m),
@@ -2079,7 +2124,7 @@ fn dispatch_briefing_action(
                             },
                         );
                     }
-                    Err(err) => report_global_error(handle, err),
+                    Err(err) => report_global_error(handle, shared, err),
                 }
             }
         }
@@ -2106,7 +2151,7 @@ fn dispatch_briefing_action(
                         },
                     );
                 }
-                Err(err) => report_global_error(handle, err),
+                Err(err) => report_global_error(handle, shared, err),
             }
         }
         BriefingAction::Recover { job_id } => {
@@ -2132,7 +2177,7 @@ fn dispatch_briefing_action(
                         },
                     );
                 }
-                Err(err) => report_global_error(handle, err),
+                Err(err) => report_global_error(handle, shared, err),
             }
         }
         BriefingAction::SubmitCheckin {
@@ -2153,7 +2198,7 @@ fn dispatch_briefing_action(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.evening.on_checkin_failed(msg);
                         true
@@ -2180,7 +2225,7 @@ fn dispatch_briefing_action(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.morning.on_job_form_failed(&request_id, msg.clone());
                         s.evening.on_job_form_failed(&request_id, msg);
@@ -2204,7 +2249,7 @@ fn dispatch_briefing_action(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.morning.on_permission_failed(&request_id, msg.clone());
                         s.evening.on_permission_failed(&request_id, msg);
@@ -2231,7 +2276,7 @@ fn dispatch_briefing_action(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.morning.on_close_idea_failed(&entry_id, msg.clone());
                         s.evening.on_close_idea_failed(&entry_id, msg);
@@ -2273,7 +2318,7 @@ fn dispatch_chat_action(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.chat.on_load_older_failed(msg);
                         true
@@ -2294,6 +2339,7 @@ fn dispatch_chat_action(
                 s.chat_page_token.clone()
             };
             let msg_id = gm_chat::state::generate_page_token();
+            let origin_chat_id = chat_id.clone();
             let result = match chat_id {
                 Some(cid) => {
                     let req = ChatSendRequest {
@@ -2317,21 +2363,36 @@ fn dispatch_chat_action(
             };
             match result {
                 Ok(receipt) => {
-                    let cid = receipt.chat.clone();
+                    let cid = if !receipt.chat.is_empty() {
+                        receipt.chat.clone()
+                    } else {
+                        origin_chat_id.clone().unwrap_or_default()
+                    };
+                    let origin_for_ui = origin_chat_id.clone();
                     handle.update_if(move |s, _| {
-                        s.chat.apply_send_receipt(&receipt);
+                        s.chat
+                            .on_send_succeeded_for_origin(origin_for_ui.as_deref(), &receipt);
                         true
                     });
-                    if !cid.is_empty() {
+                    let still_on_origin = {
+                        let active = shared
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .active_chat_id
+                            .clone();
+                        active == origin_chat_id || active.as_deref() == Some(cid.as_str())
+                    };
+                    if !cid.is_empty() && still_on_origin {
                         fetch_chat_detail(client, handle, shared, &cid, None);
                     }
                     refresh_widgets_via_sync();
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
-                        s.chat.on_send_failed(msg);
+                        s.chat
+                            .on_send_failed_for_origin(origin_chat_id.as_deref(), msg);
                         true
                     });
                 }
@@ -2350,7 +2411,7 @@ fn dispatch_chat_action(
                 Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.chat.on_form_reply_failed(&request_id, msg);
                         true
@@ -2368,7 +2429,7 @@ fn dispatch_chat_action(
                 Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.chat.on_permission_reply_failed(&request_id, msg);
                         true
@@ -2391,7 +2452,7 @@ fn dispatch_chat_action(
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    report_global_error(handle, err);
+                    report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
                         s.chat.on_setting_claim_failed(&chat_id, seq, msg);
                         true

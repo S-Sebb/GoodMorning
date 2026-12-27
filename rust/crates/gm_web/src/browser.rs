@@ -20,7 +20,6 @@ use wasm_bindgen::{JsCast, JsValue};
 
 const TEMP_UNIT_STORAGE_KEY: &str = "goodmorning:temp_unit";
 const WORKSPACE_STORAGE_PREFIX: &str = "goodmorning:workspace:v1:";
-const OFFLINE_ETAG_PREFIX: &str = "goodmorning:offline:etag:";
 
 /// Persisted per-tab workspace state stored in `sessionStorage` and flushed on `pagehide`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -377,11 +376,6 @@ pub async fn fetch_offline_with_etag(
             }
             let snapshot: OfflineSnapshotResponse = serde_json::from_str(&body)
                 .map_err(|e| ApiError::Decode(format!("Invalid offline snapshot JSON: {e}")))?;
-            if let Some(tag) = etag.as_deref()
-                && let Ok(Some(storage)) = window.session_storage()
-            {
-                let _ = storage.set_item(&format!("{OFFLINE_ETAG_PREFIX}{}", kind.as_str()), tag);
-            }
             Ok(OfflineFetchResult::Fresh { etag, snapshot })
         }
         401 => Err(ApiError::Unauthorized),

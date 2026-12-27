@@ -946,15 +946,41 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
     phone.step_frames(2);
     assert_eq!(phone.state().overlay, ActiveOverlay::None);
 
-    // Desktop (`>= 760pt`) never suppresses floating Quick Chat even if `phone_more_open` was left true.
+    // Desktop (`>= 760pt`) clears stale `phone_more_open` and never suppresses floating Quick Chat.
     let mut desktop = make_harness((1280.0, 900.0));
     desktop.update(|s, _| {
         s.phone_more_open = true;
     });
-    desktop.step_frames(2);
+    desktop.step_frames(3);
+    assert!(
+        !desktop.state().phone_more_open,
+        "desktop viewport layout must clear stale phone_more_open"
+    );
     assert!(
         desktop.presented("briefing-quick-chat-btn").is_some(),
         "stale phone_more_open must never suppress Quick Chat at desktop viewport widths"
+    );
+
+    // Mid-width desktop (`760..1020pt`) exposes Letters and About me via `nav-desktop-more`.
+    let mut mid = make_harness((840.0, 720.0));
+    mid.step_frames(2);
+    assert!(mid.presented("nav-desktop-more").is_some());
+    mid.click_by_key("nav-desktop-more");
+    mid.step_frames(2);
+    assert!(mid.presented("desktop-more-letters").is_some());
+    assert!(mid.presented("desktop-more-about-me").is_some());
+    mid.click_by_key("desktop-more-letters");
+    mid.step_frames(2);
+    assert_eq!(mid.state().route, AppRoute::Letters);
+    assert!(!mid.state().desktop_more_open);
+
+    // HTTP 401 overlay hides the Dismiss button so unauthenticated users cannot dismiss it.
+    mid.update(|s, _| s.apply_api_error(&gm_core::client::ApiError::Unauthorized));
+    mid.step_frames(2);
+    assert!(mid.presented("auth-action-btn").is_some());
+    assert!(
+        mid.presented("auth-dismiss-btn").is_none(),
+        "HTTP 401 modal must hide Dismiss button"
     );
 }
 

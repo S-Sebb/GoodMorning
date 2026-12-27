@@ -75,11 +75,8 @@ pub fn patch_notes_modal(
                 .min_w(0.0)
                 .px(6.0)
                 .py(4.0)
-                .gap(2.0)
-                .fill(theme.wash)
-                .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
-            let visible_count = notes.len().min(10);
-            for item in notes.iter().take(visible_count) {
+                .gap(2.0);
+            for item in notes.iter() {
                 let active = item.version == note.version;
                 let ver = item.version.clone();
                 let ver_a = ver.clone();
@@ -134,7 +131,19 @@ pub fn patch_notes_modal(
                     );
                 menu_list = menu_list.child(opt);
             }
-            content = content.child(menu_list);
+            let menu_max_h = (viewport.1 * 0.36).clamp(140.0, 260.0);
+            let menu_shell = el()
+                .w_full()
+                .min_w(0.0)
+                .fill(theme.wash)
+                .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+                .child(
+                    ThemedScrollPane::new("patch-notes-version-scroll", theme)
+                        .max_h(menu_max_h)
+                        .reduced_motion(reduced_motion)
+                        .build(menu_list),
+                );
+            content = content.child(menu_shell);
         }
     }
 

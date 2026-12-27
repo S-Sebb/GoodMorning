@@ -541,6 +541,9 @@ pub struct ActivityDrawerState {
     pub queue: Vec<QueueItem>,
     pub queue_depth: u32,
     pub loading: bool,
+    pub activity_error: Option<String>,
+    pub queue_error: Option<String>,
+    /// Combined error surfaced in the Activity drawer (derived from `activity_error` / `queue_error`).
     pub error: Option<String>,
 }
 
@@ -553,16 +556,54 @@ impl ActivityDrawerState {
         self.items.iter().any(|it| it.state == "waiting")
     }
 
+    fn sync_error(&mut self) {
+        self.error = self
+            .activity_error
+            .clone()
+            .or_else(|| self.queue_error.clone());
+    }
+
+    pub fn clear_errors(&mut self) {
+        self.activity_error = None;
+        self.queue_error = None;
+        self.error = None;
+    }
+
     pub fn apply_activity(&mut self, resp: ActivityResponse) {
         self.items = resp.activity;
         self.loading = false;
-        self.error = None;
+        self.activity_error = None;
+        self.sync_error();
     }
 
     pub fn apply_queue(&mut self, resp: QueueStatusResponse) {
         self.queue = resp.queue;
         self.queue_depth = resp.depth;
         self.loading = false;
+        self.queue_error = None;
+        self.sync_error();
+    }
+
+    pub fn apply_activity_error(&mut self, error: impl Into<String>) {
+        self.loading = false;
+        self.activity_error = Some(error.into());
+        self.sync_error();
+    }
+
+    pub fn apply_queue_error(&mut self, error: impl Into<String>) {
+        self.loading = false;
+        self.queue_error = Some(error.into());
+        self.sync_error();
+    }
+
+    pub fn clear_queue_unavailable(&mut self) {
+        self.loading = false;
+        self.queue_error = None;
+        self.sync_error();
+    }
+
+    pub fn apply_error(&mut self, error: impl Into<String>) {
+        self.apply_activity_error(error);
     }
 }
 
@@ -630,6 +671,12 @@ impl std::fmt::Debug for LocationModalState {
 }
 
 impl LocationModalState {
+    /// Returns `true` when Rune has mutated `self.query.text` since the last [`Self::sync_query_from_edit`]
+    /// call (because `on_edit_opt` runs before the character edit is applied).
+    pub fn has_unobserved_edit(&self) -> bool {
+        self.query.text != self.last_observed_query
+    }
+
     /// Detects any live edit applied to `self.query.text` by Rune's `text_input`, immediately
     /// invalidating stale search results & candidate selection and re-arming the 350ms debounce.
     pub fn sync_query_from_edit(&mut self) -> bool {
@@ -747,17 +794,19 @@ impl LocationModalState {
     /// query no longer matches the active input or in-flight search.
     pub fn apply_search_results_for(&mut self, query: &str, resp: LocationSearchResponse) {
         let _ = self.sync_query_from_edit();
-        if query.trim() != self.query.text.trim() {
+        let trimmed = query.trim();
+        if trimmed != self.query.text.trim() {
             return;
         }
-        if let Some((rev, expected_query)) = self.in_flight_search.as_ref()
-            && (*rev != self.search_revision || expected_query != query.trim())
-        {
+        let Some((rev, expected_query)) = self.in_flight_search.as_ref() else {
+            return;
+        };
+        if *rev != self.search_revision || expected_query != trimmed {
             return;
         }
         self.in_flight_search = None;
         self.searching = false;
-        self.results_for_query = Some(query.trim().to_string());
+        self.results_for_query = Some(trimmed.to_string());
         self.results = resp.results;
         self.selected_index = if self.results.is_empty() {
             None
@@ -1116,6 +1165,8 @@ pub struct GoodMorningAppState {
     pub overlay: ActiveOverlay,
     /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Activity`, `Location`).
     pub phone_more_open: bool,
+    /// Compact mid-width desktop (`760..1020pt`) "More" drawer (`Letters`, `About me`).
+    pub desktop_more_open: bool,
     /// Monotonic host timestamp (`ms`) updated by `gm_web::host::poll_app`.
     pub host_now_ms: f64,
     /// Deadline (`ms`) during which an overlay/drawer is smoothly animating closed so browser-native
@@ -1126,6 +1177,9 @@ pub struct GoodMorningAppState {
     pub activity_return_focus: &'static str,
     pub maintenance: Option<MaintenanceOverlay>,
     pub auth_required: Option<AuthPromptKind>,
+    /// Monotonic session generation incremented on HTTP 401 / sign-out so late responses captured
+    /// before an auth reset cannot repopulate private data or clear `auth_required`.
+    session_gen: u64,
     pub assets: Option<AssetRegistry>,
     pending_commands: Vec<AppCommand>,
 }
@@ -1247,11 +1301,13 @@ impl GoodMorningAppState {
             settings: SettingsModalState::default(),
             overlay: ActiveOverlay::None,
             phone_more_open: false,
+            desktop_more_open: false,
             host_now_ms: 0.0,
             overlay_closing_until_ms: 0.0,
             activity_return_focus: "top-activity-btn",
             maintenance: None,
             auth_required: None,
+            session_gen: 0,
             assets: None,
             pending_commands: Vec::new(),
         }
@@ -1358,6 +1414,7 @@ impl GoodMorningAppState {
         }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
         self.chat.quick_chat_open = true;
         self.chat.quick_chat_unread = false;
         if let Some(p) = prompt.filter(|s| !s.trim().is_empty()) {
@@ -1856,6 +1913,7 @@ impl GoodMorningAppState {
         }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
         if matches!(route, AppRoute::Chat | AppRoute::Offline(_)) {
             self.chat.quick_chat_open = false;
         }
@@ -1871,6 +1929,7 @@ impl GoodMorningAppState {
         if self.route == route {
             self.overlay = ActiveOverlay::None;
             self.phone_more_open = false;
+            self.desktop_more_open = false;
             return;
         }
         self.set_route_internal(route);
@@ -2046,18 +2105,38 @@ impl GoodMorningAppState {
         self.set_clock_is_night(is_night);
     }
 
-    /// Updates `prefers_reduced_motion` across the shell and briefing sub-views.
+    /// Updates `prefers_reduced_motion` across the shell and briefing sub-views without overriding
+    /// an active OS/browser `prefers-reduced-motion: reduce` preference with `Some(false)`.
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.prefers_reduced_motion = reduced;
-        self.morning.reduced_motion_override = Some(reduced);
-        self.evening.reduced_motion_override = Some(reduced);
-        self.offline_morning.reduced_motion_override = Some(reduced);
-        self.offline_evening.reduced_motion_override = Some(reduced);
+        let override_val = reduced.then_some(true);
+        self.morning.reduced_motion_override = override_val;
+        self.evening.reduced_motion_override = override_val;
+        self.offline_morning.reduced_motion_override = override_val;
+        self.offline_evening.reduced_motion_override = override_val;
     }
 
     /// Records the latest OS/browser reduced-motion signal from `Cx::is_reduced_motion()`.
     pub fn sync_system_reduced_motion(&self, reduced: bool) {
         self.system_reduced_motion.set(reduced);
+    }
+
+    /// Synchronizes responsive navigation drawer flags whenever the viewport width crosses
+    /// desktop/secondary nav breakpoints, preventing leaked mobile drawers across resizes.
+    pub fn sync_viewport_width(&mut self, width: f32) -> bool {
+        let mut changed = false;
+        if width >= crate::shell::DESKTOP_NAV_BREAKPOINT && self.phone_more_open {
+            self.phone_more_open = false;
+            changed = true;
+        }
+        if (width < crate::shell::DESKTOP_NAV_BREAKPOINT
+            || width >= crate::shell::SECONDARY_NAV_BREAKPOINT)
+            && self.desktop_more_open
+        {
+            self.desktop_more_open = false;
+            changed = true;
+        }
+        changed
     }
 
     /// Returns the unified reduced-motion flag combining explicit app preference and OS/browser
@@ -2074,6 +2153,8 @@ impl GoodMorningAppState {
             || reduced_motion
             || self.effective_reduced_motion()
             || self.overlay != ActiveOverlay::None
+            || self.phone_more_open
+            || self.desktop_more_open
             || self.has_blocking_overlay()
         {
             return false;
@@ -2135,6 +2216,7 @@ impl GoodMorningAppState {
         }
         self.chat.quick_chat_open = false;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
         let tabs = self.visible_settings_tabs();
         if !tabs.contains(&self.settings.active_tab) {
             self.settings.active_tab = SettingsTab::Appearance;
@@ -2409,9 +2491,93 @@ impl GoodMorningAppState {
         self.schedule.custom_avatar_profile = profile;
     }
 
-    /// Clears all account-scoped Settings state (devices, links, custom avatars, device id,
-    /// pending codes) on sign-out or HTTP 401 so stale session state never leaks.
+    /// Clears all account-scoped state (bootstrap, briefings, schedule, chat, letters, about me,
+    /// activity, location, devices, links, custom avatars, pending codes) on sign-out or HTTP 401
+    /// and bumps [`Self::session_gen`] so late pre-401 responses cannot leak back in.
     pub fn clear_account_session_state(&mut self) {
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.bootstrap = None;
+        self.initialize_chat_active = false;
+        let rm_override = self.prefers_reduced_motion.then_some(true);
+
+        let mut morning = BriefingViewState::waiting_room(
+            EditionKind::Gm,
+            String::new(),
+            None,
+            None,
+            None,
+            false,
+            self.appearance,
+            self.locale,
+        );
+        morning.set_temperature_unit(self.temp_unit);
+        morning.reduced_motion_override = rm_override;
+        morning.render_backdrop = false;
+        self.morning = morning;
+
+        let mut evening = BriefingViewState::waiting_room(
+            EditionKind::Gn,
+            String::new(),
+            None,
+            None,
+            None,
+            false,
+            self.appearance,
+            self.locale,
+        );
+        evening.set_temperature_unit(self.temp_unit);
+        evening.reduced_motion_override = rm_override;
+        evening.render_backdrop = false;
+        self.evening = evening;
+
+        let mut offline_morning = BriefingViewState::waiting_room(
+            EditionKind::Gm,
+            String::new(),
+            None,
+            None,
+            None,
+            false,
+            self.appearance,
+            self.locale,
+        );
+        offline_morning.set_temperature_unit(self.temp_unit);
+        offline_morning.reduced_motion_override = rm_override;
+        offline_morning.render_backdrop = false;
+        self.offline_morning = offline_morning;
+
+        let mut offline_evening = BriefingViewState::waiting_room(
+            EditionKind::Gn,
+            String::new(),
+            None,
+            None,
+            None,
+            false,
+            self.appearance,
+            self.locale,
+        );
+        offline_evening.set_temperature_unit(self.temp_unit);
+        offline_evening.reduced_motion_override = rm_override;
+        offline_evening.render_backdrop = false;
+        self.offline_evening = offline_evening;
+
+        let mut schedule = ScheduleViewState::new(None, self.locale, self.appearance);
+        schedule.render_backdrop = false;
+        schedule.clock_theme = if self.clock_is_night {
+            EditionKind::Gn
+        } else {
+            EditionKind::Gm
+        };
+        self.schedule = schedule;
+
+        let mut chat = ChatViewState::new();
+        chat.render_backdrop = false;
+        self.chat = chat;
+
+        self.letters = LettersViewState::default();
+        self.about_me = AboutMeViewState::default();
+        self.activity = ActivityDrawerState::default();
+        self.location = LocationModalState::default();
+
         self.settings.push_enabled = false;
         self.settings.confirmed_push_enabled = false;
         self.settings.push_pending = false;
@@ -2863,7 +3029,18 @@ impl GoodMorningAppState {
         }
         self.chat.quick_chat_open = false;
         self.overlay = ActiveOverlay::None;
+        self.desktop_more_open = false;
         self.phone_more_open = true;
+    }
+
+    pub fn open_desktop_more(&mut self) {
+        if self.is_offline_route() || self.has_blocking_overlay() {
+            return;
+        }
+        self.chat.quick_chat_open = false;
+        self.overlay = ActiveOverlay::None;
+        self.phone_more_open = false;
+        self.desktop_more_open = true;
     }
 
     pub fn open_activity(&mut self) {
@@ -2876,6 +3053,7 @@ impl GoodMorningAppState {
         }
         self.chat.quick_chat_open = false;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
         self.activity_return_focus = return_focus;
         self.overlay = ActiveOverlay::Activity;
         self.pending_commands.push(AppCommand::FetchActivity);
@@ -2888,6 +3066,7 @@ impl GoodMorningAppState {
         }
         self.chat.quick_chat_open = false;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
         self.location.notice = None;
         self.overlay = ActiveOverlay::Location;
     }
@@ -2914,6 +3093,7 @@ impl GoodMorningAppState {
         }
         self.chat.quick_chat_open = false;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
         if self.patch_notes.document.notes.is_empty() {
             if !self.patch_notes.loading {
                 self.patch_notes.loading = true;
@@ -2942,11 +3122,12 @@ impl GoodMorningAppState {
     }
 
     pub fn close_overlay(&mut self) {
-        if self.overlay != ActiveOverlay::None || self.phone_more_open {
+        if self.overlay != ActiveOverlay::None || self.phone_more_open || self.desktop_more_open {
             self.note_overlay_closed();
         }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
+        self.desktop_more_open = false;
     }
 
     /// Advances the Location search debounce timer by `elapsed_ms`, emitting
@@ -3106,6 +3287,35 @@ impl GoodMorningAppState {
     // Response Application Methods (Host -> State)
     // -----------------------------------------------------------------------
 
+    /// Returns the current monotonic session generation counter (bumped on 401 / sign-out).
+    pub fn session_gen(&self) -> u64 {
+        self.session_gen
+    }
+
+    /// Returns `true` when `expected_gen` still matches the active session generation.
+    pub fn is_session_current(&self, expected_gen: u64) -> bool {
+        self.session_gen == expected_gen
+    }
+
+    /// Returns `true` when an unauthenticated HTTP 401 lock is active.
+    pub fn is_unauthorized(&self) -> bool {
+        self.auth_required == Some(AuthPromptKind::Unauthorized)
+    }
+
+    /// Applies `GET /api/ui/bootstrap` only if `expected_gen` still matches [`Self::session_gen`],
+    /// so a late pre-401 bootstrap response can never clear `auth_required` or repopulate data.
+    pub fn apply_bootstrap_for_session(
+        &mut self,
+        expected_gen: u64,
+        resp: BootstrapResponse,
+    ) -> bool {
+        if self.session_gen != expected_gen {
+            return false;
+        }
+        self.apply_bootstrap(resp);
+        true
+    }
+
     /// Applies `GET /api/ui/bootstrap` to synchronize appearance, locale, secretary identity,
     /// location, release badge, push capability, clock day/night state, and setup lifecycle.
     pub fn apply_bootstrap(&mut self, resp: BootstrapResponse) {
@@ -3193,6 +3403,9 @@ impl GoodMorningAppState {
 
     /// Applies a fetched `EditionResponse` to either `morning` or `evening` based on `resp.kind`.
     pub fn apply_edition(&mut self, resp: EditionResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         let target = match resp.kind {
             EditionKind::Gm => &mut self.morning,
             EditionKind::Gn => &mut self.evening,
@@ -3206,6 +3419,9 @@ impl GoodMorningAppState {
 
     /// Applies a live progressive `PreviewResponse` to `morning` or `evening`.
     pub fn apply_preview(&mut self, resp: PreviewResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         let target = match resp.kind {
             EditionKind::Gm => &mut self.morning,
             EditionKind::Gn => &mut self.evening,
@@ -3220,6 +3436,9 @@ impl GoodMorningAppState {
     /// Applies a read-only `OfflineSnapshotResponse` into its per-edition slot (`offline_morning`
     /// or `offline_evening`). Drops late responses if a different offline edition was requested.
     pub fn apply_offline(&mut self, resp: OfflineSnapshotResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         if let Some(expected) = self.requested_offline_edition
             && resp.kind != expected
         {
@@ -3229,7 +3448,7 @@ impl GoodMorningAppState {
         let mut next = BriefingViewState::from_offline(resp, self.locale);
         next.appearance = self.appearance;
         next.set_temperature_unit(self.temp_unit);
-        next.reduced_motion_override = Some(self.prefers_reduced_motion);
+        next.reduced_motion_override = self.prefers_reduced_motion.then_some(true);
         next.render_backdrop = false;
         let avatar = self.secretary_avatar();
         let sec_name = self
@@ -3239,20 +3458,15 @@ impl GoodMorningAppState {
             .or_else(|| self.chat.list.secretary_name.clone());
         next.set_secretary(sec_name, avatar);
         *self.offline_for_mut(kind) = next;
-        self.requested_offline_edition = Some(kind);
-        let route_changed = self.route != AppRoute::Offline(kind);
-        self.route = AppRoute::Offline(kind);
-        if route_changed {
-            self.sync_nav_pill_rect(true);
-        }
-        self.overlay = ActiveOverlay::None;
-        self.phone_more_open = false;
-        self.chat.quick_chat_open = false;
+        self.set_route_internal(AppRoute::Offline(kind));
         self.sync_custom_avatar_to_views();
     }
 
     /// Applies a fetched `ScheduleResponse` and synchronizes `clock_is_night`.
     pub fn apply_schedule(&mut self, resp: ScheduleResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         let theme_is_night = resp.theme.is_night();
         self.schedule.set_schedule(resp);
         self.set_clock_is_night(theme_is_night);
@@ -3260,41 +3474,65 @@ impl GoodMorningAppState {
 
     /// Applies a confirmed schedule tick response.
     pub fn apply_schedule_tick_confirmed(&mut self, resp: &ScheduleTickResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.schedule.apply_tick_confirmed(resp);
     }
 
     /// Applies a schedule tick HTTP 409 conflict rollback.
     pub fn apply_schedule_tick_conflict(&mut self, date: &str, id: &str) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.schedule.apply_tick_conflict(date, id);
     }
 
     /// Applies a schedule tick failure rollback.
     pub fn apply_schedule_tick_failed(&mut self, date: &str, id: &str, message: Option<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.schedule.apply_tick_failed(date, id, message);
     }
 
     /// Applies `GET /api/chats`.
     pub fn apply_chat_list(&mut self, resp: ChatListResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.chat.apply_list(resp);
     }
 
     /// Applies `GET /api/chats/<id>`.
     pub fn apply_chat_detail(&mut self, resp: ChatDetailResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.chat.apply_detail(resp);
     }
 
     /// Applies `GET /api/letters` or `GET /api/letters/<week>`.
     pub fn apply_letters(&mut self, resp: LettersResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.letters.apply_response(resp);
     }
 
     /// Applies `GET /api/about-me`.
     pub fn apply_about_me(&mut self, resp: AboutMeResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.about_me.apply_response(resp);
     }
 
     /// Applies a confirmed `POST /api/about-me` response.
     pub fn apply_about_me_saved(&mut self, resp: AboutMePatchResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         if resp.field == "secretary_name" {
             let trimmed = resp.value.trim();
             let opt = (!trimmed.is_empty()).then(|| trimmed.to_string());
@@ -3314,37 +3552,75 @@ impl GoodMorningAppState {
 
     /// Applies a failed `POST /api/about-me` response, preserving any unsaved edits in place.
     pub fn apply_about_me_failed(&mut self, field: &str, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.about_me.apply_failed(field, error);
     }
 
     /// Applies `GET /api/activity`.
     pub fn apply_activity(&mut self, resp: ActivityResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.activity.apply_activity(resp);
     }
 
     /// Applies `GET /api/queue`.
     pub fn apply_queue(&mut self, resp: QueueStatusResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.activity.apply_queue(resp);
+    }
+
+    /// Applies a failed `/api/activity` fetch, clearing `loading` and surfacing the activity error.
+    pub fn apply_activity_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.activity.apply_activity_error(error);
+    }
+
+    /// Applies a failed `/api/queue` fetch, clearing `loading` and surfacing the queue error
+    /// independently from `/api/activity`.
+    pub fn apply_queue_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.activity.apply_queue_error(error);
     }
 
     /// Applies `GET /api/location/search` (dropped automatically if stale).
     pub fn apply_location_search(&mut self, resp: LocationSearchResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.apply_search_results(resp);
     }
 
     /// Applies `GET /api/location/search` tagged with the query that produced it (dropped if stale).
     pub fn apply_location_search_for(&mut self, query: &str, resp: LocationSearchResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.apply_search_results_for(query, resp);
     }
 
     /// Applies a location search error (dropped automatically if stale).
     pub fn apply_location_search_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.apply_search_error(error);
     }
 
     /// Applies a confirmed `POST /api/location` response across bootstrap, location modal,
     /// About Me, and active Day/Night clock theme.
     pub fn apply_location_saved(&mut self, resp: LocationSaveResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.saving = false;
         self.location.current = LocationSettings {
             initialized: true,
@@ -3430,6 +3706,7 @@ impl GoodMorningAppState {
             ApiError::Unauthorized => {
                 self.overlay = ActiveOverlay::None;
                 self.phone_more_open = false;
+                self.desktop_more_open = false;
                 self.chat.quick_chat_open = false;
                 self.clear_account_session_state();
                 self.auth_required = Some(AuthPromptKind::Unauthorized);
@@ -3437,6 +3714,7 @@ impl GoodMorningAppState {
             ApiError::PasswordChangeRequired => {
                 self.overlay = ActiveOverlay::None;
                 self.phone_more_open = false;
+                self.desktop_more_open = false;
                 self.chat.quick_chat_open = false;
                 self.auth_required = Some(AuthPromptKind::PasswordChangeRequired);
             }
@@ -3446,6 +3724,7 @@ impl GoodMorningAppState {
             } => {
                 self.overlay = ActiveOverlay::None;
                 self.phone_more_open = false;
+                self.desktop_more_open = false;
                 self.chat.quick_chat_open = false;
                 self.maintenance = Some(MaintenanceOverlay {
                     message: message.clone(),
@@ -3598,6 +3877,12 @@ mod tests {
         app.apply_api_error(&ApiError::Unauthorized);
         assert_eq!(app.auth_required, Some(AuthPromptKind::Unauthorized));
         assert_eq!(app.overlay, ActiveOverlay::None);
+        assert!(app.bootstrap.is_none());
+        assert!(app.chat.active_chat_id.is_none());
+        assert!(app.letters.data.is_none());
+        assert!(app.about_me.data.is_none());
+        assert!(app.activity.items.is_empty());
+        assert!(app.location.results.is_empty());
 
         app.apply_api_error(&ApiError::PasswordChangeRequired);
         assert_eq!(
@@ -3684,5 +3969,173 @@ mod tests {
             );
             assert!(rests_after_settle, "{label} must report rt.rests() == true");
         }
+    }
+
+    #[test]
+    fn reduced_motion_os_preference_location_stale_drop_and_viewport_resize_cleanup() {
+        let mut app = GoodMorningAppState::default();
+
+        // Explicit set_reduced_motion(false) must NOT write Some(false) into BriefingViewState,
+        // so OS `prefers-reduced-motion: reduce` remains respected.
+        app.set_reduced_motion(false);
+        assert_eq!(app.morning.reduced_motion_override, None);
+        assert_eq!(app.evening.reduced_motion_override, None);
+        app.sync_system_reduced_motion(true);
+        assert!(app.effective_reduced_motion());
+        app.set_reduced_motion(true);
+        assert_eq!(app.morning.reduced_motion_override, Some(true));
+
+        // Stale location search response with no in-flight search must be dropped.
+        app.location.query = TextEdit::new("Tokyo");
+        app.location.on_query_changed();
+        assert!(app.location.in_flight_search.is_none());
+        app.location.apply_search_results_for(
+            "Tokyo",
+            LocationSearchResponse {
+                results: vec![LocationSearchResult {
+                    city: "Tokyo, JP".into(),
+                    label: "Tokyo".into(),
+                    name: "Tokyo".into(),
+                    admin1: "Tokyo".into(),
+                    country: "Japan".into(),
+                    country_code: "JP".into(),
+                    region: "global".into(),
+                    timezone: "Asia/Tokyo".into(),
+                    offset: "UTC+09:00".into(),
+                    latitude: 35.68,
+                    longitude: 139.69,
+                    population: 14_000_000,
+                }],
+            },
+        );
+        assert!(
+            app.location.results.is_empty(),
+            "apply_search_results_for must ignore responses when in_flight_search is None"
+        );
+
+        // Crossing >= DESKTOP_NAV_BREAKPOINT clears phone_more_open cleanly.
+        app.open_phone_more();
+        assert!(app.phone_more_open);
+        assert!(app.sync_viewport_width(crate::shell::DESKTOP_NAV_BREAKPOINT));
+        assert!(!app.phone_more_open);
+
+        // Crossing >= SECONDARY_NAV_BREAKPOINT clears desktop_more_open cleanly.
+        app.open_desktop_more();
+        assert!(app.desktop_more_open);
+        assert!(app.sync_viewport_width(crate::shell::SECONDARY_NAV_BREAKPOINT));
+        assert!(!app.desktop_more_open);
+
+        // apply_offline routes through set_route_internal so transition_dir is computed.
+        app.navigate(AppRoute::Schedule);
+        app.transition_dir = SlideDirection::None;
+        let offline: OfflineSnapshotResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/offline_morning.json"
+        ))
+        .expect("offline_morning.json");
+        app.apply_offline(offline);
+        assert_eq!(app.route, AppRoute::Offline(EditionKind::Gm));
+        assert_eq!(app.transition_dir, SlideDirection::Right);
+    }
+
+    #[test]
+    fn late_responses_after_401_are_dropped_until_fresh_post_401_bootstrap() {
+        let bootstrap: BootstrapResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json"))
+                .expect("bootstrap_gm.json");
+        let morning: EditionResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/edition_morning_en.json"
+        ))
+        .expect("edition_morning_en.json");
+        let chat_list: ChatListResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/chat_list.json"))
+                .expect("chat_list.json");
+        let letters: LettersResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/letters.json"))
+                .expect("letters.json");
+
+        let mut app = GoodMorningAppState::default();
+        let pre_401_gen = app.session_gen();
+        assert!(app.apply_bootstrap_for_session(pre_401_gen, bootstrap.clone()));
+        assert!(app.bootstrap.is_some());
+
+        // HTTP 401 clears session state and advances session_gen.
+        app.apply_api_error(&ApiError::Unauthorized);
+        let post_401_gen = app.session_gen();
+        assert_ne!(post_401_gen, pre_401_gen);
+        assert_eq!(app.auth_required, Some(AuthPromptKind::Unauthorized));
+        assert!(app.bootstrap.is_none());
+
+        // Late pre-401 bootstrap MUST NOT clear auth_required or repopulate bootstrap.
+        assert!(!app.apply_bootstrap_for_session(pre_401_gen, bootstrap.clone()));
+        assert_eq!(app.auth_required, Some(AuthPromptKind::Unauthorized));
+        assert!(app.bootstrap.is_none());
+
+        // Late private data responses behind 401 MUST be dropped.
+        app.apply_edition(morning);
+        app.apply_chat_list(chat_list);
+        app.apply_letters(letters);
+        assert!(matches!(app.morning.source, BriefingSource::WaitingRoom { .. }));
+        assert!(app.chat.list.chats.is_empty());
+        assert!(app.letters.data.is_none());
+
+        // A fresh post-401 authenticated bootstrap clears auth_required and restores session.
+        assert!(app.apply_bootstrap_for_session(post_401_gen, bootstrap));
+        assert_eq!(app.auth_required, None);
+        assert!(app.bootstrap.is_some());
+    }
+
+    #[test]
+    fn activity_and_queue_errors_are_tracked_independently() {
+        let mut app = GoodMorningAppState::default();
+        app.activity.loading = true;
+
+        // 1. `/api/activity` fails, then `/api/queue` succeeds: activity error MUST stay visible.
+        app.apply_activity_error("activity timeout");
+        assert!(!app.activity.loading);
+        assert_eq!(app.activity.activity_error.as_deref(), Some("activity timeout"));
+        assert_eq!(app.activity.error.as_deref(), Some("activity timeout"));
+
+        app.apply_queue(QueueStatusResponse {
+            queue: Vec::new(),
+            depth: 0,
+            active: None,
+        });
+        assert_eq!(app.activity.activity_error.as_deref(), Some("activity timeout"));
+        assert_eq!(app.activity.queue_error, None);
+        assert_eq!(
+            app.activity.error.as_deref(),
+            Some("activity timeout"),
+            "queue success must not clear an active /api/activity error"
+        );
+
+        // 2. `/api/activity` recovers -> clears activity error and combined error.
+        app.apply_activity(ActivityResponse {
+            activity: Vec::new(),
+        });
+        assert_eq!(app.activity.activity_error, None);
+        assert_eq!(app.activity.error, None);
+
+        // 3. `/api/queue` fails, then `/api/activity` succeeds: queue error MUST stay visible.
+        app.apply_queue_error("queue unavailable");
+        assert_eq!(app.activity.queue_error.as_deref(), Some("queue unavailable"));
+        assert_eq!(app.activity.error.as_deref(), Some("queue unavailable"));
+
+        app.apply_activity(ActivityResponse {
+            activity: Vec::new(),
+        });
+        assert_eq!(app.activity.activity_error, None);
+        assert_eq!(app.activity.queue_error.as_deref(), Some("queue unavailable"));
+        assert_eq!(
+            app.activity.error.as_deref(),
+            Some("queue unavailable"),
+            "activity success must not clear an active /api/queue error"
+        );
+
+        // 4. Refresh / Retry clears both errors cleanly.
+        app.apply_activity_error("activity failed too");
+        app.activity.clear_errors();
+        assert_eq!(app.activity.activity_error, None);
+        assert_eq!(app.activity.queue_error, None);
+        assert_eq!(app.activity.error, None);
     }
 }

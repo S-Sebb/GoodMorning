@@ -780,9 +780,9 @@ where
                     26.0,
                 ))
                 .child(
-                    text(tr(
-                        l,
-                        "Write naturally; no commands are needed. Enter sends your message; Shift+Enter adds a new line.",
+                    text(l.pick(
+                        "Write naturally; no commands are needed. Press Enter to send your message.",
+                        "自然表达即可，不需要输入命令。按 Enter 即可发送消息。",
                     ))
                     .font(t.font_caption())
                     .color(t.ink)
