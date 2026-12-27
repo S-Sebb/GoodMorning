@@ -31,7 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 RUST_DIR = ROOT / "rust"
 WEB_SRC_DIR = RUST_DIR / "crates" / "gm_web" / "web"
 
-COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css"}
+COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css", ".woff2", ".ttf"}
+STAGED_WEB_FONTS = ("ebgaramond-regular.woff2",)
+RUNE_INTER_FONTS = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf")
 WEB_APNG_SIZE = (384, 384)
 WASM_OPT_FEATURE_FLAGS = [
     "--enable-bulk-memory",
@@ -197,7 +199,10 @@ def write_sidecars_and_measure(path: Path) -> dict[str, int | None]:
     raw = path.read_bytes()
     gz = gzip.compress(raw, compresslevel=9, mtime=0)
     br = compress_brotli_11(raw)
-    if path.suffix.lower() in COMPRESSIBLE_SUFFIXES:
+    suffix = path.suffix.lower()
+    if suffix in COMPRESSIBLE_SUFFIXES:
+        # Only emit `.gz` / `.br` sidecars when strictly smaller than the raw payload so
+        # already-Brotli assets (like `.woff2`) don't waste disk/transfer bytes on larger sidecars.
         if len(gz) < len(raw):
             path.with_name(path.name + ".gz").write_bytes(gz)
         if br is not None and len(br) < len(raw):
@@ -207,6 +212,66 @@ def write_sidecars_and_measure(path: Path) -> dict[str, int | None]:
         "gzip9": len(gz),
         "brotli11": len(br) if br is not None else None,
     }
+
+
+def find_rune_inter_fonts_dir() -> Path:
+    """Locates Rune's full web Inter `.ttf` faces from the resolved `rune-text-fonts` crate."""
+    base_cmd = [
+        "cargo",
+        "metadata",
+        "--manifest-path",
+        str(RUST_DIR / "Cargo.toml"),
+        "--format-version",
+        "1",
+        "--filter-platform",
+        "wasm32-unknown-unknown",
+    ]
+    try:
+        meta_stdout = run([*base_cmd, "--offline"], capture=True).stdout
+    except subprocess.CalledProcessError:
+        meta_stdout = run(base_cmd, capture=True).stdout
+    metadata = json.loads(meta_stdout)
+    for pkg in metadata.get("packages", []):
+        if pkg.get("name") in ("rune-text-fonts", "rune-ui-text-fonts"):
+            manifest_path = pkg.get("manifest_path")
+            if not manifest_path:
+                continue
+            web_assets = Path(manifest_path).parent / "assets" / "web"
+            if all((web_assets / name).is_file() for name in RUNE_INTER_FONTS):
+                return web_assets
+    raise FileNotFoundError(
+        "Could not locate Rune's full web Inter faces "
+        f"({', '.join(RUNE_INTER_FONTS)}) in resolved cargo metadata"
+    )
+
+
+def stage_rune_inter_fonts(bundle_dir: Path) -> dict[str, int]:
+    """Stages Rune's full Inter `.ttf` faces beside `gm_web.js` so `embedded-sans` lazy fetches succeed."""
+    src_dir = find_rune_inter_fonts_dir()
+    staged: dict[str, int] = {}
+    for name in RUNE_INTER_FONTS:
+        src = src_dir / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Required Rune Inter font not found: {src}")
+        dst = bundle_dir / name
+        shutil.copy2(src, dst)
+        staged[name] = dst.stat().st_size
+    return staged
+
+
+def stage_web_fonts(fonts_dir: Path) -> dict[str, int]:
+    """Stages startup web WOFF2 fonts under `<bundle_hash>/fonts/` for immutable serving."""
+    src_dir = ROOT / "assets" / "web" / "fonts"
+    staged: dict[str, int] = {}
+    for name in STAGED_WEB_FONTS:
+        src = src_dir / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Required startup web font not found: {src}")
+        fonts_dir.mkdir(parents=True, exist_ok=True)
+        dst = fonts_dir / name
+        shutil.copy2(src, dst)
+        staged[name] = dst.stat().st_size
+    return staged
 
 
 def generate_scaled_web_apngs(media_dir: Path) -> dict[str, dict[str, int]]:
@@ -420,7 +485,9 @@ def main() -> int:
 
     shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
     shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
+    inter_font_metrics = stage_rune_inter_fonts(raw_bundle)
     media_metrics = generate_scaled_web_apngs(raw_bundle / "media")
+    font_metrics = stage_web_fonts(raw_bundle / "fonts")
 
     # Content-address the entire bundle (including wasm-bindgen `snippets/...` and pre-scaled
     # 384x384 web APNGs under `media/...`) under one immutable directory `<bundle_hash>/` so every
@@ -442,6 +509,7 @@ def main() -> int:
             "gm_web.js",
             "gm_web_bridge.js",
             "gm_web_shell.css",
+            *RUNE_INTER_FONTS,
         ):
             asset_metrics[rel] = metrics
         if asset_file.with_name(asset_file.name + ".gz").is_file():
@@ -471,12 +539,21 @@ def main() -> int:
                 "gm_web.js",
                 "gm_web_bridge.js",
                 "gm_web_shell.css",
+                *RUNE_INTER_FONTS,
             )
+        },
+        "inter_fonts": {
+            name: f"{bundle_hash}/{name}" for name in sorted(inter_font_metrics)
         },
         "media": {
             name: f"{bundle_hash}/media/{name}" for name in sorted(media_metrics)
         },
         "media_sizes": media_metrics,
+        "fonts": {
+            f"fonts/{name}": f"{bundle_hash}/fonts/{name}"
+            for name in sorted(font_metrics)
+        },
+        "font_sizes": font_metrics,
         "sizes": asset_metrics,
         "precompressed_sidecars": sidecar_count,
     }
@@ -512,6 +589,7 @@ def main() -> int:
         f"  wasm-opt:         {wasm_opt_line}\n"
         f"  gm_web.js:        {fmt(asset_metrics['gm_web.js'])}\n"
         f"  gm_web_bridge.js: {fmt(asset_metrics['gm_web_bridge.js'])}\n"
+        f"  Rune Inter TTFs:  {len(inter_font_metrics)} files ({sum(inter_font_metrics.values()):,} B raw)\n"
         f"  384x384 APNGs:    {len(media_metrics)} files ({media_total_src:,} B -> {media_total_scaled:,} B)\n"
         f"  precompressed:    {sidecar_count} .br/.gz sidecars written\n"
         f"  cargo tree guard: OK (0 jspi, 0 wgsl-compiler)\n"

@@ -79,11 +79,14 @@ struct WebHost {
     startup_bootstrap_started: bool,
     chats_loaded: bool,
     quick_chat_was_open: bool,
+    section_picker_was_open: bool,
     last_confirm_leave: bool,
     last_pushed_url: String,
     last_title: String,
     last_font_key: Option<(StyleKind, Locale)>,
     location_debounce_armed: bool,
+    overlay_close_timer_gen: u64,
+    overlay_close_timer_target_ms: f64,
     preview_poll_gen: u64,
     preview_poll_job: Option<PreviewPollState>,
     preview_poll_scheduled: bool,
@@ -120,11 +123,14 @@ impl Default for WebHost {
             startup_bootstrap_started: false,
             chats_loaded: false,
             quick_chat_was_open: false,
+            section_picker_was_open: false,
             last_confirm_leave: false,
             last_pushed_url: String::new(),
             last_title: String::new(),
             last_font_key: None,
             location_debounce_armed: false,
+            overlay_close_timer_gen: 0,
+            overlay_close_timer_target_ms: 0.0,
             preview_poll_gen: 0,
             preview_poll_job: None,
             preview_poll_scheduled: false,
@@ -414,8 +420,9 @@ pub fn on_app_quit(state: &mut GoodMorningAppState, _tx: &mut Tx) {
 /// Main Rune `AppSpec::poll` hook: drains `GoodMorningAppState` commands, runs location debounce
 /// arming, updates `beforeunload` unsent-draft protection, lazily triggers Pixel/CJK fonts and
 /// active desk APNG load, and syncs document title/metadata.
-pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    state.host_now_ms = now * 1000.0;
 
     // 1. Live typing inside Location modal arms the real browser 350ms debounce timer.
     if state.overlay == ActiveOverlay::Location {
@@ -427,15 +434,28 @@ pub fn poll_app(state: &mut GoodMorningAppState, _now: f64, tx: &mut Tx) -> bool
         }
     }
 
-    // 2. Auto-load chats when Quick Chat drawer opens for the first time.
+    // 2. Auto-load chats when Quick Chat drawer opens for the first time, and note smooth close
+    // across both Quick Chat and the Briefing Sections picker drawer.
     let qc_open = state.is_quick_chat_open();
-    let opened_qc = with_host(|h| {
+    let sp_open = state.is_section_picker_open();
+    let (opened_qc, closed_qc, closed_sp) = with_host(|h| {
         let opened = qc_open && !h.quick_chat_was_open;
+        let closed_q = !qc_open && h.quick_chat_was_open;
+        let closed_s = !sp_open && h.section_picker_was_open;
         h.quick_chat_was_open = qc_open;
-        opened
+        h.section_picker_was_open = sp_open;
+        (opened, closed_q, closed_s)
     });
     if opened_qc && !with_host(|h| h.chats_loaded) {
         spawn_fetch_chats(None);
+    }
+    if closed_qc || (closed_sp && !state.is_overlay_closing()) {
+        state.note_overlay_closed();
+    }
+    if state.is_overlay_closing() {
+        arm_overlay_close_timer(state.overlay_closing_until_ms, state.host_now_ms);
+    } else if state.overlay_closing_until_ms <= 0.0 {
+        with_host(|h| h.overlay_close_timer_target_ms = 0.0);
     }
 
     // 3. Drain and execute every typed `AppCommand`.
@@ -1476,7 +1496,7 @@ fn execute_briefing_action(action: BriefingAction, state: &mut GoodMorningAppSta
         BriefingAction::OpenQuickChat { prompt } => {
             state.open_quick_chat(prompt);
         }
-        BriefingAction::ScrollToSection(_) => {}
+        BriefingAction::ScrollToSection(_) | BriefingAction::CloseSectionPicker => {}
     }
 }
 
@@ -2956,6 +2976,55 @@ fn spawn_fetch_queue() {
                 true
             });
         }
+    });
+}
+
+fn arm_overlay_close_timer(target_ms: f64, now_ms: f64) {
+    let maybe_gen = with_host(|h| {
+        if target_ms <= h.overlay_close_timer_target_ms + 0.5 {
+            return None;
+        }
+        h.overlay_close_timer_gen = h.overlay_close_timer_gen.wrapping_add(1);
+        h.overlay_close_timer_target_ms = target_ms;
+        Some(h.overlay_close_timer_gen)
+    });
+    let Some(gen_id) = maybe_gen else {
+        return;
+    };
+    let delay_ms = ((target_ms - now_ms).ceil() as i32 + 15).clamp(15, 250);
+    browser::set_timeout(delay_ms, move || {
+        if with_host(|h| h.overlay_close_timer_gen != gen_id) {
+            return;
+        }
+        let Some(handle) = current_handle() else {
+            return;
+        };
+        handle.update_if(move |state, _tx| {
+            if with_host(|h| h.overlay_close_timer_gen != gen_id) {
+                return false;
+            }
+            if state.overlay_closing_until_ms <= 0.0 {
+                with_host(|h| {
+                    if h.overlay_close_timer_gen == gen_id {
+                        h.overlay_close_timer_target_ms = 0.0;
+                    }
+                });
+                return false;
+            }
+            if state.overlay_closing_until_ms > target_ms + 0.5 {
+                let next_target = state.overlay_closing_until_ms;
+                let next_now = state.host_now_ms;
+                arm_overlay_close_timer(next_target, next_now);
+                return false;
+            }
+            state.overlay_closing_until_ms = 0.0;
+            with_host(|h| {
+                if h.overlay_close_timer_gen == gen_id {
+                    h.overlay_close_timer_target_ms = 0.0;
+                }
+            });
+            true
+        });
     });
 }
 

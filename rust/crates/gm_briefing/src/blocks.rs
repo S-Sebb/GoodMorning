@@ -11,12 +11,14 @@ use gm_core::briefing::{
     TasksBlock,
 };
 use gm_ui::assets::{self, AssetRegistry};
-use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
+use gm_ui::motion;
+use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, ButtonKind, FilterPill, SurfaceCard, TactileButton,
     TaskMarkerStatus, attach_flat_notched_frame, disclosure_chevron, task_check_marker,
 };
 use rune::a11y::Action as A11yAction;
+use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, SurfaceFit, col, el, row, text};
 use rune_kit::Markdown;
 
@@ -246,6 +248,7 @@ pub fn render_section_blocks<S: 'static>(
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
+    is_desktop: bool,
     wide_weather: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
@@ -260,7 +263,7 @@ pub fn render_section_blocks<S: 'static>(
         .key(format!("sec-{scope}-blocks"))
         .w_full()
         .min_w(0.0)
-        .gap(12.0);
+        .gap(if is_desktop { 16.0 } else { 12.0 });
 
     // Collect news blocks together if this section contains any NewsBlock variants
     let news_blocks: Vec<&NewsBlock> = section
@@ -284,6 +287,7 @@ pub fn render_section_blocks<S: 'static>(
                         &news_blocks,
                         state,
                         theme,
+                        is_desktop,
                         reduced_motion,
                         lens.clone(),
                         on_action.clone(),
@@ -324,28 +328,57 @@ pub fn render_section_blocks<S: 'static>(
                     state,
                     assets,
                     theme,
+                    is_desktop,
                     reduced_motion,
                     lens.clone(),
                 ));
             }
             BriefingBlock::Tasks(tasks) => {
                 stack = stack.child(render_tasks_block(
-                    &block_key, tasks, assets, theme, locale, ui_locale,
+                    &block_key,
+                    tasks,
+                    assets,
+                    theme,
+                    locale,
+                    ui_locale,
+                    is_desktop,
+                    reduced_motion,
                 ));
             }
             BriefingBlock::Flexible(flex) => {
                 stack = stack.child(render_flexible_block(
-                    &block_key, flex, section, assets, theme, locale, ui_locale,
+                    &block_key,
+                    flex,
+                    section,
+                    assets,
+                    theme,
+                    locale,
+                    ui_locale,
+                    is_desktop,
+                    reduced_motion,
                 ));
             }
             BriefingBlock::Events(events) => {
                 stack = stack.child(render_events_block(
-                    &block_key, events, section, theme, locale, ui_locale,
+                    &block_key,
+                    events,
+                    section,
+                    theme,
+                    locale,
+                    ui_locale,
+                    is_desktop,
+                    reduced_motion,
                 ));
             }
             BriefingBlock::Agenda(agenda) => {
                 stack = stack.child(render_agenda_block(
-                    &block_key, agenda, theme, locale, ui_locale,
+                    &block_key,
+                    agenda,
+                    theme,
+                    locale,
+                    ui_locale,
+                    is_desktop,
+                    reduced_motion,
                 ));
             }
             BriefingBlock::Decisions(dec) => {
@@ -464,6 +497,7 @@ fn render_news_blocks<S: 'static>(
     news_blocks: &[&NewsBlock],
     state: &BriefingViewState,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -572,6 +606,7 @@ fn render_news_blocks<S: 'static>(
             open,
             default_open,
             v_idx + 1 < visible_total,
+            is_desktop,
             reduced_motion,
             state,
             theme,
@@ -605,6 +640,7 @@ fn render_news_story<S: 'static>(
     open: bool,
     default_open: bool,
     show_divider: bool,
+    is_desktop: bool,
     reduced_motion: bool,
     state: &BriefingViewState,
     theme: &Theme,
@@ -618,70 +654,88 @@ fn render_news_story<S: 'static>(
     let l_a11y = lens;
     let key_a11y = key_owned.clone();
 
-    let mut row_col = col().key(story_key).w_full().min_w(0.0).py(8.0).gap(4.0);
-    if show_divider {
-        row_col = row_col.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
-    }
+    let loaded_img = story.image.as_ref().and_then(|img| {
+        img.small_src
+            .as_deref()
+            .and_then(|s| state.loaded_media.get(s))
+            .or_else(|| state.loaded_media.get(&img.src))
+    });
 
-    let headline_btn = el()
-        .key(toggle_key)
-        .role("button")
-        .label(story.headline.clone())
-        .expanded(open)
-        .focusable(true)
-        .w_full()
-        .min_w(0.0)
-        .hit()
-        .cursor(Cursor::Pointer)
-        .hover_brightness(1.04)
-        .focus_ring(2.0, 1.0, theme.focus_ring)
-        .on_press(move |s: &mut S| l_press(s).toggle_news_story(key_owned.clone(), default_open))
-        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
-            if action == A11yAction::Click {
-                l_a11y(s).toggle_news_story(key_a11y.clone(), default_open);
-                true
-            } else {
-                false
-            }
-        })
-        .child(
-            text(&story.headline)
-                .font(theme.font_body_strong())
-                .color(theme.ink)
-                .wrap(),
-        );
-    row_col = row_col.child(headline_btn);
+    let detail_font = TextStyle::new(14.5, 400.0).family(FAMILY_SANS);
 
-    if open {
+    let mut copy_col = if is_desktop && story.image.is_some() && loaded_img.is_some() {
+        col().w(0.0).grow(1.0).min_w(0.0).gap(6.0)
+    } else {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(if is_desktop { 6.0 } else { 5.0 })
+    };
+
+    let has_summary = !story.summary.trim().is_empty();
+    let headline_el = if has_summary {
+        el().key(toggle_key)
+            .role("button")
+            .label(story.headline.clone())
+            .expanded(open)
+            .focusable(true)
+            .w_full()
+            .min_w(0.0)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .focus_ring(2.0, 1.0, theme.focus_ring)
+            .on_press(move |s: &mut S| {
+                l_press(s).toggle_news_story(key_owned.clone(), default_open)
+            })
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    l_a11y(s).toggle_news_story(key_a11y.clone(), default_open);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(
+                text(&story.headline)
+                    .w_full()
+                    .min_w(0.0)
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .wrap(),
+            )
+    } else {
+        el().key(format!("{story_key}-headline"))
+            .w_full()
+            .min_w(0.0)
+            .child(
+                text(&story.headline)
+                    .w_full()
+                    .min_w(0.0)
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .wrap(),
+            )
+    };
+    copy_col = copy_col.child(headline_el);
+
+    if open && has_summary {
         let mut story_body = col()
             .key(format!("{story_key}-body"))
             .w_full()
             .min_w(0.0)
             .gap(4.0)
-            .transition(gm_ui::motion::inline_reveal(reduced_motion));
+            .transition(motion::inline_reveal(reduced_motion));
         if reduced_motion {
             story_body = story_body.mount_whole().instant_changes();
         }
-        let loaded_img = story.image.as_ref().and_then(|img| {
-            img.small_src
-                .as_deref()
-                .and_then(|s| state.loaded_media.get(s))
-                .or_else(|| state.loaded_media.get(&img.src))
-        });
-        if let Some(img) = &story.image
-            && loaded_img.is_some()
-        {
-            story_body = story_body.child(render_cached_image(img, loaded_img, theme));
-        }
-        if !story.summary.trim().is_empty() {
-            story_body = story_body.child(
-                text(story.summary.trim())
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-            );
-        }
-        row_col = row_col.child(story_body);
+        story_body = story_body.child(
+            text(story.summary.trim())
+                .font(detail_font)
+                .color(theme.muted)
+                .wrap(),
+        );
+        copy_col = copy_col.child(story_body);
     }
 
     // Quiet muted metadata line: `Category · Source ↗` (no loud bordered pills!)
@@ -741,74 +795,94 @@ fn render_news_story<S: 'static>(
     }
     let _ = ui_locale;
     if has_meta {
-        row_col = row_col.child(meta_row);
+        copy_col = copy_col.child(meta_row);
     }
 
-    row_col
+    // News thumbnail ALWAYS visible directly on the story row when loaded (never hidden behind
+    // the accordion toggle!): 108×76pt left card on desktop, full-width 120pt banner on phone.
+    let thumb_opt = story
+        .image
+        .as_ref()
+        .zip(loaded_img)
+        .map(|(img, handle)| render_news_thumbnail(img, handle, is_desktop, theme));
+
+    let v_pad = if is_desktop { 12.0 } else { 9.0 };
+    let mut story_el = if let Some(thumb) = thumb_opt {
+        if is_desktop {
+            row()
+                .key(story_key)
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(16.0)
+                .py(v_pad)
+                .child(thumb)
+                .child(copy_col)
+        } else {
+            col()
+                .key(story_key)
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .py(v_pad)
+                .child(thumb)
+                .child(copy_col)
+        }
+    } else {
+        col()
+            .key(story_key)
+            .w_full()
+            .min_w(0.0)
+            .py(v_pad)
+            .child(copy_col)
+    };
+
+    if show_divider {
+        story_el = story_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
+    }
+    if !reduced_motion {
+        story_el = story_el
+            .hover_fill(theme.wash.alpha(0.32))
+            .hover_motion(motion::SNAP, motion::SNAP);
+    }
+    story_el
 }
 
-/// Renders a cached image using its decoded Rune [`Image`] when loaded, or a clean subtle frame
-/// showing only human-readable `alt` text (never printing raw internal file paths).
-fn render_cached_image(img: &CachedImage, loaded: Option<&rune::Image>, theme: &Theme) -> El {
-    let ratio = match (img.width, img.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / h as f32).clamp(1.2, 2.4),
-        _ => 16.0 / 9.0,
-    };
-    let h = (140.0 / (ratio / 1.6)).clamp(76.0, 132.0);
+/// Renders a crisp visible news story thumbnail (`108×76pt` rounded card on desktop, full-width
+/// `120pt` banner on phone) directly on the news card row.
+fn render_news_thumbnail(
+    img: &CachedImage,
+    handle: &rune::Image,
+    is_desktop: bool,
+    theme: &Theme,
+) -> El {
     let r = if theme.is_pixel() { 0.0 } else { 10.0 };
-
-    if let Some(handle) = loaded {
-        return el()
-            .w_full()
-            .h(h)
-            .fill(theme.wash)
-            .border(
-                if theme.is_pixel() {
-                    theme.pixel_unit
-                } else {
-                    1.0
-                },
-                if theme.is_pixel() {
-                    theme.outline
-                } else {
-                    theme.line
-                },
-            )
-            .radius(r)
-            .clip_rounded(r)
-            .child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill));
-    }
-
-    let alt_caption = img.alt.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let mut placeholder = el()
-        .w_full()
-        .h(if alt_caption.is_some() { 58.0 } else { 44.0 })
-        .px(12.0)
-        .py(8.0)
+    let border_w = if theme.is_pixel() {
+        theme.pixel_unit
+    } else {
+        1.0
+    };
+    let border_c = if theme.is_pixel() {
+        theme.outline
+    } else {
+        theme.line
+    };
+    let mut frame = el()
         .fill(theme.wash)
-        .border(
-            if theme.is_pixel() {
-                theme.pixel_unit
-            } else {
-                1.0
-            },
-            if theme.is_pixel() {
-                theme.outline
-            } else {
-                theme.line
-            },
-        )
+        .border(border_w, border_c)
         .radius(r)
-        .center();
-    if let Some(caption) = alt_caption {
-        placeholder = placeholder.child(
-            text(caption)
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-        );
+        .clip_rounded(r);
+    if is_desktop {
+        frame = frame.size(108.0, 76.0);
+    } else {
+        frame = frame.w_full().h(120.0);
     }
-    placeholder
+    if let Some(alt) = img.alt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        frame = frame.role("img").label(alt.to_string());
+    } else {
+        frame = frame.a11y_hidden();
+    }
+    frame.child(assets::smooth_image_el(handle.pixels(), SurfaceFit::Fill))
 }
 
 fn render_source_links<S: 'static>(
@@ -871,10 +945,11 @@ fn render_actions_block<S: 'static>(
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
     for (d_idx, day) in block.days.iter().enumerate() {
         stack = stack.child(render_action_day(
             &format!("{key_prefix}-day-{d_idx}"),
@@ -883,6 +958,7 @@ fn render_actions_block<S: 'static>(
             state,
             assets,
             theme,
+            is_desktop,
             reduced_motion,
             lens.clone(),
         ));
@@ -898,6 +974,7 @@ fn render_action_day<S: 'static>(
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
@@ -906,7 +983,7 @@ fn render_action_day<S: 'static>(
     let day_title = localize_day_label(locale, &day.label);
 
     let build_projects_col = || {
-        let mut projects_col = col().w_full().min_w(0.0).gap(8.0);
+        let mut projects_col = col().w_full().min_w(0.0).gap(10.0);
         for (p_idx, proj) in day.projects.iter().enumerate() {
             projects_col = projects_col.child(render_action_project(
                 &format!("{key_prefix}-proj-{p_idx}"),
@@ -914,6 +991,7 @@ fn render_action_day<S: 'static>(
                 state,
                 assets,
                 theme,
+                is_desktop,
                 reduced_motion,
                 lens.clone(),
             ));
@@ -990,12 +1068,14 @@ fn render_action_day<S: 'static>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_action_project<S: 'static>(
     proj_key: &str,
     proj: &ActionProjectGroup,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
@@ -1090,6 +1170,8 @@ fn render_action_project<S: 'static>(
                 theme,
                 locale,
                 ui_locale,
+                is_desktop,
+                reduced_motion,
             ));
         }
         group_col = group_col.child(list);
@@ -1108,6 +1190,8 @@ fn render_action_item_row(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
 ) -> El {
     let show_due = item.due_date.as_deref().filter(|d| {
         !text_already_mentions_date(group_shared_due, d)
@@ -1130,6 +1214,8 @@ fn render_action_item_row(
         theme,
         locale,
         ui_locale,
+        is_desktop,
+        reduced_motion,
     )
 }
 
@@ -1151,10 +1237,13 @@ fn render_task_like_row(
     theme: &Theme,
     locale: Locale,
     _ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
 ) -> El {
     let (marker_status, is_done) = task_marker_status(status, done);
+    let detail_font = TextStyle::new(14.5, 400.0).family(FAMILY_SANS);
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(
         text(title)
             .font(theme.font_body_strong())
             .color(if is_done { theme.muted } else { theme.ink })
@@ -1197,7 +1286,7 @@ fn render_task_like_row(
     if !detail.trim().is_empty() {
         text_col = text_col.child(
             text(tr(locale, detail))
-                .font(theme.font_caption())
+                .font(detail_font)
                 .color(theme.muted)
                 .wrap(),
         );
@@ -1205,16 +1294,16 @@ fn render_task_like_row(
 
     let marker_wrap = match marker_status {
         TaskMarkerStatus::Partial => el()
-            .pt(2.0)
+            .pt(3.0)
             .role("img")
             .label(tr_or(locale, "In progress", "部分完成"))
             .child(task_check_marker(marker_status, theme)),
         TaskMarkerStatus::Blocked => el()
-            .pt(2.0)
+            .pt(3.0)
             .role("img")
             .label(tr_or(locale, "Blocked", "已阻塞"))
             .child(task_check_marker(marker_status, theme)),
-        _ => el().pt(2.0).child(task_check_marker(marker_status, theme)),
+        _ => el().pt(3.0).child(task_check_marker(marker_status, theme)),
     };
 
     let mut row_el = row()
@@ -1222,17 +1311,23 @@ fn render_task_like_row(
         .w_full()
         .min_w(0.0)
         .items_start()
-        .gap(10.0)
-        .py(8.0)
+        .gap(12.0)
+        .py(if is_desktop { 12.0 } else { 9.0 })
         .child(marker_wrap)
         .child(text_col);
     if show_divider {
-        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
+    }
+    if !reduced_motion {
+        row_el = row_el
+            .hover_fill(theme.wash.alpha(0.32))
+            .hover_motion(motion::SNAP, motion::SNAP);
     }
 
     row_el
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_tasks_block(
     key_prefix: &str,
     block: &TasksBlock,
@@ -1240,6 +1335,8 @@ fn render_tasks_block(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0);
     let total = block.items.len();
@@ -1273,11 +1370,14 @@ fn render_tasks_block(
             theme,
             locale,
             ui_locale,
+            is_desktop,
+            reduced_motion,
         ));
     }
     stack
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_flexible_block(
     key_prefix: &str,
     block: &FlexibleBlock,
@@ -1286,8 +1386,10 @@ fn render_flexible_block(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
     for (d_idx, day) in block.days.iter().enumerate() {
         let mut day_col = col().w_full().min_w(0.0);
         if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
@@ -1316,6 +1418,8 @@ fn render_flexible_block(
                 theme,
                 locale,
                 ui_locale,
+                is_desktop,
+                reduced_motion,
             ));
         }
         stack = stack.child(day_col);
@@ -1327,6 +1431,7 @@ fn render_flexible_block(
 // Events & Agenda (hairline-divided timeline + rain cue + single-pair overlap note)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn render_events_block(
     key_prefix: &str,
     block: &EventsBlock,
@@ -1334,8 +1439,11 @@ fn render_events_block(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let detail_font = TextStyle::new(14.5, 400.0).family(FAMILY_SANS);
 
     if let Some(rain) = &block.rain_marker {
         let lbl = format!(
@@ -1398,7 +1506,7 @@ fn render_events_block(
             if !meta_parts.is_empty() {
                 detail_col = detail_col.child(
                     text(meta_parts.join(" · "))
-                        .font(theme.font_caption())
+                        .font(detail_font)
                         .color(theme.muted)
                         .wrap(),
                 );
@@ -1445,18 +1553,23 @@ fn render_events_block(
                 .key(format!("{key_prefix}-d{d_idx}-e{e_idx}"))
                 .w_full()
                 .min_w(0.0)
-                .gap(10.0)
-                .py(8.0)
+                .gap(12.0)
+                .py(if is_desktop { 12.0 } else { 9.0 })
                 .child(
                     el().a11y_hidden()
                         .w(3.0)
-                        .min_h(20.0)
+                        .min_h(22.0)
                         .fill(rail_color)
                         .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
                 )
                 .child(detail_col);
             if e_idx + 1 < total {
-                ev_row = ev_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+                ev_row = ev_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
+            }
+            if !reduced_motion {
+                ev_row = ev_row
+                    .hover_fill(theme.wash.alpha(0.32))
+                    .hover_motion(motion::SNAP, motion::SNAP);
             }
             day_col = day_col.child(ev_row);
         }
@@ -1472,8 +1585,11 @@ fn render_agenda_block(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
+    is_desktop: bool,
+    reduced_motion: bool,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let detail_font = TextStyle::new(14.5, 400.0).family(FAMILY_SANS);
     for (d_idx, day) in block.days.iter().enumerate() {
         let mut day_col = col().w_full().min_w(0.0);
         if !day.label.trim().is_empty() {
@@ -1501,7 +1617,7 @@ fn render_agenda_block(
                     .min_w(0.0)
                     .wrap(),
             );
-            let mut body = col().grow(1.0).min_w(0.0).gap(2.0).child(head);
+            let mut body = col().grow(1.0).min_w(0.0).gap(4.0).child(head);
             let mut sub = Vec::new();
             if !item.place.trim().is_empty() {
                 sub.push(item.place.trim());
@@ -1512,7 +1628,7 @@ fn render_agenda_block(
             if !sub.is_empty() {
                 body = body.child(
                     text(sub.join(" · "))
-                        .font(theme.font_caption())
+                        .font(detail_font)
                         .color(theme.muted)
                         .wrap(),
                 );
@@ -1521,10 +1637,15 @@ fn render_agenda_block(
                 .key(format!("{key_prefix}-d{d_idx}-i{i_idx}"))
                 .w_full()
                 .min_w(0.0)
-                .py(8.0)
+                .py(if is_desktop { 12.0 } else { 9.0 })
                 .child(body);
             if i_idx + 1 < total {
-                row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+                row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.65));
+            }
+            if !reduced_motion {
+                row_el = row_el
+                    .hover_fill(theme.wash.alpha(0.32))
+                    .hover_motion(motion::SNAP, motion::SNAP);
             }
             day_col = day_col.child(row_el);
         }

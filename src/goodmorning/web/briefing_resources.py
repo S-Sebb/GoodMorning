@@ -145,6 +145,7 @@ class Resources:
                 **GEN_ICON_TYPES,
                 **PIXEL_FONTS,
                 **PIXEL_SCENES,
+                "fonts/ebgaramond-regular.woff2": "font/woff2",
                 "fonts/lora-italic.woff2": "font/woff2",
                 "briefing.css": "text/css",
                 "pixel.css": "text/css",

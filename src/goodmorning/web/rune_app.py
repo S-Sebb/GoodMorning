@@ -31,12 +31,13 @@ from goodmorning.web.briefing_resources import ByteCache
 from goodmorning.web.chat_theme import clock_theme
 
 RUNE_APP_ROUTE = re.compile(
-    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png)"
+    r"/rune-app/((?:[0-9a-f]{16}/)?(?:snippets/(?:[A-Za-z0-9_-]+/)+)?[A-Za-z0-9_.-]+\.(?:wasm|js|css|json|ttf)|[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png|[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2)"
 )
 # Only files nested inside a content-hashed 16-hex `<bundle_hash>/` directory receive
 # 1-year `immutable` caching; unhashed top-level paths always stay `no-cache`.
 IMMUTABLE_BUNDLE_RE = re.compile(r"^[0-9a-f]{16}/")
 STAGED_MEDIA_REL_RE = re.compile(r"^[0-9a-f]{16}/media/[A-Za-z0-9_.-]+\.png$")
+STAGED_FONT_REL_RE = re.compile(r"^[0-9a-f]{16}/fonts/[A-Za-z0-9_.-]+\.woff2$")
 RUNE_PAGE_ROUTES = re.compile(
     r"^(?:/|/index\.html|/(?:offline/)?(?:gm|gn)|/schedule|/chat|/letters(?:/\d{4}-\d{2}-\d{2})?|/about-me|/initialize|/d/\d{4}-\d{2}-\d{2}/(?:gm|gn))$"
 )
@@ -71,10 +72,15 @@ _MIME_BY_SUFFIX = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".png": "image/png",
+    ".ttf": "font/ttf",
+    ".woff2": "font/woff2",
 }
 
 _WEB_ASSET_SUFFIXES = (".woff2", ".svg", ".webp", ".png")
 _MANIFEST_MEDIA_CACHE: tuple[tuple[str, int, int, int, int], dict[str, str]] | None = (
+    None
+)
+_MANIFEST_FONTS_CACHE: tuple[tuple[str, int, int, int, int], dict[str, str]] | None = (
     None
 )
 
@@ -107,12 +113,13 @@ _STATIC_INFLIGHT: dict[tuple[str, int, int, int, int, str | None], _InflightLoad
 
 def clear_static_asset_cache() -> None:
     """Clears cached Rune static asset bytes and ETags."""
-    global _MANIFEST_MEDIA_CACHE
+    global _MANIFEST_MEDIA_CACHE, _MANIFEST_FONTS_CACHE
     with _STATIC_CACHE_LOCK:
         _STATIC_ASSET_CACHE.items.clear()
         _STATIC_ASSET_CACHE.size = 0
         _STATIC_ETAG_CACHE.clear()
         _MANIFEST_MEDIA_CACHE = None
+        _MANIFEST_FONTS_CACHE = None
 
 
 def dist_dir() -> Path:
@@ -281,11 +288,45 @@ def _read_manifest_media(root: Path) -> dict[str, str]:
     return media_urls
 
 
+def _read_manifest_fonts(root: Path) -> dict[str, str]:
+    """Reads validated immutable `/rune-app/<bundle_hash>/fonts/*.woff2` URLs from `manifest.json`."""
+    global _MANIFEST_FONTS_CACHE
+    manifest = root / "manifest.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        return {}
+    try:
+        st = manifest.stat()
+    except OSError:
+        return {}
+    sig = (str(manifest), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    with _STATIC_CACHE_LOCK:
+        if _MANIFEST_FONTS_CACHE is not None and _MANIFEST_FONTS_CACHE[0] == sig:
+            return dict(_MANIFEST_FONTS_CACHE[1])
+    font_urls: dict[str, str] = {}
+    try:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = {}
+    raw_fonts = payload.get("fonts") if isinstance(payload, dict) else None
+    if isinstance(raw_fonts, dict):
+        for name, rel in raw_fonts.items():
+            if (
+                isinstance(name, str)
+                and isinstance(rel, str)
+                and STAGED_FONT_REL_RE.fullmatch(rel)
+                and _safe_resolved_file(root, root / rel) is not None
+            ):
+                font_urls[name] = f"/rune-app/{rel}"
+    with _STATIC_CACHE_LOCK:
+        _MANIFEST_FONTS_CACHE = (sig, dict(font_urls))
+    return font_urls
+
+
 def _build_web_asset_urls(
     root: Path, asset_urls: dict[str, str] | None
 ) -> dict[str, str]:
     """Builds the static asset URL map consumed by `gm_web` (immutable `/assets/<sha256>/...`
-    plus staged 384x384 `/rune-app/<bundle_hash>/media/...` APNG overrides)."""
+    plus staged 384x384 `/rune-app/<bundle_hash>/media/...` APNG and `/rune-app/<bundle_hash>/fonts/...` overrides)."""
     mapped: dict[str, str] = {}
     if asset_urls:
         for name, url in asset_urls.items():
@@ -298,9 +339,9 @@ def _build_web_asset_urls(
             ):
                 continue
             mapped[name] = url
-    # Prefer staged 384x384 immutable web APNGs under `/rune-app/<bundle_hash>/media/`
-    # over the 1024x1024 originals in `assets/web/`.
+    # Prefer staged 384x384 immutable web APNGs and startup WOFF2 fonts under `/rune-app/<bundle_hash>/`.
     mapped.update(_read_manifest_media(root))
+    mapped.update(_read_manifest_fonts(root))
     return mapped
 
 
@@ -417,6 +458,14 @@ def read_static_asset(
         if current_url and current_url.startswith("/rune-app/"):
             current_rel = current_url.removeprefix("/rune-app/")
             if STAGED_MEDIA_REL_RE.fullmatch(current_rel):
+                resolved = _safe_resolved_file(root, root / current_rel)
+                is_immutable = False
+    if resolved is None and STAGED_FONT_REL_RE.fullmatch(rel_path):
+        font_name = "fonts/" + rel_path.rsplit("/", 1)[-1]
+        current_url = _read_manifest_fonts(root).get(font_name)
+        if current_url and current_url.startswith("/rune-app/"):
+            current_rel = current_url.removeprefix("/rune-app/")
+            if STAGED_FONT_REL_RE.fullmatch(current_rel):
                 resolved = _safe_resolved_file(root, root / current_rel)
                 is_immutable = False
     if resolved is None:

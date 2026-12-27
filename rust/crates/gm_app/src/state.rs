@@ -1094,6 +1094,11 @@ pub struct GoodMorningAppState {
     pub overlay: ActiveOverlay,
     /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Activity`, `Location`).
     pub phone_more_open: bool,
+    /// Monotonic host timestamp (`ms`) updated by `gm_web::host::poll_app`.
+    pub host_now_ms: f64,
+    /// Deadline (`ms`) during which an overlay/drawer is smoothly animating closed so browser-native
+    /// APNG `<img>` stays suppressed underneath the closing sheet (`~220ms`).
+    pub overlay_closing_until_ms: f64,
     /// Element key to restore focus to when closing the Activity drawer (`"top-activity-btn"`,
     /// `"nav-more"`, or `"top-settings-btn"`).
     pub activity_return_focus: &'static str,
@@ -1208,6 +1213,8 @@ impl GoodMorningAppState {
             settings: SettingsModalState::default(),
             overlay: ActiveOverlay::None,
             phone_more_open: false,
+            host_now_ms: 0.0,
+            overlay_closing_until_ms: 0.0,
             activity_return_focus: "top-activity-btn",
             maintenance: None,
             auth_required: None,
@@ -1327,12 +1334,39 @@ impl GoodMorningAppState {
     /// Closes the shared Floating Quick Chat drawer (and converts any non-QuickChat pending
     /// schedule actions cleanly into authoritative commands).
     pub fn close_quick_chat(&mut self) {
+        if self.chat.quick_chat_open {
+            self.note_overlay_closed();
+        }
         self.chat.quick_chat_open = false;
         let drained = self.schedule.drain_actions();
         for action in drained {
             if !matches!(action, ScheduleAction::OpenQuickChat { .. }) {
                 self.push_schedule_action_command(action);
             }
+        }
+    }
+
+    /// Marks the start of a ~220ms overlay close window so browser-native APNG overlays stay
+    /// suppressed underneath a smoothly animating-out drawer on `wasm32`.
+    pub fn note_overlay_closed(&mut self) {
+        if !self.effective_reduced_motion() && self.host_now_ms > 0.0 {
+            self.overlay_closing_until_ms = self.host_now_ms + 220.0;
+        }
+    }
+
+    /// Returns `true` while an overlay/drawer is within its smooth closing transition window.
+    pub fn is_overlay_closing(&self) -> bool {
+        !self.effective_reduced_motion() && self.overlay_closing_until_ms > self.host_now_ms
+    }
+
+    /// Returns whether the active briefing route's Sections picker drawer is currently open.
+    pub const fn is_section_picker_open(&self) -> bool {
+        match self.route {
+            AppRoute::Morning => self.morning.section_picker_open,
+            AppRoute::Evening => self.evening.section_picker_open,
+            AppRoute::Offline(EditionKind::Gm) => self.offline_morning.section_picker_open,
+            AppRoute::Offline(EditionKind::Gn) => self.offline_evening.section_picker_open,
+            _ => false,
         }
     }
 
@@ -1426,6 +1460,9 @@ impl GoodMorningAppState {
             BriefingAction::Reload { kind, date } => {
                 self.pending_commands
                     .push(AppCommand::FetchEdition { date, kind });
+            }
+            BriefingAction::CloseSectionPicker => {
+                self.note_overlay_closed();
             }
             other => {
                 self.pending_commands.push(AppCommand::Briefing(other));
@@ -2130,7 +2167,10 @@ impl GoodMorningAppState {
     /// waits until the custom desk image finishes loading — so non-F1 and custom-avatar users
     /// never flash or fetch the default F1 desk art.
     pub fn is_desk_avatar_ready(&self, is_night: bool) -> bool {
-        if !cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets"))) {
+        if !cfg!(all(
+            target_arch = "wasm32",
+            not(feature = "embedded-assets")
+        )) {
             return true;
         }
         if !self.is_offline_route() && self.bootstrap.is_none() {
@@ -2726,6 +2766,9 @@ impl GoodMorningAppState {
     }
 
     pub fn close_overlay(&mut self) {
+        if self.overlay != ActiveOverlay::None || self.phone_more_open {
+            self.note_overlay_closed();
+        }
         self.overlay = ActiveOverlay::None;
         self.phone_more_open = false;
     }

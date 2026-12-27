@@ -103,21 +103,20 @@ pub const FONT_FAMILIES: (&str, &str) = (
 pub const FAMILY_SANS: Family = Family::Sans;
 pub const FAMILY_MONO: Family = Family::Mono;
 pub const FAMILY_LORA: Family = Family::Named("Lora");
-/// Editorial serif stack matching GoodMorning's `Georgia, serif` / `"Lora"` Soft headings,
-/// wordmarks, and display numerals (`18°`, `October 2026`, `Good morning.`). Includes
-/// `"EB Garamond"`, `"Liberation Serif"`, and `"DejaVu Serif"` so Linux/headless renders display
-/// authentic warm editorial serifs rather than falling back to cold sans-serif.
+/// Editorial serif stack putting bundled HarfRust `"EB Garamond"` first so Soft EN wordmarks,
+/// section headings, hero greetings, and display numerals (`18°`, `October 2026`, `Good morning.`)
+/// render crisply and identically on web and desktop without falling back to squeezed system fonts.
 pub const FAMILY_SERIF: Family =
-    Family::Named("Georgia, \"EB Garamond\", \"Liberation Serif\", \"DejaVu Serif\", serif");
-/// Simplified Chinese editorial display stack pairing `Georgia` for Latin/numerals with crisp
+    Family::Named("\"EB Garamond\", Georgia, \"Liberation Serif\", \"DejaVu Serif\", serif");
+/// Simplified Chinese editorial display stack pairing `"EB Garamond"` for Latin/numerals with crisp
 /// CJK serif/sans fallbacks.
 #[cfg(not(target_arch = "wasm32"))]
 pub const FAMILY_SERIF_ZH: Family = Family::Named(
-    "Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", \"Fusion Pixel 12px Prop zh-Hans\", serif",
+    "\"EB Garamond\", Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", \"Fusion Pixel 12px Prop zh-Hans\", serif",
 );
 #[cfg(target_arch = "wasm32")]
 pub const FAMILY_SERIF_ZH: Family = Family::Named(
-    "Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", serif",
+    "\"EB Garamond\", Georgia, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", \"Noto Sans SC\", serif",
 );
 /// Returns the warm editorial serif font family stack for Soft display titles & numerals.
 pub const fn serif_font_stack(locale: Locale) -> Family {
@@ -1781,10 +1780,10 @@ impl Theme {
                 TextStyle::new(24.0, 400.0).family(FAMILY_PIXEL_ZH_TITLE)
             }
             (StyleKind::Soft, Locale::En, _) => {
-                TextStyle::new(28.0, 400.0).family(serif_font_stack(Locale::En))
+                TextStyle::new(30.0, 400.0).family(serif_font_stack(Locale::En))
             }
             (StyleKind::Soft, Locale::Zh, _) => {
-                TextStyle::new(25.0, 600.0).family(serif_font_stack(Locale::Zh))
+                TextStyle::new(26.0, 600.0).family(serif_font_stack(Locale::Zh))
             }
         }
     }
@@ -1794,9 +1793,9 @@ impl Theme {
     /// big weather numerals (`"18°"`).
     pub const fn font_display(&self, locale: Locale, size: f32) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Soft, Locale::En) => {
-                TextStyle::new(size, 400.0).family(serif_font_stack(Locale::En))
-            }
+            (StyleKind::Soft, Locale::En) => TextStyle::new(size, 400.0)
+                .family(serif_font_stack(Locale::En))
+                .features("'lnum' 1"),
             (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
             (StyleKind::Pixel, Locale::En) => {
                 // Use Silkscreen across Pixel headlines & metrics so numerals (`09:30`, `15:00`,
@@ -1838,7 +1837,7 @@ impl Theme {
             }
             (StyleKind::Soft, Locale::En) => {
                 if size >= 17.0 {
-                    TextStyle::new(size + 1.5, 400.0).family(serif_font_stack(Locale::En))
+                    TextStyle::new(size + 2.0, 400.0).family(serif_font_stack(Locale::En))
                 } else {
                     TextStyle::new(size, 600.0).family(FAMILY_SANS)
                 }
@@ -1852,9 +1851,9 @@ impl Theme {
     pub const fn font_commentary(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Soft, Locale::En) => {
-                TextStyle::new(15.5, 400.0).italic().family(FAMILY_LORA)
+                TextStyle::new(17.0, 400.0).italic().family(FAMILY_LORA)
             }
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.5, 400.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(15.5, 400.0).family(FAMILY_SANS),
             (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0)
                 .family(FAMILY_PIXELIFY)
                 .features("'liga' 0, 'clig' 0, 'dlig' 0"),
@@ -1869,7 +1868,7 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, _) => TextStyle::new(11.5, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(12.0, 600.0).family(FAMILY_SANS),
         }
     }
 
@@ -1877,13 +1876,13 @@ impl Theme {
     pub const fn font_subtitle(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
             (StyleKind::Soft, Locale::En) => {
-                TextStyle::new(15.0, 400.0).italic().family(FAMILY_LORA)
+                TextStyle::new(15.5, 400.0).italic().family(FAMILY_LORA)
             }
             (StyleKind::Pixel, Locale::En) => TextStyle::new(11.5, 400.0).family(FAMILY_SILKSCREEN),
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.0, 400.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.5, 400.0).family(FAMILY_SANS),
         }
     }
 
@@ -1898,7 +1897,7 @@ impl Theme {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
             (StyleKind::Soft, _) => {
-                TextStyle::new(if compact { 13.0 } else { 14.0 }, 600.0).family(FAMILY_SANS)
+                TextStyle::new(if compact { 13.5 } else { 14.5 }, 600.0).family(FAMILY_SANS)
             }
         }
     }
@@ -1910,23 +1909,23 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, _) => TextStyle::new(13.0, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(14.0, 600.0).family(FAMILY_SANS),
         }
     }
 
     /// Readable body copy (always smooth sans for sustained reading comfort).
     pub const fn font_body(&self) -> TextStyle {
-        TextStyle::new(14.5, 400.0).family(FAMILY_SANS)
+        TextStyle::new(15.5, 400.0).family(FAMILY_SANS)
     }
 
     /// Emphasized body copy / card item title.
     pub const fn font_body_strong(&self) -> TextStyle {
-        TextStyle::new(14.5, 600.0).family(FAMILY_SANS)
+        TextStyle::new(15.5, 600.0).family(FAMILY_SANS)
     }
 
     /// Secondary metadata caption.
     pub const fn font_caption(&self) -> TextStyle {
-        TextStyle::new(12.5, 500.0).family(FAMILY_SANS)
+        TextStyle::new(13.5, 500.0).family(FAMILY_SANS)
     }
 
     /// Compact pill / badge / numeric count text (`Silkscreen` in Pixel EN & mixed `Silkscreen +

@@ -85,6 +85,7 @@ mod wasm_entry {
                 state
             })
             .cpu_first(CpuFirst::Auto)
+            .wheel_curve(rune::WheelCurve::Spring(rune::Spring::new(0.28, 0.0)))
             .on_ready(|_| host::on_app_ready())
             .on_url_change(host::on_browser_url_change)
             .on_visibility(host::on_visibility_change)

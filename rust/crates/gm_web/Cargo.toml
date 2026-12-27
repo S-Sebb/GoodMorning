@@ -24,6 +24,7 @@ gm_ui = { path = "../gm_ui", default-features = false }
 rune = { workspace = true, features = [
     "full-runtime",
     "a11y-tree",
+    "embedded-sans",
     "text-full",
     "text-edit",
     "woff2",
