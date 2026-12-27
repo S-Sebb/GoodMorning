@@ -103,8 +103,24 @@ public class UpdateActivity extends Activity {
         return LaunchAction.ABANDON_ORPHAN_AND_OFFER;
     }
 
+    static boolean isInstallInProgress() {
+        return DOWNLOAD_IN_PROGRESS.get();
+    }
+
+    static void setInstallInProgressForTest(boolean active) {
+        DOWNLOAD_IN_PROGRESS.set(active);
+    }
+
+    static <T> void recordPendingConfirm(
+            UpdateInstallReceiver.ConfirmHolder<T> holder, int sessionId, T confirm) {
+        // Save before clearing DOWNLOAD_IN_PROGRESS so recreation never observes both empty.
+        holder.save(sessionId, confirm);
+        DOWNLOAD_IN_PROGRESS.set(false);
+    }
+
     static void onInstallUserAction(Context context, Intent confirm, int sessionId) {
         if (confirm == null) {
+            DOWNLOAD_IN_PROGRESS.set(false);
             if (context != null) {
                 UpdateInstallReceiver.clearPendingSessionId(context, sessionId);
             }
@@ -113,8 +129,8 @@ public class UpdateActivity extends Activity {
         }
         Context app = context == null ? null : context.getApplicationContext();
         Intent copy = new Intent(confirm);
-        // Save before posting so destruction or BAL suppression never loses the confirmation intent.
-        UpdateInstallReceiver.PENDING_CONFIRM.save(sessionId, copy);
+        // Save before posting and before clearing DOWNLOAD_IN_PROGRESS so destruction or BAL suppression never loses the confirmation intent.
+        recordPendingConfirm(UpdateInstallReceiver.PENDING_CONFIRM, sessionId, copy);
         mainHandler().post(() -> {
             UpdateActivity activity = currentActive();
             boolean alive = activity != null && !activity.isFinishing() && !activity.isDestroyed();
@@ -149,6 +165,7 @@ public class UpdateActivity extends Activity {
     }
 
     static void onInstallSucceeded() {
+        DOWNLOAD_IN_PROGRESS.set(false);
         mainHandler().post(() -> {
             UpdateActivity activity = currentActive();
             if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
@@ -159,6 +176,7 @@ public class UpdateActivity extends Activity {
     }
 
     static void onInstallFailed(Context context) {
+        DOWNLOAD_IN_PROGRESS.set(false);
         Context app = context == null ? null : context.getApplicationContext();
         mainHandler().post(() -> {
             UpdateActivity activity = currentActive();
@@ -363,9 +381,8 @@ public class UpdateActivity extends Activity {
             try {
                 install(app, apkUrl);
             } catch (IOException | RuntimeException error) {
-                onInstallFailed(app);
-            } finally {
                 DOWNLOAD_IN_PROGRESS.set(false);
+                onInstallFailed(app);
             }
         }).start();
     }

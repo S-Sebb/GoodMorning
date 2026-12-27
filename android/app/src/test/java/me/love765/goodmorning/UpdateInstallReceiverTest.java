@@ -145,6 +145,24 @@ public class UpdateInstallReceiverTest {
                 UpdateActivity.LaunchAction.ABANDON_ORPHAN_AND_OFFER,
                 UpdateActivity.resolveLaunchAction(sessionId, true, false, holder));
 
+        // Commit-to-broadcast window: install flag stays true until recordPendingConfirm populates holder,
+        // so recreation transitions directly from WAIT_FOR_ACTIVE_DOWNLOAD to RESUME_PENDING_CONFIRM.
+        UpdateActivity.setInstallInProgressForTest(true);
+        try {
+            assertEquals(
+                    UpdateActivity.LaunchAction.WAIT_FOR_ACTIVE_DOWNLOAD,
+                    UpdateActivity.resolveLaunchAction(
+                            sessionId, true, UpdateActivity.isInstallInProgress(), holder));
+            UpdateActivity.recordPendingConfirm(holder, sessionId, "confirm://after-commit");
+            assertFalse(UpdateActivity.isInstallInProgress());
+            assertEquals(
+                    UpdateActivity.LaunchAction.RESUME_PENDING_CONFIRM,
+                    UpdateActivity.resolveLaunchAction(
+                            sessionId, true, UpdateActivity.isInstallInProgress(), holder));
+        } finally {
+            UpdateActivity.setInstallInProgressForTest(false);
+        }
+
         holder.save(sessionId, "confirm://session/42");
         holder.clearAll();
         assertNull(holder.peekForSession(sessionId));
