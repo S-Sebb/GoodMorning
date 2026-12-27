@@ -1083,6 +1083,24 @@ fn week_day_is_free(sched: &ScheduleResponse, day: &ScheduleDay) -> bool {
         && !day.plan_error.is_error()
 }
 
+/// Summary status for the compact 7-day Week overview strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripDayStatus {
+    HasPlans,
+    Unavailable,
+    Free,
+}
+
+fn week_strip_day_status(sched: &ScheduleResponse, day: &ScheduleDay) -> StripDayStatus {
+    if !day.events.is_empty() || !day.tasks.is_empty() || !day.holidays.is_empty() {
+        StripDayStatus::HasPlans
+    } else if sched.calendar_error || day.plan_error.is_error() {
+        StripDayStatus::Unavailable
+    } else {
+        StripDayStatus::Free
+    }
+}
+
 /// Share of the desktop row a day gets: Today leads, and busy days outrank free ones.
 fn week_day_weight(sched: &ScheduleResponse, day: &ScheduleDay) -> f32 {
     if day.is_today {
@@ -1396,7 +1414,8 @@ fn build_week_strip(
         .equal_columns(sched.days.len().clamp(1, 7))
         .gap(if roomy { 10.0 } else { 3.0 });
     for day in &sched.days {
-        let busy = !week_day_is_free(sched, day);
+        let status = week_strip_day_status(sched, day);
+        let has_plans = status == StripDayStatus::HasPlans;
         let day_num = if day.labels.day.is_empty() {
             day.date.rsplit('-').next().unwrap_or(&day.date)
         } else {
@@ -1410,12 +1429,14 @@ fn build_week_strip(
         let (top_ink, num_ink, dot) = if day.is_today {
             (t.key_ink, t.key_ink, t.key_ink)
         } else {
-            (t.muted, if busy { t.ink } else { t.muted }, t.accent)
+            (t.muted, if has_plans { t.ink } else { t.muted }, t.accent)
         };
-        let plans = if busy {
-            ui_locale.pick("has plans", "有安排")
-        } else {
-            ui_locale.pick("nothing planned", "没有安排")
+        let plans = match status {
+            StripDayStatus::HasPlans => ui_locale.pick("has plans", "有安排"),
+            StripDayStatus::Unavailable => {
+                ui_locale.pick("schedule unavailable", "日程暂时无法加载")
+            }
+            StripDayStatus::Free => ui_locale.pick("nothing planned", "没有安排"),
         };
         let radius = if roomy { 14.0 } else { 10.0 };
         let tile = col()
@@ -1468,7 +1489,7 @@ fn build_week_strip(
                 .child(
                     el().size(6.0, 6.0)
                         .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-                        .fill(if busy { dot } else { Color::TRANSPARENT }),
+                        .fill(if has_plans { dot } else { Color::TRANSPARENT }),
                 ),
         );
     }

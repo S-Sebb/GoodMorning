@@ -992,3 +992,38 @@ fn day_view_panels_end_level_in_soft_and_pixel() {
         );
     }
 }
+
+#[test]
+fn phone_week_strip_reports_unavailable_instead_of_plans_on_calendar_error() {
+    let mut week = parse_week_fixture();
+    week.calendar_error = true;
+    for day in &mut week.days {
+        day.events.clear();
+        day.tasks.clear();
+        day.holidays.clear();
+    }
+    let state = ScheduleViewState::new(Some(week.clone()), Locale::En, Appearance::default());
+    let harness = make_harness(state, (390.0, 844.0), false, true);
+
+    let img_nodes = harness.find_by_role(Role::Image);
+    for day in &week.days {
+        let label = img_nodes
+            .iter()
+            .filter_map(|n| n.label.as_deref())
+            .find(|l| l.contains(day.labels.day.as_str()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected strip label for {} (day={})",
+                    day.date, day.labels.day
+                )
+            });
+        assert!(
+            label.contains("schedule unavailable"),
+            "calendar_error day must announce 'schedule unavailable', got {label:?}"
+        );
+        assert!(
+            !label.contains("has plans"),
+            "calendar_error day must not announce 'has plans', got {label:?}"
+        );
+    }
+}

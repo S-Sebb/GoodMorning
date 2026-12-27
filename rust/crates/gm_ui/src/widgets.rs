@@ -2635,7 +2635,7 @@ impl ThemedScrollBarState {
                     } else {
                         0.0
                     };
-                    tx.scroll_to_y_f64(target, f64::from(target_scroll));
+                    tx.scroll_bar_to(target, 0.0, target_scroll);
                 }
             }
             Phase::Move => {
@@ -2651,7 +2651,7 @@ impl ThemedScrollBarState {
                 } else {
                     0.0
                 };
-                tx.scroll_to_y_f64(target, f64::from(target_scroll));
+                tx.scroll_bar_to(target, 0.0, target_scroll);
             }
             Phase::Up => {
                 self.pressed.set(false);

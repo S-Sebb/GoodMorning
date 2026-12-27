@@ -1006,6 +1006,56 @@ fn theme_sweep_soft_morning_en_pixel_grass_zh_soft_starry_and_pixel_night() {
 }
 
 #[test]
+fn desktop_scrollbar_drag_reveals_jump_to_latest() {
+    let mut chat = fixture_chat_state();
+    if let Some(d) = chat.detail.as_mut() {
+        for i in 0..16 {
+            let mut m = d.messages[i % 2].clone();
+            m.id = format!("scroll_filler_{i}");
+            d.messages.insert(0, m);
+        }
+    }
+    let state = HostAppState {
+        style: StyleKind::Soft,
+        day: DayScheme::Warm,
+        night: NightScheme::Starry,
+        is_night: false,
+        locale: Locale::En,
+        chat,
+        ..HostAppState::default()
+    };
+    let mut h = UiTestHarness::layout_only(
+        build_app(state, (1280.0, 900.0)),
+        HarnessConfig::default()
+            .size(1280.0, 900.0)
+            .reduced_motion(true),
+    );
+    h.settle(15);
+
+    assert!(h.presented("chat-jump-latest").is_none());
+    let hit = h
+        .presented("chat-transcript-scroll-scrollbar-hit")
+        .expect("desktop chat scrollbar hit strip")
+        .0;
+    let cx = hit[0] + hit[2] * 0.5;
+    let near_top = hit[1] + 24.0;
+    // Track click near the top jumps up via `tx.scroll_bar_to` (classified as `Direct`).
+    h.runtime_mut().pointer_down(cx, near_top);
+    h.settle(10);
+    h.runtime_mut().pointer_up(cx, near_top);
+    h.settle(15);
+
+    assert!(
+        h.state().chat.transcript_scrolled_up,
+        "dragging/clicking desktop scrollbar upward must set transcript_scrolled_up"
+    );
+    assert!(
+        h.presented("chat-jump-latest").is_some(),
+        "desktop scrollbar jump must reveal chat-jump-latest"
+    );
+}
+
+#[test]
 fn help_pill_guide_and_jump_to_latest_pill_work_without_overflow() {
     // 1. On phone (`390x844`) with active messages, the intro prompt & "What can I ask?" pill
     //    collapse so messages start higher above the fold, while Jump to latest works cleanly.
