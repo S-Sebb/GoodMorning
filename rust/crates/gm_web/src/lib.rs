@@ -55,7 +55,12 @@ mod wasm_entry {
 
         let app = App::new(spec);
         let handle = app.handle();
-        host::configure_host(handle, initial_loc.clone());
+        host::configure_host(
+            handle,
+            initial_loc.clone(),
+            initial_appearance.style,
+            initial_locale,
+        );
 
         let app = app
             .init(move || {

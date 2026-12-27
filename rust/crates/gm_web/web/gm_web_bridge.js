@@ -12,23 +12,49 @@ const metrics = {
 };
 window.__gmWebMetrics = metrics;
 
-// Read-only parallel WebGPU adapter diagnostic probe (never touches or locks any canvas).
-if (typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+// Lazy read-only WebGPU adapter diagnostic probe (never runs on script parse so it never
+// competes with Rune's own WebGPU adapter lock during startup). Exposed on demand as
+// `window.__gmProbeAdapter()` and scheduled lazily 2 s after `web.handover.done` + `route_data_ready`.
+let adapterProbePromise = null;
+let adapterProbeTimer = null;
+let handoverDone = false;
+let routeDataReady = false;
+
+function probeAdapter() {
+  if (adapterProbeTimer !== null) {
+    window.clearTimeout(adapterProbeTimer);
+    adapterProbeTimer = null;
+  }
+  if (metrics.adapterProbe) {
+    return Promise.resolve(metrics.adapterProbe);
+  }
+  if (adapterProbePromise) {
+    return adapterProbePromise;
+  }
+  if (typeof navigator === 'undefined' || !navigator.gpu || typeof navigator.gpu.requestAdapter !== 'function') {
+    metrics.adapterProbe = { supported: false, available: false, durationMs: 0 };
+    return Promise.resolve(metrics.adapterProbe);
+  }
   const probeStart = performance.now();
-  navigator.gpu
+  adapterProbePromise = navigator.gpu
     .requestAdapter()
     .then((adapter) => {
       const durationMs = Math.round((performance.now() - probeStart) * 10) / 10;
       if (!adapter) {
         metrics.adapterProbe = { supported: true, available: false, durationMs };
-        return;
+        return metrics.adapterProbe;
       }
       const rawInfo = adapter.info || null;
+      const isFallbackAdapter =
+        rawInfo && typeof rawInfo.isFallbackAdapter === 'boolean'
+          ? rawInfo.isFallbackAdapter
+          : typeof adapter.isFallbackAdapter === 'boolean'
+            ? adapter.isFallbackAdapter
+            : null;
       metrics.adapterProbe = {
         supported: true,
         available: true,
-        isFallbackAdapter:
-          typeof adapter.isFallbackAdapter === 'boolean' ? adapter.isFallbackAdapter : null,
+        isFallbackAdapter,
         info: rawInfo
           ? {
               vendor: rawInfo.vendor || '',
@@ -39,6 +65,7 @@ if (typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.re
           : null,
         durationMs,
       };
+      return metrics.adapterProbe;
     })
     .catch((err) => {
       metrics.adapterProbe = {
@@ -47,14 +74,59 @@ if (typeof navigator !== 'undefined' && navigator.gpu && typeof navigator.gpu.re
         durationMs: Math.round((performance.now() - probeStart) * 10) / 10,
         error: String(err),
       };
+      return metrics.adapterProbe;
     });
-} else {
-  metrics.adapterProbe = { supported: false, available: false, durationMs: 0 };
+  return adapterProbePromise;
+}
+
+window.__gmProbeAdapter = probeAdapter;
+
+function maybeScheduleLazyAdapterProbe() {
+  if (metrics.adapterProbe || adapterProbePromise || adapterProbeTimer !== null) return;
+  if (!handoverDone || !routeDataReady) return;
+  adapterProbeTimer = window.setTimeout(() => {
+    adapterProbeTimer = null;
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => {
+        probeAdapter();
+      }, { timeout: 1000 });
+    } else {
+      probeAdapter();
+    }
+  }, 2000);
+}
+
+function noteHandoverSettled() {
+  if (handoverDone) return;
+  handoverDone = true;
+  maybeScheduleLazyAdapterProbe();
+}
+
+if (typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function') {
+  if (performance.getEntriesByName('web.handover.done', 'mark').length > 0) {
+    handoverDone = true;
+  } else if (typeof PerformanceObserver === 'function') {
+    try {
+      const observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.name === 'web.handover.done') {
+            observer.disconnect();
+            noteHandoverSettled();
+            return;
+          }
+        }
+      });
+      observer.observe({ type: 'mark', buffered: true });
+    } catch {
+      // Older browsers without `buffered` mark observer fall back on `route_data_ready` / fallback event.
+    }
+  }
 }
 
 const params = new URLSearchParams(window.location.search);
 if (params.get('cpu') === '1') {
   window.RUNE_CPU_FIRST = 'only';
+  handoverDone = true;
 }
 
 function readMeta(name) {
@@ -89,7 +161,7 @@ if (initialBootstrapPage) {
       method: 'GET',
       mode: 'same-origin',
       credentials: 'include',
-      cache: 'no-store',
+      cache: 'no-cache',
       headers: { Accept: 'application/json' },
     })
       .then(async (res) => ({
@@ -159,6 +231,7 @@ function showFatalBanner(message) {
 
 window.addEventListener('runegpufallback', (event) => {
   metrics.gpuFallback = event.detail || { stage: 'init', reason: 'fallback' };
+  noteHandoverSettled();
 });
 
 window.addEventListener('runepanic', (event) => {
@@ -286,6 +359,18 @@ const bridge = {
     if (name === 'first_frame' || name === 'route_data_ready') {
       dismissBootShell();
       scheduleServiceWorkerRegistration();
+    }
+    if (name === 'route_data_ready') {
+      routeDataReady = true;
+      if (
+        !handoverDone &&
+        typeof performance !== 'undefined' &&
+        typeof performance.getEntriesByName === 'function' &&
+        performance.getEntriesByName('web.handover.done', 'mark').length > 0
+      ) {
+        handoverDone = true;
+      }
+      maybeScheduleLazyAdapterProbe();
     }
   },
 

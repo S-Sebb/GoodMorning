@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RUST_DIR = ROOT / "rust"
 WEB_SRC_DIR = RUST_DIR / "crates" / "gm_web" / "web"
 
-COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css", ".woff2", ".ttf"}
+# Skip already-compressed formats such as `.woff2` (Brotli-native) and `.png`.
+COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css", ".ttf"}
 STAGED_WEB_FONTS = ("ebgaramond-regular.woff2",)
 RUNE_INTER_FONTS = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf")
 WEB_APNG_SIZE = (384, 384)
@@ -201,8 +202,7 @@ def write_sidecars_and_measure(path: Path) -> dict[str, int | None]:
     br = compress_brotli_11(raw)
     suffix = path.suffix.lower()
     if suffix in COMPRESSIBLE_SUFFIXES:
-        # Only emit `.gz` / `.br` sidecars when strictly smaller than the raw payload so
-        # already-Brotli assets (like `.woff2`) don't waste disk/transfer bytes on larger sidecars.
+        # Only emit `.gz` / `.br` sidecars when strictly smaller than the raw payload.
         if len(gz) < len(raw):
             path.with_name(path.name + ".gz").write_bytes(gz)
         if br is not None and len(br) < len(raw):

@@ -1083,6 +1083,9 @@ pub struct GoodMorningAppState {
     pub nav_pill_ready: Cell<bool>,
     /// Route index (`0..6`) last applied to [`Self::nav_pill_rect`].
     nav_pill_route_idx: Cell<Option<usize>>,
+    /// Last target local rect published to [`Self::nav_pill_rect`] so unchanged relayouts
+    /// never fire spurious `Live::snap` wakes or interrupt an active glide spring.
+    nav_pill_target: Cell<Option<[f32; 4]>>,
     /// Cached window-space `[x, y, w, h]` of `gm-desktop-nav-pills`.
     nav_bar_rect: Cell<Option<[f32; 4]>>,
     /// Cached window-space `[x, y, w, h]` of each desktop nav tab indexed by `route_order` (`0..6`).
@@ -1216,6 +1219,7 @@ impl GoodMorningAppState {
             nav_pill_rect: rune::Live::new([0.0; 4]),
             nav_pill_ready: Cell::new(false),
             nav_pill_route_idx: Cell::new(None),
+            nav_pill_target: Cell::new(None),
             nav_bar_rect: Cell::new(None),
             nav_tab_rects: Cell::new([None; 6]),
             letters_pane_h: Cell::new(0.0),
@@ -1719,8 +1723,18 @@ impl GoodMorningAppState {
         }
         let was_ready = self.nav_pill_ready.get();
         let route_changed = self.nav_pill_route_idx.get() != Some(idx);
+        if was_ready
+            && !route_changed
+            && self
+                .nav_pill_target
+                .get()
+                .is_some_and(|prev| rect_approx_eq(prev, local))
+        {
+            return;
+        }
         self.nav_pill_route_idx.set(Some(idx));
         self.nav_pill_ready.set(true);
+        self.nav_pill_target.set(Some(local));
         if force_snap || !was_ready || !route_changed {
             self.nav_pill_rect.snap(local);
         } else {
@@ -1729,34 +1743,45 @@ impl GoodMorningAppState {
     }
 
     /// Records the window-space rect of the desktop nav pill container (`gm-desktop-nav-pills`).
-    /// Returns `true` if the pill was already initialized (so callers can mark `tx.live_only()`).
+    /// Returns `true` when no view rebuild is needed (so callers can mark `tx.live_only()`).
     pub fn record_nav_bar_rect(&self, rect: [f32; 4], reduced_motion: bool) -> bool {
+        if self
+            .nav_bar_rect
+            .get()
+            .is_some_and(|prev| rect_approx_eq(prev, rect))
+        {
+            return true;
+        }
         let was_ready = self.nav_pill_ready.get();
         self.nav_bar_rect.set(Some(rect));
         let _ = reduced_motion;
         // Snap on container resize/relayout so the pill stays glued to the active tab.
         self.sync_nav_pill_rect(true);
-        was_ready
+        was_ready == self.nav_pill_ready.get()
     }
 
     /// Records the window-space rect of a desktop nav tab button and updates the gliding pill.
-    /// Returns `true` if the pill was already initialized (so callers can mark `tx.live_only()`).
+    /// Returns `true` when no view rebuild is needed (so callers can mark `tx.live_only()`).
     pub fn record_nav_tab_rect(
         &self,
         route: AppRoute,
         rect: [f32; 4],
         reduced_motion: bool,
     ) -> bool {
-        let was_ready = self.nav_pill_ready.get();
-        if let Some(idx) = active_nav_index(route) {
-            let mut rects = self.nav_tab_rects.get();
-            rects[idx] = Some(rect);
-            self.nav_tab_rects.set(rects);
-            if active_nav_index(self.route) == Some(idx) {
-                self.sync_nav_pill_rect(reduced_motion);
-            }
+        let Some(idx) = active_nav_index(route) else {
+            return true;
+        };
+        let mut rects = self.nav_tab_rects.get();
+        if rects[idx].is_some_and(|prev| rect_approx_eq(prev, rect)) {
+            return true;
         }
-        was_ready
+        let was_ready = self.nav_pill_ready.get();
+        rects[idx] = Some(rect);
+        self.nav_tab_rects.set(rects);
+        if active_nav_index(self.route) == Some(idx) {
+            self.sync_nav_pill_rect(reduced_motion);
+        }
+        was_ready == self.nav_pill_ready.get()
     }
 
     /// Returns the bottom padding for `letters-page` (`24.0` when content fits without being
@@ -2073,13 +2098,21 @@ impl GoodMorningAppState {
     }
 
     /// Synchronizes `AssetRegistry::desk_anim` playback state on state transitions only
-    /// (zero mutex locking on steady-state frames).
+    /// (zero mutex locking on steady-state frames). On non-embedded `wasm32`, desk scenes render
+    /// via browser-native `El::web_image_fit` so `desk_anim` stays permanently paused.
     pub fn sync_desk_animation(&self, reduced_motion: bool) {
         let Some(reg) = self.assets.as_ref() else {
             self.last_desk_anim_playing.set(None);
             return;
         };
-        let should_play = self.should_play_desk_animation(reduced_motion);
+        let should_play = if cfg!(all(
+            target_arch = "wasm32",
+            not(feature = "embedded-assets")
+        )) {
+            false
+        } else {
+            self.should_play_desk_animation(reduced_motion)
+        };
         let key = (reg as *const AssetRegistry as usize, should_play);
         if self.last_desk_anim_playing.get() == Some(key) {
             return;
@@ -3447,6 +3480,15 @@ const fn active_nav_index(route: AppRoute) -> Option<usize> {
     Some(route_order(route) as usize)
 }
 
+#[inline]
+fn rect_approx_eq(a: [f32; 4], b: [f32; 4]) -> bool {
+    const EPS: f32 = 0.05;
+    (a[0] - b[0]).abs() <= EPS
+        && (a[1] - b[1]).abs() <= EPS
+        && (a[2] - b[2]).abs() <= EPS
+        && (a[3] - b[3]).abs() <= EPS
+}
+
 fn update_scroll_clearance(
     pane_h_cell: &Cell<f32>,
     content_h_cell: &Cell<f32>,
@@ -3574,5 +3616,73 @@ mod tests {
                 retry_after: Some(45),
             })
         );
+    }
+
+    #[test]
+    fn morning_and_evening_settle_completely_idle_with_motion_enabled() {
+        use rune::{Env, Runtime};
+
+        let bootstrap: BootstrapResponse =
+            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json"))
+                .expect("bootstrap_gm.json");
+        let morning: EditionResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/edition_morning_en.json"
+        ))
+        .expect("edition_morning_en.json");
+        let evening: EditionResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/edition_evening_zh.json"
+        ))
+        .expect("edition_evening_zh.json");
+
+        for (label, route, load_edition) in [
+            ("gm-edition", AppRoute::Morning, true),
+            ("gn-edition", AppRoute::Evening, true),
+            ("gm-waiting", AppRoute::Morning, false),
+            ("gn-waiting", AppRoute::Evening, false),
+        ] {
+            let mut state = GoodMorningAppState::new(route, Appearance::default(), Locale::En);
+            state.set_reduced_motion(false);
+            state.apply_bootstrap(bootstrap.clone());
+            if load_edition {
+                state.apply_edition(morning.clone());
+                state.apply_edition(evening.clone());
+            }
+            let _ = state.drain_commands();
+
+            let mut rt = Runtime::new(state, crate::app_view, (1280.0, 900.0), Env::new(false, 2.0));
+            // Simulate 3 seconds of frames at 60Hz so entrance springs finish.
+            let mut t = 0.0;
+            for _ in 0..180 {
+                t += 1.0 / 60.0;
+                rt.frame(t);
+            }
+            let commits_after_settle = rt.stats.commits;
+            let animating_after_settle = rt.animating();
+            let rests_after_settle = rt.rests();
+            let wake_after_settle = rt.wake_deadline();
+
+            // Advance another 10 seconds at 60Hz while idle; commits & animating must stay zero/false.
+            let mut idle_animating_frames = 0usize;
+            for _ in 0..600 {
+                t += 1.0 / 60.0;
+                rt.frame(t);
+                if rt.animating() {
+                    idle_animating_frames += 1;
+                }
+            }
+            let commits_after_idle = rt.stats.commits;
+            eprintln!(
+                "[{label}] after_3s: commits={commits_after_settle} animating={animating_after_settle} rests={rests_after_settle} wake={wake_after_settle:?} | after_10s_idle: commits={commits_after_idle} idle_anim_frames={idle_animating_frames}"
+            );
+            assert!(
+                !animating_after_settle && idle_animating_frames == 0,
+                "{label} must settle idle (animating={animating_after_settle}, idle_anim_frames={idle_animating_frames})"
+            );
+            assert_eq!(
+                commits_after_idle, commits_after_settle,
+                "{label} must have 0 idle commits over 10s"
+            );
+            assert!(rests_after_settle, "{label} must report rt.rests() == true");
+        }
     }
 }
