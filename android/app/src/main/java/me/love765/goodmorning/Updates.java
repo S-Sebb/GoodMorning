@@ -112,11 +112,19 @@ final class Updates {
         }
     }
 
-    /** The server's newest release when it is above current and its APK comes from GitHub; otherwise null. */
+    private static final String ALLOWED_APK_PREFIX = "https://github.com/S-Sebb/GoodMorning/releases/";
+
+    /** The server's newest release when it is above current and its APK comes from this repository's GitHub releases; otherwise null. */
     static Release newer(JSONObject release, int current) {
         int code = release.optInt("code");
         String apk = release.optString("apk");
-        if (code <= current || !apk.startsWith("https://github.com/") || !apk.endsWith(".apk")) return null;
+        if (code <= current
+                || !apk.startsWith(ALLOWED_APK_PREFIX)
+                || !apk.endsWith(".apk")
+                || apk.contains("..")
+                || apk.contains("\\")
+                || apk.contains("?")
+                || apk.contains("#")) return null;
         String name = release.optString("name");
         return new Release(code, name.isEmpty() ? String.valueOf(code) : name, apk);
     }

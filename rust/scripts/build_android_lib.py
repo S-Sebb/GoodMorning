@@ -60,6 +60,45 @@ def resolve_llvm_bin(ndk: Path) -> Path:
     raise SystemExit(f"NDK LLVM toolchain not found under {ndk}")
 
 
+def verify_load_alignment(phdrs_text: str, min_align: int = 0x4000) -> list[int]:
+    """Parse every PT_LOAD segment from `readelf -l` output and verify Align >= min_align (power of 2)."""
+    lines = phdrs_text.splitlines()
+    aligns: list[int] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("Section to Segment mapping"):
+            break
+        parts = stripped.split()
+        if parts and parts[0] == "LOAD":
+            # Handle both `-W` single-line output and 2-line wrapped 64-bit readelf output.
+            if len(parts) == 4 and i + 1 < len(lines):
+                parts = parts + lines[i + 1].split()
+                i += 1
+            if len(parts) < 7:
+                raise ValueError(
+                    f"Malformed PT_LOAD entry in readelf output: {stripped!r}"
+                )
+            align_token = parts[-1]
+            try:
+                align = int(align_token, 0)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Unparseable PT_LOAD Align {align_token!r} in readelf output: {stripped!r}"
+                ) from exc
+            if align < min_align or align <= 0 or (align & (align - 1)) != 0:
+                raise ValueError(
+                    f"PT_LOAD segment #{len(aligns)} has invalid Align {hex(align)} "
+                    f"(expected power of 2 >= {hex(min_align)})"
+                )
+            aligns.append(align)
+        i += 1
+
+    if not aligns:
+        raise ValueError("No PT_LOAD segments found in readelf -l output")
+    return aligns
+
+
 def build_abi(
     abi: str, profile: str, api_level: int, llvm_bin: Path, target_dir: Path
 ) -> Path:
@@ -120,12 +159,12 @@ def build_abi(
 
     if readelf_bin.is_file():
         phdrs = subprocess.check_output(
-            [str(readelf_bin), "-l", str(dst_so)], text=True
+            [str(readelf_bin), "-l", "-W", str(dst_so)], text=True
         )
-        if "0x4000" not in phdrs:
-            raise SystemExit(
-                f"ERROR: {dst_so} is missing 16 KiB (0x4000) PT_LOAD alignment"
-            )
+        try:
+            verify_load_alignment(phdrs)
+        except ValueError as exc:
+            raise SystemExit(f"ERROR: {dst_so}: {exc}") from exc
         dynsyms = subprocess.check_output(
             [str(readelf_bin), "--dyn-syms", str(dst_so)], text=True
         )

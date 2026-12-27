@@ -122,8 +122,9 @@ public class NoteActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
+        handler.removeCallbacksAndMessages(null);
         writer.shutdown();
+        super.onDestroy();
     }
 
     /** Keeps the text of the note on screen; an empty new note is never stored. */
@@ -136,11 +137,15 @@ public class NoteActivity extends Activity {
             try {
                 Notes.keep(app, current, words, when);
                 handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     state();
                     sortButton();
                 });
             } catch (IOException failed) {
-                handler.post(() -> message(getString(R.string.note_not_kept)));
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    message(getString(R.string.note_not_kept));
+                });
             }
         });
         state();
@@ -160,7 +165,10 @@ public class NoteActivity extends Activity {
             getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
         ((TextView) findViewById(R.id.label)).setText(Notes.when(this, created));
-        writer.execute(() -> handler.post(this::list));
+        writer.execute(() -> handler.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            list();
+        }));
     }
 
     /** The chip under the note: where it is kept and how far sorting got; tapping it opens that conversation. */
@@ -266,6 +274,7 @@ public class NoteActivity extends Activity {
             String failed = problem, opened = chat;
             int left = remaining;
             handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 button.setEnabled(true);
                 list();
                 if (failed != null) {

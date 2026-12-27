@@ -97,15 +97,24 @@ pub enum DeepLinkTarget {
     Initialize,
 }
 
+fn strip_prefix_ascii_case_insensitive<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
 /// Normalizes an `http://` or `https://` origin string, stripping any path/query/fragment,
 /// stripping default ports (`:80` for `http`, `:443` for `https`), lowercasing host/scheme,
 /// and rejecting embedded credentials or malformed schemes.
 pub fn normalize_origin(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
-    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+    let (scheme, rest) = if let Some(r) = strip_prefix_ascii_case_insensitive(trimmed, "https://") {
         ("https", r)
     } else {
-        let r = trimmed.strip_prefix("http://")?;
+        let r = strip_prefix_ascii_case_insensitive(trimmed, "http://")?;
         ("http", r)
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -165,16 +174,15 @@ pub fn parse_deep_link(raw: &str) -> Option<DeepLinkTarget> {
             return None;
         }
         trimmed.to_string()
-    } else if let Some(rest) = trimmed.strip_prefix("goodmorning://") {
+    } else if let Some(rest) = strip_prefix_ascii_case_insensitive(trimmed, "goodmorning://") {
         let cleaned = rest.trim_start_matches('/');
         if cleaned.is_empty() {
             return Some(DeepLinkTarget::Route(AppRoute::Morning));
         }
         format!("/{cleaned}")
     } else {
-        let rest = trimmed
-            .strip_prefix("https://")
-            .or_else(|| trimmed.strip_prefix("http://"))?;
+        let rest = strip_prefix_ascii_case_insensitive(trimmed, "https://")
+            .or_else(|| strip_prefix_ascii_case_insensitive(trimmed, "http://"))?;
         let idx = rest.find(['/', '?', '#']);
         let tail = idx.map_or("/", |i| &rest[i..]);
         if tail.starts_with('/') {
@@ -457,6 +465,39 @@ mod tests {
         assert_eq!(canonical_auth_path("/change-password"), Some("/password"));
         assert_eq!(canonical_auth_path("/password"), Some("/password"));
         assert_eq!(canonical_auth_path("/logout"), None);
+    }
+
+    #[test]
+    fn parses_schemes_ascii_case_insensitively() {
+        assert_eq!(
+            normalize_origin("HTTPS://GM.Love765.me:443/gm"),
+            Some("https://gm.love765.me".to_string())
+        );
+        assert_eq!(
+            normalize_origin("HTTP://10.0.2.2:18792/"),
+            Some("http://10.0.2.2:18792".to_string())
+        );
+        assert!(is_loopback_origin("HTTP://LOCALHOST:8080"));
+        assert_eq!(
+            parse_deep_link("HTTPS://gm.love765.me/app?next=/schedule"),
+            Some(DeepLinkTarget::Route(AppRoute::Schedule))
+        );
+        assert_eq!(
+            parse_deep_link("HTTP://127.0.0.1:18792/d/2026-10-13/gm"),
+            Some(DeepLinkTarget::Edition {
+                date: Some("2026-10-13".to_string()),
+                kind: EditionKind::Gm,
+            })
+        );
+        assert_eq!(
+            parse_deep_link("GoodMorning://letters"),
+            Some(DeepLinkTarget::Route(AppRoute::Letters))
+        );
+        assert_eq!(
+            parse_deep_link("GOODMORNING://"),
+            Some(DeepLinkTarget::Route(AppRoute::Morning))
+        );
+        assert_eq!(parse_deep_link("中文://letters"), None);
     }
 
     #[test]

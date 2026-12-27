@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.widget.ProgressBar;
 import android.widget.Toast;
@@ -15,6 +17,7 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
@@ -23,11 +26,50 @@ import java.net.URL;
  * confirm. Android accepts it only when it is signed with this app's release key.
  */
 public class UpdateActivity extends Activity {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static WeakReference<UpdateActivity> active;
+
     private AlertDialog dialog;
     private ProgressBar progress;
     private Updates.Release release;
     /** Opened from the website's update pill (goodmorning://update) rather than at launch. */
     private boolean asked;
+
+    private static synchronized void setActive(UpdateActivity activity) {
+        active = new WeakReference<>(activity);
+    }
+
+    private static synchronized void clearActive(UpdateActivity activity) {
+        if (active != null && active.get() == activity) {
+            active = null;
+        }
+    }
+
+    private static synchronized UpdateActivity currentActive() {
+        return active == null ? null : active.get();
+    }
+
+    static void onInstallSucceeded() {
+        MAIN.post(() -> {
+            UpdateActivity activity = currentActive();
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                activity.dismissDialog();
+                activity.finish();
+            }
+        });
+    }
+
+    static void onInstallFailed(Context context) {
+        Context app = context == null ? null : context.getApplicationContext();
+        MAIN.post(() -> {
+            UpdateActivity activity = currentActive();
+            if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+                activity.failed();
+            } else if (app != null) {
+                Updates.snooze(app);
+            }
+        });
+    }
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -37,8 +79,8 @@ public class UpdateActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (installed(getIntent())) return;
-        asked = getIntent().getData() != null;
+        setActive(this);
+        asked = getIntent() != null && getIntent().getData() != null;
         release = Updates.pending(this, asked);
         if (release != null) {
             offer();
@@ -49,6 +91,7 @@ public class UpdateActivity extends Activity {
             new Thread(() -> {
                 Updates.check(this);
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     release = Updates.pending(this, true);
                     if (release != null) {
                         offer();
@@ -61,7 +104,23 @@ public class UpdateActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onDestroy() {
+        dismissDialog();
+        clearActive(this);
+        super.onDestroy();
+    }
+
+    private void dismissDialog() {
+        if (dialog != null) {
+            dialog.dismiss();
+            dialog = null;
+        }
+    }
+
     private void offer() {
+        if (isFinishing() || isDestroyed()) return;
+        dismissDialog();
         dialog = new AlertDialog.Builder(this, R.style.Dialog)
                 .setTitle(R.string.update_title)
                 .setMessage(getString(R.string.update_message, release.name))
@@ -79,10 +138,12 @@ public class UpdateActivity extends Activity {
 
     /** Android allows installing only after the user lets this app install apps, once. */
     private void start() {
+        if (isFinishing() || isDestroyed()) return;
         if (getPackageManager().canRequestPackageInstalls()) {
             download();
             return;
         }
+        dismissDialog();
         dialog = new AlertDialog.Builder(this, R.style.Dialog)
                 .setTitle(R.string.update_title)
                 .setMessage(R.string.update_permission)
@@ -101,6 +162,8 @@ public class UpdateActivity extends Activity {
     }
 
     private void download() {
+        if (isFinishing() || isDestroyed()) return;
+        dismissDialog();
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setPadding(64, 32, 64, 0);
         dialog = new AlertDialog.Builder(this, R.style.Dialog)
@@ -123,6 +186,7 @@ public class UpdateActivity extends Activity {
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(getPackageName());
         int id = installer.createSession(params);
+        UpdateInstallReceiver.setPendingSessionId(this, id);
         try (PackageInstaller.Session session = installer.openSession(id)) {
             HttpURLConnection connection = (HttpURLConnection) new URL(release.apk).openConnection();
             connection.setConnectTimeout(15000);
@@ -138,7 +202,11 @@ public class UpdateActivity extends Activity {
                         done += n;
                         if (size > 0) {
                             int percent = (int) (done * 100 / size);
-                            runOnUiThread(() -> progress.setProgress(percent));
+                            runOnUiThread(() -> {
+                                if (!isFinishing() && !isDestroyed() && progress != null) {
+                                    progress.setProgress(percent);
+                                }
+                            });
                         }
                     }
                     session.fsync(out);
@@ -146,39 +214,21 @@ public class UpdateActivity extends Activity {
             } finally {
                 connection.disconnect();
             }
-            Intent result = new Intent(this, UpdateActivity.class).setAction("installed");
-            PendingIntent callback = PendingIntent.getActivity(this, 0, result,
+            Intent result = new Intent(this, UpdateInstallReceiver.class)
+                    .setAction(UpdateInstallReceiver.ACTION_INSTALL_RESULT);
+            PendingIntent callback = PendingIntent.getBroadcast(this, id, result,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
             session.commit(callback.getIntentSender());
         } catch (IOException | RuntimeException error) {
+            UpdateInstallReceiver.clearPendingSessionId(this, id);
             installer.abandonSession(id);
             throw error;
         }
     }
 
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        installed(intent);
-    }
-
-    /** Handles the installer's answer; returns false for any other intent. */
-    @SuppressWarnings("deprecation") // The typed getParcelableExtra needs API 33.
-    private boolean installed(Intent intent) {
-        if (!"installed".equals(intent.getAction())) return false;
-        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            // Android's own confirmation screen, including "allow installs from this app" the first time.
-            startActivity((Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT));
-        } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            failed();
-        }
-        return true;
-    }
-
     private void failed() {
-        if (isFinishing()) return;
-        if (dialog != null) dialog.dismiss();
+        if (isFinishing() || isDestroyed()) return;
+        dismissDialog();
         Updates.snooze(this);
         dialog = new AlertDialog.Builder(this, R.style.Dialog)
                 .setMessage(R.string.update_failed)

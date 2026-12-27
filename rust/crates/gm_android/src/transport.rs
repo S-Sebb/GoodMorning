@@ -73,13 +73,14 @@ impl SessionState {
         if name.is_empty() {
             return None;
         }
-        let max_age_zero = parts.any(|attr| {
+        let expired = parts.any(|attr| {
             let trimmed = attr.trim();
-            trimmed
-                .split_once('=')
-                .is_some_and(|(k, v)| k.eq_ignore_ascii_case("Max-Age") && v.trim() == "0")
+            trimmed.split_once('=').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("Max-Age")
+                    && v.trim().parse::<i64>().is_ok_and(|n| n <= 0)
+            })
         });
-        if val.is_empty() || max_age_zero {
+        if val.is_empty() || expired {
             self.cookies.remove(name);
             return None;
         }
@@ -799,5 +800,55 @@ mod tests {
         assert_eq!(s.base_url, "http://127.0.0.1:18792");
         assert!(s.cookies.is_empty());
         assert!(s.app_token.is_none());
+    }
+
+    #[test]
+    fn set_cookie_expires_on_any_non_positive_max_age() {
+        let mut state = SessionState {
+            base_url: "https://gm.love765.me".to_string(),
+            cookies: BTreeMap::new(),
+            app_token: None,
+            user_agent: "UA".to_string(),
+            signed_out: false,
+            token_revoked: false,
+            signin_failures: 0,
+            next_signin_retry_at: None,
+            persist_hook: Arc::new(|_, _| {}),
+        };
+
+        assert_eq!(
+            state.apply_set_cookie(&format!(
+                "{SESSION_COOKIE_NAME}=tok1; Path=/; Max-Age=3600; HttpOnly"
+            )),
+            Some(format!("{SESSION_COOKIE_NAME}=tok1"))
+        );
+        assert!(state.has_session_cookie());
+
+        // Negative Max-Age expires the cookie even when the value is non-empty.
+        assert_eq!(
+            state.apply_set_cookie(&format!(
+                "{SESSION_COOKIE_NAME}=tok1; Path=/; Max-Age=-1"
+            )),
+            None
+        );
+        assert!(!state.has_session_cookie());
+
+        // Re-seed and verify lowercase + whitespace negative Max-Age and Max-Age=0 also expire it.
+        state.apply_set_cookie(&format!("{SESSION_COOKIE_NAME}=tok2; Path=/"));
+        assert!(state.has_session_cookie());
+        assert_eq!(
+            state.apply_set_cookie(&format!(
+                "{SESSION_COOKIE_NAME}=tok2; max-age = -3600; Path=/"
+            )),
+            None
+        );
+        assert!(!state.has_session_cookie());
+
+        state.apply_set_cookie(&format!("{SESSION_COOKIE_NAME}=tok3; Path=/"));
+        assert_eq!(
+            state.apply_set_cookie(&format!("{SESSION_COOKIE_NAME}=tok3; Max-Age=0")),
+            None
+        );
+        assert!(!state.has_session_cookie());
     }
 }

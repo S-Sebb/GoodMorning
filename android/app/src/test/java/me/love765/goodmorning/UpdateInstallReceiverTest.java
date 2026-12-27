@@ -1,0 +1,84 @@
+package me.love765.goodmorning;
+
+import static org.junit.Assert.assertEquals;
+
+import android.content.pm.PackageInstaller;
+
+import org.junit.Test;
+
+import java.lang.reflect.Method;
+
+public class UpdateInstallReceiverTest {
+    @Test
+    public void ignoresWrongActionAndUnmatchedSessionIds() {
+        assertEquals(
+                UpdateInstallReceiver.Outcome.IGNORE,
+                UpdateInstallReceiver.evaluateResult(
+                        "installed", 42, 42, PackageInstaller.STATUS_PENDING_USER_ACTION, true));
+        assertEquals(
+                UpdateInstallReceiver.Outcome.IGNORE,
+                UpdateInstallReceiver.evaluateResult(
+                        null, 42, 42, PackageInstaller.STATUS_SUCCESS, false));
+        assertEquals(
+                UpdateInstallReceiver.Outcome.IGNORE,
+                UpdateInstallReceiver.evaluateResult(
+                        UpdateInstallReceiver.ACTION_INSTALL_RESULT,
+                        UpdateInstallReceiver.INVALID_SESSION_ID,
+                        42,
+                        PackageInstaller.STATUS_PENDING_USER_ACTION,
+                        true));
+        assertEquals(
+                UpdateInstallReceiver.Outcome.IGNORE,
+                UpdateInstallReceiver.evaluateResult(
+                        UpdateInstallReceiver.ACTION_INSTALL_RESULT,
+                        42,
+                        99,
+                        PackageInstaller.STATUS_PENDING_USER_ACTION,
+                        true));
+    }
+
+    @Test
+    public void handlesValidSessionOutcomesAndMissingConfirmIntentSafely() {
+        assertEquals(
+                UpdateInstallReceiver.Outcome.LAUNCH_CONFIRM,
+                UpdateInstallReceiver.evaluateResult(
+                        UpdateInstallReceiver.ACTION_INSTALL_RESULT,
+                        42,
+                        42,
+                        PackageInstaller.STATUS_PENDING_USER_ACTION,
+                        true));
+        assertEquals(
+                UpdateInstallReceiver.Outcome.FAILURE,
+                UpdateInstallReceiver.evaluateResult(
+                        UpdateInstallReceiver.ACTION_INSTALL_RESULT,
+                        42,
+                        42,
+                        PackageInstaller.STATUS_PENDING_USER_ACTION,
+                        false));
+        assertEquals(
+                UpdateInstallReceiver.Outcome.SUCCESS,
+                UpdateInstallReceiver.evaluateResult(
+                        UpdateInstallReceiver.ACTION_INSTALL_RESULT,
+                        42,
+                        42,
+                        PackageInstaller.STATUS_SUCCESS,
+                        false));
+        assertEquals(
+                UpdateInstallReceiver.Outcome.FAILURE,
+                UpdateInstallReceiver.evaluateResult(
+                        UpdateInstallReceiver.ACTION_INSTALL_RESULT,
+                        42,
+                        42,
+                        PackageInstaller.STATUS_FAILURE_ABORTED,
+                        false));
+    }
+
+    @Test
+    public void exportedUpdateActivityNoLongerHandlesInstalledIntents() {
+        for (Method m : UpdateActivity.class.getDeclaredMethods()) {
+            if ("installed".equals(m.getName()) || "onNewIntent".equals(m.getName())) {
+                throw new AssertionError("UpdateActivity must not declare " + m.getName());
+            }
+        }
+    }
+}

@@ -333,6 +333,23 @@ mod android_impl {
         }
     }
 
+    /// Reports a client-side attachment read/size failure from `WebActivity` so the chat UI
+    /// surfaces an explicit error instead of silently dropping the selection.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_me_love765_goodmorning_GmBridge_nativeOnAttachmentFailed<'local>(
+        mut env: JNIEnv<'local>,
+        bridge_class: JClass<'local>,
+        name: JString<'local>,
+        error_code: JString<'local>,
+    ) {
+        if let Ok(global) = env.new_global_ref(bridge_class) {
+            *bridge_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(global);
+        }
+        let filename = read_opt_jstring(&mut env, name).unwrap_or_default();
+        let err_code = read_opt_jstring(&mut env, error_code);
+        crate::on_attachment_failed(filename, err_code);
+    }
+
     /// Delivers an image picked through Android's `ACTION_OPEN_DOCUMENT` picker for custom
     /// secretary avatar upload (`day`, `night`, or `profile`), with explicit error code
     /// (`""` on success, `"too_large"`, or `"unreadable"`).
