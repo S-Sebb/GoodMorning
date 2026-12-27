@@ -4,18 +4,24 @@ A feed is the whole calendar, so an event that disappears from the window is
 applied as a cancellation. Unsupported content stops the batch; nothing is imported.
 """
 
+import http.client
+import ipaddress
 import json
 import re
+import socket
+import ssl
+import zlib
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.request import Request, build_opener
+from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from .calendar_recurrence import expand, occurrence_id
 from .calendar_store import FIELDS, endpoints, normalize
 
 MAX_BYTES = 10_000_000
+MAX_REDIRECTS = 5
 FEED_DAYS = 30
 WINDOWS = json.loads((Path(__file__).parent / "windows_zones.json").read_text())
 ESCAPES = {"n": "\n", "N": "\n", ",": ",", ";": ";", "\\": "\\"}
@@ -34,15 +40,203 @@ class Item:
     status: str
 
 
-def fetch(url):
-    if not re.match(r"https?://", url):
-        raise ValueError("calendar feed needs an http(s) link")
-    request = Request(url, headers={"User-Agent": "GoodMorning calendar sync"})
-    with build_opener().open(request, timeout=8) as response:
+def _is_ip_literal(hostname):
+    candidate = hostname.split("%", 1)[0]
+    try:
+        ipaddress.ip_address(candidate)
+        return True
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(candidate)
+        return True
+    except OSError:
+        return False
+
+
+def _is_public_ip(raw_ip):
+    ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return False
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def public_target(url):
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        raise ValueError("calendar feed needs a public https link")
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("calendar feed needs a public https link") from exc
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or port not in (None, 443)
+        or _is_ip_literal(parts.hostname)
+    ):
+        raise ValueError("calendar feed needs a public https link")
+    addresses = socket.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM)
+    if not addresses or any(not _is_public_ip(item[4][0]) for item in addresses):
+        raise ValueError("private or non-global calendar feed destination refused")
+    validated = list(dict.fromkeys(item[4][0] for item in addresses))
+    return parts, validated
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, addresses, timeout):
+        super().__init__(host, timeout=timeout, context=ssl.create_default_context())
+        self.addresses = (
+            (addresses,) if isinstance(addresses, str) else tuple(addresses)
+        )
+
+    def connect(self):
+        last_error = None
+        for address in self.addresses:
+            try:
+                connection = socket.create_connection((address, 443), self.timeout)
+            except OSError as exc:
+                last_error = exc
+                continue
+            try:
+                self.sock = self._context.wrap_socket(
+                    connection, server_hostname=self.host
+                )
+                return
+            except Exception:
+                connection.close()
+                raise
+        if last_error is not None:
+            raise last_error
+        raise OSError("no validated calendar feed address available")
+
+
+def _read_body(response):
+    encoding = (response.getheader("Content-Encoding") or "").strip().lower()
+    if encoding in ("", "identity"):
         data = response.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("calendar feed is too large; nothing imported")
-    return data.decode("utf-8", "replace")
+        if len(data) > MAX_BYTES:
+            raise ValueError("calendar feed is too large; nothing imported")
+        return data
+    if encoding != "gzip":
+        raise ValueError(
+            f"unsupported calendar feed encoding {encoding!r}; nothing imported"
+        )
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    compressed_total = 0
+    saw_member = False
+    in_member = False
+    try:
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            compressed_total += len(chunk)
+            if compressed_total > MAX_BYTES:
+                raise ValueError("calendar feed is too large; nothing imported")
+            buf = chunk
+            while buf:
+                in_member = True
+                remaining = MAX_BYTES - len(out)
+                out.extend(decompressor.decompress(buf, remaining + 1))
+                if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
+                    raise ValueError("calendar feed is too large; nothing imported")
+                if not decompressor.eof:
+                    break
+                out.extend(decompressor.flush(MAX_BYTES - len(out) + 1))
+                if len(out) > MAX_BYTES or decompressor.unconsumed_tail:
+                    raise ValueError("calendar feed is too large; nothing imported")
+                saw_member = True
+                in_member = False
+                buf = decompressor.unused_data
+                decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    except zlib.error as exc:
+        raise ValueError(
+            "calendar feed gzip body is invalid; nothing imported"
+        ) from exc
+    if not saw_member or in_member:
+        raise ValueError("calendar feed gzip stream is incomplete; nothing imported")
+    return bytes(out)
+
+
+def _validate_ics(text):
+    stack = []
+    calendars = 0
+    for name, _, value in lines(text):
+        comp = value.strip().upper()
+        if name == "BEGIN":
+            if not comp or (not stack and comp != "VCALENDAR"):
+                raise ValueError(
+                    "calendar feed is not a valid ICS calendar; nothing imported"
+                )
+            stack.append(comp)
+        elif name == "END":
+            if not stack or stack[-1] != comp:
+                raise ValueError(
+                    "calendar feed is not a valid ICS calendar; nothing imported"
+                )
+            stack.pop()
+            if not stack and comp == "VCALENDAR":
+                calendars += 1
+    if calendars == 0 or stack:
+        raise ValueError("calendar feed is not a valid ICS calendar; nothing imported")
+
+
+def fetch(url):
+    for _ in range(MAX_REDIRECTS + 1):
+        parts, addresses = public_target(url)
+        connection = PinnedHTTPS(parts.hostname, addresses, timeout=8)
+        try:
+            path = parts.path or "/"
+            if parts.query:
+                path += "?" + parts.query
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "User-Agent": "GoodMorning calendar sync",
+                    "Accept-Encoding": "gzip, identity",
+                },
+            )
+            response = connection.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.getheader("Location")
+                if not location:
+                    raise ValueError(
+                        "calendar feed redirect is missing a location; nothing imported"
+                    )
+                url = urljoin(url, location)
+                continue
+            if not (200 <= response.status < 300):
+                raise ValueError(
+                    f"calendar feed returned HTTP {response.status}; nothing imported"
+                )
+            length = response.getheader("Content-Length")
+            if length:
+                try:
+                    parsed_length = int(length)
+                except ValueError:
+                    parsed_length = None
+                if parsed_length is not None and parsed_length > MAX_BYTES:
+                    raise ValueError("calendar feed is too large; nothing imported")
+            data = _read_body(response)
+        finally:
+            connection.close()
+        text = data.decode("utf-8-sig", "replace")
+        _validate_ics(text)
+        return text
+    raise ValueError("too many calendar feed redirects; nothing imported")
 
 
 def zone(name, fallback):
@@ -96,21 +290,30 @@ def duration(value):
     if not match:
         raise ValueError("unsupported calendar feed duration; nothing imported")
     weeks, days, hours, minutes, seconds = (int(v or 0) for v in match.groups()[1:])
-    return timedelta(
+    delta = timedelta(
         weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds
     )
+    return -delta if match.group(1) == "-" else delta
 
 
 def events(feed, start, end, tz):
     """Every occurrence overlapping [start, end), with stable source identities."""
-    components, current = [], None
+    components, current, depth = [], None, 0
     for name, params, value in lines(feed):
-        if name == "BEGIN" and value.upper() == "VEVENT":
-            current = []
-        elif name == "END" and value.upper() == "VEVENT" and current is not None:
-            components.append(current)
-            current = None
-        elif current is not None:
+        if name == "BEGIN":
+            if current is None:
+                if value.strip().upper() == "VEVENT":
+                    current, depth = [], 0
+            else:
+                depth += 1
+        elif name == "END":
+            if current is not None:
+                if depth > 0:
+                    depth -= 1
+                elif value.strip().upper() == "VEVENT":
+                    components.append(current)
+                    current = None
+        elif current is not None and depth == 0:
             current.append((name, params, value))
     masters, overrides, items = {}, {}, []
     for props in components:

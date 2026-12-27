@@ -128,35 +128,60 @@ def verify(accounts, token, notifies=None):
     if not isinstance(token, str) or not token.startswith("gma_") or len(token) > 100:
         return None
     digest = _hash(token)
+    matched_key = None
+    matched_id = None
+    needs_update = False
     with accounts.db() as db:
-        db.execute("BEGIN IMMEDIATE")
         for key, raw in db.execute(
             "SELECT key, value FROM metadata WHERE key LIKE 'app-links:%'"
         ).fetchall():
             links = json.loads(raw)
             for entry in links:
                 if secrets.compare_digest(entry["hash"], digest):
+                    user = key.removeprefix("app-links:")
                     if not db.execute(
                         "SELECT 1 FROM users WHERE id=? AND enabled=1",
-                        (key.removeprefix("app-links:"),),
+                        (user,),
                     ).fetchone():
                         return None
                     stale = not entry["used"] or time.time() - entry["used"] > 3600
-                    if stale or (
+                    needs_update = stale or (
                         notifies is not None and entry.get("notifies") != notifies
-                    ):
-                        entry["used"] = time.time()
-                        if notifies and entry.get("notifies") is False:
-                            # The app left Chrome; this phone keeps the choices it made there.
-                            retired = web_push.retire(
-                                db, key.removeprefix("app-links:"), entry["id"]
-                            )
-                            if retired:
-                                entry["settings"] = retired
-                        if notifies is not None:
-                            entry["notifies"] = notifies
-                        _store(db, key, links)
-                    return key.removeprefix("app-links:"), entry["id"]
+                    )
+                    matched_key, matched_id = key, entry["id"]
+                    break
+            if matched_key is not None:
+                break
+    if matched_key is None:
+        return None
+    user = matched_key.removeprefix("app-links:")
+    if not needs_update:
+        return user, matched_id
+    with accounts.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute(
+            "SELECT 1 FROM users WHERE id=? AND enabled=1",
+            (user,),
+        ).fetchone():
+            return None
+        links = _metadata(db, matched_key, [])
+        for entry in links:
+            if secrets.compare_digest(entry["hash"], digest):
+                now = time.time()
+                stale = not entry["used"] or now - entry["used"] > 3600
+                if stale or (
+                    notifies is not None and entry.get("notifies") != notifies
+                ):
+                    entry["used"] = now
+                    if notifies and entry.get("notifies") is False:
+                        # The app left Chrome; this phone keeps the choices it made there.
+                        retired = web_push.retire(db, user, entry["id"])
+                        if retired:
+                            entry["settings"] = retired
+                    if notifies is not None:
+                        entry["notifies"] = notifies
+                    _store(db, matched_key, links)
+                return user, entry["id"]
     return None
 
 

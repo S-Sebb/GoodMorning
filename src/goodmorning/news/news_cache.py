@@ -144,12 +144,17 @@ def feed_images(directory, urls):
         timeout=5,
     )
     try:
-        rows = db.execute(
-            "SELECT url, payload FROM articles WHERE url IN ("
-            + ",".join("?" for _ in urls)
-            + ")",
-            urls,
-        ).fetchall()
+        rows = []
+        for offset in range(0, len(urls), 200):
+            batch = urls[offset : offset + 200]
+            rows.extend(
+                db.execute(
+                    "SELECT url, payload FROM articles WHERE url IN ("
+                    + ",".join("?" for _ in batch)
+                    + ")",
+                    batch,
+                ).fetchall()
+            )
     finally:
         db.close()
     return {

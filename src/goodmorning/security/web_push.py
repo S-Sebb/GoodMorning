@@ -15,7 +15,7 @@ import struct
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -169,11 +169,16 @@ def subscription(value):
         else None
     )
     host = parts.hostname if parts else None
+    try:
+        port = parts.port if parts else None
+    except ValueError:
+        raise ValueError("Unsupported push service")
     if (
         not parts
         or parts.scheme != "https"
-        or parts.port not in (None, 443)
-        or parts.username
+        or port not in (None, 443)
+        or parts.username is not None
+        or parts.password is not None
         or not host
         or not any(host == known or host.endswith("." + known) for known in PUSH_HOSTS)
     ):
@@ -370,12 +375,14 @@ def encrypt(entry, payload):
 def vapid(accounts, endpoint, subject):
     """RFC 8292 authorization for one push service, valid for twelve hours."""
     parts = urlsplit(endpoint)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("Unsupported push service")
     key = vapid_key(accounts)
     header = b64(b'{"typ":"JWT","alg":"ES256"}')
     claims = b64(
         json.dumps(
             {
-                "aud": parts.scheme + "://" + parts.netloc,
+                "aud": parts.scheme + "://" + parts.hostname,
                 "exp": int(time.time()) + 12 * 3600,
                 "sub": subject,
             },
@@ -391,12 +398,18 @@ def vapid(accounts, endpoint, subject):
     return "vapid t=" + token + ", k=" + b64(_raw(key.public_key()))
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def post(request):
     """Returns the push service's status; separate so tests can replace the network."""
     try:
-        with build_opener().open(request, timeout=10) as response:
+        with build_opener(_NoRedirect()).open(request, timeout=10) as response:
             return response.status
     except HTTPError as error:
+        error.close()
         return error.code
     except (URLError, OSError):
         return None

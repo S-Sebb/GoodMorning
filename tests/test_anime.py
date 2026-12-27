@@ -542,6 +542,45 @@ class EveningSectionTests(unittest.TestCase):
         )["plan"]
         self.assertNotIn("anime", [tag for tag, _ in plan])
 
+    def test_anilist_episodes_handles_null_or_missing_cover_image(self):
+        payload = {
+            "Page": {
+                "pageInfo": {"hasNextPage": False},
+                "airingSchedules": [
+                    {
+                        "episode": 1,
+                        "airingAt": 1760000000,
+                        "media": {
+                            "id": 101,
+                            "title": {
+                                "native": "Show A",
+                                "english": "Show A",
+                                "romaji": "Show A",
+                            },
+                            "coverImage": None,
+                        },
+                    },
+                    {
+                        "episode": 2,
+                        "airingAt": 1760003600,
+                        "media": {
+                            "id": 102,
+                            "title": {
+                                "native": "Show B",
+                                "english": "Show B",
+                                "romaji": "Show B",
+                            },
+                        },
+                    },
+                ],
+            }
+        }
+        start = datetime(2025, 10, 1, tzinfo=UTC)
+        end = datetime(2025, 10, 20, tzinfo=UTC)
+        with patch.object(anime, "graphql", return_value=payload):
+            rows = anime.anilist_episodes([101, 102], start, end, "en")
+        self.assertEqual([row["image"] for row in rows], ["", ""])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 
 Saved editions are rendered as they are: every fact comes from the document, nothing is recomputed from live data."""
 
+import html
 import re
 from datetime import date as Date
 from datetime import timedelta
@@ -500,7 +501,7 @@ def timeline(rows, briefing_date, kind, rain=None):
 def event_row(day, event):
     other = event.get("clash")
     badge = (
-        f'<span class="badge warn">{icon("warning")}{ui.ui("Overlaps {title}", title=native.escaped(other["title"]))}</span>'
+        f'<span class="badge warn">{icon("warning")}{ui.ui("Overlaps {title}", title=native.visible_text(other["title"]))}</span>'
         if other
         else ""
     )
@@ -509,7 +510,11 @@ def event_row(day, event):
         if event["timed"]
         else f'<b class="word">{native.escaped(event["start"])}</b>'
     )
-    start = f' data-start="{day}T{event["start"]}"' if event["timed"] and day else ""
+    start = (
+        f' data-start="{html.escape(day, quote=True)}T{event["start"]}"'
+        if event["timed"] and day
+        else ""
+    )
     place = (
         f'<span class="place">{icon("pin")}{native.escaped(event["place"])}</span>'
         if event["place"]

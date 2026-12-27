@@ -1238,6 +1238,8 @@ class Gateway:
         """Applies a claimed widget request and records its outcome, in one transaction: an operation
         already recorded is never written again, and none is written past its deadline. A failed write
         records nothing, so another tap can try the same operation again."""
+        # Ensure the gateway key exists before acquiring the outer write transaction.
+        self.widget_key()
         key = "widget-operations:" + user
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")

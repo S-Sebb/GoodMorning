@@ -1656,6 +1656,52 @@ class NativeHTTPTests(HTTPFixture):
         error.exception.close()
         self.assertEqual(source.read_text(), '{"v":999}')
 
+    def test_event_date_validation_and_glance_overlap_escaping(self):
+        from goodmorning.briefings import briefing_document as native
+        from goodmorning.briefings import briefing_glance as glance
+
+        bad = document("gm")
+        bad["sections"].append(
+            [
+                "schedule",
+                [
+                    [
+                        "events",
+                        [
+                            [
+                                "a" * 16,
+                                1,
+                                '2034-03-17" onclick="alert(1)',
+                                "09:00–10:00",
+                                "Sync",
+                                "",
+                                "",
+                            ]
+                        ],
+                    ]
+                ],
+            ]
+        )
+        with self.assertRaisesRegex(ValueError, "invalid event date"):
+            native.validate(bad)
+
+        row_html = glance.event_row(
+            '2034-03-17" onclick="x',
+            {
+                "timed": True,
+                "start": "09:00",
+                "end": "10:00",
+                "title": "Design",
+                "place": "",
+                "prep": "",
+                "clash": {"title": "R&D <Review> ib_" + "a" * 16},
+            },
+        )
+        self.assertIn('data-start="2034-03-17&quot; onclick=&quot;xT09:00"', row_html)
+        self.assertIn("Overlaps R&amp;D &lt;Review&gt;", row_html)
+        self.assertNotIn("&amp;amp;", row_html)
+        self.assertNotIn("ib_" + "a" * 16, row_html)
+
 
 def serve_fixture(directory):
     from goodmorning.web.briefing_server import serve_live

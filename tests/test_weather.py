@@ -1610,6 +1610,45 @@ class WeatherTests(unittest.TestCase):
         self.assertEqual(out["aqi"]["source"], "goodair-station")
         self.assertEqual(out["frame"]["air_now"], {"us": 77, "cn": 34})
 
+    def test_forecast_frame_aligns_continuous_wall_clock_hours_across_dst(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        # Open-Meteo returns continuous wall-clock hours across DST nights (including 02:00 on
+        # spring-forward and without repeating 01:00 on fall-back).
+        for day, expected_hour in (
+            ((2026, 3, 7), "2026-03-08T02:00"),
+            ((2026, 10, 31), "2026-11-01T01:00"),
+        ):
+            base = datetime(*day, 18, 0)
+            times = [
+                (base + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M")
+                for i in range(24)
+            ]
+            self.assertIn(expected_hour, times)
+            out = {
+                "timezone": "America/New_York",
+                "latitude": 40.71,
+                "longitude": -74.0,
+                "hourly": {
+                    "time": times,
+                    "temp": [float(i) for i in range(24)],
+                    "prob": [10] * 24,
+                },
+                "sun": [],
+            }
+            now = datetime(*day, 19, 0, tzinfo=ny).timestamp()
+            frame = w.forecast_frame(out, None, now=now)
+            self.assertIsNotNone(frame)
+            self.assertEqual(
+                frame["start"], f"{day[0]:04d}-{day[1]:02d}-{day[2]:02d}T18:00"
+            )
+            self.assertEqual(len(frame["hours"]), w.FRAME_HOURS)
+            self.assertEqual(
+                [h[0] for h in frame["hours"]], [float(i) for i in range(18)]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
