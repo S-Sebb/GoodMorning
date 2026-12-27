@@ -881,8 +881,13 @@ fn render_pastel_weather_card(
     if !reduced_motion {
         tile = tile
             .hover_scale(1.012)
+            .hover_brightness(1.015)
             .hover_border(accent.alpha(0.55))
             .hover_motion(motion::SNAP, motion::SNAP);
+    } else {
+        tile = tile
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
     }
     tile
 }

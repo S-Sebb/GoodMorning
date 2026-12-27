@@ -1837,12 +1837,19 @@ impl Theme {
             }
             (StyleKind::Soft, Locale::En) => {
                 if size >= 17.0 {
-                    TextStyle::new(size + 2.0, 400.0).family(serif_font_stack(Locale::En))
+                    let px = size + 2.5;
+                    TextStyle::new(px, 400.0)
+                        .family(serif_font_stack(Locale::En))
+                        .lh(px * 1.25)
                 } else {
-                    TextStyle::new(size, 600.0).family(FAMILY_SANS)
+                    TextStyle::new(size, 600.0)
+                        .family(FAMILY_SANS)
+                        .lh(size * 1.35)
                 }
             }
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(size, 600.0)
+                .family(FAMILY_SANS)
+                .lh(size * 1.35),
         }
     }
 
@@ -1850,10 +1857,13 @@ impl Theme {
     /// the bottom of GoodMorning's Weather, Tasks, News, and Stocks sections.
     pub const fn font_commentary(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Soft, Locale::En) => {
-                TextStyle::new(17.0, 400.0).italic().family(FAMILY_LORA)
-            }
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(15.5, 400.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::En) => TextStyle::new(19.5, 400.0)
+                .italic()
+                .family(FAMILY_LORA)
+                .lh(31.2),
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(16.5, 400.0)
+                .family(FAMILY_SANS)
+                .lh(26.4),
             (StyleKind::Pixel, Locale::En) => TextStyle::new(12.0, 400.0)
                 .family(FAMILY_PIXELIFY)
                 .features("'liga' 0, 'clig' 0, 'dlig' 0"),
@@ -1868,21 +1878,24 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, _) => TextStyle::new(12.0, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(12.5, 600.0).family(FAMILY_SANS),
         }
     }
 
     /// Editorial subtitle typography (`Lora` italic on Soft EN, crisp Pixel/Sans otherwise).
     pub const fn font_subtitle(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Soft, Locale::En) => {
-                TextStyle::new(15.5, 400.0).italic().family(FAMILY_LORA)
-            }
+            (StyleKind::Soft, Locale::En) => TextStyle::new(17.5, 400.0)
+                .italic()
+                .family(FAMILY_LORA)
+                .lh(26.25),
             (StyleKind::Pixel, Locale::En) => TextStyle::new(11.5, 400.0).family(FAMILY_SILKSCREEN),
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, Locale::Zh) => TextStyle::new(14.5, 400.0).family(FAMILY_SANS),
+            (StyleKind::Soft, Locale::Zh) => TextStyle::new(15.5, 400.0)
+                .family(FAMILY_SANS)
+                .lh(23.25),
         }
     }
 
@@ -1897,7 +1910,7 @@ impl Theme {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
             (StyleKind::Soft, _) => {
-                TextStyle::new(if compact { 13.5 } else { 14.5 }, 600.0).family(FAMILY_SANS)
+                TextStyle::new(if compact { 14.0 } else { 15.0 }, 600.0).family(FAMILY_SANS)
             }
         }
     }
@@ -1909,23 +1922,32 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, _) => TextStyle::new(14.0, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(14.5, 600.0).family(FAMILY_SANS),
+        }
+    }
+
+    /// Headline typography for News & Schedule event cards (`18px` / `~1.42` in Soft matching
+    /// `v0.22`'s `.news-copy h4` and `.event-copy h4`, crisp `Silkscreen` in Pixel mode).
+    pub const fn font_card_title(&self) -> TextStyle {
+        match self.style {
+            StyleKind::Soft => TextStyle::new(18.0, 600.0).family(FAMILY_SANS).lh(25.5),
+            StyleKind::Pixel => TextStyle::new(14.0, 400.0).family(FAMILY_SILKSCREEN).lh(20.0),
         }
     }
 
     /// Readable body copy (always smooth sans for sustained reading comfort).
     pub const fn font_body(&self) -> TextStyle {
-        TextStyle::new(15.5, 400.0).family(FAMILY_SANS)
+        TextStyle::new(16.0, 400.0).family(FAMILY_SANS).lh(25.5)
     }
 
     /// Emphasized body copy / card item title.
     pub const fn font_body_strong(&self) -> TextStyle {
-        TextStyle::new(15.5, 600.0).family(FAMILY_SANS)
+        TextStyle::new(16.5, 600.0).family(FAMILY_SANS).lh(24.0)
     }
 
     /// Secondary metadata caption.
     pub const fn font_caption(&self) -> TextStyle {
-        TextStyle::new(13.5, 500.0).family(FAMILY_SANS)
+        TextStyle::new(14.0, 500.0).family(FAMILY_SANS).lh(21.0)
     }
 
     /// Compact pill / badge / numeric count text (`Silkscreen` in Pixel EN & mixed `Silkscreen +
@@ -1936,7 +1958,7 @@ impl Theme {
             (StyleKind::Pixel, Locale::Zh) => {
                 TextStyle::new(12.0, 400.0).family(FAMILY_PIXEL_ZH_MIXED)
             }
-            (StyleKind::Soft, _) => TextStyle::new(11.5, 600.0).family(FAMILY_SANS),
+            (StyleKind::Soft, _) => TextStyle::new(12.5, 600.0).family(FAMILY_SANS),
         }
     }
 

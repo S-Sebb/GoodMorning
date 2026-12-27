@@ -1154,8 +1154,8 @@ fn route_switch_unmounts_outgoing_route_immediately_without_ghost_frame() {
             harness.presented(new_key).is_some(),
             "incoming route {new_key:?} must be mounted immediately"
         );
-        // Settle the entrance tween and verify the incoming route lands flush at x = 0.0.
-        harness.step_frames(15);
+        // Settle the entrance spring (0.30s) and verify the incoming route lands flush at x = 0.0.
+        harness.step_frames(40);
         let (settled_rect, settled_alpha) = harness
             .presented(new_key)
             .expect("settled incoming route presented");

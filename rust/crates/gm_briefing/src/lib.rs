@@ -13,7 +13,10 @@
 
 pub mod blocks;
 pub mod checkin;
+mod event_cards;
+mod news_cards;
 pub mod state;
+mod task_cards;
 pub mod view;
 pub mod weather_chart;
 

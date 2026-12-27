@@ -6,23 +6,29 @@
 
 use rune::{Curve, Easing, Effect, Spring, SpringPair, Transition, Vec2};
 
-/// Smooth critically-damped entrance & hover spring (0.22s, zero bounce).
-pub const SNAP: Spring = Spring::new(0.22, 0.0);
+/// Smooth critically-damped entrance spring (0.24s, zero bounce).
+pub const SNAP: Spring = Spring::new(0.24, 0.0);
 /// Crisp exit spring (0.14s, zero bounce).
 pub const SNAP_EXIT: Spring = Spring::new(0.14, 0.0);
-/// Gentle upward pop spring for drawers, modals, and toasts (0.24s, subtle 0.06 bounce).
-pub const POP: Spring = Spring::new(0.24, 0.06);
-/// Fluid tab / switch / segmented control glide spring (0.20s, subtle 0.05 bounce).
-pub const SWITCH: Spring = Spring::new(0.20, 0.05);
-/// Calm surface settle spring without overshoot (0.26s, zero bounce).
-pub const SETTLE: Spring = Spring::new(0.26, 0.0);
+/// Gentle upward pop spring for drawers, modals, and toasts (0.28s, subtle 0.08 bounce).
+pub const POP: Spring = Spring::new(0.28, 0.08);
+/// Fluid tab / switch / segmented control glide spring (0.26s, subtle 0.08 bounce).
+pub const SWITCH: Spring = Spring::new(0.26, 0.08);
+/// Smooth gliding pill spring for navigation bars (0.36s, subtle 0.08 bounce).
+pub const NAV_GLIDE: Spring = Spring::new(0.36, 0.08);
+/// Calm surface settle spring without overshoot (0.32s, zero bounce).
+pub const SETTLE: Spring = Spring::new(0.32, 0.0);
+/// Calm, smooth Day ↔ Night sky/palette transition spring (0.38s, zero bounce).
+pub const COLOR_CROSSFADE: Spring = Spring::new(0.38, 0.0);
+/// Smooth card/pill hover lift & color transition spring (0.22s, zero bounce).
+pub const HOVER_SPRING: Spring = Spring::new(0.22, 0.0);
 
 /// Fast ease-out press-down tween for tactile keycap travel (55ms).
 pub const PRESS_DOWN: Curve = Curve::tween(0.055, Easing::EASE_OUT);
-/// Smooth editorial enter tween (240ms).
-pub const ENTER_TWEEN: Curve = Curve::tween(0.24, Easing::ENTER);
-/// Smooth exit tween for drawers and overlays (180ms).
-pub const EXIT_TWEEN: Curve = Curve::tween(0.18, Easing::EXIT);
+/// Smooth editorial enter tween (300ms).
+pub const ENTER_TWEEN: Curve = Curve::tween(0.30, Easing::EASE_OUT);
+/// Smooth exit tween for drawers and overlays (160ms).
+pub const EXIT_TWEEN: Curve = Curve::tween(0.16, Easing::EXIT);
 /// Hover hint enter tween (100ms).
 pub const HINT_ENTER_TWEEN: Curve = Curve::tween(0.10, Easing::ENTER);
 /// Hover hint exit tween (70ms).
@@ -50,17 +56,18 @@ impl SlideDirection {
     /// Returns the starting `(dx, dy)` offset in logical points.
     pub const fn offset(self) -> (f32, f32) {
         match self {
-            Self::Left => (28.0, 0.0),
-            Self::Right => (-28.0, 0.0),
-            Self::Up => (0.0, 16.0),
-            Self::Down => (0.0, -16.0),
+            Self::Left => (24.0, 0.0),
+            Self::Right => (-24.0, 0.0),
+            Self::Up => (0.0, 14.0),
+            Self::Down => (0.0, -14.0),
             Self::None => (0.0, 0.0),
         }
     }
 }
 
-/// Solid 100%-opacity directional slide-in with instant swap-out so screens and tabs never
-/// cross-fade ghost over each other. Returns [`Transition::none`] when `reduced_motion` is true.
+/// Gently eased directional slide-in (`0.35 -> 1.0` opacity) with instant swap-out so outgoing
+/// screens and tabs never cross-fade ghost behind the incoming view. Returns [`Transition::none`]
+/// when `reduced_motion` is true.
 pub fn screen_enter(dir: SlideDirection, reduced_motion: bool) -> Transition {
     let (dx, dy) = dir.offset();
     screen_enter_xy(dx, dy, reduced_motion)
@@ -71,10 +78,17 @@ pub fn screen_enter_xy(dx: f32, dy: f32, reduced_motion: bool) -> Transition {
     if reduced_motion || (dx.abs() < f32::EPSILON && dy.abs() < f32::EPSILON) {
         return Transition::none();
     }
-    Transition::asymmetric(
-        Transition::offset(dx, dy).springs(SpringPair::new(SNAP, Spring::NONE)),
-        Transition::none(),
-    )
+    let insertion = Effect {
+        opacity: 0.35,
+        offset: Vec2::new(dx, dy),
+        ..Effect::IDENTITY
+    };
+    Transition {
+        insertion,
+        removal: Effect::IDENTITY,
+        pop_layout: false,
+        springs: SpringPair::new(Spring::new(0.30, 0.0), Spring::NONE),
+    }
 }
 
 /// Brisk upward spring-pop for floating Quick Chat, Activity drawer, and mobile pickers.
@@ -150,15 +164,19 @@ mod tests {
     }
 
     #[test]
-    fn normal_motion_preserves_solid_opacity_and_zero_ghosting_exit() {
+    fn normal_motion_preserves_smooth_entry_and_zero_ghosting_exit() {
         let enter = screen_enter(SlideDirection::Left, false);
-        assert_eq!(enter.insertion.opacity, 1.0);
-        assert_eq!(enter.insertion.offset, Vec2::new(28.0, 0.0));
+        assert!((enter.insertion.opacity - 0.35).abs() < 1e-6);
+        assert_eq!(enter.insertion.offset, Vec2::new(24.0, 0.0));
         assert_eq!(enter.removal, Effect::IDENTITY);
+        assert_eq!(enter.springs.enter, Spring::new(0.30, 0.0));
         assert_eq!(enter.springs.exit, Spring::NONE);
 
+        let up = screen_enter(SlideDirection::Up, false);
+        assert_eq!(up.insertion.offset, Vec2::new(0.0, 14.0));
+
         let inline = inline_reveal(false);
-        assert_eq!(inline.insertion.opacity, 1.0);
+        assert!((inline.insertion.opacity - 0.35).abs() < 1e-6);
         assert_eq!(inline.insertion.offset, Vec2::new(0.0, 8.0));
         assert_eq!(inline.removal, Effect::IDENTITY);
         assert_eq!(inline.springs.exit, Spring::NONE);

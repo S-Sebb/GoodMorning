@@ -18,7 +18,9 @@
 //!   when Offline; circular portrait on phones paired with bottom-left `Sections` FAB).
 
 use gm_core::appearance::{EditionKind, Locale};
-use gm_core::briefing::{BriefingJob, BriefingSection, PreviewPlanItem, WeekDayChip};
+use gm_core::briefing::{
+    BriefingJob, BriefingSection, PreviewPlanItem, SectionLayoutHint, WeekDayChip,
+};
 use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
 use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme, rgb_hex};
@@ -559,12 +561,14 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // 8. Editorial Briefing Sections Grid
     if !sections.is_empty() {
         let is_progressive = matches!(state.source, BriefingSource::LivePreview(_));
+        let two_col = is_desktop && vw >= 980.0;
         doc = doc.child(render_bento_sections(
             sections,
             state,
             assets,
             &theme,
             is_desktop,
+            two_col,
             wide_weather,
             reduced_motion,
             is_progressive,
@@ -1344,7 +1348,7 @@ fn render_open_air_hero<S: 'static>(
         .key("briefing-greeting")
         .w_full()
         .min_w(0.0)
-        .font(theme.font_display(ui_locale, if is_desktop { 46.0 } else { 26.0 }))
+        .font(theme.font_display(ui_locale, if is_desktop { 56.0 } else { 28.0 }))
         .color(theme.ink)
         .wrap();
 
@@ -1388,7 +1392,7 @@ fn render_open_air_hero<S: 'static>(
             state.secretary_avatar,
             state.avatar_ready,
             is_night,
-            200.0,
+            236.0,
             theme,
             ui_locale,
             allow_web_apng,
@@ -1400,12 +1404,12 @@ fn render_open_air_hero<S: 'static>(
             14.0,
             col().w_full().min_w(0.0).child(greeting_el),
         );
-        let mut center_col = col().grow(1.0).min_w(0.0).gap(14.0).child(title_block);
+        let mut center_col = col().grow(1.0).min_w(0.0).gap(16.0).child(title_block);
         if let Some(bubble) = speech_bubble_opt {
-            center_col = center_col.child(el().w_full().max_w(640.0).child(bubble));
+            center_col = center_col.child(el().w_full().max_w(680.0).child(bubble));
         }
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(164.0, 118.0)
+            .size(180.0, 128.0)
             .build();
 
         hero_stack = hero_stack.child(
@@ -1979,8 +1983,16 @@ fn render_error_state<S: 'static>(
 }
 
 // ---------------------------------------------------------------------------
-// Editorial Section Cards & Single-Column Magazine Stack
+// Editorial Section Cards & 2-Column Wide-Screen Bento Grid
 // ---------------------------------------------------------------------------
+
+fn section_is_wide(section: &BriefingSection) -> bool {
+    matches!(
+        section.layout_hint,
+        SectionLayoutHint::Band | SectionLayoutHint::Strip
+    ) || section.section_type == "weather"
+        || section.section_type == "celebration"
+}
 
 #[allow(clippy::too_many_arguments)]
 fn render_single_section_card<S: 'static>(
@@ -1989,6 +2001,7 @@ fn render_single_section_card<S: 'static>(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    paired: bool,
     wide_weather: bool,
     reduced_motion: bool,
     progressive: bool,
@@ -2045,7 +2058,13 @@ fn render_single_section_card<S: 'static>(
         .child(header_builder.build())
         .child(col().key("bento-body").w_full().min_w(0.0).child(body));
 
-    let card_pad = if is_desktop { 30.0 } else { 16.0 };
+    let card_pad = if !is_desktop {
+        16.0
+    } else if paired {
+        24.0
+    } else {
+        28.0
+    };
     let mut card = SurfaceCard::new(theme)
         .key(&sec_key)
         .padding(card_pad)
@@ -2069,33 +2088,143 @@ fn render_bento_sections<S: 'static>(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
+    two_col: bool,
     wide_weather: bool,
     reduced_motion: bool,
     progressive: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    // Calm single-column v0.22 editorial magazine stack on both desktop and phone so Weather,
-    // News, Schedule, Tasks, and Reminders each breathe effortlessly at full width.
-    let gap = if is_desktop { 24.0 } else { 16.0 };
+    let gap = if two_col {
+        20.0
+    } else if is_desktop {
+        24.0
+    } else {
+        16.0
+    };
     let mut grid = col()
         .key("briefing-bento-grid")
         .w_full()
         .min_w(0.0)
         .gap(gap);
 
+    if !two_col {
+        for section in sections {
+            grid = grid.child(render_single_section_card(
+                section,
+                state,
+                assets,
+                theme,
+                is_desktop,
+                false,
+                wide_weather,
+                reduced_motion,
+                progressive,
+                lens.clone(),
+                on_action.clone(),
+            ));
+        }
+        return grid;
+    }
+
+    let mut pending_col: Option<&BriefingSection> = None;
+    let mut band_idx = 0usize;
+
     for section in sections {
+        if section_is_wide(section) {
+            if let Some(left) = pending_col.take() {
+                grid = grid.child(render_single_section_card(
+                    left,
+                    state,
+                    assets,
+                    theme,
+                    true,
+                    false,
+                    wide_weather,
+                    reduced_motion,
+                    progressive,
+                    lens.clone(),
+                    on_action.clone(),
+                ));
+            }
+            grid = grid.child(render_single_section_card(
+                section,
+                state,
+                assets,
+                theme,
+                true,
+                false,
+                wide_weather,
+                reduced_motion,
+                progressive,
+                lens.clone(),
+                on_action.clone(),
+            ));
+        } else if let Some(left) = pending_col.take() {
+            band_idx += 1;
+            let paired_row = row()
+                .key(format!("briefing-bento-pair-{band_idx}"))
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(gap)
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(render_single_section_card(
+                            left,
+                            state,
+                            assets,
+                            theme,
+                            true,
+                            true,
+                            wide_weather,
+                            reduced_motion,
+                            progressive,
+                            lens.clone(),
+                            on_action.clone(),
+                        )),
+                )
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(render_single_section_card(
+                            section,
+                            state,
+                            assets,
+                            theme,
+                            true,
+                            true,
+                            wide_weather,
+                            reduced_motion,
+                            progressive,
+                            lens.clone(),
+                            on_action.clone(),
+                        )),
+                );
+            grid = grid.child(paired_row);
+        } else {
+            pending_col = Some(section);
+        }
+    }
+
+    if let Some(trailing) = pending_col {
         grid = grid.child(render_single_section_card(
-            section,
+            trailing,
             state,
             assets,
             theme,
-            is_desktop,
+            true,
+            false,
             wide_weather,
             reduced_motion,
             progressive,
-            lens.clone(),
-            on_action.clone(),
+            lens,
+            on_action,
         ));
     }
 
