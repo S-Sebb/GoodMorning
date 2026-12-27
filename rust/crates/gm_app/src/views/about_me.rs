@@ -12,7 +12,7 @@
 
 use gm_core::appearance::Locale;
 use gm_core::secondary::{AboutMeResponse, HolidayRegionChoice};
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon};
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton,
@@ -456,13 +456,7 @@ fn render_profile_card(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let icon = assets.map(|r| {
-        if theme.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::ActivityDesk))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Secretary))
-        }
-    });
+    let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Secretary)));
 
     let p = &data.profile;
     let location_combined = match (p.city.trim().is_empty(), p.timezone.trim().is_empty()) {
@@ -947,13 +941,7 @@ fn render_memory_card(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let icon = assets.map(|r| {
-        if theme.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Attention))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Idea))
-        }
-    });
+    let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Idea)));
 
     let mut content = col().w_full().min_w(0.0).gap(14.0).child(
         EditorialSectionHeader::new(
@@ -1079,13 +1067,7 @@ fn render_news_and_extras_card(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let icon = assets.map(|r| {
-        if theme.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::News))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Tag))
-        }
-    });
+    let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Tag)));
 
     let mut content = col().w_full().min_w(0.0).gap(14.0).child(
         EditorialSectionHeader::new(
@@ -1147,13 +1129,7 @@ fn render_news_and_extras_card(
                 )
             },
             extras.anime_updates.enabled,
-            assets.map(|r| {
-                if theme.is_pixel() {
-                    assets::gen_icon_el(r, GenIcon::Anime, 20.0)
-                } else {
-                    assets::desk_icon_el(r, DeskIcon::Tv, 20.0)
-                }
-            }),
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Tv, 20.0)),
         ),
         (
             "game_sales",
@@ -1171,13 +1147,7 @@ fn render_news_and_extras_card(
                 )
             },
             extras.game_sales.enabled,
-            assets.map(|r| {
-                if theme.is_pixel() {
-                    assets::gen_icon_el(r, GenIcon::Games, 20.0)
-                } else {
-                    assets::desk_icon_el(r, DeskIcon::Tag, 20.0)
-                }
-            }),
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Tag, 20.0)),
         ),
         (
             "stock_report",
@@ -1199,13 +1169,7 @@ fn render_news_and_extras_card(
                 )
             },
             extras.stock_report.enabled,
-            assets.map(|r| {
-                if theme.is_pixel() {
-                    assets::gen_icon_el(r, GenIcon::Stocks, 20.0)
-                } else {
-                    assets::desk_icon_el(r, DeskIcon::Stocks, 20.0)
-                }
-            }),
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Stocks, 20.0)),
         ),
         (
             "weekly_letter",
@@ -1216,13 +1180,7 @@ fn render_news_and_extras_card(
                 "每周日由秘书写下的温暖周记回顾",
             ),
             extras.weekly_letter.enabled,
-            assets.map(|r| {
-                if theme.is_pixel() {
-                    assets::gen_icon_el(r, GenIcon::Letter, 20.0)
-                } else {
-                    assets::desk_icon_el(r, DeskIcon::Letters, 20.0)
-                }
-            }),
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Letters, 20.0)),
         ),
     ];
 
@@ -1328,13 +1286,7 @@ fn render_calendar_card(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let icon = assets.map(|r| {
-        if theme.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Schedule))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Schedule))
-        }
-    });
+    let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Schedule)));
 
     let cal = &data.calendar;
     let mut content = col().w_full().min_w(0.0).gap(14.0).child(

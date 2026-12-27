@@ -1,7 +1,7 @@
 //! Cozy Weekly Letters archive & warm parchment stationery reader (`gm_app::views::letters`).
 //!
 //! Renders GoodMorning's `/letters` view directly over the shared scenic `SceneBackdrop`:
-//! - `EditorialSectionHeader` with `DeskIcon::Letters` / `GenIcon::Letter`,
+//! - `EditorialSectionHeader` with `DeskIcon::Letters`,
 //! - Responsive weekly archive selector (`LetterWeekSummary` localized in EN & `zh-CN` without reload),
 //! - Warm stationery letter card featuring italic `Lora` opening, 3 pastel summary count tiles
 //!   (`Finished`, `Habits`, `Ideas`), project-grouped finished tasks with `TaskCheckMarker::Done`,
@@ -10,7 +10,7 @@
 
 use gm_core::appearance::Locale;
 use gm_core::secondary::{LetterWeekSummary, WeeklyLetter};
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -39,13 +39,7 @@ pub fn letters_view(
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
     let pad_x = if is_desktop { 28.0 } else { 14.0 };
 
-    let header_icon = assets.map(|reg| {
-        if theme.is_pixel() {
-            SectionHeaderIcon::Gen(reg.gen_icon(GenIcon::Letter))
-        } else {
-            SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Letters))
-        }
-    });
+    let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Letters)));
 
     let mut page = col()
         .key("letters-page")
@@ -492,13 +486,7 @@ fn render_letter_sheet(
             &tr_or(locale, "Finished", "已完成"),
             letter.counts.finished,
             theme.section_tints.tasks,
-            assets.map(|r| {
-                if theme.is_pixel() {
-                    assets::gen_icon_el(r, GenIcon::Tasks, 18.0)
-                } else {
-                    assets::desk_icon_el(r, DeskIcon::Done, 18.0)
-                }
-            }),
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Done, 18.0)),
             theme,
             ui_locale,
         ))

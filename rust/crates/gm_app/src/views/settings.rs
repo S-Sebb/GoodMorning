@@ -13,7 +13,7 @@
 
 use gm_core::appearance::{AppRoute, Appearance, DayScheme, Locale, NightScheme, StyleKind};
 use gm_core::format::TemperatureUnit;
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, SceneKind, StyleKind as UiStyleKind, Theme};
 use gm_ui::widgets::{
@@ -154,13 +154,7 @@ pub fn settings_modal(
             "Active briefings, replies & queue",
             "查看进行中的简报与排队",
         ),
-        assets.map(|r| {
-            if theme.is_pixel() {
-                assets::gen_icon_el(r, GenIcon::ActivityDesk, 20.0)
-            } else {
-                assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)
-            }
-        }),
+        assets.map(|r| assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)),
         theme,
         reduced_motion,
         |s| s.open_activity_from("top-settings-btn"),

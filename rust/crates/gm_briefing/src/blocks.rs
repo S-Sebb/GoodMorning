@@ -1693,26 +1693,31 @@ fn render_stock_market(
     inner = inner.child(summary_box);
 
     if let Some(closed) = &market.closed {
-        let closed_lbl = match closed.next_trading_day.as_deref().filter(|s| !s.is_empty()) {
-            Some(next) => format!(
-                "{} ({}) · {}: {next}",
-                tr_or(locale, "Market closed", "休市"),
-                closed.closed_date,
-                tr(locale, "Next trading day")
-            ),
-            None => format!(
-                "{} ({})",
-                tr_or(locale, "Market closed", "休市"),
-                closed.closed_date
-            ),
-        };
-        inner = inner.child(
-            row().w_full().child(
-                Badge::new(&closed_lbl, theme, ui_locale)
-                    .tone(BadgeTone::Warning)
-                    .build(),
-            ),
+        let mut closed_row = row()
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .items_center()
+            .gap(6.0);
+        let closed_lbl = format!(
+            "{} ({})",
+            tr_or(locale, "Market closed", "休市"),
+            closed.closed_date
         );
+        closed_row = closed_row.child(
+            Badge::new(&closed_lbl, theme, ui_locale)
+                .tone(BadgeTone::Warning)
+                .build(),
+        );
+        if let Some(next) = closed.next_trading_day.as_deref().filter(|s| !s.is_empty()) {
+            let next_lbl = format!("{}: {next}", tr(locale, "Next trading day"));
+            closed_row = closed_row.child(
+                Badge::new(&next_lbl, theme, ui_locale)
+                    .tone(BadgeTone::Neutral)
+                    .build(),
+            );
+        }
+        inner = inner.child(closed_row);
     }
 
     if !market.indices.is_empty() {

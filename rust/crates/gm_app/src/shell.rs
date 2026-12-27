@@ -19,7 +19,7 @@ use gm_briefing::briefing_view_with_chrome;
 use gm_chat::{FullChatView, QuickChatView, quick_chat_drawer, quick_chat_launcher};
 use gm_core::appearance::{AppRoute, EditionKind, Locale};
 use gm_schedule::schedule_view_with_chrome;
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, PixelIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -626,12 +626,7 @@ fn render_activity_pill(
 
     let mut content = row().items_center().gap(6.0);
     if let Some(reg) = assets {
-        let icon = if theme.is_pixel() {
-            assets::gen_icon_el(reg, GenIcon::ActivityDesk, 16.0)
-        } else {
-            assets::desk_icon_el(reg, DeskIcon::Secretary, 16.0)
-        };
-        content = content.child(icon);
+        content = content.child(assets::desk_icon_el(reg, DeskIcon::Secretary, 16.0));
     }
     if !is_phone {
         content = content.child(
@@ -788,29 +783,14 @@ fn nav_item_icon(
     size: f32,
 ) -> Option<El> {
     let reg = assets?;
-    let pixel = theme.is_pixel();
     Some(match route {
         AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => {
-            if pixel {
-                assets::gen_icon_el(reg, GenIcon::DeskMorning, size)
-            } else {
-                assets::desk_icon_el(reg, DeskIcon::Morning, size)
-            }
+            assets::desk_icon_el(reg, DeskIcon::Morning, size)
         }
         AppRoute::Evening | AppRoute::Offline(EditionKind::Gn) => {
-            if pixel {
-                assets::gen_icon_el(reg, GenIcon::DeskEvening, size)
-            } else {
-                assets::desk_icon_el(reg, DeskIcon::Evening, size)
-            }
+            assets::desk_icon_el(reg, DeskIcon::Evening, size)
         }
-        AppRoute::Schedule => {
-            if pixel {
-                assets::gen_icon_el(reg, GenIcon::Schedule, size)
-            } else {
-                assets::desk_icon_el(reg, DeskIcon::Schedule, size)
-            }
-        }
+        AppRoute::Schedule => assets::desk_icon_el(reg, DeskIcon::Schedule, size),
         AppRoute::Chat | AppRoute::Initialize => {
             // Distinct smiling secretary portrait in BOTH Soft and Pixel modes so Secretary
             // never shares the notebook/tasks clipboard icon with Activity or Tasks.
@@ -819,32 +799,22 @@ fn nav_item_icon(
                 .build()
                 .a11y_hidden()
         }
-        AppRoute::Letters => {
-            if pixel {
-                assets::gen_icon_el(reg, GenIcon::Letter, size)
-            } else {
-                assets::desk_icon_el(reg, DeskIcon::Letters, size)
-            }
-        }
+        AppRoute::Letters => assets::desk_icon_el(reg, DeskIcon::Letters, size),
         AppRoute::AboutMe => {
             let person = state
                 .bootstrap
                 .as_ref()
                 .map(|b| b.secretary.person_icon.as_str())
                 .unwrap_or("neutral");
-            if pixel {
-                let p_icon = match person {
-                    "woman" => PixelIcon::PersonWoman,
-                    "man" => PixelIcon::PersonMan,
-                    _ => PixelIcon::PersonNeutral,
-                };
-                el().size(size, size).child(assets::pixel_image_el(
-                    reg.pixel_icon(p_icon).pixels(),
-                    SurfaceFit::Fit,
-                ))
-            } else {
-                assets::desk_icon_el(reg, DeskIcon::Idea, size)
-            }
+            let p_icon = match person {
+                "woman" => PixelIcon::PersonWoman,
+                "man" => PixelIcon::PersonMan,
+                _ => PixelIcon::PersonNeutral,
+            };
+            el().size(size, size).child(assets::smooth_image_el(
+                reg.pixel_icon(p_icon).pixels(),
+                SurfaceFit::Fit,
+            ))
         }
     })
 }
@@ -1345,13 +1315,7 @@ fn render_phone_more_drawer(
             "phone-more-activity",
             tr_or(locale, "Activity", "动态"),
             act_sub,
-            assets.map(|r| {
-                if theme.is_pixel() {
-                    assets::gen_icon_el(r, GenIcon::ActivityDesk, 20.0)
-                } else {
-                    assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)
-                }
-            }),
+            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)),
             |s| s.open_activity_from("nav-more"),
         ))
         .child(make_row(
@@ -1378,27 +1342,19 @@ fn render_offline_edition_pills(
     reduced_motion: bool,
 ) -> El {
     let mut bar = row().key("gm-offline-nav").items_center().gap(6.0);
-    for (route, desk, gen_ic, label) in [
+    for (route, desk, label) in [
         (
             AppRoute::Offline(EditionKind::Gm),
             DeskIcon::Morning,
-            GenIcon::DeskMorning,
             tr_or(locale, "Morning", "早报"),
         ),
         (
             AppRoute::Offline(EditionKind::Gn),
             DeskIcon::Evening,
-            GenIcon::DeskEvening,
             tr_or(locale, "Evening", "晚报"),
         ),
     ] {
-        let icon = assets.map(|reg| {
-            if theme.is_pixel() {
-                assets::gen_icon_el(reg, gen_ic, 18.0)
-            } else {
-                assets::desk_icon_el(reg, desk, 18.0)
-            }
-        });
+        let icon = assets.map(|reg| assets::desk_icon_el(reg, desk, 18.0));
         bar = bar.child(render_desktop_nav_pill(
             nav_key(route),
             &label,

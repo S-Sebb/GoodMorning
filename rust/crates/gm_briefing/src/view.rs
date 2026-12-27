@@ -10,7 +10,7 @@
 //!   APNG with soft lamp/sky vignette, editorial serif greeting, `SpeechBubbleCard` with upward
 //!   pointer holding the `Lora` italic opening line, and `HeroSkyEmblem` (sun-behind-cloud /
 //!   crescent moon + twinkling stars),
-//! - Cute icon section anchor pills (`DeskIcon` in Soft / `GenIcon` in Pixel) + subtle secondary
+//! - Cute icon section anchor pills (`DeskIcon` in both Soft and Pixel) + subtle secondary
 //!   `Regenerate` / `Sections` controls,
 //! - Editorial section cards using `EditorialSectionHeader` (`(01)` circular badge + warm serif
 //!   title + pastel-tinted right icon tile),
@@ -80,89 +80,115 @@ fn compact_day_parts(chip: &WeekDayChip) -> (String, String) {
     (chip.label.clone(), day_num)
 }
 
-/// Maps a briefing section to its cute GoodMorning `(DeskIcon, GenIcon, tint)` tuple.
-fn section_icon_spec(
-    section: &BriefingSection,
-    theme: &Theme,
-) -> (Option<DeskIcon>, GenIcon, Color) {
+/// Maps a briefing section to its GoodMorning `(DeskIcon, tint)` tuple — identical in Soft and
+/// Pixel modes (matching `assets/web/briefing.css` + `assets/web/pixel.css`).
+fn section_icon_spec(section: &BriefingSection, theme: &Theme) -> (DeskIcon, Color) {
     let tints = theme.section_tints;
     match section.section_type.as_str() {
-        "weather" => (Some(DeskIcon::Morning), GenIcon::Weather, tints.weather),
-        "news" => (None, GenIcon::News, tints.news),
-        "schedule" => (Some(DeskIcon::Schedule), GenIcon::Schedule, tints.schedule),
-        "tasks" | "nice-to-do" => (Some(DeskIcon::Done), GenIcon::Tasks, tints.tasks),
-        "stocks" => (Some(DeskIcon::Stocks), GenIcon::Stocks, tints.other),
-        "celebration" => (Some(DeskIcon::Gift), GenIcon::Today, tints.weather),
-        "letter" | "letters" => (Some(DeskIcon::Letters), GenIcon::Letter, tints.other),
-        "episodes" | "anime" => (Some(DeskIcon::Tv), GenIcon::Anime, tints.other),
-        "deals" | "games" => (Some(DeskIcon::Tag), GenIcon::Games, tints.coral),
-        "attention" | "decisions" | "reminders" => {
-            (Some(DeskIcon::Idea), GenIcon::Attention, tints.attention)
-        }
+        "weather" => (DeskIcon::Morning, tints.weather),
+        "news" => (DeskIcon::Letters, tints.news),
+        "schedule" => (DeskIcon::Schedule, tints.schedule),
+        "tasks" | "nice-to-do" => (DeskIcon::Done, tints.tasks),
+        "stocks" => (DeskIcon::Stocks, tints.other),
+        "celebration" => (DeskIcon::Gift, tints.weather),
+        "letter" | "letters" => (DeskIcon::Letters, tints.other),
+        "episodes" | "anime" => (DeskIcon::Tv, tints.other),
+        "deals" | "games" => (DeskIcon::Tag, tints.coral),
+        "attention" | "decisions" | "reminders" => (DeskIcon::Idea, tints.attention),
         "today" => (
-            Some(if theme.is_night {
+            if theme.is_night {
                 DeskIcon::Evening
             } else {
                 DeskIcon::Morning
-            }),
-            GenIcon::Today,
+            },
             tints.weather,
         ),
         _ => match section.icon.as_str() {
-            "gift" => (Some(DeskIcon::Gift), GenIcon::Today, tints.weather),
-            "morning" => (Some(DeskIcon::Morning), GenIcon::Weather, tints.weather),
-            "evening" => (Some(DeskIcon::Evening), GenIcon::DeskEvening, tints.other),
-            "schedule" => (Some(DeskIcon::Schedule), GenIcon::Schedule, tints.schedule),
-            "habit" | "done" => (Some(DeskIcon::Done), GenIcon::Tasks, tints.tasks),
-            "notifications" | "idea" => (Some(DeskIcon::Idea), GenIcon::Attention, tints.attention),
-            "letters" => (Some(DeskIcon::Letters), GenIcon::Letter, tints.other),
-            "stocks" => (Some(DeskIcon::Stocks), GenIcon::Stocks, tints.other),
-            "tv" => (Some(DeskIcon::Tv), GenIcon::Anime, tints.other),
-            "tag" => (Some(DeskIcon::Tag), GenIcon::Games, tints.coral),
-            _ => (
-                Some(DeskIcon::Secretary),
-                GenIcon::ActivityDesk,
-                tints.other,
-            ),
+            "gift" => (DeskIcon::Gift, tints.weather),
+            "morning" => (DeskIcon::Morning, tints.weather),
+            "evening" => (DeskIcon::Evening, tints.other),
+            "schedule" => (DeskIcon::Schedule, tints.schedule),
+            "habit" | "done" => (DeskIcon::Done, tints.tasks),
+            "notifications" | "idea" => (DeskIcon::Idea, tints.attention),
+            "letters" => (DeskIcon::Letters, tints.other),
+            "stocks" => (DeskIcon::Stocks, tints.other),
+            "tv" => (DeskIcon::Tv, tints.other),
+            "tag" => (DeskIcon::Tag, tints.coral),
+            _ => (DeskIcon::Secretary, tints.other),
         },
     }
 }
 
-/// Resolves the right-hand [`SectionHeaderIcon`] for a section, preferring kawaii pixel `GenIcon`
-/// in Pixel mode and `DeskIcon` (or `GenIcon::News` for News) in Soft mode.
+/// Maps a briefing generation stage (`job.scene`, `job.section`, or first pending plan item) to
+/// its `gen-*.png` progress illustration (`GenIcon`), matching `assets/web/browser.js`'s
+/// `GEN_SCENES`. Used strictly inside the Waiting Room / generation progress card.
+fn waiting_room_gen_icon(
+    kind: EditionKind,
+    job: Option<&BriefingJob>,
+    plan: &[PreviewPlanItem],
+) -> GenIcon {
+    let map_scene = |raw: &str| -> Option<GenIcon> {
+        match raw {
+            "weather" => Some(GenIcon::Weather),
+            "schedule" | "tomorrow" => Some(GenIcon::Schedule),
+            "tasks" | "must-do" | "nice-to-do" | "still-open" => Some(GenIcon::Tasks),
+            "news" => Some(GenIcon::News),
+            "attention" | "reminders" | "notes" | "decisions" => Some(GenIcon::Attention),
+            "today" | "celebration" => Some(GenIcon::Today),
+            "anime" | "episodes" => Some(GenIcon::Anime),
+            "games" | "deals" => Some(GenIcon::Games),
+            "stocks" => Some(GenIcon::Stocks),
+            "letter" | "letters" => Some(GenIcon::Letter),
+            _ => None,
+        }
+    };
+
+    if let Some(scene) = job.and_then(|j| j.scene.as_deref())
+        && let Some(icon) = map_scene(scene)
+    {
+        return icon;
+    }
+    if let Some(sec) = job.and_then(|j| j.section.as_deref())
+        && let Some(icon) = map_scene(sec)
+    {
+        return icon;
+    }
+    if let Some(pending) = plan
+        .iter()
+        .find(|item| !matches!(item.state.as_str(), "ready" | "skipped"))
+        && let Some(icon) = map_scene(&pending.scene).or_else(|| map_scene(&pending.tag))
+    {
+        return icon;
+    }
+
+    if kind.is_night() {
+        GenIcon::DeskEvening
+    } else {
+        GenIcon::DeskMorning
+    }
+}
+
+/// Resolves the right-hand [`SectionHeaderIcon`] for a section identically in Soft and Pixel modes.
 fn resolve_section_header_icon<'a>(
     section: &BriefingSection,
     assets: Option<&'a AssetRegistry>,
     theme: &Theme,
 ) -> (Option<SectionHeaderIcon<'a>>, Color) {
-    let (desk_opt, gen_icon, tint) = section_icon_spec(section, theme);
-    let icon = assets.map(|reg| {
-        if theme.is_pixel() {
-            SectionHeaderIcon::Gen(reg.gen_icon(gen_icon))
-        } else if let Some(desk) = desk_opt {
-            SectionHeaderIcon::Desk(reg.desk_icon(desk))
-        } else {
-            SectionHeaderIcon::Gen(reg.gen_icon(gen_icon))
-        }
-    });
+    let (desk, tint) = section_icon_spec(section, theme);
+    let icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(desk)));
     (icon, tint)
 }
 
-/// Renders a tiny cute section icon (`16×16pt`) for hero section anchor pills.
+/// Renders a tiny cute section icon (`16×16pt`) for hero section anchor pills — identical in Soft
+/// and Pixel modes.
 fn render_anchor_pill_icon(
     section: &BriefingSection,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
 ) -> Option<El> {
     let reg = assets?;
-    let (desk_opt, gen_icon, _) = section_icon_spec(section, theme);
-    if theme.is_pixel() {
-        Some(assets::gen_icon_el(reg, gen_icon, 16.0))
-    } else if let Some(desk) = desk_opt {
-        Some(assets::desk_icon_el(reg, desk, 16.0))
-    } else {
-        Some(assets::gen_icon_el(reg, gen_icon, 16.0))
-    }
+    let (desk, _) = section_icon_spec(section, theme);
+    Some(assets::desk_icon_el(reg, desk, 16.0))
 }
 
 /// Localizes standard briefing section headings and anchor chip labels to the active `Locale`
@@ -449,6 +475,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 &[],
                 0,
                 0,
+                assets,
                 &theme,
                 locale,
                 ui_locale,
@@ -466,6 +493,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 &prev.plan,
                 prev.resolved,
                 prev.planned,
+                assets,
                 &theme,
                 locale,
                 ui_locale,
@@ -483,6 +511,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 &[],
                 0,
                 0,
+                assets,
                 &theme,
                 locale,
                 ui_locale,
@@ -1153,31 +1182,12 @@ fn render_open_air_hero<S: 'static>(
         }
     }
 
-    let eyebrow_txt = text(eyebrow_parts.join(" · "))
+    let eyebrow_el = text(eyebrow_parts.join(" · "))
         .font(theme.font_eyebrow(ui_locale))
         .color(theme.muted)
         .grow(1.0)
         .min_w(0.0)
         .wrap();
-
-    let eyebrow_el = if theme.is_pixel()
-        && let Some(reg) = assets
-    {
-        let gen_ic = if is_night {
-            GenIcon::DeskEvening
-        } else {
-            GenIcon::DeskMorning
-        };
-        row()
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .gap(6.0)
-            .child(assets::gen_icon_el(reg, gen_ic, 14.0).a11y_hidden())
-            .child(eyebrow_txt)
-    } else {
-        eyebrow_txt
-    };
 
     let greeting_text = {
         let g = state.greeting().trim();
@@ -1303,7 +1313,7 @@ fn render_open_air_hero<S: 'static>(
         }
     }
 
-    // Below hero: cute icon section anchor pills (`DeskIcon` / `GenIcon` + concise localized title)
+    // Below hero: cute icon section anchor pills (`DeskIcon` + concise localized title)
     // - On phone (`< 840pt`): ONE clean horizontally scrollable single-row chip strip (zero 3-row wrap!)
     // - On desktop (`>= 840pt`): wrapping bar paired with subtle right-aligned secondary controls.
     let sections = state.sections();
@@ -1599,6 +1609,7 @@ fn render_waiting_room<S: 'static>(
     plan: &[PreviewPlanItem],
     resolved: usize,
     planned: usize,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
     ui_locale: gm_ui::theme::Locale,
@@ -1627,7 +1638,14 @@ fn render_waiting_room<S: 'static>(
             }
         });
 
-    let mut head = row().w_full().flex_wrap().items_center().gap(8.0).child(
+    let mut head = row().w_full().flex_wrap().items_center().gap(10.0);
+    if let Some(reg) = assets
+        && (job.is_some() || queued_position.is_some() || planned > 0)
+    {
+        let gen_ic = waiting_room_gen_icon(kind, job, plan);
+        head = head.child(assets::gen_icon_el(reg, gen_ic, 40.0).a11y_hidden());
+    }
+    head = head.child(
         text(&status_text)
             .font(theme.font_body_strong())
             .color(theme.ink)

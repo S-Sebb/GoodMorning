@@ -5,7 +5,7 @@
 //! 1. `cute-soft-warm-en.png` — Soft Warm Day (cozy parchment, warm peach chat bubbles, pastel weather cards, serif headings, kawaii icons)
 //! 2. `cute-soft-morning-sky-en.png` — Soft Morning Sky Day (open-air clouds & birds backdrop, sun-behind-cloud emblem, speech bubble, pastel weather tiles)
 //! 3. `cute-soft-starry-en.png` — Soft Starry Night (starry sky + cosmic glow, crescent moon & stars, lamp-lit desk secretary, partial-moon tasks)
-//! 4. `cute-pixel-picnic-zh.png` — Pixel Picnic Day (`zh-CN`, gingham tablecloth, berry 3D bevels, kawaii pixel-art `gen-*.png` icons)
+//! 4. `cute-pixel-picnic-zh.png` — Pixel Picnic Day (`zh-CN`, gingham tablecloth, berry 3D bevels, unified `DeskIcon` icons inside Pixel frames)
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_ui \
@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, SecretaryAvatar, TodoIcon};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, SecretaryAvatar, TodoIcon};
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme, WeatherTileKind};
 use gm_ui::widgets::{
@@ -467,13 +467,7 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
         );
 
     // 3. Left Column: Pastel Weather Section + Tasks Section + Cute Icon Strip
-    let weather_icon = reg.map(|r| {
-        if t.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Weather))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Morning))
-        }
-    });
+    let weather_icon = reg.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Morning)));
     let weather_card = SurfaceCard::new(&t)
         .key("gal-weather-card")
         .padding(18.0)
@@ -546,13 +540,7 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                 ),
         );
 
-    let tasks_icon = reg.map(|r| {
-        if t.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Tasks))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Done))
-        }
-    });
+    let tasks_icon = reg.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Done)));
 
     let task_row = |status: TaskMarkerStatus, title: &str, note: &str, todo: Option<TodoIcon>| {
         let mut r = row()
@@ -581,47 +569,28 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
 
     let icon_shelf = if let Some(r) = reg {
         let mut strip = row().w_full().items_center().gap(7.0);
-        if t.is_pixel() {
-            for gi in [
-                GenIcon::Weather,
-                GenIcon::News,
-                GenIcon::Schedule,
-                GenIcon::Tasks,
-                GenIcon::Stocks,
-                GenIcon::Anime,
-                GenIcon::Games,
-                GenIcon::Letter,
-                GenIcon::Attention,
-            ] {
-                strip = strip.child(
-                    el().size(30.0, 30.0)
-                        .center()
-                        .fill(t.wash)
-                        .border(t.pixel_unit, t.outline)
-                        .child(assets::gen_icon_el(r, gi, 22.0)),
-                );
-            }
-        } else {
-            for (di, tint) in [
-                (DeskIcon::Morning, t.section_tints.weather),
-                (DeskIcon::Schedule, t.section_tints.schedule),
-                (DeskIcon::Done, t.section_tints.tasks),
-                (DeskIcon::Letters, t.section_tints.news),
-                (DeskIcon::Idea, t.section_tints.attention),
-                (DeskIcon::Gift, t.section_tints.other),
-                (DeskIcon::Habit, t.section_tints.tasks),
-                (DeskIcon::Stocks, t.section_tints.weather),
-                (DeskIcon::Tv, t.section_tints.other),
-            ] {
-                strip = strip.child(
-                    el().size(30.0, 30.0)
-                        .center()
-                        .fill(tint.alpha(0.16))
-                        .border(1.0, tint.alpha(0.32))
-                        .radius(9.0)
-                        .child(assets::desk_icon_el(r, di, 19.0)),
-                );
-            }
+        for (di, tint) in [
+            (DeskIcon::Morning, t.section_tints.weather),
+            (DeskIcon::Schedule, t.section_tints.schedule),
+            (DeskIcon::Done, t.section_tints.tasks),
+            (DeskIcon::Letters, t.section_tints.news),
+            (DeskIcon::Idea, t.section_tints.attention),
+            (DeskIcon::Gift, t.section_tints.other),
+            (DeskIcon::Habit, t.section_tints.tasks),
+            (DeskIcon::Stocks, t.section_tints.weather),
+            (DeskIcon::Tv, t.section_tints.other),
+        ] {
+            let mut box_el = el()
+                .size(30.0, 30.0)
+                .center()
+                .fill(tint.alpha(0.16))
+                .child(assets::desk_icon_el(r, di, 19.0));
+            box_el = if t.is_pixel() {
+                box_el.border(t.pixel_unit, t.outline)
+            } else {
+                box_el.border(1.0, tint.alpha(0.32)).radius(9.0)
+            };
+            strip = strip.child(box_el);
         }
         row()
             .w_full()

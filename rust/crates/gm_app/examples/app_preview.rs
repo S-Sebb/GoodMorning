@@ -17,6 +17,7 @@ use gm_core::appearance::{
 use gm_core::bootstrap::BootstrapResponse;
 use gm_core::briefing::{BriefingBlock, EditionResponse, WeatherHourly, WeekDayChip};
 use gm_core::format::compute_weather_y_scale;
+use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
     AboutMeResponse, ActivityItem, ActivityResponse, LetterFinishedGroup, LetterFinishedItem,
     LetterHabit, LetterWeekSummary, LettersResponse, ProfileStockHolding,
@@ -28,6 +29,7 @@ const BOOTSTRAP_GM_JSON: &str = include_str!("../../gm_core/tests/fixtures/boots
 const MORNING_EN_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_morning_en.json");
 const LETTERS_JSON: &str = include_str!("../../gm_core/tests/fixtures/letters.json");
 const ABOUT_ME_JSON: &str = include_str!("../../gm_core/tests/fixtures/about_me.json");
+const SCHEDULE_WEEK_JSON: &str = include_str!("../../gm_core/tests/fixtures/schedule_week.json");
 
 fn apply_realistic_hourly_curve(hourly: &mut WeatherHourly, low_c: f64, high_c: f64) {
     let curve: [f64; 18] = [
@@ -418,6 +420,96 @@ fn state_settings_phone_morning_en() -> GoodMorningAppState {
     state
 }
 
+fn build_cute_morning_zh() -> EditionResponse {
+    let mut ed = build_cute_morning_en();
+    ed.greeting = "早上好，今天留一点从容的空间。".to_string();
+    ed.opening = "伦敦 · 节奏清晰的一天，一步一步来。清晨微凉，15:00 后可能有阵雨。".to_string();
+    ed.closing = "慢慢开启今天吧——备一件薄外套和折叠伞就够了。".to_string();
+    ed.week_days = sample_week_days(Locale::ZhCn);
+    if let Some(doc) = ed.document.as_mut() {
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+        doc.closing = ed.closing.clone();
+        for sec in &mut doc.sections {
+            match sec.section_type.as_str() {
+                "weather" => {
+                    sec.title = "今日天气".to_string();
+                    sec.title_base = "天气".to_string();
+                    sec.note = "温和的秋日节奏——早间通勤清爽，傍晚回家记得带把小伞。".to_string();
+                }
+                "news" => {
+                    sec.title = "要闻速览 — 07:12".to_string();
+                    sec.title_base = "要闻".to_string();
+                }
+                "schedule" => {
+                    sec.title = "今日日程".to_string();
+                    sec.title_base = "日程".to_string();
+                }
+                "tasks" => {
+                    sec.title = "今日待办".to_string();
+                    sec.title_base = "待办".to_string();
+                }
+                "stocks" => {
+                    sec.title = "自选行情".to_string();
+                    sec.title_base = "行情".to_string();
+                }
+                _ => {}
+            }
+        }
+        ed.sections = doc.sections.clone();
+    }
+    ed
+}
+
+/// 5. Desktop Pixel Grass Block `zh-CN` Morning (1440×900)
+fn state_pixel_morning_grass_zh() -> GoodMorningAppState {
+    let app = Appearance::new(
+        StyleKind::Pixel,
+        DayScheme::GrassBlock,
+        NightScheme::GrassBlock,
+    );
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, Locale::ZhCn);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::ZhCn, false, "小雅"));
+    state.apply_edition(build_cute_morning_zh());
+    state.apply_activity(ActivityResponse {
+        activity: vec![ActivityItem {
+            mode: "secretary".to_string(),
+            state: "working".to_string(),
+            url: "/chat".to_string(),
+        }],
+    });
+    let _ = state.drain_commands();
+    state
+}
+
+/// 6. Phone Pixel Grass Block EN Morning (390×844)
+fn state_pixel_morning_phone_en() -> GoodMorningAppState {
+    let app = Appearance::new(
+        StyleKind::Pixel,
+        DayScheme::GrassBlock,
+        NightScheme::GrassBlock,
+    );
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    state.apply_edition(build_cute_morning_en());
+    let _ = state.drain_commands();
+    state
+}
+
+/// 7. Desktop Pixel Picnic Schedule (1440×900)
+fn state_pixel_schedule_picnic() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Pixel, DayScheme::Picnic, NightScheme::Picnic);
+    let mut state = GoodMorningAppState::new(AppRoute::Schedule, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    let sched: ScheduleResponse = serde_json::from_str(SCHEDULE_WEEK_JSON).unwrap();
+    state.apply_schedule(sched);
+    let _ = state.drain_commands();
+    state
+}
+
 fn render_preview(
     out_dir: &Path,
     filename: &str,
@@ -461,11 +553,39 @@ fn render_preview(
 }
 
 fn main() {
-    let out_dir = std::env::args()
-        .nth(1)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let pixel_icons_only = args.iter().any(|a| a == "--pixel-icons");
+    let out_dir = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-app-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
+
+    if pixel_icons_only {
+        render_preview(
+            &out_dir,
+            "pixel-morning-grass-zh.png",
+            (1440.0, 900.0),
+            false,
+            state_pixel_morning_grass_zh,
+        );
+        render_preview(
+            &out_dir,
+            "pixel-morning-phone-en.png",
+            (390.0, 844.0),
+            false,
+            state_pixel_morning_phone_en,
+        );
+        render_preview(
+            &out_dir,
+            "pixel-schedule-picnic.png",
+            (1440.0, 900.0),
+            false,
+            state_pixel_schedule_picnic,
+        );
+        return;
+    }
 
     render_preview(
         &out_dir,

@@ -1,7 +1,7 @@
 //! Comprehensive headless UI, interaction, modal trap, entrance animation, theme, asset, and
 //! reduced-motion test suite for `gm_ui` (Phase 2B).
 
-use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon, PixelIcon, SecretaryAvatar};
+use gm_ui::assets::{self, AssetRegistry, DeskIcon, PixelIcon, SecretaryAvatar};
 use gm_ui::testing::{HarnessConfig, PixelRect, UiTestHarness, assert_region_pixels_differ};
 use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme};
 use gm_ui::widgets::{
@@ -874,13 +874,7 @@ struct CozyPrimitivesState {
 fn cozy_primitives_view(s: &CozyPrimitivesState, _cx: &mut Cx<CozyPrimitivesState>) -> El {
     let t = Theme::resolve(s.style, s.day, s.night, s.is_night);
     let reg = s.assets.as_ref();
-    let icon = reg.map(|r| {
-        if t.is_pixel() {
-            SectionHeaderIcon::Gen(r.gen_icon(GenIcon::Weather))
-        } else {
-            SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Morning))
-        }
-    });
+    let icon = reg.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Morning)));
 
     let mut content = col()
         .key("cozy-body")
