@@ -1176,6 +1176,139 @@ function runHarness(opts = {}) {
         ).decode("utf-8")
         self.assertIn('data-edition="gm"', day_schedule)
 
+    def test_rune_shell_gzip_and_private_api_weak_etag_304(self):
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        from goodmorning.web import briefing_server
+
+        real_index = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "crates"
+            / "gm_web"
+            / "web"
+            / "index.html"
+        ).read_text(encoding="utf-8")
+        (self.dist_root / "index.html").write_text(real_index, encoding="utf-8")
+
+        runtime = self.root / "perf-http-cache-runtime"
+        runtime.mkdir()
+        (runtime / "daily").mkdir()
+        (runtime / "profile.md").write_text(
+            "secretary_language: English\ntimezone: Europe/London\ncity: London, GB\nnews_country: GB\n",
+            encoding="utf-8",
+        )
+        app = BrowserApp(runtime, now=lambda: datetime(2026, 10, 13, 9, 0, tzinfo=UTC))
+        server = start_server(app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        # 1. Rune HTML shell (/gm, /gn) stays uncompressed even with Accept-Encoding: gzip
+        # (BREACH defense because <meta name="gm-csrf"> is embedded in the HTML).
+        for page_path in ("/gm", "/gn"):
+            with urlopen(
+                Request(base + page_path, headers={"Accept-Encoding": "identity"})
+            ) as raw_resp:
+                raw_html = raw_resp.read()
+                self.assertIsNone(raw_resp.headers.get("Content-Encoding"))
+            with urlopen(
+                Request(base + page_path, headers={"Accept-Encoding": "gzip"})
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.headers.get("Content-Encoding"))
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                self.assertIn("Accept-Encoding", resp.headers.get("Vary", ""))
+                self.assertIn("Cookie", resp.headers.get("Vary", ""))
+                self.assertEqual(resp.read(), raw_html)
+
+        # 2. Read-only authenticated JSON endpoints emit weak ETag, private/no-cache, Vary Cookie,
+        # gzip compression when smaller, and 304 Not Modified without calling gzip.compress.
+        endpoints = [
+            "/api/ui/bootstrap?page=gm",
+            "/api/edition/2026-10-13/gm?format=json",
+            "/api/activity",
+            "/api/schedule?format=json",
+            "/api/chats",
+        ]
+        for ep in endpoints:
+            with urlopen(
+                Request(
+                    base + ep,
+                    headers={
+                        "Accept": "application/json",
+                        "Accept-Encoding": "gzip",
+                    },
+                )
+            ) as resp:
+                self.assertEqual(resp.status, 200, ep)
+                cc = resp.headers.get("Cache-Control", "")
+                self.assertEqual(cc, "private, no-cache", ep)
+                self.assertNotIn("public", cc, ep)
+                self.assertNotIn("max-age", cc, ep)
+                vary = resp.headers.get("Vary", "")
+                self.assertIn("Accept-Encoding", vary, ep)
+                self.assertIn("Cookie", vary, ep)
+                etag = resp.headers.get("ETag", "")
+                self.assertTrue(
+                    etag.startswith('W/"') and etag.endswith('"'), (ep, etag)
+                )
+                raw = resp.read()
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                parsed = json.loads(raw)
+                self.assertIsInstance(parsed, dict, ep)
+                if ep in ("/api/ui/bootstrap?page=gm", "/api/chats"):
+                    self.assertEqual(resp.headers.get("Content-Encoding"), "gzip", ep)
+
+            # Conditional If-None-Match -> 304 Not Modified with empty body & zero gzip work.
+            with patch.object(
+                briefing_server.gzip, "compress", wraps=briefing_server.gzip.compress
+            ) as spy_gzip:
+                with self.assertRaises(HTTPError) as caught:
+                    urlopen(
+                        Request(
+                            base + ep,
+                            headers={
+                                "Accept": "application/json",
+                                "Accept-Encoding": "gzip",
+                                "If-None-Match": etag,
+                            },
+                        )
+                    )
+                self.assertEqual(caught.exception.code, 304, ep)
+                self.assertEqual(caught.exception.headers.get("ETag"), etag, ep)
+                self.assertEqual(
+                    caught.exception.headers.get("Cache-Control"),
+                    "private, no-cache",
+                    ep,
+                )
+                self.assertEqual(caught.exception.read(), b"", ep)
+                caught.exception.close()
+                self.assertEqual(spy_gzip.call_count, 0, ep)
+
+    def test_build_web_app_skips_woff2_sidecars(self):
+        import importlib.util
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "scripts"
+            / "build_web_app.py"
+        )
+        spec = importlib.util.spec_from_file_location("build_web_app_test", script)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+
+        self.assertNotIn(".woff2", mod.COMPRESSIBLE_SUFFIXES)
+        woff2 = self.root / "sample-font.woff2"
+        woff2.write_bytes(b"wOF2" + b"a" * 4096)
+        mod.write_sidecars_and_measure(woff2)
+        self.assertFalse(woff2.with_name(woff2.name + ".br").exists())
+        self.assertFalse(woff2.with_name(woff2.name + ".gz").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

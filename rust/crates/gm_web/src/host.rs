@@ -82,8 +82,9 @@ struct WebHost {
     section_picker_was_open: bool,
     last_confirm_leave: bool,
     last_pushed_url: String,
-    last_title: String,
+    last_doc_meta: Option<(&'static str, Locale, bool)>,
     last_font_key: Option<(StyleKind, Locale)>,
+    in_flight_edition: Option<(String, EditionKind)>,
     location_debounce_armed: bool,
     overlay_close_timer_gen: u64,
     overlay_close_timer_target_ms: f64,
@@ -126,8 +127,9 @@ impl Default for WebHost {
             section_picker_was_open: false,
             last_confirm_leave: false,
             last_pushed_url: String::new(),
-            last_title: String::new(),
+            last_doc_meta: None,
             last_font_key: None,
+            in_flight_edition: None,
             location_debounce_armed: false,
             overlay_close_timer_gen: 0,
             overlay_close_timer_target_ms: 0.0,
@@ -226,7 +228,12 @@ fn cancel_queue_polling_for(kind: EditionKind) {
 
 /// Initializes thread-local web host state before `App::run()` starts and kicks off immediate
 /// parallel bootstrap consumption so API data arrives alongside first-frame rendering.
-pub fn configure_host(handle: AppHandle<GoodMorningAppState>, initial_loc: ParsedWebLocation) {
+pub fn configure_host(
+    handle: AppHandle<GoodMorningAppState>,
+    initial_loc: ParsedWebLocation,
+    initial_style: StyleKind,
+    initial_locale: Locale,
+) {
     let route = initial_loc.route;
     let install_mql = with_host(|h| {
         h.handle = Some(handle);
@@ -234,6 +241,7 @@ pub fn configure_host(handle: AppHandle<GoodMorningAppState>, initial_loc: Parse
         h.preserve_cpu = initial_loc.preserve_cpu;
         h.visible = !browser::is_document_hidden();
         h.csrf = BrowserTransport::read_page_csrf_token();
+        h.last_font_key = Some((initial_style, initial_locale));
         h.startup_bootstrap_started = true;
         let first = !h.reduced_motion_listener_installed;
         h.reduced_motion_listener_installed = true;
@@ -382,6 +390,9 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
     }
 
     sync_document_title_and_meta(state);
+    if state.settings.avatar_id == "custom" {
+        spawn_sync_custom_avatar_images(state);
+    }
     if let Some(code) = parsed.link_code {
         browser::strip_link_query_param();
         state.open_phone_link_code(&code);
@@ -462,8 +473,31 @@ pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool 
     let commands = state.drain_commands();
     if !commands.is_empty() {
         changed = true;
+        let fetch_gm = commands.iter().any(|c| {
+            matches!(
+                c,
+                AppCommand::FetchEdition {
+                    kind: EditionKind::Gm,
+                    ..
+                }
+            )
+        });
+        let fetch_gn = commands.iter().any(|c| {
+            matches!(
+                c,
+                AppCommand::FetchEdition {
+                    kind: EditionKind::Gn,
+                    ..
+                }
+            )
+        });
         for cmd in commands {
-            execute_command(cmd, state, tx);
+            let skip_nav_fetch = match cmd {
+                AppCommand::Navigate(AppRoute::Morning) => fetch_gm,
+                AppCommand::Navigate(AppRoute::Evening) => fetch_gn,
+                _ => false,
+            };
+            execute_command_inner(cmd, state, tx, skip_nav_fetch);
         }
     }
 
@@ -758,49 +792,121 @@ fn spawn_sync_custom_avatar_images(state: &mut GoodMorningAppState) {
         }
         return;
     }
-    if urls == state.settings.custom_avatar_urls
-        && (state.settings.custom_avatar_day.is_some()
-            || state.settings.custom_avatar_night.is_some()
-            || state.settings.custom_avatar_profile.is_some())
-    {
+
+    let is_custom = state.settings.avatar_id == "custom";
+    let settings_open = state.overlay == ActiveOverlay::Settings;
+    if !is_custom && !settings_open {
+        // Avoid eagerly fetching/decoding unused custom avatar variants when a built-in avatar
+        // is active and Settings is closed.
+        return;
+    }
+
+    let is_night = state.effective_is_night();
+    let (day_url, night_url, profile_url) = urls.clone();
+    // Determine only the URLs needed right now:
+    // - When `avatar_id != "custom"` (Settings preview only): fetch the single preview slot
+    //   (`profile`, falling back to `day` or `night`).
+    // - When `avatar_id == "custom"`: fetch `profile` plus the currently active time-of-day desk
+    //   variant (falling back to the opposite time-of-day only if the preferred slot is absent).
+    let mut want_day = false;
+    let mut want_night = false;
+    let mut want_profile = false;
+    if is_custom {
+        want_profile = profile_url.is_some();
+        if is_night {
+            if night_url.is_some() {
+                want_night = true;
+            } else if day_url.is_some() {
+                want_day = true;
+            }
+        } else if day_url.is_some() {
+            want_day = true;
+        } else if night_url.is_some() {
+            want_night = true;
+        }
+    } else if settings_open {
+        if profile_url.is_some() {
+            want_profile = true;
+        } else if day_url.is_some() {
+            want_day = true;
+        } else if night_url.is_some() {
+            want_night = true;
+        }
+    }
+
+    let same_day_url = state.settings.custom_avatar_urls.0 == day_url;
+    let same_night_url = state.settings.custom_avatar_urls.1 == night_url;
+    let same_profile_url = state.settings.custom_avatar_urls.2 == profile_url;
+
+    let need_day = want_day && !(same_day_url && state.settings.custom_avatar_day.is_some());
+    let need_night = want_night && !(same_night_url && state.settings.custom_avatar_night.is_some());
+    let need_profile =
+        want_profile && !(same_profile_url && state.settings.custom_avatar_profile.is_some());
+
+    if !need_day && !need_night && !need_profile {
         state.sync_custom_avatar_to_views();
         return;
     }
     let Some(handle) = current_handle() else {
         return;
     };
-    let (day_url, night_url, profile_url) = urls.clone();
+
+    let mut urls_to_fetch: Vec<String> = Vec::new();
+    let mut push_unique = |opt: &Option<String>| {
+        if let Some(u) = opt
+            && !urls_to_fetch.contains(u)
+        {
+            urls_to_fetch.push(u.clone());
+        }
+    };
+    if need_day {
+        push_unique(&day_url);
+    }
+    if need_night {
+        push_unique(&night_url);
+    }
+    if need_profile {
+        push_unique(&profile_url);
+    }
+
     spawn_local(async move {
         let mut fetched: HashMap<String, Arc<[u8]>> = HashMap::new();
-        for url in [day_url.as_ref(), night_url.as_ref(), profile_url.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            if fetched.contains_key(url) {
-                continue;
-            }
-            if let Ok(bytes) = browser::fetch_bytes_same_origin(url).await
+        for url in urls_to_fetch {
+            if let Ok(bytes) = browser::fetch_bytes_same_origin(&url).await
                 && !bytes.is_empty()
             {
-                fetched.insert(url.clone(), Arc::<[u8]>::from(bytes));
+                fetched.insert(url, Arc::<[u8]>::from(bytes));
             }
+        }
+        if fetched.is_empty() {
+            return;
         }
         handle.update_if(move |state, _tx| {
             let Some(reg) = state.assets.as_ref() else {
                 return false;
             };
-            let day_img = day_url
-                .as_ref()
-                .and_then(|u| fetched.get(u))
-                .map(|b| reg.cache.load_scaled(b.clone(), 256.0, 2.0));
-            let night_img = night_url
-                .as_ref()
-                .and_then(|u| fetched.get(u))
-                .map(|b| reg.cache.load_scaled(b.clone(), 256.0, 2.0));
-            let profile_img = profile_url
-                .as_ref()
-                .and_then(|u| fetched.get(u))
-                .map(|b| reg.cache.load_scaled(b.clone(), 128.0, 2.0));
+            let prev_urls = state.settings.custom_avatar_urls.clone();
+            let day_img = if let Some(b) = day_url.as_ref().and_then(|u| fetched.get(u)) {
+                Some(reg.cache.load_scaled(b.clone(), 256.0, 2.0))
+            } else if prev_urls.0 == day_url {
+                state.settings.custom_avatar_day.clone()
+            } else {
+                None
+            };
+            let night_img = if let Some(b) = night_url.as_ref().and_then(|u| fetched.get(u)) {
+                Some(reg.cache.load_scaled(b.clone(), 256.0, 2.0))
+            } else if prev_urls.1 == night_url {
+                state.settings.custom_avatar_night.clone()
+            } else {
+                None
+            };
+            let profile_img = if let Some(b) = profile_url.as_ref().and_then(|u| fetched.get(u)) {
+                Some(reg.cache.load_scaled(b.clone(), 128.0, 2.0))
+            } else if prev_urls.2 == profile_url {
+                state.settings.custom_avatar_profile.clone()
+            } else {
+                None
+            };
             state.set_custom_avatar_images(day_img, night_img, profile_img, urls);
             true
         });
@@ -812,6 +918,15 @@ fn spawn_sync_custom_avatar_images(state: &mut GoodMorningAppState) {
 // ---------------------------------------------------------------------------
 
 fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx) {
+    execute_command_inner(cmd, state, tx, false);
+}
+
+fn execute_command_inner(
+    cmd: AppCommand,
+    state: &mut GoodMorningAppState,
+    tx: &mut Tx,
+    skip_nav_edition_fetch: bool,
+) {
     match cmd {
         AppCommand::Navigate(route) => {
             push_route_url(
@@ -822,16 +937,21 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
                 state.letters.selected_week.as_deref(),
             );
             flush_workspace_to_session_storage(state);
+            if state.settings.avatar_id == "custom" {
+                spawn_sync_custom_avatar_images(state);
+            }
             match route {
                 AppRoute::Morning => {
                     // If user previously viewed an archive date `/d/<past>/gm`, clicking Morning
                     // returns to today's edition!
-                    if edition_needs_fetch(state, EditionKind::Gm, None) {
+                    if !skip_nav_edition_fetch && edition_needs_fetch(state, EditionKind::Gm, None)
+                    {
                         spawn_fetch_edition(None, EditionKind::Gm, state);
                     }
                 }
                 AppRoute::Evening => {
-                    if edition_needs_fetch(state, EditionKind::Gn, None) {
+                    if !skip_nav_edition_fetch && edition_needs_fetch(state, EditionKind::Gn, None)
+                    {
                         spawn_fetch_edition(None, EditionKind::Gn, state);
                     }
                 }
@@ -979,6 +1099,7 @@ fn execute_command(cmd: AppCommand, state: &mut GoodMorningAppState, tx: &mut Tx
             });
         }
         AppCommand::FetchSettingsOverview => {
+            spawn_sync_custom_avatar_images(state);
             spawn_fetch_avatar_settings();
             if state.is_hosted() {
                 spawn_sync_push_subscription();
@@ -1690,12 +1811,20 @@ fn spawn_sync_push_subscription() {
             None
         };
         handle.update_if(move |state, _tx| {
-            if !state.settings.push_pending {
+            let mut changed = false;
+            if !state.settings.push_pending
+                && (state.settings.push_enabled != subscribed
+                    || state.settings.confirmed_push_enabled != subscribed)
+            {
                 state.settings.push_enabled = subscribed;
                 state.settings.confirmed_push_enabled = subscribed;
+                changed = true;
             }
-            state.set_current_push_device_id(dev_id);
-            true
+            if state.settings.current_push_device_id != dev_id {
+                state.set_current_push_device_id(dev_id);
+                changed = true;
+            }
+            changed
         });
     });
 }
@@ -1703,10 +1832,14 @@ fn spawn_sync_push_subscription() {
 fn load_route_data_after_bootstrap(state: &mut GoodMorningAppState, live_loc: &ParsedWebLocation) {
     match state.route {
         AppRoute::Morning => {
-            spawn_fetch_edition(live_loc.edition_date.clone(), EditionKind::Gm, state);
+            if edition_needs_fetch(state, EditionKind::Gm, live_loc.edition_date.as_deref()) {
+                spawn_fetch_edition(live_loc.edition_date.clone(), EditionKind::Gm, state);
+            }
         }
         AppRoute::Evening => {
-            spawn_fetch_edition(live_loc.edition_date.clone(), EditionKind::Gn, state);
+            if edition_needs_fetch(state, EditionKind::Gn, live_loc.edition_date.as_deref()) {
+                spawn_fetch_edition(live_loc.edition_date.clone(), EditionKind::Gn, state);
+            }
         }
         AppRoute::Offline(kind) => spawn_fetch_offline(kind),
         AppRoute::Schedule => {
@@ -1752,14 +1885,29 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
     let Some(handle) = current_handle() else {
         return;
     };
+    let already_in_flight = with_host(|h| {
+        h.in_flight_edition
+            .as_ref()
+            .is_some_and(|(d, k)| *k == kind && d == &resolved_date)
+    });
+    if already_in_flight {
+        return;
+    }
     cancel_preview_polling_for(kind);
     let seq = with_host(|h| {
         h.edition_seq = h.edition_seq.wrapping_add(1);
+        h.in_flight_edition = Some((resolved_date.clone(), kind));
         h.edition_seq
     });
     let client = build_client();
     spawn_local(async move {
-        match client.edition(&resolved_date, kind).await {
+        let res = client.edition(&resolved_date, kind).await;
+        with_host(|h| {
+            if h.edition_seq == seq {
+                h.in_flight_edition = None;
+            }
+        });
+        match res {
             Ok(resp) => {
                 let active_job_id = resp
                     .status
@@ -1842,8 +1990,14 @@ fn spawn_fetch_preview(
     };
     let client = build_client();
     spawn_local(async move {
+        // `/api/jobs/<id>/preview` already embeds the authoritative `job` status snapshot,
+        // so only fall back to `GET /api/jobs/<id>` when the preview fetch itself fails.
         let preview_res = client.preview(&job_id, after).await;
-        let status_res = client.job_status(&job_id).await;
+        let status_res = if preview_res.is_err() {
+            Some(client.job_status(&job_id).await)
+        } else {
+            None
+        };
         handle.update_if(move |state, _tx| {
             // Stale guard: drop response if another job, date, or poll generation superseded this one.
             let still_current = with_host(|h| {
@@ -1872,11 +2026,9 @@ fn spawn_fetch_preview(
             let mut still_active = false;
             let mut finished_ready = false;
             let mut next_after = after.max(0) as usize;
+            let mut ui_changed = true;
 
-            if let Ok(mut preview) = preview_res {
-                if let Ok(job) = status_res {
-                    preview.job = job;
-                }
+            if let Ok(preview) = preview_res {
                 next_after = preview.resolved;
                 let st = preview.job.state.as_str();
                 still_active = matches!(st, "starting" | "running" | "preflight" | "waiting");
@@ -1886,9 +2038,26 @@ fn spawn_fetch_preview(
                     EditionKind::Gm => &mut state.morning,
                     EditionKind::Gn => &mut state.evening,
                 };
-                // Merge incremental (`after >= 0`) deltas into the existing LivePreview instead of
-                // overwriting full sections with `sections: None`.
-                if after >= 0
+                // Skip full view rebuilds when a poll returns an identical live-preview snapshot
+                // (for instance while an evening check-in sits in `"waiting"` for user input).
+                let unchanged = matches!(
+                    &target.source,
+                    BriefingSource::LivePreview(existing)
+                        if existing.job.id.as_deref() == Some(job_id.as_str())
+                            && preview.changes.is_empty()
+                            && existing.revision == preview.revision
+                            && existing.resolved == preview.resolved
+                            && existing.planned == preview.planned
+                            && existing.greeting == preview.greeting
+                            && existing.opening == preview.opening
+                            && existing.closing == preview.closing
+                            && existing.plan == preview.plan
+                            && existing.checkin == preview.checkin
+                            && crate::jobs_visually_equal(&existing.job, &preview.job)
+                );
+                if unchanged {
+                    ui_changed = false;
+                } else if after >= 0
                     && preview.sections.is_none()
                     && let BriefingSource::LivePreview(existing) = &mut target.source
                     && existing.job.id.as_deref() == Some(job_id.as_str())
@@ -1896,11 +2065,12 @@ fn spawn_fetch_preview(
                     existing.apply_preview_update(preview);
                     target.sync_checkin_draft();
                     target.sync_job_forms();
+                    sync_briefing_media(state, kind);
                 } else {
                     state.apply_preview(preview);
+                    sync_briefing_media(state, kind);
                 }
-                sync_briefing_media(state, kind);
-            } else if let Ok(job) = status_res {
+            } else if let Some(Ok(job)) = status_res {
                 let st = job.state.as_str();
                 still_active = matches!(st, "starting" | "running" | "preflight" | "waiting");
                 finished_ready = st == "ready" || st == "complete";
@@ -1909,15 +2079,28 @@ fn spawn_fetch_preview(
                     EditionKind::Gm => &mut state.morning,
                     EditionKind::Gn => &mut state.evening,
                 };
-                if !matches!(target.source, BriefingSource::LivePreview(_)) {
-                    target.set_source(BriefingSource::WaitingRoom {
-                        kind,
-                        date,
-                        job: Some(Box::new(job)),
-                        queued_position: None,
-                        queued_depth: None,
-                        can_generate: false,
-                    });
+                if matches!(target.source, BriefingSource::LivePreview(_)) {
+                    ui_changed = false;
+                } else {
+                    let same_waiting = matches!(
+                        &target.source,
+                        BriefingSource::WaitingRoom {
+                            job: Some(existing),
+                            ..
+                        } if crate::jobs_visually_equal(existing, &job)
+                    );
+                    if same_waiting {
+                        ui_changed = false;
+                    } else {
+                        target.set_source(BriefingSource::WaitingRoom {
+                            kind,
+                            date,
+                            job: Some(Box::new(job)),
+                            queued_position: None,
+                            queued_depth: None,
+                            can_generate: false,
+                        });
+                    }
                 }
             } else if let Err(err) = preview_res {
                 state.apply_api_error(&err);
@@ -1947,7 +2130,7 @@ fn spawn_fetch_preview(
             } else {
                 cancel_preview_polling_for(kind);
             }
-            true
+            ui_changed
         });
     });
 }
@@ -2028,8 +2211,22 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
     };
     let client = build_client();
     spawn_local(async move {
+        // Check `/api/queue` first; only fetch `/api/edition/...` once our entry leaves the
+        // queue (dispatched/completed) or if `/api/queue` fails, avoiding a redundant full
+        // edition request on every 2.5 s queue poll tick.
         let queue_res = client.get_queue().await;
-        let edition_res = client.edition(&poll.date, poll.kind).await;
+        let still_queued = queue_res.as_ref().ok().is_some_and(|queue_resp| {
+            queue_resp.queue.iter().any(|item| {
+                item.work == "generate"
+                    && item.date.as_deref() == Some(poll.date.as_str())
+                    && item.edition == Some(poll.kind)
+            })
+        });
+        let edition_res = if still_queued {
+            None
+        } else {
+            Some(client.edition(&poll.date, poll.kind).await)
+        };
         handle.update_if(move |state, _tx| {
             let still_current = with_host(|h| {
                 h.queued_briefing
@@ -2041,7 +2238,7 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
             }
 
             // First check whether the edition already started a job or completed.
-            if let Ok(resp) = edition_res {
+            if let Some(Ok(resp)) = edition_res {
                 let active_job_id = resp
                     .status
                     .as_ref()
@@ -2079,6 +2276,24 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
                             EditionKind::Gm => &mut state.morning,
                             EditionKind::Gn => &mut state.evening,
                         };
+                        let unchanged = matches!(
+                            &target.source,
+                            BriefingSource::WaitingRoom {
+                                kind,
+                                date,
+                                job: None,
+                                queued_position,
+                                queued_depth,
+                                can_generate: false,
+                            } if *kind == poll.kind
+                                && date == &poll.date
+                                && *queued_position == Some(entry.position)
+                                && *queued_depth == Some(queue_resp.depth)
+                        );
+                        maybe_schedule_queue_poll();
+                        if unchanged {
+                            return false;
+                        }
                         target.set_source(BriefingSource::WaitingRoom {
                             kind: poll.kind,
                             date: poll.date.clone(),
@@ -2087,7 +2302,6 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
                             queued_depth: Some(queue_resp.depth),
                             can_generate: false,
                         });
-                        maybe_schedule_queue_poll();
                     } else {
                         cancel_queue_polling_for(poll.kind);
                         let target = match poll.kind {
@@ -2599,10 +2813,14 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                                 }
                             });
                         }
+                        tx.instant();
+                    } else if state.chat.turn_status.is_busy()
+                        || matches!(state.chat.turn_status, ChatTurnStatus::Waiting { .. })
+                    {
+                        maybe_schedule_chat_poll();
                     }
                     browser::record_metric_mark("route_data_ready");
-                    tx.instant();
-                    true
+                    applied
                 });
             }
             Err(err) => {
@@ -2957,6 +3175,12 @@ fn spawn_fetch_activity() {
                 if with_host(|h| h.activity_seq != seq) {
                     return false;
                 }
+                if state.activity.items == resp.activity
+                    && !state.activity.loading
+                    && state.activity.error.is_none()
+                {
+                    return false;
+                }
                 state.apply_activity(resp);
                 true
             });
@@ -2972,6 +3196,12 @@ fn spawn_fetch_queue() {
     spawn_local(async move {
         if let Ok(resp) = client.get_queue().await {
             handle.update_if(move |state, _tx| {
+                if state.activity.queue == resp.queue
+                    && state.activity.queue_depth == resp.depth
+                    && !state.activity.loading
+                {
+                    return false;
+                }
                 state.apply_queue(resp);
                 true
             });
@@ -3373,16 +3603,17 @@ fn sync_document_title_and_meta(state: &GoodMorningAppState) {
         (AppRoute::Initialize, Locale::En) => "Initialize — GoodMorning",
         (AppRoute::Initialize, Locale::ZhCn) => "初始化秘书 — GoodMorning",
     };
+    let meta = (title, state.locale, state.effective_is_night());
     let should_update = with_host(|h| {
-        if h.last_title == title {
+        if h.last_doc_meta == Some(meta) {
             false
         } else {
-            h.last_title = title.to_string();
+            h.last_doc_meta = Some(meta);
             true
         }
     });
     if should_update {
-        browser::sync_document_metadata(title, state.locale, state.effective_is_night());
+        browser::sync_document_metadata(title, state.locale, meta.2);
     }
 }
 

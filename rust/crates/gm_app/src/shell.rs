@@ -77,8 +77,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     //    subtrees mount cleanly as a single unit without cross-fade ghosting.
     let route_key = route_container_key(state.route);
     let route_body = render_active_route(state, cx, &theme, assets, viewport, reduced_motion);
-    let skip_route_anim =
-        reduced_motion || (is_cpu_painter && state.transition_dir == motion::SlideDirection::None);
+    let skip_route_anim = reduced_motion || state.transition_dir == motion::SlideDirection::None;
     let enter_anim = if skip_route_anim {
         rune::Anim::INSTANT
     } else {

@@ -2241,6 +2241,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             vary=None,
             owner=None,
             etag=None,
+            weak_etag=False,
             csp=None,
             precompressed_encoding=None,
             extra_headers=None,
@@ -2261,11 +2262,47 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
             previews = content_type.startswith("text/html") and (
                 urlsplit(self.path).path == "/chat" or b'id="quick-chat"' in data
             )
-            if precompressed_encoding:
+            if etag is not None:
+                tag = etag
+            elif weak_etag:
+                owner_scope = owner or ui_json.local_owner_tag(app.runtime)
+                tag = (
+                    'W/"'
+                    + hashlib.sha256(owner_scope.encode() + b"\0" + data).hexdigest()[
+                        :32
+                    ]
+                    + '"'
+                )
+            elif cache != "no-store":
+                tag = (
+                    resource.etag
+                    if resource
+                    else '"' + hashlib.sha256(data).hexdigest() + '"'
+                )
+            else:
+                tag = None
+            wants_gzip = (
+                False
+                if precompressed_encoding
+                else accepts_gzip(self.headers.get("Accept-Encoding", ""))
+            )
+            if (
+                tag
+                and tag.startswith("W/")
+                and any(
+                    value.strip().removeprefix("W/") in (tag.removeprefix("W/"), "*")
+                    for value in self.headers.get("If-None-Match", "").split(",")
+                )
+            ):
+                status = 304
+                encoded = False
+                content_encoding = None
+                compressed = data
+            elif precompressed_encoding:
                 encoded = False
                 content_encoding = precompressed_encoding
+                compressed = data
             else:
-                wants_gzip = accepts_gzip(self.headers.get("Accept-Encoding", ""))
                 if wants_gzip and resource is not None:
                     compressed = resource.compressed
                 elif wants_gzip and compress:
@@ -2274,22 +2311,15 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     compressed = data
                 encoded = wants_gzip and len(compressed) < len(data)
                 content_encoding = "gzip" if encoded else None
-            tag = (
-                etag
-                if etag is not None
-                else (
-                    resource.etag
-                    if resource
-                    else '"' + hashlib.sha256(data).hexdigest() + '"'
-                )
-                if cache != "no-store"
-                else None
-            )
             if tag and encoded and not tag.startswith("W/"):
                 tag = tag[:-1] + '-gzip"'
-            if tag and any(
-                value.strip().removeprefix("W/") in (tag.removeprefix("W/"), "*")
-                for value in self.headers.get("If-None-Match", "").split(",")
+            if (
+                status != 304
+                and tag
+                and any(
+                    value.strip().removeprefix("W/") in (tag.removeprefix("W/"), "*")
+                    for value in self.headers.get("If-None-Match", "").split(",")
+                )
             ):
                 status = 304
             if not precompressed_encoding:
@@ -2457,6 +2487,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             now=app.now() if app.now else None,
                         ),
                         content_type="text/html; charset=utf-8",
+                        vary="Accept-Encoding, Cookie",
                         csp=rune_app.RUNE_SHELL_CSP,
                         extra_headers=(
                             {rune_app.RUNE_SHELL_HEADER: "1"} if gateway_key else None
@@ -2556,7 +2587,13 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if path == "/api/notes/batch":
                     return self.respond(app.notes.batch(app.profile().get("timezone")))
                 if path == "/api/activity":
-                    return self.respond({"activity": []})
+                    return self.respond(
+                        {"activity": []},
+                        compress=True,
+                        cache="private, no-cache",
+                        vary="Accept-Encoding, Cookie",
+                        weak_etag=True,
+                    )
                 if path == "/api/ui/bootstrap":
                     query = parse_qs(parsed.query, keep_blank_values=True)
                     if set(query) - {"page"} or len(query.get("page", [""])) != 1:
@@ -2569,10 +2606,19 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(
                         payload,
                         compress=True,
+                        cache="private, no-cache",
+                        vary="Accept-Encoding, Cookie",
+                        weak_etag=True,
                         owner=ui_json.local_owner_tag(app.runtime),
                     )
                 if path == "/api/about-me":
-                    return self.respond(ui_json.about_me_json(app), compress=True)
+                    return self.respond(
+                        ui_json.about_me_json(app),
+                        compress=True,
+                        cache="private, no-cache",
+                        vary="Accept-Encoding, Cookie",
+                        weak_etag=True,
+                    )
                 api_letter = re.fullmatch(
                     r"/api/letters(?:/(\d{4}-\d{2}-\d{2}))?", path
                 )
@@ -2585,7 +2631,13 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         week = query["week"][0] or None
                         if week and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", week):
                             raise ValueError("Invalid letter week")
-                    return self.respond(ui_json.letters_json(app, week), compress=True)
+                    return self.respond(
+                        ui_json.letters_json(app, week),
+                        compress=True,
+                        cache="private, no-cache",
+                        vary="Accept-Encoding, Cookie",
+                        weak_etag=True,
+                    )
                 if path in ("/schedule", "/api/schedule"):
                     raw_query = parse_qs(parsed.query, keep_blank_values=True)
                     if path == "/api/schedule":
@@ -2603,12 +2655,16 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                             return self.respond(
                                 ui_json.schedule_json(app, offset, mode),
                                 compress=True,
-                                vary="Accept, Accept-Encoding",
+                                cache="private, no-cache",
+                                vary="Accept, Accept-Encoding, Cookie",
+                                weak_etag=True,
                             )
                         return self.respond(
                             schedule.snapshot(app, offset, mode),
                             compress=True,
-                            vary="Accept, Accept-Encoding",
+                            cache="private, no-cache",
+                            vary="Accept, Accept-Encoding, Cookie",
+                            weak_etag=True,
                         )
                     mode, offset = schedule.schedule_query(raw_query)
                     return self.respond(
@@ -2638,6 +2694,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     return self.respond(
                         {**app.chat_settings(), "chats": app.chats.listing()},
                         compress=True,
+                        cache="private, no-cache",
+                        vary="Accept-Encoding, Cookie",
+                        weak_etag=True,
                     )
                 attachment_image = IMAGE_ROUTE.fullmatch(path)
                 if attachment_image:
@@ -2653,7 +2712,11 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if chat:
                     limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
                     return self.respond(
-                        app.chats.status(chat[1], limit=limit), compress=True
+                        app.chats.status(chat[1], limit=limit),
+                        compress=True,
+                        cache="private, no-cache",
+                        vary="Accept-Encoding, Cookie",
+                        weak_etag=True,
                     )
                 job = re.fullmatch(r"/api/jobs/([0-9a-f]{32})", path)
                 if job:
@@ -2681,7 +2744,9 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                         return self.respond(
                             ui_json.edition_json(app, existing[1], existing[2]),
                             compress=True,
-                            vary="Accept, Accept-Encoding",
+                            cache="private, no-cache",
+                            vary="Accept, Accept-Encoding, Cookie",
+                            weak_etag=True,
                         )
                     app.source(existing[1], existing[2])
                     item = app.jobs.get(existing[1] + "." + existing[2])

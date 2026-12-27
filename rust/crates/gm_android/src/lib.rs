@@ -132,12 +132,18 @@ pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, tx: &mut T
 /// Computes the next idle wake duration required for active background work (location search
 /// debounce, busy chat turn, briefing generation/queue poll, or offline reconnect backoff) and
 /// registers it via `tx.wake_after(...)` so Rune wakes even when idle with reduced-motion enabled.
+///
+/// Returns `None` without scheduling a timer when the activity is backgrounded (`!host_visible`)
+/// or completely idle so Android battery usage stays at 0 wakes/sec.
 pub fn schedule_idle_wake(
     state: &GoodMorningAppState,
     has_active_briefing_poll: bool,
     offline_retry_in: Option<Duration>,
     tx: &mut Tx,
 ) -> Option<Duration> {
+    if !state.host_visible {
+        return None;
+    }
     let mut next: Option<Duration> = None;
     let mut consider = |d: Duration| {
         let clamped = d.max(Duration::from_millis(50));
@@ -166,6 +172,33 @@ pub fn schedule_idle_wake(
         tx.wake_after(d);
     }
     next
+}
+
+/// Handles Android lifecycle visibility changes (`App::on_visibility`), pausing the desk APNG
+/// animation and stopping background poll wakes whenever the activity goes offscreen.
+pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx: &mut Tx) {
+    let was_visible = state.host_visible;
+    state.host_visible = visible;
+    state.sync_desk_animation(state.effective_reduced_motion());
+    if !was_visible && visible {
+        let (has_briefing_poll, offline_retry_in) = {
+            let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+            let has_briefing = slot
+                .worker
+                .as_ref()
+                .is_some_and(AndroidWorker::has_active_briefing_poll);
+            let offline_in = slot.worker.as_ref().and_then(|w| {
+                match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            });
+            (has_briefing, offline_in)
+        };
+        let _ = schedule_idle_wake(state, has_briefing_poll, offline_retry_in, tx);
+    }
 }
 
 fn android_setup(state: &mut GoodMorningAppState, waker: Waker) {
@@ -226,6 +259,11 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
     state.sync_desk_animation(state.effective_reduced_motion());
     let mut changed = false;
 
+    if state.overlay == ActiveOverlay::Location && state.location.sync_query_from_edit() {
+        changed = true;
+    }
+
+    let visible = state.host_visible;
     let (dt_ms, should_poll_chat, should_poll_briefing, has_briefing_poll, offline_retry_in) = {
         let mut slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
         let dt = if slot.last_poll_secs > 0.0 && now_secs >= slot.last_poll_secs {
@@ -235,42 +273,46 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
         };
         slot.last_poll_secs = now_secs;
 
-        let poll_chat = if state.chat.turn_status.is_busy()
-            && now_secs - slot.last_chat_poll_secs >= POLL_INTERVAL_SECS
-        {
-            slot.last_chat_poll_secs = now_secs;
-            true
+        if !visible {
+            (0, false, false, false, None)
         } else {
-            false
-        };
-
-        let has_briefing = slot
-            .worker
-            .as_ref()
-            .is_some_and(AndroidWorker::has_active_briefing_poll);
-        let poll_briefing =
-            if has_briefing && now_secs - slot.last_briefing_poll_secs >= POLL_INTERVAL_SECS {
-                slot.last_briefing_poll_secs = now_secs;
+            let poll_chat = if state.chat.turn_status.is_busy()
+                && now_secs - slot.last_chat_poll_secs >= POLL_INTERVAL_SECS
+            {
+                slot.last_chat_poll_secs = now_secs;
                 true
             } else {
                 false
             };
 
-        let offline_in = slot.worker.as_ref().and_then(|w| {
-            let _ = w.check_offline_retry_due();
-            let _ = w.check_post_link_poll_due();
-            match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            }
-        });
+            let has_briefing = slot
+                .worker
+                .as_ref()
+                .is_some_and(AndroidWorker::has_active_briefing_poll);
+            let poll_briefing =
+                if has_briefing && now_secs - slot.last_briefing_poll_secs >= POLL_INTERVAL_SECS {
+                    slot.last_briefing_poll_secs = now_secs;
+                    true
+                } else {
+                    false
+                };
 
-        (dt, poll_chat, poll_briefing, has_briefing, offline_in)
+            let offline_in = slot.worker.as_ref().and_then(|w| {
+                let _ = w.check_offline_retry_due();
+                let _ = w.check_post_link_poll_due();
+                match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            });
+
+            (dt, poll_chat, poll_briefing, has_briefing, offline_in)
+        }
     };
 
-    if dt_ms > 0 {
+    if dt_ms > 0 && state.location.pending_debounce_query.is_some() {
         state.tick_location_debounce(dt_ms);
     }
 
@@ -501,7 +543,9 @@ pub fn build_android_spec() -> AppSpec<GoodMorningAppState> {
 
 /// Android native entry point invoked by `dev.rune.RuneActivity` via `JNI_OnLoad`.
 pub fn start() {
-    let app = App::new(build_android_spec()).on_open_url(android_on_open_url);
+    let app = App::new(build_android_spec())
+        .on_open_url(android_on_open_url)
+        .on_visibility(android_on_visibility);
     {
         let mut slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
         slot.handle = Some(app.handle());
@@ -622,6 +666,48 @@ mod tests {
             schedule_idle_wake(&state, true, Some(Duration::from_secs(3)), &mut tx),
             Some(Duration::from_millis(120))
         );
+
+        // Backgrounding suppresses all idle wake timers and pauses desk animation.
+        android_on_visibility(&mut state, false, &mut tx);
+        assert!(!state.host_visible);
+        assert!(!state.should_play_desk_animation(false));
+        assert_eq!(
+            schedule_idle_wake(&state, true, Some(Duration::from_secs(3)), &mut tx),
+            None
+        );
+
+        // Returning to foreground restores visibility and desk animation playback.
+        android_on_visibility(&mut state, true, &mut tx);
+        assert!(state.host_visible);
+        assert!(state.should_play_desk_animation(false));
+        assert_eq!(
+            schedule_idle_wake(&state, false, None, &mut tx),
+            Some(Duration::from_millis(120))
+        );
+    }
+
+    #[test]
+    fn android_poll_returns_false_when_idle_and_pauses_when_backgrounded() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+        let _ = state.drain_commands();
+        let mut tx = Tx::default();
+
+        assert!(
+            !android_poll(&mut state, 1.0, &mut tx),
+            "idle android_poll must return false"
+        );
+        assert!(
+            !android_poll(&mut state, 2.5, &mut tx),
+            "subsequent idle android_poll must return false"
+        );
+
+        android_on_visibility(&mut state, false, &mut tx);
+        assert!(
+            !android_poll(&mut state, 5.0, &mut tx),
+            "backgrounded android_poll must return false"
+        );
+        assert!(!state.should_play_desk_animation(false));
     }
 
     #[test]

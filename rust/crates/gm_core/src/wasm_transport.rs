@@ -3,7 +3,9 @@
 //! Enforces:
 //! - `RequestMode::SameOrigin`
 //! - `RequestCredentials::Include`
-//! - `RequestCache::NoStore`
+//! - `RequestCache::NoCache` on `GET` (always revalidates via `If-None-Match` / `304 Not Modified`
+//!   when the server permits `private, no-cache`, while never serving stale data) and
+//!   `RequestCache::NoStore` on mutations (`POST`/uploads)
 //! - `X-Briefing-CSRF` header on mutations
 //! - `Content-Type: application/json` response verification (so HTML redirects never pass as JSON)
 //! - Raw binary `Blob` or byte-slice uploads (`application/octet-stream`) to
@@ -152,7 +154,12 @@ fn build_request_init(method: &str, headers: &web_sys::Headers) -> web_sys::Requ
     init.set_method(method);
     init.set_mode(web_sys::RequestMode::SameOrigin);
     init.set_credentials(web_sys::RequestCredentials::Include);
-    init.set_cache(web_sys::RequestCache::NoStore);
+    let cache_mode = if method.eq_ignore_ascii_case("GET") {
+        web_sys::RequestCache::NoCache
+    } else {
+        web_sys::RequestCache::NoStore
+    };
+    init.set_cache(cache_mode);
     init.set_headers(headers);
     init
 }
