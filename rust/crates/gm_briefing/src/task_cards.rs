@@ -9,14 +9,13 @@ use gm_ui::assets::AssetRegistry;
 use gm_ui::motion;
 use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
-    TaskCheckMarker, TaskMarkerStatus, attach_flat_notched_frame, disclosure_chevron, tint_pill,
+    TaskCheckMarker, TaskMarkerStatus, accent_pill, attach_flat_notched_frame, disclosure_chevron,
 };
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, col, el, row, text};
 
 use crate::state::{BriefingViewState, tr, tr_args, tr_or};
-use crate::view::section_tint;
 
 // ---------------------------------------------------------------------------
 // Localization & deduplication helpers (self-contained)
@@ -250,18 +249,15 @@ fn framed_box(base: El, fill: Color, line: Color, radius: f32, theme: &Theme) ->
 // Public renderers (signatures match `blocks.rs`)
 // ---------------------------------------------------------------------------
 
-/// Renders a calm rounded day banner in the section's tint (`Today — Tuesday, October 13`).
-fn render_day_banner(label: &str, tint: Color, theme: &Theme) -> El {
+/// Renders a calm rounded day banner (`Today — Tuesday, October 13`).
+fn render_day_banner(label: &str, theme: &Theme) -> El {
     let base = el().w_full().min_w(0.0).px(16.0).py(10.0);
     let container = match theme.style {
-        StyleKind::Soft => base
-            .fill(theme.tint_wash(theme.surface, tint))
-            .radius(10.0),
+        StyleKind::Soft => base.fill(theme.wash).radius(10.0),
         StyleKind::Pixel => attach_flat_notched_frame(
-            base.px(16.0 + theme.pixel_unit)
-                .py(10.0 + theme.pixel_unit),
-            theme.tint_wash(theme.surface, tint),
-            theme.tint_line(tint),
+            base.px(16.0 + theme.pixel_unit).py(10.0 + theme.pixel_unit),
+            theme.wash,
+            theme.line,
             theme.pixel_unit,
         ),
     };
@@ -317,7 +313,6 @@ fn render_action_day<S: 'static>(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let day_title = localize_day_label(locale, &day.label);
-    let tint = section_tint(section, theme);
 
     let build_projects_col = || {
         let mut projects_col = col().w_full().min_w(0.0).gap(12.0);
@@ -325,7 +320,6 @@ fn render_action_day<S: 'static>(
             projects_col = projects_col.child(render_action_project(
                 &format!("{key_prefix}-proj-{p_idx}"),
                 proj,
-                tint,
                 state,
                 assets,
                 theme,
@@ -382,15 +376,10 @@ fn render_action_day<S: 'static>(
             });
 
         let toggle = match theme.style {
-            StyleKind::Soft => toggle_base
-                .fill(theme.tint_wash(theme.surface, tint))
-                .radius(10.0),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                toggle_base,
-                theme.tint_wash(theme.surface, tint),
-                theme.tint_line(tint),
-                theme.pixel_unit,
-            ),
+            StyleKind::Soft => toggle_base.fill(theme.wash).radius(10.0),
+            StyleKind::Pixel => {
+                attach_flat_notched_frame(toggle_base, theme.wash, theme.line, theme.pixel_unit)
+            }
         }
         .child(
             text(day_title)
@@ -399,7 +388,7 @@ fn render_action_day<S: 'static>(
                 .min_w(0.0)
                 .wrap(),
         )
-        .child(tint_pill(&item_count.to_string(), tint, theme, ui_locale))
+        .child(accent_pill(&item_count.to_string(), theme, ui_locale))
         .child(el().grow(1.0))
         .child(disclosure_chevron(open, theme));
 
@@ -426,7 +415,7 @@ fn render_action_day<S: 'static>(
             .w_full()
             .min_w(0.0)
             .gap(10.0)
-            .child(render_day_banner(&day_title, tint, theme))
+            .child(render_day_banner(&day_title, theme))
             .child(build_projects_col())
     }
 }
@@ -435,7 +424,6 @@ fn render_action_day<S: 'static>(
 fn render_action_project<S: 'static>(
     proj_key: &str,
     proj: &ActionProjectGroup,
-    tint: Color,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
@@ -496,7 +484,7 @@ fn render_action_project<S: 'static>(
         .child(
             el().a11y_hidden()
                 .size(4.0, 16.0)
-                .fill(tint)
+                .fill(theme.accent)
                 .radius(if theme.is_pixel() { 0.0 } else { 2.0 }),
         )
         .child(
@@ -516,12 +504,7 @@ fn render_action_project<S: 'static>(
     }
 
     header_row = header_row
-        .child(tint_pill(
-            &proj.items.len().to_string(),
-            tint,
-            theme,
-            ui_locale,
-        ))
+        .child(accent_pill(&proj.items.len().to_string(), theme, ui_locale))
         .child(el().grow(1.0))
         .child(disclosure_chevron(open, theme));
 
@@ -538,7 +521,7 @@ fn render_action_project<S: 'static>(
             .padding(proj_pad)
             .gap(8.0),
         theme.field,
-        theme.line.mix(tint, 0.30),
+        theme.line,
         14.0,
         theme,
     )
@@ -558,7 +541,6 @@ fn render_action_project<S: 'static>(
             list = list.child(render_action_item_row(
                 &format!("{proj_key}-item-{idx}"),
                 item,
-                tint,
                 &proj.shared_due,
                 assets,
                 theme,
@@ -578,7 +560,6 @@ fn render_action_project<S: 'static>(
 fn render_action_item_row(
     key: &str,
     item: &ActionItem,
-    tint: Color,
     group_shared_due: &str,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
@@ -593,7 +574,6 @@ fn render_action_item_row(
     });
     render_task_like_card(
         key,
-        tint,
         &item.status,
         item.done,
         &item.title,
@@ -616,7 +596,6 @@ fn render_action_item_row(
 #[allow(clippy::too_many_arguments)]
 fn render_task_like_card(
     key: &str,
-    tint: Color,
     status: &str,
     done: bool,
     title: &str,
@@ -700,7 +679,6 @@ fn render_task_like_card(
     }
 
     let marker = TaskCheckMarker::new(marker_status, theme)
-        .tint(tint)
         .build();
     let marker_wrap = match marker_status {
         TaskMarkerStatus::Partial => el()
@@ -726,12 +704,9 @@ fn render_task_like_card(
     } else {
         12.0
     };
-    // Finished items settle into the section's color; open ones stay on the plain raised surface.
+    // Finished items settle into the theme's quiet wash; open ones stay on the plain raised surface.
     let (card_fill, card_line) = if is_done {
-        (
-            theme.tint_wash(theme.surface_elevated, tint),
-            theme.line.mix(tint, 0.30),
-        )
+        (theme.wash, theme.line)
     } else {
         (theme.surface_elevated, theme.line)
     };
@@ -763,7 +738,6 @@ fn render_task_like_card(
 pub(crate) fn render_tasks_block(
     key_prefix: &str,
     block: &TasksBlock,
-    tint: Color,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
@@ -787,7 +761,6 @@ pub(crate) fn render_tasks_block(
         } = item;
         stack = stack.child(render_task_like_card(
             &format!("{key_prefix}-{idx}"),
-            tint,
             status,
             *done,
             title,
@@ -821,21 +794,18 @@ pub(crate) fn render_flexible_block(
     is_desktop: bool,
     reduced_motion: bool,
 ) -> El {
-    let tint = section_tint(section, theme);
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
     for (d_idx, day) in block.days.iter().enumerate() {
         let mut day_col = col().w_full().min_w(0.0).gap(8.0);
         if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
             day_col = day_col.child(render_day_banner(
                 &localize_day_label(locale, &day.label),
-                tint,
                 theme,
             ));
         }
         for (i_idx, item) in day.items.iter().enumerate() {
             day_col = day_col.child(render_task_like_card(
                 &format!("{key_prefix}-d{d_idx}-i{i_idx}"),
-                tint,
                 &item.status,
                 item.done,
                 &item.title,

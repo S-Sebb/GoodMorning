@@ -1793,12 +1793,13 @@ fn build_week_event_card<S: 'static>(
     let expanded = state.is_event_expanded(date, &ev.id);
     let is_past = ev.state == "past";
     let time_str = format_event_time_compact(ev, core_locale, tr);
-    let tint = if !ev.overlaps.is_empty() {
-        t.warning
+    // Overlaps keep their warning color; everything else stays on the theme's own surfaces.
+    let (card_fill, card_border) = if !ev.overlaps.is_empty() {
+        (t.tint_fill(t.warning), t.tint_line(t.warning))
     } else if ev.tbc {
-        t.muted
+        (t.wash, t.line)
     } else {
-        t.section_tints.schedule
+        (t.surface_elevated, t.line)
     };
     let stripe_color = if !ev.overlaps.is_empty() {
         t.warning
@@ -1889,9 +1890,6 @@ fn build_week_event_card<S: 'static>(
     let card_key = format!("week-event-{date}-{}", ev.id);
     let date_owned = date.to_string();
     let id_owned = ev.id.clone();
-
-    let card_fill = t.tint_fill(tint);
-    let card_border = t.tint_line(tint);
 
     let stripe = if ev.tbc {
         // Dashed look for TBC events: stacked mini dashes in muted tone
@@ -2611,26 +2609,25 @@ fn build_day_event_card(
         t.accent
     };
 
-    let tint = if !ev.overlaps.is_empty() {
-        t.warning
-    } else if is_past || ev.tbc {
-        t.muted
-    } else {
-        t.section_tints.schedule
-    };
-
-    // Tinted event cards on the foundation surface ladder (elevated when happening now)
+    // Overlaps keep their warning color; past and unconfirmed events recede into the wash.
+    let has_overlap = !ev.overlaps.is_empty();
     let bg = if is_now {
         t.surface_elevated
+    } else if has_overlap {
+        t.tint_fill(t.warning)
+    } else if is_past || ev.tbc {
+        t.wash
     } else {
-        t.tint_fill(tint)
+        t.surface_elevated
     };
 
     let border_w = if is_now { 2.0 } else { 1.0 };
     let border_c = if is_now {
         t.accent
+    } else if has_overlap {
+        t.tint_line(t.warning)
     } else {
-        t.tint_line(tint)
+        t.line
     };
 
     let mut inner = row()
