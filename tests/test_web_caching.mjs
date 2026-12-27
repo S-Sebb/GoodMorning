@@ -1161,6 +1161,11 @@ function runBootGuardInSandbox({
     },
   };
 
+  const bridgeScriptEl = {
+    tagName: 'SCRIPT',
+    src: `https://gm.example.test/rune-app/${bundleHash}/gm_web_bridge.js`,
+  };
+
   const sandbox = {
     window: win,
     URL,
@@ -1169,6 +1174,7 @@ function runBootGuardInSandbox({
       querySelector: (sel) => {
         if (sel === 'meta[name="gm-bundle-hash"]') return { content: bundleHash };
         if (sel === 'meta[name="gm-wasm-js"]') return { content: `/rune-app/${bundleHash}/gm_web.js` };
+        if (sel === 'script[data-gm-bridge-script="1"]') return bridgeScriptEl;
         return null;
       },
       getElementById: (id) => {
@@ -1184,8 +1190,13 @@ function runBootGuardInSandbox({
   assert.ok(errorListener, 'boot-guard.js must install capture-phase error listener');
 
   return {
+    bridgeScriptEl,
+    dispatchError(target) {
+      errorListener({ target });
+    },
     dispatchScriptError(src) {
-      errorListener({ target: { src } });
+      bridgeScriptEl.src = src;
+      errorListener({ target: bridgeScriptEl });
     },
     getReloadCount: () => reloadCount,
     bootShell,
@@ -1253,4 +1264,31 @@ test('boot-guard.js recovers when gm_web_bridge.js itself 404s, reloads at most 
   blockedStorageGuard.dispatchScriptError('https://gm.example.test/rune-app/fedcba0987654321/gm_web_bridge.js');
   assert.equal(blockedStorageGuard.getReloadCount(), 0);
   assert.equal(blockedStorageGuard.banner.hidden, false);
+
+  // 5. Negative cases: unrelated versioned assets, preloads, stylesheets, images, and non-bridge scripts
+  //    must NOT trigger reloads, show the fatal banner, or consume the reload allowance.
+  const negHash = '0011223344556677';
+  const negStorage = new Map();
+  const negGuard = runBootGuardInSandbox({
+    bundleHash: negHash,
+    sessionStorageImpl: {
+      getItem: (k) => (negStorage.has(k) ? negStorage.get(k) : null),
+      setItem: (k, v) => negStorage.set(k, String(v)),
+      removeItem: (k) => negStorage.delete(k),
+    },
+  });
+  negGuard.dispatchError({ tagName: 'IMG', src: `https://gm.example.test/rune-app/${negHash}/desk.png` });
+  negGuard.dispatchError({ tagName: 'LINK', href: `https://gm.example.test/rune-app/${negHash}/gm_web_shell.css` });
+  negGuard.dispatchError({ tagName: 'LINK', href: `https://gm.example.test/rune-app/${negHash}/gm_web_bridge.js` });
+  negGuard.dispatchError({ tagName: 'SCRIPT', src: `https://gm.example.test/rune-app/${negHash}/other.js` });
+  negGuard.dispatchError({ tagName: 'SCRIPT', src: `https://gm.example.test/rune-app/${negHash}/gm_web_bridge.js` }); // duplicate unmarked script
+  negGuard.dispatchError({ tagName: 'SCRIPT', src: 'https://gm.example.test/assets/unrelated.js' });
+  assert.equal(negGuard.getReloadCount(), 0, 'Unrelated resource/script errors must not reload');
+  assert.equal(negGuard.banner.hidden, true, 'Unrelated resource/script errors must not show fatal banner');
+  assert.equal(negStorage.size, 0, 'Unrelated errors must not consume the one-shot reload allowance');
+
+  // After all unrelated errors, a real bridge script failure still gets its one-shot reload.
+  negGuard.dispatchScriptError(`https://gm.example.test/rune-app/${negHash}/gm_web_bridge.js`);
+  assert.equal(negGuard.getReloadCount(), 1, 'Real bridge script failure still reloads once');
+  assert.equal(negStorage.get(`gm:bundle-reload:${negHash}`), '1');
 });

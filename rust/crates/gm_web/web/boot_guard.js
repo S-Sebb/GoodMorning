@@ -6,6 +6,7 @@
 (function () {
   const BUNDLE_HASH_RE = /^[0-9a-f]{16}$/;
   const VERSIONED_RUNE_RE = /^\/rune-app\/([0-9a-f]{16})\/.+$/;
+  const BRIDGE_SCRIPT_RE = /^\/rune-app\/([0-9a-f]{16})\/gm_web_bridge\.js$/;
   const RELOAD_GUARD_PREFIX = 'gm:bundle-reload:';
 
   function readMeta(name) {
@@ -78,14 +79,23 @@
     return true;
   }
 
+  function isBridgeScriptTarget(target) {
+    if (!target || target === window) return false;
+    if (String(target.tagName || '').toUpperCase() !== 'SCRIPT') return false;
+    const pathname = sameOriginPathname(target.src || '');
+    if (!pathname || !BRIDGE_SCRIPT_RE.test(pathname)) return false;
+    const marked = document.querySelector('script[data-gm-bridge-script="1"]');
+    if (marked) return target === marked;
+    return true;
+  }
+
   window.addEventListener(
     'error',
     (event) => {
       const target = event && event.target;
-      if (!target || target === window) return;
-      const assetUrl = target.src || target.href || '';
-      const pathname = sameOriginPathname(assetUrl);
-      if (!pathname || !VERSIONED_RUNE_RE.test(pathname)) return;
+      if (!isBridgeScriptTarget(target)) return;
+      const pathname = sameOriginPathname(target.src || '');
+      if (!pathname) return;
       if (tryOneShotReload('script-load-error', pathname)) return;
       showRecoveryBanner('Failed to load GoodMorning web bundle after update.');
     },

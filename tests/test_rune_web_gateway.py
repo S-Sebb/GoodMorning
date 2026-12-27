@@ -1449,7 +1449,7 @@ function runHarness(opts = {}) {
         )
         guard_pos = rendered.find('<script src="/rune-app/boot-guard.js"></script>')
         bridge_pos = rendered.find(
-            f'<script type="module" src="/rune-app/{self.bundle_hash}/gm_web_bridge.js"></script>'
+            f'<script type="module" src="/rune-app/{self.bundle_hash}/gm_web_bridge.js" data-gm-bridge-script="1"></script>'
         )
         self.assertGreater(guard_pos, 0, "boot-guard.js script tag missing")
         self.assertGreater(
