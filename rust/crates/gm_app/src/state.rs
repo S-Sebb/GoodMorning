@@ -541,6 +541,9 @@ pub struct ActivityDrawerState {
     pub queue: Vec<QueueItem>,
     pub queue_depth: u32,
     pub loading: bool,
+    pub activity_error: Option<String>,
+    pub queue_error: Option<String>,
+    /// Combined error surfaced in the Activity drawer (derived from `activity_error` / `queue_error`).
     pub error: Option<String>,
 }
 
@@ -553,22 +556,54 @@ impl ActivityDrawerState {
         self.items.iter().any(|it| it.state == "waiting")
     }
 
+    fn sync_error(&mut self) {
+        self.error = self
+            .activity_error
+            .clone()
+            .or_else(|| self.queue_error.clone());
+    }
+
+    pub fn clear_errors(&mut self) {
+        self.activity_error = None;
+        self.queue_error = None;
+        self.error = None;
+    }
+
     pub fn apply_activity(&mut self, resp: ActivityResponse) {
         self.items = resp.activity;
         self.loading = false;
-        self.error = None;
+        self.activity_error = None;
+        self.sync_error();
     }
 
     pub fn apply_queue(&mut self, resp: QueueStatusResponse) {
         self.queue = resp.queue;
         self.queue_depth = resp.depth;
         self.loading = false;
-        self.error = None;
+        self.queue_error = None;
+        self.sync_error();
+    }
+
+    pub fn apply_activity_error(&mut self, error: impl Into<String>) {
+        self.loading = false;
+        self.activity_error = Some(error.into());
+        self.sync_error();
+    }
+
+    pub fn apply_queue_error(&mut self, error: impl Into<String>) {
+        self.loading = false;
+        self.queue_error = Some(error.into());
+        self.sync_error();
+    }
+
+    pub fn clear_queue_unavailable(&mut self) {
+        self.loading = false;
+        self.queue_error = None;
+        self.sync_error();
     }
 
     pub fn apply_error(&mut self, error: impl Into<String>) {
-        self.loading = false;
-        self.error = Some(error.into());
+        self.apply_activity_error(error);
     }
 }
 
@@ -3539,12 +3574,21 @@ impl GoodMorningAppState {
         self.activity.apply_queue(resp);
     }
 
-    /// Applies a failed `/api/activity` or `/api/queue` fetch, clearing `loading` and surfacing the error.
+    /// Applies a failed `/api/activity` fetch, clearing `loading` and surfacing the activity error.
     pub fn apply_activity_error(&mut self, error: impl Into<String>) {
         if self.is_unauthorized() {
             return;
         }
-        self.activity.apply_error(error);
+        self.activity.apply_activity_error(error);
+    }
+
+    /// Applies a failed `/api/queue` fetch, clearing `loading` and surfacing the queue error
+    /// independently from `/api/activity`.
+    pub fn apply_queue_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.activity.apply_queue_error(error);
     }
 
     /// Applies `GET /api/location/search` (dropped automatically if stale).
@@ -4038,5 +4082,60 @@ mod tests {
         assert!(app.apply_bootstrap_for_session(post_401_gen, bootstrap));
         assert_eq!(app.auth_required, None);
         assert!(app.bootstrap.is_some());
+    }
+
+    #[test]
+    fn activity_and_queue_errors_are_tracked_independently() {
+        let mut app = GoodMorningAppState::default();
+        app.activity.loading = true;
+
+        // 1. `/api/activity` fails, then `/api/queue` succeeds: activity error MUST stay visible.
+        app.apply_activity_error("activity timeout");
+        assert!(!app.activity.loading);
+        assert_eq!(app.activity.activity_error.as_deref(), Some("activity timeout"));
+        assert_eq!(app.activity.error.as_deref(), Some("activity timeout"));
+
+        app.apply_queue(QueueStatusResponse {
+            queue: Vec::new(),
+            depth: 0,
+            active: None,
+        });
+        assert_eq!(app.activity.activity_error.as_deref(), Some("activity timeout"));
+        assert_eq!(app.activity.queue_error, None);
+        assert_eq!(
+            app.activity.error.as_deref(),
+            Some("activity timeout"),
+            "queue success must not clear an active /api/activity error"
+        );
+
+        // 2. `/api/activity` recovers -> clears activity error and combined error.
+        app.apply_activity(ActivityResponse {
+            activity: Vec::new(),
+        });
+        assert_eq!(app.activity.activity_error, None);
+        assert_eq!(app.activity.error, None);
+
+        // 3. `/api/queue` fails, then `/api/activity` succeeds: queue error MUST stay visible.
+        app.apply_queue_error("queue unavailable");
+        assert_eq!(app.activity.queue_error.as_deref(), Some("queue unavailable"));
+        assert_eq!(app.activity.error.as_deref(), Some("queue unavailable"));
+
+        app.apply_activity(ActivityResponse {
+            activity: Vec::new(),
+        });
+        assert_eq!(app.activity.activity_error, None);
+        assert_eq!(app.activity.queue_error.as_deref(), Some("queue unavailable"));
+        assert_eq!(
+            app.activity.error.as_deref(),
+            Some("queue unavailable"),
+            "activity success must not clear an active /api/queue error"
+        );
+
+        // 4. Refresh / Retry clears both errors cleanly.
+        app.apply_activity_error("activity failed too");
+        app.activity.clear_errors();
+        assert_eq!(app.activity.activity_error, None);
+        assert_eq!(app.activity.queue_error, None);
+        assert_eq!(app.activity.error, None);
     }
 }

@@ -789,7 +789,7 @@ impl ChatViewState {
     }
 
     fn restore_draft(&mut self, key: &Option<String>) {
-        if let Some(saved) = self.drafts.get(key).cloned() {
+        if let Some(saved) = self.drafts.remove(key) {
             self.composer = TextEdit::new(saved.text);
             self.pending_attachments = saved.attachments;
         } else {
@@ -1185,39 +1185,65 @@ impl ChatViewState {
         origin_chat_id: Option<&str>,
         upload: &ChatUploadResponse,
     ) -> bool {
-        let use_active = self.active_chat_id.as_deref() == origin_chat_id
-            || (origin_chat_id.is_none()
-                && self
-                    .pending_attachments
-                    .iter()
-                    .any(|a| a.id == upload.id && a.is_uploading()));
-        let target_list = if use_active {
-            Some(&mut self.pending_attachments)
-        } else {
-            self.drafts
-                .get_mut(&origin_chat_id.map(str::to_owned))
-                .map(|d| &mut d.attachments)
-        };
-        let Some(list) = target_list else {
-            return false;
-        };
-        if let Some(existing) = list
-            .iter_mut()
-            .find(|a| a.id == upload.id && a.is_uploading())
-        {
+        let apply = |existing: &mut PendingAttachment| {
             existing.name = upload.name.clone();
             existing.size = upload.size;
             existing.mime = upload.mime.clone();
             existing.state = AttachmentUploadState::Uploaded;
-            true
-        } else {
-            false
+        };
+
+        if self.active_chat_id.as_deref() == origin_chat_id {
+            if let Some(existing) = self
+                .pending_attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+            {
+                apply(existing);
+                return true;
+            }
+            return false;
         }
+        if origin_chat_id.is_none()
+            && let Some(existing) = self
+                .pending_attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+        {
+            apply(existing);
+            return true;
+        }
+        if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned))
+            && let Some(existing) = saved
+                .attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+        {
+            apply(existing);
+            return true;
+        }
+        // Fallback: if an upload started in New Chat (`origin == None`), received an assigned
+        // chat ID mid-flight, and the user then switched away, the attachment now lives under
+        // `drafts[Some(assigned_id)]`. Upload IDs are unique tokens, so scan background drafts.
+        for (chat_key, saved) in &mut self.drafts {
+            if chat_key == &self.active_chat_id {
+                continue;
+            }
+            if let Some(existing) = saved
+                .attachments
+                .iter_mut()
+                .find(|a| a.id == upload.id && a.is_uploading())
+            {
+                apply(existing);
+                return true;
+            }
+        }
+        false
     }
 
     /// Marks an in-flight upload as failed in the originating conversation (routing to
-    /// `self.drafts[origin]` if switched away) and only updates `error_banner` when still viewing
-    /// `origin_chat_id` (or when a New Chat upload belongs to the newly assigned active chat).
+    /// `self.drafts[origin]` — or locating by unique `upload_id` across `self.drafts` if a New
+    /// Chat received an ID before the user switched away) and only updates `error_banner` when
+    /// still viewing the conversation holding that upload.
     pub fn on_upload_failed(
         &mut self,
         origin_chat_id: Option<&str>,
@@ -1235,11 +1261,33 @@ impl ChatViewState {
                 }
             }
             self.error_banner = Some(msg);
-        } else if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned)) {
+            return;
+        }
+        if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned)) {
+            let mut matched = false;
             for att in &mut saved.attachments {
                 if att.id == upload_id {
                     att.state = AttachmentUploadState::Failed(msg.clone());
+                    matched = true;
                 }
+            }
+            if matched {
+                return;
+            }
+        }
+        for (chat_key, saved) in &mut self.drafts {
+            if chat_key == &self.active_chat_id {
+                continue;
+            }
+            let mut matched = false;
+            for att in &mut saved.attachments {
+                if att.id == upload_id {
+                    att.state = AttachmentUploadState::Failed(msg.clone());
+                    matched = true;
+                }
+            }
+            if matched {
+                return;
             }
         }
     }
@@ -1916,5 +1964,68 @@ mod tests {
         );
         // Second call produces none (already Claiming)
         assert!(st.pending_auto_claims().is_empty());
+    }
+
+    #[test]
+    fn new_chat_mid_send_upload_updates_assigned_draft_after_switching_away() {
+        let mut st = ChatViewState::default();
+        assert_eq!(st.active_chat_id, None);
+
+        // User starts sending a first message in New Chat (`origin == None`).
+        st.composer = TextEdit::new("Hello from new chat");
+        assert!(st.submit_composer().is_some());
+
+        // While that send is in flight, user stages two follow-up uploads (both capture origin = None).
+        st.stage_upload("up_mid_ok", "ok.png", 128, Some("image/png".into()), None);
+        st.stage_upload("up_mid_err", "bad.pdf", 256, Some("application/pdf".into()), None);
+
+        // First send succeeds and assigns `chat_assigned` as `active_chat_id`.
+        st.on_send_succeeded_for_origin(
+            None,
+            &ChatRefResponse {
+                chat: "chat_assigned".into(),
+                queued: false,
+                position: None,
+                depth: None,
+            },
+        );
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_assigned"));
+
+        // User switches away to another chat -> mid-send uploads move to `drafts[Some("chat_assigned")]`.
+        st.select_chat("chat_other");
+        assert_eq!(st.active_chat_id.as_deref(), Some("chat_other"));
+        assert!(st.pending_attachments.is_empty());
+
+        // Uploads finish / fail with original `origin = None`.
+        let completed = st.on_upload_completed(
+            None,
+            &ChatUploadResponse {
+                id: "up_mid_ok".into(),
+                name: "ok.png".into(),
+                size: 128,
+                mime: Some("image/png".into()),
+                removed: false,
+            },
+        );
+        assert!(
+            completed,
+            "on_upload_completed must locate upload moved into drafts[Some(assigned_id)]"
+        );
+        st.on_upload_failed(None, "up_mid_err", "Upload failed");
+        assert_eq!(
+            st.error_banner, None,
+            "failing background draft upload must not show error_banner in chat_other"
+        );
+
+        // Returning to `chat_assigned` restores both updated attachment states.
+        st.select_chat("chat_assigned");
+        assert_eq!(st.pending_attachments.len(), 2);
+        assert_eq!(st.pending_attachments[0].id, "up_mid_ok");
+        assert_eq!(st.pending_attachments[0].state, AttachmentUploadState::Uploaded);
+        assert_eq!(st.pending_attachments[1].id, "up_mid_err");
+        assert_eq!(
+            st.pending_attachments[1].state,
+            AttachmentUploadState::Failed("Upload failed".into())
+        );
     }
 }

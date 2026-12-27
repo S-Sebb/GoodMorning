@@ -68,7 +68,7 @@ pub fn activity_drawer(
                                 if s.activity.loading {
                                     return;
                                 }
-                                s.activity.error = None;
+                                s.activity.clear_errors();
                                 s.activity.loading = true;
                                 s.push_command(AppCommand::FetchActivity);
                                 s.push_command(AppCommand::FetchQueue);
@@ -269,7 +269,7 @@ pub fn activity_drawer(
             if s.activity.loading {
                 return;
             }
-            s.activity.error = None;
+            s.activity.clear_errors();
             s.activity.loading = true;
             s.push_command(AppCommand::FetchActivity);
             s.push_command(AppCommand::FetchQueue);

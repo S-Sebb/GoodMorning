@@ -1614,9 +1614,9 @@ fn dispatch_command(
                 report_global_error(handle, shared, err);
                 handle.update_if(move |s, _| {
                     if !s.is_hosted() && is_404 {
-                        s.activity.loading = false;
+                        s.activity.clear_queue_unavailable();
                     } else {
-                        s.apply_activity_error(msg);
+                        s.apply_queue_error(msg);
                     }
                     true
                 });

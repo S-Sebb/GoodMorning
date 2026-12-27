@@ -695,6 +695,7 @@ pub async fn handle_browser_file_upload(file: web_sys::File) -> Result<String, S
         h.csrf.clone()
     })
     .ok_or_else(|| "Missing CSRF token — reload the page and try again.".to_string())?;
+    let session_gen = with_host(|h| h.session_gen);
 
     let handle = current_handle().ok_or_else(|| "App is not ready yet.".to_string())?;
     let origin_chat: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
@@ -726,6 +727,9 @@ pub async fn handle_browser_file_upload(file: web_sys::File) -> Result<String, S
             let origin = origin_chat.lock().ok().and_then(|guard| guard.clone());
             let resp_for_ui = resp.clone();
             handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return false;
+                }
                 state
                     .chat
                     .on_upload_completed(origin.as_deref(), &resp_for_ui);
@@ -750,6 +754,9 @@ pub async fn handle_browser_file_upload(file: web_sys::File) -> Result<String, S
             let uid_fail = upload_id.clone();
             let api_err = err.clone();
             handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return false;
+                }
                 handle_api_error(state, &api_err);
                 state
                     .chat
@@ -803,6 +810,7 @@ pub async fn handle_browser_avatar_upload(
         h.csrf.clone()
     })
     .ok_or_else(|| "Missing CSRF token — reload the page and try again.".to_string())?;
+    let session_gen = with_host(|h| h.session_gen);
 
     handle.update_if(|state, _tx| {
         state.mark_avatar_uploading();
@@ -818,6 +826,9 @@ pub async fn handle_browser_avatar_upload(
         Ok(resp) => {
             let json = serde_json::to_string(&resp).map_err(|e| e.to_string())?;
             handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return false;
+                }
                 state.apply_avatar_upload_complete(resp);
                 spawn_sync_custom_avatar_images(state);
                 true
@@ -836,6 +847,9 @@ pub async fn handle_browser_avatar_upload(
                     .to_string()
             });
             handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return false;
+                }
                 handle_api_error(state, &err);
                 let localized = match raw_msg {
                     Some(ref m) => gm_app::tr(state.locale, m),
@@ -955,6 +969,7 @@ fn spawn_sync_custom_avatar_images(state: &mut GoodMorningAppState) {
         push_unique(&profile_url);
     }
 
+    let session_gen = with_host(|h| h.session_gen);
     spawn_local(async move {
         let mut fetched: HashMap<String, Arc<[u8]>> = HashMap::new();
         for url in urls_to_fetch {
@@ -968,6 +983,9 @@ fn spawn_sync_custom_avatar_images(state: &mut GoodMorningAppState) {
             return;
         }
         handle.update_if(move |state, _tx| {
+            if with_host(|h| h.session_gen != session_gen) {
+                return false;
+            }
             let Some(reg) = state.assets.as_ref() else {
                 return false;
             };
@@ -1160,7 +1178,7 @@ fn execute_command_inner(
                 .bootstrap
                 .as_ref()
                 .and_then(|b| b.gateway.push.public_key.clone());
-            let csrf = with_host(|h| h.csrf.clone()).unwrap_or_default();
+            let (csrf, session_gen) = with_host(|h| (h.csrf.clone().unwrap_or_default(), h.session_gen));
             let hosted = state.is_hosted();
             spawn_local(async move {
                 match browser::toggle_push_notifications(enable, public_key.as_deref(), &csrf).await
@@ -1173,16 +1191,29 @@ fn execute_command_inner(
                         };
                         if let Some(handle) = current_handle() {
                             handle.update_if(move |state, _tx| {
+                                if with_host(|h| h.session_gen != session_gen) {
+                                    return false;
+                                }
                                 state.set_current_push_device_id(dev_id);
                                 state.apply_push_saved(actual);
+                                if hosted {
+                                    spawn_fetch_push_overview();
+                                }
                                 true
                             });
                         }
-                        if hosted {
-                            spawn_fetch_push_overview();
+                    }
+                    Err(err) => {
+                        if let Some(handle) = current_handle() {
+                            handle.update_if(move |state, _tx| {
+                                if with_host(|h| h.session_gen != session_gen) {
+                                    return false;
+                                }
+                                state.apply_push_failed(err);
+                                true
+                            });
                         }
                     }
-                    Err(err) => apply_external_push_result(!enable, Some(err)),
                 }
             });
         }
@@ -1238,11 +1269,15 @@ fn spawn_fetch_avatar_settings() {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.get_avatar_settings().await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_avatar_overview(resp);
                     spawn_sync_custom_avatar_images(state);
                     true
@@ -1250,6 +1285,9 @@ fn spawn_fetch_avatar_settings() {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.settings.loading_overview = false;
                     handle_api_error(state, &err);
                     true
@@ -1263,11 +1301,15 @@ fn spawn_select_avatar(avatar_id: String) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.select_avatar(&avatar_id).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_avatar_saved(resp.avatar);
                     spawn_sync_custom_avatar_images(state);
                     true
@@ -1275,6 +1317,9 @@ fn spawn_select_avatar(avatar_id: String) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let msg = gm_app::tr(state.locale, "Avatar could not be saved. Try again.");
                     state.apply_avatar_failed(msg);
@@ -1289,12 +1334,16 @@ fn spawn_fetch_push_overview() {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         let dev_id = browser::current_push_device_id().await;
         match client.get_push_overview().await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.set_current_push_device_id(dev_id);
                     state.apply_push_overview(resp);
                     true
@@ -1302,6 +1351,9 @@ fn spawn_fetch_push_overview() {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.settings.loading_overview = false;
                     handle_api_error(state, &err);
                     true
@@ -1315,11 +1367,15 @@ fn spawn_save_push_settings(target: PushTarget, settings: PushNotificationSettin
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.save_push_settings(&target, &settings).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_push_settings_saved(&target, resp.settings);
                     true
                 });
@@ -1332,6 +1388,9 @@ fn spawn_save_push_settings(target: PushTarget, settings: PushNotificationSettin
                     _ => None,
                 };
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(state.locale, m),
@@ -1356,7 +1415,7 @@ fn spawn_remove_push_device(
     let Some(handle) = current_handle() else {
         return;
     };
-    let csrf = with_host(|h| h.csrf.clone()).unwrap_or_default();
+    let (csrf, session_gen) = with_host(|h| (h.csrf.clone().unwrap_or_default(), h.session_gen));
     let client = build_client();
     let label = info.as_ref().map(|(l, _)| l.clone());
     spawn_local(async move {
@@ -1389,9 +1448,15 @@ fn spawn_remove_push_device(
         };
         match res {
             Ok(()) => {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return;
+                }
                 let overview_res = client.get_push_overview().await;
                 let dev_id = browser::current_push_device_id().await;
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     if is_current && matches!(target, PushTarget::Device(_)) {
                         state.settings.push_enabled = false;
                         state.settings.confirmed_push_enabled = false;
@@ -1413,6 +1478,9 @@ fn spawn_remove_push_device(
                     _ => None,
                 };
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(state.locale, m),
@@ -1427,6 +1495,9 @@ fn spawn_remove_push_device(
             }
             Err(RemoveErr::Bridge(msg)) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     let localized = gm_app::tr(state.locale, &msg);
                     state.apply_push_device_remove_failed(localized);
                     true
@@ -1440,18 +1511,22 @@ fn spawn_link_phone(code: String) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.link_phone(&code).await {
             Ok(resp) => {
                 let initial_count = resp.links.len();
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_phone_linked(resp);
+                    // The phone claims its token a few seconds later; poll /api/app/links briefly.
+                    browser::set_timeout(3000, move || {
+                        spawn_poll_linked_phones_after_pair(initial_count, 0, session_gen);
+                    });
                     true
-                });
-                // The phone claims its token a few seconds later; poll /api/app/links briefly.
-                browser::set_timeout(3000, move || {
-                    spawn_poll_linked_phones_after_pair(initial_count, 0);
                 });
             }
             Err(err) => {
@@ -1462,6 +1537,9 @@ fn spawn_link_phone(code: String) {
                     _ => None,
                 };
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(state.locale, m),
@@ -1478,8 +1556,8 @@ fn spawn_link_phone(code: String) {
     });
 }
 
-fn spawn_poll_linked_phones_after_pair(initial_count: usize, attempt: u8) {
-    if attempt >= 8 {
+fn spawn_poll_linked_phones_after_pair(initial_count: usize, attempt: u8, session_gen: u64) {
+    if attempt >= 8 || with_host(|h| h.session_gen != session_gen) {
         return;
     }
     let Some(handle) = current_handle() else {
@@ -1487,19 +1565,26 @@ fn spawn_poll_linked_phones_after_pair(initial_count: usize, attempt: u8) {
     };
     let client = build_client();
     spawn_local(async move {
-        if let Ok(resp) = client.get_app_links().await {
+        let res = client.get_app_links().await;
+        if with_host(|h| h.session_gen != session_gen) {
+            return;
+        }
+        if let Ok(resp) = res {
             let count = resp.links.len();
             if count > initial_count {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_app_links(resp.links);
+                    spawn_fetch_push_overview();
                     true
                 });
-                spawn_fetch_push_overview();
                 return;
             }
         }
         browser::set_timeout(3000, move || {
-            spawn_poll_linked_phones_after_pair(initial_count, attempt + 1);
+            spawn_poll_linked_phones_after_pair(initial_count, attempt + 1, session_gen);
         });
     });
 }
@@ -1508,15 +1593,19 @@ fn spawn_unlink_phone(link_id: String) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.unlink_phone(&link_id).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_phone_unlinked(resp.links);
+                    spawn_fetch_push_overview();
                     true
                 });
-                spawn_fetch_push_overview();
             }
             Err(err) => {
                 let raw_msg = match &err {
@@ -1526,6 +1615,9 @@ fn spawn_unlink_phone(link_id: String) {
                     _ => None,
                 };
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(state.locale, m),
@@ -1546,11 +1638,15 @@ fn spawn_save_widget_theme(link_id: String, theme: WidgetTheme) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.save_widget_theme(&link_id, theme).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_widget_theme_saved(resp.theme);
                     true
                 });
@@ -1563,6 +1659,9 @@ fn spawn_save_widget_theme(link_id: String, theme: WidgetTheme) {
                     _ => None,
                 };
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let localized = match raw_msg {
                         Some(ref m) => gm_app::tr(state.locale, m),
@@ -1579,13 +1678,16 @@ fn spawn_save_widget_theme(link_id: String, theme: WidgetTheme) {
 }
 
 fn spawn_sign_out() {
-    let csrf = with_host(|h| h.csrf.clone());
+    let (csrf, session_gen) = with_host(|h| (h.csrf.clone(), h.session_gen));
     let handle = current_handle();
     spawn_local(async move {
         if let Err(err) = browser::perform_sign_out(csrf.as_deref()).await
             && let Some(h) = handle
         {
             h.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return false;
+                }
                 let target = match state.route {
                     AppRoute::Evening => &mut state.evening,
                     _ => &mut state.morning,
@@ -1889,6 +1991,9 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     true
                 });
@@ -1901,6 +2006,7 @@ fn spawn_sync_push_subscription() {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     spawn_local(async move {
         let subscribed = browser::is_push_subscribed().await;
         let dev_id = if subscribed {
@@ -1909,6 +2015,9 @@ fn spawn_sync_push_subscription() {
             None
         };
         handle.update_if(move |state, _tx| {
+            if with_host(|h| h.session_gen != session_gen) {
+                return false;
+            }
             let mut changed = false;
             if !state.settings.push_pending
                 && (state.settings.push_enabled != subscribed
@@ -2367,6 +2476,7 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         // Check `/api/queue` first; only fetch `/api/edition/...` once our entry leaves the
@@ -2387,9 +2497,10 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
         };
         handle.update_if(move |state, _tx| {
             let still_current = with_host(|h| {
-                h.queued_briefing
-                    .as_ref()
-                    .is_some_and(|q| q.epoch == poll.epoch && q.kind == poll.kind)
+                h.session_gen == session_gen
+                    && h.queued_briefing
+                        .as_ref()
+                        .is_some_and(|q| q.epoch == poll.epoch && q.kind == poll.kind)
             });
             if !still_current {
                 return false;
@@ -2498,11 +2609,15 @@ fn spawn_generate_briefing(date: String, kind: EditionKind) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.generate_briefing(&date, kind).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     if let Some(job_id) = resp.job {
                         cancel_queue_polling_for(kind);
                         start_preview_polling(job_id, kind, date, -1);
@@ -2528,6 +2643,9 @@ fn spawn_generate_briefing(date: String, kind: EditionKind) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
@@ -2545,6 +2663,7 @@ fn spawn_regenerate_briefing(req: BriefingRegenerateRequest) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let kind = req.kind;
     let date = req.date.clone();
     let client = build_client();
@@ -2552,6 +2671,9 @@ fn spawn_regenerate_briefing(req: BriefingRegenerateRequest) {
         match client.regenerate_briefing(&req).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     if let Some(job_id) = resp.job {
                         cancel_queue_polling_for(kind);
                         start_preview_polling(job_id, kind, date, -1);
@@ -2577,6 +2699,9 @@ fn spawn_regenerate_briefing(req: BriefingRegenerateRequest) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
@@ -2594,15 +2719,21 @@ fn spawn_recover_job(job_id: String, kind: EditionKind, date: String) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     let req_id = generate_page_token();
     spawn_local(async move {
         match client.recover_job(&job_id, &req_id).await {
             Ok(_) => {
-                start_preview_polling(job_id, kind, date, -1);
+                if with_host(|h| h.session_gen == session_gen) {
+                    start_preview_polling(job_id, kind, date, -1);
+                }
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
@@ -2627,6 +2758,7 @@ fn spawn_reply_job_form(
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     let req = FormReplyRequest {
         answer: answers,
@@ -2636,6 +2768,9 @@ fn spawn_reply_job_form(
         match client.reply_job_form(&job_id, &request_id, &req).await {
             Ok(_) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
                         EditionKind::Gn => &mut state.evening,
@@ -2645,12 +2780,15 @@ fn spawn_reply_job_form(
                     } else {
                         target.on_job_form_succeeded(&request_id);
                     }
+                    start_preview_polling(job_id, kind, date, -1);
                     true
                 });
-                start_preview_polling(job_id, kind, date, -1);
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
@@ -2678,6 +2816,7 @@ fn spawn_reply_job_permission(
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client
@@ -2686,17 +2825,23 @@ fn spawn_reply_job_permission(
         {
             Ok(_) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
                         EditionKind::Gn => &mut state.evening,
                     };
                     target.on_permission_succeeded(&request_id);
+                    start_preview_polling(job_id, kind, date, -1);
                     true
                 });
-                start_preview_polling(job_id, kind, date, -1);
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
@@ -2714,6 +2859,7 @@ fn spawn_close_idea(entry_id: String, revision: i64, kind: EditionKind) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     let req = IdeaCloseRequest {
         id: entry_id.clone(),
@@ -2725,6 +2871,9 @@ fn spawn_close_idea(entry_id: String, revision: i64, kind: EditionKind) {
         match client.close_idea(&req).await {
             Ok(_) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
                         EditionKind::Gn => &mut state.evening,
@@ -2735,6 +2884,9 @@ fn spawn_close_idea(entry_id: String, revision: i64, kind: EditionKind) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     let target = match kind {
                         EditionKind::Gm => &mut state.morning,
@@ -2870,17 +3022,24 @@ fn spawn_submit_schedule_tick(req: gm_core::schedule::ScheduleTickRequest) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.tick_schedule(&req).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.schedule.apply_tick_confirmed_for_key(&req.key, &resp);
                     true
                 });
             }
             Err(ApiError::Conflict { .. }) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state
                         .schedule
                         .apply_tick_conflict_for_key(&req.key, &req.date, &req.id);
@@ -2889,6 +3048,9 @@ fn spawn_submit_schedule_tick(req: gm_core::schedule::ScheduleTickRequest) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state
                         .schedule
@@ -3181,6 +3343,7 @@ fn spawn_reply_chat_form(
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     let req = FormReplyRequest {
         answer: answers,
@@ -3190,6 +3353,9 @@ fn spawn_reply_chat_form(
         match client.reply_chat_form(&chat_id, &request_id, &req).await {
             Ok(_) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.chat.on_form_reply_succeeded(&request_id);
                     let limit = state.chat.history_limit;
                     spawn_fetch_chat_detail(chat_id, limit);
@@ -3198,6 +3364,9 @@ fn spawn_reply_chat_form(
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state
                         .chat
@@ -3217,6 +3386,7 @@ fn spawn_reply_chat_permission(
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client
@@ -3225,6 +3395,9 @@ fn spawn_reply_chat_permission(
         {
             Ok(_) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.chat.on_permission_reply_succeeded(&request_id);
                     let limit = state.chat.history_limit;
                     spawn_fetch_chat_detail(chat_id, limit);
@@ -3233,6 +3406,9 @@ fn spawn_reply_chat_permission(
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state
                         .chat
@@ -3248,6 +3424,7 @@ fn spawn_claim_chat_setting(chat_id: String, seq: u64, setting: String, page: St
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     let req = ChatSettingClaimRequest {
         setting: setting.clone(),
@@ -3258,6 +3435,9 @@ fn spawn_claim_chat_setting(chat_id: String, seq: u64, setting: String, page: St
         match client.claim_chat_setting(&chat_id, seq, &req).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     if resp.claimed {
                         state
                             .chat
@@ -3276,6 +3456,9 @@ fn spawn_claim_chat_setting(chat_id: String, seq: u64, setting: String, page: St
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state
                         .chat
@@ -3364,18 +3547,25 @@ fn spawn_save_about_me(req: gm_core::secondary::AboutMePatchRequest) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     let field = req.field.clone();
     spawn_local(async move {
         match client.patch_about_me(&req).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_about_me_saved(resp);
                     true
                 });
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state.apply_about_me_failed(&field, err.to_string());
                     true
@@ -3403,7 +3593,7 @@ fn spawn_fetch_activity() {
                     }
                     if state.activity.items == resp.activity
                         && !state.activity.loading
-                        && state.activity.error.is_none()
+                        && state.activity.activity_error.is_none()
                     {
                         return false;
                     }
@@ -3444,7 +3634,7 @@ fn spawn_fetch_queue() {
                     if state.activity.queue == resp.queue
                         && state.activity.queue_depth == resp.depth
                         && !state.activity.loading
-                        && state.activity.error.is_none()
+                        && state.activity.queue_error.is_none()
                     {
                         return false;
                     }
@@ -3460,9 +3650,9 @@ fn spawn_fetch_queue() {
                     handle_api_error(state, &err);
                     if !state.is_hosted() && matches!(err, ApiError::HttpStatus { status: 404, .. })
                     {
-                        state.activity.loading = false;
+                        state.activity.clear_queue_unavailable();
                     } else {
-                        state.apply_activity_error(err.to_string());
+                        state.apply_queue_error(err.to_string());
                     }
                     true
                 });
@@ -3588,17 +3778,24 @@ fn spawn_save_location(req: gm_core::secondary::LocationSaveRequest) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.set_location(&req).await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_location_saved(resp);
                     true
                 });
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state.apply_location_save_error(err.to_string());
                     true
@@ -3612,11 +3809,15 @@ fn spawn_save_appearance(appearance: gm_core::appearance::Appearance) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.set_color_schemes(&appearance).await {
             Ok(saved) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_appearance_saved(saved);
                     ensure_active_style_fonts(state);
                     true
@@ -3624,6 +3825,9 @@ fn spawn_save_appearance(appearance: gm_core::appearance::Appearance) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state.apply_appearance_failed(err.to_string());
                     true
@@ -3637,11 +3841,15 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.set_language(locale).await {
             Ok(saved) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_language_saved(saved.language);
                     ensure_active_style_fonts(state);
                     // Refresh current route content in the newly selected language while
@@ -3671,6 +3879,9 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state.apply_language_failed(err.to_string());
                     true
@@ -3684,17 +3895,24 @@ fn spawn_fetch_release_info() {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         match client.release_info().await {
             Ok(resp) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     state.apply_release_info(resp);
                     true
                 });
             }
             Err(err) => {
                 handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen) {
+                        return false;
+                    }
                     handle_api_error(state, &err);
                     state.apply_release_info_failed(err.to_string());
                     true
@@ -3708,10 +3926,14 @@ fn spawn_mark_release_seen(version: String) {
     let Some(handle) = current_handle() else {
         return;
     };
+    let session_gen = with_host(|h| h.session_gen);
     let client = build_client();
     spawn_local(async move {
         if let Ok(resp) = client.acknowledge_release(&version).await {
             handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen) {
+                    return false;
+                }
                 state.apply_release_seen(resp);
                 true
             });
