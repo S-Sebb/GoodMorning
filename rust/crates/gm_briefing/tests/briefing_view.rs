@@ -370,12 +370,12 @@ fn temperature_unit_state_updates_rendered_chart_and_card_labels_without_on_page
         TemperatureUnit::Celsius
     );
     assert!(
-        has_visible_text(&h, "20°"),
-        "expected 20° card headline in Celsius mode"
+        has_visible_text(&h, "20° / 12°"),
+        "expected 20° / 12° card headline in Celsius mode"
     );
     assert!(
-        has_visible_text(&h, "Today's high · low 12°"),
-        "expected Celsius card subline in Celsius mode"
+        has_visible_text(&h, "High / low"),
+        "the temperature range must name which end is which"
     );
     assert!(
         has_visible_text(&h, "20°C"),
@@ -401,12 +401,8 @@ fn temperature_unit_state_updates_rendered_chart_and_card_labels_without_on_page
         "Celsius peak temperature label should disappear in Fahrenheit mode"
     );
     assert!(
-        has_visible_text(&h, "68°"),
-        "expected 68° card headline in Fahrenheit mode"
-    );
-    assert!(
-        has_visible_text(&h, "Today's high · low 54°"),
-        "expected Fahrenheit card subline in Fahrenheit mode"
+        has_visible_text(&h, "68° / 54°"),
+        "expected 68° / 54° card headline in Fahrenheit mode"
     );
     let has_fahrenheit = h.runtime().elements().iter().any(|e| {
         !e.exiting
@@ -1370,18 +1366,18 @@ fn hero_anchor_bar_to_first_card_gap_is_tight_on_desktop_and_phone() {
         "desktop gap from briefing-anchor-bar to first card must be 16–24pt (got {desktop_gap:.1}pt)"
     );
 
-    // Phone: 12–16pt between bottom of briefing-anchor-scroll and top of first section card.
+    // Phone: 12–16pt between bottom of briefing-anchor-bar and top of first section card.
     let mut h_phone = build_harness(
         BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
         (390.0, 844.0),
     );
     h_phone.settle(30);
-    let phone_pills_r = rect_of(&h_phone, "briefing-anchor-scroll");
+    let phone_pills_r = rect_of(&h_phone, "briefing-anchor-bar");
     let phone_first_r = rect_of(&h_phone, "briefing-section-0");
     let phone_gap = phone_first_r[1] - (phone_pills_r[1] + phone_pills_r[3]);
     assert!(
         (10.0..=18.0).contains(&phone_gap),
-        "phone gap from briefing-anchor-scroll to first card must be ~12–16pt (got {phone_gap:.1}pt)"
+        "phone gap from briefing-anchor-bar to first card must be ~12–16pt (got {phone_gap:.1}pt)"
     );
 }
 
@@ -1738,7 +1734,7 @@ fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
     h.click_by_key("section-picker-item-2");
     h.settle(40);
     assert!(!h.state().briefing.section_picker_open);
-    assert_eq!(h.state().briefing.section_rail.active_index(), 2);
+    assert!(opacity_of(&h, "briefing-anchor-2-active-fill") > 0.99);
     let sec2_r = rect_of(&h, "briefing-section-2");
     assert!(
         (sec2_r[1] - 16.0).abs() < 2.0,

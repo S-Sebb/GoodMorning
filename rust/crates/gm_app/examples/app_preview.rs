@@ -7,29 +7,40 @@
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_app \
 //!     --features tooling --example app_preview -- "$OUT_DIR"
+//!
+//! Suites: `--declutter`, `--settings-tabs`, `--pixel-icons`, `--overlays`.
 
 use std::path::{Path, PathBuf};
 
+use gm_app::state::{AuthPromptKind, MaintenanceOverlay};
 use gm_app::{ActiveOverlay, GoodMorningAppState, SettingsTab, build_app_spec};
+use gm_briefing::BriefingSource;
 use gm_core::appearance::{
     AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
 };
 use gm_core::bootstrap::BootstrapResponse;
-use gm_core::briefing::{BriefingBlock, CheckinState, EditionResponse, WeatherHourly, WeekDayChip};
+use gm_core::briefing::{
+    BriefingBlock, BriefingSection, CheckinState, EditionResponse, OfflineSnapshotResponse,
+    PreviewPlanItem, PreviewResponse, WeatherHourly, WeekDayChip,
+};
 use gm_core::chat::{AvatarOption, ChatDetailResponse, ChatListResponse};
 use gm_core::format::compute_weather_y_scale;
 use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
     AboutMeResponse, ActivityItem, ActivityResponse, AppLinkItem, LetterFinishedGroup,
-    LetterFinishedItem, LetterHabit, LetterWeekSummary, LettersResponse, ProfileStockHolding,
-    PushDeviceItem, PushNotificationSettings, PushOverviewResponse, WidgetTheme,
+    LetterFinishedItem, LetterHabit, LetterWeekSummary, LettersResponse, PatchNotesDocument,
+    ProfileStockHolding, PushDeviceItem, PushNotificationSettings, PushOverviewResponse, QueueItem,
+    QueueStatusResponse, WidgetTheme,
 };
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
-use rune::App;
+use rune::{App, TextEdit};
 
 const BOOTSTRAP_GM_JSON: &str = include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json");
 const MORNING_EN_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_morning_en.json");
 const EVENING_ZH_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_evening_zh.json");
+const PREVIEW_JSON: &str = include_str!("../../gm_core/tests/fixtures/preview_initial.json");
+const OFFLINE_JSON: &str = include_str!("../../gm_core/tests/fixtures/offline_morning.json");
+const PATCH_NOTES_JSON: &str = include_str!("../../../../assets/web/patch-notes.json");
 const CHAT_LIST_JSON: &str = include_str!("../../gm_core/tests/fixtures/chat_list.json");
 const CHAT_DETAIL_JSON: &str = include_str!("../../gm_core/tests/fixtures/chat_detail.json");
 const LETTERS_JSON: &str = include_str!("../../gm_core/tests/fixtures/letters.json");
@@ -425,8 +436,112 @@ fn state_settings_phone_morning_en() -> GoodMorningAppState {
     state
 }
 
+/// Replaces whole string values anywhere in a fixture.
+fn translate(value: &mut serde_json::Value, pairs: &[(&str, &str)]) {
+    match value {
+        serde_json::Value::String(s) => {
+            if let Some((_, zh)) = pairs.iter().find(|(en, _)| en == s) {
+                *s = (*zh).to_string();
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|v| translate(v, pairs));
+        }
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(|v| translate(v, pairs));
+        }
+        _ => {}
+    }
+}
+
 fn build_cute_morning_zh() -> EditionResponse {
-    let mut ed = build_cute_morning_en();
+    const PAIRS: &[(&str, &str)] = &[
+        // Weather
+        ("Weather", "天气"),
+        (
+            "A mild autumn rhythm — bright for the morning commute, then bring a compact umbrella for the walk home.",
+            "温和的秋日节奏——早间通勤清爽，傍晚回家记得带把小伞。",
+        ),
+        ("High · low 11°", "最高 · 最低 11°"),
+        (
+            "A cool start, with a softer afternoon. A light layer should do.",
+            "清晨微凉，午后舒适，一件薄外套就够了。",
+        ),
+        ("Dry until 15:00", "15:00 前无雨"),
+        ("Then rain likely · up to 70%", "之后可能下雨 · 最高 70%"),
+        (
+            "Dry until mid-afternoon; bring a small umbrella for the way home.",
+            "下午三点前无雨，回家路上备把小伞。",
+        ),
+        ("Good", "优"),
+        ("AQI 22–35 through the day", "全天 AQI 22–35"),
+        ("A comfortable day for a short walk.", "很适合出门散散步。"),
+        ("Temperature", "气温"),
+        ("Precipitation", "降水"),
+        ("AQI", "空气质量"),
+        ("This morning", "上午"),
+        ("This afternoon", "下午"),
+        ("This evening", "晚上"),
+        // News
+        ("News — as of 07:12", "要闻 — 07:12"),
+        ("News", "要闻"),
+        ("UK", "英国"),
+        ("Technology", "科技"),
+        ("Grid battery rollout expands", "电网储能站加速铺开"),
+        (
+            "New storage sites go live across the UK.",
+            "英国多地新储能站投入使用。",
+        ),
+        ("Battery storage site in Kent", "肯特郡的储能站"),
+        (
+            "WASM component model reaches milestone",
+            "WASM 组件模型迎来重要进展",
+        ),
+        (
+            "Smaller binaries and faster startup times.",
+            "体积更小，启动更快。",
+        ),
+        // Schedule
+        ("Schedule", "日程"),
+        ("Today", "今天"),
+        ("All day", "全天"),
+        ("TBC", "待定"),
+        ("Team Summit", "团队峰会"),
+        ("HQ", "总部"),
+        ("Dentist Follow-up", "牙科复诊"),
+        ("Clinic", "诊所"),
+        ("Call to confirm", "打电话确认时间"),
+        ("Architecture Sync", "架构同步会"),
+        ("Room 4B", "4B 会议室"),
+        ("Bring API notes", "带上接口笔记"),
+        ("Design Review", "设计评审"),
+        ("Quick Triage", "快速分诊"),
+        ("Desk", "工位"),
+        // Tasks
+        ("Tasks", "待办"),
+        ("1 open", "1 项未完成"),
+        ("To be scheduled", "待安排"),
+        ("Ship JSON API", "上线 JSON 接口"),
+        ("Due: Mon, Oct 12", "截止：10月12日 周一"),
+        ("Tidy notes", "整理笔记"),
+        ("General", "日常"),
+        ("Optional", "可选"),
+        ("Soft target: Tue, Oct 20", "目标：10月20日 周二"),
+        ("Train fare watch", "火车票价关注"),
+        ("Tickets dropped to £34.", "票价降到了 £34。"),
+        ("Rail", "铁路"),
+        // Stocks
+        ("Stocks", "行情"),
+        ("A-shares", "A 股"),
+        ("US stocks", "美股"),
+        ("SSE Composite", "上证指数"),
+        ("Kweichow Moutai", "贵州茅台"),
+        ("Apple", "苹果"),
+    ];
+    let mut value = serde_json::to_value(build_cute_morning_en()).unwrap();
+    translate(&mut value, PAIRS);
+    let mut ed: EditionResponse = serde_json::from_value(value).unwrap();
+    ed.lang = "zh-CN".to_string();
     ed.greeting = "早上好，今天留一点从容的空间。".to_string();
     ed.opening = "伦敦 · 节奏清晰的一天，一步一步来。清晨微凉，15:00 后可能有阵雨。".to_string();
     ed.closing = "慢慢开启今天吧——备一件薄外套和折叠伞就够了。".to_string();
@@ -435,32 +550,6 @@ fn build_cute_morning_zh() -> EditionResponse {
         doc.greeting = ed.greeting.clone();
         doc.opening = ed.opening.clone();
         doc.closing = ed.closing.clone();
-        for sec in &mut doc.sections {
-            match sec.section_type.as_str() {
-                "weather" => {
-                    sec.title = "今日天气".to_string();
-                    sec.title_base = "天气".to_string();
-                    sec.note = "温和的秋日节奏——早间通勤清爽，傍晚回家记得带把小伞。".to_string();
-                }
-                "news" => {
-                    sec.title = "要闻速览 — 07:12".to_string();
-                    sec.title_base = "要闻".to_string();
-                }
-                "schedule" => {
-                    sec.title = "今日日程".to_string();
-                    sec.title_base = "日程".to_string();
-                }
-                "tasks" => {
-                    sec.title = "今日待办".to_string();
-                    sec.title_base = "待办".to_string();
-                }
-                "stocks" => {
-                    sec.title = "自选行情".to_string();
-                    sec.title_base = "行情".to_string();
-                }
-                _ => {}
-            }
-        }
         ed.sections = doc.sections.clone();
     }
     ed
@@ -550,14 +639,45 @@ fn state_declutter_morning_pixel() -> GoodMorningAppState {
     state
 }
 
+/// English evening edition: the saved evening shell with the English forecast from the live
+/// preview fixture, and a curve that peaks at the stated high.
+fn build_evening_en() -> EditionResponse {
+    let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+    let preview: PreviewResponse = serde_json::from_str(PREVIEW_JSON).unwrap();
+    let mut sections = preview.sections.unwrap_or_default();
+    match_evening_curve(&mut sections);
+    ed.kind = EditionKind::Gn;
+    ed.lang = "en".to_string();
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = sections.clone();
+    }
+    ed.sections = sections;
+    ed
+}
+
+/// Gives the evening weather section an hourly curve that agrees with its headline.
+fn match_evening_curve(sections: &mut [BriefingSection]) {
+    for blk in sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        if let BriefingBlock::Outlook(outlook) = blk {
+            outlook.sky_text = "Dry morning, showers later".to_string();
+            if let Some(rain) = outlook.rain_summary.as_mut() {
+                rain.value = "Dry until 15:00".to_string();
+                rain.sub = "Then rain likely · up to 70%".to_string();
+            }
+            if let Some(hourly) = outlook.hourly.as_mut() {
+                apply_realistic_hourly_curve(hourly, 9.0, 18.0);
+            }
+        }
+    }
+}
+
 fn state_declutter_evening_starry() -> GoodMorningAppState {
     let app = Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry);
     let mut state = GoodMorningAppState::new(AppRoute::Evening, app, Locale::En);
     state.set_reduced_motion(true);
     state.apply_bootstrap(base_bootstrap(app, Locale::En, true, "Aria"));
     state.set_is_night(true);
-    let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
-    ed.kind = EditionKind::Gn;
+    let mut ed: EditionResponse = build_evening_en();
     ed.date = "2026-10-13".to_string();
     ed.greeting = "Design review and workshop overlap at 14:30".to_string();
     ed.opening = "Good evening, Alex.".to_string();
@@ -618,8 +738,7 @@ fn state_declutter_evening_checkin() -> GoodMorningAppState {
     state.set_reduced_motion(true);
     state.apply_bootstrap(base_bootstrap(app, Locale::En, true, "Aria"));
     state.set_is_night(true);
-    let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
-    ed.kind = EditionKind::Gn;
+    let mut ed: EditionResponse = build_evening_en();
     ed.date = "2026-10-13".to_string();
     ed.greeting = "Before I write tonight's note".to_string();
     ed.opening = "Good evening, Alex.".to_string();
@@ -840,6 +959,479 @@ fn state_hosted_settings_tab(tab: Option<SettingsTab>, style: StyleKind) -> Good
     state
 }
 
+/// Base state of the overlay suite: a full Morning briefing in the given look and language.
+fn state_overlay_base(style: StyleKind, locale: Locale, is_night: bool) -> GoodMorningAppState {
+    let app = Appearance::new(style, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, locale);
+    state.set_reduced_motion(true);
+    let name = match locale {
+        Locale::En => "Aria",
+        Locale::ZhCn => "小雅",
+    };
+    let mut bs = base_bootstrap(app, locale, is_night, name);
+    bs.location.city = Some("London, GB".into());
+    bs.location.timezone = Some("Europe/London".into());
+    bs.location.offset = Some("UTC+01:00".into());
+    state.apply_bootstrap(bs);
+    state.set_is_night(is_night);
+    state.apply_edition(match locale {
+        Locale::En => build_cute_morning_en(),
+        Locale::ZhCn => build_cute_morning_zh(),
+    });
+    if is_night {
+        let mut ed = build_evening_en();
+        ed.date = "2026-10-13".to_string();
+        ed.greeting = "Clear morning, showers after 15:00".to_string();
+        ed.opening = "Good evening, Alex.".to_string();
+        ed.week_days = sample_week_days(locale);
+        if let Some(doc) = ed.document.as_mut() {
+            doc.greeting = ed.greeting.clone();
+            doc.opening = ed.opening.clone();
+        }
+        state.navigate(AppRoute::Evening);
+        state.apply_edition(ed);
+    }
+    let _ = state.drain_commands();
+    state
+}
+
+fn fill_activity(state: &mut GoodMorningAppState) {
+    let item = |mode: &str, status: &str| ActivityItem {
+        mode: mode.to_string(),
+        state: status.to_string(),
+        url: "/chat".to_string(),
+    };
+    state.apply_activity(ActivityResponse {
+        activity: vec![item("gm", "working"), item("secretary", "waiting")],
+    });
+    state.apply_queue(QueueStatusResponse {
+        queue: vec![QueueItem {
+            work: "gn".to_string(),
+            position: 2,
+            chat: None,
+            job: None,
+            date: Some("2026-10-13".to_string()),
+            edition: Some(EditionKind::Gn),
+            previous: None,
+        }],
+        depth: 2,
+        active: Some(true),
+    });
+}
+
+fn set_long_location(state: &mut GoodMorningAppState) {
+    state.location.current.city = Some("Comodoro Rivadavia, Chubut, AR".into());
+    state.location.current.timezone = Some("America/Argentina/Comodoro_Rivadavia".into());
+    state.location.current.offset = None;
+}
+
+fn state_location_picker(style: StyleKind, locale: Locale) -> GoodMorningAppState {
+    let mut state = state_overlay_base(style, locale, false);
+    state.open_location();
+    state.location.query = TextEdit::new("San");
+    let _ = state.location.trigger_search_now();
+    let result = |label: &str, zone: &str, offset: &str| {
+        serde_json::json!({
+            "label": label, "city": label, "name": label, "timezone": zone, "offset": offset,
+            "admin1": "", "country": "", "country_code": "", "region": "global",
+            "latitude": 0.0, "longitude": 0.0, "population": 0,
+        })
+    };
+    let resp = serde_json::from_value(serde_json::json!({ "results": [
+        result("San Juan, Argentina", "America/Argentina/San_Juan", "UTC-03:00"),
+        result("San Salvador de Jujuy, Argentina", "America/Argentina/Jujuy", "UTC-03:00"),
+        result("San Francisco, California, United States", "America/Los_Angeles", "UTC-07:00"),
+    ] }))
+    .unwrap();
+    state.apply_location_search_for("San", resp);
+    state.location.selected_index = Some(1);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_patch_notes(locale: Locale) -> GoodMorningAppState {
+    let mut state = state_overlay_base(StyleKind::Soft, locale, false);
+    state.patch_notes.document =
+        serde_json::from_str::<PatchNotesDocument>(PATCH_NOTES_JSON).unwrap();
+    state.open_patch_notes();
+    let _ = state.drain_commands();
+    state
+}
+
+/// Evening edition being written, two of five sections in.
+fn state_waiting_writing() -> GoodMorningAppState {
+    let mut state = state_overlay_base(StyleKind::Soft, Locale::En, true);
+    let mut preview: PreviewResponse = serde_json::from_str(PREVIEW_JSON).unwrap();
+    if let Some(sections) = preview.sections.as_mut() {
+        match_evening_curve(sections);
+    }
+    for change in &mut preview.changes {
+        match_evening_curve(change.section.as_mut_slice());
+    }
+    preview.planned = 5;
+    preview.resolved = 2;
+    let slot = |index: usize, icon: &str, title: &str, status: &str| PreviewPlanItem {
+        index,
+        number: index + 1,
+        id: format!("section-{}", index + 1),
+        tag: "today".to_string(),
+        title: title.to_string(),
+        state: status.to_string(),
+        icon: icon.to_string(),
+        scene: "today".to_string(),
+    };
+    preview.plan = vec![
+        slot(0, "evening", "Tomorrow’s weather", "ready"),
+        slot(1, "done", "Today review", "ready"),
+        slot(2, "schedule", "Tomorrow’s schedule", "pending"),
+        slot(3, "habit", "Tasks", "pending"),
+        slot(4, "letters", "News", "pending"),
+    ];
+    preview.job.label = Some("Preparing tomorrow’s schedule".to_string());
+    preview.job.elapsed = Some(48);
+    preview.job.progress = Some(40.0);
+    state.navigate(AppRoute::Evening);
+    state.apply_preview(preview);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_morning_source(source: BriefingSource) -> GoodMorningAppState {
+    let mut state = state_overlay_base(StyleKind::Soft, Locale::En, false);
+    state.morning.set_source(source);
+    state
+}
+
+fn state_schedule(locale: Locale) -> GoodMorningAppState {
+    let mut state = state_overlay_base(StyleKind::Soft, locale, false);
+    let mut value: serde_json::Value = serde_json::from_str(SCHEDULE_WEEK_JSON).unwrap();
+    if locale == Locale::ZhCn {
+        translate(&mut value, SCHEDULE_ZH);
+    }
+    state.navigate(AppRoute::Schedule);
+    state.apply_schedule(serde_json::from_value(value).unwrap());
+    let _ = state.drain_commands();
+    state
+}
+
+const SCHEDULE_ZH: &[(&str, &str)] = &[
+    ("All day", "全天"),
+    ("TBC", "待定"),
+    ("Team Summit", "团队峰会"),
+    ("HQ", "总部"),
+    ("Architecture Sync", "架构同步会"),
+    ("Review gm_core contract", "核对接口约定"),
+    ("Room 4B", "4B 会议室"),
+    ("Design Review", "设计评审"),
+    ("Dentist Follow-up", "牙科复诊"),
+    ("Call to confirm", "打电话确认时间"),
+    ("Clinic", "诊所"),
+    ("Ship gm_core contract tests", "完成接口测试"),
+    ("Take vitamins", "吃维生素"),
+    ("Project step", "项目步骤"),
+    ("Due: Mon, Oct 12", "截止：10月12日 周一"),
+    ("In the morning", "上午"),
+    ("Every day", "每天"),
+    (
+        "Reminder trigger: you start the morning briefing before 08:00 (Europe/London)",
+        "提醒条件：08:00 前开始早报（Europe/London）",
+    ),
+    ("October 2026", "2026年10月"),
+    ("Oct 5–11", "10月5日–11日"),
+    ("This week", "本周"),
+    ("Oct 5", "10月5日"),
+    ("Oct 6", "10月6日"),
+    ("Oct 7", "10月7日"),
+    ("Oct 8", "10月8日"),
+    ("Oct 9", "10月9日"),
+    ("Oct 10", "10月10日"),
+    ("Oct 11", "10月11日"),
+    ("Mon", "周一"),
+    ("Tue", "周二"),
+    ("Wed", "周三"),
+    ("Thu", "周四"),
+    ("Fri", "周五"),
+    ("Sat", "周六"),
+    ("Sun", "周日"),
+];
+
+const DESKTOP: (f32, f32) = (1440.0, 900.0);
+const PHONE: (f32, f32) = (390.0, 844.0);
+const SMALL_PHONE: (f32, f32) = (360.0, 800.0);
+
+/// Every drawer, modal and status screen that the other suites leave out, plus the night, Pixel
+/// and `zh-CN` coverage gaps.
+///
+/// `--shard=K/N` renders every Nth shot starting at K, so the suite can run in parallel processes.
+fn render_overlays(out_dir: &Path, shard: usize, shards: usize) {
+    use Locale::{En, ZhCn};
+    use StyleKind::{Pixel, Soft};
+    type Build = Box<dyn FnOnce() -> GoodMorningAppState>;
+    let base = |style, locale, night, tweak: fn(&mut GoodMorningAppState)| -> Build {
+        Box::new(move || {
+            let mut s = state_overlay_base(style, locale, night);
+            tweak(&mut s);
+            let _ = s.drain_commands();
+            s
+        })
+    };
+    let more_desktop: fn(&mut GoodMorningAppState) = |s| s.open_desktop_more();
+    let activity: fn(&mut GoodMorningAppState) = |s| {
+        fill_activity(s);
+        s.open_activity();
+    };
+    let shots: Vec<(&str, (f32, f32), bool, Build)> = vec![
+        // More drawers and header breakpoints
+        (
+            "more-desktop-840-soft-en",
+            (840.0, 900.0),
+            false,
+            base(Soft, En, false, more_desktop),
+        ),
+        (
+            "more-desktop-840-pixel-zh",
+            (840.0, 900.0),
+            false,
+            base(Pixel, ZhCn, false, more_desktop),
+        ),
+        (
+            "header-760-soft-en",
+            (760.0, 900.0),
+            false,
+            base(Soft, En, false, |_| {}),
+        ),
+        (
+            "header-760-pixel-en",
+            (760.0, 900.0),
+            false,
+            base(Pixel, En, false, |_| {}),
+        ),
+        (
+            "header-1019-soft-en",
+            (1019.0, 900.0),
+            false,
+            base(Soft, En, false, |_| {}),
+        ),
+        (
+            "more-phone-soft-en",
+            PHONE,
+            false,
+            base(Soft, En, false, |s| s.open_phone_more()),
+        ),
+        (
+            "more-phone-360-pixel-zh",
+            SMALL_PHONE,
+            false,
+            base(Pixel, ZhCn, false, |s| {
+                fill_activity(s);
+                set_long_location(s);
+                s.open_phone_more();
+            }),
+        ),
+        // Location picker
+        (
+            "location-phone-360-pixel-en",
+            SMALL_PHONE,
+            false,
+            Box::new(|| state_location_picker(Pixel, En)),
+        ),
+        (
+            "location-phone-soft-zh",
+            PHONE,
+            false,
+            Box::new(|| state_location_picker(Soft, ZhCn)),
+        ),
+        (
+            "location-desktop-soft-en",
+            DESKTOP,
+            false,
+            Box::new(|| state_location_picker(Soft, En)),
+        ),
+        // Sign-in, password and maintenance
+        (
+            "auth-401-desktop",
+            DESKTOP,
+            false,
+            base(Soft, En, false, |s| {
+                s.auth_required = Some(AuthPromptKind::Unauthorized)
+            }),
+        ),
+        (
+            "auth-403-phone-360",
+            SMALL_PHONE,
+            false,
+            base(Soft, En, false, |s| {
+                s.auth_required = Some(AuthPromptKind::PasswordChangeRequired);
+            }),
+        ),
+        (
+            "maintenance-503-desktop-night",
+            DESKTOP,
+            true,
+            base(Soft, En, true, |s| {
+                s.maintenance = Some(MaintenanceOverlay {
+                    message: None,
+                    retry_after: Some(30),
+                });
+            }),
+        ),
+        // Activity and What's new
+        (
+            "activity-desktop-en",
+            DESKTOP,
+            false,
+            base(Soft, En, false, activity),
+        ),
+        (
+            "activity-phone-en",
+            PHONE,
+            false,
+            base(Soft, En, false, activity),
+        ),
+        (
+            "activity-phone-360-pixel-zh",
+            SMALL_PHONE,
+            false,
+            base(Pixel, ZhCn, false, activity),
+        ),
+        (
+            "patch-notes-desktop-en",
+            DESKTOP,
+            false,
+            Box::new(|| state_patch_notes(En)),
+        ),
+        (
+            "patch-notes-phone-zh",
+            PHONE,
+            false,
+            Box::new(|| state_patch_notes(ZhCn)),
+        ),
+        // Briefing states
+        (
+            "briefing-writing-desktop",
+            DESKTOP,
+            true,
+            Box::new(state_waiting_writing),
+        ),
+        (
+            "briefing-queued-phone",
+            PHONE,
+            false,
+            Box::new(|| {
+                state_morning_source(BriefingSource::WaitingRoom {
+                    kind: EditionKind::Gm,
+                    date: "2026-10-13".to_string(),
+                    job: None,
+                    queued_position: Some(2),
+                    queued_depth: Some(3),
+                    can_generate: false,
+                })
+            }),
+        ),
+        (
+            "briefing-error-phone",
+            PHONE,
+            false,
+            Box::new(|| {
+                state_morning_source(BriefingSource::Error {
+                    kind: EditionKind::Gm,
+                    date: Some("2026-10-13".to_string()),
+                    message: "Couldn’t reach GoodMorning. Check your connection and try again."
+                        .to_string(),
+                })
+            }),
+        ),
+        (
+            "briefing-empty-desktop",
+            DESKTOP,
+            false,
+            Box::new(|| {
+                let mut s = state_overlay_base(Soft, En, false);
+                let mut ed = build_cute_morning_en();
+                ed.missing = true;
+                ed.can_regenerate = false;
+                ed.can_generate = true;
+                ed.document = None;
+                ed.sections.clear();
+                ed.greeting.clear();
+                ed.opening.clear();
+                ed.closing.clear();
+                ed.prepared_at = None;
+                ed.prepared_time = None;
+                s.apply_edition(ed);
+                s
+            }),
+        ),
+        (
+            "briefing-offline-phone",
+            PHONE,
+            false,
+            base(Soft, En, false, |s| {
+                let snap: OfflineSnapshotResponse = serde_json::from_str(OFFLINE_JSON).unwrap();
+                s.apply_offline(snap);
+            }),
+        ),
+        (
+            "welcome-phone-zh",
+            PHONE,
+            false,
+            base(Soft, ZhCn, false, |s| s.navigate(AppRoute::Initialize)),
+        ),
+        (
+            "section-picker-phone",
+            PHONE,
+            false,
+            base(Soft, En, false, |s| s.morning.section_picker_open = true),
+        ),
+        // Night, Pixel night and zh-CN coverage
+        (
+            "settings-night-desktop",
+            DESKTOP,
+            true,
+            base(Soft, En, true, |s| s.open_settings()),
+        ),
+        (
+            "pixel-night-desktop",
+            DESKTOP,
+            true,
+            base(Pixel, En, true, |_| {}),
+        ),
+        (
+            "morning-phone-soft-zh",
+            PHONE,
+            false,
+            base(Soft, ZhCn, false, |_| {}),
+        ),
+        (
+            "morning-phone-360-pixel-zh",
+            SMALL_PHONE,
+            false,
+            base(Pixel, ZhCn, false, |_| {}),
+        ),
+        (
+            "schedule-phone-zh",
+            PHONE,
+            false,
+            Box::new(|| state_schedule(ZhCn)),
+        ),
+        (
+            "settings-account-phone-360-pixel-zh",
+            SMALL_PHONE,
+            false,
+            base(Pixel, ZhCn, false, |s| {
+                set_long_location(s);
+                s.open_settings();
+                s.settings.active_tab = SettingsTab::Account;
+            }),
+        ),
+    ];
+    for (i, (name, size, is_night, build)) in shots.into_iter().enumerate() {
+        if i % shards == shard {
+            render_preview(out_dir, &format!("{name}.png"), size, is_night, build);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pixel_icons_only = args.iter().any(|a| a == "--pixel-icons");
@@ -867,6 +1459,17 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-app-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
+
+    if args.iter().any(|a| a == "--overlays") {
+        let (shard, shards) = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--shard="))
+            .and_then(|v| v.split_once('/'))
+            .and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)))
+            .unwrap_or((0, 1));
+        render_overlays(&out_dir, shard, shards);
+        return;
+    }
 
     if settings_tabs_suite {
         render_preview(

@@ -416,7 +416,6 @@ where
         .min_h(0.0)
         .gap(12.0)
         .child(identity_header)
-        .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
         .child(list_body);
 
     cozy_panel_frame("chat-sidebar", t, t.surface, 26.0, 16.0, sidebar_col)
@@ -1008,8 +1007,7 @@ where
                     .py(8.0)
                     .fill(t.surface)
                     .child(header),
-            )
-            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden());
+            );
 
         if chat.help_guide_open {
             mobile_body = mobile_body.child(
@@ -1031,7 +1029,6 @@ where
                     .min_h(0.0)
                     .child(inner_transcript),
             )
-            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
             .child(
                 el().key("chat-phone-composer-wrap")
                     .w_full()
@@ -1079,14 +1076,18 @@ where
         panel_body = panel_body.child(render_help_guide_card(chat, props, lens));
     }
 
-    panel_body = panel_body
-        .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
-        .child(transcript_box)
-        .child(composer);
+    panel_body = panel_body.child(transcript_box).child(composer);
 
-    cozy_panel_frame("chat-main-pane", t, t.chat.chat_paper, 26.0, 20.0, panel_body)
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
+    cozy_panel_frame(
+        "chat-main-pane",
+        t,
+        t.chat.chat_paper,
+        26.0,
+        20.0,
+        panel_body,
+    )
+    .grow(1.0)
+    .min_w(0.0)
+    .h_full()
+    .min_h(0.0)
 }

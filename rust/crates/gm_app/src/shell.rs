@@ -265,6 +265,8 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     // 5. Global HTTP 503 Maintenance overlay
     if let Some(maint) = state.maintenance.as_ref() {
         root = root.child(render_maintenance_overlay(
+            state,
+            assets,
             maint,
             &theme,
             locale,
@@ -276,6 +278,8 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
     // 6. Global HTTP 401/403 Auth required overlay
     if let Some(auth) = state.auth_required {
         root = root.child(render_auth_overlay(
+            state,
+            assets,
             auth,
             &theme,
             locale,
@@ -485,11 +489,10 @@ fn render_top_chrome(
             "A personal secretary just for you",
             "专属你的温暖私人秘书",
         );
-        let wordmark_style = theme.font_wordmark(ui_locale).lh(if theme.is_pixel() {
-            34.0
-        } else {
-            32.0
-        });
+        let wordmark_style =
+            theme
+                .font_wordmark(ui_locale)
+                .lh(if theme.is_pixel() { 34.0 } else { 32.0 });
         let tagline_style = match (theme.style, ui_locale) {
             (StyleKind::Soft, UiLocale::En) => rune::tok::TextStyle::new(13.0, 400.0)
                 .italic()
@@ -805,21 +808,20 @@ fn settings_gear_icon(color: Color, is_pixel: bool) -> El {
         if is_pixel {
             Shape::with_capacity(14)
                 .view_box(16.0, 16.0)
-                // Top / bottom / left / right teeth
-                .rect([6.0, 1.0, 4.0, 2.0], color)
-                .rect([6.0, 13.0, 4.0, 2.0], color)
-                .rect([1.0, 6.0, 2.0, 4.0], color)
-                .rect([13.0, 6.0, 2.0, 4.0], color)
-                // Diagonal teeth
-                .rect([3.0, 3.0, 2.0, 2.0], color)
-                .rect([11.0, 3.0, 2.0, 2.0], color)
-                .rect([3.0, 11.0, 2.0, 2.0], color)
-                .rect([11.0, 11.0, 2.0, 2.0], color)
-                // Gear ring (4 sides around center hole)
-                .rect([5.0, 3.0, 6.0, 2.0], color)
-                .rect([5.0, 11.0, 6.0, 2.0], color)
-                .rect([3.0, 5.0, 2.0, 6.0], color)
-                .rect([11.0, 5.0, 2.0, 6.0], color)
+                // Teeth: four wide ones on the sides, four small ones on the corners
+                .rect([6.0, 0.0, 4.0, 3.0], color)
+                .rect([6.0, 13.0, 4.0, 3.0], color)
+                .rect([0.0, 6.0, 3.0, 4.0], color)
+                .rect([13.0, 6.0, 3.0, 4.0], color)
+                .rect([2.0, 2.0, 2.0, 2.0], color)
+                .rect([12.0, 2.0, 2.0, 2.0], color)
+                .rect([2.0, 12.0, 2.0, 2.0], color)
+                .rect([12.0, 12.0, 2.0, 2.0], color)
+                // Body ring around a 4x4 opening
+                .rect([4.0, 3.0, 8.0, 3.0], color)
+                .rect([4.0, 10.0, 8.0, 3.0], color)
+                .rect([3.0, 4.0, 3.0, 8.0], color)
+                .rect([10.0, 4.0, 3.0, 8.0], color)
         } else {
             Shape::with_capacity(3)
                 .view_box(24.0, 24.0)
@@ -885,11 +887,7 @@ fn render_whats_new_pill(
 ) -> El {
     let label = tr_or(locale, "What's new", "更新日志");
     let has_unseen = state.patch_notes.release_status.has_unseen;
-    let icon_color = if has_unseen {
-        theme.accent
-    } else {
-        theme.muted
-    };
+    let icon_color = if has_unseen { theme.accent } else { theme.ink };
     let mut content = row()
         .items_center()
         .gap(5.0)
@@ -908,7 +906,7 @@ fn render_whats_new_pill(
         "top-whats-new-btn",
         label,
         theme,
-        if is_phone { 40.0 } else { 32.0 },
+        if is_phone { 44.0 } else { 32.0 },
         reduced_motion,
         content,
         |s| s.open_patch_notes(),
@@ -1017,7 +1015,8 @@ fn render_desktop_nav_pills(
 
     let is_scenic = matches!(
         theme.scene,
-        SceneKind::MorningSky
+        SceneKind::WarmDay
+            | SceneKind::MorningSky
             | SceneKind::FirstLight
             | SceneKind::Starry
             | SceneKind::CityLights
@@ -1072,9 +1071,7 @@ fn render_desktop_nav_pills(
                 .fill(theme.key)
                 .radius(999.0)
                 .box_shadow(theme.button_shadow(false)),
-            StyleKind::Pixel => pill
-                .fill(theme.key)
-                .border(theme.pixel_unit, theme.outline),
+            StyleKind::Pixel => pill.fill(theme.key).border(theme.pixel_unit, theme.outline),
         };
         bar = bar.child(framed_pill);
     }
@@ -1084,7 +1081,12 @@ fn render_desktop_nav_pills(
             || (target == AppRoute::Chat && state.route == AppRoute::Initialize);
         let label = nav_label(target, locale);
         let key = nav_key(target);
-        let icon = nav_item_icon(target, state, theme, assets, 20.0);
+        // Between the phone layout and 840pt the bar has room for the labels but not the icons.
+        let icon = if viewport_w >= 840.0 {
+            nav_item_icon(target, state, theme, assets, 20.0)
+        } else {
+            None
+        };
         bar = bar.child(render_desktop_nav_pill(
             key,
             &label,
@@ -1098,8 +1100,8 @@ fn render_desktop_nav_pills(
         ));
     }
     if !show_secondary_in_bar {
-        let more_active = state.desktop_more_open
-            || matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
+        let more_active =
+            state.desktop_more_open || matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
         let more_label = tr_or(locale, "More", "更多");
         let more_ink = if more_active {
             theme.key_ink
@@ -1512,7 +1514,7 @@ fn render_phone_more_drawer(
     let loc_sub = if loc_summary.is_empty() {
         tr_or(locale, "Set city & time zone", "设置城市与时区")
     } else {
-        loc_summary
+        crate::views::wrappable_zone(&loc_summary)
     };
     let active_count = state.activity.total_active();
     let act_sub = if active_count > 0 {
@@ -1668,7 +1670,11 @@ fn render_desktop_more_drawer(
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(label.clone()).font(theme.font_body_strong()).color(theme.ink))
+                    .child(
+                        text(label.clone())
+                            .font(theme.font_body_strong())
+                            .color(theme.ink),
+                    )
                     .child(
                         text(sub)
                             .font(theme.font_caption())
@@ -1697,12 +1703,9 @@ fn render_desktop_more_drawer(
                 .fill(theme.surface)
                 .border(1.0, theme.line)
                 .radius(theme.card_radius.min(14.0)),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                base,
-                theme.surface,
-                theme.outline,
-                theme.pixel_unit,
-            ),
+            StyleKind::Pixel => {
+                attach_flat_notched_frame(base, theme.surface, theme.outline, theme.pixel_unit)
+            }
         };
         styled
             .on_press(move |s: &mut GoodMorningAppState| on_click(s))
@@ -1943,7 +1946,38 @@ fn render_initialize_view(
 // Global Maintenance (503) & Auth Required (401/403) Overlays
 // ---------------------------------------------------------------------------
 
+/// Secretary portrait beside the title of a blocking overlay.
+fn overlay_title_row(
+    state: &GoodMorningAppState,
+    assets: Option<&AssetRegistry>,
+    title: String,
+    theme: &Theme,
+    ui_locale: UiLocale,
+) -> El {
+    let mut r = row().w_full().min_w(0.0).items_center().gap(14.0);
+    if let Some(reg) = assets {
+        r = r.child(
+            PortraitAvatar::new(reg, state.secretary_avatar(), 56.0, theme)
+                .custom_image(state.active_custom_avatar_profile())
+                .ring(theme.line)
+                .build()
+                .shrink_by(0.0),
+        );
+    }
+    r.child(
+        text(title)
+            .font(theme.font_heading(ui_locale, 20.0))
+            .color(theme.ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_maintenance_overlay(
+    state: &GoodMorningAppState,
+    assets: Option<&AssetRegistry>,
     maint: &MaintenanceOverlay,
     theme: &Theme,
     locale: Locale,
@@ -1952,8 +1986,8 @@ fn render_maintenance_overlay(
 ) -> El {
     let title = tr_or(
         locale,
-        "Taking a brief maintenance pause",
-        "系统正在短暂维护",
+        "GoodMorning is taking a short break",
+        "GoodMorning 正在短暂休息",
     );
     let body = maint
         .message
@@ -1968,30 +2002,17 @@ fn render_maintenance_overlay(
             )
         });
 
-    let mut content = col().w_full().gap(12.0).child(
-        row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(
-                Badge::new("HTTP 503", theme, ui_locale)
-                    .tone(BadgeTone::Warning)
-                    .build(),
-            )
-            .child(
-                text(title)
-                    .font(theme.font_heading(ui_locale, 19.0))
-                    .color(theme.ink)
-                    .wrap(),
-            ),
-    );
+    let mut content = col()
+        .w_full()
+        .gap(12.0)
+        .child(overlay_title_row(state, assets, title, theme, ui_locale));
 
     content = content.child(text(body).font(theme.font_body()).color(theme.muted).wrap());
 
     if let Some(secs) = maint.retry_after {
         let retry_str = match locale {
-            Locale::En => format!("Suggested retry in ~{secs}s."),
-            Locale::ZhCn => format!("建议约 {secs} 秒后重试。"),
+            Locale::En => format!("Try again in about {secs} seconds."),
+            Locale::ZhCn => format!("大约 {secs} 秒后再试试。"),
         };
         content = content.child(
             text(retry_str)
@@ -2052,31 +2073,35 @@ fn render_maintenance_overlay(
 }
 
 fn render_auth_overlay(
+    state: &GoodMorningAppState,
+    assets: Option<&AssetRegistry>,
     auth: AuthPromptKind,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
     reduced_motion: bool,
 ) -> El {
-    let (badge, title, detail, cta_lbl, target_route) = match auth {
+    let (title, detail, cta_lbl, target_route) = match auth {
         AuthPromptKind::Unauthorized => (
-            "HTTP 401",
-            tr_or(locale, "Sign in to continue", "请重新登录以继续"),
             tr_or(
                 locale,
-                "Your session has expired. Sign back in to keep reading briefings and chatting with your secretary.",
-                "当前登录状态已过期，请重新登录以继续查看简报和与秘书对话。",
+                "Welcome back! Please sign in",
+                "欢迎回来，请重新登录",
+            ),
+            tr_or(
+                locale,
+                "You were signed out after a while away. Sign in again to pick up where you left off.",
+                "离开了一段时间，登录已过期。重新登录就能接着刚才的继续。",
             ),
             tr_or(locale, "Sign in", "前往登录"),
             "/login",
         ),
         AuthPromptKind::PasswordChangeRequired => (
-            "HTTP 403",
-            tr_or(locale, "Password update required", "请先修改临时密码"),
+            tr_or(locale, "Choose your own password", "设置你自己的密码"),
             tr_or(
                 locale,
-                "Please replace your temporary password before opening your personal secretary workspace.",
-                "在继续使用私人秘书空间前，请先更新你的临时密码。",
+                "You signed in with a temporary password. Change it to one of your own, then your desk is ready.",
+                "你现在用的是临时密码，换成自己的密码后就可以开始使用了。",
             ),
             tr_or(locale, "Change password", "修改密码"),
             "/change-password",
@@ -2093,40 +2118,25 @@ fn render_auth_overlay(
     );
     if auth != AuthPromptKind::Unauthorized {
         actions = actions.child(
-            TactileButton::new(
-                "auth-dismiss-btn",
-                &tr(locale, "Dismiss"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Secondary)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| {
-                s.auth_required = None;
-            }),
+            TactileButton::new("auth-dismiss-btn", &tr(locale, "Dismiss"), theme, ui_locale)
+                .kind(ButtonKind::Secondary)
+                .reduced_motion(reduced_motion)
+                .build(|s: &mut GoodMorningAppState| {
+                    s.auth_required = None;
+                }),
         );
     }
 
     let content = col()
         .w_full()
         .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    Badge::new(badge, theme, ui_locale)
-                        .tone(BadgeTone::Danger)
-                        .build(),
-                )
-                .child(
-                    text(title.clone())
-                        .font(theme.font_heading(ui_locale, 19.0))
-                        .color(theme.ink)
-                        .wrap(),
-                ),
-        )
+        .child(overlay_title_row(
+            state,
+            assets,
+            title.clone(),
+            theme,
+            ui_locale,
+        ))
         .child(
             text(detail)
                 .font(theme.font_body())
@@ -2139,7 +2149,7 @@ fn render_auth_overlay(
         .key("auth-overlay-card")
         .padding(22.0)
         .elevated(true)
-        .accent_bar(theme.danger)
+        .accent_bar(theme.accent)
         .build_with(content)
         .role("alertdialog")
         .label(title)

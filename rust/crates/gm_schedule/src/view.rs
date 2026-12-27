@@ -29,7 +29,7 @@ use rune::{
     spacer, text,
 };
 
-use crate::state::{ScheduleViewState, canonical_task_id, is_weekend_iso, to_ui_locale};
+use crate::state::{ScheduleViewState, canonical_task_id, to_ui_locale};
 
 const PHONE_BREAKPOINT: f32 = 720.0;
 const DAY_SPLIT_BREAKPOINT: f32 = 860.0;
@@ -202,8 +202,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
             ));
         }
         if !sched.unlisted_holidays.is_empty() {
-            page_inner =
-                page_inner.child(build_unlisted_holidays_note(sched, &t, core_locale, tr));
+            page_inner = page_inner.child(build_unlisted_holidays_note(sched, &t, core_locale, tr));
         }
     }
 
@@ -310,15 +309,15 @@ pub fn schedule_view_with_chrome<S: 'static>(
     // Full-bleed scenic canvas behind the scroll pane (omitted when embedded inside `gm_app`'s
     // single continuous backdrop so there is zero horizontal seam under the nav header).
     let l_pane = lens.clone();
-    let mut root = el()
-        .key("schedule-root")
-        .w_full()
-        .h_full()
-        .on_layout_tx(move |s: &mut S, rect, tx| {
-            if !l_pane(s).record_pane_rect(rect, show_quick_chat_pill) {
-                tx.live_only();
-            }
-        });
+    let mut root =
+        el().key("schedule-root")
+            .w_full()
+            .h_full()
+            .on_layout_tx(move |s: &mut S, rect, tx| {
+                if !l_pane(s).record_pane_rect(rect, show_quick_chat_pill) {
+                    tx.live_only();
+                }
+            });
     if state.render_backdrop {
         root = root
             .fill(t.canvas)
@@ -390,7 +389,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
                 }),
             );
 
-        let toast_bottom = if stack_toast_above_pill { 82.0 } else { 16.0 };
+        let toast_bottom = if stack_toast_above_pill { 84.0 } else { 20.0 };
         let toast_pin = el()
             .key("schedule-undo-toast-pin")
             .pin(Some(pad_left), None, Some(pad_right), Some(toast_bottom))
@@ -1071,8 +1070,69 @@ fn build_loading_state(t: &Theme, is_phone: bool) -> El {
 }
 
 // ---------------------------------------------------------------------------
-// Week View — Unified Cozy Warm Cream Sheet (7-col desktop / 2-col tablet / 1-col phone)
+// Week View — one card per day (7-col desktop / 2-col tablet / Today-first phone)
 // ---------------------------------------------------------------------------
+
+/// Gap between day cards.
+const WEEK_GAP: f32 = 10.0;
+
+/// Whether a day has nothing worth its own card.
+fn week_day_is_free(sched: &ScheduleResponse, day: &ScheduleDay) -> bool {
+    day.events.is_empty()
+        && day.tasks.is_empty()
+        && day.holidays.is_empty()
+        && !sched.calendar_error
+        && !day.plan_error.is_error()
+}
+
+/// Share of the desktop row a day gets: Today leads, and busy days outrank free ones.
+fn week_day_weight(sched: &ScheduleResponse, day: &ScheduleDay) -> f32 {
+    if day.is_today {
+        1.65
+    } else if week_day_is_free(sched, day) {
+        1.0
+    } else {
+        1.2
+    }
+}
+
+fn week_day_label(day: &ScheduleDay) -> &str {
+    if day.labels.weekday.is_empty() {
+        &day.date
+    } else {
+        &day.labels.weekday
+    }
+}
+
+/// Bordered card holding one day (or one run of free days).
+fn week_day_card(key: String, is_today: bool, t: &Theme) -> El {
+    let fill = if is_today {
+        t.surface_elevated
+    } else {
+        t.surface
+    };
+    let line = if is_today { t.accent } else { t.line };
+    let base = col().key(key).min_w(0.0);
+    match t.style {
+        StyleKind::Soft => {
+            let card = base
+                .fill(fill)
+                .border(if is_today { 1.5 } else { 1.0 }, line)
+                .radius(16.0);
+            if is_today {
+                card.box_shadow(t.card_shadow())
+            } else {
+                card
+            }
+        }
+        StyleKind::Pixel => attach_flat_notched_frame(
+            base.padding(t.pixel_unit),
+            fill,
+            if is_today { t.accent } else { t.outline },
+            t.pixel_unit,
+        ),
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn build_week_view<S: 'static>(
@@ -1089,53 +1149,19 @@ fn build_week_view<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
-    let hairline = t.line;
-    let hairline_w = if t.is_pixel() { t.pixel_unit } else { 1.0 };
+    let grid = |el: El| el.key("schedule-week-grid").w_full().min_w(0.0);
 
     if viewport_w >= WEEK_GRID_BREAKPOINT {
-        // Desktop (>= 1020pt): ONE unified rounded warm cream calendar sheet with crisp
-        // vertical hairlines and a full-column opaque wash on Today (matching `weekly-schedule.png`).
-        let col_inner_w = (content_inner_w / 7.0 - 20.0).max(96.0);
+        // Desktop (>= 1020pt): seven cards side by side, each ending at its own content.
         let day_count = sched.days.len();
-        let mut sheet_row = row().key("week-sheet-cols").w_full().min_w(0.0);
+        let gaps = WEEK_GAP * day_count.saturating_sub(1) as f32;
+        let total: f32 = sched.days.iter().map(|d| week_day_weight(sched, d)).sum();
+        let unit_w = (content_inner_w - gaps).max(0.0) / total.max(1.0);
+        let mut cols = grid(row()).items_start().gap(WEEK_GAP);
         for (idx, day) in sched.days.iter().enumerate() {
-            let is_last = idx + 1 == day_count;
-            let day_col = build_unified_week_column(
-                state,
-                sched,
-                day,
-                t,
-                core_locale,
-                ui_locale,
-                tr,
-                assets,
-                col_inner_w,
-                !is_last,
-                is_last,
-                show_quick_chat_pill,
-                hairline,
-                hairline_w,
-                reduced_motion,
-                lens.clone(),
-            );
-            sheet_row = sheet_row.child(day_col);
-        }
-        wrap_unified_week_sheet(sheet_row, t)
-    } else if viewport_w >= PHONE_BREAKPOINT {
-        // Tablet (720..1020pt): unified warm cream sheet split into 2-column rows
-        let col_inner_w = (content_inner_w * 0.5 - 32.0).max(160.0);
-        let chunks: Vec<&[ScheduleDay]> = sched.days.chunks(2).collect();
-        let last_chunk_idx = chunks.len().saturating_sub(1);
-        let mut grid_col = col().key("week-sheet-tablet").w_full().min_w(0.0);
-        for (pair_idx, chunk) in chunks.into_iter().enumerate() {
-            let mut pair_row = row()
-                .key(format!("week-pair-{pair_idx}"))
-                .w_full()
-                .min_w(0.0);
-            for (c_idx, day) in chunk.iter().enumerate() {
-                let has_right_sep = c_idx + 1 < chunk.len();
-                let is_corner = pair_idx == last_chunk_idx && c_idx + 1 == chunk.len();
-                let mut cell = build_stacked_week_day_cell(
+            let weight = week_day_weight(sched, day);
+            cols = cols.child(
+                build_week_column(
                     state,
                     sched,
                     day,
@@ -1144,95 +1170,145 @@ fn build_week_view<S: 'static>(
                     ui_locale,
                     tr,
                     assets,
-                    col_inner_w,
-                    is_corner,
+                    (unit_w * weight - 20.0).max(80.0),
+                    idx + 1 == day_count,
                     show_quick_chat_pill,
                     reduced_motion,
                     lens.clone(),
                 )
                 .w(0.0)
-                .grow(1.0)
-                .min_w(0.0);
-                let bottom_w = if pair_idx < last_chunk_idx {
-                    hairline_w
-                } else {
-                    0.0
-                };
-                let right_w = if has_right_sep { hairline_w } else { 0.0 };
-                if bottom_w > 0.0 || right_w > 0.0 {
-                    cell = cell.border_sides([0.0, right_w, bottom_w, 0.0], hairline);
-                }
-                pair_row = pair_row.child(cell);
-            }
-            grid_col = grid_col.child(pair_row);
+                .grow(weight),
+            );
         }
-        wrap_unified_week_sheet(grid_col, t)
-    } else {
-        // Phone (< 720pt): unified cozy warm cream sheet stacked vertically with delicate hairlines
-        let col_inner_w = (content_inner_w - 28.0).max(180.0);
-        let last_idx = sched.days.len().saturating_sub(1);
-        let mut stack = col().key("week-sheet-phone").w_full().min_w(0.0);
-        for (idx, day) in sched.days.iter().enumerate() {
-            let is_last = idx == last_idx;
-            let mut cell = build_stacked_week_day_cell(
-                state,
-                sched,
-                day,
-                t,
-                core_locale,
-                ui_locale,
-                tr,
-                assets,
-                col_inner_w,
-                is_last,
-                show_quick_chat_pill,
-                reduced_motion,
-                lens.clone(),
-            )
-            .w_full();
-            if idx < last_idx {
-                cell = cell.border_sides([0.0, 0.0, hairline_w, 0.0], hairline);
-            }
-            stack = stack.child(cell);
-        }
-        wrap_unified_week_sheet(stack, t)
+        return cols;
     }
-}
 
-/// Wraps the week grid in ONE cohesive warm rounded cream sheet (Soft) or notched 3D pixel sheet
-/// (Pixel), matching `assets/readme/weekly-schedule.png`.
-fn wrap_unified_week_sheet(inner: El, t: &Theme) -> El {
-    let sheet_radius = 22.0;
-    match t.style {
-        StyleKind::Soft => el()
-            .key("schedule-week-grid")
-            .w_full()
-            .min_w(0.0)
-            .fill(t.surface)
-            .border(1.0, t.line)
-            .radius(sheet_radius)
-            .clip_rounded(sheet_radius)
-            .box_shadow(t.card_shadow())
-            .child(inner),
-        StyleKind::Pixel => attach_notched_frame(
-            el().key("schedule-week-grid")
+    let build_cell = |day: &ScheduleDay, inner_w: f32, is_corner: bool, earlier: bool| {
+        build_stacked_week_day_cell(
+            state,
+            sched,
+            day,
+            t,
+            core_locale,
+            ui_locale,
+            tr,
+            assets,
+            inner_w,
+            is_corner,
+            earlier,
+            show_quick_chat_pill,
+            reduced_motion,
+            lens.clone(),
+        )
+    };
+
+    if viewport_w >= PHONE_BREAKPOINT {
+        // Tablet (720..1020pt): two cards per row.
+        let col_inner_w = (content_inner_w * 0.5 - 32.0).max(160.0);
+        let last_date = sched.days.last().map(|d| d.date.as_str());
+        let mut stack = grid(col()).gap(WEEK_GAP);
+        for (pair_idx, chunk) in sched.days.chunks(2).enumerate() {
+            let mut pair_row = row()
+                .key(format!("week-pair-{pair_idx}"))
                 .w_full()
                 .min_w(0.0)
-                .padding(t.pixel_unit * 2.0),
-            t.surface,
-            t.bevel_high,
-            t.bevel_low,
-            t.outline,
-            t.drop_shadow,
-            t.pixel_unit,
-            true,
-        )
-        .child(inner),
+                .gap(WEEK_GAP);
+            for day in chunk {
+                let is_corner = last_date == Some(day.date.as_str());
+                pair_row = pair_row.child(
+                    build_cell(day, col_inner_w, is_corner, false)
+                        .w(0.0)
+                        .grow(1.0),
+                );
+            }
+            stack = stack.child(pair_row);
+        }
+        return stack;
     }
+
+    // Phone (< 720pt): Today first, then the rest of the week, then the days already behind us.
+    // Neighboring free days share one card.
+    let col_inner_w = (content_inner_w - 28.0).max(180.0);
+    let today = sched.days.iter().position(|d| d.is_today).unwrap_or(0);
+    let (earlier, upcoming) = sched.days.split_at(today);
+    let mut runs: Vec<(&[ScheduleDay], bool)> = Vec::new();
+    for (group, is_earlier) in [(upcoming, false), (earlier, true)] {
+        let same_card = |a: &ScheduleDay, b: &ScheduleDay| {
+            let mergeable = |d: &ScheduleDay| !d.is_today && week_day_is_free(sched, d);
+            mergeable(a) && mergeable(b)
+        };
+        runs.extend(group.chunk_by(same_card).map(|run| (run, is_earlier)));
+    }
+    let last_run = runs.len().saturating_sub(1);
+    let mut stack = grid(col()).gap(WEEK_GAP);
+    for (idx, (run, is_earlier)) in runs.into_iter().enumerate() {
+        let is_corner = idx == last_run;
+        let card = match run {
+            [day] if day.is_today || !week_day_is_free(sched, day) => {
+                build_cell(day, col_inner_w, is_corner, is_earlier)
+            }
+            _ => build_week_free_card(
+                run,
+                is_corner,
+                t,
+                core_locale,
+                show_quick_chat_pill,
+                lens.clone(),
+            ),
+        };
+        stack = stack.child(card.w_full());
+    }
+    stack
+}
+
+/// One calm line for a run of days with nothing on them (`Wed–Fri · Nothing planned`).
+fn build_week_free_card<S: 'static>(
+    run: &[ScheduleDay],
+    is_corner: bool,
+    t: &Theme,
+    core_locale: CoreLocale,
+    show_quick_chat_pill: bool,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
+) -> El {
+    let (first, last) = (&run[0], &run[run.len() - 1]);
+    let days = match (run.len(), core_locale) {
+        (1, _) => format!("{} {}", week_day_label(first), first.labels.day)
+            .trim()
+            .to_string(),
+        (_, CoreLocale::En) => format!("{}–{}", week_day_label(first), week_day_label(last)),
+        (_, CoreLocale::ZhCn) => format!("{}至{}", week_day_label(first), week_day_label(last)),
+    };
+    let note = match core_locale {
+        CoreLocale::En => "Nothing planned",
+        CoreLocale::ZhCn => "还没有安排",
+    };
+    let mut line = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(6.0)
+        .px(14.0)
+        .py(12.0)
+        .child(
+            text(format!("{days} · {note}"))
+                .font(t.font_body())
+                .color(t.muted)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        );
+    if is_corner {
+        line = line.on_layout_tx(move |s: &mut S, rect, tx| {
+            if !lens(s).record_corner_rect(rect, show_quick_chat_pill) {
+                tx.live_only();
+            }
+        });
+    }
+    week_day_card(format!("week-free-{}", first.date), false, t).child(line)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_unified_week_column<S: 'static>(
+fn build_week_column<S: 'static>(
     state: &ScheduleViewState,
     sched: &ScheduleResponse,
     day: &ScheduleDay,
@@ -1242,11 +1318,8 @@ fn build_unified_week_column<S: 'static>(
     tr: &Translator,
     assets: Option<&AssetRegistry>,
     col_inner_w: f32,
-    has_right_border: bool,
     is_last: bool,
     show_quick_chat_pill: bool,
-    hairline: Color,
-    hairline_w: f32,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
@@ -1268,12 +1341,11 @@ fn build_unified_week_column<S: 'static>(
     let mut day_header = col()
         .key("day-head")
         .w_full()
-        .min_h(96.0)
         .items_center()
         .px(8.0)
         .pt(12.0)
-        .pb(8.0)
-        .gap(3.0)
+        .pb(4.0)
+        .gap(2.0)
         .child(
             text(weekday_lbl)
                 .font(t.font_eyebrow(ui_locale))
@@ -1306,7 +1378,7 @@ fn build_unified_week_column<S: 'static>(
     }
 
     // PC Week: avoid repeating `Events` / `To-dos` headers 7× on empty columns!
-    // Only render sections that have content (or a single subtle `—` when the whole day is empty).
+    // Only render sections that have content (or a quiet `Free` when the whole day is empty).
     let day_is_empty = day.events.is_empty()
         && day.tasks.is_empty()
         && !sched.calendar_error
@@ -1316,16 +1388,15 @@ fn build_unified_week_column<S: 'static>(
         .key("day-col-content")
         .w_full()
         .min_w(0.0)
-        .child(day_header)
-        .child(el().a11y_hidden().w_full().h(hairline_w).fill(hairline));
+        .child(day_header);
 
     if day_is_empty {
         content_col = content_col.child(
-            el().w_full()
-                .px(10.0)
-                .py(18.0)
-                .center()
-                .child(text("—").font(t.font_body()).color(t.muted.alpha(0.5))),
+            el().w_full().px(10.0).pt(4.0).pb(16.0).center().child(
+                text(ui_locale.pick("Free", "空闲"))
+                    .font(t.font_caption())
+                    .color(t.muted),
+            ),
         );
     } else {
         if !day.events.is_empty() || sched.calendar_error {
@@ -1368,38 +1439,13 @@ fn build_unified_week_column<S: 'static>(
         });
     }
 
-    let mut column = col()
-        .key(card_key)
-        .w(0.0)
-        .grow(1.0)
-        .min_w(0.0)
+    week_day_card(card_key, day.is_today, t)
         .label(if day.labels.full.is_empty() {
             day.date.clone()
         } else {
             day.labels.full.clone()
         })
-        .fill(if day.is_today {
-            t.wash
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(content_col);
-
-    if day.is_today {
-        column = column.child(
-            el().key("today-top-bar")
-                .a11y_hidden()
-                .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                .h(3.0)
-                .fill(t.accent),
-        );
-    }
-
-    if has_right_border {
-        column = column.border_sides([0.0, hairline_w, 0.0, 0.0], hairline);
-    }
-
-    column
+        .child(content_col)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1414,12 +1460,12 @@ fn build_stacked_week_day_cell<S: 'static>(
     assets: Option<&AssetRegistry>,
     col_inner_w: f32,
     is_corner: bool,
+    earlier: bool,
     show_quick_chat_pill: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
     let card_key = format!("week-day-{}", day.date);
-    let is_weekend = is_weekend_iso(&day.date);
     let weekday_lbl = if day.labels.weekday.is_empty() {
         day.date.as_str()
     } else {
@@ -1431,19 +1477,7 @@ fn build_stacked_week_day_cell<S: 'static>(
         day.labels.day.as_str()
     };
 
-    let day_is_empty = day.events.is_empty()
-        && day.tasks.is_empty()
-        && day.holidays.is_empty()
-        && !sched.calendar_error
-        && !day.plan_error.is_error();
-
-    let cell_fill = if day.is_today {
-        t.wash
-    } else if is_weekend {
-        t.field.alpha(0.45)
-    } else {
-        Color::TRANSPARENT
-    };
+    let day_is_empty = week_day_is_free(sched, day);
 
     // Collapse completely empty days on phone to a slim 1-line row!
     if day_is_empty {
@@ -1467,13 +1501,13 @@ fn build_stacked_week_day_cell<S: 'static>(
                 .color(if day.is_today { t.accent } else { t.muted }),
             )
             .child(spacer())
-            .child(text("—").font(t.font_caption()).color(t.muted.alpha(0.55)));
-        let mut cell = col()
-            .key(card_key)
-            .min_w(0.0)
-            .px(14.0)
-            .py(9.0)
-            .fill(cell_fill)
+            .child(
+                text(ui_locale.pick("Free", "空闲"))
+                    .font(t.font_caption())
+                    .color(t.muted),
+            );
+        let slim_line = el().w_full().px(14.0).py(11.0).child(slim_line);
+        let mut cell = week_day_card(card_key, day.is_today, t)
             .label(if day.labels.full.is_empty() {
                 day.date.clone()
             } else {
@@ -1495,6 +1529,8 @@ fn build_stacked_week_day_cell<S: 'static>(
     let day_num_box = build_week_day_number(day_num_lbl, day.is_today, false, t, ui_locale);
     let label_line = if day.is_today {
         format!("{weekday_lbl} · {}", tr.t(core_locale, "Today"))
+    } else if earlier {
+        format!("{weekday_lbl} · {}", ui_locale.pick("Earlier", "本周早前"))
     } else {
         weekday_lbl.to_string()
     };
@@ -1523,7 +1559,12 @@ fn build_stacked_week_day_cell<S: 'static>(
         head_col = head_col.child(hol_wrap);
     }
 
-    let mut content_col = col().key("day-col-content").w_full().min_w(0.0).gap(8.0).child(head_col);
+    let mut content_col = col()
+        .key("day-col-content")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(head_col);
 
     // Omit empty Events/To-dos blocks and drop "Events"/"To-dos" subheaders on phone!
     if !day.events.is_empty() || sched.calendar_error {
@@ -1565,30 +1606,19 @@ fn build_stacked_week_day_cell<S: 'static>(
         });
     }
 
-    let mut cell = col()
-        .key(card_key)
-        .min_w(0.0)
-        .px(14.0)
-        .py(11.0)
-        .fill(cell_fill)
+    week_day_card(card_key, day.is_today, t)
         .label(if day.labels.full.is_empty() {
             day.date.clone()
         } else {
             day.labels.full.clone()
         })
-        .child(content_col);
-
-    if day.is_today {
-        cell = cell.child(
-            el().key("today-top-bar")
-                .a11y_hidden()
-                .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                .h(3.0)
-                .fill(t.accent),
-        );
-    }
-
-    cell
+        .child(
+            el().w_full()
+                .min_w(0.0)
+                .px(14.0)
+                .py(12.0)
+                .child(content_col),
+        )
 }
 
 fn build_week_day_number(
@@ -1840,11 +1870,7 @@ fn build_week_event_card<S: 'static>(
         .child(
             text(time_str)
                 .font(t.font_caption())
-                .color(if ev.tbc || is_past {
-                    t.muted
-                } else {
-                    t.accent
-                })
+                .color(if ev.tbc || is_past { t.muted } else { t.accent })
                 .wrap(),
         )
         .child(
@@ -2274,12 +2300,7 @@ fn build_day_events_panel<S: 'static>(
     .build()
     .key("day-events-head");
 
-    let mut content = col()
-        .w_full()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(12.0)
-        .child(header);
+    let mut content = col().w_full().grow(1.0).min_w(0.0).gap(12.0).child(header);
 
     // 1. Top chips strip: holidays, all-day events, and deadline markers (all wrapping-safe!)
     let all_day_events: Vec<&ScheduleEvent> = day.events.iter().filter(|e| e.all_day).collect();
@@ -2384,7 +2405,7 @@ fn build_day_events_panel<S: 'static>(
 
         for ev in &timed_events {
             if !now_placed && ev.state == "next" {
-                list = list.child(build_now_divider(state, t, core_locale, ui_locale, tr));
+                list = list.child(build_now_divider(state, t, core_locale, tr));
                 now_placed = true;
             }
             if fold_past_on_phone && ev.state == "past" && !state.earlier_events_open {
@@ -2406,7 +2427,7 @@ fn build_day_events_panel<S: 'static>(
         }
 
         if !now_placed {
-            list = list.child(build_now_divider(state, t, core_locale, ui_locale, tr));
+            list = list.child(build_now_divider(state, t, core_locale, tr));
         }
 
         content = content.child(list);
@@ -2420,16 +2441,9 @@ fn build_day_events_panel<S: 'static>(
             .pt(if timed_events.is_empty() { 0.0 } else { 4.0 })
             .gap(8.0)
             .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(8.0)
-                    .child(
-                        text(tr.t(core_locale, "To be scheduled"))
-                            .font(t.font_eyebrow(ui_locale))
-                            .color(t.muted),
-                    )
-                    .child(el().a11y_hidden().grow(1.0).h(1.0).fill(t.line)),
+                text(tr.t(core_locale, "To be scheduled"))
+                    .font(t.font_eyebrow(ui_locale))
+                    .color(t.muted),
             );
 
         for ev in &tbc_events {
@@ -2461,7 +2475,6 @@ fn build_now_divider(
     state: &ScheduleViewState,
     t: &Theme,
     core_locale: CoreLocale,
-    ui_locale: UiLocale,
     tr: &Translator,
 ) -> El {
     let label = if state.clock_display.is_empty() {
@@ -2486,7 +2499,7 @@ fn build_now_divider(
         .gap(8.0)
         .py(3.0)
         .child(dot)
-        .child(text(label).font(t.font_badge(ui_locale)).color(t.accent))
+        .child(text(label).font(t.font_meta()).color(t.accent))
         .child(el().a11y_hidden().grow(1.0).h(2.0).fill(t.accent))
 }
 
@@ -2930,18 +2943,11 @@ fn build_day_tasks_panel<S: 'static>(
                 );
             } else {
                 rows_col = rows_col.child(
-                    row()
-                        .key("day-done-divider")
-                        .w_full()
-                        .items_center()
-                        .gap(8.0)
-                        .pt(4.0)
-                        .child(
-                            text(done_head_lbl)
-                                .font(t.font_eyebrow(ui_locale))
-                                .color(t.muted),
-                        )
-                        .child(el().a11y_hidden().grow(1.0).h(1.0).fill(t.line)),
+                    el().key("day-done-heading").w_full().pt(4.0).child(
+                        text(done_head_lbl)
+                            .font(t.font_eyebrow(ui_locale))
+                            .color(t.muted),
+                    ),
                 );
             }
 
@@ -2979,7 +2985,12 @@ fn build_day_tasks_panel<S: 'static>(
         });
     }
 
-    let mut content = col().w_full().grow(1.0).min_w(0.0).gap(12.0).child(body_inner);
+    let mut content = col()
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(12.0)
+        .child(body_inner);
     if let Some(note) = bottom_note {
         content = content.child(spacer()).child(note);
     } else if !is_narrow {
@@ -3140,16 +3151,22 @@ fn build_day_task_row<S: 'static>(
         .child(text_col);
 
     let min_h = if is_narrow { 48.0 } else { 44.0 };
-    // Two-surface rule: borderless hairline-divided row inside the Day Tasks outer card!
-    let mut row_el = el()
-        .key(row_key)
-        .w_full()
-        .min_w(0.0)
-        .min_h(min_h)
-        .px(6.0)
-        .py(8.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(inner);
+    let base = el().key(row_key).w_full().min_w(0.0).min_h(min_h);
+    let mut row_el = match t.style {
+        StyleKind::Soft => base
+            .px(12.0)
+            .py(9.0)
+            .fill(t.surface_elevated)
+            .border(1.0, t.line)
+            .radius(12.0),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            base.px(12.0 + t.pixel_unit).py(9.0 + t.pixel_unit),
+            t.surface_elevated,
+            t.line,
+            t.pixel_unit,
+        ),
+    }
+    .child(inner);
 
     if reduced_motion {
         row_el = row_el.instant_changes();

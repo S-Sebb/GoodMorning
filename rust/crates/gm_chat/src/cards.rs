@@ -275,8 +275,14 @@ where
     let form_clone = form.clone();
     let chat_id_owned = detail_chat_id.to_owned();
     let req_id_owned = req_id.to_owned();
+    // A pending permission request blocks the turn, so its card keeps the only primary button.
+    let after_permission = chat.has_pending_permission();
     let submit_btn = TactileButton::new(&submit_key, &submit_label, t, l)
-        .kind(ButtonKind::Primary)
+        .kind(if after_permission {
+            ButtonKind::Secondary
+        } else {
+            ButtonKind::Primary
+        })
         .enabled(!draft.submitting && !has_unsupported)
         .reduced_motion(props.reduced_motion)
         .build(move |s: &mut S| {
@@ -304,14 +310,24 @@ where
             }
         });
 
-    body = body.child(
-        row()
-            .key("q-footer")
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(submit_btn),
-    );
+    let mut footer = row()
+        .key("q-footer")
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(10.0)
+        .child(submit_btn);
+    if after_permission {
+        footer = footer.child(
+            text(l.pick("Answer the permission request first", "请先处理权限确认"))
+                .font(t.font_caption())
+                .color(t.muted)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        );
+    }
+    body = body.child(footer);
 
     speech_bubble_frame(
         &format!("{prefix}-q-{req_id}"),

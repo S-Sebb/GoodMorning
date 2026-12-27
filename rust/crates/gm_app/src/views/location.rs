@@ -42,7 +42,7 @@ pub fn location_modal(
         text(if current_summary.is_empty() {
             tr_or(locale, "No city saved yet", "尚未设置所在城市")
         } else {
-            current_summary
+            super::wrappable_zone(&current_summary)
         })
         .font(theme.font_body_strong())
         .color(theme.ink)
@@ -147,7 +147,7 @@ pub fn location_modal(
 
     // Search results list (selectable rows with checkmark + UTC offset)
     if state.location.results_match_query() {
-        let mut results_col = col().key("location-results-list").w_full();
+        let mut results_col = col().key("location-results-list").w_full().gap(4.0);
         for (idx, cand) in state.location.results.iter().enumerate() {
             let selected = state.location.selected_index == Some(idx);
             let name = if !cand.label.is_empty() {
@@ -177,7 +177,7 @@ pub fn location_modal(
                             .wrap(),
                     )
                     .child(
-                        text(meta)
+                        text(super::wrappable_zone(&meta))
                             .font(theme.font_caption())
                             .color(theme.muted)
                             .wrap(),

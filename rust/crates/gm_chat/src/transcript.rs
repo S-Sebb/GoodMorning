@@ -843,8 +843,10 @@ where
                     .pixels_fit(custom.pixels(), SurfaceFit::Fill)
                     .image_filter(filter),
             )
-    } else if cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets")))
-        && (!props.avatar_ready || !chat.list_loaded)
+    } else if cfg!(all(
+        target_arch = "wasm32",
+        not(feature = "embedded-assets")
+    )) && (!props.avatar_ready || !chat.list_loaded)
     {
         // Hold the exact same-size placeholder box until bootstrap & chats confirm the active
         // avatar and empty state (zero layout shift and zero F1 flash/fetch).
@@ -872,8 +874,10 @@ where
                 SurfaceFit::Fill,
             ))
     } else if let Some(reg) = props.assets
-        && (cfg!(all(target_arch = "wasm32", not(feature = "embedded-assets")))
-            || variant == DeskVariant::Default)
+        && (cfg!(all(
+            target_arch = "wasm32",
+            not(feature = "embedded-assets")
+        )) || variant == DeskVariant::Default)
         && let Some(desk_el) = reg.desk_scene_el(
             variant,
             t.is_night,
@@ -1095,7 +1099,8 @@ where
         match part {
             ChatMessagePart::MarkdownText(src) => {
                 if is_user {
-                    content = content.child(text(*src).font(t.font_body()).color(user_plain_ink).wrap());
+                    content =
+                        content.child(text(*src).font(t.font_body()).color(user_plain_ink).wrap());
                 } else {
                     let emit_link = emit.clone();
                     let md_key = format!("{prefix}-md-{}-{p_idx}", msg.id);
@@ -1714,6 +1719,8 @@ fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Optio
                     ),
             ))
         }
+        // The composer already names a pending permission request.
+        ChatTurnStatus::Waiting { .. } if chat.has_pending_permission() => None,
         ChatTurnStatus::Waiting { label } => {
             let status_text = label
                 .as_deref()

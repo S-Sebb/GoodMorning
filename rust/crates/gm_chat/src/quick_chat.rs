@@ -386,10 +386,8 @@ where
     } else {
         0.0
     };
-    let composer_h = (if is_phone { 62.0 } else { 58.0 })
-        + attachments_h
-        + upload_hint_h
-        + error_banner_h;
+    let composer_h =
+        (if is_phone { 62.0 } else { 58.0 }) + attachments_h + upload_hint_h + error_banner_h;
     let chrome_overhead = outer_pad * 2.0 + panel_pad * 2.0 + header_h + composer_h + 44.0;
     let transcript_max_h = (vh - chrome_overhead).clamp(56.0, 380.0);
 
@@ -490,7 +488,6 @@ where
         .mount_whole()
         .instant_changes()
         .child(header)
-        .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
         .child(transcript_well)
         .child(composer_bar(
             chat,

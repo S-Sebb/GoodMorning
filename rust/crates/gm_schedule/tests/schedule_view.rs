@@ -100,9 +100,16 @@ fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_o
         assert!(harness.presented("schedule-warnings-banner").is_some());
         assert!(harness.presented("schedule-unlisted-holidays").is_some());
 
+        // Phones fold runs of free days into one card; every day with something on it keeps its own.
+        let is_phone = size.0 < 720.0;
         let day_keys: Vec<String> = week
             .days
             .iter()
+            .filter(|d| {
+                !is_phone
+                    || d.is_today
+                    || !(d.events.is_empty() && d.tasks.is_empty() && d.holidays.is_empty())
+            })
             .map(|d| format!("week-day-{}", d.date))
             .collect();
         let day_key_refs: Vec<&str> = day_keys.iter().map(String::as_str).collect();
@@ -722,9 +729,13 @@ fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masth
         source: "custom".to_string(),
         timezone: "Europe/London".to_string(),
     };
-    week.days[1]
-        .events
-        .push(sample_ev("e1", "Team check-in", "09:30", "Studio 2", "next"));
+    week.days[1].events.push(sample_ev(
+        "e1",
+        "Team check-in",
+        "09:30",
+        "Studio 2",
+        "next",
+    ));
     week.days[2]
         .events
         .push(sample_ev("e2", "Design review", "14:00", "Library", "next"));
@@ -734,9 +745,13 @@ fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masth
     week.days[3]
         .events
         .push(sample_ev("e4", "Dentist", "10:00", "Clinic", "past"));
-    week.days[4]
-        .events
-        .push(sample_ev("e5", "Tea with Sam", "15:00", "Garden café", "next"));
+    week.days[4].events.push(sample_ev(
+        "e5",
+        "Tea with Sam",
+        "15:00",
+        "Garden café",
+        "next",
+    ));
     let sample_task = |id: &str, title: &str, done: bool| gm_core::schedule::ScheduleTask {
         id: id.to_string(),
         task_id: Some(id.to_string()),
@@ -795,7 +810,10 @@ fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masth
 
     let harness = make_harness_with_assets(state, (1280.0, 720.0), 1.25, false, false);
 
-    let vp = harness.presented("schedule-scroll").expect("scroll viewport").0;
+    let vp = harness
+        .presented("schedule-scroll")
+        .expect("scroll viewport")
+        .0;
     let content = harness
         .presented("schedule-page-content")
         .expect("page content")
@@ -837,7 +855,10 @@ fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masth
     );
 
     // Sheet left/right edges match masthead padding (48pt at >= 1200pt).
-    let sheet = harness.presented("schedule-week-grid").expect("week sheet").0;
+    let sheet = harness
+        .presented("schedule-week-grid")
+        .expect("week sheet")
+        .0;
     assert!(
         (sheet[0] - 48.0).abs() <= 1.0,
         "expected left sheet edge at 48pt, got {}",
@@ -910,7 +931,10 @@ fn busy_week_scrolls_and_reserves_quick_chat_clearance() {
         "overflowing busy week must enable bottom clearance"
     );
 
-    let vp = harness.presented("schedule-scroll").expect("scroll viewport").0;
+    let vp = harness
+        .presented("schedule-scroll")
+        .expect("scroll viewport")
+        .0;
     let content = harness
         .presented("schedule-page-content")
         .expect("page content")
@@ -950,7 +974,10 @@ fn day_view_panels_end_level_in_soft_and_pixel() {
             Appearance::new(style, DayScheme::MorningSky, NightScheme::Starry),
         );
         let harness = make_harness(state, (1280.0, 720.0), false, true);
-        let events_rect = harness.presented("day-events-panel").expect("events panel").0;
+        let events_rect = harness
+            .presented("day-events-panel")
+            .expect("events panel")
+            .0;
         let tasks_rect = harness.presented("day-tasks-panel").expect("tasks panel").0;
         let events_bottom = events_rect[1] + events_rect[3];
         let tasks_bottom = tasks_rect[1] + tasks_rect[3];

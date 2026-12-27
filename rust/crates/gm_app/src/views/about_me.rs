@@ -261,7 +261,7 @@ fn render_greeting_hero(
         theme,
         10.0,
         text(heading)
-            .font(theme.font_display(ui_locale, if is_wide { 26.0 } else { 21.0 }))
+            .font(theme.font_display(ui_locale, if is_wide { 26.0 } else { 20.0 }))
             .color(theme.ink)
             .wrap(),
     );
@@ -303,13 +303,8 @@ fn render_greeting_hero(
             .child(heading_el)
             .child(speech_row)
     } else {
-        // Phone (`< 840pt`): drop duplicate page heading; show compact Aria portrait + tailed speech bubble.
-        let mut speech_row = row()
-            .key("about-me-hero")
-            .w_full()
-            .min_w(0.0)
-            .items_start()
-            .gap(10.0);
+        // Phone (`< 840pt`): compact page heading above the portrait and tailed speech bubble.
+        let mut speech_row = row().w_full().min_w(0.0).items_start().gap(10.0);
         if let Some(reg) = assets {
             speech_row = speech_row.child(
                 PortraitAvatar::new(reg, state.secretary_avatar(), 44.0, theme)
@@ -318,7 +313,7 @@ fn render_greeting_hero(
                     .build(),
             );
         }
-        speech_row.child(
+        speech_row = speech_row.child(
             SpeechBubbleCard::new(theme)
                 .key("about-me-greeting-bubble")
                 .tail_side(SpeechTailSide::Left)
@@ -334,7 +329,14 @@ fn render_greeting_hero(
                 )
                 .grow(1.0)
                 .min_w(0.0),
-        )
+        );
+        col()
+            .key("about-me-hero")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .child(heading_el)
+            .child(speech_row)
     }
 }
 
@@ -358,7 +360,9 @@ fn format_friendly_birthday(raw: &str, label: &str, locale: Locale) -> String {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             4 | 6 | 9 | 11 => 30,
             2 => match year {
-                Some(y) if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) => {
+                Some(y)
+                    if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) =>
+                {
                     29
                 }
                 Some(_) => 28,
@@ -484,7 +488,7 @@ fn render_profile_card(
     type ProfileGroup<'a> = (String, Vec<(&'a str, String, String, bool)>);
     let groups: Vec<ProfileGroup<'_>> = vec![
         (
-            tr_or(locale, "YOU", "关于你"),
+            tr_or(locale, "About you", "关于你"),
             vec![
                 (
                     "user_name",
@@ -513,7 +517,7 @@ fn render_profile_card(
             ],
         ),
         (
-            tr_or(locale, "YOUR DAYS", "日常作息"),
+            tr_or(locale, "Your days", "日常作息"),
             vec![
                 (
                     "work_days",
@@ -536,7 +540,7 @@ fn render_profile_card(
             ],
         ),
         (
-            tr_or(locale, "WORK", "工作"),
+            tr_or(locale, "Work", "工作"),
             vec![
                 (
                     "occupations",
@@ -673,7 +677,12 @@ fn render_editable_field_row(
         .key(format!("about-row-{field_id}"))
         .w_full()
         .min_w(0.0)
-        .padding(16.0)
+        .px(16.0)
+        .py(match (is_editing || multiline, is_desktop) {
+            (true, _) => 14.0,
+            (false, true) => 7.0,
+            (false, false) => 6.0,
+        })
         .gap(8.0)
         .fill(if is_editing { theme.wash } else { theme.field })
         .border(
@@ -818,15 +827,31 @@ fn render_editable_field_row(
     } else {
         let is_location = field_id == "location" || field_id == "city" || field_id == "timezone";
         let interactive = editable || is_location;
-        let display_str = if display_value.trim().is_empty() {
-            tr_or(locale, "Not set", "未设置")
-        } else {
+        let is_empty = display_value.trim().is_empty();
+        let secretary = data.profile.secretary_name.trim();
+        let display_str = if !is_empty {
             display_value.to_string()
-        };
-        let val_color = if display_value.trim().is_empty() {
-            theme.muted
+        } else if !interactive {
+            tr_or(locale, "Not set", "未设置")
+        } else if is_location || secretary.is_empty() {
+            tr_or(locale, "Tap to add", "点这里添加")
         } else {
-            theme.ink
+            match locale {
+                Locale::En => format!("Tell {secretary}…"),
+                Locale::ZhCn => format!("告诉{secretary}…"),
+            }
+        };
+        let val_color = match (is_empty, interactive) {
+            (false, _) => theme.ink,
+            (true, true) => theme.accent_badge_ink,
+            (true, false) => theme.muted,
+        };
+        // Phones put the time zone under the city so a long one stays readable.
+        let (display_str, sub_line) = match display_str.split_once(" · ") {
+            Some((city, zone)) if is_location && !is_desktop => {
+                (city.to_string(), Some(zone.to_string()))
+            }
+            _ => (display_str, None),
         };
 
         let trailing_cue = if interactive {
@@ -862,6 +887,20 @@ fn render_editable_field_row(
             )
         } else {
             // Compact label-left / value-right row (`Location   London, GB ›`)
+            let mut value_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
+                text(display_str)
+                    .font(theme.font_body())
+                    .color(val_color)
+                    .wrap(),
+            );
+            if let Some(zone) = sub_line {
+                value_col = value_col.child(
+                    text(super::wrappable_zone(&zone))
+                        .font(theme.font_caption())
+                        .color(theme.muted)
+                        .wrap(),
+                );
+            }
             let mut r = row()
                 .w_full()
                 .min_w(0.0)
@@ -871,18 +910,12 @@ fn render_editable_field_row(
                     text(label)
                         .font(theme.font_body())
                         .color(theme.muted)
-                        .min_w(if is_desktop { 140.0 } else { 96.0 }),
+                        .min_w(if is_desktop { 140.0 } else { 96.0 })
+                        .shrink_by(0.0),
                 )
-                .child(
-                    el().grow(1.0).min_w(0.0).child(
-                        text(display_str)
-                            .font(theme.font_body())
-                            .color(val_color)
-                            .wrap(),
-                    ),
-                );
+                .child(value_col);
             if let Some(cue) = trailing_cue {
-                r = r.child(cue);
+                r = r.child(cue.shrink_by(0.0));
             }
             r
         };
@@ -900,7 +933,7 @@ fn render_editable_field_row(
                 .focusable(true)
                 .w_full()
                 .min_w(0.0)
-                .min_h(if is_desktop { 34.0 } else { 42.0 })
+                .min_h(if is_desktop { 36.0 } else { 44.0 })
                 .hit()
                 .cursor(Cursor::Pointer)
                 .hover_brightness(1.03)
@@ -937,7 +970,7 @@ fn render_editable_field_row(
                 .focusable(true)
                 .w_full()
                 .min_w(0.0)
-                .min_h(if is_desktop { 34.0 } else { 42.0 })
+                .min_h(if is_desktop { 36.0 } else { 44.0 })
                 .hit()
                 .cursor(Cursor::Pointer)
                 .hover_brightness(1.03)
@@ -1099,7 +1132,7 @@ fn render_memory_card(
     if !data.memory.projects.is_empty() {
         let mut proj_col = col().w_full().min_w(0.0).gap(10.0).child(
             el().pt(4.0).pb(2.0).child(
-                text(tr_or(locale, "ACTIVE PROJECTS", "进行中的项目"))
+                text(tr_or(locale, "Active projects", "进行中的项目"))
                     .font(theme.font_eyebrow(ui_locale))
                     .color(theme.muted),
             ),
