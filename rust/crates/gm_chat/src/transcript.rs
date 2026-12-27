@@ -241,6 +241,100 @@ pub(crate) fn speech_bubble_frame(key: &str, style: SpeechBubbleStyle, t: &Theme
     }
 }
 
+/// Renders a tailless continuation secretary bubble used for consecutive messages in a
+/// secretary run so the avatar & tail only appear on the first bubble.
+fn speech_bubble_grouped_frame(key: &str, style: SpeechBubbleStyle, t: &Theme, body: El) -> El {
+    let fill = style.fill;
+    let border = style.border;
+    let bw = style.border_width.max(1.0);
+
+    match t.style {
+        StyleKind::Soft => {
+            let corners = if style.compact {
+                [12.0, 16.0, 16.0, 12.0]
+            } else {
+                [14.0, 18.0, 18.0, 14.0]
+            };
+            let mut body_card = el()
+                .key(key)
+                .min_w(0.0)
+                .padding(style.padding)
+                .fill(fill)
+                .border(bw, border)
+                .corners(corners)
+                .child(body);
+            if style.fill_width {
+                body_card = body_card.w_full();
+            }
+            body_card
+        }
+        StyleKind::Pixel => {
+            let px = t.pixel_unit.max(1.0);
+            let mut body_base = el().key(key).min_w(0.0).padding(style.padding + px);
+            if style.fill_width {
+                body_base = body_base.w_full();
+            }
+            attach_notched_frame(
+                body_base,
+                fill,
+                t.bevel_high,
+                t.bevel_low,
+                t.outline,
+                t.drop_shadow,
+                px,
+                false,
+            )
+            .child(body)
+        }
+    }
+}
+
+/// Aligns a grouped continuation secretary bubble directly beneath the first bubble's body
+/// (without repeating the portrait avatar or left speech-bubble tail).
+fn secretary_speech_row_grouped(
+    props: TranscriptProps<'_>,
+    row_key: String,
+    max_w: f32,
+    fill_width: bool,
+    bubble: El,
+) -> El {
+    let t = props.theme;
+    let avatar_sz = if props.compact { 34.0 } else { 40.0 };
+    let tail_w = match t.style {
+        StyleKind::Soft => {
+            if props.compact {
+                7.0
+            } else {
+                8.0
+            }
+        }
+        StyleKind::Pixel => {
+            let steps: f32 = if props.compact { 3.0 } else { 4.0 };
+            steps * t.pixel_unit.max(1.0)
+        }
+    };
+    let gap = if t.is_pixel() {
+        2.0 * t.pixel_unit.max(1.0)
+    } else if props.compact {
+        2.0
+    } else {
+        3.0
+    };
+    let mut bubble_slot = el().min_w(0.0).max_w(max_w).child(bubble);
+    if fill_width {
+        bubble_slot = bubble_slot.grow(1.0);
+    } else {
+        bubble_slot = bubble_slot.shrink();
+    }
+    row()
+        .key(row_key)
+        .w_full()
+        .min_w(0.0)
+        .gap(gap)
+        .child(el().a11y_hidden().w(avatar_sz + tail_w))
+        .child(bubble_slot)
+}
+
 /// Pairs the secretary's smiling portrait avatar on the left with a speech-bubble message or
 /// interactive card so the bubble's left-pointing tail emerges directly from the avatar.
 fn secretary_speech_row(
@@ -394,10 +488,9 @@ where
         .key(format!("{prefix}-transcript-feed"))
         .w_full()
         .min_w(0.0)
-        .pl(pad)
-        .pr(pad + 8.0)
+        .px(pad)
         .py(pad)
-        .gap(if props.compact { 10.0 } else { 14.0 });
+        .gap(if props.compact { 10.0 } else { 12.0 });
 
     // 1. Top "Load older messages" button stepping `limit` up to MAX_CHAT_LIMIT
     if chat.has_more
@@ -470,18 +563,23 @@ where
             assets: props.assets,
         };
 
-        // 3. Messages
+        // 3. Messages (group consecutive secretary bubbles under one avatar & tail)
+        let mut prev_was_secretary = false;
         for msg in messages {
+            let is_user = msg.role == ChatRole::User;
+            let grouped = !is_user && prev_was_secretary;
             feed = feed.child(render_message_row(
                 chat,
                 detail_chat_id,
                 conversation_finished,
                 msg,
+                grouped,
                 props,
                 card_props,
                 lens.clone(),
                 emit.clone(),
             ));
+            prev_was_secretary = !is_user;
         }
 
         // 4. Collapsible / compact tool & activity status pills
@@ -550,7 +648,9 @@ where
     }
 
     let scroll_key = format!("{prefix}-transcript-scroll");
-    let mut pane = ThemedScrollPane::new(&scroll_key, t).stick_bottom(true);
+    let mut pane = ThemedScrollPane::new(&scroll_key, t)
+        .stick_bottom(true)
+        .show_scrollbar(!props.compact);
     if let Some(mh) = props.max_h {
         pane = pane.max_h(mh);
     }
@@ -796,6 +896,7 @@ fn render_message_row<S, L, E>(
     detail_chat_id: &str,
     conversation_finished: bool,
     msg: &ChatMessage,
+    grouped_secretary: bool,
     props: TranscriptProps<'_>,
     card_props: CardProps<'_>,
     lens: L,
@@ -814,8 +915,9 @@ where
 
     // Standalone setting card or action receipt message (`[data-special="action"]` in chat.css)
     if let [ChatMessagePart::ActionChip { receipt, title }] = parts.as_slice() {
-        let card = if receipt.target == "setting" {
-            setting_claim_card(
+        let max_w = if props.compact { 330.0 } else { 460.0 };
+        if receipt.target == "setting" {
+            let card = setting_claim_card(
                 chat,
                 detail_chat_id,
                 receipt,
@@ -825,31 +927,56 @@ where
                 card_props,
                 lens,
                 emit,
+            );
+            return secretary_speech_row(
+                chat,
+                props,
+                format!("{prefix}-msg-{}", msg.id),
+                max_w,
+                true,
+                card,
+            );
+        }
+        let special = action_receipt_special_color(receipt, t);
+        let style = SpeechBubbleStyle {
+            fill: special_card_bg(t, special),
+            border: special_card_border(t, special),
+            border_width: 1.0,
+            padding: if props.compact { 10.0 } else { 12.0 },
+            compact: props.compact,
+            fill_width: true,
+        };
+        let receipt_body = render_action_receipt(receipt, title, props.assets, t, l);
+        return if grouped_secretary {
+            let card = speech_bubble_grouped_frame(
+                &format!("{prefix}-action-{}", msg.id),
+                style,
+                t,
+                receipt_body,
+            );
+            secretary_speech_row_grouped(
+                props,
+                format!("{prefix}-msg-{}", msg.id),
+                max_w,
+                true,
+                card,
             )
         } else {
-            let special = action_receipt_special_color(receipt, t);
-            speech_bubble_frame(
+            let card = speech_bubble_frame(
                 &format!("{prefix}-action-{}", msg.id),
-                SpeechBubbleStyle {
-                    fill: special_card_bg(t, special),
-                    border: special_card_border(t, special),
-                    border_width: 1.25,
-                    padding: if props.compact { 10.0 } else { 12.0 },
-                    compact: props.compact,
-                    fill_width: true,
-                },
+                style,
                 t,
-                render_action_receipt(receipt, title, props.assets, t, l),
+                receipt_body,
+            );
+            secretary_speech_row(
+                chat,
+                props,
+                format!("{prefix}-msg-{}", msg.id),
+                max_w,
+                true,
+                card,
             )
         };
-        return secretary_speech_row(
-            chat,
-            props,
-            format!("{prefix}-msg-{}", msg.id),
-            if props.compact { 330.0 } else { 460.0 },
-            true,
-            card,
-        );
     }
 
     // Short ordinary single-part text messages shrink to hug their copy cleanly on desktop up to
@@ -984,27 +1111,35 @@ where
             )
     } else {
         let fill_w = props.compact || !is_short_plain_text;
-        let bubble = speech_bubble_frame(
-            "msg-bubble",
-            SpeechBubbleStyle {
-                fill: bg,
-                border: border_c,
-                border_width: if special_accent.is_some() { 1.25 } else { 1.0 },
-                padding: bubble_pad,
-                compact: props.compact,
-                fill_width: fill_w,
-            },
-            t,
-            content,
-        );
-        secretary_speech_row(
-            chat,
-            props,
-            format!("{prefix}-msg-{}", msg.id),
-            if props.compact { 330.0 } else { 640.0 },
-            fill_w,
-            bubble,
-        )
+        let style = SpeechBubbleStyle {
+            fill: bg,
+            border: border_c,
+            border_width: if special_accent.is_some() { 1.25 } else { 1.0 },
+            padding: bubble_pad,
+            compact: props.compact,
+            fill_width: fill_w,
+        };
+        let max_w = if props.compact { 330.0 } else { 640.0 };
+        if grouped_secretary && special_accent.is_none() {
+            let bubble = speech_bubble_grouped_frame("msg-bubble", style, t, content);
+            secretary_speech_row_grouped(
+                props,
+                format!("{prefix}-msg-{}", msg.id),
+                max_w,
+                fill_w,
+                bubble,
+            )
+        } else {
+            let bubble = speech_bubble_frame("msg-bubble", style, t, content);
+            secretary_speech_row(
+                chat,
+                props,
+                format!("{prefix}-msg-{}", msg.id),
+                max_w,
+                fill_w,
+                bubble,
+            )
+        }
     }
 }
 
@@ -1513,13 +1648,7 @@ fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Optio
                     .w_full()
                     .min_w(0.0)
                     .items_center()
-                    .gap(8.0)
                     .px(4.0)
-                    .child(
-                        Badge::new(l.pick("Waiting", "等待回复"), t, l)
-                            .tone(BadgeTone::Warning)
-                            .build(),
-                    )
                     .child(
                         text(status_text)
                             .font(t.font_caption())

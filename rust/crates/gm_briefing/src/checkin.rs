@@ -14,16 +14,16 @@
 use std::collections::BTreeMap;
 
 use gm_core::briefing::CheckinState;
-use gm_core::chat::{
-    PermissionDecision, PermissionRequest, QuestionField, QuestionForm, QuestionOption,
-};
+use gm_core::chat::{PermissionDecision, PermissionRequest, QuestionField, QuestionForm};
 use gm_ui::assets::AssetRegistry;
-use gm_ui::theme::Theme;
+use gm_ui::theme::{StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, BentoCard, ButtonKind, FilterPill, PortraitAvatar, SpeechBubbleCard,
-    SpeechTailSide, SurfaceCard, TactileButton, TactileSwitch, TextInputBox,
+    SpeechTailSide, SurfaceCard, TactileButton, TactileSwitch, TextInputBox, attach_notched_frame,
+    disclosure_chevron,
 };
-use rune::{El, col, el, row, text};
+use rune::a11y::Action as A11yAction;
+use rune::{Cursor, El, col, el, row, text, text_input};
 
 use crate::state::{
     BriefingAction, BriefingViewState, CheckinDraft, SubmissionStatus, due_options,
@@ -129,8 +129,7 @@ pub fn render_checkin_card<S: 'static>(
         }
     }
 
-    // Optional recovery strip: label the button with `checkin.recovery` (e.g. "Refresh task list"),
-    // NEVER with internal `recovery_action` ("refresh").
+    // Show the task-changed notice only when the server explicitly supplies `checkin.recovery`.
     if let Some(rec_label) = checkin
         .recovery
         .as_deref()
@@ -141,77 +140,60 @@ pub fn render_checkin_card<S: 'static>(
         let cb = on_action.clone();
         let translated_btn = tr(locale, rec_label);
         stack = stack.child(
-            SurfaceCard::new(theme)
-                .padding(8.0)
-                .shadow(false)
-                .build_with(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(8.0)
-                        .child(
-                            text(tr_or(
-                                locale,
-                                "Your task list may have changed since this check-in started.",
-                                "你的任务列表可能已更新，可以刷新后再继续。",
-                            ))
-                            .font(theme.font_caption())
-                            .color(theme.muted)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .wrap(),
-                        )
-                        .child(
-                            TactileButton::new(
-                                "checkin-recover",
-                                &translated_btn,
-                                theme,
-                                ui_locale,
-                            )
-                            .kind(ButtonKind::Compact)
-                            .reduced_motion(reduced_motion)
-                            .build(move |s: &mut S| {
-                                cb(
-                                    s,
-                                    BriefingAction::Recover {
-                                        job_id: job_id.clone(),
-                                    },
-                                );
-                            }),
-                        ),
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(tr_or(
+                        locale,
+                        "Your task list changed since this check-in started.",
+                        "你的任务列表已更新，可以刷新后再继续。",
+                    ))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
                 )
-                .w_full(),
+                .child(
+                    TactileButton::new("checkin-recover", &translated_btn, theme, ui_locale)
+                        .kind(ButtonKind::Compact)
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut S| {
+                            cb(
+                                s,
+                                BriefingAction::Recover {
+                                    job_id: job_id.clone(),
+                                },
+                            );
+                        }),
+                ),
         );
     }
 
     match &draft.status {
         SubmissionStatus::Succeeded => {
             stack = stack.child(
-                SurfaceCard::new(theme)
-                    .padding(14.0)
-                    .shadow(false)
-                    .build_with(
-                        col()
-                            .w_full()
-                            .gap(4.0)
-                            .child(
-                                text(tr_or(locale, "Thanks for checking in", "感谢完成今日回顾"))
-                                    .font(theme.font_heading(ui_locale, 16.0))
-                                    .color(theme.ink),
-                            )
-                            .child(
-                                text(tr_or(
-                                    locale,
-                                    "Your secretary is writing tonight’s briefing now.",
-                                    "秘书正在为你撰写今晚的简报。",
-                                ))
-                                .font(theme.font_body())
-                                .color(theme.muted)
-                                .wrap(),
-                            ),
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(
+                        text(tr_or(locale, "Thanks for checking in", "感谢完成今日回顾"))
+                            .font(theme.font_heading(ui_locale, 16.0))
+                            .color(theme.ink),
                     )
-                    .w_full(),
+                    .child(
+                        text(tr_or(
+                            locale,
+                            "Your secretary is writing tonight’s briefing now.",
+                            "秘书正在为你撰写今晚的简报。",
+                        ))
+                        .font(theme.font_body())
+                        .color(theme.muted)
+                        .wrap(),
+                    ),
             );
         }
         _ => {
@@ -222,6 +204,7 @@ pub fn render_checkin_card<S: 'static>(
                     draft,
                     state,
                     theme,
+                    is_desktop,
                     reduced_motion,
                     lens.clone(),
                     on_action.clone(),
@@ -246,21 +229,42 @@ pub fn render_checkin_card<S: 'static>(
         }
     }
 
-    let (badge_txt, badge_tone) = match &draft.status {
-        SubmissionStatus::Succeeded => (tr_or(locale, "Saved", "已保存"), BadgeTone::Success),
-        SubmissionStatus::Pending => (tr_or(locale, "Saving...", "保存中..."), BadgeTone::Accent),
-        SubmissionStatus::Failed(_) => (tr_or(locale, "Retry needed", "请重试"), BadgeTone::Danger),
-        SubmissionStatus::Idle => (
-            tr_or(locale, "Waiting for you", "等待回复"),
-            BadgeTone::Accent,
-        ),
+    // Cut "Waiting for you" badge and left accent bar! Only show active status badges.
+    let status_badge: Option<(String, BadgeTone)> = match &draft.status {
+        SubmissionStatus::Succeeded => Some((tr_or(locale, "Saved", "已保存"), BadgeTone::Success)),
+        SubmissionStatus::Pending => {
+            Some((tr_or(locale, "Saving...", "保存中..."), BadgeTone::Accent))
+        }
+        SubmissionStatus::Failed(_) => {
+            Some((tr_or(locale, "Retry needed", "请重试"), BadgeTone::Danger))
+        }
+        SubmissionStatus::Idle => None,
     };
 
-    BentoCard::new(&title, theme, ui_locale)
+    let mut head_row = row().w_full().items_center().gap(8.0).child(
+        text(&title)
+            .font(theme.font_display(ui_locale, 21.0))
+            .color(theme.ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap(),
+    );
+    if let Some((b_txt, b_tone)) = status_badge {
+        head_row = head_row.child(Badge::new(&b_txt, theme, ui_locale).tone(b_tone).build());
+    }
+
+    let card_body = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(head_row)
+        .child(stack);
+
+    SurfaceCard::new(theme)
         .key("briefing-checkin-card")
-        .badge(&badge_txt, badge_tone)
-        .accent_bar(theme.accent)
-        .build(stack)
+        .padding(if is_desktop { 20.0 } else { 14.0 })
+        .gap(12.0)
+        .build_with(card_body)
         .w_full()
 }
 
@@ -536,6 +540,7 @@ fn render_structured_evening_body<S: 'static>(
     draft: &CheckinDraft,
     state: &BriefingViewState,
     theme: &Theme,
+    is_desktop: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
@@ -551,38 +556,47 @@ fn render_structured_evening_body<S: 'static>(
     let tidy_fields: Vec<&QuestionField> = checkin.fields.iter().filter(|f| f.tidy).collect();
     let details_field = checkin.fields.iter().find(|f| f.key == "details");
 
-    // 1. Due today verdicts (every item requires explicit Done / Not done)
+    // 1. Due today verdicts: plain text header (`Due today · 0 of 2`) + hairline-divided rows
+    //    with equal-width >= 44pt Done / Not done buttons below title on phone!
+    let due_field = checkin.fields.iter().find(|f| f.key == "completed");
     if !due_items.is_empty() {
         let answered_due = due_items
             .iter()
             .filter(|o| draft.verdicts.contains_key(&o.value))
             .count();
-        let due_head = row()
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(
-                text(tr_or(locale, "Due today", "今日到期"))
-                    .font(theme.font_eyebrow(ui_locale))
+        let due_title = due_field
+            .and_then(|f| f.title.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| tr(locale, t))
+            .unwrap_or_else(|| tr_or(locale, "Due today", "今日到期"));
+        let due_head_txt = match locale {
+            gm_core::appearance::Locale::En => {
+                format!("{due_title} · {answered_due} of {}", due_items.len())
+            }
+            gm_core::appearance::Locale::ZhCn => {
+                format!("{due_title} · 已选 {answered_due}/{}", due_items.len())
+            }
+        };
+        let mut due_col = col().w_full().min_w(0.0).child(
+            text(&due_head_txt)
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.muted),
+        );
+        if let Some(desc) = due_field
+            .and_then(|f| f.description.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            due_col = due_col.child(
+                text(tr(locale, desc))
+                    .font(theme.font_caption())
                     .color(theme.muted)
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .child(
-                Badge::new(
-                    &format!("{answered_due}/{}", due_items.len()),
-                    theme,
-                    ui_locale,
-                )
-                .tone(if answered_due == due_items.len() {
-                    BadgeTone::Success
-                } else {
-                    BadgeTone::Warning
-                })
-                .build(),
+                    .wrap(),
             );
-        let mut due_col = col().w_full().min_w(0.0).gap(8.0).child(due_head);
+        }
 
+        let total_due = due_items.len();
         for (idx, opt) in due_items.iter().enumerate() {
             let verdict = draft.verdicts.get(&opt.value).copied();
             let val_yes = opt.value.clone();
@@ -607,285 +621,345 @@ fn render_structured_evening_body<S: 'static>(
                 );
             }
 
-            let buttons = row()
-                .items_center()
-                .gap(6.0)
-                .child(
-                    TactileButton::new(
-                        &format!("checkin-due-{idx}-done"),
-                        &tr_or(locale, "Done", "已完成"),
-                        theme,
-                        ui_locale,
-                    )
-                    .kind(ButtonKind::Compact)
-                    .active(verdict == Some(true))
-                    .enabled(!is_pending)
-                    .reduced_motion(reduced_motion)
-                    .build(move |s: &mut S| {
-                        let d = ensure_checkin_draft(l_yes(s), &ci_yes);
-                        d.verdicts.insert(val_yes.clone(), true);
-                        d.validation_error = None;
-                    }),
-                )
-                .child(
-                    TactileButton::new(
-                        &format!("checkin-due-{idx}-not-done"),
-                        &tr_or(locale, "Not done", "未完成"),
-                        theme,
-                        ui_locale,
-                    )
-                    .kind(ButtonKind::Compact)
-                    .active(verdict == Some(false))
-                    .enabled(!is_pending)
-                    .reduced_motion(reduced_motion)
-                    .build(move |s: &mut S| {
-                        let d = ensure_checkin_draft(l_no(s), &ci_no);
-                        d.verdicts.insert(val_no.clone(), false);
-                        d.validation_error = None;
-                    }),
-                );
+            let done_btn = TactileButton::new(
+                &format!("checkin-due-{idx}-done"),
+                &tr_or(locale, "Done", "已完成"),
+                theme,
+                ui_locale,
+            )
+            .kind(ButtonKind::Compact)
+            .active(verdict == Some(true))
+            .enabled(!is_pending)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| {
+                let d = ensure_checkin_draft(l_yes(s), &ci_yes);
+                d.verdicts.insert(val_yes.clone(), true);
+                d.validation_error = None;
+            });
 
-            due_col = due_col.child(
+            let not_done_btn = TactileButton::new(
+                &format!("checkin-due-{idx}-not-done"),
+                &tr_or(locale, "Not done", "未完成"),
+                theme,
+                ui_locale,
+            )
+            .kind(ButtonKind::Compact)
+            .active(verdict == Some(false))
+            .enabled(!is_pending)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| {
+                let d = ensure_checkin_draft(l_no(s), &ci_no);
+                d.verdicts.insert(val_no.clone(), false);
+                d.validation_error = None;
+            });
+
+            let mut due_row = if is_desktop {
                 row()
                     .key(format!("checkin-due-row-{idx}"))
                     .w_full()
-                    .flex_wrap()
                     .items_center()
                     .gap(10.0)
-                    .px(14.0)
                     .py(9.0)
-                    .fill(theme.field)
-                    .border(1.0, theme.line)
-                    .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
                     .child(item_info)
-                    .child(buttons),
-            );
+                    .child(
+                        row()
+                            .items_center()
+                            .gap(6.0)
+                            .child(done_btn)
+                            .child(not_done_btn),
+                    )
+            } else {
+                col()
+                    .key(format!("checkin-due-row-{idx}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .py(10.0)
+                    .child(item_info)
+                    .child(
+                        row()
+                            .w_full()
+                            .items_center()
+                            .gap(8.0)
+                            .child(done_btn.w(0.0).grow(1.0).min_h(44.0))
+                            .child(not_done_btn.w(0.0).grow(1.0).min_h(44.0)),
+                    )
+            };
+            if idx + 1 < total_due {
+                due_row = due_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+            }
+            due_col = due_col.child(due_row);
         }
         stack = stack.child(due_col);
     }
 
-    // 2. Early finishes & Rest-day extras (`completed_longterm`) — includes option descriptions!
+    // 2. Compact tappable extras chips/rows preserving server field title/description, project
+    //    grouping, and option descriptions.
     if let Some(early) = early_field
         && let Some(opts) = early.options.as_deref()
         && !opts.is_empty()
     {
-        let has_rest = opts.iter().any(|o| o.rest);
-        let heading = if has_rest {
-            tr_or(locale, "Anything extra today?", "今天有额外完成的内容吗？")
-        } else {
-            tr_or(locale, "Anything finished early?", "有提前完成的事项吗？")
-        };
-        let mut early_col = col().w_full().min_w(0.0).gap(8.0).child(
+        let heading = early
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| tr(locale, t))
+            .unwrap_or_else(|| tr_or(locale, "Anything extra?", "有额外完成的内容吗？"));
+        let mut early_col = col().w_full().min_w(0.0).gap(6.0).child(
             text(&heading)
                 .font(theme.font_eyebrow(ui_locale))
                 .color(theme.muted),
         );
-
-        let mut group_order: Vec<String> = Vec::new();
-        let mut grouped: BTreeMap<String, Vec<(usize, &QuestionOption)>> = BTreeMap::new();
-        let fallback_group = tr_or(locale, "Other tasks", "其他任务");
-        for (idx, opt) in opts.iter().enumerate() {
-            let gname = opt
-                .group
-                .as_deref()
-                .filter(|g| !g.trim().is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| fallback_group.clone());
-            if !grouped.contains_key(&gname) {
-                group_order.push(gname.clone());
-            }
-            grouped.entry(gname).or_default().push((idx, opt));
+        if let Some(desc) = early
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            early_col = early_col.child(
+                text(tr(locale, desc))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+            );
         }
 
-        for gname in group_order {
-            let group_items = grouped.remove(&gname).unwrap_or_default();
-            let mut items_col = col().w_full().min_w(0.0).gap(6.0);
-            for (idx, opt) in group_items {
+        // Partition by optional project `group`, preserving server order.
+        let mut group_order: Vec<Option<&str>> = Vec::new();
+        for opt in opts {
+            let g = opt
+                .group
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if !group_order.contains(&g) {
+                group_order.push(g);
+            }
+        }
+        let has_groups = group_order.iter().any(Option::is_some);
+
+        for grp in group_order {
+            if has_groups && let Some(g_name) = grp {
+                early_col = early_col.child(
+                    text(tr(locale, g_name))
+                        .font(theme.font_caption())
+                        .color(theme.muted),
+                );
+            }
+            let mut chips = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
+            let mut extra_descs: Vec<String> = Vec::new();
+            for (idx, opt) in opts.iter().enumerate() {
+                let opt_grp = opt
+                    .group
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if opt_grp != grp {
+                    continue;
+                }
                 let checked = draft.early.contains(&opt.value);
                 let val = opt.value.clone();
                 let ci = checkin.clone();
                 let l = lens.clone();
-                let pill_el = FilterPill::new(
-                    &format!("checkin-early-{idx}"),
-                    &opt.label,
-                    checked,
-                    theme,
-                    ui_locale,
-                )
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| {
-                    let d = ensure_checkin_draft(l(s), &ci);
-                    if !matches!(d.status, SubmissionStatus::Pending) && !d.early.remove(&val) {
-                        d.early.insert(val.clone());
-                    }
-                });
-
-                let mut opt_row = row()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(6.0)
-                    .child(pill_el);
-                if opt.rest {
-                    opt_row = opt_row.child(
-                        Badge::new(&tr(locale, "Rest day"), theme, ui_locale)
-                            .tone(BadgeTone::Accent)
-                            .build(),
-                    );
+                let chip_lbl = if opt.rest {
+                    format!("{} · {}", opt.label, tr_or(locale, "Rest day", "休息日"))
+                } else {
+                    opt.label.clone()
+                };
+                if let Some(d) = opt
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    extra_descs.push(format!("{} — {d}", opt.label));
                 }
-                if let Some(desc) = opt.description.as_deref().filter(|d| !d.trim().is_empty()) {
-                    opt_row = opt_row.child(
-                        text(desc)
-                            .font(theme.font_caption())
-                            .color(theme.muted)
-                            .wrap(),
-                    );
-                }
-                items_col = items_col.child(opt_row);
-            }
-            early_col = early_col.child(
-                col()
-                    .w_full()
-                    .gap(5.0)
-                    .child(text(&gname).font(theme.font_caption()).color(theme.muted))
-                    .child(items_col),
-            );
-        }
-
-        stack = stack.child(early_col);
-    }
-
-    // 3. Stale-task Tidy-up (`field.tidy == true`) — shows option descriptions clearly!
-    if !tidy_fields.is_empty() {
-        let mut tidy_col = col()
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .child(
-                text(tr_or(locale, "A quick tidy-up (optional)", "快速整理（可选）"))
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.muted),
-            )
-            .child(
-                text(tr_or(
-                    locale,
-                    "These have been open a while. Choose what to do with each, or skip—nothing changes unless you pick.",
-                    "这些事项已挂起一段时间。可以选择如何处理，也可以跳过——未选择则保持不变。",
-                ))
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-            );
-
-        for (t_idx, field) in tidy_fields.iter().enumerate() {
-            let current = draft.tidy.get(&field.key).map(String::as_str);
-            let mut choices_col = col().w_full().min_w(0.0).gap(6.0);
-            for (o_idx, opt) in field.options.as_deref().unwrap_or(&[]).iter().enumerate() {
-                let selected = current == Some(opt.value.as_str());
-                let fkey = field.key.clone();
-                let oval = opt.value.clone();
-                let ci = checkin.clone();
-                let l = lens.clone();
-
-                let mut choice_row = row().w_full().flex_wrap().items_center().gap(8.0).child(
+                chips = chips.child(
                     FilterPill::new(
-                        &format!("checkin-tidy-{t_idx}-{o_idx}"),
-                        &opt.label,
-                        selected,
+                        &format!("checkin-early-{idx}"),
+                        &chip_lbl,
+                        checked,
                         theme,
                         ui_locale,
                     )
                     .reduced_motion(reduced_motion)
                     .build(move |s: &mut S| {
                         let d = ensure_checkin_draft(l(s), &ci);
-                        if matches!(d.status, SubmissionStatus::Pending) {
-                            return;
-                        }
-                        if d.tidy.get(&fkey).map(String::as_str) == Some(oval.as_str()) {
-                            d.tidy.remove(&fkey);
-                        } else {
-                            d.tidy.insert(fkey.clone(), oval.clone());
+                        if !matches!(d.status, SubmissionStatus::Pending) && !d.early.remove(&val) {
+                            d.early.insert(val.clone());
                         }
                     }),
                 );
-                if let Some(desc) = opt.description.as_deref().filter(|d| !d.trim().is_empty()) {
-                    choice_row = choice_row.child(
+            }
+            early_col = early_col.child(chips);
+            for d in extra_descs {
+                early_col =
+                    early_col.child(text(d).font(theme.font_caption()).color(theme.muted).wrap());
+            }
+        }
+        stack = stack.child(early_col);
+    }
+
+    // 3. Stale-task Tidy-up collapsed behind `"N older task(s) to tidy up ›"` by default!
+    if !tidy_fields.is_empty() {
+        let count = tidy_fields.len();
+        let toggle_lbl = match locale {
+            gm_core::appearance::Locale::En => {
+                if count == 1 {
+                    "1 older task to tidy up".to_string()
+                } else {
+                    format!("{count} older tasks to tidy up")
+                }
+            }
+            gm_core::appearance::Locale::ZhCn => {
+                format!("{count} 项较早任务待整理")
+            }
+        };
+        let open = state.checkin_tidy_open;
+        let l_p = lens.clone();
+        let l_a = lens.clone();
+        let tidy_toggle = row()
+            .key("checkin-tidy-toggle")
+            .role("button")
+            .label(toggle_lbl.clone())
+            .expanded(open)
+            .focusable(true)
+            .w_full()
+            .min_h(if is_desktop { 34.0 } else { 44.0 })
+            .items_center()
+            .gap(6.0)
+            .py(4.0)
+            .fill(rune::Color::TRANSPARENT)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .focus_ring(2.0, 1.0, theme.focus_ring)
+            .on_press(move |s: &mut S| {
+                let st = l_p(s);
+                st.checkin_tidy_open = !st.checkin_tidy_open;
+            })
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    let st = l_a(s);
+                    st.checkin_tidy_open = !st.checkin_tidy_open;
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(
+                text(&toggle_lbl)
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(disclosure_chevron(open, theme));
+
+        let mut tidy_col = col().w_full().min_w(0.0).gap(6.0).child(tidy_toggle);
+
+        if open {
+            let total_tidy = tidy_fields.len();
+            for (t_idx, field) in tidy_fields.iter().enumerate() {
+                let current = draft.tidy.get(&field.key).map(String::as_str);
+                let mut choices_row = row().w_full().flex_wrap().items_center().gap(6.0);
+                for (o_idx, opt) in field.options.as_deref().unwrap_or(&[]).iter().enumerate() {
+                    let selected = current == Some(opt.value.as_str());
+                    let fkey = field.key.clone();
+                    let oval = opt.value.clone();
+                    let ci = checkin.clone();
+                    let l = lens.clone();
+                    choices_row = choices_row.child(
+                        FilterPill::new(
+                            &format!("checkin-tidy-{t_idx}-{o_idx}"),
+                            &opt.label,
+                            selected,
+                            theme,
+                            ui_locale,
+                        )
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut S| {
+                            let d = ensure_checkin_draft(l(s), &ci);
+                            if matches!(d.status, SubmissionStatus::Pending) {
+                                return;
+                            }
+                            if d.tidy.get(&fkey).map(String::as_str) == Some(oval.as_str()) {
+                                d.tidy.remove(&fkey);
+                            } else {
+                                d.tidy.insert(fkey.clone(), oval.clone());
+                            }
+                        }),
+                    );
+                }
+
+                let mut item_box = col()
+                    .key(format!("checkin-tidy-card-{t_idx}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .py(8.0)
+                    .gap(5.0)
+                    .child(
+                        text(field.title.as_deref().unwrap_or(&field.key))
+                            .font(theme.font_body_strong())
+                            .color(theme.ink)
+                            .wrap(),
+                    );
+                if let Some(desc) = field
+                    .description
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    item_box = item_box.child(
                         text(desc)
                             .font(theme.font_caption())
                             .color(theme.muted)
-                            .grow(1.0)
-                            .min_w(0.0)
                             .wrap(),
                     );
                 }
-                choices_col = choices_col.child(choice_row);
+                item_box = item_box.child(choices_row);
+                for opt in field.options.as_deref().unwrap_or(&[]) {
+                    if let Some(opt_desc) = opt
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        item_box = item_box.child(
+                            text(opt_desc)
+                                .font(theme.font_caption())
+                                .color(theme.muted)
+                                .wrap(),
+                        );
+                    }
+                }
+                if t_idx + 1 < total_tidy {
+                    item_box = item_box.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+                }
+                tidy_col = tidy_col.child(item_box);
             }
-
-            let mut item_box = col().w_full().min_w(0.0).gap(6.0).child(
-                text(field.title.as_deref().unwrap_or(&field.key))
-                    .font(theme.font_body_strong())
-                    .color(theme.ink)
-                    .wrap(),
-            );
-            if let Some(desc) = field
-                .description
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                item_box = item_box.child(
-                    text(desc)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .wrap(),
-                );
-            }
-            item_box = item_box.child(choices_col);
-
-            tidy_col = tidy_col.child(
-                SurfaceCard::new(theme)
-                    .key(&format!("checkin-tidy-card-{t_idx}"))
-                    .padding(8.0)
-                    .shadow(false)
-                    .build_with(item_box)
-                    .w_full(),
-            );
         }
         stack = stack.child(tidy_col);
     }
 
-    // 4. Free-text details: merge optional reflection + "Anything else?" into ONE inviting prompt
-    let raw_details_title = details_field
+    // 4. Compact 2-line note field (preserving server title & description when present)
+    let details_label = details_field
         .and_then(|f| f.title.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let raw_details_desc = details_field
+        .filter(|s| !s.is_empty())
+        .map(|t| tr(locale, t))
+        .unwrap_or_else(|| {
+            tr_or(
+                locale,
+                "Note for tonight (optional)",
+                "给今晚晚报的补充说明（可选）",
+            )
+        });
+    let details_desc = details_field
         .and_then(|f| f.description.as_deref())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let merged_details_label = match (raw_details_title, raw_details_desc) {
-        (Some(t), Some(d))
-            if t.eq_ignore_ascii_case("anything else?")
-                || t.eq_ignore_ascii_case("anything else") =>
-        {
-            if d.to_ascii_lowercase().starts_with("optional") {
-                tr_or(
-                    locale,
-                    "Anything else for tonight’s note? (optional)",
-                    "还有想写进今晚晚报的话吗？（可选）",
-                )
-            } else {
-                format!("{} — {}", tr(locale, t), tr(locale, d))
-            }
-        }
-        (Some(t), Some(d)) => format!("{} · {}", tr(locale, t), tr(locale, d)),
-        (Some(t), None) => tr(locale, t),
-        (None, Some(d)) => tr(locale, d),
-        (None, None) => tr_or(
-            locale,
-            "Anything else for tonight’s note? (optional)",
-            "还有想写进今晚晚报的话吗？（可选）",
-        ),
-    };
+        .filter(|s| !s.is_empty())
+        .map(|d| tr(locale, d));
     let details_placeholder = details_field
         .and_then(|f| f.placeholder.as_deref())
         .filter(|s| !s.trim().is_empty())
@@ -899,21 +973,59 @@ fn render_structured_evening_body<S: 'static>(
         });
 
     let l_details = lens.clone();
-    let details_col = col().w_full().min_w(0.0).gap(6.0).child(
-        TextInputBox::new(
-            "checkin-details-input",
-            &merged_details_label,
-            &details_placeholder,
-            &state.checkin_details_edit,
-            theme,
+    let note_input = text_input(&state.checkin_details_edit, theme.font_body())
+        .key("checkin-details-input")
+        .label(details_label.clone())
+        .placeholder(details_placeholder, theme.placeholder)
+        .color(theme.ink)
+        .no_focus_ring()
+        .w_full()
+        .min_h(44.0)
+        .on_edit(move |s: &mut S| &mut l_details(s).checkin_details_edit);
+    let note_frame = match theme.style {
+        StyleKind::Soft => row()
+            .w_full()
+            .min_h(56.0)
+            .px(12.0)
+            .py(8.0)
+            .fill(theme.field)
+            .border(1.0, theme.line)
+            .radius(theme.control_radius)
+            .focus_within_ring(2.0, 1.0, theme.focus_ring)
+            .child(note_input),
+        StyleKind::Pixel => attach_notched_frame(
+            row()
+                .w_full()
+                .min_h(56.0)
+                .px(12.0 + theme.pixel_unit)
+                .py(7.0 + theme.pixel_unit),
+            theme.field,
+            theme.bevel_low,
+            theme.field,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            false,
         )
-        .field_label(&merged_details_label)
-        .multiline()
-        .build(move |s: &mut S| &mut l_details(s).checkin_details_edit),
+        .focus_within_ring(2.0, 1.0, theme.focus_ring)
+        .child(note_input),
+    };
+    let mut details_block = col().w_full().min_w(0.0).gap(4.0).child(
+        text(&details_label)
+            .font(theme.font_caption())
+            .color(theme.muted),
     );
-    stack = stack.child(details_col);
+    if let Some(desc) = details_desc {
+        details_block = details_block.child(
+            text(desc)
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
+        );
+    }
+    stack = stack.child(details_block.child(note_frame));
 
-    // Live completion summary
+    // Live completion summary — omit premature "A quiet day. Thanks for checking in."!
     let done_count = due_items
         .iter()
         .filter(|o| draft.verdicts.get(&o.value) == Some(&true))
@@ -923,27 +1035,16 @@ fn render_structured_evening_body<S: 'static>(
             .iter()
             .filter(|f| draft.tidy.get(&f.key).map(String::as_str) == Some("done"))
             .count();
-    let count_str = done_count.to_string();
-    let summary_lbl = if done_count > 0 {
-        tr_args(locale, "{count} done today", &[("count", &count_str)])
-    } else {
-        tr_or(
-            locale,
-            "A quiet day. Thanks for checking in.",
-            "平静的一天，感谢回顾。",
-        )
-    };
 
     if let Some(err) = draft.validation_error.as_deref().or(match &draft.status {
         SubmissionStatus::Failed(msg) => Some(msg.as_str()),
         _ => None,
     }) {
         stack = stack.child(
-            row().w_full().child(
-                Badge::new(err, theme, ui_locale)
-                    .tone(BadgeTone::Danger)
-                    .build(),
-            ),
+            text(err)
+                .font(theme.font_caption())
+                .color(theme.danger)
+                .wrap(),
         );
     }
 
@@ -955,49 +1056,49 @@ fn render_structured_evening_body<S: 'static>(
     } else {
         tr(locale, "Save and write my briefing")
     };
-    let submit_row = row()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(10.0)
-        .child(
+    let mut submit_row = row().w_full().flex_wrap().items_center().gap(10.0);
+    if done_count > 0 {
+        let count_str = done_count.to_string();
+        let summary_lbl = tr_args(locale, "{count} done today", &[("count", &count_str)]);
+        submit_row = submit_row.child(
             text(&summary_lbl)
                 .font(theme.font_caption())
                 .color(theme.muted)
                 .grow(1.0)
                 .min_w(0.0)
                 .wrap(),
-        )
-        .child(
-            TactileButton::new("checkin-submit", &submit_label, theme, ui_locale)
-                .kind(ButtonKind::Primary)
-                .enabled(!is_pending)
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| {
-                    let st = l_submit(s);
-                    let loc = st.locale;
-                    let details_txt = st.checkin_details_edit.text.clone();
-                    let field_edits = st.checkin_field_edits.clone();
-                    let d = ensure_checkin_draft(st, &ci_submit);
-                    match d.build_answers(&ci_submit.fields, &details_txt, &field_edits, loc) {
-                        Ok(answers) => {
-                            d.validation_error = None;
-                            d.status = SubmissionStatus::Pending;
-                            cb_submit(
-                                s,
-                                BriefingAction::SubmitCheckin {
-                                    job_id: ci_submit.job_id.clone(),
-                                    request_id: ci_submit.form_id.clone(),
-                                    answers,
-                                },
-                            );
-                        }
-                        Err(msg) => {
-                            d.validation_error = Some(msg);
-                        }
-                    }
-                }),
         );
+    }
+    submit_row = submit_row.child(
+        TactileButton::new("checkin-submit", &submit_label, theme, ui_locale)
+            .kind(ButtonKind::Primary)
+            .enabled(!is_pending)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| {
+                let st = l_submit(s);
+                let loc = st.locale;
+                let details_txt = st.checkin_details_edit.text.clone();
+                let field_edits = st.checkin_field_edits.clone();
+                let d = ensure_checkin_draft(st, &ci_submit);
+                match d.build_answers(&ci_submit.fields, &details_txt, &field_edits, loc) {
+                    Ok(answers) => {
+                        d.validation_error = None;
+                        d.status = SubmissionStatus::Pending;
+                        cb_submit(
+                            s,
+                            BriefingAction::SubmitCheckin {
+                                job_id: ci_submit.job_id.clone(),
+                                request_id: ci_submit.form_id.clone(),
+                                answers,
+                            },
+                        );
+                    }
+                    Err(msg) => {
+                        d.validation_error = Some(msg);
+                    }
+                }
+            }),
+    );
 
     stack.child(submit_row)
 }

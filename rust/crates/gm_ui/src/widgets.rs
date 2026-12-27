@@ -1958,6 +1958,83 @@ impl<'a> DrawerSheet<'a> {
         let scrim_key = format!("{}-scrim", self.key);
         let modal_cb = on_close.clone();
 
+        let touch_sz = if self.centered { 36.0 } else { 44.0 };
+        let close_icon_color = t.muted;
+        let is_pixel = t.is_pixel();
+        let close_icon = canvas_with(move |_, _| {
+            if is_pixel {
+                Shape::with_capacity(10)
+                    .view_box(16.0, 16.0)
+                    .rect([3.0, 3.0, 2.0, 2.0], close_icon_color)
+                    .rect([5.0, 5.0, 2.0, 2.0], close_icon_color)
+                    .rect([7.0, 7.0, 2.0, 2.0], close_icon_color)
+                    .rect([9.0, 9.0, 2.0, 2.0], close_icon_color)
+                    .rect([11.0, 11.0, 2.0, 2.0], close_icon_color)
+                    .rect([11.0, 3.0, 2.0, 2.0], close_icon_color)
+                    .rect([9.0, 5.0, 2.0, 2.0], close_icon_color)
+                    .rect([5.0, 9.0, 2.0, 2.0], close_icon_color)
+                    .rect([3.0, 11.0, 2.0, 2.0], close_icon_color)
+            } else {
+                Shape::with_capacity(2).view_box(16.0, 16.0).stroke_svg(
+                    "M4 4 L12 12 M12 4 L4 12",
+                    1.8,
+                    LineCap::Round,
+                    close_icon_color,
+                )
+            }
+        })
+        .a11y_hidden()
+        .size(15.0, 15.0);
+
+        let press_close = on_close.clone();
+        let a11y_close = on_close;
+        let mut close_btn_base = el()
+            .key(&close_key)
+            .role("button")
+            .label(close_lbl.to_string())
+            .focusable(true)
+            .min_w(touch_sz)
+            .min_h(touch_sz)
+            .center()
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.06)
+            .press_brightness(0.92)
+            .focus_ring(2.0, 2.0, t.focus_ring);
+        if self.reduced_motion {
+            close_btn_base = close_btn_base
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        } else {
+            close_btn_base = close_btn_base
+                .press_offset(0.0, 1.0)
+                .press_motion(motion::PRESS_DOWN, motion::SNAP);
+        }
+        let close_btn = match t.style {
+            StyleKind::Soft => close_btn_base.fill(t.wash.alpha(0.65)).radius(999.0),
+            StyleKind::Pixel => attach_notched_frame(
+                close_btn_base,
+                t.button_fill,
+                t.button_high,
+                t.button_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            ),
+        }
+        .on_press(move |s: &mut S| press_close(s))
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                a11y_close(s);
+                true
+            } else {
+                false
+            }
+        })
+        .child(close_icon);
+
         let header = row()
             .w_full()
             .items_center()
@@ -1970,12 +2047,7 @@ impl<'a> DrawerSheet<'a> {
                     .min_w(0.0)
                     .wrap(),
             )
-            .child(
-                TactileButton::new(&close_key, close_lbl, t, self.locale)
-                    .kind(ButtonKind::Compact)
-                    .reduced_motion(self.reduced_motion)
-                    .build(on_close),
-            );
+            .child(close_btn);
 
         let panel_inner = col()
             .key("drawer-content")
@@ -2269,10 +2341,11 @@ impl<'a> TextInputBox<'a> {
             .color(self.theme.ink)
             .no_focus_ring()
             .w_full()
-            .min_h(if self.single_line { 20.0 } else { 64.0 })
             .on_edit(lens);
         if self.single_line {
             input = input.single_line();
+        } else {
+            input = input.min_h(56.0);
         }
         self.wrap_frame(input)
     }
@@ -2289,11 +2362,12 @@ impl<'a> TextInputBox<'a> {
             .color(self.theme.ink)
             .no_focus_ring()
             .w_full()
-            .min_h(if self.single_line { 20.0 } else { 64.0 })
             .on_edit(lens)
             .on_submit(on_submit);
         if self.single_line {
             input = input.single_line();
+        } else {
+            input = input.min_h(56.0);
         }
         self.wrap_frame(input)
     }
@@ -3302,32 +3376,11 @@ impl<'a> EditorialSectionHeader<'a> {
 
     pub fn build(self) -> El {
         let t = self.theme;
-        let num_badge = {
-            let num_txt = text(self.number)
-                .font(t.font_badge(self.locale))
-                .color(if t.is_pixel() { t.accent } else { t.muted });
-            match t.style {
-                StyleKind::Soft => el()
-                    .key("sec-num")
-                    .size(32.0, 32.0)
-                    .center()
-                    .fill(t.wash)
-                    .border(1.25, t.line)
-                    .radius(999.0)
-                    .child(num_txt),
-                StyleKind::Pixel => attach_flat_notched_frame(
-                    el().key("sec-num").size(30.0, 30.0).center(),
-                    t.wash,
-                    t.outline,
-                    t.pixel_unit,
-                )
-                .child(num_txt),
-            }
-        };
+        let _ = (self.number, self.icon_tint);
 
         let mut title_block = col().grow(1.0).min_w(0.0).gap(2.0).child(
             text(self.title)
-                .font(t.font_display(self.locale, 24.0))
+                .font(t.font_display(self.locale, 21.0))
                 .color(t.ink)
                 .wrap(),
         );
@@ -3335,59 +3388,35 @@ impl<'a> EditorialSectionHeader<'a> {
             title_block = title_block.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
         }
 
-        let mut top_row = row()
-            .w_full()
-            .items_center()
-            .gap(12.0)
-            .child(num_badge)
-            .child(title_block);
-
+        let mut top_row = row().w_full().items_center().gap(9.0);
         if let Some(ic) = self.icon {
-            let tint = self.icon_tint.unwrap_or(t.accent);
             let icon_inner = match ic {
                 SectionHeaderIcon::Desk(img) => el()
-                    .size(24.0, 24.0)
-                    .child(assets::smooth_image_el(img.pixels(), SurfaceFit::Fit)),
-                SectionHeaderIcon::Gen(img) => el()
-                    .size(26.0, 26.0)
-                    .child(assets::pixel_image_el(img.pixels(), SurfaceFit::Fit)),
-                SectionHeaderIcon::Custom(custom) => custom,
-            };
-            let tile_bg = if t.is_night {
-                tint.alpha(0.22)
-            } else {
-                tint.alpha(0.16)
-            };
-            let tile_border = tint.alpha(0.36);
-            let icon_tile = match t.style {
-                StyleKind::Soft => el()
                     .key("sec-icon")
                     .a11y_hidden()
-                    .size(40.0, 40.0)
-                    .center()
-                    .fill(tile_bg)
-                    .border(1.25, tile_border)
-                    .radius(12.0)
-                    .child(icon_inner),
-                StyleKind::Pixel => attach_flat_notched_frame(
-                    el().key("sec-icon").a11y_hidden().size(40.0, 40.0).center(),
-                    tile_bg,
-                    t.outline,
-                    t.pixel_unit,
-                )
-                .child(icon_inner),
+                    .size(22.0, 22.0)
+                    .child(assets::smooth_image_el(img.pixels(), SurfaceFit::Fit)),
+                SectionHeaderIcon::Gen(img) => el()
+                    .key("sec-icon")
+                    .a11y_hidden()
+                    .size(24.0, 24.0)
+                    .child(assets::pixel_image_el(img.pixels(), SurfaceFit::Fit)),
+                SectionHeaderIcon::Custom(custom) => {
+                    el().key("sec-icon").a11y_hidden().child(custom)
+                }
             };
-            top_row = top_row.child(icon_tile);
+            top_row = top_row.child(icon_inner);
         }
+        top_row = top_row.child(title_block);
 
-        let mut header = col().w_full().gap(12.0).child(top_row);
+        let mut header = col().w_full().gap(10.0).child(top_row);
         if self.show_rule {
             header = header.child(
                 el().key("sec-rule")
                     .a11y_hidden()
                     .w_full()
                     .h(if t.is_pixel() { 2.0 } else { 1.0 })
-                    .fill(t.line),
+                    .fill(t.line.alpha(if t.is_pixel() { 1.0 } else { 0.7 })),
             );
         }
         header

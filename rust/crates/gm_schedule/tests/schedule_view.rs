@@ -93,7 +93,10 @@ fn week_view_renders_all_seven_days_holidays_events_tasks_and_triggers_without_o
         let harness = make_harness(state, size, false, false);
 
         assert!(harness.presented("schedule-header").is_some());
-        assert!(harness.presented("schedule-clock-pill").is_some());
+        assert!(
+            harness.presented("schedule-clock-pill").is_none(),
+            "redundant clock pill is removed in decluttered header"
+        );
         assert!(harness.presented("schedule-warnings-banner").is_some());
         assert!(harness.presented("schedule-unlisted-holidays").is_some());
 

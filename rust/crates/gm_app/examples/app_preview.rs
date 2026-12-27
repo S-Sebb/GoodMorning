@@ -15,7 +15,8 @@ use gm_core::appearance::{
     AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
 };
 use gm_core::bootstrap::BootstrapResponse;
-use gm_core::briefing::{BriefingBlock, EditionResponse, WeatherHourly, WeekDayChip};
+use gm_core::briefing::{BriefingBlock, CheckinState, EditionResponse, WeatherHourly, WeekDayChip};
+use gm_core::chat::{ChatDetailResponse, ChatListResponse};
 use gm_core::format::compute_weather_y_scale;
 use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
@@ -27,6 +28,9 @@ use rune::App;
 
 const BOOTSTRAP_GM_JSON: &str = include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json");
 const MORNING_EN_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_morning_en.json");
+const EVENING_ZH_JSON: &str = include_str!("../../gm_core/tests/fixtures/edition_evening_zh.json");
+const CHAT_LIST_JSON: &str = include_str!("../../gm_core/tests/fixtures/chat_list.json");
+const CHAT_DETAIL_JSON: &str = include_str!("../../gm_core/tests/fixtures/chat_detail.json");
 const LETTERS_JSON: &str = include_str!("../../gm_core/tests/fixtures/letters.json");
 const ABOUT_ME_JSON: &str = include_str!("../../gm_core/tests/fixtures/about_me.json");
 const SCHEDULE_WEEK_JSON: &str = include_str!("../../gm_core/tests/fixtures/schedule_week.json");
@@ -510,6 +514,167 @@ fn state_pixel_schedule_picnic() -> GoodMorningAppState {
     state
 }
 
+/// Declutter suite states (Phone 390×844 & Desktop 1440×900)
+fn state_declutter_morning_soft() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    let mut ed = build_cute_morning_en();
+    ed.greeting = "Team check-in at 09:30, rain from 15:00".to_string();
+    ed.opening = "Good morning, Alex.".to_string();
+    if let Some(doc) = ed.document.as_mut() {
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+    }
+    state.apply_edition(ed);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_declutter_morning_pixel() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Pixel, DayScheme::Warm, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Morning, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    let mut ed = build_cute_morning_en();
+    ed.greeting = "Team check-in at 09:30, rain from 15:00".to_string();
+    ed.opening = "Good morning, Alex.".to_string();
+    if let Some(doc) = ed.document.as_mut() {
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+    }
+    state.apply_edition(ed);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_declutter_evening_starry() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Evening, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, true, "Aria"));
+    state.set_is_night(true);
+    let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+    ed.kind = EditionKind::Gn;
+    ed.date = "2026-10-13".to_string();
+    ed.greeting = "Design review and workshop overlap at 14:30".to_string();
+    ed.opening = "Good evening, Alex.".to_string();
+    ed.week_days = sample_week_days(Locale::En);
+    if let Some(doc) = ed.document.as_mut() {
+        doc.greeting = ed.greeting.clone();
+        doc.opening = ed.opening.clone();
+    }
+    state.apply_edition(ed);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_declutter_schedule_week() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Schedule, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    let sched: ScheduleResponse = serde_json::from_str(SCHEDULE_WEEK_JSON).unwrap();
+    state.apply_schedule(sched);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_declutter_full_chat() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Chat, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    let mut list: ChatListResponse = serde_json::from_str(CHAT_LIST_JSON).unwrap();
+    list.secretary_name = Some("Aria".to_string());
+    state.apply_chat_list(list);
+    let mut detail: ChatDetailResponse = serde_json::from_str(CHAT_DETAIL_JSON).unwrap();
+    detail.secretary_name = Some("Aria".to_string());
+    state.apply_chat_detail(detail);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_declutter_letters() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Soft, DayScheme::Warm, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Letters, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, false, "Aria"));
+    let resp: LettersResponse = serde_json::from_str(LETTERS_JSON).unwrap();
+    state.apply_letters(resp);
+    let _ = state.drain_commands();
+    state
+}
+
+fn state_declutter_about_me() -> GoodMorningAppState {
+    state_about_me_starry_en()
+}
+
+fn state_declutter_evening_checkin() -> GoodMorningAppState {
+    let app = Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry);
+    let mut state = GoodMorningAppState::new(AppRoute::Evening, app, Locale::En);
+    state.set_reduced_motion(true);
+    state.apply_bootstrap(base_bootstrap(app, Locale::En, true, "Aria"));
+    state.set_is_night(true);
+    let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+    ed.kind = EditionKind::Gn;
+    ed.date = "2026-10-13".to_string();
+    ed.greeting = "Before I write tonight's note".to_string();
+    ed.opening = "Good evening, Alex.".to_string();
+    ed.week_days = sample_week_days(Locale::En);
+    ed.checkin = Some(
+        serde_json::from_value::<CheckinState>(serde_json::json!({
+            "active": true,
+            "job_id": "job_checkin_1",
+            "form_id": "preflight_0123456789abcdef0123456789abcdef",
+            "title": "Evening check-in",
+            "recovery": "Refresh task list",
+            "recovery_action": "refresh",
+            "fields": [
+                {
+                    "key": "completed",
+                    "title": "Due today",
+                    "type": "multiselect",
+                    "options": [
+                        { "value": "t1", "label": "Draft the methods", "description": "Atlas · Fri, Oct 16" },
+                        { "value": "t2", "label": "Prepare comparison figure", "description": "Atlas" }
+                    ]
+                },
+                {
+                    "key": "completed_longterm",
+                    "title": "Anything extra?",
+                    "type": "multiselect",
+                    "options": [
+                        { "value": "e1", "label": "Take a short walk", "group": "Personal", "rest": true }
+                    ]
+                },
+                {
+                    "key": "tidy_1",
+                    "title": "Renew railcard",
+                    "description": "Open for 14 days",
+                    "tidy": true,
+                    "type": "select",
+                    "options": [
+                        { "value": "done", "label": "Done" },
+                        { "value": "drop", "label": "Drop it" }
+                    ]
+                },
+                {
+                    "key": "details",
+                    "title": "Anything else?",
+                    "description": "Optional note",
+                    "type": "string"
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    state.apply_edition(ed);
+    let _ = state.drain_commands();
+    state
+}
+
 fn render_preview(
     out_dir: &Path,
     filename: &str,
@@ -555,12 +720,78 @@ fn render_preview(
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pixel_icons_only = args.iter().any(|a| a == "--pixel-icons");
-    let out_dir = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
+    let declutter_suite = args.iter().any(|a| a == "--declutter");
+    let prefix = args
+        .windows(2)
+        .find(|w| w[0] == "--prefix")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| "after".to_string());
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--prefix" {
+            i += 2;
+            continue;
+        }
+        if !args[i].starts_with("--") {
+            positional.push(args[i].clone());
+        }
+        i += 1;
+    }
+    let out_dir = positional
+        .first()
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-app-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
+
+    if declutter_suite {
+        let suites: [(&str, bool, fn() -> GoodMorningAppState); 8] = [
+            ("morning-soft", false, state_declutter_morning_soft),
+            ("morning-pixel", false, state_declutter_morning_pixel),
+            ("evening-starry", true, state_declutter_evening_starry),
+            ("schedule-week", false, state_declutter_schedule_week),
+            ("full-chat", false, state_declutter_full_chat),
+            ("letters", false, state_declutter_letters),
+            ("about-me", true, state_declutter_about_me),
+            ("evening-checkin", true, state_declutter_evening_checkin),
+        ];
+        for (name, is_night, builder) in suites {
+            render_preview(
+                &out_dir,
+                &format!("{prefix}-{name}-phone.png"),
+                (390.0, 844.0),
+                is_night,
+                builder,
+            );
+            render_preview(
+                &out_dir,
+                &format!("{prefix}-{name}-desktop.png"),
+                (1440.0, 900.0),
+                is_night,
+                builder,
+            );
+        }
+        render_preview(
+            &out_dir,
+            &format!("{prefix}-schedule-day-phone.png"),
+            (390.0, 844.0),
+            false,
+            || {
+                let mut s = state_declutter_schedule_week();
+                let mut sched: ScheduleResponse = serde_json::from_str(SCHEDULE_WEEK_JSON).unwrap();
+                sched.mode = gm_core::schedule::ScheduleMode::Day;
+                if let Some(today_day) = sched.days.iter().find(|d| d.is_today).cloned() {
+                    sched.heading = Some("Sat, Oct 10".to_string());
+                    sched.days = vec![today_day];
+                }
+                s.schedule.mode = gm_core::schedule::ScheduleMode::Day;
+                s.apply_schedule(sched);
+                let _ = s.drain_commands();
+                s
+            },
+        );
+        return;
+    }
 
     if pixel_icons_only {
         render_preview(

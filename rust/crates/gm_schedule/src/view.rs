@@ -8,7 +8,7 @@
 //! in place while Undo is active, non-fade upward scale-pop Undo [`ToastBanner`], and non-blocking
 //! 409 conflict rollback banners.
 
-use gm_core::appearance::{EditionKind, Locale as CoreLocale};
+use gm_core::appearance::Locale as CoreLocale;
 use gm_core::i18n::Translator;
 use gm_core::schedule::{
     ScheduleDay, ScheduleEvent, ScheduleHoliday, ScheduleMode, SchedulePlanError, ScheduleResponse,
@@ -24,7 +24,9 @@ use gm_ui::widgets::{
     attach_flat_notched_frame, attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, Cx, El, LineCap, LiveRegion, Shape, canvas_with, col, el, row, text};
+use rune::{
+    Color, Cursor, Cx, El, LineCap, LiveRegion, Shape, canvas_with, col, el, row, spacer, text,
+};
 
 use crate::state::{ScheduleViewState, canonical_task_id, is_weekend_iso, to_ui_locale};
 
@@ -111,8 +113,12 @@ pub fn schedule_view_with_chrome<S: 'static>(
     let show_quick_chat_pill = show_floating_controls && assets.is_some();
 
     let pad_left = if is_phone { 12.0 } else { 28.0 };
-    let pad_right = pad_left + SCROLLBAR_GUTTER;
-    let pad_top = if is_phone { 14.0 } else { 24.0 };
+    let pad_right = if is_phone {
+        12.0
+    } else {
+        pad_left + SCROLLBAR_GUTTER
+    };
+    let pad_top = if is_phone { 8.0 } else { 20.0 };
     let has_toast = state.undo_banner().is_some();
     let stack_toast_above_pill =
         has_toast && show_quick_chat_pill && viewport_w < TOAST_CLEAR_PILL_BREAKPOINT;
@@ -274,7 +280,9 @@ pub fn schedule_view_with_chrome<S: 'static>(
         .items_center()
         .child(page_col);
 
-    let scroll = ThemedScrollPane::new("schedule-scroll", &t).build(centered_page);
+    let scroll = ThemedScrollPane::new("schedule-scroll", &t)
+        .show_scrollbar(!is_phone)
+        .build(centered_page);
 
     // Full-bleed scenic canvas behind the scroll pane (omitted when embedded inside `gm_app`'s
     // single continuous backdrop so there is zero horizontal seam under the nav header).
@@ -398,8 +406,6 @@ fn build_header<S: 'static>(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    // Day view drops the redundant single-day `range_label` (e.g. "Oct 10–10") and shows only
-    // "Checked at HH:MM"; Week view shows "{range_label} · Checked at HH:MM".
     let range_str = if state.mode == ScheduleMode::Week && !transitioning {
         sched
             .and_then(|s| s.range_label.as_deref())
@@ -409,21 +415,16 @@ fn build_header<S: 'static>(
         None
     };
 
-    let checked_str = sched
-        .and_then(|s| s.checked.as_deref())
-        .filter(|s| !s.is_empty())
-        .map(|time| tr.t_args(core_locale, "Checked at {time}", &[("time", time)]));
-
-    let subtitle_str = match (range_str.as_deref(), checked_str.as_deref()) {
-        (Some(r), Some(c)) => Some(format!("{r} · {c}")),
-        (Some(r), None) => Some(r.to_string()),
-        (None, Some(c)) => Some(c.to_string()),
-        (None, None) => None,
+    // Cut `"Checked at 10:00"` completely! On phone Week view, lead with `Oct 12–18` (concise range)
+    // and on Day view with the date heading (`Tue, Oct 13`).
+    let phone_title_str = if is_phone && state.mode == ScheduleMode::Week {
+        range_str.clone().unwrap_or_else(|| heading_str.clone())
+    } else {
+        heading_str.clone()
     };
 
-    // Open-air editorial title stack: large warm serif month/date + soft subtitle
     let title_size = if is_phone {
-        if t.is_pixel() { 22.0 } else { 26.0 }
+        if t.is_pixel() { 20.0 } else { 22.0 }
     } else if t.is_pixel() {
         if ui_locale == UiLocale::Zh {
             24.0
@@ -431,43 +432,52 @@ fn build_header<S: 'static>(
             32.0
         }
     } else {
-        36.0
+        34.0
     };
 
-    let mut title_stack = col().grow(1.0).min_w(0.0).gap(4.0).child(
-        text(heading_str)
-            .font(t.font_display(ui_locale, title_size))
-            .color(t.ink)
-            .wrap(),
+    let mut title_stack = col().grow(1.0).min_w(0.0).gap(3.0).child(
+        text(if is_phone {
+            phone_title_str
+        } else {
+            heading_str
+        })
+        .font(t.font_display(ui_locale, title_size))
+        .color(t.ink)
+        .wrap(),
     );
 
-    if subtitle_str.is_some() || (state.mode == ScheduleMode::Day && relative_str.is_some()) {
-        let mut sub_row = row().w_full().items_center().flex_wrap().gap(8.0);
+    if !is_phone
+        && (range_str.is_some() || (state.mode == ScheduleMode::Day && relative_str.is_some()))
+    {
+        let mut sub_parts: Vec<String> = Vec::new();
         if state.mode == ScheduleMode::Day
             && let Some(rel) = relative_str.as_deref()
         {
-            sub_row = sub_row.child(
-                Badge::new(rel, t, ui_locale)
-                    .tone(BadgeTone::Accent)
-                    .build(),
+            sub_parts.push(rel.to_string());
+        }
+        if let Some(r) = range_str {
+            sub_parts.push(r);
+        }
+        if !sub_parts.is_empty() {
+            title_stack = title_stack.child(
+                text(sub_parts.join(" · "))
+                    .font(t.font_caption())
+                    .color(t.muted)
+                    .wrap(),
             );
         }
-        if let Some(sub) = subtitle_str {
-            sub_row = sub_row.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
-        }
-        title_stack = title_stack.child(sub_row);
     }
 
     let mut title_group = row()
         .key("schedule-title-group")
         .items_center()
-        .gap(if is_phone { 10.0 } else { 14.0 })
+        .gap(if is_phone { 8.0 } else { 14.0 })
         .grow(1.0)
         .min_w(0.0);
-    if let Some(reg) = assets {
-        let icon_sz = if is_phone { 32.0 } else { 42.0 };
+    // Cut large calendar icon on phone; keep subtle icon on desktop.
+    if !is_phone && let Some(reg) = assets {
         title_group = title_group.child(
-            schedule_title_icon(reg, t, icon_sz)
+            schedule_title_icon(reg, t, 36.0)
                 .key("schedule-title-icon")
                 .a11y_hidden(),
         );
@@ -495,8 +505,6 @@ fn build_header<S: 'static>(
     .reduced_motion(reduced_motion)
     .build(move |s: &mut S, mode| l_mode(s).on_mode_selected(mode));
 
-    // Navigation buttons (< This week >) + cute clock pill + subtle Refresh button
-    // Disabled during Week <-> Day transition so week offsets are never emitted as day offsets.
     let nav = if transitioning {
         None
     } else {
@@ -506,27 +514,23 @@ fn build_header<S: 'static>(
     let can_next = nav.is_some_and(|n| n.next_offset.is_some());
     let at_today = !transitioning && sched.is_some_and(|s| s.offset == 0);
     let prev_a11y = state.previous_nav_label();
-    let today_lbl = state.today_nav_label();
+    let today_lbl = if is_phone {
+        tr.t(core_locale, "Today")
+    } else {
+        state.today_nav_label()
+    };
     let next_a11y = state.next_nav_label();
     let refresh_a11y = tr.t(core_locale, "Refresh saved plans");
     let refresh_lbl = ui_locale.pick("Refresh", "刷新");
     let prev_glyph = if t.is_pixel() { "<" } else { "‹" };
     let next_glyph = if t.is_pixel() { ">" } else { "›" };
 
-    // Desktop keeps calm compact arrows & soft bordered "This week" pill matching weekly-schedule.png;
-    // phones keep generous 40pt touch height.
-    let arrow_kind = if is_phone {
-        ButtonKind::Secondary
-    } else if t.is_pixel() {
+    let arrow_kind = if t.is_pixel() {
         ButtonKind::Compact
     } else {
         ButtonKind::Ghost
     };
-    let pill_kind = if is_phone {
-        ButtonKind::Secondary
-    } else {
-        ButtonKind::Compact
-    };
+    let pill_kind = ButtonKind::Compact;
 
     let l_prev = lens.clone();
     let prev_btn = TactileButton::new("schedule-nav-prev", prev_glyph, t, ui_locale)
@@ -551,8 +555,6 @@ fn build_header<S: 'static>(
         .reduced_motion(reduced_motion)
         .build(move |s: &mut S| l_next(s).on_navigate_next());
 
-    let clock_pill = build_clock_pill(state, t, core_locale, ui_locale, assets, is_phone);
-
     let l_refresh = lens;
     let refresh_btn = if is_phone {
         build_phone_refresh_icon_button(
@@ -576,32 +578,28 @@ fn build_header<S: 'static>(
     let nav_group = row()
         .key("schedule-nav-controls")
         .items_center()
-        .flex_wrap()
-        .gap(if is_phone { 6.0 } else { 4.0 })
+        .gap(2.0)
         .child(prev_btn)
         .child(today_btn)
         .child(next_btn);
 
-    let totals_strip = if transitioning {
+    // In Day view, omit duplicate top totals line (the Day panel already shows the progress bar + count!)
+    let totals_strip = if transitioning || state.mode == ScheduleMode::Day {
         row().key("schedule-totals")
     } else {
-        build_totals_strip(sched, t, core_locale, ui_locale, tr)
+        build_totals_strip(sched, t, core_locale, tr)
     };
 
     if is_phone {
-        // Two tidy rows on phone:
-        // Row 1: Title + subtitle on left, clock pill + compact icon-only Refresh on right.
-        // Row 2: Week|Day segmented switch + < Today > date arrows.
-        let phone_right_tools = row()
-            .items_center()
-            .gap(6.0)
-            .child(clock_pill)
-            .child(refresh_btn);
+        // 2 tidy equal-height rows on phone:
+        // Row 1: `Oct 12–18` (or `Tue, Oct 13`) + compact Refresh icon
+        // Row 2: `Week | Day` on left + `‹ Today ›` on right
+        // Followed by ONE muted summary line!
         col()
             .key("schedule-header")
             .w_full()
             .min_w(0.0)
-            .gap(10.0)
+            .gap(8.0)
             .child(
                 row()
                     .w_full()
@@ -609,22 +607,19 @@ fn build_header<S: 'static>(
                     .items_center()
                     .gap(8.0)
                     .child(title_group)
-                    .child(phone_right_tools),
+                    .child(refresh_btn),
             )
             .child(
                 row()
                     .w_full()
                     .items_center()
-                    .flex_wrap()
                     .gap(6.0)
                     .child(mode_control)
+                    .child(spacer())
                     .child(nav_group),
             )
             .child(totals_strip)
     } else {
-        // Open-air desktop toolbar matching `assets/readme/weekly-schedule.png`:
-        // Left: cute calendar icon + large warm serif heading + soft subtitle
-        // Right: Week|Day pill, < This week >, delicate vertical hairline, clock pill, Refresh
         let right_toolbar = row()
             .key("schedule-toolbar-right")
             .items_center()
@@ -639,7 +634,6 @@ fn build_header<S: 'static>(
                     .h(22.0)
                     .fill(t.line),
             )
-            .child(clock_pill)
             .child(refresh_btn);
 
         col()
@@ -647,7 +641,7 @@ fn build_header<S: 'static>(
             .w_full()
             .min_w(0.0)
             .pt(4.0)
-            .gap(10.0)
+            .gap(8.0)
             .child(
                 row()
                     .w_full()
@@ -750,101 +744,6 @@ fn build_phone_refresh_icon_button<S: 'static>(
     }
 }
 
-fn build_clock_pill(
-    state: &ScheduleViewState,
-    t: &Theme,
-    core_locale: CoreLocale,
-    ui_locale: UiLocale,
-    assets: Option<&AssetRegistry>,
-    is_phone: bool,
-) -> El {
-    let tz = state
-        .schedule
-        .as_ref()
-        .and_then(|s| s.timezone.as_deref())
-        .filter(|z| !z.is_empty());
-    let is_night = state.clock_theme == EditionKind::Gn;
-
-    let icon_el = if let Some(reg) = assets {
-        desk_icon_el(
-            reg,
-            if is_night {
-                DeskIcon::Evening
-            } else {
-                DeskIcon::Morning
-            },
-            18.0,
-        )
-        .key("clock-theme-icon")
-        .a11y_hidden()
-    } else {
-        el().key("clock-theme-pip")
-            .a11y_hidden()
-            .size(10.0, 10.0)
-            .fill(if is_night { t.accent } else { t.warm })
-            .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-    };
-
-    let mode_lbl = match (is_night, core_locale) {
-        (false, CoreLocale::En) => "Day",
-        (false, CoreLocale::ZhCn) => "日间",
-        (true, CoreLocale::En) => "Night",
-        (true, CoreLocale::ZhCn) => "夜间",
-    };
-
-    let clock_text = if state.clock_display.is_empty() {
-        mode_lbl.to_string()
-    } else {
-        state.clock_display.clone()
-    };
-
-    let mut inner = row()
-        .key("clock-pill-inner")
-        .items_center()
-        .gap(6.0)
-        .child(icon_el)
-        .child(text(clock_text).font(t.font_badge(ui_locale)).color(t.ink));
-
-    // Show concise timezone on desktop Soft when room allows; keep phone & Pixel compact.
-    if !is_phone
-        && !t.is_pixel()
-        && let Some(zone) = tz
-    {
-        let short_zone = zone.rsplit('/').next().unwrap_or(zone).replace('_', " ");
-        inner = inner.child(
-            text(format!("· {short_zone}"))
-                .font(t.font_caption())
-                .color(t.muted),
-        );
-    }
-
-    let a11y_label = match tz {
-        Some(zone) => format!("{mode_lbl} · {} · {zone}", state.clock_display),
-        None => format!("{mode_lbl} · {}", state.clock_display),
-    };
-
-    let base = el()
-        .key("schedule-clock-pill")
-        .label(a11y_label)
-        .px(11.0)
-        .py(5.0);
-
-    match t.style {
-        StyleKind::Soft => base
-            .fill(t.surface.alpha(0.86))
-            .border(1.0, t.line)
-            .radius(t.pill_radius)
-            .child(inner),
-        StyleKind::Pixel => attach_flat_notched_frame(
-            base.px(10.0 + t.pixel_unit).py(5.0 + t.pixel_unit),
-            t.surface,
-            t.outline,
-            t.pixel_unit,
-        )
-        .child(inner),
-    }
-}
-
 fn format_optional_chip_label(prog: TaskProgress, core_locale: CoreLocale) -> Option<String> {
     if prog.optional_total == 0 {
         return None;
@@ -871,7 +770,6 @@ fn build_totals_strip(
     sched: Option<&ScheduleResponse>,
     t: &Theme,
     core_locale: CoreLocale,
-    ui_locale: UiLocale,
     tr: &Translator,
 ) -> El {
     let Some(s) = sched else {
@@ -886,50 +784,31 @@ fn build_totals_strip(
     };
 
     let prog = TaskProgress::from_days(&s.days);
-    let mut strip = row()
-        .key("schedule-totals")
-        .items_center()
-        .flex_wrap()
-        .gap(6.0)
-        .child(
-            Badge::new(&ev_str, t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
+    let mut parts: Vec<String> = vec![ev_str];
 
     if prog.required_total > 0 {
         let done_s = prog.required_done.to_string();
         let total_s = prog.required_total.to_string();
-        let tasks_str = tr.t_args(
+        parts.push(tr.t_args(
             core_locale,
             "{done} of {total} done",
             &[("done", &done_s), ("total", &total_s)],
-        );
-        let task_tone = if prog.all_required_done() {
-            BadgeTone::Success
-        } else {
-            BadgeTone::Accent
-        };
-        strip = strip.child(Badge::new(&tasks_str, t, ui_locale).tone(task_tone).build());
+        ));
     } else if prog.optional_total == 0 {
-        let zero = "0";
-        let zero_str = tr.t_args(core_locale, "{count} to-dos", &[("count", zero)]);
-        strip = strip.child(
-            Badge::new(&zero_str, t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
+        parts.push(tr.t_args(core_locale, "{count} to-dos", &[("count", "0")]));
     }
 
     if let Some(opt_lbl) = format_optional_chip_label(prog, core_locale) {
-        strip = strip.child(
-            Badge::new(&opt_lbl, t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
+        parts.push(opt_lbl.trim_start_matches('+').to_string());
     }
 
-    strip
+    // ONE plain muted summary line (no 3 bordered badges!)
+    row().key("schedule-totals").w_full().min_w(0.0).child(
+        text(parts.join(" · "))
+            .font(t.font_caption())
+            .color(t.muted)
+            .wrap(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1363,34 +1242,12 @@ fn build_unified_week_column<S: 'static>(
         day_header = day_header.child(hol_wrap);
     }
 
-    // Events section with cute miniature DeskIcon::Schedule + calm "—" empty state
-    let events_section = build_week_events_section(
-        state,
-        sched,
-        day,
-        t,
-        core_locale,
-        ui_locale,
-        tr,
-        assets,
-        true,
-        reduced_motion,
-        lens.clone(),
-    );
-
-    // To-dos section with cute miniature DeskIcon::Secretary + TaskCheckMarker + TodoIcon
-    let tasks_section = build_week_tasks_section(
-        state,
-        day,
-        t,
-        core_locale,
-        ui_locale,
-        tr,
-        assets,
-        true,
-        reduced_motion,
-        lens,
-    );
+    // PC Week: avoid repeating `Events` / `To-dos` headers 7× on empty columns!
+    // Only render sections that have content (or a single subtle `—` when the whole day is empty).
+    let day_is_empty = day.events.is_empty()
+        && day.tasks.is_empty()
+        && !sched.calendar_error
+        && !day.plan_error.is_error();
 
     let today_wash = if t.is_night {
         t.wash.alpha(0.75)
@@ -1414,9 +1271,47 @@ fn build_unified_week_column<S: 'static>(
             Color::TRANSPARENT
         })
         .child(day_header)
-        .child(el().a11y_hidden().w_full().h(hairline_w).fill(hairline))
-        .child(events_section)
-        .child(tasks_section);
+        .child(el().a11y_hidden().w_full().h(hairline_w).fill(hairline));
+
+    if day_is_empty {
+        column = column.child(
+            el().w_full()
+                .px(12.0)
+                .py(18.0)
+                .center()
+                .child(text("—").font(t.font_body()).color(t.muted.alpha(0.5))),
+        );
+    } else {
+        if !day.events.is_empty() || sched.calendar_error {
+            column = column.child(build_week_events_section(
+                state,
+                sched,
+                day,
+                t,
+                core_locale,
+                ui_locale,
+                tr,
+                assets,
+                true,
+                reduced_motion,
+                lens.clone(),
+            ));
+        }
+        if !day.tasks.is_empty() || day.plan_error.is_error() {
+            column = column.child(build_week_tasks_section(
+                state,
+                day,
+                t,
+                core_locale,
+                ui_locale,
+                tr,
+                assets,
+                true,
+                reduced_motion,
+                lens,
+            ));
+        }
+    }
 
     if has_right_border {
         column = column.border_sides([0.0, hairline_w, 0.0, 0.0], hairline);
@@ -1452,66 +1347,11 @@ fn build_stacked_week_day_cell<S: 'static>(
         day.labels.day.as_str()
     };
 
-    let day_num_box = build_week_day_number(day_num_lbl, day.is_today, false, t, ui_locale);
-
-    let mut header_row = row()
-        .key("day-head")
-        .w_full()
-        .items_center()
-        .gap(10.0)
-        .child(day_num_box)
-        .child(
-            col().grow(1.0).min_w(0.0).gap(2.0).child(
-                // `day_num_box` already shows the date number, so display the weekday name here
-                // without repeating `"Oct 12"` next to `"12"`.
-                text(weekday_lbl)
-                    .font(t.font_display(ui_locale, if t.is_pixel() { 16.0 } else { 19.0 }))
-                    .color(t.ink)
-                    .wrap(),
-            ),
-        );
-    if day.is_today {
-        header_row = header_row.child(
-            Badge::new(&tr.t(core_locale, "Today"), t, ui_locale)
-                .tone(BadgeTone::Accent)
-                .build(),
-        );
-    }
-
-    let mut head_col = col().w_full().min_w(0.0).gap(6.0).child(header_row);
-    if !day.holidays.is_empty() {
-        let mut hol_wrap = row().key("day-holidays").w_full().flex_wrap().gap(4.0);
-        for (idx, hol) in day.holidays.iter().enumerate() {
-            hol_wrap = hol_wrap.child(build_holiday_chip(hol, idx, col_inner_w, t, ui_locale));
-        }
-        head_col = head_col.child(hol_wrap);
-    }
-
-    let events_section = build_week_events_section(
-        state,
-        sched,
-        day,
-        t,
-        core_locale,
-        ui_locale,
-        tr,
-        assets,
-        false,
-        reduced_motion,
-        lens.clone(),
-    );
-    let tasks_section = build_week_tasks_section(
-        state,
-        day,
-        t,
-        core_locale,
-        ui_locale,
-        tr,
-        assets,
-        false,
-        reduced_motion,
-        lens,
-    );
+    let day_is_empty = day.events.is_empty()
+        && day.tasks.is_empty()
+        && day.holidays.is_empty()
+        && !sched.calendar_error
+        && !day.plan_error.is_error();
 
     let cell_fill = if day.is_today {
         if t.is_night {
@@ -1525,21 +1365,121 @@ fn build_stacked_week_day_cell<S: 'static>(
         Color::TRANSPARENT
     };
 
-    col()
+    // Collapse completely empty days on phone to a slim 1-line row!
+    if day_is_empty {
+        let slim_line = row()
+            .key("day-head")
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .child(
+                text(day_num_lbl)
+                    .font(t.font_body_strong())
+                    .color(if day.is_today { t.accent } else { t.muted }),
+            )
+            .child(
+                text(if day.is_today {
+                    format!("{weekday_lbl} · {}", tr.t(core_locale, "Today"))
+                } else {
+                    weekday_lbl.to_string()
+                })
+                .font(t.font_caption())
+                .color(if day.is_today { t.accent } else { t.muted }),
+            )
+            .child(spacer())
+            .child(text("—").font(t.font_caption()).color(t.muted.alpha(0.55)));
+        return col()
+            .key(card_key)
+            .min_w(0.0)
+            .px(14.0)
+            .py(9.0)
+            .fill(cell_fill)
+            .label(if day.labels.full.is_empty() {
+                day.date.clone()
+            } else {
+                day.labels.full.clone()
+            })
+            .child(slim_line);
+    }
+
+    // Phone Week non-empty day: `13 Tue · Today` cleanly on ONE line (no separate Today pill!)
+    let day_num_box = build_week_day_number(day_num_lbl, day.is_today, false, t, ui_locale);
+    let label_line = if day.is_today {
+        format!("{weekday_lbl} · {}", tr.t(core_locale, "Today"))
+    } else {
+        weekday_lbl.to_string()
+    };
+
+    let header_row = row()
+        .key("day-head")
+        .w_full()
+        .items_center()
+        .gap(9.0)
+        .child(day_num_box)
+        .child(
+            text(label_line)
+                .font(t.font_display(ui_locale, if t.is_pixel() { 15.0 } else { 17.5 }))
+                .color(if day.is_today { t.accent } else { t.ink })
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+
+    let mut head_col = col().w_full().min_w(0.0).gap(5.0).child(header_row);
+    if !day.holidays.is_empty() {
+        let mut hol_wrap = row().key("day-holidays").w_full().flex_wrap().gap(4.0);
+        for (idx, hol) in day.holidays.iter().enumerate() {
+            hol_wrap = hol_wrap.child(build_holiday_chip(hol, idx, col_inner_w, t, ui_locale));
+        }
+        head_col = head_col.child(hol_wrap);
+    }
+
+    let mut cell = col()
         .key(card_key)
         .min_w(0.0)
         .px(14.0)
-        .py(14.0)
-        .gap(10.0)
+        .py(11.0)
+        .gap(8.0)
         .fill(cell_fill)
         .label(if day.labels.full.is_empty() {
             day.date.clone()
         } else {
             day.labels.full.clone()
         })
-        .child(head_col)
-        .child(events_section)
-        .child(tasks_section)
+        .child(head_col);
+
+    // Omit empty Events/To-dos blocks and drop "Events"/"To-dos" subheaders on phone!
+    if !day.events.is_empty() || sched.calendar_error {
+        cell = cell.child(build_week_events_section(
+            state,
+            sched,
+            day,
+            t,
+            core_locale,
+            ui_locale,
+            tr,
+            assets,
+            false,
+            reduced_motion,
+            lens.clone(),
+        ));
+    }
+    if !day.tasks.is_empty() || day.plan_error.is_error() {
+        cell = cell.child(build_week_tasks_section(
+            state,
+            day,
+            t,
+            core_locale,
+            ui_locale,
+            tr,
+            assets,
+            false,
+            reduced_motion,
+            lens,
+        ));
+    }
+
+    cell
 }
 
 fn build_week_day_number(
@@ -1630,17 +1570,21 @@ fn build_week_events_section<S: 'static>(
         .key(format!("week-events-{}", day.date))
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
-        .child(build_week_mini_heading(
-            &tr.t(core_locale, "Events"),
-            assets,
-            false,
-            t,
-            ui_locale,
-        ));
+        .gap(7.0);
 
+    // Show mini heading on desktop only (time bars already distinguish events on phone!).
     if desktop_sheet {
-        ev_col = ev_col.px(12.0).pt(16.0).pb(12.0).min_h(136.0);
+        ev_col = ev_col
+            .px(10.0)
+            .pt(12.0)
+            .pb(8.0)
+            .child(build_week_mini_heading(
+                &tr.t(core_locale, "Events"),
+                assets,
+                false,
+                t,
+                ui_locale,
+            ));
     }
 
     if day.events.is_empty() {
@@ -1651,9 +1595,6 @@ fn build_week_events_section<S: 'static>(
                     .color(t.muted)
                     .wrap(),
             );
-        } else {
-            // Calm em-dash matching `assets/readme/weekly-schedule.png` instead of noisy text.
-            ev_col = ev_col.child(text("—").font(t.font_body()).color(t.muted.alpha(0.75)));
         }
     } else {
         for ev in &day.events {
@@ -1693,22 +1634,24 @@ fn build_week_tasks_section<S: 'static>(
         .key(format!("week-tasks-{}", day.date))
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
-        .child(build_week_mini_heading(
-            &tr.t(core_locale, "To-dos"),
-            assets,
-            true,
-            t,
-            ui_locale,
-        ));
+        .gap(5.0);
 
+    // Show mini heading on desktop only (checkboxes already distinguish to-dos on phone!).
     if desktop_sheet {
-        task_col = task_col.px(12.0).pt(8.0).pb(20.0).min_h(112.0);
+        task_col = task_col
+            .px(10.0)
+            .pt(8.0)
+            .pb(14.0)
+            .child(build_week_mini_heading(
+                &tr.t(core_locale, "To-dos"),
+                assets,
+                true,
+                t,
+                ui_locale,
+            ));
     }
 
-    if day.tasks.is_empty() && !day.plan_error.is_error() {
-        task_col = task_col.child(text("—").font(t.font_body()).color(t.muted.alpha(0.75)));
-    } else {
+    if !day.tasks.is_empty() || day.plan_error.is_error() {
         let mut ordered_tasks: Vec<&ScheduleTask> = day.tasks.iter().collect();
         ordered_tasks.sort_by_key(|task| state.visual_done_group(&day.date, task));
 
@@ -1791,13 +1734,16 @@ fn build_week_event_card<S: 'static>(
     }
 
     if !ev.overlaps.is_empty() {
-        let overlap_str = format_overlap_label(&ev.overlaps, core_locale, tr, compact);
+        let prefix = if t.is_pixel() { "! " } else { "⚠ " };
+        let overlap_str = format!(
+            "{prefix}{}",
+            format_overlap_label(&ev.overlaps, core_locale, tr, compact)
+        );
         content = content.child(
-            row().w_full().items_start().child(
-                Badge::new(&overlap_str, t, ui_locale)
-                    .tone(BadgeTone::Warning)
-                    .build(),
-            ),
+            text(overlap_str)
+                .font(t.font_caption())
+                .color(t.warning)
+                .wrap(),
         );
     }
 
@@ -1907,7 +1853,7 @@ fn build_week_task_row<S: 'static>(
     task: &ScheduleTask,
     t: &Theme,
     core_locale: CoreLocale,
-    ui_locale: UiLocale,
+    _ui_locale: UiLocale,
     tr: &Translator,
     assets: Option<&AssetRegistry>,
     compact: bool,
@@ -1943,77 +1889,50 @@ fn build_week_task_row<S: 'static>(
     };
 
     let mut title_line = row().w_full().min_w(0.0).gap(5.0);
-    if let Some(icon_el) = task_type_icon_el(assets, task, 15.0) {
+    // Drop redundant type icon when a project is shown!
+    if task.project.is_empty()
+        && let Some(icon_el) = task_type_icon_el(assets, task, 15.0)
+    {
         title_line = title_line.child(icon_el.pt(1.0));
     }
     title_line = title_line.child(title_el);
 
-    let mut meta_col = col().grow(1.0).min_w(0.0).gap(3.0).child(title_line);
+    let mut meta_col = col().grow(1.0).min_w(0.0).gap(2.0).child(title_line);
 
     if !task.done {
-        let mut tags = row().w_full().flex_wrap().gap(4.0);
-        let mut has_tags = false;
-
+        // ONE muted metadata line (`Atlas · Fri, Oct 16 · Optional`), dropping bordered pills
+        // and `Partial` badge (half-filled checkbox marker already indicates partial!).
+        let mut meta_parts: Vec<String> = Vec::new();
         if task.marker.as_deref() == Some("due") {
-            tags = tags.child(
-                Badge::new(&tr.t(core_locale, "Deadline"), t, ui_locale)
-                    .tone(BadgeTone::Warning)
-                    .build(),
-            );
-            has_tags = true;
+            meta_parts.push(tr.t(core_locale, "Deadline"));
         }
         if !task.project.is_empty() {
-            tags = tags.child(build_user_label_chip(
-                &task.project,
-                BadgeTone::Neutral,
-                t,
-                ui_locale,
-            ));
-            has_tags = true;
-        }
-        if task.optional {
-            tags = tags.child(
-                Badge::new(&tr.t(core_locale, "Optional"), t, ui_locale)
-                    .tone(BadgeTone::Neutral)
-                    .build(),
-            );
-            has_tags = true;
-        }
-        if task.status == "partial" || task.status == "blocked" {
-            let status_key = if task.status == "partial" {
-                "Partial"
-            } else {
-                "Blocked"
-            };
-            tags = tags.child(
-                Badge::new(&tr.t(core_locale, status_key), t, ui_locale)
-                    .tone(if task.status == "blocked" {
-                        BadgeTone::Danger
-                    } else {
-                        BadgeTone::Warning
-                    })
-                    .build(),
-            );
-            has_tags = true;
-        }
-        if has_tags {
-            meta_col = meta_col.child(tags);
+            meta_parts.push(task.project.clone());
         }
         if !task.due_label.is_empty() {
+            meta_parts.push(
+                task.due_label
+                    .strip_prefix("Due: ")
+                    .unwrap_or(&task.due_label)
+                    .to_string(),
+            );
+        }
+        if task.optional {
+            meta_parts.push(tr.t(core_locale, "Optional"));
+        }
+        if task.status == "blocked" {
+            meta_parts.push(tr.t(core_locale, "Blocked"));
+        }
+        if let Some(trig) = format_morning_trigger(task, core_locale, tr, compact) {
+            meta_parts.push(trig);
+        }
+        if !meta_parts.is_empty() {
             meta_col = meta_col.child(
-                text(&task.due_label)
+                text(meta_parts.join(" · "))
                     .font(t.font_caption())
                     .color(t.muted)
                     .wrap(),
             );
-        }
-        if let Some(trig) = format_morning_trigger(task, core_locale, tr, compact) {
-            meta_col = meta_col.child(build_full_width_chip(
-                &trig,
-                BadgeTone::Accent,
-                t,
-                ui_locale,
-            ));
         }
     }
 
@@ -2178,14 +2097,6 @@ fn build_day_events_panel<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
 ) -> El {
-    let ev_count = day.events.len();
-    let count_str = if ev_count == 1 {
-        tr.t(core_locale, "1 event")
-    } else {
-        let c = ev_count.to_string();
-        tr.t_args(core_locale, "{count} events", &[("count", &c)])
-    };
-
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Schedule)));
 
     let header = EditorialSectionHeader::new(
@@ -2195,8 +2106,8 @@ fn build_day_events_panel<S: 'static>(
         t,
         ui_locale,
     )
-    .subtitle(&count_str)
     .tint(t.section_tints.schedule)
+    .show_rule(!is_narrow)
     .build()
     .key("day-events-head");
 
@@ -2419,7 +2330,7 @@ fn build_day_event_card(
     ev: &ScheduleEvent,
     is_next_up: bool,
     is_narrow: bool,
-    panel_inner_w: f32,
+    _panel_inner_w: f32,
     t: &Theme,
     core_locale: CoreLocale,
     ui_locale: UiLocale,
@@ -2454,6 +2365,7 @@ fn build_day_event_card(
             .wrap(),
     );
 
+    // Softly dim past events instead of rendering an `"Ended"` pill!
     if is_now {
         title_row = title_row.child(
             Badge::new(&tr.t(core_locale, "Now"), t, ui_locale)
@@ -2477,34 +2389,28 @@ fn build_day_event_card(
     }
     if ev.continues {
         title_row = title_row.child(
-            Badge::new(&tr.t(core_locale, "Continues"), t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
-    }
-    if is_past {
-        title_row = title_row.child(
-            Badge::new(&tr.t(core_locale, "Ended"), t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
+            text(tr.t(core_locale, "Continues"))
+                .font(t.font_caption())
+                .color(t.muted),
         );
     }
 
-    let mut body_col = col().grow(1.0).min_w(0.0).gap(4.0).child(title_row);
+    let mut body_col = col().grow(1.0).min_w(0.0).gap(3.0).child(title_row);
 
-    // Overlap warning rendered as a content-hugging wrapping chip inside a row so it hugs its
-    // text cleanly on desktop AND wraps cleanly without overflowing on 390pt phones.
+    // Muted amber overlap text (no heavy badge!)
     if !ev.overlaps.is_empty() {
-        let overlap_lbl = format_overlap_label(&ev.overlaps, core_locale, tr, false);
-        let overlap_max_w = (panel_inner_w - if is_narrow { 96.0 } else { 116.0 }).max(120.0);
-        body_col = body_col.child(row().w_full().min_w(0.0).child(build_wrapping_chip(
-            format!("day-overlap-{}", ev.id),
-            &overlap_lbl,
-            BadgeTone::Warning,
-            overlap_max_w,
-            t,
-            ui_locale,
-        )));
+        let prefix = if t.is_pixel() { "! " } else { "⚠ " };
+        let overlap_lbl = format!(
+            "{prefix}{}",
+            format_overlap_label(&ev.overlaps, core_locale, tr, false)
+        );
+        body_col = body_col.child(
+            text(overlap_lbl)
+                .key(format!("day-overlap-{}", ev.id))
+                .font(t.font_caption())
+                .color(t.warning)
+                .wrap(),
+        );
     }
 
     if !ev.place.is_empty() {
@@ -2674,27 +2580,14 @@ fn build_day_tasks_panel<S: 'static>(
         .filter(|task| state.visual_done_group(&day.date, task))
         .collect();
 
-    let tasks_subtitle = {
-        let mut parts = Vec::new();
-        if prog.required_total > 0 {
-            parts.push(format!("{}/{}", prog.required_done, prog.required_total));
-        }
-        if let Some(opt_lbl) = format_optional_chip_label(prog, core_locale) {
-            parts.push(opt_lbl);
-        }
-        parts.join(" · ")
-    };
-
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Done)));
 
     let todos_title = tr.t(core_locale, "To-dos");
-    let mut header_builder =
-        EditorialSectionHeader::new("02", &todos_title, header_icon, t, ui_locale)
-            .tint(t.section_tints.tasks);
-    if !tasks_subtitle.is_empty() {
-        header_builder = header_builder.subtitle(&tasks_subtitle);
-    }
-    let header = header_builder.build().key("day-tasks-head");
+    let header = EditorialSectionHeader::new("02", &todos_title, header_icon, t, ui_locale)
+        .tint(t.section_tints.tasks)
+        .show_rule(!is_narrow)
+        .build()
+        .key("day-tasks-head");
 
     let mut content = col().w_full().min_w(0.0).gap(12.0).child(header);
 
@@ -2770,34 +2663,33 @@ fn build_day_tasks_panel<S: 'static>(
                 )
             };
             let fraction = prog.required_done as f32 / prog.required_total as f32;
+            let count_txt = if let Some(opt_lbl) = format_optional_chip_label(prog, core_locale) {
+                format!("{prog_label} · {opt_lbl}")
+            } else {
+                prog_label.clone()
+            };
             content = content.child(
-                col()
+                row()
                     .key("day-progress")
                     .w_full()
-                    .gap(7.0)
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(10.0)
                     .child(
-                        text(&prog_label)
-                            .font(t.font_display(
-                                ui_locale,
-                                if t.is_pixel() {
-                                    if ui_locale == UiLocale::Zh {
-                                        12.0
-                                    } else {
-                                        14.0
-                                    }
-                                } else {
-                                    19.0
-                                },
-                            ))
-                            .color(if all_done { t.success } else { t.ink }),
+                        col().grow(1.0).min_w(0.0).child(
+                            ProgressBar::flex(fraction, t)
+                                .key("day-progress-bar")
+                                .label(&prog_label)
+                                .height(6.0)
+                                .fill_color(if all_done { t.success } else { t.key })
+                                .build(),
+                        ),
                     )
-                    .child(
-                        ProgressBar::flex(fraction, t)
-                            .key("day-progress-bar")
-                            .label(&prog_label)
-                            .fill_color(if all_done { t.success } else { t.key })
-                            .build(),
-                    ),
+                    .child(text(count_txt).font(t.font_caption()).color(if all_done {
+                        t.success
+                    } else {
+                        t.muted
+                    })),
             );
             if all_done && day.is_today && checklist_tasks.iter().any(|task| task.kind == "routine")
             {
@@ -2896,7 +2788,7 @@ fn build_day_task_row<S: 'static>(
     task: &ScheduleTask,
     t: &Theme,
     core_locale: CoreLocale,
-    ui_locale: UiLocale,
+    _ui_locale: UiLocale,
     tr: &Translator,
     assets: Option<&AssetRegistry>,
     is_narrow: bool,
@@ -2927,81 +2819,48 @@ fn build_day_task_row<S: 'static>(
     };
 
     let mut title_line = row().w_full().min_w(0.0).items_center().gap(7.0);
-    if let Some(icon_el) = task_type_icon_el(assets, task, 17.0) {
+    // Drop redundant type icon when a project is shown!
+    if task.project.is_empty()
+        && let Some(icon_el) = task_type_icon_el(assets, task, 16.0)
+    {
         title_line = title_line.child(icon_el);
     }
     title_line = title_line.child(title_el);
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(5.0).child(title_line);
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(3.0).child(title_line);
 
-    let mut meta_row = row().w_full().items_center().flex_wrap().gap(6.0);
-    let mut has_meta = false;
-
+    // ONE muted metadata line (`Atlas · Fri, Oct 16 · Optional`), no bordered pills!
+    let mut meta_parts: Vec<String> = Vec::new();
     if !task.time_label.is_empty() {
-        meta_row = meta_row.child(
-            text(&task.time_label)
-                .font(t.font_badge(ui_locale))
-                .color(if task.done { t.muted } else { t.accent }),
-        );
-        has_meta = true;
+        meta_parts.push(task.time_label.clone());
     }
     if !task.project.is_empty() {
-        meta_row = meta_row.child(build_user_label_chip(
-            &task.project,
-            BadgeTone::Neutral,
-            t,
-            ui_locale,
-        ));
-        has_meta = true;
+        meta_parts.push(task.project.clone());
     }
     if !task.cadence.is_empty() {
-        meta_row = meta_row.child(
-            Badge::new(&task.cadence, t, ui_locale)
-                .tone(BadgeTone::Accent)
-                .build(),
-        );
-        has_meta = true;
+        meta_parts.push(task.cadence.clone());
     }
     if !task.due_label.is_empty() {
-        meta_row = meta_row.child(
-            Badge::new(&task.due_label, t, ui_locale)
-                .tone(if task.due_soft {
-                    BadgeTone::Neutral
-                } else {
-                    BadgeTone::Warning
-                })
-                .build(),
+        meta_parts.push(
+            task.due_label
+                .strip_prefix("Due: ")
+                .unwrap_or(&task.due_label)
+                .to_string(),
         );
-        has_meta = true;
     }
-    if !task.done && (task.status == "partial" || task.status == "blocked") {
-        let status_key = if task.status == "partial" {
-            "Partial"
-        } else {
-            "Blocked"
-        };
-        meta_row = meta_row.child(
-            Badge::new(&tr.t(core_locale, status_key), t, ui_locale)
-                .tone(if task.status == "blocked" {
-                    BadgeTone::Danger
-                } else {
-                    BadgeTone::Warning
-                })
-                .build(),
-        );
-        has_meta = true;
+    if !task.done && task.status == "blocked" {
+        meta_parts.push(tr.t(core_locale, "Blocked"));
     }
     if task.optional {
-        meta_row = meta_row.child(
-            Badge::new(&tr.t(core_locale, "Optional"), t, ui_locale)
-                .tone(BadgeTone::Neutral)
-                .build(),
-        );
-        has_meta = true;
+        meta_parts.push(tr.t(core_locale, "Optional"));
     }
-
-    if has_meta {
-        text_col = text_col.child(meta_row);
+    if !meta_parts.is_empty() {
+        text_col = text_col.child(
+            text(meta_parts.join(" · "))
+                .font(t.font_caption())
+                .color(t.muted)
+                .wrap(),
+        );
     }
 
     if let Some(trig) = format_morning_trigger(task, core_locale, tr, false) {
@@ -3056,49 +2915,17 @@ fn build_day_task_row<S: 'static>(
         .child(marker)
         .child(text_col);
 
-    let bg = if task.done {
-        t.wash.alpha(0.42)
-    } else {
-        t.field
-    };
-    let min_h = if is_narrow { 58.0 } else { 54.0 };
-
-    let mut row_el = match t.style {
-        StyleKind::Soft => el()
-            .key(row_key)
-            .w_full()
-            .min_w(0.0)
-            .min_h(min_h)
-            .px(13.0)
-            .py(11.0)
-            .fill(bg)
-            .border(
-                1.0,
-                if task.done {
-                    t.line.alpha(0.65)
-                } else {
-                    t.line
-                },
-            )
-            .radius(14.0)
-            .child(inner),
-        StyleKind::Pixel => attach_notched_frame(
-            el().key(row_key)
-                .w_full()
-                .min_w(0.0)
-                .min_h(min_h)
-                .px(12.0 + t.pixel_unit)
-                .py(10.0 + t.pixel_unit),
-            bg,
-            t.bevel_high,
-            t.bevel_low,
-            t.line,
-            t.drop_shadow,
-            t.pixel_unit,
-            false,
-        )
-        .child(inner),
-    };
+    let min_h = if is_narrow { 48.0 } else { 44.0 };
+    // Two-surface rule: borderless hairline-divided row inside the Day Tasks outer card!
+    let mut row_el = el()
+        .key(row_key)
+        .w_full()
+        .min_w(0.0)
+        .min_h(min_h)
+        .px(6.0)
+        .py(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line.alpha(0.55))
+        .child(inner);
 
     if reduced_motion {
         row_el = row_el.instant_changes();
@@ -3218,60 +3045,6 @@ fn chip_colors(tone: BadgeTone, t: &Theme) -> (Color, Color, Color) {
         BadgeTone::Warning => (t.warning.alpha(0.20), t.ink, t.warning),
         BadgeTone::Danger => (t.danger.alpha(0.20), t.ink, t.danger),
         BadgeTone::Rain => (t.rain.alpha(0.22), t.ink, t.rain),
-    }
-}
-
-/// Compact badge for user-authored labels (such as project names) that preserves original mixed
-/// case in Pixel mode instead of forcing Silkscreen ALL-CAPS.
-fn build_user_label_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiLocale) -> El {
-    if !t.is_pixel() {
-        return Badge::new(label, t, ui_locale).tone(tone).build();
-    }
-    let (bg, fg, _border_c) = chip_colors(tone, t);
-    attach_flat_notched_frame(
-        el().px(7.0 + t.pixel_unit).py(2.5 + t.pixel_unit),
-        bg,
-        t.line,
-        t.pixel_unit,
-    )
-    .child(text(label).font(t.font_caption()).color(fg))
-}
-
-/// Full-width wrapping chip for narrow columns & event cards (zero horizontal overflow).
-fn build_full_width_chip(label: &str, tone: BadgeTone, t: &Theme, ui_locale: UiLocale) -> El {
-    let (bg, fg, border_c) = chip_colors(tone, t);
-    let chip_font = if t.is_pixel() {
-        t.font_caption()
-    } else {
-        t.font_badge(ui_locale)
-    };
-    let chip_text = text(label)
-        .font(chip_font)
-        .color(fg)
-        .w_full()
-        .min_w(0.0)
-        .wrap();
-    match t.style {
-        StyleKind::Soft => col()
-            .w_full()
-            .min_w(0.0)
-            .px(8.0)
-            .py(3.0)
-            .fill(bg)
-            .border(1.0, border_c)
-            .radius(8.0)
-            .child(chip_text),
-        StyleKind::Pixel => attach_flat_notched_frame(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .px(8.0 + t.pixel_unit)
-                .py(3.0 + t.pixel_unit),
-            bg,
-            t.line,
-            t.pixel_unit,
-        )
-        .child(chip_text),
     }
 }
 

@@ -7,10 +7,9 @@
 use gm_core::appearance::Locale;
 use gm_ui::assets::{self, AssetRegistry, GenIcon};
 use gm_ui::theme::Theme;
-use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, DrawerSheet, EmptyState, TactileButton, ThemedScrollPane,
-};
-use rune::{El, col, row, spacer, text};
+use gm_ui::widgets::{ButtonKind, DrawerSheet, EmptyState, TactileButton, ThemedScrollPane};
+use rune::a11y::Action as A11yAction;
+use rune::{Cursor, El, col, el, row, spacer, text};
 
 use crate::state::{AppCommand, GoodMorningAppState};
 use crate::tr_or;
@@ -29,50 +28,9 @@ pub fn activity_drawer(
     let list_max_h = (viewport.1 * 0.56).clamp(180.0, 440.0);
 
     let title = tr_or(locale, "Ongoing activity", "正在进行的动态");
+    let chevron = if theme.is_pixel() { ">" } else { "›" };
 
-    let mut header_bar = row().w_full().items_center().gap(10.0);
-    if let Some(reg) = assets {
-        header_bar = header_bar.child(assets::gen_icon_el(reg, GenIcon::ActivityDesk, 32.0));
-    }
-    header_bar = header_bar
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(tr_or(locale, "Your secretary's desk", "秘书书桌动态"))
-                        .font(theme.font_body_strong())
-                        .color(theme.ink),
-                )
-                .child(
-                    text(tr_or(
-                        locale,
-                        "Active briefings, conversations, and queued requests.",
-                        "查看正在生成的简报、对话任务与排队状态。",
-                    ))
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-                ),
-        )
-        .child(
-            TactileButton::new(
-                "activity-refresh-btn",
-                &tr_or(locale, "Refresh", "刷新"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Compact)
-            .reduced_motion(reduced_motion)
-            .build(|s: &mut GoodMorningAppState| {
-                s.activity.loading = true;
-                s.push_command(AppCommand::FetchActivity);
-                s.push_command(AppCommand::FetchQueue);
-            }),
-        );
-
-    let mut list_col = col().w_full().min_w(0.0).gap(10.0);
+    let mut list_col = col().w_full().min_w(0.0);
 
     if state.activity.items.is_empty() && state.activity.queue.is_empty() {
         list_col = list_col.child(
@@ -93,24 +51,60 @@ pub fn activity_drawer(
             ),
         );
     } else {
-        // Active `/api/activity` items
+        // Active `/api/activity` items — clean tappable hairline-divided rows (`Morning briefing · Working ›`)
+        let total_items = state.activity.items.len();
         for (idx, item) in state.activity.items.iter().enumerate() {
             let mode_lbl = activity_mode_label(&item.mode, locale);
-            let (state_lbl, tone) = activity_state_badge(&item.state, locale);
+            let state_lbl = activity_state_label(&item.state, locale);
+            let is_waiting = item.state == "waiting";
+            let is_alert = matches!(item.state.as_str(), "uncertain" | "unavailable");
+            let state_color = if is_waiting {
+                theme.warning
+            } else if is_alert {
+                theme.danger
+            } else {
+                theme.muted
+            };
+            let state_font = if is_waiting || is_alert {
+                theme.font_body_strong()
+            } else {
+                theme.font_caption()
+            };
             let url = item.url.clone();
+            let url_a = url.clone();
+            let row_label = format!("{mode_lbl} · {state_lbl}");
 
-            let card = col()
-                .key(format!("activity-item-{idx}"))
+            let mut row_btn = el()
+                .key(format!("activity-open-{idx}"))
+                .role("button")
+                .label(row_label.clone())
+                .focusable(true)
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(8.0)
-                .fill(theme.field)
-                .border(1.0, theme.line)
-                .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
+                .min_h(44.0)
+                .px(6.0)
+                .py(10.0)
+                .hit()
+                .cursor(Cursor::Pointer)
+                .hover_brightness(1.04)
+                .press_brightness(0.95)
+                .focus_ring(2.0, 1.0, theme.focus_ring)
+                .on_press(move |s: &mut GoodMorningAppState| s.open_activity_url(&url))
+                .on_a11y_action(
+                    move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                        if action == A11yAction::Click {
+                            s.open_activity_url(&url_a);
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                )
                 .child(
                     row()
+                        .key(format!("activity-item-{idx}"))
                         .w_full()
+                        .min_w(0.0)
                         .items_center()
                         .gap(8.0)
                         .child(
@@ -118,103 +112,134 @@ pub fn activity_drawer(
                                 .font(theme.font_body_strong())
                                 .color(theme.ink),
                         )
-                        .child(Badge::new(&state_lbl, theme, ui_locale).tone(tone).build())
-                        .child(spacer())
+                        .child(text("·").font(theme.font_caption()).color(theme.muted))
                         .child(
-                            TactileButton::new(
-                                &format!("activity-open-{idx}"),
-                                &tr_or(locale, "Open", "打开"),
-                                theme,
-                                ui_locale,
-                            )
-                            .kind(ButtonKind::Compact)
-                            .reduced_motion(reduced_motion)
-                            .build(
-                                move |s: &mut GoodMorningAppState| {
-                                    s.open_activity_url(&url);
-                                },
-                            ),
-                        ),
+                            text(state_lbl)
+                                .font(state_font)
+                                .color(state_color)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .wrap(),
+                        )
+                        .child(text(chevron).font(theme.font_body()).color(theme.muted)),
                 );
-            list_col = list_col.child(card);
+            if idx + 1 < total_items || !state.activity.queue.is_empty() {
+                row_btn = row_btn.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
+            }
+            list_col = list_col.child(row_btn);
         }
 
         // Hosted Gateway `/api/queue` items
         if !state.activity.queue.is_empty() {
             list_col = list_col.child(
-                text(tr_or(locale, "QUEUED WORK", "排队中的任务"))
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.muted),
+                el().pt(10.0).pb(4.0).px(6.0).child(
+                    text(tr_or(locale, "QUEUED", "排队中"))
+                        .font(theme.font_eyebrow(ui_locale))
+                        .color(theme.muted),
+                ),
             );
+            let total_q = state.activity.queue.len();
             for (idx, q) in state.activity.queue.iter().enumerate() {
-                let pos_badge = match locale {
-                    Locale::En => format!("#{} in queue", q.position),
-                    Locale::ZhCn => format!("第 {} 位排队", q.position),
-                };
                 let work_lbl = activity_mode_label(&q.work, locale);
-                let mut meta = Vec::new();
+                let mut meta = vec![match locale {
+                    Locale::En => format!("#{} in queue", q.position),
+                    Locale::ZhCn => format!("第 {} 位", q.position),
+                }];
                 if let Some(d) = q.date.as_deref() {
                     meta.push(d.to_string());
                 }
                 if let Some(ed) = q.edition {
                     meta.push(ed.label().to_string());
                 }
+                let meta_str = meta.join(" · ");
                 let q_owned = q.clone();
-                let q_row = row()
-                    .key(format!("queue-item-{idx}"))
+                let q_a = q.clone();
+
+                let mut q_btn = el()
+                    .key(format!("queue-open-{idx}"))
+                    .role("button")
+                    .label(format!("{work_lbl} · {meta_str}"))
+                    .focusable(true)
                     .w_full()
                     .min_w(0.0)
-                    .items_center()
-                    .gap(8.0)
-                    .px(12.0)
+                    .min_h(44.0)
+                    .px(6.0)
                     .py(10.0)
-                    .fill(theme.wash)
-                    .border(1.0, theme.line)
-                    .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-                    .child(
-                        Badge::new(&pos_badge, theme, ui_locale)
-                            .tone(BadgeTone::Warning)
-                            .build(),
+                    .hit()
+                    .cursor(Cursor::Pointer)
+                    .hover_brightness(1.04)
+                    .press_brightness(0.95)
+                    .focus_ring(2.0, 1.0, theme.focus_ring)
+                    .on_press(move |s: &mut GoodMorningAppState| s.open_queue_item(&q_owned))
+                    .on_a11y_action(
+                        move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                            if action == A11yAction::Click {
+                                s.open_queue_item(&q_a);
+                                true
+                            } else {
+                                false
+                            }
+                        },
                     )
                     .child(
-                        col()
-                            .grow(1.0)
+                        row()
+                            .key(format!("queue-item-{idx}"))
+                            .w_full()
                             .min_w(0.0)
-                            .gap(2.0)
+                            .items_center()
+                            .gap(8.0)
                             .child(
-                                text(work_lbl)
-                                    .font(theme.font_body_strong())
-                                    .color(theme.ink),
+                                col()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .gap(2.0)
+                                    .child(
+                                        text(work_lbl)
+                                            .font(theme.font_body_strong())
+                                            .color(theme.ink),
+                                    )
+                                    .child(
+                                        text(meta_str)
+                                            .font(theme.font_caption())
+                                            .color(theme.muted),
+                                    ),
                             )
-                            .child(
-                                text(meta.join(" · "))
-                                    .font(theme.font_caption())
-                                    .color(theme.muted),
-                            ),
-                    )
-                    .child(
-                        TactileButton::new(
-                            &format!("queue-open-{idx}"),
-                            &tr_or(locale, "Open", "打开"),
-                            theme,
-                            ui_locale,
-                        )
-                        .kind(ButtonKind::Compact)
-                        .reduced_motion(reduced_motion)
-                        .build(move |s: &mut GoodMorningAppState| {
-                            s.open_queue_item(&q_owned);
-                        }),
+                            .child(text(chevron).font(theme.font_body()).color(theme.muted)),
                     );
-                list_col = list_col.child(q_row);
+                if idx + 1 < total_q {
+                    q_btn = q_btn.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
+                }
+                list_col = list_col.child(q_btn);
             }
         }
     }
 
-    let body = col().w_full().min_w(0.0).gap(12.0).child(header_bar).child(
-        ThemedScrollPane::new("activity-list-scroll", theme)
-            .max_h(list_max_h)
-            .build(list_col),
+    let refresh_row = row().w_full().items_center().child(spacer()).child(
+        TactileButton::new(
+            "activity-refresh-btn",
+            &tr_or(locale, "Refresh", "刷新"),
+            theme,
+            ui_locale,
+        )
+        .kind(ButtonKind::Compact)
+        .reduced_motion(reduced_motion)
+        .build(|s: &mut GoodMorningAppState| {
+            s.activity.loading = true;
+            s.push_command(AppCommand::FetchActivity);
+            s.push_command(AppCommand::FetchQueue);
+        }),
     );
+
+    let body = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(
+            ThemedScrollPane::new("activity-list-scroll", theme)
+                .max_h(list_max_h)
+                .build(list_col),
+        )
+        .child(refresh_row);
 
     let focus_return = if viewport.0 < crate::shell::DESKTOP_NAV_BREAKPOINT
         && state.activity_return_focus == "top-activity-btn"
@@ -245,18 +270,12 @@ fn activity_mode_label(mode: &str, locale: Locale) -> String {
     }
 }
 
-fn activity_state_badge(state: &str, locale: Locale) -> (String, BadgeTone) {
+fn activity_state_label(state: &str, locale: Locale) -> String {
     match state {
-        "working" => (tr_or(locale, "Working", "处理中"), BadgeTone::Accent),
-        "waiting" => (
-            tr_or(locale, "Needs answer", "等待回复"),
-            BadgeTone::Warning,
-        ),
-        "queued" => (tr_or(locale, "Queued", "排队中"), BadgeTone::Neutral),
-        "uncertain" | "unavailable" => (
-            tr_or(locale, "Check status", "请检查状态"),
-            BadgeTone::Danger,
-        ),
-        other => (other.to_string(), BadgeTone::Neutral),
+        "working" => tr_or(locale, "Working", "处理中"),
+        "waiting" => tr_or(locale, "Needs answer", "等待回复"),
+        "queued" => tr_or(locale, "Queued", "排队中"),
+        "uncertain" | "unavailable" => tr_or(locale, "Check status", "请检查状态"),
+        other => other.to_string(),
     }
 }

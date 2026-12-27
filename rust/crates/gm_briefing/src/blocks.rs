@@ -1,5 +1,7 @@
 //! Renderers for all 18 [`BriefingBlock`] variants + forward-compatible [`BriefingBlock::Unknown`].
 
+use std::collections::BTreeSet;
+
 use gm_core::appearance::{AppRoute, Locale};
 use gm_core::briefing::{
     ActionDayGroup, ActionItem, ActionProjectGroup, ActionsBlock, AgendaBlock, BriefingBlock,
@@ -8,13 +10,14 @@ use gm_core::briefing::{
     NewsStory, ParagraphBlock, SourceLink, StockHolding, StockMarket, TableBlock, TaskBlockItem,
     TasksBlock,
 };
-use gm_ui::assets::{self, AssetRegistry, TodoIcon};
+use gm_ui::assets::{self, AssetRegistry};
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
-    ActionChip, Badge, BadgeTone, ButtonKind, CollapsibleSection, FilterPill, SurfaceCard,
-    TactileButton, TaskMarkerStatus, attach_flat_notched_frame, task_check_marker,
+    ActionChip, Badge, BadgeTone, ButtonKind, FilterPill, SurfaceCard, TactileButton,
+    TaskMarkerStatus, attach_flat_notched_frame, disclosure_chevron, task_check_marker,
 };
-use rune::{Color, El, SurfaceFit, col, el, row, text};
+use rune::a11y::Action as A11yAction;
+use rune::{Color, Cursor, El, SurfaceFit, col, el, row, text};
 use rune_kit::Markdown;
 
 use crate::state::{
@@ -420,13 +423,17 @@ pub fn render_section_blocks<S: 'static>(
         }
     }
 
-    // Editorial closing commentary note at the bottom of the section (matching `tasks.png`,
-    // `news.png`, and `stocks.png`).
-    if !section.note.trim().is_empty() {
+    // Editorial closing commentary note at the bottom of the section (suppress boilerplate
+    // "Today and the next two days, from your saved appointments." filler).
+    let trimmed_note = section.note.trim();
+    let is_boilerplate_sched = trimmed_note
+        .to_ascii_lowercase()
+        .contains("from your saved appointments");
+    if !trimmed_note.is_empty() && !is_boilerplate_sched {
         let note_key = format!("sec-{scope}-note");
         stack = stack.child(render_commentary_note(
             Some(&note_key),
-            section.note.trim(),
+            trimmed_note,
             None,
             theme,
             ui_locale,
@@ -465,20 +472,24 @@ fn render_news_blocks<S: 'static>(
     let ui_locale = state.ui_locale();
     let total_stories: usize = news_blocks.iter().map(|b| b.stories.len()).sum();
 
-    // Ignore any active filter that matches no category in this section so we never strand the user
-    // on an un-resettable empty list.
-    let active_cat: Option<&str> = state
-        .active_news_category(section_scope)
-        .filter(|cat| news_blocks.iter().any(|b| b.category == *cat));
+    // Hide category filter chips when < 6 stories AND ignore any stale category filter so
+    // refreshing below 6 stories can never leave the list stuck filtered.
+    let show_filter_chips = news_blocks.len() > 1 && total_stories >= 6;
+    let active_cat: Option<&str> = if show_filter_chips {
+        state
+            .active_news_category(section_scope)
+            .filter(|cat| news_blocks.iter().any(|b| b.category == *cat))
+    } else {
+        None
+    };
 
     let mut stack = col()
         .key(format!("news-{section_scope}"))
         .w_full()
         .min_w(0.0)
-        .gap(10.0);
+        .gap(8.0);
 
-    // Category filter pills (shown when >= 2 categories exist)
-    if news_blocks.len() > 1 {
+    if show_filter_chips {
         let mut pills = row().w_full().flex_wrap().items_center().gap(6.0);
         let all_selected = active_cat.is_none();
         let l_all = lens.clone();
@@ -531,43 +542,46 @@ fn render_news_blocks<S: 'static>(
         stack = stack.child(pills);
     }
 
-    // Filtered stories list
-    let mut visible_idx = 0usize;
-    let mut stories_col = col().w_full().min_w(0.0).gap(8.0);
+    // Collect visible stories so we render clean hairline dividers strictly between rows.
+    let mut visible: Vec<(usize, usize, String, &NewsStory)> = Vec::new();
     for (c_idx, block) in news_blocks.iter().enumerate() {
         if let Some(active) = active_cat
             && active != block.category
         {
             continue;
         }
-        let cat_badge = match &block.country_code {
+        let cat_label = match &block.country_code {
             Some(code) if !code.is_empty() => format!("{} {}", country_flag(code), block.category),
             _ => block.category.clone(),
         };
-
         for (s_idx, story) in block.stories.iter().enumerate() {
-            let story_key = format!("news-story-{section_scope}-{c_idx}-{s_idx}");
-            let default_open = visible_idx < 3;
-            let open = state.is_news_story_expanded(&story_key, default_open);
-            visible_idx += 1;
-
-            stories_col = stories_col.child(render_news_story(
-                &story_key,
-                story,
-                &cat_badge,
-                open,
-                default_open,
-                state,
-                theme,
-                ui_locale,
-                reduced_motion,
-                lens.clone(),
-                on_action.clone(),
-            ));
+            visible.push((c_idx, s_idx, cat_label.clone(), story));
         }
     }
 
-    if visible_idx == 0 {
+    let mut stories_col = col().w_full().min_w(0.0);
+    let visible_total = visible.len();
+    for (v_idx, (c_idx, s_idx, cat_label, story)) in visible.into_iter().enumerate() {
+        let story_key = format!("news-story-{section_scope}-{c_idx}-{s_idx}");
+        let default_open = v_idx < 3;
+        let open = state.is_news_story_expanded(&story_key, default_open);
+        stories_col = stories_col.child(render_news_story(
+            &story_key,
+            story,
+            &cat_label,
+            open,
+            default_open,
+            v_idx + 1 < visible_total,
+            reduced_motion,
+            state,
+            theme,
+            ui_locale,
+            lens.clone(),
+            on_action.clone(),
+        ));
+    }
+
+    if visible_total == 0 {
         stories_col = stories_col.child(
             text(tr_or(
                 locale,
@@ -587,61 +601,150 @@ fn render_news_blocks<S: 'static>(
 fn render_news_story<S: 'static>(
     story_key: &str,
     story: &NewsStory,
-    cat_badge: &str,
+    cat_label: &str,
     open: bool,
     default_open: bool,
+    show_divider: bool,
+    reduced_motion: bool,
     state: &BriefingViewState,
     theme: &Theme,
     ui_locale: UiLocale,
-    reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let key_owned = story_key.to_string();
-    let story_summary = story.summary.clone();
-    let story_sources = story.sources.clone();
-    let story_image = story.image.clone();
-    let loaded_img = story_image.as_ref().and_then(|img| {
-        img.small_src
-            .as_deref()
-            .and_then(|s| state.loaded_media.get(s))
-            .or_else(|| state.loaded_media.get(&img.src))
-            .cloned()
-    });
-    let theme_copy = *theme;
+    let toggle_key = format!("{story_key}-toggle");
+    let l_press = lens.clone();
+    let l_a11y = lens;
+    let key_a11y = key_owned.clone();
 
-    CollapsibleSection::new(story_key, &story.headline, open, theme, ui_locale)
-        .count_badge(cat_badge)
-        .reduced_motion(reduced_motion)
-        .build(
-            move |s: &mut S| lens(s).toggle_news_story(key_owned.clone(), default_open),
-            move || {
-                let mut body = col().w_full().min_w(0.0).gap(8.0);
-                if let Some(img) = &story_image {
-                    body = body.child(render_cached_image(img, loaded_img.as_ref(), &theme_copy));
-                }
-                if !story_summary.trim().is_empty() {
-                    body = body.child(
-                        text(&story_summary)
-                            .font(theme_copy.font_body())
-                            .color(theme_copy.ink)
-                            .wrap(),
-                    );
-                }
-                if !story_sources.is_empty() {
-                    body = body.child(render_source_links(
-                        &format!("{story_key}-src"),
-                        &story_sources,
-                        &theme_copy,
-                        ui_locale,
-                        reduced_motion,
-                        on_action,
-                    ));
-                }
-                body
-            },
-        )
-        .transition(rune::Transition::none())
+    let mut row_col = col().key(story_key).w_full().min_w(0.0).py(8.0).gap(4.0);
+    if show_divider {
+        row_col = row_col.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+    }
+
+    let headline_btn = el()
+        .key(toggle_key)
+        .role("button")
+        .label(story.headline.clone())
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .min_w(0.0)
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .focus_ring(2.0, 1.0, theme.focus_ring)
+        .on_press(move |s: &mut S| l_press(s).toggle_news_story(key_owned.clone(), default_open))
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                l_a11y(s).toggle_news_story(key_a11y.clone(), default_open);
+                true
+            } else {
+                false
+            }
+        })
+        .child(
+            text(&story.headline)
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .wrap(),
+        );
+    row_col = row_col.child(headline_btn);
+
+    if open {
+        let mut story_body = col()
+            .key(format!("{story_key}-body"))
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .transition(gm_ui::motion::inline_reveal(reduced_motion));
+        if reduced_motion {
+            story_body = story_body.mount_whole().instant_changes();
+        }
+        let loaded_img = story.image.as_ref().and_then(|img| {
+            img.small_src
+                .as_deref()
+                .and_then(|s| state.loaded_media.get(s))
+                .or_else(|| state.loaded_media.get(&img.src))
+        });
+        if let Some(img) = &story.image
+            && loaded_img.is_some()
+        {
+            story_body = story_body.child(render_cached_image(img, loaded_img, theme));
+        }
+        if !story.summary.trim().is_empty() {
+            story_body = story_body.child(
+                text(story.summary.trim())
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+            );
+        }
+        row_col = row_col.child(story_body);
+    }
+
+    // Quiet muted metadata line: `Category · Source ↗` (no loud bordered pills!)
+    let mut meta_row = row().w_full().flex_wrap().items_center().gap(6.0);
+    let mut has_meta = false;
+    if !cat_label.trim().is_empty() {
+        has_meta = true;
+        meta_row = meta_row.child(
+            text(cat_label)
+                .font(theme.font_caption())
+                .color(theme.muted),
+        );
+    }
+    for (idx, src) in story.sources.iter().enumerate() {
+        if src.label.trim().is_empty() {
+            continue;
+        }
+        if has_meta {
+            meta_row = meta_row.child(text("·").font(theme.font_caption()).color(theme.muted));
+        }
+        has_meta = true;
+        if is_safe_external_url(&src.url) {
+            let url_p = src.url.clone();
+            let url_a = src.url.clone();
+            let cb_p = on_action.clone();
+            let cb_a = on_action.clone();
+            let lbl = format!("{} ↗", src.label);
+            meta_row = meta_row.child(
+                el().key(format!("{story_key}-src-{idx}"))
+                    .role("button")
+                    .label(lbl.clone())
+                    .focusable(true)
+                    .hit()
+                    .cursor(Cursor::Pointer)
+                    .hover_brightness(1.08)
+                    .focus_ring(1.5, 1.0, theme.focus_ring)
+                    .on_press(move |s: &mut S| {
+                        cb_p(s, BriefingAction::OpenExternalUrl(url_p.clone()));
+                    })
+                    .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                        if action == A11yAction::Click {
+                            cb_a(s, BriefingAction::OpenExternalUrl(url_a.clone()));
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .child(text(lbl).font(theme.font_caption()).color(theme.accent)),
+            );
+        } else {
+            meta_row = meta_row.child(
+                text(&src.label)
+                    .font(theme.font_caption())
+                    .color(theme.muted),
+            );
+        }
+    }
+    let _ = ui_locale;
+    if has_meta {
+        row_col = row_col.child(meta_row);
+    }
+
+    row_col
 }
 
 /// Renders a cached image using its decoded Rune [`Image`] when loaded, or a clean subtle frame
@@ -750,50 +853,14 @@ fn task_marker_status(status: &str, done: bool) -> (TaskMarkerStatus, bool) {
     }
 }
 
-fn pick_todo_icon(
-    due_date: Option<&str>,
-    due_soft: bool,
-    optional: bool,
-    flexible: bool,
-    heads_up: bool,
-) -> TodoIcon {
-    if heads_up || (due_date.is_some_and(|d| !d.trim().is_empty()) && !due_soft) {
-        TodoIcon::Deadline
-    } else if flexible || optional {
-        TodoIcon::OneOff
-    } else if due_soft {
-        TodoIcon::Prep
-    } else {
-        TodoIcon::Project
-    }
-}
-
-/// Renders GoodMorning's cozy tinted day-group banner (`Today — Tuesday, October 13`) matching
-/// `assets/readme/tasks.png` and `assets/readme/evening.png`.
+/// Renders a clean borderless day subheading (`Today — Tuesday, October 13`).
 fn render_day_banner(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
-    el().w_full()
-        .px(14.0)
-        .py(8.0)
-        .fill(theme.wash)
-        .border(
-            if theme.is_pixel() {
-                theme.pixel_unit
-            } else {
-                1.0
-            },
-            if theme.is_pixel() {
-                theme.outline
-            } else {
-                theme.line
-            },
-        )
-        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-        .child(
-            text(label)
-                .font(theme.font_button(ui_locale, true))
-                .color(theme.ink)
-                .wrap(),
-        )
+    el().w_full().pt(4.0).pb(2.0).child(
+        text(label)
+            .font(theme.font_eyebrow(ui_locale))
+            .color(theme.muted)
+            .wrap(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -807,7 +874,7 @@ fn render_actions_block<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
     for (d_idx, day) in block.days.iter().enumerate() {
         stack = stack.child(render_action_day(
             &format!("{key_prefix}-day-{d_idx}"),
@@ -839,7 +906,7 @@ fn render_action_day<S: 'static>(
     let day_title = localize_day_label(locale, &day.label);
 
     let build_projects_col = || {
-        let mut projects_col = col().w_full().min_w(0.0).gap(10.0);
+        let mut projects_col = col().w_full().min_w(0.0).gap(8.0);
         for (p_idx, proj) in day.projects.iter().enumerate() {
             projects_col = projects_col.child(render_action_project(
                 &format!("{key_prefix}-proj-{p_idx}"),
@@ -857,34 +924,67 @@ fn render_action_day<S: 'static>(
     if day.collapsible {
         let day_key = format!("{key_prefix}-collapsible");
         let open = state.is_day_open(&day_key, false);
-        let item_count = day
-            .projects
-            .iter()
-            .map(|p| p.items.len())
-            .sum::<usize>()
-            .to_string();
-        let key_owned = day_key.clone();
-        let l = lens.clone();
-        CollapsibleSection::new(&day_key, &day_title, open, theme, ui_locale)
-            .count_badge(&item_count)
-            .reduced_motion(reduced_motion)
-            .build(
-                move |s: &mut S| l(s).toggle_day(key_owned.clone(), false),
-                build_projects_col,
-            )
+        let item_count = day.projects.iter().map(|p| p.items.len()).sum::<usize>();
+        let heading = format!("{day_title} · {item_count}");
+        let key_p = day_key.clone();
+        let key_a = day_key.clone();
+        let l_p = lens.clone();
+        let l_a = lens.clone();
+        let toggle = row()
+            .key(format!("{day_key}-toggle"))
+            .role("button")
+            .label(day_title)
+            .expanded(open)
+            .focusable(true)
+            .w_full()
+            .min_h(32.0)
+            .items_center()
+            .gap(6.0)
+            .fill(Color::TRANSPARENT)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .hover_brightness(1.04)
+            .focus_ring(2.0, 1.0, theme.focus_ring)
+            .on_press(move |s: &mut S| l_p(s).toggle_day(key_p.clone(), false))
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    l_a(s).toggle_day(key_a.clone(), false);
+                    true
+                } else {
+                    false
+                }
+            })
+            .child(disclosure_chevron(open, theme))
+            .child(
+                text(heading)
+                    .font(theme.font_eyebrow(ui_locale))
+                    .color(theme.muted)
+                    .grow(1.0)
+                    .min_w(0.0),
+            );
+        let mut out = col()
+            .key(day_key)
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(toggle);
+        if open {
+            out = out.child(build_projects_col());
+        }
+        out
     } else if day_banner_duplicates_section(&day.label, section) {
         col()
             .key(key_prefix)
             .w_full()
             .min_w(0.0)
-            .gap(10.0)
+            .gap(8.0)
             .child(build_projects_col())
     } else {
         col()
             .key(key_prefix)
             .w_full()
             .min_w(0.0)
-            .gap(10.0)
+            .gap(6.0)
             .child(render_day_banner(&day_title, theme, ui_locale))
             .child(build_projects_col())
     }
@@ -909,58 +1009,106 @@ fn render_action_project<S: 'static>(
         proj.label.clone()
     };
 
-    let items = proj.items.clone();
-    let shared_due_raw = proj.shared_due.clone();
     let shared_due_loc = localize_due_label(locale, &proj.shared_due);
-    let theme_copy = *theme;
-    let key_owned = proj_key.to_string();
+    let subhead_txt = if !shared_due_loc.trim().is_empty() {
+        format!("{heading} · {} · {shared_due_loc}", proj.items.len())
+    } else {
+        format!("{heading} · {}", proj.items.len())
+    };
 
-    // Pre-build item rows before moving into CollapsibleSection's `FnOnce` closure so `assets`
-    // doesn't need `'static`.
-    let mut prebuilt_rows: Vec<El> = Vec::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        prebuilt_rows.push(render_action_item_row(
-            &format!("{proj_key}-item-{idx}"),
-            item,
-            &shared_due_raw,
-            assets,
-            &theme_copy,
-            locale,
-            ui_locale,
-        ));
+    let key_p = proj_key.to_string();
+    let key_a = proj_key.to_string();
+    let l_p = lens.clone();
+    let l_a = lens;
+    let mut toggle = row()
+        .key(format!("{proj_key}-toggle"))
+        .role("button")
+        .label(heading)
+        .expanded(open)
+        .controls(format!("{proj_key}-body"))
+        .focusable(true)
+        .w_full()
+        .min_h(34.0)
+        .items_center()
+        .gap(6.0)
+        .px(2.0)
+        .py(3.0)
+        .radius(if theme.is_pixel() { 0.0 } else { 8.0 })
+        .hover_brightness(1.04)
+        .focus_ring(2.0, 1.0, theme.focus_ring)
+        .hit()
+        .cursor(Cursor::Pointer);
+    if reduced_motion {
+        toggle = toggle
+            .instant_changes()
+            .hover_motion(gm_ui::motion::INSTANT_TWEEN, gm_ui::motion::INSTANT_TWEEN)
+            .press_motion(gm_ui::motion::INSTANT_TWEEN, gm_ui::motion::INSTANT_TWEEN);
     }
-
-    let count_str = proj.items.len().to_string();
-    let mut sec = CollapsibleSection::new(proj_key, &heading, open, theme, ui_locale)
-        .count_badge(&count_str)
-        .reduced_motion(reduced_motion);
-    if !shared_due_loc.trim().is_empty() {
-        sec = sec.subtitle(&shared_due_loc);
-    }
-
-    sec.build(
-        move |s: &mut S| lens(s).toggle_project(key_owned.clone(), default_open),
-        move || {
-            let mut list = col().w_full().min_w(0.0).gap(8.0);
-            for row_el in prebuilt_rows {
-                list = list.child(row_el);
+    let toggle = toggle
+        .on_press(move |s: &mut S| l_p(s).toggle_project(key_p.clone(), default_open))
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                l_a(s).toggle_project(key_a.clone(), default_open);
+                true
+            } else {
+                false
             }
-            list
-        },
-    )
+        })
+        .child(disclosure_chevron(open, theme))
+        .child(
+            col().grow(1.0).min_w(0.0).child(
+                text(subhead_txt)
+                    .font(theme.font_eyebrow(ui_locale))
+                    .color(theme.muted)
+                    .wrap(),
+            ),
+        );
+
+    let mut group_col = col()
+        .key(proj_key)
+        .w_full()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(toggle);
+    if open {
+        let total = proj.items.len();
+        let mut list = col()
+            .key(format!("{proj_key}-body"))
+            .w_full()
+            .min_w(0.0)
+            .transition(gm_ui::motion::inline_reveal(reduced_motion));
+        if reduced_motion {
+            list = list.mount_whole().instant_changes();
+        }
+        for (idx, item) in proj.items.iter().enumerate() {
+            list = list.child(render_action_item_row(
+                &format!("{proj_key}-item-{idx}"),
+                item,
+                &proj.shared_due,
+                idx + 1 < total,
+                assets,
+                theme,
+                locale,
+                ui_locale,
+            ));
+        }
+        group_col = group_col.child(list);
+    }
+
+    group_col
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_action_item_row(
     key: &str,
     item: &ActionItem,
     group_shared_due: &str,
+    show_divider: bool,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    // Omit duplicate per-item due badge when the enclosing project group or item detail already
-    // displays the same due date.
     let show_due = item.due_date.as_deref().filter(|d| {
         !text_already_mentions_date(group_shared_due, d)
             && !text_already_mentions_date(&item.detail, d)
@@ -977,6 +1125,7 @@ fn render_action_item_row(
         item.flexible,
         item.heads_up,
         None,
+        show_divider,
         assets,
         theme,
         locale,
@@ -997,19 +1146,53 @@ fn render_task_like_row(
     flexible: bool,
     heads_up: bool,
     project: Option<&str>,
-    assets: Option<&AssetRegistry>,
+    show_divider: bool,
+    _assets: Option<&AssetRegistry>,
     theme: &Theme,
     locale: Locale,
-    ui_locale: UiLocale,
+    _ui_locale: UiLocale,
 ) -> El {
     let (marker_status, is_done) = task_marker_status(status, done);
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(title)
             .font(theme.font_body_strong())
             .color(if is_done { theme.muted } else { theme.ink })
             .wrap(),
     );
+
+    // ONE muted metadata line (`Project · Fri, Oct 16 · Optional`) — no bordered pills or `Partial`
+    // pill (the half-filled `TaskCheckMarker` already indicates partial!).
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(proj) = project.filter(|p| !p.trim().is_empty()) {
+        meta_parts.push(proj.trim().to_string());
+    }
+    if let Some(due) =
+        due_date.filter(|d| !d.trim().is_empty() && !text_already_mentions_date(detail, d))
+    {
+        if due_soft {
+            meta_parts.push(tr_args(locale, "Soft target: {date}", &[("date", due)]));
+        } else {
+            meta_parts.push(due.trim().to_string());
+        }
+    }
+    if optional {
+        meta_parts.push(tr_or(locale, "Optional", "可选"));
+    }
+    if flexible {
+        meta_parts.push(tr_or(locale, "Flexible", "灵活"));
+    }
+    if heads_up {
+        meta_parts.push(tr_or(locale, "Heads-up", "提前提醒"));
+    }
+    if !meta_parts.is_empty() {
+        text_col = text_col.child(
+            text(meta_parts.join(" · "))
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
+        );
+    }
 
     if !detail.trim().is_empty() {
         text_col = text_col.child(
@@ -1020,82 +1203,31 @@ fn render_task_like_row(
         );
     }
 
-    let mut badges = row().w_full().flex_wrap().items_center().gap(5.0);
-    let mut has_badges = false;
-    if status == "partial" && !is_done {
-        has_badges = true;
-        badges = badges.child(
-            Badge::new(&tr_or(locale, "Partial", "部分完成"), theme, ui_locale)
-                .tone(BadgeTone::Accent)
-                .build(),
-        );
-    }
-    if let Some(proj) = project.filter(|p| !p.trim().is_empty()) {
-        has_badges = true;
-        badges = badges.child(Badge::new(proj, theme, ui_locale).build());
-    }
-    if let Some(due) =
-        due_date.filter(|d| !d.trim().is_empty() && !text_already_mentions_date(detail, d))
-    {
-        has_badges = true;
-        let lbl = if due_soft {
-            tr_args(locale, "Soft target: {date}", &[("date", due)])
-        } else {
-            tr_args(locale, "Due: {date}", &[("date", due)])
-        };
-        badges = badges.child(
-            Badge::new(&lbl, theme, ui_locale)
-                .tone(if due_soft {
-                    BadgeTone::Neutral
-                } else {
-                    BadgeTone::Accent
-                })
-                .build(),
-        );
-    }
-    if optional {
-        has_badges = true;
-        badges =
-            badges.child(Badge::new(&tr_or(locale, "Optional", "可选"), theme, ui_locale).build());
-    }
-    if flexible {
-        has_badges = true;
-        badges =
-            badges.child(Badge::new(&tr_or(locale, "Flexible", "灵活"), theme, ui_locale).build());
-    }
-    if heads_up {
-        has_badges = true;
-        badges = badges.child(
-            Badge::new(&tr_or(locale, "Heads-up", "提前提醒"), theme, ui_locale)
-                .tone(BadgeTone::Warning)
-                .build(),
-        );
-    }
-    if has_badges {
-        text_col = text_col.child(badges);
-    }
+    let marker_wrap = match marker_status {
+        TaskMarkerStatus::Partial => el()
+            .pt(2.0)
+            .role("img")
+            .label(tr_or(locale, "In progress", "部分完成"))
+            .child(task_check_marker(marker_status, theme)),
+        TaskMarkerStatus::Blocked => el()
+            .pt(2.0)
+            .role("img")
+            .label(tr_or(locale, "Blocked", "已阻塞"))
+            .child(task_check_marker(marker_status, theme)),
+        _ => el().pt(2.0).child(task_check_marker(marker_status, theme)),
+    };
 
     let mut row_el = row()
         .key(key)
         .w_full()
         .min_w(0.0)
-        .items_center()
+        .items_start()
         .gap(10.0)
-        .px(12.0)
-        .py(10.0)
-        .fill(theme.field)
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-        .child(task_check_marker(marker_status, theme))
+        .py(8.0)
+        .child(marker_wrap)
         .child(text_col);
-
-    if let Some(reg) = assets {
-        let icon = pick_todo_icon(due_date, due_soft, optional, flexible, heads_up);
-        row_el = row_el.child(
-            el().a11y_hidden()
-                .opacity(if is_done { 0.45 } else { 0.85 })
-                .child(assets::todo_icon_el(reg, icon, 16.0)),
-        );
+    if show_divider {
+        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
     }
 
     row_el
@@ -1109,7 +1241,8 @@ fn render_tasks_block(
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0);
+    let total = block.items.len();
     for (idx, item) in block.items.iter().enumerate() {
         let TaskBlockItem {
             status,
@@ -1135,6 +1268,7 @@ fn render_tasks_block(
             *flexible,
             *heads_up,
             Some(project.as_str()),
+            idx + 1 < total,
             assets,
             theme,
             locale,
@@ -1153,9 +1287,9 @@ fn render_flexible_block(
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(8.0);
+        let mut day_col = col().w_full().min_w(0.0);
         if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
             day_col = day_col.child(render_day_banner(
                 &localize_day_label(locale, &day.label),
@@ -1163,6 +1297,7 @@ fn render_flexible_block(
                 ui_locale,
             ));
         }
+        let total = day.items.len();
         for (i_idx, item) in day.items.iter().enumerate() {
             day_col = day_col.child(render_task_like_row(
                 &format!("{key_prefix}-d{d_idx}-i{i_idx}"),
@@ -1176,6 +1311,7 @@ fn render_flexible_block(
                 item.flexible,
                 item.heads_up,
                 Some(item.project.as_str()),
+                i_idx + 1 < total,
                 assets,
                 theme,
                 locale,
@@ -1188,7 +1324,7 @@ fn render_flexible_block(
 }
 
 // ---------------------------------------------------------------------------
-// Events & Agenda (chronological timeline + rain marker + overlap badges)
+// Events & Agenda (hairline-divided timeline + rain cue + single-pair overlap note)
 // ---------------------------------------------------------------------------
 
 fn render_events_block(
@@ -1199,7 +1335,7 @@ fn render_events_block(
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
 
     if let Some(rain) = &block.rain_marker {
         let lbl = format!(
@@ -1207,65 +1343,50 @@ fn render_events_block(
             tr_or(locale, "Rain expected", "预计降雨"),
             rain.time
         );
-        stack = stack.child(
-            row().w_full().child(
-                Badge::new(&lbl, theme, ui_locale)
-                    .tone(BadgeTone::Rain)
-                    .build(),
-            ),
-        );
+        stack = stack.child(text(lbl).font(theme.font_caption()).color(theme.rain));
     }
 
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(6.0);
+        let mut day_col = col().w_full().min_w(0.0);
         if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
-            day_col = day_col.child(
-                text(localize_day_label(locale, &day.label))
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.muted),
-            );
+            day_col = day_col.child(render_day_banner(
+                &localize_day_label(locale, &day.label),
+                theme,
+                ui_locale,
+            ));
         }
+        // Show overlap warning once per conflicting pair instead of repeating on both events!
+        let mut shown_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        let total = day.events.len();
         for (e_idx, ev) in day.events.iter().enumerate() {
-            let mut badges = row().w_full().flex_wrap().items_center().gap(5.0);
-            if ev.all_day {
-                badges = badges.child(
-                    Badge::new(&tr(locale, "All day"), theme, ui_locale)
-                        .tone(BadgeTone::Accent)
-                        .build(),
-                );
+            let time_label = if ev.all_day {
+                tr(locale, "All day")
             } else if ev.unknown_time {
-                badges = badges.child(
-                    Badge::new(&tr(locale, "TBC"), theme, ui_locale)
-                        .tone(BadgeTone::Warning)
-                        .build(),
-                );
-            } else if !ev.time.is_empty() {
-                badges = badges.child(
-                    Badge::new(&ev.time, theme, ui_locale)
-                        .tone(BadgeTone::Neutral)
-                        .build(),
-                );
-            }
+                tr(locale, "TBC")
+            } else {
+                ev.time.clone()
+            };
 
-            if !ev.overlaps.is_empty() {
-                let overlap_lbl = format!(
-                    "{}: {}",
-                    tr_or(locale, "Overlaps", "时间冲突"),
-                    ev.overlaps.join(", ")
-                );
-                badges = badges.child(
-                    Badge::new(&overlap_lbl, theme, ui_locale)
-                        .tone(BadgeTone::Warning)
-                        .build(),
-                );
+            let mut head_line = row().w_full().flex_wrap().items_center().gap(8.0);
+            if !time_label.is_empty() {
+                head_line = head_line.child(text(&time_label).font(theme.font_caption()).color(
+                    if ev.unknown_time {
+                        theme.warning
+                    } else {
+                        theme.accent
+                    },
+                ));
             }
-
-            let mut detail_col = col().grow(1.0).min_w(0.0).gap(4.0).child(badges).child(
+            head_line = head_line.child(
                 text(&ev.title)
                     .font(theme.font_body_strong())
                     .color(theme.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
                     .wrap(),
             );
+
+            let mut detail_col = col().grow(1.0).min_w(0.0).gap(2.0).child(head_line);
 
             let mut meta_parts = Vec::new();
             if !ev.place.trim().is_empty() {
@@ -1283,6 +1404,35 @@ fn render_events_block(
                 );
             }
 
+            let fresh_overlaps: Vec<&str> = ev
+                .overlaps
+                .iter()
+                .filter_map(|other| {
+                    let a = ev.title.trim().to_ascii_lowercase();
+                    let b = other.trim().to_ascii_lowercase();
+                    let pair = if a <= b { (a, b) } else { (b, a) };
+                    if shown_pairs.insert(pair) {
+                        Some(other.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !fresh_overlaps.is_empty() {
+                let prefix = if theme.is_pixel() { "! " } else { "⚠ " };
+                let overlap_lbl = format!(
+                    "{prefix}{} {}",
+                    tr_or(locale, "Overlaps", "时间冲突"),
+                    fresh_overlaps.join(", ")
+                );
+                detail_col = detail_col.child(
+                    text(overlap_lbl)
+                        .font(theme.font_caption())
+                        .color(theme.warning)
+                        .wrap(),
+                );
+            }
+
             let rail_color = if !ev.overlaps.is_empty() {
                 theme.warning
             } else if ev.all_day {
@@ -1291,26 +1441,24 @@ fn render_events_block(
                 theme.key
             };
 
-            day_col = day_col.child(
-                row()
-                    .key(format!("{key_prefix}-d{d_idx}-e{e_idx}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(10.0)
-                    .px(10.0)
-                    .py(8.0)
-                    .fill(theme.field)
-                    .border(1.0, theme.line)
-                    .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-                    .child(
-                        el().a11y_hidden()
-                            .w(3.0)
-                            .min_h(24.0)
-                            .fill(rail_color)
-                            .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
-                    )
-                    .child(detail_col),
-            );
+            let mut ev_row = row()
+                .key(format!("{key_prefix}-d{d_idx}-e{e_idx}"))
+                .w_full()
+                .min_w(0.0)
+                .gap(10.0)
+                .py(8.0)
+                .child(
+                    el().a11y_hidden()
+                        .w(3.0)
+                        .min_h(20.0)
+                        .fill(rail_color)
+                        .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
+                )
+                .child(detail_col);
+            if e_idx + 1 < total {
+                ev_row = ev_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+            }
+            day_col = day_col.child(ev_row);
         }
         stack = stack.child(day_col);
     }
@@ -1325,31 +1473,35 @@ fn render_agenda_block(
     locale: Locale,
     ui_locale: UiLocale,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(6.0);
+        let mut day_col = col().w_full().min_w(0.0);
         if !day.label.trim().is_empty() {
-            day_col = day_col.child(
-                text(localize_day_label(locale, &day.label))
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.muted),
-            );
+            day_col = day_col.child(render_day_banner(
+                &localize_day_label(locale, &day.label),
+                theme,
+                ui_locale,
+            ));
         }
+        let total = day.items.len();
         for (i_idx, item) in day.items.iter().enumerate() {
-            let mut body = col().grow(1.0).min_w(0.0).gap(3.0);
+            let mut head = row().w_full().flex_wrap().items_center().gap(8.0);
             if !item.time.trim().is_empty() {
-                body = body.child(
-                    row()
-                        .w_full()
-                        .child(Badge::new(&item.time, theme, ui_locale).build()),
+                head = head.child(
+                    text(&item.time)
+                        .font(theme.font_caption())
+                        .color(theme.accent),
                 );
             }
-            body = body.child(
+            head = head.child(
                 text(&item.event)
                     .font(theme.font_body_strong())
                     .color(theme.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
                     .wrap(),
             );
+            let mut body = col().grow(1.0).min_w(0.0).gap(2.0).child(head);
             let mut sub = Vec::new();
             if !item.place.trim().is_empty() {
                 sub.push(item.place.trim());
@@ -1365,18 +1517,16 @@ fn render_agenda_block(
                         .wrap(),
                 );
             }
-            day_col = day_col.child(
-                row()
-                    .key(format!("{key_prefix}-d{d_idx}-i{i_idx}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .px(10.0)
-                    .py(8.0)
-                    .fill(theme.field)
-                    .border(1.0, theme.line)
-                    .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-                    .child(body),
-            );
+            let mut row_el = row()
+                .key(format!("{key_prefix}-d{d_idx}-i{i_idx}"))
+                .w_full()
+                .min_w(0.0)
+                .py(8.0)
+                .child(body);
+            if i_idx + 1 < total {
+                row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+            }
+            day_col = day_col.child(row_el);
         }
         stack = stack.child(day_col);
     }
@@ -1615,61 +1765,35 @@ fn render_stock_market(
     market: &StockMarket,
     theme: &Theme,
     locale: Locale,
-    ui_locale: UiLocale,
+    _ui_locale: UiLocale,
 ) -> El {
-    let mut inner = col().w_full().min_w(0.0).gap(10.0);
+    let mut inner = col().key(key).w_full().min_w(0.0).gap(6.0);
 
-    // Uppercase market eyebrow (`A-SHARES · TUE, OCT 13`) matching `assets/readme/stocks.png`
-    let eyebrow_txt = if locale == Locale::En {
-        format!(
-            "{} · {}",
-            market.label.to_uppercase(),
-            market.session_date.to_uppercase()
-        )
-    } else {
-        format!("{} · {}", market.label, market.session_date)
-    };
     let signed_val = format_signed(market.day_change, &market.currency_symbol);
     let signed_pct = format_pct(market.day_change_pct);
     let change_col = signed_color(market.day_change, theme);
 
-    let mut summary_box = col()
+    // One concise market summary line (`US  +$41.40 (+0.31%)` / `Value $13,550 · Total +$1,572`)
+    let summary_top = row()
         .w_full()
-        .min_w(0.0)
-        .gap(4.0)
-        .px(12.0)
-        .py(10.0)
-        .fill(theme.wash.alpha(0.65))
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
         .child(
-            text(&eyebrow_txt)
-                .font(theme.font_eyebrow(ui_locale))
-                .color(theme.muted)
-                .wrap(),
+            text(&market.label)
+                .font(theme.font_body_strong())
+                .color(theme.ink),
         )
         .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    text(&signed_val)
-                        .font(theme.font_heading(ui_locale, 20.0))
-                        .color(change_col),
-                )
-                .child(
-                    text(&signed_pct)
-                        .font(theme.font_body_strong())
-                        .color(change_col),
-                ),
+            text(format!("{signed_val} ({signed_pct})"))
+                .font(theme.font_body_strong())
+                .color(change_col),
         );
 
     let mut value_line = row().w_full().flex_wrap().items_center().gap(6.0).child(
         text(format!(
-            "{} {}{:.2}",
-            tr_or(locale, "Market value", "市值"),
+            "{} {}{:.0}",
+            tr_or(locale, "Value", "市值"),
             market.currency_symbol,
             market.market_value
         ))
@@ -1682,181 +1806,141 @@ fn render_stock_market(
             .child(
                 text(format!(
                     "{} {}",
-                    tr_or(locale, "Total gain/loss", "累计盈亏"),
+                    tr_or(locale, "Total", "累计"),
                     format_signed(tg, &market.currency_symbol)
                 ))
                 .font(theme.font_caption())
                 .color(signed_color(tg, theme)),
             );
     }
-    summary_box = summary_box.child(value_line);
-    inner = inner.child(summary_box);
+    inner = inner.child(summary_top).child(value_line);
 
     if let Some(closed) = &market.closed {
-        let mut closed_row = row()
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .items_center()
-            .gap(6.0);
-        let closed_lbl = format!(
+        let mut parts = vec![format!(
             "{} ({})",
             tr_or(locale, "Market closed", "休市"),
             closed.closed_date
-        );
-        closed_row = closed_row.child(
-            Badge::new(&closed_lbl, theme, ui_locale)
-                .tone(BadgeTone::Warning)
-                .build(),
-        );
+        )];
         if let Some(next) = closed.next_trading_day.as_deref().filter(|s| !s.is_empty()) {
-            let next_lbl = format!("{}: {next}", tr(locale, "Next trading day"));
-            closed_row = closed_row.child(
-                Badge::new(&next_lbl, theme, ui_locale)
-                    .tone(BadgeTone::Neutral)
-                    .build(),
-            );
+            parts.push(format!("{}: {next}", tr(locale, "Next trading day")));
         }
-        inner = inner.child(closed_row);
+        inner = inner.child(
+            text(parts.join(" · "))
+                .font(theme.font_caption())
+                .color(theme.warning)
+                .wrap(),
+        );
     }
 
+    // One wrapping index line coloring ONLY the percentage (no bordered pills!)
     if !market.indices.is_empty() {
-        let mut idx_row = row().w_full().flex_wrap().items_center().gap(6.0);
+        let mut idx_row = row().w_full().flex_wrap().items_center().gap(10.0);
         for index in &market.indices {
-            let lbl = format!(
-                "{} {:.1} ({})",
-                index.name,
-                index.close,
-                format_pct(index.change_pct)
-            );
+            let pct_str = format_pct(index.change_pct);
             idx_row = idx_row.child(
-                Badge::new(&lbl, theme, ui_locale)
-                    .tone(if index.change >= 0.0 {
-                        BadgeTone::Success
-                    } else {
-                        BadgeTone::Danger
-                    })
-                    .build(),
+                row()
+                    .items_center()
+                    .gap(4.0)
+                    .child(
+                        text(&index.name)
+                            .font(theme.font_caption())
+                            .color(theme.muted),
+                    )
+                    .child(
+                        text(pct_str)
+                            .font(theme.font_caption())
+                            .color(signed_color(index.change, theme)),
+                    ),
             );
         }
         inner = inner.child(idx_row);
     }
 
+    let total_holdings = market.holdings.len();
+    let mut holdings_col = col().w_full().min_w(0.0);
     for (h_idx, holding) in market.holdings.iter().enumerate() {
-        inner = inner.child(render_stock_holding(
+        holdings_col = holdings_col.child(render_stock_holding(
             &format!("{key}-h-{h_idx}"),
             holding,
+            h_idx + 1 < total_holdings,
             theme,
             locale,
-            ui_locale,
         ));
     }
-
-    SurfaceCard::new(theme)
-        .key(key)
-        .padding(12.0)
-        .gap(8.0)
-        .shadow(false)
-        .build_with(inner)
-        .w_full()
+    inner.child(holdings_col)
 }
 
 fn render_stock_holding(
     key: &str,
     h: &StockHolding,
+    show_divider: bool,
     theme: &Theme,
     locale: Locale,
-    ui_locale: UiLocale,
 ) -> El {
-    let mut left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text(format!("{} ({})", h.name, h.code))
-                .font(theme.font_body_strong())
-                .color(theme.ink)
-                .wrap(),
-        )
-        .child(
-            text(format!(
-                "{:.0} × {}{:.2}",
-                h.shares, h.currency_symbol, h.close
-            ))
-            .font(theme.font_caption())
-            .color(theme.muted),
-        );
+    let pct_str = format_pct(h.day_change_pct);
+    let display_title = if !h.code.is_empty() && h.code != h.name {
+        format!("{} · {}", h.code, h.name)
+    } else {
+        h.name.clone()
+    };
 
-    let mut flags = row().flex_wrap().gap(4.0);
-    let mut has_flags = false;
-    if h.no_trading {
-        has_flags = true;
-        flags =
-            flags.child(Badge::new(&tr_or(locale, "No trading", "停牌"), theme, ui_locale).build());
-    }
-    if h.dividend_today > 0.0 {
-        has_flags = true;
-        flags = flags.child(
-            Badge::new(
-                &format!("Div {}{:.2}", h.currency_symbol, h.dividend_today),
-                theme,
-                ui_locale,
-            )
-            .tone(BadgeTone::Success)
-            .build(),
-        );
-    }
-    if h.shares_may_have_changed {
-        has_flags = true;
-        flags = flags.child(
-            Badge::new(
-                &tr_or(locale, "Check shares", "请核对持股"),
-                theme,
-                ui_locale,
-            )
-            .tone(BadgeTone::Warning)
-            .build(),
-        );
-    }
-    if has_flags {
-        left = left.child(flags);
-    }
-
-    let mut right = col().gap(2.0).child(
-        text(format!(
-            "{} ({})",
-            format_signed(h.day_change, &h.currency_symbol),
-            format_pct(h.day_change_pct)
-        ))
-        .font(theme.font_caption())
-        .color(signed_color(h.day_change, theme)),
-    );
-    if let (Some(gain), Some(gain_pct)) = (h.total_gain, h.total_gain_pct) {
-        right = right.child(
-            text(format!(
-                "{} {} ({})",
-                tr_or(locale, "Total", "累计"),
-                format_signed(gain, &h.currency_symbol),
-                format_pct(gain_pct)
-            ))
-            .font(theme.font_caption())
-            .color(signed_color(gain, theme)),
-        );
-    }
-
-    row()
-        .key(key)
+    let top_row = row()
         .w_full()
         .min_w(0.0)
         .items_center()
         .gap(8.0)
-        .px(8.0)
-        .py(6.0)
-        .fill(theme.field)
-        .border(1.0, theme.line)
-        .radius(if theme.is_pixel() { 0.0 } else { 8.0 })
-        .child(left)
-        .child(right)
+        .child(
+            text(display_title)
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(
+            text(pct_str)
+                .font(theme.font_body_strong())
+                .color(signed_color(h.day_change, theme)),
+        );
+
+    let mut sub_parts = vec![format!(
+        "{:.0} × {}{:.2}",
+        h.shares, h.currency_symbol, h.close
+    )];
+    if let Some(gain_pct) = h.total_gain_pct {
+        sub_parts.push(format!(
+            "{} {}",
+            tr_or(locale, "Total", "累计"),
+            format_pct(gain_pct)
+        ));
+    }
+    if h.no_trading {
+        sub_parts.push(tr_or(locale, "No trading", "停牌"));
+    }
+    if h.dividend_today > 0.0 {
+        sub_parts.push(format!("Div {}{:.2}", h.currency_symbol, h.dividend_today));
+    }
+    if h.shares_may_have_changed {
+        sub_parts.push(tr_or(locale, "Check shares", "请核对持股"));
+    }
+
+    let mut row_el = col()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .py(7.0)
+        .gap(2.0)
+        .child(top_row)
+        .child(
+            text(sub_parts.join(" · "))
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
+        );
+    if show_divider {
+        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.6));
+    }
+    row_el
 }
 
 // ---------------------------------------------------------------------------
@@ -2202,6 +2286,14 @@ fn render_paragraph_block<S: 'static>(
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
+    // Suppress boilerplate schedule explainer sentence.
+    if block
+        .text
+        .to_ascii_lowercase()
+        .contains("from your saved appointments")
+    {
+        return el().key(key_prefix);
+    }
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(6.0).child(
         Markdown::new(&block.text)
             .key(format!("{key_prefix}-md"))

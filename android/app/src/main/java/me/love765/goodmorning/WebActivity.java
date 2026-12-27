@@ -4,10 +4,15 @@ import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsetsController;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -22,6 +27,7 @@ import java.util.Set;
 import java.util.function.Function;
 
 import dev.rune.RuneActivity;
+import dev.rune.RuneView;
 
 /**
  * Native Rune activity hosting GoodMorning's Rust UI (`libgoodmorning_android.so`) while
@@ -37,6 +43,8 @@ public class WebActivity extends RuneActivity {
 
     /** The conversation the activity was opened to, so leaving it starts its away timer. */
     private String shownChat;
+    /** Last system-bar icon contrast requested by the active Rust theme (true = dark icons on light bg). */
+    private Boolean lastLightSystemBars;
 
     @Override
     protected String nativeLibraryName() {
@@ -83,8 +91,19 @@ public class WebActivity extends RuneActivity {
     protected void onResume() {
         super.onResume();
         GmBridge.attach(this);
+        if (lastLightSystemBars != null) {
+            applyLightSystemBars(lastLightSystemBars);
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         GmBridge.onResumed(nm != null && nm.areNotificationsEnabled());
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (lastLightSystemBars != null) {
+            applyLightSystemBars(lastLightSystemBars);
+        }
     }
 
     @Override
@@ -140,6 +159,44 @@ public class WebActivity extends RuneActivity {
             startActivityForResult(intent, REQ_ATTACHMENT);
         } catch (ActivityNotFoundException | SecurityException ignored) {
             // Ignore when no document picker exists on the device.
+        }
+    }
+
+    /**
+     * Updates status-bar and navigation-bar icon polarity on the UI thread via {@link RuneView}
+     * (so configuration changes/rotations stay in sync) with a direct Window fallback, ensuring
+     * dark Night themes show crisp white system icons and light Day themes show dark icons.
+     */
+    @SuppressWarnings("deprecation")
+    void applyLightSystemBars(boolean light) {
+        lastLightSystemBars = light;
+        RuneView view = getRuneView();
+        if (view != null) {
+            view.setColorScheme(light ? RuneView.COLOR_SCHEME_LIGHT : RuneView.COLOR_SCHEME_DARK);
+        }
+        Window window = getWindow();
+        if (window == null) return;
+        View decor = window.getDecorView();
+        if (decor == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } else {
+            int flags = decor.getSystemUiVisibility();
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                lightFlags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            if (light) {
+                flags |= lightFlags;
+            } else {
+                flags &= ~lightFlags;
+            }
+            decor.setSystemUiVisibility(flags);
         }
     }
 

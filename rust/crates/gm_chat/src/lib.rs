@@ -265,10 +265,29 @@ pub(crate) fn is_valid_calendar_date(date: &str) -> bool {
     (1..=max_day).contains(&day)
 }
 
-/// Formats a Unix epoch timestamp (seconds) in `timezone` into a compact tabular date-time label.
-/// Never panics on non-finite or out-of-range inputs.
-pub(crate) fn format_epoch_short(
+/// Converts a valid `YYYY-MM-DD` ISO date into days since the Unix epoch (1970-01-01).
+pub(crate) fn days_from_iso_date(iso: &str) -> Option<i64> {
+    if !is_valid_calendar_date(iso) {
+        return None;
+    }
+    let year: i64 = iso[0..4].parse().ok()?;
+    let month: i64 = iso[5..7].parse().ok()?;
+    let day: i64 = iso[8..10].parse().ok()?;
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe as i64 - 719_468)
+}
+
+/// Formats a sidebar conversation timestamp concisely: `HH:MM` ONLY when `today_iso` is provided
+/// and matches the timestamp's local calendar day, otherwise `Oct 9` / `10月9日` so older chats
+/// never display misleading time-only strings.
+pub(crate) fn format_epoch_sidebar(
     epoch_secs: f64,
+    today_iso: Option<&str>,
     timezone: Option<&str>,
     locale: Locale,
 ) -> String {
@@ -279,11 +298,19 @@ pub(crate) fn format_epoch_short(
     let offset = timezone_offset_seconds(timezone, utc_secs);
     let local_secs = utc_secs.saturating_add(offset);
     let days = local_secs.div_euclid(86_400);
-    let secs_of_day = local_secs.rem_euclid(86_400);
-    let hour = secs_of_day / 3600;
-    let minute = (secs_of_day % 3600) / 60;
-    let (_, month, day) = civil_from_days(days);
 
+    let same_day = today_iso
+        .and_then(days_from_iso_date)
+        .is_some_and(|today_days| today_days == days);
+
+    if same_day {
+        let secs_of_day = local_secs.rem_euclid(86_400);
+        let hour = secs_of_day / 3600;
+        let minute = (secs_of_day % 3600) / 60;
+        return format!("{hour:02}:{minute:02}");
+    }
+
+    let (_, month, day) = civil_from_days(days);
     match locale {
         Locale::En => {
             const MONTHS: [&str; 12] = [
@@ -293,9 +320,9 @@ pub(crate) fn format_epoch_short(
                 .get((month as usize).saturating_sub(1))
                 .copied()
                 .unwrap_or("");
-            format!("{m} {day}, {hour:02}:{minute:02}")
+            format!("{m} {day}")
         }
-        Locale::Zh => format!("{month}月{day}日 {hour:02}:{minute:02}"),
+        Locale::Zh => format!("{month}月{day}日"),
     }
 }
 
@@ -377,5 +404,24 @@ mod contrast_tests {
                 check_palette(&format!("night {night:?} ({style:?})"), t);
             }
         }
+    }
+
+    #[test]
+    fn sidebar_timestamps_show_time_only_for_real_today_and_date_otherwise() {
+        use gm_ui::theme::Locale;
+        // 2026-10-10 09:00:00 UTC
+        let oct10_0900 = 1_791_622_800.0;
+        assert_eq!(
+            super::format_epoch_sidebar(oct10_0900, Some("2026-10-10"), Some("UTC"), Locale::En),
+            "09:00"
+        );
+        assert_eq!(
+            super::format_epoch_sidebar(oct10_0900, Some("2026-10-13"), Some("UTC"), Locale::En),
+            "Oct 10"
+        );
+        assert_eq!(
+            super::format_epoch_sidebar(oct10_0900, None, Some("UTC"), Locale::En),
+            "Oct 10"
+        );
     }
 }

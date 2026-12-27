@@ -12,16 +12,16 @@ use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
 use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, ButtonKind, DrawerSheet, TactileButton, ThemedScrollPane,
-    attach_notched_frame, scene_backdrop, scenic_header_panel,
+    attach_notched_frame, scene_backdrop,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, TextEdit, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, LineCap, Shape, TextEdit, canvas_with, col, el, row, spacer, text};
 
 use crate::cards::special_icon_tile;
 use crate::composer::{ComposerProps, composer_bar};
 use crate::state::{ChatAction, ChatViewState};
 use crate::transcript::{TranscriptProps, secretary_avatar, transcript_view};
-use crate::{format_epoch_short, special_card_bg, special_card_border, tr};
+use crate::{format_epoch_sidebar, special_card_bg, special_card_border, tr};
 
 /// Horizontal viewport threshold (logical points) separating desktop two-pane and mobile drawer.
 pub const DESKTOP_SIDEBAR_BREAKPOINT: f32 = 840.0;
@@ -34,6 +34,7 @@ pub struct FullChatView<'a> {
     pub assets: Option<&'a AssetRegistry>,
     pub reduced_motion: bool,
     pub viewport: (f32, f32),
+    pub today_iso: Option<&'a str>,
 }
 
 impl<'a> FullChatView<'a> {
@@ -44,6 +45,7 @@ impl<'a> FullChatView<'a> {
             assets: None,
             reduced_motion: false,
             viewport,
+            today_iso: None,
         }
     }
 
@@ -54,6 +56,13 @@ impl<'a> FullChatView<'a> {
 
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced_motion = reduced;
+        self
+    }
+
+    /// Sets the current local ISO date (`YYYY-MM-DD`) used to decide whether sidebar timestamps
+    /// display `HH:MM` (today) vs `Oct 9` (earlier days).
+    pub fn today_iso(mut self, today: Option<&'a str>) -> Self {
+        self.today_iso = today;
         self
     }
 
@@ -98,17 +107,12 @@ where
             .child(sidebar)
             .child(main_pane)
     } else {
-        let phone_identity = render_phone_identity_bar(chat, props, lens.clone());
         col()
             .key("chat-mobile-layout")
             .w_full()
             .h_full()
             .min_w(0.0)
             .min_h(0.0)
-            .px(10.0)
-            .py(10.0)
-            .gap(10.0)
-            .child(phone_identity)
             .child(main_pane)
     };
 
@@ -194,44 +198,123 @@ fn cozy_panel_frame(key: &str, t: &Theme, radius: f32, padding: f32, body: El) -
     }
 }
 
-/// Warm phone identity header sitting directly above the cozy conversation panel (matching
-/// `assets/readme/secretary-mobile.png`: smiling circular portrait + serif secretary name + Chats).
-fn render_phone_identity_bar<S, L>(chat: &ChatViewState, props: FullChatView<'_>, lens: L) -> El
-where
-    S: 'static,
-    L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
-{
-    let t = props.theme;
-    let l = props.locale;
-    let sec_name = chat.secretary_display_name(l);
+/// Compact drawn chats-list icon for the phone header.
+fn chats_list_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(6)
+                .view_box(16.0, 16.0)
+                .rect([2.0, 3.0, 12.0, 2.0], color)
+                .rect([2.0, 7.0, 12.0, 2.0], color)
+                .rect([2.0, 11.0, 8.0, 2.0], color)
+        } else {
+            Shape::with_capacity(3).view_box(24.0, 24.0).stroke_svg(
+                "M4 6h16M4 12h16M4 18h10",
+                2.0,
+                LineCap::Round,
+                color,
+            )
+        }
+    })
+    .a11y_hidden()
+    .size(18.0, 18.0)
+}
 
-    let bar = row()
-        .key("chat-phone-identity")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(10.0)
-        .px(4.0)
-        .child(secretary_avatar(chat, t, l, props.assets, 42.0))
-        .child(
-            text(sec_name)
-                .font(t.font_display(l, 22.0))
-                .color(t.ink)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        )
-        .child(
-            TactileButton::new("chat-mobile-sidebar-btn", l.pick("Chats", "对话"), t, l)
-                .a11y_label(l.pick("Open conversations list", "打开对话列表"))
-                .kind(ButtonKind::Compact)
-                .reduced_motion(props.reduced_motion)
-                .build(move |s: &mut S| {
-                    lens(s).mobile_sidebar_open = true;
-                })
-                .min_h(44.0),
-        );
-    scenic_header_panel("chat-phone-identity-backing", t, 8.0, bar)
+/// Compact drawn `+` icon for starting a new conversation.
+fn plus_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(2)
+                .view_box(16.0, 16.0)
+                .rect([7.0, 3.0, 2.0, 10.0], color)
+                .rect([3.0, 7.0, 10.0, 2.0], color)
+        } else {
+            Shape::with_capacity(2).view_box(24.0, 24.0).stroke_svg(
+                "M12 5v14M5 12h14",
+                2.1,
+                LineCap::Round,
+                color,
+            )
+        }
+    })
+    .a11y_hidden()
+    .size(18.0, 18.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compact_header_icon_btn<S: 'static>(
+    key: &str,
+    a11y_label: String,
+    primary: bool,
+    active: bool,
+    touch_friendly: bool,
+    reduced_motion: bool,
+    t: &Theme,
+    icon: El,
+    on_click: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    let sz = if touch_friendly { 44.0 } else { 34.0 };
+    let fill = if primary {
+        t.key
+    } else if active {
+        t.accent_wash
+    } else {
+        t.wash.alpha(0.75)
+    };
+    let border = if primary {
+        t.key
+    } else if active {
+        t.accent
+    } else {
+        t.line
+    };
+
+    let mut base = el()
+        .key(key)
+        .role("button")
+        .label(a11y_label)
+        .focusable(true)
+        .size(sz, sz)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.06)
+        .press_brightness(0.94)
+        .focus_ring(2.0, 2.0, t.focus_ring);
+
+    if reduced_motion {
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    }
+
+    let framed = match t.style {
+        StyleKind::Soft => base.fill(fill).border(1.0, border).radius(12.0),
+        StyleKind::Pixel => attach_notched_frame(
+            base,
+            fill,
+            if primary { t.key_high } else { t.bevel_high },
+            if primary { t.key_low } else { t.bevel_low },
+            if active { t.accent } else { t.outline },
+            t.drop_shadow,
+            t.pixel_unit,
+            primary,
+        ),
+    };
+
+    let press_cb = on_click.clone();
+    framed
+        .on_press(move |s: &mut S| press_cb(s))
+        .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                on_click(s);
+                true
+            } else {
+                false
+            }
+        })
+        .child(icon)
 }
 
 fn render_desktop_sidebar<S, L, E>(
@@ -292,23 +375,14 @@ where
         .min_w(0.0)
         .items_center()
         .gap(12.0)
-        .child(secretary_avatar(chat, t, l, props.assets, 48.0))
+        .child(secretary_avatar(chat, t, l, props.assets, 42.0))
         .child(
-            col()
+            text(sec_name)
+                .font(t.font_display(l, 22.0))
+                .color(t.ink)
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(sec_name)
-                        .font(t.font_display(l, 23.0))
-                        .color(t.ink)
-                        .wrap(),
-                )
-                .child(
-                    text(tr(l, "Your personal secretary"))
-                        .font(t.font_subtitle(l))
-                        .color(t.muted),
-                ),
+                .wrap(),
         )
         .child(
             TactileButton::new("chat-sidebar-toggle", "<", t, l)
@@ -379,7 +453,7 @@ where
         .key("chat-history-list")
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(4.0)
         .pr(list_pr);
 
     if chat.list.chats.is_empty() {
@@ -428,6 +502,7 @@ where
         .child(scroll.build(list_items))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_chat_summary_row<S, L, E>(
     chat: &ChatViewState,
     summary: &ChatSummary,
@@ -454,14 +529,19 @@ where
     } else {
         summary.title.clone()
     };
-    let time_str = format_epoch_short(summary.active, chat.list.timezone.as_deref(), l);
+    let time_str = format_epoch_sidebar(
+        summary.active,
+        props.today_iso,
+        chat.list.timezone.as_deref(),
+        l,
+    );
 
-    // Clean single unread dot (no duplicate "New" badge) and no redundant "Current" badge.
+    // Plain borderless sidebar rows: only active conversation is filled; short timestamp right-aligned.
     let mut title_row = row().w_full().min_w(0.0).items_center().gap(7.0);
     if summary.unread {
         title_row = title_row.child(
             el().a11y_hidden()
-                .size(8.0, 8.0)
+                .size(7.0, 7.0)
                 .fill(t.chat.special_outreach)
                 .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
         );
@@ -478,21 +558,18 @@ where
             .min_w(0.0)
             .wrap(),
     );
+    if !time_str.is_empty() {
+        title_row = title_row.child(text(time_str).font(t.font_caption()).color(t.muted));
+    }
 
-    let mut inner = col()
+    let inner = el()
         .key("chat-item-inner")
         .w_full()
         .min_w(0.0)
-        .gap(4.0)
         .px(11.0)
         .py(9.0)
         .child(title_row);
 
-    if !time_str.is_empty() {
-        inner = inner.child(text(time_str).font(t.font_caption()).color(t.muted));
-    }
-
-    let fill = if is_active { t.accent_wash } else { t.field };
     let base = el()
         .key(row_key)
         .role("button")
@@ -507,24 +584,13 @@ where
         .press_brightness(0.96)
         .focus_ring(2.0, 1.0, t.focus_ring);
 
-    let framed = match t.style {
-        StyleKind::Soft => base
-            .fill(fill)
-            .border(
-                if is_active { 1.5 } else { 1.0 },
-                if is_active { t.accent } else { t.line },
-            )
-            .radius(t.control_radius),
-        StyleKind::Pixel => attach_notched_frame(
-            base.padding(t.pixel_unit),
-            fill,
-            if is_active { t.bevel_high } else { t.field },
-            t.bevel_low,
-            if is_active { t.accent } else { t.outline },
-            t.drop_shadow,
-            t.pixel_unit,
-            false,
-        ),
+    let framed = if is_active {
+        match t.style {
+            StyleKind::Soft => base.fill(t.accent_wash).radius(t.control_radius),
+            StyleKind::Pixel => base.fill(t.accent_wash).border(t.pixel_unit, t.accent),
+        }
+    } else {
+        base.radius(if t.is_pixel() { 0.0 } else { t.control_radius })
     };
 
     let id_press = summary.id.clone();
@@ -733,6 +799,38 @@ where
     card
 }
 
+fn render_help_icon_btn<S, L>(
+    chat: &ChatViewState,
+    props: FullChatView<'_>,
+    touch_friendly: bool,
+    lens: L,
+) -> El
+where
+    S: 'static,
+    L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
+{
+    let t = props.theme;
+    let l = props.locale;
+    let open = chat.help_guide_open;
+    let label = tr(l, "What can I ask?");
+    let fg = if open { t.accent } else { t.muted };
+    compact_header_icon_btn(
+        "chat-help-btn",
+        label,
+        false,
+        open,
+        touch_friendly,
+        props.reduced_motion,
+        t,
+        text("?").font(t.font_label(l)).color(fg),
+        move |s: &mut S| {
+            let st = lens(s);
+            st.help_guide_open = !st.help_guide_open;
+        },
+    )
+    .expanded(open)
+}
+
 fn render_main_pane<S, L, E>(
     chat: &ChatViewState,
     props: FullChatView<'_>,
@@ -753,33 +851,30 @@ where
         .as_ref()
         .map(|d| d.mode.clone())
         .unwrap_or(ChatMode::Secretary);
-
-    let eyebrow = match mode {
-        ChatMode::Initialize => l.pick("INITIALIZE", "初始化"),
-        ChatMode::Todo => l.pick("TO-DO", "待办"),
-        ChatMode::Eureka => l.pick("EUREKA", "灵感"),
-        _ => l.pick("SECRETARY", "私人秘书"),
-    };
-
-    let title_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(3.0)
-        .child(text(eyebrow).font(t.font_eyebrow(l)).color(t.muted))
-        .child(
-            text(topic)
-                .font(t.font_display(l, if is_desktop { 22.0 } else { 18.0 }))
-                .color(t.ink)
-                .wrap(),
-        );
+    let has_messages = chat.detail.as_ref().is_some_and(|d| {
+        !d.messages.is_empty() || !d.forms.is_empty() || !d.permissions.is_empty()
+    });
 
     let mut header = row()
         .key("chat-main-header")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(if is_desktop { 12.0 } else { 8.0 })
-        .child(title_col);
+        .gap(if is_desktop { 10.0 } else { 8.0 });
+
+    if !is_desktop {
+        // One compact phone header row: smiling portrait + 1-line title + ? + Chats icon + + icon
+        header = header.child(secretary_avatar(chat, t, l, props.assets, 34.0));
+    }
+
+    header = header.child(
+        text(topic)
+            .font(t.font_display(l, if is_desktop { 21.0 } else { 17.5 }))
+            .color(t.ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap(),
+    );
 
     if mode != ChatMode::Secretary {
         let mode_label = match mode {
@@ -799,52 +894,46 @@ where
         );
     }
 
-    if !is_desktop {
-        let lens_new = lens.clone();
-        let emit_new = emit.clone();
-        let new_label = l.pick("+ New", "+ 新对话");
-        header = header.child(
-            TactileButton::new("chat-new-btn", new_label, t, l)
-                .a11y_label(&tr(l, "New conversation"))
-                .kind(ButtonKind::Primary)
-                .reduced_motion(props.reduced_motion)
-                .build(move |s: &mut S| {
-                    lens_new(s).start_new_chat();
-                    emit_new(s, ChatAction::StartNewChat);
-                })
-                .min_h(44.0),
-        );
+    // Move "What can I ask?" to a compact `?` icon button in the header once messages exist
+    // (and always compact `?` on phone so the header stays one tidy row).
+    if has_messages || !is_desktop {
+        header = header.child(render_help_icon_btn(chat, props, !is_desktop, lens.clone()));
     }
 
-    let topic_hint = text(l.pick(
-        "Continue this topic, or start a new conversation for something different.",
-        "继续当前话题，或新建对话聊点别的。",
-    ))
-    .font(if is_desktop {
-        t.font_subtitle(l)
-    } else {
-        t.font_caption()
-    })
-    .color(t.muted)
-    .wrap();
+    if !is_desktop {
+        let lens_sb = lens.clone();
+        header = header.child(compact_header_icon_btn(
+            "chat-mobile-sidebar-btn",
+            l.pick("Open conversations list", "打开对话列表").to_owned(),
+            false,
+            chat.mobile_sidebar_open,
+            true,
+            props.reduced_motion,
+            t,
+            chats_list_icon(t.ink, t.is_pixel()),
+            move |s: &mut S| {
+                lens_sb(s).mobile_sidebar_open = true;
+            },
+        ));
 
-    let help_row = row()
-        .key("chat-help-row")
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .child(render_help_pill(chat, props, lens.clone()))
-        .child(spacer());
+        let lens_new = lens.clone();
+        let emit_new = emit.clone();
+        header = header.child(compact_header_icon_btn(
+            "chat-new-btn",
+            tr(l, "New conversation"),
+            true,
+            false,
+            true,
+            props.reduced_motion,
+            t,
+            plus_icon(t.key_ink, t.is_pixel()),
+            move |s: &mut S| {
+                lens_new(s).start_new_chat();
+                emit_new(s, ChatAction::StartNewChat);
+            },
+        ));
+    }
 
-    let is_busy = chat.turn_status.is_busy();
-    let well_border = if is_busy {
-        t.accent
-    } else if t.is_pixel() {
-        t.outline
-    } else {
-        t.chat.chat_border
-    };
     let inner_transcript = transcript_view(
         chat,
         TranscriptProps {
@@ -859,36 +948,6 @@ where
         lens.clone(),
         emit.clone(),
     );
-    let transcript_box = match t.style {
-        StyleKind::Soft => col()
-            .key("chat-transcript-well")
-            .w_full()
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(0.0)
-            .fill(t.chat.chat_paper)
-            .border(2.0, well_border)
-            .radius(20.0)
-            .clip_rounded(20.0)
-            .child(inner_transcript),
-        StyleKind::Pixel => attach_notched_frame(
-            col()
-                .key("chat-transcript-well")
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .padding(t.pixel_unit),
-            t.chat.chat_paper,
-            t.bevel_low,
-            t.bevel_high,
-            well_border,
-            t.drop_shadow,
-            t.pixel_unit,
-            false,
-        )
-        .child(inner_transcript),
-    };
 
     let composer = composer_bar(
         chat,
@@ -904,38 +963,103 @@ where
         emit,
     );
 
-    let has_messages = chat.detail.as_ref().is_some_and(|d| {
-        !d.messages.is_empty() || !d.forms.is_empty() || !d.permissions.is_empty()
-    });
-    let show_intro_chrome = is_desktop || !has_messages;
+    if !is_desktop {
+        // Edge-to-edge phone message list: single flat canvas, zero nested double card borders.
+        let mut mobile_body = col()
+            .key("chat-main-pane")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .fill(t.chat.chat_paper)
+            .child(
+                el().key("chat-phone-header-wrap")
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .fill(t.surface)
+                    .child(header),
+            )
+            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden());
+
+        if chat.help_guide_open {
+            mobile_body = mobile_body.child(
+                el().w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .pt(8.0)
+                    .child(render_help_guide_card(chat, props, lens)),
+            );
+        }
+
+        return mobile_body
+            .child(
+                col()
+                    .key("chat-transcript-well")
+                    .w_full()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .child(inner_transcript),
+            )
+            .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
+            .child(
+                el().key("chat-phone-composer-wrap")
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .pt(8.0)
+                    .pb(10.0)
+                    .fill(t.surface)
+                    .child(composer),
+            );
+    }
+
+    // Desktop: outer cozy frame + flat hairline-separated transcript well (two surface levels max).
+    let transcript_box = col()
+        .key("chat-transcript-well")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(t.chat.chat_paper)
+        .radius(if t.is_pixel() { 0.0 } else { 14.0 })
+        .clip_rounded(if t.is_pixel() { 0.0 } else { 14.0 })
+        .child(inner_transcript);
 
     let mut panel_body = col()
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .gap(if is_desktop { 10.0 } else { 8.0 })
+        .gap(10.0)
         .child(header);
 
-    if show_intro_chrome {
-        panel_body = panel_body.child(topic_hint).child(help_row);
+    if !has_messages {
+        let help_row = row()
+            .key("chat-help-row")
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(8.0)
+            .child(render_help_pill(chat, props, lens.clone()))
+            .child(spacer());
+        panel_body = panel_body.child(help_row);
     }
 
-    if chat.help_guide_open && show_intro_chrome {
+    if chat.help_guide_open {
         panel_body = panel_body.child(render_help_guide_card(chat, props, lens));
     }
 
-    panel_body = panel_body.child(transcript_box).child(composer);
+    panel_body = panel_body
+        .child(el().w_full().h(1.0).fill(t.line).a11y_hidden())
+        .child(transcript_box)
+        .child(composer);
 
-    cozy_panel_frame(
-        "chat-main-pane",
-        t,
-        if is_desktop { 26.0 } else { 22.0 },
-        if is_desktop { 22.0 } else { 12.0 },
-        panel_body,
-    )
-    .grow(1.0)
-    .min_w(0.0)
-    .h_full()
-    .min_h(0.0)
+    cozy_panel_frame("chat-main-pane", t, 26.0, 20.0, panel_body)
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
 }

@@ -228,7 +228,36 @@ fn morning_briefing_renders_all_blocks_across_styles_and_locales_with_zero_overf
 
 #[test]
 fn news_category_filter_pill_is_section_scoped_and_clears_on_edition_switch() {
-    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+
+    // With < 6 stories in the default fixture, category filter chips stay hidden to reduce clutter.
+    let small_state =
+        BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::En);
+    let h_small = build_harness(small_state, (1280.0, 1000.0));
+    assert!(
+        h_small.presented("news-filter-section-6-0").is_none(),
+        "category filter chips should be hidden when < 6 stories"
+    );
+
+    // Populate section-6 with >= 6 stories so category filter chips appear.
+    let add_stories = |sections: &mut [BriefingSection]| {
+        if let Some(sec) = sections.iter_mut().find(|s| s.id == "section-6")
+            && let Some(BriefingBlock::News(nb)) = sec.blocks.first_mut()
+            && let Some(template) = nb.stories.first().cloned()
+        {
+            for i in 0..4 {
+                let mut extra = template.clone();
+                extra.headline = format!("Extra UK story #{i}");
+                nb.stories.push(extra);
+            }
+            nb.story_count = nb.stories.len();
+        }
+    };
+    add_stories(&mut morning.sections);
+    if let Some(doc) = morning.document.as_mut() {
+        add_stories(&mut doc.sections);
+    }
+
     let mut next_day = morning.clone();
     next_day.date = "2026-10-11".to_string();
     if let Some(doc) = next_day.document.as_mut() {
@@ -707,8 +736,11 @@ fn evening_checkin_blocks_unanswered_due_items_preserves_note_across_refresh_and
     // Verify recovery button uses `checkin.recovery` ("Refresh task list"), NOT "refresh"
     assert!(has_visible_text(&h, "Refresh task list"));
     assert!(!has_visible_text(&h, "refresh"));
-    // Verify option descriptions & Rest day badge are displayed
-    assert!(has_visible_text(&h, "Rest day"));
+    // Verify Rest day extra chip renders and older tidy-up items start collapsed by default
+    assert!(has_visible_text(&h, "Easy 5km jog · Rest day"));
+    assert!(h.presented("checkin-tidy-toggle").is_some());
+    assert!(h.presented("checkin-tidy-0-1").is_none());
+    scroll_and_click(&mut h, "checkin-tidy-toggle");
     assert!(has_visible_text(
         &h,
         "Removed from your list, but kept in your history"

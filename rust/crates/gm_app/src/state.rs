@@ -791,6 +791,7 @@ impl LocationModalState {
 pub struct PatchNotesModalState {
     pub document: PatchNotesDocument,
     pub selected_version: Option<String>,
+    pub version_menu_open: bool,
     pub release_status: ReleaseStatus,
     pub loading: bool,
     pub error: Option<String>,
@@ -804,6 +805,7 @@ impl Default for PatchNotesModalState {
         Self {
             document,
             selected_version,
+            version_menu_open: false,
             release_status: ReleaseStatus {
                 version: String::new(),
                 latest,

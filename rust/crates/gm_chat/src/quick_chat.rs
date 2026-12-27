@@ -13,15 +13,14 @@
 use gm_ui::assets::AssetRegistry;
 use gm_ui::motion;
 use gm_ui::theme::{Locale, StyleKind, Theme};
-use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, QuickChatPill, TactileButton, attach_notched_frame,
-};
-use rune::{Cursor, El, col, el, row, spacer, text};
+use gm_ui::widgets::{Badge, BadgeTone, QuickChatPill, attach_notched_frame};
+use rune::a11y::Action as A11yAction;
+use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer, text};
 
 use crate::composer::{ComposerProps, composer_bar};
 use crate::state::{ChatAction, ChatViewState, secretary_avatar_from_id};
-use crate::tr_args;
 use crate::transcript::{TranscriptProps, secretary_avatar, transcript_view};
+use crate::{tr, tr_args};
 
 /// Configuration for rendering the Floating Quick Chat launcher and modal drawer.
 #[derive(Clone, Copy)]
@@ -217,8 +216,108 @@ where
         .child(button)
 }
 
+fn qc_icon_button<S: 'static>(
+    key: &str,
+    a11y_label: String,
+    touch_friendly: bool,
+    reduced_motion: bool,
+    t: &Theme,
+    icon: El,
+    on_click: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    let sz = if touch_friendly { 44.0 } else { 34.0 };
+    let mut base = el()
+        .key(key)
+        .role("button")
+        .label(a11y_label)
+        .focusable(true)
+        .size(sz, sz)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.06)
+        .press_brightness(0.94)
+        .focus_ring(2.0, 2.0, t.focus_ring);
+    if reduced_motion {
+        base = base
+            .instant_changes()
+            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+            .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+    }
+    let framed = match t.style {
+        StyleKind::Soft => base.fill(t.wash).border(1.0, t.line).radius(12.0),
+        StyleKind::Pixel => attach_notched_frame(
+            base,
+            t.button_fill,
+            t.button_high,
+            t.button_low,
+            t.outline,
+            t.drop_shadow,
+            t.pixel_unit,
+            false,
+        ),
+    };
+    let press_cb = on_click.clone();
+    framed
+        .on_press(move |s: &mut S| press_cb(s))
+        .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                on_click(s);
+                true
+            } else {
+                false
+            }
+        })
+        .child(icon)
+}
+
+fn qc_plus_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(2)
+                .view_box(16.0, 16.0)
+                .rect([7.0, 3.0, 2.0, 10.0], color)
+                .rect([3.0, 7.0, 10.0, 2.0], color)
+        } else {
+            Shape::with_capacity(2).view_box(24.0, 24.0).stroke_svg(
+                "M12 5v14M5 12h14",
+                2.0,
+                LineCap::Round,
+                color,
+            )
+        }
+    })
+    .a11y_hidden()
+    .size(16.0, 16.0)
+}
+
+fn qc_close_icon(color: Color, is_pixel: bool) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            let mut s = Shape::with_capacity(10).view_box(16.0, 16.0);
+            for i in 0..5 {
+                let f = 3.0 + i as f32 * 2.0;
+                let r = 11.0 - i as f32 * 2.0;
+                s = s
+                    .rect([f, f, 2.0, 2.0], color)
+                    .rect([r, f, 2.0, 2.0], color);
+            }
+            s
+        } else {
+            Shape::with_capacity(2).view_box(24.0, 24.0).stroke_svg(
+                "M6 6l12 12M18 6 6 18",
+                2.0,
+                LineCap::Round,
+                color,
+            )
+        }
+    })
+    .a11y_hidden()
+    .size(16.0, 16.0)
+}
+
 /// Renders the open Floating Quick Chat modal drawer (`modal(true, ...)` + `drawer_rise`) with a
-/// single merged compact header row (avatar + title + New + Close), `>= 44pt` phone touch targets,
+/// single compact 1-line header row (avatar + title + `+` + `×`), `>= 44pt` phone touch targets,
 /// short-viewport safe transcript sizing, action chips, interactive cards, and composer bar.
 pub fn quick_chat_drawer<S, L, E>(
     chat: &ChatViewState,
@@ -245,7 +344,7 @@ where
     // Reserve exact vertical space for merged header + composer (+ optional attachments) so the
     // composer NEVER overflows below the viewport even on 844x390 or 390x480 screens. Starter
     // suggestion chips live inside the empty transcript and stay collapsed once messages exist.
-    let header_h = if is_phone { 48.0 } else { 40.0 };
+    let header_h = if is_phone { 46.0 } else { 36.0 };
     let composer_h = if is_phone { 62.0 } else { 58.0 }
         + if chat.pending_attachments.is_empty() {
             0.0
@@ -255,67 +354,53 @@ where
     let chrome_overhead = outer_pad * 2.0 + panel_pad * 2.0 + header_h + composer_h + 44.0;
     let transcript_max_h = (vh - chrome_overhead).clamp(64.0, 380.0);
 
-    let sec_name = chat.secretary_display_name(l);
     let title = chat.active_title(l);
-    let status_sub = if chat.turn_status.is_busy() {
-        format!("{sec_name} · {}", l.pick("Working…", "正在处理…"))
-    } else if chat.turn_status.is_waiting() {
-        format!("{sec_name} · {}", l.pick("Needs reply", "等待回复"))
-    } else {
-        sec_name
-    };
 
     let lens_new = lens.clone();
     let emit_new = emit.clone();
-    let new_btn = TactileButton::new("qc-new-btn", l.pick("New", "新建"), t, l)
-        .kind(ButtonKind::Compact)
-        .reduced_motion(props.reduced_motion)
-        .build(move |s: &mut S| {
+    let new_btn = qc_icon_button(
+        "qc-new-btn",
+        tr(l, "New conversation"),
+        is_phone,
+        props.reduced_motion,
+        t,
+        qc_plus_icon(t.ink, t.is_pixel()),
+        move |s: &mut S| {
             lens_new(s).start_new_chat();
             emit_new(s, ChatAction::StartNewChat);
-        });
-    let new_btn = if is_phone {
-        new_btn.min_h(44.0)
-    } else {
-        new_btn
-    };
+        },
+    );
 
     let lens_close_btn = lens.clone();
     let emit_close_btn = emit.clone();
-    let close_lbl = l.pick("Close", "关闭");
-    let close_btn = TactileButton::new("quick-chat-drawer-close", close_lbl, t, l)
-        .kind(ButtonKind::Compact)
-        .reduced_motion(props.reduced_motion)
-        .build(move |s: &mut S| {
+    let close_btn = qc_icon_button(
+        "quick-chat-drawer-close",
+        l.pick("Close", "关闭").to_owned(),
+        is_phone,
+        props.reduced_motion,
+        t,
+        qc_close_icon(t.muted, t.is_pixel()),
+        move |s: &mut S| {
             lens_close_btn(s).quick_chat_open = false;
             emit_close_btn(s, ChatAction::CloseQuickChat);
-        });
-    let close_btn = if is_phone {
-        close_btn.min_h(44.0)
-    } else {
-        close_btn
-    };
+        },
+    );
 
-    // Single merged header row: Smiling portrait + warm serif Title/Secretary + Offline badge + New + Close
+    // Compact 1-line header row: portrait + title + optional Offline badge + `+` + `×` (no subtitle).
     let mut header = row()
         .key("qc-header")
         .w_full()
         .min_w(0.0)
         .items_center()
-        .gap(9.0)
-        .child(secretary_avatar(chat, t, l, props.assets, 36.0))
+        .gap(8.0)
+        .child(secretary_avatar(chat, t, l, props.assets, 32.0))
         .child(
-            col()
+            text(title.clone())
+                .font(t.font_display(l, 17.0))
+                .color(t.ink)
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
-                .child(
-                    text(title.clone())
-                        .font(t.font_display(l, 17.5))
-                        .color(t.ink)
-                        .wrap(),
-                )
-                .child(text(status_sub).font(t.font_caption()).color(t.muted)),
+                .wrap(),
         );
 
     if !chat.list.connected {
@@ -342,34 +427,16 @@ where
         lens.clone(),
         emit.clone(),
     );
-    let transcript_well = match t.style {
-        StyleKind::Soft => col()
-            .key("qc-transcript-well")
-            .w_full()
-            .min_w(0.0)
-            .min_h(0.0)
-            .fill(t.chat.chat_paper)
-            .border(1.5, t.chat.chat_border)
-            .radius(16.0)
-            .clip_rounded(16.0)
-            .child(qc_transcript),
-        StyleKind::Pixel => attach_notched_frame(
-            col()
-                .key("qc-transcript-well")
-                .w_full()
-                .min_w(0.0)
-                .min_h(0.0)
-                .padding(t.pixel_unit),
-            t.chat.chat_paper,
-            t.bevel_low,
-            t.bevel_high,
-            t.outline,
-            t.drop_shadow,
-            t.pixel_unit,
-            false,
-        )
-        .child(qc_transcript),
-    };
+    // Flat borderless transcript well inside the drawer (two surface levels max).
+    let transcript_well = col()
+        .key("qc-transcript-well")
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(t.chat.chat_paper)
+        .radius(if t.is_pixel() { 0.0 } else { 12.0 })
+        .clip_rounded(if t.is_pixel() { 0.0 } else { 12.0 })
+        .child(qc_transcript);
 
     let panel_inner = col()
         .key("drawer-content")

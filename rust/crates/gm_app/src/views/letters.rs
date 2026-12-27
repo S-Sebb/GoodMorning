@@ -14,13 +14,12 @@ use gm_ui::assets::{self, AssetRegistry, DeskIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, CommentaryNote, EditorialSectionHeader, EmptyState,
-    LoadingSkeleton, PortraitAvatar, SectionHeaderIcon, SurfaceCard, TactileButton,
-    TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_flat_notched_frame,
-    attach_notched_frame, scenic_header_panel,
+    ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton, PortraitAvatar,
+    SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton,
+    TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, El, col, el, row, spacer, text};
+use rune::{Cursor, El, col, el, row, text};
 
 use crate::shell::DESKTOP_NAV_BREAKPOINT;
 use crate::state::{AppCommand, GoodMorningAppState};
@@ -46,28 +45,23 @@ pub fn letters_view(
         .w_full()
         .max_w(1180.0)
         .min_w(0.0)
-        .pl(pad_x)
-        .pr(pad_x + 14.0)
+        .px(pad_x)
         .pt(if is_desktop { 14.0 } else { 10.0 })
-        .pb(108.0)
-        .gap(if is_desktop { 18.0 } else { 14.0 });
+        .pb(136.0)
+        .gap(if is_desktop { 18.0 } else { 12.0 });
 
     page = page.child(scenic_header_panel(
         "letters-header-backing",
         theme,
-        12.0,
+        if is_desktop { 10.0 } else { 8.0 },
         EditorialSectionHeader::new(
-            "01",
+            "",
             &tr_or(locale, "Weekly letters", "每周来信"),
             header_icon,
             theme,
             ui_locale,
         )
-        .subtitle(&tr_or(
-            locale,
-            "A quiet Sunday note looking back on finished tasks, habits, ideas, and the week ahead.",
-            "每周日为你写下的温暖回顾：已完成的事、坚持的习惯、记下的灵感与下周安排。",
-        ))
+        .show_rule(is_desktop)
         .tint(theme.section_tints.other)
         .build(),
     ));
@@ -184,7 +178,16 @@ pub fn letters_view(
             );
 
             let letter_sheet = if let Some(letter) = data.letter.as_ref() {
-                render_letter_sheet(letter, state, theme, locale, ui_locale, assets, is_desktop)
+                render_letter_sheet(
+                    letter,
+                    state,
+                    theme,
+                    locale,
+                    ui_locale,
+                    assets,
+                    is_desktop,
+                    data.weeks.is_empty(),
+                )
             } else {
                 SurfaceCard::new(theme)
                     .key("letters-sheet-loading")
@@ -270,7 +273,9 @@ pub fn letters_view(
         .items_center()
         .child(page);
 
-    ThemedScrollPane::new("letters-scroll", theme).build(centered)
+    ThemedScrollPane::new("letters-scroll", theme)
+        .show_scrollbar(is_desktop)
+        .build(centered)
 }
 
 fn render_week_selector(
@@ -283,13 +288,13 @@ fn render_week_selector(
     reduced_motion: bool,
 ) -> El {
     let mut container = if vertical {
-        col().key("letters-week-list").w_full().gap(8.0)
+        col().key("letters-week-list").w_full().gap(4.0)
     } else {
         row()
             .key("letters-week-list")
-            .items_stretch()
+            .items_center()
             .py(2.0)
-            .gap(8.0)
+            .gap(6.0)
     };
 
     for summary in weeks {
@@ -299,39 +304,41 @@ fn render_week_selector(
         let key = format!("letter-week-{}", summary.week);
         let week_id = summary.week.clone();
 
-        let title_ink = if selected { theme.key_ink } else { theme.ink };
-        let sub_ink = if selected {
+        let title_ink = if selected {
+            if vertical { theme.ink } else { theme.key_ink }
+        } else {
+            theme.ink
+        };
+        let sub_ink = if selected && !vertical {
             theme.key_ink.alpha(0.85)
         } else {
             theme.muted
         };
 
-        let mut header_row = row().w_full().items_center().gap(6.0).child(
-            text(name)
-                .font(theme.font_button(ui_locale, false))
-                .color(title_ink)
-                .grow(1.0)
+        let inner = if vertical {
+            col()
+                .w_full()
                 .min_w(0.0)
-                .wrap(),
-        );
-        if summary.latest {
-            header_row = header_row.child(
-                Badge::new(&tr_or(locale, "Latest", "最新"), theme, ui_locale)
-                    .tone(if selected {
-                        BadgeTone::Neutral
-                    } else {
-                        BadgeTone::Accent
-                    })
-                    .build(),
-            );
-        }
-
-        let inner = col()
-            .w_full()
-            .min_w(0.0)
-            .gap(3.0)
-            .child(header_row)
-            .child(text(range).font(theme.font_caption()).color(sub_ink));
+                .gap(2.0)
+                .child(
+                    text(name)
+                        .font(if selected {
+                            theme.font_body_strong()
+                        } else {
+                            theme.font_body()
+                        })
+                        .color(title_ink)
+                        .wrap(),
+                )
+                .child(text(range).font(theme.font_caption()).color(sub_ink))
+        } else {
+            // Compact single-line phone archive chip (`Oct 5–11`).
+            el().center().child(
+                text(range)
+                    .font(theme.font_label(ui_locale))
+                    .color(title_ink),
+            )
+        };
 
         let mut base = el()
             .key(key)
@@ -339,7 +346,7 @@ fn render_week_selector(
             .label(format!("{name} · {range}"))
             .checked(selected)
             .focusable(true)
-            .min_h(46.0)
+            .min_h(if vertical { 42.0 } else { 36.0 })
             .hit()
             .cursor(Cursor::Pointer)
             .hover_brightness(1.04)
@@ -348,51 +355,70 @@ fn render_week_selector(
 
         if vertical {
             base = base.w_full();
-        } else {
-            // Equal-width cards in a clean horizontal strip on phone (zero ragged wrapped rows).
-            base = base.w(188.0);
         }
         if reduced_motion {
             base = base.instant_changes();
         } else {
             base = base
-                .press_offset(0.0, 1.5)
+                .press_offset(0.0, 1.0)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP);
         }
 
-        let card = match (theme.style, selected) {
-            (StyleKind::Soft, true) => base
-                .px(14.0)
-                .py(11.0)
-                .fill(theme.key)
-                .radius(theme.control_radius + 4.0)
-                .box_shadow(theme.button_shadow(false)),
-            (StyleKind::Soft, false) => base
-                .px(14.0)
-                .py(11.0)
-                .fill(theme.surface)
-                .border(1.0, theme.line)
-                .radius(theme.control_radius + 4.0),
-            (StyleKind::Pixel, true) => attach_notched_frame(
-                base.px(12.0 + theme.pixel_unit).py(10.0 + theme.pixel_unit),
-                theme.key,
-                theme.key_high,
-                theme.key_low,
-                theme.outline,
-                theme.drop_shadow,
-                theme.pixel_unit,
-                true,
-            ),
-            (StyleKind::Pixel, false) => attach_notched_frame(
-                base.px(12.0 + theme.pixel_unit).py(10.0 + theme.pixel_unit),
-                theme.surface,
-                theme.bevel_high,
-                theme.bevel_low,
-                theme.outline,
-                theme.drop_shadow,
-                theme.pixel_unit,
-                false,
-            ),
+        let card = if vertical {
+            if selected {
+                match theme.style {
+                    StyleKind::Soft => base
+                        .px(12.0)
+                        .py(9.0)
+                        .fill(theme.accent_wash)
+                        .radius(theme.control_radius),
+                    StyleKind::Pixel => base
+                        .px(12.0)
+                        .py(9.0)
+                        .fill(theme.accent_wash)
+                        .border(theme.pixel_unit, theme.accent),
+                }
+            } else {
+                base.px(12.0).py(9.0).radius(if theme.is_pixel() {
+                    0.0
+                } else {
+                    theme.control_radius
+                })
+            }
+        } else {
+            match (theme.style, selected) {
+                (StyleKind::Soft, true) => base
+                    .px(13.0)
+                    .py(7.0)
+                    .fill(theme.key)
+                    .radius(theme.pill_radius),
+                (StyleKind::Soft, false) => base
+                    .px(13.0)
+                    .py(7.0)
+                    .fill(theme.surface)
+                    .border(1.0, theme.line)
+                    .radius(theme.pill_radius),
+                (StyleKind::Pixel, true) => attach_notched_frame(
+                    base.px(11.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
+                    theme.key,
+                    theme.key_high,
+                    theme.key_low,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    true,
+                ),
+                (StyleKind::Pixel, false) => attach_notched_frame(
+                    base.px(11.0 + theme.pixel_unit).py(6.0 + theme.pixel_unit),
+                    theme.surface,
+                    theme.bevel_high,
+                    theme.bevel_low,
+                    theme.outline,
+                    theme.drop_shadow,
+                    theme.pixel_unit,
+                    false,
+                ),
+            }
         };
 
         let week_press = week_id.clone();
@@ -420,11 +446,12 @@ fn render_week_selector(
             .w_full()
             .min_w(0.0)
             .scroll_x()
-            .scroll_edge_fade(16.0)
+            .scroll_edge_fade(14.0)
             .child(container)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_letter_sheet(
     letter: &WeeklyLetter,
     state: &GoodMorningAppState,
@@ -433,92 +460,128 @@ fn render_letter_sheet(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     is_desktop: bool,
+    show_range_in_sheet: bool,
 ) -> El {
     let name = letter.names.for_locale(locale);
     let range = letter.ranges.for_locale(locale);
-    let issue_label = match locale {
-        Locale::En => format!("LETTER NO. {:02} · {range}", letter.number),
-        Locale::ZhCn => format!("第 {:02} 封来信 · {range}", letter.number),
-    };
 
     let mut body = col()
         .key("weekly-letter-sheet-body")
         .w_full()
         .min_w(0.0)
-        .gap(18.0);
+        .gap(16.0);
 
-    // Stationery masthead
-    body = body.child(
-        col()
-            .w_full()
-            .gap(6.0)
-            .child(
-                text(issue_label)
-                    .font(theme.font_eyebrow(ui_locale))
-                    .color(theme.accent_badge_ink),
-            )
-            .child(
-                text(name)
-                    .font(theme.font_display(ui_locale, if is_desktop { 28.0 } else { 23.0 }))
-                    .color(theme.ink)
-                    .wrap(),
-            ),
+    // Stationery masthead: title (+ muted date range only when archive selector isn't already showing it)
+    let mut masthead = col().w_full().gap(3.0).child(
+        text(name)
+            .font(theme.font_display(ui_locale, if is_desktop { 26.0 } else { 21.0 }))
+            .color(theme.ink)
+            .wrap(),
     );
+    if show_range_in_sheet {
+        masthead = masthead.child(text(range).font(theme.font_caption()).color(theme.muted));
+    }
+    body = body.child(masthead);
 
-    // Warm italic opening prose
+    // Aria portrait + tailed speech bubble for the opening note
     if !letter.opening.trim().is_empty() {
-        body = body.child(
-            CommentaryNote::new(&letter.opening, theme, ui_locale)
-                .key("letter-opening-note")
-                .accent(theme.warm)
+        let mut opening_row = row().w_full().min_w(0.0).items_start().gap(10.0);
+        if let Some(reg) = assets {
+            opening_row = opening_row.child(
+                PortraitAvatar::new(
+                    reg,
+                    state.secretary_avatar(),
+                    if is_desktop { 48.0 } else { 38.0 },
+                    theme,
+                )
+                .ring(theme.line)
                 .build(),
+            );
+        }
+        opening_row = opening_row.child(
+            SpeechBubbleCard::new(theme)
+                .key("letter-opening-note")
+                .tail_side(SpeechTailSide::Left)
+                .pointer_y(14.0)
+                .padding(12.0)
+                .build(
+                    text(&letter.opening)
+                        .font(theme.font_commentary(ui_locale))
+                        .color(theme.ink)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap(),
+                )
+                .grow(1.0)
+                .min_w(0.0),
         );
+        body = body.child(opening_row);
     }
 
-    // 3 Cozy Pastel Summary Count Tiles (Finished / Habits / Ideas)
-    let counts_row = row()
+    // One cozy icon summary line (`5 finished · 2 habits · 2 ideas`) replacing 3 boxed stat tiles
+    let mut counts_line = row()
         .key("letter-counts-row")
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
-        .child(render_count_tile(
-            "letter-count-finished",
-            &tr_or(locale, "Finished", "已完成"),
-            letter.counts.finished,
-            theme.section_tints.tasks,
-            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Done, 18.0)),
-            theme,
-            ui_locale,
-        ))
-        .child(render_count_tile(
-            "letter-count-habits",
-            &tr_or(locale, "Habits", "习惯"),
-            letter.counts.habits,
-            theme.section_tints.weather,
-            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Habit, 18.0)),
-            theme,
-            ui_locale,
-        ))
-        .child(render_count_tile(
-            "letter-count-ideas",
-            &tr_or(locale, "Ideas", "灵感"),
-            letter.counts.ideas,
-            theme.section_tints.attention,
-            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Idea, 18.0)),
-            theme,
-            ui_locale,
-        ));
-    body = body.child(counts_row);
+        .flex_wrap()
+        .items_center()
+        .gap(12.0)
+        .px(12.0)
+        .py(8.0)
+        .fill(theme.wash.alpha(0.65))
+        .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
+    let count_items: [(DeskIcon, String); 3] = [
+        (
+            DeskIcon::Done,
+            match locale {
+                Locale::En => format!("{} finished", letter.counts.finished),
+                Locale::ZhCn => format!("完成 {} 项", letter.counts.finished),
+            },
+        ),
+        (
+            DeskIcon::Habit,
+            match locale {
+                Locale::En => {
+                    let n = letter.counts.habits;
+                    format!("{n} {}", if n == 1 { "habit" } else { "habits" })
+                }
+                Locale::ZhCn => format!("{} 个习惯", letter.counts.habits),
+            },
+        ),
+        (
+            DeskIcon::Idea,
+            match locale {
+                Locale::En => {
+                    let n = letter.counts.ideas;
+                    format!("{n} {}", if n == 1 { "idea" } else { "ideas" })
+                }
+                Locale::ZhCn => format!("{} 条灵感", letter.counts.ideas),
+            },
+        ),
+    ];
+    for (idx, (icon_kind, label)) in count_items.into_iter().enumerate() {
+        if idx > 0 {
+            counts_line =
+                counts_line.child(text("·").font(theme.font_caption()).color(theme.muted));
+        }
+        let mut item = row().items_center().gap(5.0);
+        if let Some(reg) = assets {
+            item = item.child(assets::desk_icon_el(reg, icon_kind, 15.0));
+        }
+        item = item.child(text(label).font(theme.font_body_strong()).color(theme.ink));
+        counts_line = counts_line.child(item);
+    }
+    body = body.child(counts_line);
 
-    // Finished tasks grouped by project
+    // Finished tasks grouped by project (flat hairline-divided list, no nested boxes)
     if !letter.finished.is_empty() {
         let mut finished_col = col()
             .key("letter-finished-section")
             .w_full()
-            .gap(10.0)
+            .gap(8.0)
             .child(render_letter_subhead(
                 &tr_or(locale, "Finished this week", "本周完成"),
-                assets.map(|r| assets::desk_icon_el(r, DeskIcon::Done, 18.0)),
+                assets.map(|r| assets::desk_icon_el(r, DeskIcon::Done, 17.0)),
                 theme,
                 ui_locale,
             ));
@@ -529,28 +592,24 @@ fn render_letter_sheet(
             } else {
                 tr(locale, &group.label)
             };
-            let mut g_col = col()
-                .w_full()
-                .min_w(0.0)
-                .gap(6.0)
-                .padding(12.0)
-                .fill(theme.field)
-                .border(1.0, theme.line)
-                .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
-                .child(
+            let mut g_col = col().w_full().min_w(0.0).child(
+                el().pt(4.0).pb(4.0).child(
                     text(group_label)
                         .font(theme.font_eyebrow(ui_locale))
                         .color(theme.muted),
-                );
-            for item in &group.items {
+                ),
+            );
+            let total = group.items.len();
+            for (idx, item) in group.items.iter().enumerate() {
                 let mut item_row = row()
                     .w_full()
                     .min_w(0.0)
                     .items_center()
                     .gap(8.0)
+                    .py(7.0)
                     .child(
                         TaskCheckMarker::new(TaskMarkerStatus::Done, theme)
-                            .size(18.0)
+                            .size(16.0)
                             .build(),
                     )
                     .child(
@@ -563,10 +622,13 @@ fn render_letter_sheet(
                     );
                 if item.count > 1 {
                     item_row = item_row.child(
-                        Badge::new(&format!("×{}", item.count), theme, ui_locale)
-                            .tone(BadgeTone::Success)
-                            .build(),
+                        text(format!("×{}", item.count))
+                            .font(theme.font_caption())
+                            .color(theme.muted),
                     );
+                }
+                if idx + 1 < total {
+                    item_row = item_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
                 }
                 g_col = g_col.child(item_row);
             }
@@ -575,38 +637,38 @@ fn render_letter_sheet(
         body = body.child(finished_col);
     }
 
-    // Habits
+    // Habits (flat hairline-divided rows: `Morning park walk   5× · 3-week streak`)
     if !letter.habits.is_empty() {
         let mut habits_col =
             col()
                 .key("letter-habits-section")
                 .w_full()
-                .gap(8.0)
+                .gap(4.0)
                 .child(render_letter_subhead(
                     &tr_or(locale, "Habits kept", "坚持的习惯"),
-                    assets.map(|r| assets::desk_icon_el(r, DeskIcon::Habit, 18.0)),
+                    assets.map(|r| assets::desk_icon_el(r, DeskIcon::Habit, 17.0)),
                     theme,
                     ui_locale,
                 ));
-        for habit in &letter.habits {
-            let times_lbl = match locale {
-                Locale::En => format!("{}× this week", habit.times),
-                Locale::ZhCn => format!("本周 {} 次", habit.times),
-            };
-            let streak_lbl = match locale {
-                Locale::En => format!("{} wk streak", habit.streak_weeks),
-                Locale::ZhCn => format!("连续 {} 周", habit.streak_weeks),
+        let total = letter.habits.len();
+        for (idx, habit) in letter.habits.iter().enumerate() {
+            let meta = if habit.streak_weeks > 0 {
+                match locale {
+                    Locale::En => format!("{}× · {}-week streak", habit.times, habit.streak_weeks),
+                    Locale::ZhCn => format!("{}次 · 连续 {} 周", habit.times, habit.streak_weeks),
+                }
+            } else {
+                match locale {
+                    Locale::En => format!("{}×", habit.times),
+                    Locale::ZhCn => format!("{}次", habit.times),
+                }
             };
             let mut h_row = row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(8.0)
-                .px(12.0)
-                .py(10.0)
-                .fill(theme.wash)
-                .border(1.0, theme.line)
-                .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
+                .gap(10.0)
+                .py(8.0)
                 .child(
                     text(&habit.title)
                         .font(theme.font_body_strong())
@@ -615,90 +677,79 @@ fn render_letter_sheet(
                         .min_w(0.0)
                         .wrap(),
                 )
-                .child(
-                    Badge::new(&times_lbl, theme, ui_locale)
-                        .tone(BadgeTone::Accent)
-                        .build(),
-                );
-            if habit.streak_weeks > 0 {
-                h_row = h_row.child(
-                    Badge::new(&streak_lbl, theme, ui_locale)
-                        .tone(BadgeTone::Success)
-                        .build(),
-                );
+                .child(text(meta).font(theme.font_caption()).color(theme.muted));
+            if idx + 1 < total {
+                h_row = h_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
             }
             habits_col = habits_col.child(h_row);
         }
         body = body.child(habits_col);
     }
 
-    // Saved Ideas
+    // Saved Ideas (flat hairline-divided rows)
     if !letter.ideas.is_empty() {
         let mut ideas_col =
             col()
                 .key("letter-ideas-section")
                 .w_full()
-                .gap(8.0)
+                .gap(4.0)
                 .child(render_letter_subhead(
                     &tr_or(locale, "Ideas noted", "记下的灵感"),
-                    assets.map(|r| assets::desk_icon_el(r, DeskIcon::Idea, 18.0)),
+                    assets.map(|r| assets::desk_icon_el(r, DeskIcon::Idea, 17.0)),
                     theme,
                     ui_locale,
                 ));
-        let mut chips = row().w_full().min_w(0.0).flex_wrap().gap(8.0);
-        for idea in &letter.ideas {
-            chips = chips.child(
-                el().px(12.0)
-                    .py(8.0)
-                    .fill(theme.field)
-                    .border(1.0, theme.line)
-                    .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
-                    .child(text(idea).font(theme.font_body()).color(theme.ink).wrap()),
-            );
+        let total = letter.ideas.len();
+        for (idx, idea) in letter.ideas.iter().enumerate() {
+            let mut i_row = row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .py(7.0)
+                .child(text("•").font(theme.font_body_strong()).color(theme.accent))
+                .child(
+                    text(idea)
+                        .font(theme.font_body())
+                        .color(theme.ink)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                );
+            if idx + 1 < total {
+                i_row = i_row.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
+            }
+            ideas_col = ideas_col.child(i_row);
         }
-        ideas_col = ideas_col.child(chips);
         body = body.child(ideas_col);
     }
 
-    // Looking ahead (`letter.next`)
+    // Looking ahead (`letter.next`, flat hairline-divided rows)
     if !letter.next.items.is_empty() {
         let mut next_col =
             col()
                 .key("letter-next-section")
                 .w_full()
-                .gap(8.0)
+                .gap(4.0)
                 .child(render_letter_subhead(
                     &tr_or(locale, "Looking ahead", "下周预告"),
-                    assets.map(|r| assets::desk_icon_el(r, DeskIcon::Schedule, 18.0)),
+                    assets.map(|r| assets::desk_icon_el(r, DeskIcon::Schedule, 17.0)),
                     theme,
                     ui_locale,
                 ));
-        for item in &letter.next.items {
-            let tone = if item.kind == "deadline" {
-                BadgeTone::Warning
-            } else if item.tbc {
-                BadgeTone::Neutral
-            } else {
-                BadgeTone::Accent
-            };
+        let total = letter.next.items.len();
+        for (idx, item) in letter.next.items.iter().enumerate() {
             let time_lbl = tr(locale, &item.time_label);
-            let row_el = row()
+            let when = if time_lbl.trim().is_empty() {
+                item.day_text.clone()
+            } else {
+                format!("{} · {time_lbl}", item.day_text)
+            };
+            let mut row_el = row()
                 .w_full()
                 .min_w(0.0)
                 .items_center()
                 .gap(10.0)
-                .px(12.0)
-                .py(9.0)
-                .fill(theme.field)
-                .border(1.0, theme.line)
-                .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
-                .child(
-                    text(&item.day_text)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .min_w(86.0),
-                )
-                .child(Badge::new(&time_lbl, theme, ui_locale).tone(tone).build())
+                .py(8.0)
                 .child(
                     text(&item.title)
                         .font(theme.font_body())
@@ -706,13 +757,17 @@ fn render_letter_sheet(
                         .grow(1.0)
                         .min_w(0.0)
                         .wrap(),
-                );
+                )
+                .child(text(when).font(theme.font_caption()).color(theme.muted));
+            if idx + 1 < total {
+                row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], theme.line.alpha(0.55));
+            }
             next_col = next_col.child(row_el);
         }
         body = body.child(next_col);
     }
 
-    // Warm italic signoff & smiling portrait signature
+    // Warm italic signoff
     let sig_name = if !letter.signature.name.trim().is_empty() {
         letter.signature.name.clone()
     } else if let Some(sec) = state.secretary_name() {
@@ -721,101 +776,49 @@ fn render_letter_sheet(
         tr_or(locale, "Your secretary", "你的私人秘书")
     };
 
-    let mut sig_row = row()
+    let sig_row = col()
         .key("letter-signature")
         .w_full()
         .min_w(0.0)
-        .items_center()
-        .gap(12.0)
-        .pt(8.0);
-    if let Some(reg) = assets {
-        sig_row = sig_row.child(
-            PortraitAvatar::new(reg, state.secretary_avatar(), 42.0, theme)
-                .ring(theme.line)
-                .build(),
+        .gap(2.0)
+        .pt(6.0)
+        .child(
+            text(&letter.signoff)
+                .font(theme.font_commentary(ui_locale))
+                .color(theme.ink)
+                .wrap(),
+        )
+        .child(
+            text(format!("— {sig_name}"))
+                .font(theme.font_caption())
+                .color(theme.muted),
         );
-    }
-    sig_row = sig_row.child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(
-                text(&letter.signoff)
-                    .font(theme.font_commentary(ui_locale))
-                    .color(theme.ink)
-                    .wrap(),
-            )
-            .child(
-                text(format!("— {sig_name}"))
-                    .font(theme.font_caption())
-                    .color(theme.muted),
-            ),
-    );
 
     body = body
-        .child(el().w_full().h(1.0).fill(theme.line).a11y_hidden())
+        .child(
+            el().w_full()
+                .h(1.0)
+                .fill(theme.line.alpha(0.65))
+                .a11y_hidden(),
+        )
         .child(sig_row);
 
     SurfaceCard::new(theme)
         .key("weekly-letter-card")
-        .padding(if is_desktop { 26.0 } else { 18.0 })
+        .padding(if is_desktop { 24.0 } else { 16.0 })
         .elevated(true)
         .build_with(body)
         .w_full()
 }
 
-fn render_count_tile(
-    key: &str,
-    label: &str,
-    value: usize,
-    tint: Color,
-    icon: Option<El>,
-    theme: &Theme,
-    ui_locale: UiLocale,
-) -> El {
-    let fill = if theme.is_night {
-        tint.alpha(0.18)
-    } else {
-        tint.alpha(0.13)
-    };
-    let mut top = row().w_full().items_center().gap(6.0).child(
-        text(label)
-            .font(theme.font_eyebrow(ui_locale))
-            .color(theme.muted),
-    );
-    top = top.child(spacer());
-    if let Some(ic) = icon {
-        top = top.child(ic);
-    }
-
-    let inner = col().w_full().gap(4.0).child(top).child(
-        text(value.to_string())
-            .font(theme.font_display(ui_locale, 26.0))
-            .color(theme.ink),
-    );
-
-    let tile = col()
-        .key(key)
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(12.0)
-        .child(inner);
-
-    match theme.style {
-        StyleKind::Soft => tile.fill(fill).border(1.0, tint.alpha(0.32)).radius(14.0),
-        StyleKind::Pixel => attach_flat_notched_frame(tile, fill, theme.outline, theme.pixel_unit),
-    }
-}
-
 fn render_letter_subhead(title: &str, icon: Option<El>, theme: &Theme, ui_locale: UiLocale) -> El {
-    let mut r = row().w_full().items_center().gap(8.0);
+    let mut r = row().w_full().items_center().gap(7.0);
     if let Some(ic) = icon {
         r = r.child(ic);
     }
     r.child(
         text(title)
-            .font(theme.font_heading(ui_locale, 16.5))
+            .font(theme.font_heading(ui_locale, 16.0))
             .color(theme.ink),
     )
 }

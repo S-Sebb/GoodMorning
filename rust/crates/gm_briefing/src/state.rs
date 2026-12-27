@@ -862,6 +862,8 @@ pub struct BriefingViewState {
     pub current_section: usize,
     /// Whether the section jump `DrawerSheet` is open.
     pub section_picker_open: bool,
+    /// Whether the optional older tidy-up items inside Evening Check-in are expanded.
+    pub checkin_tidy_open: bool,
     /// Evening check-in draft state (automatically synced when `active_checkin()` is present).
     pub checkin_draft: Option<CheckinDraft>,
     /// Free-text details editor for evening check-in (preserved across `preflight_<id>_N` refreshes).
@@ -917,6 +919,7 @@ impl BriefingViewState {
             reading_progress_pct_live: Live::new(0.0),
             current_section: 0,
             section_picker_open: false,
+            checkin_tidy_open: false,
             checkin_draft: None,
             checkin_details_edit: TextEdit::new(""),
             checkin_field_edits: BTreeMap::new(),

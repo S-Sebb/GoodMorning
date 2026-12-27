@@ -98,6 +98,15 @@ pub fn open_file_picker() {
     android_impl::call_void_0("openFilePicker");
 }
 
+/// Switches Android system status/navigation bar icon polarity (`true` = dark icons for Day
+/// themes, `false` = crisp white icons for Night themes).
+pub fn set_light_system_bars(light: bool) {
+    #[cfg(target_os = "android")]
+    android_impl::call_void_bool("setLightSystemBars", light);
+    #[cfg(not(target_os = "android"))]
+    let _ = light;
+}
+
 #[cfg(target_os = "android")]
 #[allow(non_snake_case)]
 mod android_impl {
@@ -151,6 +160,14 @@ mod android_impl {
     pub fn call_void_0(method: &str) {
         with_bridge((), |env, cls| {
             let _ = env.call_static_method(cls, method, "()V", &[]);
+            Some(())
+        });
+    }
+
+    pub fn call_void_bool(method: &str, arg1: bool) {
+        with_bridge((), |env, cls| {
+            let val = jboolean::from(arg1);
+            let _ = env.call_static_method(cls, method, "(Z)V", &[JValue::Bool(val)]);
             Some(())
         });
     }

@@ -88,11 +88,16 @@ where
     let input_key = format!("{prefix}-input");
     let input_a11y = tr(l, "Message");
     let placeholder = if chat.has_pending_permission() {
-        l.pick(
-            "Respond to the permission request above first…",
-            "请先处理上方的权限确认…",
-        )
-        .to_owned()
+        if props.compact {
+            l.pick("Reply to request above…", "请先回应上方请求…")
+                .to_owned()
+        } else {
+            l.pick(
+                "Respond to the permission request above first…",
+                "请先处理上方的权限确认…",
+            )
+            .to_owned()
+        }
     } else if !chat.list.connected {
         l.pick("Reconnecting to your secretary…", "正在重新连接秘书…")
             .to_owned()
@@ -111,23 +116,28 @@ where
     let lens_edit = lens.clone();
     let lens_submit = lens.clone();
     let emit_submit = emit.clone();
-    let input_box = el().grow(1.0).min_w(0.0).px(4.0).py(4.0).child(
-        text_input(&chat.composer, t.font_body())
-            .key(&input_key)
-            .label(input_a11y)
-            .placeholder(placeholder, t.placeholder)
-            .color(t.ink)
-            .no_focus_ring()
-            .single_line()
-            .w_full()
-            .min_h(if props.touch_friendly { 34.0 } else { 26.0 })
-            .on_edit(move |s: &mut S| &mut lens_edit(s).composer)
-            .on_submit(move |s: &mut S, _| {
-                if let Some(action) = lens_submit(s).submit_composer() {
-                    emit_submit(s, action);
-                }
-            }),
-    );
+    let input_box = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(if props.touch_friendly { 34.0 } else { 26.0 })
+        .items_center()
+        .px(4.0)
+        .child(
+            text_input(&chat.composer, t.font_body())
+                .key(&input_key)
+                .label(input_a11y)
+                .placeholder(placeholder, t.placeholder)
+                .color(t.ink)
+                .no_focus_ring()
+                .single_line()
+                .w_full()
+                .on_edit(move |s: &mut S| &mut lens_edit(s).composer)
+                .on_submit(move |s: &mut S, _| {
+                    if let Some(action) = lens_submit(s).submit_composer() {
+                        emit_submit(s, action);
+                    }
+                }),
+        );
 
     let send_key = format!("{prefix}-send");
     let send_label = if chat.sending {
