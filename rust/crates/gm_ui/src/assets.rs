@@ -1529,7 +1529,8 @@ impl AssetRegistry {
             slot.get_or_init(|| match art {
                 SceneArt::MorningSkySvg => self.cache.svg(bundled::SVG_MORNING_SKY, 640.0, 2.0),
                 SceneArt::MorningSkyBriefingSvg => {
-                    self.cache.svg(bundled::SVG_MORNING_SKY_BRIEFING, 640.0, 2.0)
+                    self.cache
+                        .svg(bundled::SVG_MORNING_SKY_BRIEFING, 640.0, 2.0)
                 }
                 SceneArt::MorningCloudsWebp => self.cache.load(bundled::WEBP_MORNING_CLOUDS),
                 SceneArt::MorningCloudsContinuationWebp => {

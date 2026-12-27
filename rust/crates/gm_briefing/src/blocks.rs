@@ -472,8 +472,22 @@ fn format_session_date(raw: &str, locale: Locale) -> String {
     format!("{wd}, {mon} {d}")
 }
 
+/// The app's own market and benchmark names in Chinese; anything else is shown as received.
+fn localize_market_name(raw: &str, locale: Locale) -> &str {
+    let name = raw.trim();
+    if locale != Locale::ZhCn {
+        return name;
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "a-shares" => "A股",
+        "us stocks" => "美股",
+        "sse composite" => "上证指数",
+        _ => name,
+    }
+}
+
 fn format_market_kicker(market: &StockMarket, locale: Locale) -> String {
-    let label = market.label.trim();
+    let label = localize_market_name(&market.label, locale);
     let date = format_session_date(&market.session_date, locale);
     let combined = match (label.is_empty(), date.is_empty()) {
         (false, false) => format!("{label} · {date}"),
@@ -791,7 +805,7 @@ fn render_stock_market_summary(
                     .gap(5.0)
                     .pr(16.0)
                     .child(
-                        text(&index.name)
+                        text(localize_market_name(&index.name, locale))
                             .font(theme.font_caption())
                             .color(theme.muted),
                     )

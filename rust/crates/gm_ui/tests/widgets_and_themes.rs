@@ -1130,12 +1130,8 @@ fn progress_bar_sanitizes_non_finite_and_drawer_sheet_constrains_short_viewport(
                     .build(),
             );
             for i in 0..20 {
-                tall_body = tall_body.child(
-                    el().key(format!("row-{i}"))
-                        .w_full()
-                        .h(32.0)
-                        .fill(t.wash),
-                );
+                tall_body =
+                    tall_body.child(el().key(format!("row-{i}")).w_full().h(32.0).fill(t.wash));
             }
             el().w_full().h_full().child(
                 DrawerSheet::new("short-drawer", "Short Sheet", &t, Locale::En)

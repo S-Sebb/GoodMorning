@@ -842,6 +842,8 @@ impl LocationModalState {
         self.results.get(idx)
     }
 
+    /// Friendly one-line place, e.g. `"Comodoro Rivadavia · UTC−03:00"`. The raw IANA zone only
+    /// appears when nothing friendlier is saved; the Location Picker shows it in full.
     pub fn current_summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(city) = self.current.city.as_deref() {
@@ -850,12 +852,10 @@ impl LocationModalState {
                 parts.push(short.to_string());
             }
         }
-        if let Some(zone) = self
-            .current
-            .offset
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or(self.current.timezone.as_deref().filter(|s| !s.is_empty()))
+        if let Some(offset) = self.current.offset.as_deref().filter(|s| !s.is_empty()) {
+            parts.push(offset.replace("UTC-", "UTC\u{2212}"));
+        } else if parts.is_empty()
+            && let Some(zone) = self.current.timezone.as_deref().filter(|s| !s.is_empty())
         {
             parts.push(zone.to_string());
         }
@@ -3907,9 +3907,10 @@ mod tests {
     fn morning_and_evening_settle_completely_idle_with_motion_enabled() {
         use rune::{Env, Runtime};
 
-        let bootstrap: BootstrapResponse =
-            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json"))
-                .expect("bootstrap_gm.json");
+        let bootstrap: BootstrapResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/bootstrap_gm.json"
+        ))
+        .expect("bootstrap_gm.json");
         let morning: EditionResponse = serde_json::from_str(include_str!(
             "../../gm_core/tests/fixtures/edition_morning_en.json"
         ))
@@ -3934,7 +3935,12 @@ mod tests {
             }
             let _ = state.drain_commands();
 
-            let mut rt = Runtime::new(state, crate::app_view, (1280.0, 900.0), Env::new(false, 2.0));
+            let mut rt = Runtime::new(
+                state,
+                crate::app_view,
+                (1280.0, 900.0),
+                Env::new(false, 2.0),
+            );
             // Simulate 3 seconds of frames at 60Hz so entrance springs finish.
             let mut t = 0.0;
             for _ in 0..180 {
@@ -4039,9 +4045,10 @@ mod tests {
 
     #[test]
     fn late_responses_after_401_are_dropped_until_fresh_post_401_bootstrap() {
-        let bootstrap: BootstrapResponse =
-            serde_json::from_str(include_str!("../../gm_core/tests/fixtures/bootstrap_gm.json"))
-                .expect("bootstrap_gm.json");
+        let bootstrap: BootstrapResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/bootstrap_gm.json"
+        ))
+        .expect("bootstrap_gm.json");
         let morning: EditionResponse = serde_json::from_str(include_str!(
             "../../gm_core/tests/fixtures/edition_morning_en.json"
         ))
@@ -4074,7 +4081,10 @@ mod tests {
         app.apply_edition(morning);
         app.apply_chat_list(chat_list);
         app.apply_letters(letters);
-        assert!(matches!(app.morning.source, BriefingSource::WaitingRoom { .. }));
+        assert!(matches!(
+            app.morning.source,
+            BriefingSource::WaitingRoom { .. }
+        ));
         assert!(app.chat.list.chats.is_empty());
         assert!(app.letters.data.is_none());
 
@@ -4092,7 +4102,10 @@ mod tests {
         // 1. `/api/activity` fails, then `/api/queue` succeeds: activity error MUST stay visible.
         app.apply_activity_error("activity timeout");
         assert!(!app.activity.loading);
-        assert_eq!(app.activity.activity_error.as_deref(), Some("activity timeout"));
+        assert_eq!(
+            app.activity.activity_error.as_deref(),
+            Some("activity timeout")
+        );
         assert_eq!(app.activity.error.as_deref(), Some("activity timeout"));
 
         app.apply_queue(QueueStatusResponse {
@@ -4100,7 +4113,10 @@ mod tests {
             depth: 0,
             active: None,
         });
-        assert_eq!(app.activity.activity_error.as_deref(), Some("activity timeout"));
+        assert_eq!(
+            app.activity.activity_error.as_deref(),
+            Some("activity timeout")
+        );
         assert_eq!(app.activity.queue_error, None);
         assert_eq!(
             app.activity.error.as_deref(),
@@ -4117,14 +4133,20 @@ mod tests {
 
         // 3. `/api/queue` fails, then `/api/activity` succeeds: queue error MUST stay visible.
         app.apply_queue_error("queue unavailable");
-        assert_eq!(app.activity.queue_error.as_deref(), Some("queue unavailable"));
+        assert_eq!(
+            app.activity.queue_error.as_deref(),
+            Some("queue unavailable")
+        );
         assert_eq!(app.activity.error.as_deref(), Some("queue unavailable"));
 
         app.apply_activity(ActivityResponse {
             activity: Vec::new(),
         });
         assert_eq!(app.activity.activity_error, None);
-        assert_eq!(app.activity.queue_error.as_deref(), Some("queue unavailable"));
+        assert_eq!(
+            app.activity.queue_error.as_deref(),
+            Some("queue unavailable")
+        );
         assert_eq!(
             app.activity.error.as_deref(),
             Some("queue unavailable"),

@@ -25,11 +25,12 @@ use gm_ui::assets::{self, AssetRegistry, DeskIcon, GenIcon};
 use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme, rgb_hex};
 use gm_ui::widgets::{
-    Badge, BadgeTone, ButtonKind, CommentaryNote, DrawerSheet, EditorialSectionHeader, EmptyState,
-    HeroSkyEmblem, LoadingSkeleton, PortraitAvatar, ProgressBar, QuickChatPill, SectionHeaderIcon,
-    SectionRailItem, SectionScrollRail, SpeechBubbleCard, SpeechTailSide, SurfaceCard,
-    TactileButton, ThemedScrollPane, ToastBanner, attach_flat_notched_frame, attach_notched_frame,
-    scene_backdrop, scenic_header_panel,
+    BadgeTone, ButtonKind, CommentaryNote, DrawerSheet, EditorialSectionHeader, EmptyState,
+    HeroSkyEmblem, LoadingSkeleton, PortraitAvatar, ProgressBar, QUICK_CHAT_FLOAT_INSET,
+    QUICK_CHAT_FLOAT_MIN_W, QuickChatPill, SectionHeaderIcon, SectionRailItem, SectionScrollRail,
+    SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
+    attach_flat_notched_frame, attach_notched_frame, disclosure_chevron, scene_backdrop,
+    scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
@@ -418,6 +419,43 @@ fn bind_headline_tail(raw: &str) -> String {
     out
 }
 
+const PHONE_EMBLEM_W: f32 = 42.0;
+const PHONE_HERO_GAP: f32 = 6.0;
+
+/// Shrinks a phone headline by up to 6pt when that saves its third line.
+fn phone_headline_size(
+    headline: &str,
+    ideal: f32,
+    width: f32,
+    theme: &Theme,
+    ui_locale: gm_ui::theme::Locale,
+) -> f32 {
+    // Pixel English only comes in 20pt and 30pt, and 20pt would read smaller than a card title.
+    if theme.is_pixel() && ui_locale == gm_ui::theme::Locale::En {
+        return ideal;
+    }
+    let backing = if theme.needs_scenic_text_backing() {
+        2.0 * (8.0 + theme.pixel_unit)
+    } else {
+        0.0
+    };
+    let lines = |size: f32| {
+        rune::text::measure_line_metrics(
+            headline,
+            theme.font_display(ui_locale, size),
+            Some((width - backing).max(80.0)),
+        )
+        .len()
+    };
+    if lines(ideal) <= 2 {
+        return ideal;
+    }
+    (1..=6)
+        .map(|step| ideal - step as f32)
+        .find(|&size| size >= 21.0 && lines(size) <= 2)
+        .unwrap_or(ideal)
+}
+
 /// Renders the complete Morning, Evening, Live Preview, Waiting Room, or Offline Briefing view.
 pub fn briefing_view<S: 'static>(
     state: &BriefingViewState,
@@ -449,6 +487,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let (vw, vh) = cx.window_size();
     let is_desktop = vw >= DESKTOP_BREAKPOINT;
     let two_col = is_desktop && vw >= 1000.0;
+    let floats_chat = vw >= QUICK_CHAT_FLOAT_MIN_W;
     let wide_weather = vw >= WEATHER_GRID_BREAKPOINT;
     let reduced_motion = state
         .reduced_motion_override
@@ -460,7 +499,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let ui_locale = state.ui_locale();
     let sections = state.sections();
     let bento_gap = if is_desktop { 20.0 } else { 14.0 };
-    let bento_plan = plan_bento_sections(sections, state, two_col, state.is_night(), bento_gap);
+    let bento_plan = plan_bento_sections(sections, two_col, state.is_night());
     let ordered_sections = bento_plan.ordered();
     let show_section_picker = ordered_sections.len() >= 2;
     let show_rail = is_desktop && ordered_sections.len() >= 2;
@@ -622,7 +661,8 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 0,
                 0,
                 assets,
-                secretary_portrait(state, assets, &theme, 44.0),
+                secretary_portrait(state, assets, &theme, 76.0),
+                state.secretary_name.as_deref(),
                 &theme,
                 locale,
                 ui_locale,
@@ -641,7 +681,8 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 prev.resolved,
                 prev.planned,
                 assets,
-                secretary_portrait(state, assets, &theme, 44.0),
+                secretary_portrait(state, assets, &theme, 76.0),
+                state.secretary_name.as_deref(),
                 &theme,
                 locale,
                 ui_locale,
@@ -660,7 +701,8 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 0,
                 0,
                 assets,
-                secretary_portrait(state, assets, &theme, 44.0),
+                secretary_portrait(state, assets, &theme, 76.0),
+                state.secretary_name.as_deref(),
                 &theme,
                 locale,
                 ui_locale,
@@ -793,11 +835,11 @@ pub fn briefing_view_with_chrome<S: 'static>(
         );
     }
 
-    // Generous bottom clearance so floating bottom-right QuickChatPill and bottom-left mobile
-    // Sections FAB never cover chart labels, Evening Check-in CTA, or the last card row.
-    if !is_offline || (!is_desktop && show_section_picker) {
+    // Bottom clearance so the phone Sections button never covers the last card row, and the last
+    // desktop card can scroll well clear of the window edge.
+    if is_desktop || show_section_picker {
         doc = doc.child(
-            el().h(if is_desktop { 124.0 } else { 140.0 })
+            el().h(if is_desktop { 72.0 } else { 64.0 })
                 .w_full()
                 .a11y_hidden(),
         );
@@ -1122,24 +1164,27 @@ pub fn briefing_view_with_chrome<S: 'static>(
         })
         .child(up_icon);
 
-        let bottom_offset = if is_offline { 20.0 } else { 84.0 };
+        // In the 48pt page gutter: above the chat portrait when that floats, else in the corner.
+        let (right_offset, bottom_offset) = if floats_chat && !is_offline {
+            (QUICK_CHAT_FLOAT_INSET + 4.0, 80.0)
+        } else {
+            (2.0, 20.0)
+        };
         root = root.child(
             el().key("briefing-back-to-top-wrap")
-                .pin(None, None, Some(18.0), Some(bottom_offset))
+                .pin(None, None, Some(right_offset), Some(bottom_offset))
                 .transition(rune::Transition::none())
                 .child(top_btn),
         );
     }
 
-    // Floating Cute Quick Chat control (`Ask {secretary_name}` / compact circular portrait orb on
-    // phone `< 840pt` and narrow desktop `< 960pt`) pinned bottom-right — STRICTLY HIDDEN when
-    // Offline, when Section Picker is open, or when Quick Chat / another modal is open!
-    if show_floating_controls && !is_offline && !picker_open {
+    // Floating Quick Chat portrait in the right page gutter. Windows without that gutter get the
+    // app's top-bar button instead. Hidden offline and while Quick Chat or another modal is open.
+    if show_floating_controls && !is_offline && floats_chat {
         let chat_label = match state.secretary_name.as_deref() {
             Some(name) => tr_args(locale, "Ask {name}", &[("name", name)]),
             None => tr_or(locale, "Ask secretary", "问问秘书"),
         };
-        let use_orb = !is_desktop || vw < 960.0;
         let cb_chat = on_action.clone();
         let qc_widget = if let Some(reg) = assets {
             QuickChatPill::new(
@@ -1151,7 +1196,6 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 ui_locale,
             )
             .custom_image(state.custom_avatar_profile.as_ref())
-            .compact_orb(use_orb)
             .reduced_motion(reduced_motion)
             .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
         } else {
@@ -1161,10 +1205,9 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 .build(move |s: &mut S| cb_chat(s, BriefingAction::OpenQuickChat { prompt: None }))
         };
 
-        let inset = if is_desktop { 18.0 } else { 14.0 };
         root = root.child(
             el().key("briefing-quick-chat-wrap")
-                .pin(None, None, Some(inset), Some(inset))
+                .pin(None, None, Some(QUICK_CHAT_FLOAT_INSET), Some(12.0))
                 .transition(rune::Transition::none())
                 .child(qc_widget),
         );
@@ -1196,40 +1239,41 @@ fn render_offline_banner(
     locale: Locale,
     ui_locale: gm_ui::theme::Locale,
 ) -> El {
-    let saved_info = format!(
-        "{} · {} {}",
-        tr_or(locale, "Saved offline copy", "已保存的离线副本"),
-        snap.saved_day_label,
-        snap.saved_time
-    );
+    let saved_info = [
+        tr_or(locale, "Saved offline", "离线副本"),
+        format!("{} {}", snap.saved_day_label, snap.saved_time)
+            .trim()
+            .to_string(),
+        tr_or(locale, "Read-only", "只读"),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
     SurfaceCard::new(theme)
         .key("briefing-offline-banner")
-        .padding(12.0)
+        .padding(10.0)
         .shadow(false)
-        .accent_bar(theme.warning)
         .build_with(
             row()
                 .w_full()
-                .flex_wrap()
+                .min_w(0.0)
                 .items_center()
-                .gap(8.0)
+                .gap(9.0)
                 .child(
-                    Badge::new(&tr_or(locale, "Offline", "离线"), theme, ui_locale)
-                        .tone(BadgeTone::Warning)
-                        .build(),
+                    el().a11y_hidden()
+                        .size(9.0, 9.0)
+                        .shrink_by(0.0)
+                        .fill(theme.muted)
+                        .radius(if theme.is_pixel() { 0.0 } else { 999.0 }),
                 )
                 .child(
                     text(&saved_info)
-                        .font(theme.font_body_strong())
+                        .font(theme.font_label(ui_locale))
                         .color(theme.ink)
                         .grow(1.0)
                         .min_w(0.0)
                         .wrap(),
-                )
-                .child(
-                    Badge::new(&tr_or(locale, "Read-only", "只读"), theme, ui_locale)
-                        .tone(BadgeTone::Neutral)
-                        .build(),
                 ),
         )
         .w_full()
@@ -1637,7 +1681,19 @@ fn render_open_air_hero<S: 'static>(
         (false, false) => 27.0,
         (false, true) => 24.0,
     };
-    let greeting_el = text(bind_headline_tail(&greeting_text))
+    let desk_size = match (is_desktop, small_phone) {
+        (true, _) => 188.0,
+        (false, false) => 92.0,
+        (false, true) => 78.0,
+    };
+    let headline = bind_headline_tail(&greeting_text);
+    let greeting_size = if is_desktop {
+        greeting_size
+    } else {
+        let headline_w = viewport_w - 32.0 - desk_size - PHONE_EMBLEM_W - 2.0 * PHONE_HERO_GAP;
+        phone_headline_size(&headline, greeting_size, headline_w, theme, ui_locale)
+    };
+    let greeting_el = text(headline)
         .key("briefing-greeting")
         .w_full()
         .min_w(0.0)
@@ -1683,7 +1739,7 @@ fn render_open_air_hero<S: 'static>(
             state.secretary_avatar,
             state.avatar_ready,
             is_night,
-            188.0,
+            desk_size,
             theme,
             ui_locale,
             allow_web_apng,
@@ -1724,7 +1780,7 @@ fn render_open_air_hero<S: 'static>(
             state.secretary_avatar,
             state.avatar_ready,
             is_night,
-            if small_phone { 86.0 } else { 104.0 },
+            desk_size,
             theme,
             ui_locale,
             allow_web_apng,
@@ -1733,7 +1789,7 @@ fn render_open_air_hero<S: 'static>(
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(62.0, 46.0)
+            .size(PHONE_EMBLEM_W, 46.0)
             .build()
             .shrink_by(0.0);
         let headline = col().grow(1.0).min_w(0.0).child(scenic_header_panel(
@@ -1748,7 +1804,7 @@ fn render_open_air_hero<S: 'static>(
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(8.0)
+                .gap(PHONE_HERO_GAP)
                 .child(desk_el)
                 .child(headline)
                 .child(emblem),
@@ -1762,8 +1818,23 @@ fn render_open_air_hero<S: 'static>(
     // Hide single-item section chip until `>= 2` sections exist!
     let mut section_pills: Vec<El> = Vec::new();
     if ordered_sections.len() >= 2 {
-        for (pos, sec) in ordered_sections.iter().enumerate() {
-            let pill_lbl = localize_section_title(sec, kind, locale, true);
+        let labels: Vec<String> = ordered_sections
+            .iter()
+            .map(|sec| localize_section_title(sec, kind, locale, true))
+            .collect();
+        let shown = if is_desktop || viewport_w >= 760.0 {
+            (0..labels.len()).collect()
+        } else {
+            phone_shortcut_positions(
+                &labels,
+                state.section_rail.active_index(),
+                viewport_w - 32.0,
+                theme,
+            )
+        };
+        for pos in shown.iter().copied() {
+            let sec = ordered_sections[pos];
+            let pill_lbl = labels[pos].clone();
             let sec_idx = sec.index;
             let active_live = state.section_rail.active_live(pos);
             let rail_jump = state.section_rail.clone();
@@ -1785,6 +1856,17 @@ fn render_open_air_hero<S: 'static>(
                     rail_jump.jump_to(pos, tx);
                     cb_jump(s, BriefingAction::ScrollToSection(sec_idx));
                 },
+            ));
+        }
+        if shown.len() < labels.len() {
+            let l_all = lens.clone();
+            section_pills.push(render_all_sections_pill(
+                labels.len(),
+                theme,
+                locale,
+                ui_locale,
+                reduced_motion,
+                move |s: &mut S| l_all(s).section_picker_open = true,
             ));
         }
     }
@@ -1875,7 +1957,7 @@ fn render_open_air_hero<S: 'static>(
         }
     } else {
         if !section_pills.is_empty() {
-            // Every section stays in view: pills wrap onto a second line instead of scrolling off.
+            // At most two rows: longer briefings end with one "All" pill that opens the picker.
             hero_stack = hero_stack.child(
                 row()
                     .key("briefing-anchor-bar")
@@ -1903,6 +1985,105 @@ fn render_open_air_hero<S: 'static>(
     }
 
     hero_stack
+}
+
+/// Which sections get a shortcut pill on phones: all of them up to five; beyond that, as many of
+/// the first five as fit two rows beside the "All" pill, always including the active section.
+fn phone_shortcut_positions(
+    labels: &[String],
+    active: usize,
+    row_w: f32,
+    theme: &Theme,
+) -> Vec<usize> {
+    const MAX_FULL: usize = 5;
+    const GAP: f32 = 7.0;
+    const ALL_W: f32 = 82.0;
+    let total = labels.len();
+    if total <= MAX_FULL {
+        return (0..total).collect();
+    }
+    let em = if theme.is_pixel() { 1.15 } else { 1.0 };
+    let pill_w = |pos: usize| -> f32 {
+        let letters: f32 = labels[pos]
+            .chars()
+            .map(|c| if c.is_ascii() { 7.2 } else { 13.5 })
+            .sum();
+        46.0 + letters * em
+    };
+    let fits = |picked: &[usize]| {
+        let (mut rows, mut x) = (1, 0.0_f32);
+        for w in picked.iter().map(|&p| pill_w(p)).chain([ALL_W]) {
+            if x > 0.0 && x + GAP + w > row_w {
+                rows += 1;
+                x = w;
+            } else {
+                x += w + if x > 0.0 { GAP } else { 0.0 };
+            }
+        }
+        rows <= 2
+    };
+    let mut picked: Vec<usize> = Vec::new();
+    for count in (1..=MAX_FULL).rev() {
+        picked = (0..count).collect();
+        if active < total && active >= count {
+            picked[count - 1] = active;
+        }
+        if fits(&picked) {
+            break;
+        }
+    }
+    picked
+}
+
+/// `"All (8) ▾"` pill that ends a shortened phone shortcut row and opens the section picker.
+fn render_all_sections_pill<S: 'static>(
+    total: usize,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: gm_ui::theme::Locale,
+    reduced_motion: bool,
+    on_click: impl Fn(&mut S) + 'static,
+) -> El {
+    let label = match locale {
+        Locale::En => format!("All ({total})"),
+        Locale::ZhCn => format!("全部 ({total})"),
+    };
+    let mut base = el()
+        .key("briefing-all-sections-btn")
+        .role("button")
+        .label(match locale {
+            Locale::En => format!("All {total} sections"),
+            Locale::ZhCn => format!("全部 {total} 个章节"),
+        })
+        .focusable(true)
+        .min_h(36.0)
+        .center()
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.05)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 2.0, theme.focus_ring);
+    if reduced_motion {
+        base = base.instant_changes();
+    }
+    let (fill, line) = (theme.accent_wash, theme.tint_line(theme.accent));
+    let pill = match theme.style {
+        StyleKind::Soft => base.fill(fill).border(1.0, line).radius(999.0),
+        StyleKind::Pixel => attach_flat_notched_frame(base, fill, line, theme.pixel_unit),
+    };
+    pill.on_press(move |s: &mut S| on_click(s)).child(
+        row()
+            .items_center()
+            .gap(5.0)
+            .px(11.0)
+            .py(6.0)
+            .child(
+                text(label)
+                    .font(theme.font_label(ui_locale))
+                    .color(theme.accent_badge_ink),
+            )
+            .child(disclosure_chevron(true, theme)),
+    )
 }
 
 /// Cute icon section anchor pill with zero-rebuild live active highlight driven by `SectionRailState`.
@@ -2052,12 +2233,44 @@ fn render_waiting_room<S: 'static>(
     planned: usize,
     assets: Option<&AssetRegistry>,
     portrait: Option<El>,
+    secretary_name: Option<&str>,
     theme: &Theme,
     locale: Locale,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
+    if job.is_none() && planned == 0 {
+        if let Some(pos) = queued_position {
+            return render_queue_card(
+                pos,
+                queued_depth,
+                secretary_name,
+                portrait,
+                theme,
+                locale,
+                ui_locale,
+                reduced_motion,
+            );
+        }
+        if can_generate {
+            let name = secretary_name.unwrap_or(match locale {
+                Locale::En => "your secretary",
+                Locale::ZhCn => "秘书",
+            });
+            return render_empty_day_card(
+                kind,
+                name,
+                portrait,
+                theme,
+                locale,
+                ui_locale,
+                reduced_motion,
+                on_action,
+            );
+        }
+    }
+
     let mut body = col().w_full().min_w(0.0).gap(10.0);
 
     let status_text = job
@@ -2065,16 +2278,8 @@ fn render_waiting_room<S: 'static>(
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| {
-            if queued_position.is_some() {
-                tr_or(locale, "Waiting in queue...", "正在排队等待生成...")
-            } else if planned > 0 {
+            if planned > 0 {
                 tr_or(locale, "Writing your briefing...", "正在撰写你的简报...")
-            } else if can_generate {
-                tr_or(
-                    locale,
-                    "No briefing prepared for this day yet.",
-                    "这一天还没有生成简报。",
-                )
             } else {
                 tr_or(locale, "Preparing your briefing...", "正在准备你的简报...")
             }
@@ -2083,7 +2288,7 @@ fn render_waiting_room<S: 'static>(
     // Single quiet speech bubble with slim progress bar (cuts 4x repeated progress copy!)
     let mut head = row().w_full().flex_wrap().items_center().gap(10.0);
     if let Some(reg) = assets
-        && (job.is_some() || queued_position.is_some() || planned > 0)
+        && (job.is_some() || planned > 0)
     {
         let gen_ic = waiting_room_gen_icon(kind, job, plan);
         head = head.child(assets::gen_icon_el(reg, gen_ic, 34.0).a11y_hidden());
@@ -2203,7 +2408,7 @@ fn render_waiting_room<S: 'static>(
         body = body.child(plan_row);
     }
 
-    // Single Generate / Recover CTA or calm skeleton
+    // Single Recover CTA or calm skeleton
     if let Some(j) = job
         && let Some(rec) = j.recovery.as_deref().filter(|s| !s.trim().is_empty())
         && let Some(job_id) = j.id.clone()
@@ -2224,21 +2429,6 @@ fn render_waiting_room<S: 'static>(
                     }),
             ),
         );
-    } else if can_generate && job.is_none() && queued_position.is_none() {
-        let cb = on_action;
-        body = body.child(
-            row().w_full().child(
-                TactileButton::new(
-                    "waiting-generate-btn",
-                    &tr_or(locale, "Generate briefing", "生成简报"),
-                    theme,
-                    ui_locale,
-                )
-                .kind(ButtonKind::Primary)
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| cb(s, BriefingAction::Generate { kind })),
-            ),
-        );
     } else if resolved == 0 && planned > 0 {
         body = body.child(LoadingSkeleton::new("waiting-skeleton", 3, theme).build());
     }
@@ -2250,6 +2440,146 @@ fn render_waiting_room<S: 'static>(
         .accent_bar(theme.accent)
         .build_with(body)
         .w_full()
+}
+
+/// Narrow centered card shared by the queue and "nothing here yet" states.
+fn waiting_card(theme: &Theme, content: El) -> El {
+    col().w_full().min_w(0.0).items_center().child(
+        SurfaceCard::new(theme)
+            .key("briefing-waiting-card")
+            .padding(24.0)
+            .build_with(content.w_full().min_w(0.0).items_center())
+            .w_full()
+            .max_w(600.0),
+    )
+}
+
+fn centered_line(raw: &str, font: rune::tok::TextStyle, color: Color) -> El {
+    text(raw)
+        .font(font)
+        .color(color)
+        .align(rune::Align::Center)
+        .w_full()
+        .min_w(0.0)
+        .wrap()
+}
+
+/// `"You're #2 in line"` with one dot per waiting request, ours filled in.
+#[allow(clippy::too_many_arguments)]
+fn render_queue_card(
+    position: u32,
+    depth: Option<u32>,
+    secretary_name: Option<&str>,
+    portrait: Option<El>,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: gm_ui::theme::Locale,
+    reduced_motion: bool,
+) -> El {
+    let ahead = position.saturating_sub(1);
+    let waiting = depth.unwrap_or(position).max(position);
+    let (heading, helper) = match locale {
+        Locale::En => {
+            let name = secretary_name.unwrap_or("Your secretary");
+            let next = if ahead == 0 {
+                format!("{name} will start yours next")
+            } else {
+                format!("{name} starts yours after {ahead} more")
+            };
+            (
+                format!("You're #{position} in line"),
+                format!("{waiting} waiting · {next}"),
+            )
+        }
+        Locale::ZhCn => {
+            let name = secretary_name.unwrap_or("秘书");
+            let next = if ahead == 0 {
+                format!("下一个就轮到你，{name}马上开始")
+            } else {
+                format!("前面还有 {ahead} 份，写完{name}就开始你的")
+            };
+            (
+                format!("你排在第 {position} 位"),
+                format!("共 {waiting} 份在等 · {next}"),
+            )
+        }
+    };
+
+    let radius = if theme.is_pixel() { 0.0 } else { 999.0 };
+    let mut dots = row()
+        .key("briefing-queue-dots")
+        .a11y_hidden()
+        .items_center()
+        .gap(9.0);
+    for i in 1..=waiting.min(7).max(position.min(7)) {
+        let mine = i == position.min(7);
+        let dot = if mine {
+            el().size(13.0, 13.0).fill(theme.accent)
+        } else {
+            el().size(9.0, 9.0).fill(theme.control_idle())
+        };
+        dots = dots.child(dot.radius(radius));
+    }
+
+    let content = col()
+        .gap(10.0)
+        .children(portrait)
+        .child(centered_line(
+            &heading,
+            theme.font_heading(ui_locale, 20.0),
+            theme.ink,
+        ))
+        .child(centered_line(&helper, theme.font_body(), theme.muted))
+        .child(el().pt(4.0).child(dots));
+    let card = waiting_card(theme, content);
+    if reduced_motion {
+        card.instant_changes()
+    } else {
+        card
+    }
+}
+
+/// Cozy invitation shown when a day has no briefing yet.
+#[allow(clippy::too_many_arguments)]
+fn render_empty_day_card<S: 'static>(
+    kind: EditionKind,
+    secretary_name: &str,
+    portrait: Option<El>,
+    theme: &Theme,
+    locale: Locale,
+    ui_locale: gm_ui::theme::Locale,
+    reduced_motion: bool,
+    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
+) -> El {
+    let copy = match locale {
+        Locale::En => format!(
+            "No briefing prepared for this day yet — {secretary_name} can put it together whenever you're ready."
+        ),
+        Locale::ZhCn => {
+            format!("这一天还没有简报。准备好了就说一声，{secretary_name}随时帮你整理。")
+        }
+    };
+    let content = col()
+        .gap(14.0)
+        .children(portrait)
+        .child(centered_line(
+            &copy,
+            theme.font_commentary(ui_locale),
+            theme.ink,
+        ))
+        .child(
+            TactileButton::new(
+                "waiting-generate-btn",
+                &tr_or(locale, "Generate briefing", "生成简报"),
+                theme,
+                ui_locale,
+            )
+            .kind(ButtonKind::Primary)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| on_action(s, BriefingAction::Generate { kind }))
+            .min_h(44.0),
+        );
+    waiting_card(theme, content)
 }
 
 /// The secretary's portrait for empty and error states, so they still feel personal.
@@ -2357,8 +2687,11 @@ impl<'a> BentoPlan<'a> {
 }
 
 /// Cheap content-based height estimate (in logical points) shared by `SectionScrollRail` bar
-/// weights and smart bento column slack rebalancing, honoring live day/project disclosure state.
-fn estimate_section_height(section: &BriefingSection, state: &BriefingViewState) -> f32 {
+/// weights (honoring live day/project disclosure state) and smart bento column slack rebalancing.
+///
+/// `state: None` assumes every group is as the briefing first opened, for decisions (such as the
+/// reading order) that must not change when someone folds a group.
+fn estimate_section_height(section: &BriefingSection, state: Option<&BriefingViewState>) -> f32 {
     let mut est = 110.0_f32;
     if section_commentary_note(section).is_some() {
         est += 64.0;
@@ -2375,7 +2708,9 @@ fn estimate_section_height(section: &BriefingSection, state: &BriefingViewState)
                 .map(|(d_idx, d)| {
                     let day_prefix = format!("{block_key}-day-{d_idx}");
                     let day_open = if d.collapsible {
-                        state.is_day_open(&format!("{day_prefix}-collapsible"), false)
+                        state.is_some_and(|st| {
+                            st.is_day_open(&format!("{day_prefix}-collapsible"), false)
+                        })
                     } else {
                         true
                     };
@@ -2388,7 +2723,9 @@ fn estimate_section_height(section: &BriefingSection, state: &BriefingViewState)
                         .enumerate()
                         .map(|(p_idx, p)| {
                             let proj_key = format!("{day_prefix}-proj-{p_idx}");
-                            let proj_open = state.is_project_open(&proj_key, p.default_open);
+                            let proj_open = state.map_or(p.default_open, |st| {
+                                st.is_project_open(&proj_key, p.default_open)
+                            });
                             let items_h = if proj_open {
                                 p.items.len() as f32 * 68.0
                             } else {
@@ -2437,13 +2774,13 @@ fn estimate_section_height(section: &BriefingSection, state: &BriefingViewState)
     est.max(120.0)
 }
 
-fn col_est_height(sections: &[&BriefingSection], state: &BriefingViewState, gap: f32) -> f32 {
+fn col_est_height(sections: &[&BriefingSection], gap: f32) -> f32 {
     if sections.is_empty() {
         return 0.0;
     }
     sections
         .iter()
-        .map(|s| estimate_section_height(s, state))
+        .map(|s| estimate_section_height(s, None))
         .sum::<f32>()
         + gap * (sections.len().saturating_sub(1) as f32)
 }
@@ -2589,7 +2926,7 @@ fn build_section_rail_items(
                 SectionRailItem::new(pos, format!("briefing-section-{}", sec.index), title)
                     .eyebrow(eyebrow)
                     .icon(desk_icon)
-                    .weight(estimate_section_height(sec, state));
+                    .weight(estimate_section_height(sec, Some(state)));
             if !excerpt.is_empty() {
                 item = item.excerpt(excerpt);
             }
@@ -2641,11 +2978,11 @@ fn bento_night_right_rank(section_type: &str) -> Option<usize> {
 
 fn plan_bento_sections<'a>(
     sections: &'a [BriefingSection],
-    state: &BriefingViewState,
     two_col: bool,
     is_night: bool,
-    gap: f32,
 ) -> BentoPlan<'a> {
+    // One gap for every window size, so phones and desktops always settle on the same order.
+    let gap = 20.0;
     let mut top_bands: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
     let mut day_left_ranked: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
     let mut day_right_ranked: Vec<(usize, usize, &'a BriefingSection)> = Vec::new();
@@ -2691,7 +3028,48 @@ fn plan_bento_sections<'a>(
     let mut day_right: Vec<&'a BriefingSection> =
         day_right_ranked.into_iter().map(|(_, _, s)| s).collect();
 
-    // One column reads in the same order as the desktop grid.
+    // Smart slack rebalancing (§2.4): if one column has a single short card and the other is over
+    // 1.6x its estimated height, move the lowest-ranked card from the tall column to the short one.
+    // If neither fits without leaving a card more than a third empty, drop to full-width cards.
+    let mut paired_day_row = !day_left.is_empty() && !day_right.is_empty();
+    if paired_day_row {
+        let lh = col_est_height(&day_left, gap);
+        let rh = col_est_height(&day_right, gap);
+        let left_single_short = day_left.len() == 1 && rh > lh * 1.6;
+        let right_single_short = day_right.len() == 1 && lh > rh * 1.6;
+
+        if left_single_short {
+            if day_right.len() >= 2 {
+                let moved = day_right.pop().expect("len >= 2");
+                day_left.push(moved);
+                let new_lh = col_est_height(&day_left, gap);
+                let new_rh = col_est_height(&day_right, gap);
+                if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
+                    let back = day_left.pop().expect("just pushed");
+                    day_right.push(back);
+                    paired_day_row = false;
+                }
+            } else {
+                paired_day_row = false;
+            }
+        } else if right_single_short {
+            if day_left.len() >= 2 {
+                let moved = day_left.pop().expect("len >= 2");
+                day_right.push(moved);
+                let new_lh = col_est_height(&day_left, gap);
+                let new_rh = col_est_height(&day_right, gap);
+                if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
+                    let back = day_right.pop().expect("just pushed");
+                    day_left.push(back);
+                    paired_day_row = false;
+                }
+            } else {
+                paired_day_row = false;
+            }
+        }
+    }
+
+    // One column reads in the same order as the desktop grid, after any rebalancing above.
     if !two_col {
         let mut ordered: Vec<&'a BriefingSection> =
             top_bands.into_iter().map(|(_, _, s)| s).collect();
@@ -2707,47 +3085,6 @@ fn plan_bento_sections<'a>(
             news_bands: Vec::new(),
             extras: Vec::new(),
         };
-    }
-
-    // Smart slack rebalancing (§2.4): if one column has a single short card and the other is over
-    // 1.6x its estimated height, move the lowest-ranked card from the tall column to the short one.
-    // If neither fits without leaving a card more than a third empty, drop to full-width cards.
-    let mut paired_day_row = !day_left.is_empty() && !day_right.is_empty();
-    if paired_day_row {
-        let lh = col_est_height(&day_left, state, gap);
-        let rh = col_est_height(&day_right, state, gap);
-        let left_single_short = day_left.len() == 1 && rh > lh * 1.6;
-        let right_single_short = day_right.len() == 1 && lh > rh * 1.6;
-
-        if left_single_short {
-            if day_right.len() >= 2 {
-                let moved = day_right.pop().expect("len >= 2");
-                day_left.push(moved);
-                let new_lh = col_est_height(&day_left, state, gap);
-                let new_rh = col_est_height(&day_right, state, gap);
-                if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
-                    let back = day_left.pop().expect("just pushed");
-                    day_right.push(back);
-                    paired_day_row = false;
-                }
-            } else {
-                paired_day_row = false;
-            }
-        } else if right_single_short {
-            if day_left.len() >= 2 {
-                let moved = day_left.pop().expect("len >= 2");
-                day_right.push(moved);
-                let new_lh = col_est_height(&day_left, state, gap);
-                let new_rh = col_est_height(&day_right, state, gap);
-                if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
-                    let back = day_right.pop().expect("just pushed");
-                    day_left.push(back);
-                    paired_day_row = false;
-                }
-            } else {
-                paired_day_row = false;
-            }
-        }
     }
 
     BentoPlan {
@@ -3043,7 +3380,12 @@ fn render_section_picker_drawer<S: 'static>(
         theme,
         ui_locale,
     )
-    .focus_return("briefing-mobile-sections-fab")
+    // Opened from the "All" pill at the top of the page, otherwise from the floating button.
+    .focus_return(if state.reading_progress <= 0.08 && total > 5 {
+        "briefing-all-sections-btn"
+    } else {
+        "briefing-mobile-sections-fab"
+    })
     .max_w(440.0)
     .reduced_motion(reduced_motion)
     .build(
@@ -3053,4 +3395,64 @@ fn render_section_picker_drawer<S: 'static>(
         },
         scroll_list,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(index: usize, section_type: &str, lines: usize) -> BriefingSection {
+        let blocks: Vec<_> = (0..lines)
+            .map(|i| serde_json::json!({"type": "paragraph", "v": 1, "text": format!("Line {i}")}))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "index": index,
+            "number": index + 1,
+            "id": format!("section-{index}"),
+            "type": section_type,
+            "title": section_type,
+            "blocks": blocks,
+        }))
+        .expect("section")
+    }
+
+    /// A short Tasks card beside a tall Schedule pulls Reminders into the left column on desktop.
+    /// Phones must number and stack the cards in that same order.
+    #[test]
+    fn phones_and_desktops_order_sections_the_same_way() {
+        for (tasks, schedule, reminders) in [(1, 6, 2), (1, 4, 4), (6, 1, 1), (3, 3, 3)] {
+            let sections = [
+                section(0, "weather", 1),
+                section(1, "tasks", tasks),
+                section(2, "schedule", schedule),
+                section(3, "reminders", reminders),
+                section(4, "news", 2),
+            ];
+            for is_night in [false, true] {
+                let order = |two_col| -> Vec<usize> {
+                    plan_bento_sections(&sections, two_col, is_night)
+                        .ordered()
+                        .iter()
+                        .map(|s| s.index)
+                        .collect()
+                };
+                assert_eq!(order(true), order(false), "{tasks}/{schedule}/{reminders}");
+            }
+        }
+        let sections = [
+            section(0, "tasks", 1),
+            section(1, "schedule", 4),
+            section(2, "reminders", 2),
+        ];
+        let order: Vec<usize> = plan_bento_sections(&sections, false, false)
+            .ordered()
+            .iter()
+            .map(|s| s.index)
+            .collect();
+        assert_eq!(
+            order,
+            [0, 2, 1],
+            "Reminders should move under the short Tasks card"
+        );
+    }
 }

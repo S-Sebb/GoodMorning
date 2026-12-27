@@ -19,9 +19,10 @@ use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton, ProgressBar,
-    QuickChatPill, SceneBackdrop, SectionHeaderIcon, SegmentOption, SegmentedControl, SurfaceCard,
-    TactileButton, TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, ToastBanner,
-    attach_flat_notched_frame, attach_notched_frame, scenic_header_panel,
+    QUICK_CHAT_FLOAT_INSET, QUICK_CHAT_FLOAT_MIN_W, QuickChatPill, SceneBackdrop,
+    SectionHeaderIcon, SegmentOption, SegmentedControl, SurfaceCard, TactileButton,
+    TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, ToastBanner, attach_flat_notched_frame,
+    attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
@@ -34,11 +35,12 @@ use crate::state::{ScheduleViewState, canonical_task_id, to_ui_locale};
 const PHONE_BREAKPOINT: f32 = 720.0;
 const DAY_SPLIT_BREAKPOINT: f32 = 860.0;
 const WEEK_GRID_BREAKPOINT: f32 = 1020.0;
-/// Viewport width below which the centered Undo toast lifts above the bottom-right Quick Chat pill
-/// so the two floating chrome elements never collide.
-const TOAST_CLEAR_PILL_BREAKPOINT: f32 = 980.0;
 /// Page max width matching the app masthead and Briefing so edges line up across routes.
 const PAGE_MAX_W: f32 = 1360.0;
+/// Below this width the week opens with the seven-day strip.
+const WEEK_STRIP_BREAKPOINT: f32 = 760.0;
+/// Weeks with this many busy days or fewer trade the seven columns for the strip and wide cards.
+const SPARSE_WEEK_DAYS: usize = 2;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct TaskProgress {
@@ -112,7 +114,9 @@ pub fn schedule_view_with_chrome<S: 'static>(
     let reduced_motion = cx.is_reduced_motion();
     let viewport_w = cx.window_size().0;
     let is_phone = viewport_w < PHONE_BREAKPOINT;
-    let show_quick_chat_pill = show_floating_controls && assets.is_some();
+    // Narrower windows have no gutter for the floating portrait; the app docks it in its top bar.
+    let show_quick_chat_pill =
+        show_floating_controls && assets.is_some() && viewport_w >= QUICK_CHAT_FLOAT_MIN_W;
 
     let pad_left = if viewport_w >= 1200.0 {
         48.0
@@ -124,11 +128,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
     let pad_right = pad_left;
     let pad_top = if is_phone { 8.0 } else { 20.0 };
     let has_toast = state.undo_banner().is_some();
-    let stack_toast_above_pill =
-        has_toast && show_quick_chat_pill && viewport_w < TOAST_CLEAR_PILL_BREAKPOINT;
-    let pad_bottom = if stack_toast_above_pill {
-        172.0
-    } else if has_toast {
+    let pad_bottom = if has_toast {
         112.0
     } else if state.needs_extra_clearance_for(show_quick_chat_pill) {
         if show_quick_chat_pill { 108.0 } else { 48.0 }
@@ -326,7 +326,7 @@ pub fn schedule_view_with_chrome<S: 'static>(
     root = root.child(scroll);
 
     // 6. Floating signature bottom-right portrait Quick Chat pill ("Ask Aria" / "问问小雅")
-    if show_floating_controls && let Some(reg) = assets {
+    if show_quick_chat_pill && let Some(reg) = assets {
         let qc_label = match state.secretary_name.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => match core_locale {
                 CoreLocale::En => format!("Ask {name}"),
@@ -344,13 +344,12 @@ pub fn schedule_view_with_chrome<S: 'static>(
             ui_locale,
         )
         .custom_image(state.custom_avatar_profile.as_ref())
-        .compact_orb(viewport_w < 840.0)
         .reduced_motion(reduced_motion)
         .build(move |s: &mut S| l_qc(s).on_open_quick_chat(None));
 
         let pill_pin = el()
             .key("schedule-quick-chat-pin")
-            .pin(None, None, Some(pad_right), Some(16.0))
+            .pin(None, None, Some(QUICK_CHAT_FLOAT_INSET), Some(12.0))
             .transition(rune::Transition::none())
             .child(pill);
         root = root.child(pill_pin);
@@ -389,10 +388,9 @@ pub fn schedule_view_with_chrome<S: 'static>(
                 }),
             );
 
-        let toast_bottom = if stack_toast_above_pill { 84.0 } else { 20.0 };
         let toast_pin = el()
             .key("schedule-undo-toast-pin")
-            .pin(Some(pad_left), None, Some(pad_right), Some(toast_bottom))
+            .pin(Some(pad_left), None, Some(pad_right), Some(20.0))
             .child(
                 col()
                     .w_full()
@@ -1085,6 +1083,24 @@ fn week_day_is_free(sched: &ScheduleResponse, day: &ScheduleDay) -> bool {
         && !day.plan_error.is_error()
 }
 
+/// Summary status for the compact 7-day Week overview strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripDayStatus {
+    HasPlans,
+    Unavailable,
+    Free,
+}
+
+fn week_strip_day_status(sched: &ScheduleResponse, day: &ScheduleDay) -> StripDayStatus {
+    if !day.events.is_empty() || !day.tasks.is_empty() || !day.holidays.is_empty() {
+        StripDayStatus::HasPlans
+    } else if sched.calendar_error || day.plan_error.is_error() {
+        StripDayStatus::Unavailable
+    } else {
+        StripDayStatus::Free
+    }
+}
+
 /// Share of the desktop row a day gets: Today leads, and busy days outrank free ones.
 fn week_day_weight(sched: &ScheduleResponse, day: &ScheduleDay) -> f32 {
     if day.is_today {
@@ -1151,6 +1167,29 @@ fn build_week_view<S: 'static>(
 ) -> El {
     let grid = |el: El| el.key("schedule-week-grid").w_full().min_w(0.0);
 
+    let occupied = sched
+        .days
+        .iter()
+        .filter(|d| !week_day_is_free(sched, d))
+        .count();
+    if viewport_w >= WEEK_STRIP_BREAKPOINT && occupied <= SPARSE_WEEK_DAYS && !sched.days.is_empty()
+    {
+        return build_sparse_week(
+            state,
+            sched,
+            t,
+            core_locale,
+            ui_locale,
+            tr,
+            assets,
+            viewport_w >= WEEK_GRID_BREAKPOINT,
+            content_inner_w,
+            show_quick_chat_pill,
+            reduced_motion,
+            lens,
+        );
+    }
+
     if viewport_w >= WEEK_GRID_BREAKPOINT {
         // Desktop (>= 1020pt): seven cards side by side, each ending at its own content.
         let day_count = sched.days.len();
@@ -1196,6 +1235,7 @@ fn build_week_view<S: 'static>(
             inner_w,
             is_corner,
             earlier,
+            false,
             show_quick_chat_pill,
             reduced_motion,
             lens.clone(),
@@ -1207,6 +1247,16 @@ fn build_week_view<S: 'static>(
         let col_inner_w = (content_inner_w * 0.5 - 32.0).max(160.0);
         let last_date = sched.days.last().map(|d| d.date.as_str());
         let mut stack = grid(col()).gap(WEEK_GAP);
+        if viewport_w < WEEK_STRIP_BREAKPOINT {
+            stack = stack.child(build_week_strip(
+                sched,
+                t,
+                ui_locale,
+                tr,
+                core_locale,
+                false,
+            ));
+        }
         for (pair_idx, chunk) in sched.days.chunks(2).enumerate() {
             let mut pair_row = row()
                 .key(format!("week-pair-{pair_idx}"))
@@ -1240,7 +1290,14 @@ fn build_week_view<S: 'static>(
         runs.extend(group.chunk_by(same_card).map(|run| (run, is_earlier)));
     }
     let last_run = runs.len().saturating_sub(1);
-    let mut stack = grid(col()).gap(WEEK_GAP);
+    let mut stack = grid(col()).gap(WEEK_GAP).child(build_week_strip(
+        sched,
+        t,
+        ui_locale,
+        tr,
+        core_locale,
+        false,
+    ));
     for (idx, (run, is_earlier)) in runs.into_iter().enumerate() {
         let is_corner = idx == last_run;
         let card = match run {
@@ -1259,6 +1316,184 @@ fn build_week_view<S: 'static>(
         stack = stack.child(card.w_full());
     }
     stack
+}
+
+/// A week with one or two busy days: the whole week at a glance, then just the days that matter.
+#[allow(clippy::too_many_arguments)]
+fn build_sparse_week<S: 'static>(
+    state: &ScheduleViewState,
+    sched: &ScheduleResponse,
+    t: &Theme,
+    core_locale: CoreLocale,
+    ui_locale: UiLocale,
+    tr: &Translator,
+    assets: Option<&AssetRegistry>,
+    wide: bool,
+    content_inner_w: f32,
+    show_quick_chat_pill: bool,
+    reduced_motion: bool,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
+) -> El {
+    let mut grid = col()
+        .key("schedule-week-grid")
+        .w_full()
+        .min_w(0.0)
+        .gap(WEEK_GAP + 4.0)
+        .child(build_week_strip(sched, t, ui_locale, tr, core_locale, true));
+
+    let shown: Vec<&ScheduleDay> = sched
+        .days
+        .iter()
+        .filter(|d| d.is_today || !week_day_is_free(sched, d))
+        .collect();
+    let (busy, quiet): (Vec<&ScheduleDay>, Vec<&ScheduleDay>) =
+        shown.into_iter().partition(|d| !week_day_is_free(sched, d));
+    let paired = wide && busy.len() == 2;
+    let cell_w = if paired {
+        (content_inner_w - WEEK_GAP) * 0.5
+    } else {
+        content_inner_w
+    };
+    let last = busy.last().or(quiet.last()).map(|d| d.date.as_str());
+    let cell = |day: &ScheduleDay| {
+        build_stacked_week_day_cell(
+            state,
+            sched,
+            day,
+            t,
+            core_locale,
+            ui_locale,
+            tr,
+            assets,
+            (cell_w - 28.0).max(180.0),
+            last == Some(day.date.as_str()),
+            false,
+            !paired,
+            show_quick_chat_pill,
+            reduced_motion,
+            lens.clone(),
+        )
+    };
+    for day in quiet {
+        grid = grid.child(cell(day).w_full());
+    }
+    if paired {
+        let mut pair = row()
+            .key("week-busy-pair")
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .gap(WEEK_GAP);
+        for day in busy {
+            pair = pair.child(cell(day).w(0.0).grow(1.0));
+        }
+        return grid.child(pair);
+    }
+    for day in busy {
+        grid = grid.child(cell(day).w_full());
+    }
+    grid
+}
+
+/// Seven small tiles, Monday to Sunday: Today is filled and days with plans carry a dot. It only
+/// shows the week's shape; the cards below hold the details.
+fn build_week_strip(
+    sched: &ScheduleResponse,
+    t: &Theme,
+    ui_locale: UiLocale,
+    tr: &Translator,
+    core_locale: CoreLocale,
+    roomy: bool,
+) -> El {
+    let mut strip = el()
+        .key("schedule-week-strip")
+        .role("group")
+        .label(ui_locale.pick("This week at a glance", "本周一览"))
+        .w_full()
+        .min_w(0.0)
+        .equal_columns(sched.days.len().clamp(1, 7))
+        .gap(if roomy { 10.0 } else { 3.0 });
+    for day in &sched.days {
+        let status = week_strip_day_status(sched, day);
+        let has_plans = status == StripDayStatus::HasPlans;
+        let day_num = if day.labels.day.is_empty() {
+            day.date.rsplit('-').next().unwrap_or(&day.date)
+        } else {
+            day.labels.day.as_str()
+        };
+        let top = if day.is_today {
+            tr.t(core_locale, "Today")
+        } else {
+            week_day_label(day).to_string()
+        };
+        let (top_ink, num_ink, dot) = if day.is_today {
+            (t.key_ink, t.key_ink, t.key_ink)
+        } else {
+            (t.muted, if has_plans { t.ink } else { t.muted }, t.accent)
+        };
+        let plans = match status {
+            StripDayStatus::HasPlans => ui_locale.pick("has plans", "有安排"),
+            StripDayStatus::Unavailable => {
+                ui_locale.pick("schedule unavailable", "日程暂时无法加载")
+            }
+            StripDayStatus::Free => ui_locale.pick("nothing planned", "没有安排"),
+        };
+        let radius = if roomy { 14.0 } else { 10.0 };
+        let tile = col()
+            .key(format!("week-strip-{}", day.date))
+            .role("img")
+            .label(format!("{top} {day_num}, {plans}"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(if roomy { 3.0 } else { 1.0 });
+        let (px, py) = if roomy { (6.0, 8.0) } else { (2.0, 6.0) };
+        let tile = match (t.style, day.is_today) {
+            (StyleKind::Soft, true) => tile
+                .px(px)
+                .py(py)
+                .fill(t.key)
+                .border(1.0, t.key)
+                .radius(radius)
+                .box_shadow(t.button_shadow(false)),
+            (StyleKind::Soft, false) => tile
+                .px(px)
+                .py(py)
+                .fill(t.surface.alpha(if t.needs_scenic_text_backing() {
+                    0.94
+                } else {
+                    0.78
+                }))
+                .border(1.0, t.line)
+                .radius(radius),
+            (StyleKind::Pixel, true) => attach_notched_frame(
+                tile.px(px).py(py + t.pixel_unit),
+                t.key,
+                t.key_high,
+                t.key_low,
+                t.outline,
+                t.drop_shadow,
+                t.pixel_unit,
+                false,
+            ),
+            (StyleKind::Pixel, false) => attach_flat_notched_frame(
+                tile.px(px).py(py + t.pixel_unit),
+                t.surface,
+                t.line,
+                t.pixel_unit,
+            ),
+        };
+        strip = strip.child(
+            tile.child(text(top).font(t.font_badge(ui_locale)).color(top_ink))
+                .child(text(day_num).font(t.font_body_strong()).color(num_ink))
+                .child(
+                    el().size(6.0, 6.0)
+                        .radius(if t.is_pixel() { 0.0 } else { 999.0 })
+                        .fill(if has_plans { dot } else { Color::TRANSPARENT }),
+                ),
+        );
+    }
+    strip
 }
 
 /// One calm line for a run of days with nothing on them (`Wed–Fri · Nothing planned`).
@@ -1461,6 +1696,7 @@ fn build_stacked_week_day_cell<S: 'static>(
     col_inner_w: f32,
     is_corner: bool,
     earlier: bool,
+    side_by_side: bool,
     show_quick_chat_pill: bool,
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ScheduleViewState + Clone + 'static,
@@ -1567,8 +1803,8 @@ fn build_stacked_week_day_cell<S: 'static>(
         .child(head_col);
 
     // Omit empty Events/To-dos blocks and drop "Events"/"To-dos" subheaders on phone!
-    if !day.events.is_empty() || sched.calendar_error {
-        content_col = content_col.child(build_week_events_section(
+    let events = (!day.events.is_empty() || sched.calendar_error).then(|| {
+        build_week_events_section(
             state,
             sched,
             day,
@@ -1580,10 +1816,10 @@ fn build_stacked_week_day_cell<S: 'static>(
             false,
             reduced_motion,
             lens.clone(),
-        ));
-    }
-    if !day.tasks.is_empty() || day.plan_error.is_error() {
-        content_col = content_col.child(build_week_tasks_section(
+        )
+    });
+    let tasks = (!day.tasks.is_empty() || day.plan_error.is_error()).then(|| {
+        build_week_tasks_section(
             state,
             day,
             t,
@@ -1594,8 +1830,20 @@ fn build_stacked_week_day_cell<S: 'static>(
             false,
             reduced_motion,
             lens.clone(),
-        ));
-    }
+        )
+    });
+    content_col = match (events, tasks) {
+        (Some(events), Some(tasks)) if side_by_side => content_col.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(24.0)
+                .child(events.w(0.0).grow(1.0))
+                .child(tasks.w(0.0).grow(1.0)),
+        ),
+        (events, tasks) => content_col.children(events).children(tasks),
+    };
 
     if is_corner {
         let l_corner = lens;
@@ -3283,7 +3531,7 @@ fn chip_colors(tone: BadgeTone, t: &Theme) -> (Color, Color, Color) {
         BadgeTone::Neutral => (t.wash, t.muted, t.line),
         BadgeTone::Accent => (t.accent_wash, t.accent_badge_ink, t.accent),
         BadgeTone::Success => (t.success.alpha(0.18), t.ink, t.success),
-        BadgeTone::Warning => (t.warning.alpha(0.20), t.ink, t.warning),
+        BadgeTone::Warning => t.amber_pill(),
         BadgeTone::Danger => (t.danger.alpha(0.20), t.ink, t.danger),
         BadgeTone::Rain => (t.rain.alpha(0.22), t.ink, t.rain),
     }

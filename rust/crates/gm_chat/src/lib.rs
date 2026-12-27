@@ -26,7 +26,10 @@ pub mod transcript;
 
 pub use full_chat::{DESKTOP_SIDEBAR_BREAKPOINT, FullChatView, full_chat_view};
 pub use gm_core::chat::PermissionDecision;
-pub use quick_chat::{QuickChatView, quick_chat_drawer, quick_chat_launcher, quick_chat_overlay};
+pub use quick_chat::{
+    QuickChatView, quick_chat_dot_color, quick_chat_drawer, quick_chat_label, quick_chat_launcher,
+    quick_chat_overlay,
+};
 pub use state::{
     ActivityKind, ActivityPill, AttachmentUploadState, ChatAction, ChatTurnStatus, ChatViewState,
     ConversationDraft, FormDraft, PendingAttachment, SettingClaimStatus, is_tap_only_setting,

@@ -163,7 +163,7 @@ fn mini_temp_sparkline(accent: Color, line_c: Color) -> El {
     .h(46.0)
 }
 
-fn mini_rain_bars(accent: Color, line_c: Color) -> El {
+fn mini_rain_bars(accent: Color, quiet: Color, line_c: Color) -> El {
     canvas_with(move |[w, h], _| {
         if w <= 0.0 || h <= 0.0 {
             return Shape::new();
@@ -178,11 +178,7 @@ fn mini_rain_bars(accent: Color, line_c: Color) -> El {
             let bh = (v * (h - 6.0)).max(3.0);
             let x = i as f32 * (bar_w + gap);
             let y = h - 2.0 - bh;
-            let col = if v >= 0.65 {
-                accent
-            } else {
-                accent.alpha(0.38)
-            };
+            let col = if v >= 0.65 { accent } else { quiet };
             s = s.rounded_rect([x, y, bar_w, bh], 2.0, col);
         }
         s = s.segment([0.0, h - 1.0], [w, h - 1.0], 1.0, LineCap::Butt, line_c);
@@ -342,13 +338,8 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                     return Shape::new();
                 }
                 let mut s = Shape::with_capacity(14);
-                if is_pixel {
-                    // Match pixel.css: crisp pixel desk shadow bar only, no circular halo
-                    s = s.rect(
-                        [w * 0.18, h * 0.86, w * 0.64, 6.0],
-                        Color::BLACK.alpha(if is_night { 0.30 } else { 0.16 }),
-                    );
-                } else {
+                // The desk artwork already carries its own shadow.
+                if !is_pixel {
                     // Feathered soft warm lamp glow (10 gentle concentric rings, zero harsh edge)
                     let max_r = w.min(h) * 0.54;
                     let step_a = if is_night { 0.024 } else { 0.022 };
@@ -361,12 +352,6 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                             warm_glow.alpha(step_a),
                         );
                     }
-                    // Soft feathered shadow under the desk
-                    s = s.rounded_rect(
-                        [w * 0.16, h * 0.85, w * 0.68, h * 0.09],
-                        6.0,
-                        Color::BLACK.alpha(if is_night { 0.28 } else { 0.09 }),
-                    );
                 }
                 s
             })
@@ -499,7 +484,11 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                                 sub_value: l.pick("Rain likely · 70%", "午后阵雨 · 70%"),
                                 detail: l.pick("Pack a small umbrella.", "回家路上备把小伞。"),
                             },
-                            mini_rain_bars(t.weather_tiles.precip_accent, t.line),
+                            mini_rain_bars(
+                                t.weather_tiles.precip_accent,
+                                t.precip_bar_muted(t.weather_tiles.precip_accent, false),
+                                t.line,
+                            ),
                             &t,
                             l,
                         ))

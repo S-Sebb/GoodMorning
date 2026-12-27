@@ -45,7 +45,8 @@ const PREVIEW_W: f32 = 236.0;
 const CAPSULE_PAD: f32 = 5.0;
 /// Distance from the rail's right edge to the bars.
 const BAR_RIGHT: f32 = 6.0;
-/// The active section's number chip, left of the capsule.
+/// The active section's number chip, centered on the capsule so it stays in the page gutter and
+/// never touches the cards beside it.
 const CHIP_W: f32 = 26.0;
 const CHIP_H: f32 = 22.0;
 /// Transparent hover bridge between a preview card and its segment.
@@ -735,7 +736,7 @@ impl<'a> SectionScrollRail<'a> {
             .pin(
                 None,
                 Some(0.0),
-                Some(BAR_RIGHT + BAR_W + CAPSULE_PAD + 3.0),
+                Some(BAR_RIGHT + (BAR_W - CHIP_W) * 0.5),
                 Some(0.0),
             )
             .items_center()
@@ -792,10 +793,10 @@ impl<'a> SectionScrollRail<'a> {
                 press.0.borrow_mut().dismiss();
                 on_jump(s, i, tx);
             })
-            .child(number)
             .child(base)
             .child(glow)
             .child(read)
+            .child(number)
     }
 
     /// Floating card left of its segment. Always mounted (hidden at zero opacity, where it takes no

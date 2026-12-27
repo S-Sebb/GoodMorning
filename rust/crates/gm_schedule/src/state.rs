@@ -1346,7 +1346,12 @@ mod tests {
         let mut st = ScheduleViewState::from_schedule(sample_day_schedule());
 
         // Stale key when nothing is in flight must be ignored (never corrupt task or set error).
-        st.apply_tick_failed_for_key("stale_key_00000000", "2026-10-10", "task_1", Some("err".into()));
+        st.apply_tick_failed_for_key(
+            "stale_key_00000000",
+            "2026-10-10",
+            "task_1",
+            Some("err".into()),
+        );
         assert!(st.error.is_none());
         assert!(!st.schedule.as_ref().unwrap().days[0].tasks[0].done);
 

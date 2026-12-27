@@ -23,7 +23,7 @@ use rune::{Color, Cursor, El, LineCap, Shape, canvas_with, col, el, row, spacer,
 use crate::state::{BriefingAction, is_safe_external_url, tr, tr_or};
 
 /// Viewport breakpoint (logical points) where the 3 pastel weather cards stack to 1 column.
-pub const WEATHER_GRID_BREAKPOINT: f32 = 760.0;
+pub const WEATHER_GRID_BREAKPOINT: f32 = 920.0;
 
 /// Converts Celsius to the active [`TemperatureUnit`].
 pub fn temp_in_unit(temp_c: f64, unit: TemperatureUnit) -> f64 {
@@ -412,6 +412,7 @@ pub fn render_weather_block<S: 'static>(
                 tile_kind,
                 chart_kind,
                 block.hourly.as_ref(),
+                false,
                 unit,
                 theme,
                 locale,
@@ -602,6 +603,7 @@ pub fn render_outlook_block<S: 'static>(
             *tile_kind,
             Some(*chart_kind),
             block.hourly.as_ref(),
+            true,
             unit,
             theme,
             locale,
@@ -842,6 +844,7 @@ fn render_pastel_weather_card(
     tile_kind: WeatherTileKind,
     chart_kind: Option<MiniChartKind>,
     hourly: Option<&WeatherHourly>,
+    is_tomorrow: bool,
     unit: TemperatureUnit,
     theme: &Theme,
     locale: Locale,
@@ -941,6 +944,7 @@ fn render_pastel_weather_card(
             MiniChartKind::Temperature => render_temp_mini_chart(
                 &format!("{key}-chart"),
                 h,
+                is_tomorrow,
                 unit,
                 accent,
                 theme,
@@ -950,14 +954,21 @@ fn render_pastel_weather_card(
             MiniChartKind::Precipitation => render_precip_mini_chart(
                 &format!("{key}-chart"),
                 h,
+                is_tomorrow,
                 accent,
                 theme,
                 locale,
                 wide_grid,
             ),
-            MiniChartKind::AirQuality => {
-                render_aqi_mini_chart(&format!("{key}-chart"), h, accent, theme, locale, wide_grid)
-            }
+            MiniChartKind::AirQuality => render_aqi_mini_chart(
+                &format!("{key}-chart"),
+                h,
+                is_tomorrow,
+                accent,
+                theme,
+                locale,
+                wide_grid,
+            ),
         };
         let chart_bay = col().w_full().min_w(0.0).pt(6.0).child(mini);
         body = body.child(chart_bay);
@@ -1035,11 +1046,12 @@ fn pick_hourly_label_indices(n: usize, priority: &[usize], wide_grid: bool) -> V
 }
 
 /// Renders the `This morning · This afternoon · This evening` daypart footer row under each
-/// weather chart (matching `assets/readme/weather.png`). On narrow cards (`< 760pt`), uses concise daypart tokens (`Morning` / `Afternoon` / `Evening` or `上午` / `下午` / `晚上`)
-/// so 360px / 390px viewports never collide across column borders.
+/// weather chart (matching `assets/readme/weather.png`), or `Morning · Afternoon · Evening` under
+/// tomorrow's outlook. Stacked cards use a slightly smaller size so all three fit at 360pt.
 fn render_daypart_periods_row(
     key_prefix: &str,
     hourly: &WeatherHourly,
+    is_tomorrow: bool,
     theme: &Theme,
     locale: Locale,
     wide_grid: bool,
@@ -1047,7 +1059,10 @@ fn render_daypart_periods_row(
     if hourly.periods.is_empty() {
         return None;
     }
-    let label_font = theme.font_meta();
+    let mut label_font = theme.font_meta();
+    if !wide_grid {
+        label_font.size = 11.5;
+    }
     let count = hourly.periods.len().min(3);
     let mut strip = el()
         .key(format!("{key_prefix}-periods"))
@@ -1056,16 +1071,12 @@ fn render_daypart_periods_row(
         .pt(4.0)
         .equal_columns(count);
     for (idx, raw) in hourly.periods.iter().take(count).enumerate() {
-        let label = if !wide_grid && raw.chars().count() > 12 {
-            compact_daypart_token(raw, locale)
-        } else {
-            localize_weather_ui_token(raw, locale)
-        };
+        let label = daypart_label(raw, is_tomorrow, locale);
         let mut cell = el()
             .key(format!("{key_prefix}-per-{idx}"))
             .w_full()
             .min_w(0.0)
-            .px(4.0)
+            .px(if wide_grid { 4.0 } else { 1.0 })
             .center();
         if idx > 0 {
             cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.line.alpha(0.8));
@@ -1074,6 +1085,15 @@ fn render_daypart_periods_row(
         strip = strip.child(cell);
     }
     Some(strip)
+}
+
+/// Daypart label under a weather chart. Tomorrow's outlook never says "This morning".
+fn daypart_label(raw: &str, is_tomorrow: bool, locale: Locale) -> String {
+    if is_tomorrow {
+        compact_daypart_token(raw, locale)
+    } else {
+        localize_weather_ui_token(raw, locale)
+    }
 }
 
 fn compact_daypart_token(raw: &str, locale: Locale) -> String {
@@ -1114,6 +1134,7 @@ fn compact_daypart_token(raw: &str, locale: Locale) -> String {
 fn render_temp_mini_chart(
     key_prefix: &str,
     hourly: &WeatherHourly,
+    is_tomorrow: bool,
     unit: TemperatureUnit,
     accent: Color,
     theme: &Theme,
@@ -1312,7 +1333,8 @@ fn render_temp_mini_chart(
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, wide_grid,
         ));
-    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, wide_grid)
+    if let Some(periods) =
+        render_daypart_periods_row(key_prefix, hourly, is_tomorrow, theme, locale, wide_grid)
     {
         chart_col = chart_col.child(periods);
     }
@@ -1327,6 +1349,7 @@ fn render_temp_mini_chart(
 fn render_precip_mini_chart(
     key_prefix: &str,
     hourly: &WeatherHourly,
+    is_tomorrow: bool,
     accent: Color,
     theme: &Theme,
     locale: Locale,
@@ -1469,7 +1492,8 @@ fn render_precip_mini_chart(
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, wide_grid,
         ));
-    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, wide_grid)
+    if let Some(periods) =
+        render_daypart_periods_row(key_prefix, hourly, is_tomorrow, theme, locale, wide_grid)
     {
         chart_col = chart_col.child(periods);
     }
@@ -1484,6 +1508,7 @@ fn render_precip_mini_chart(
 fn render_aqi_mini_chart(
     key_prefix: &str,
     hourly: &WeatherHourly,
+    is_tomorrow: bool,
     accent: Color,
     theme: &Theme,
     locale: Locale,
@@ -1671,7 +1696,8 @@ fn render_aqi_mini_chart(
         .child(render_sun_hour_axis(
             key_prefix, hourly, accent, theme, wide_grid,
         ));
-    if let Some(periods) = render_daypart_periods_row(key_prefix, hourly, theme, locale, wide_grid)
+    if let Some(periods) =
+        render_daypart_periods_row(key_prefix, hourly, is_tomorrow, theme, locale, wide_grid)
     {
         chart_col = chart_col.child(periods);
     }
@@ -1930,11 +1956,30 @@ fn render_sun_hour_axis(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_outlook_temp_card, convert_degree_copy, high_low_range, pick_hourly_label_indices,
+        build_outlook_temp_card, convert_degree_copy, daypart_label, high_low_range,
+        pick_hourly_label_indices,
     };
     use gm_core::appearance::Locale;
     use gm_core::briefing::OutlookBlock;
     use gm_core::format::TemperatureUnit;
+
+    #[test]
+    fn dayparts_say_this_morning_today_but_not_tomorrow() {
+        let labels = |raw: [&str; 3], tomorrow: bool, locale: Locale| {
+            raw.map(|r| daypart_label(r, tomorrow, locale))
+        };
+        let en = ["This morning", "This afternoon", "This evening"];
+        let zh = ["今天上午", "今天下午", "今天傍晚"];
+        for raw in [en, zh] {
+            assert_eq!(
+                labels(raw, true, Locale::En),
+                ["Morning", "Afternoon", "Evening"]
+            );
+            assert_eq!(labels(raw, true, Locale::ZhCn), ["上午", "下午", "晚上"]);
+            assert_eq!(labels(raw, false, Locale::En), en);
+            assert_eq!(labels(raw, false, Locale::ZhCn), zh);
+        }
+    }
 
     #[test]
     fn convert_degree_copy_handles_unicode_minus_and_ascii_minus() {

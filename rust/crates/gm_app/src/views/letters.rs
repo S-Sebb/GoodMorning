@@ -15,8 +15,8 @@ use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{
     ButtonKind, EditorialSectionHeader, EmptyState, LoadingSkeleton, PortraitAvatar,
-    SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton,
-    TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_flat_notched_frame,
+    QUICK_CHAT_FLOAT_MIN_W, SectionHeaderIcon, SpeechBubbleCard, SpeechTailSide, SurfaceCard,
+    TactileButton, TaskCheckMarker, TaskMarkerStatus, ThemedScrollPane, attach_flat_notched_frame,
     attach_notched_frame, scenic_header_panel,
 };
 use rune::a11y::Action as A11yAction;
@@ -44,7 +44,7 @@ pub fn letters_view(
     } else {
         16.0
     };
-    let show_qc_pill = !state.is_offline_route();
+    let show_qc_pill = !state.is_offline_route() && viewport.0 >= QUICK_CHAT_FLOAT_MIN_W;
     let pad_bottom = state.letters_bottom_pad();
 
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Letters)));

@@ -24,8 +24,8 @@ use gm_ui::widgets::{
 };
 use rune::a11y::Action as A11yAction;
 use rune::{
-    Color, Cursor, El, ImageFilter, LineCap, Shape, SurfaceFit, TextEdit, Tx, canvas_with, col, el,
-    row, spacer, text,
+    Color, Cursor, El, ImageFilter, LineCap, ScrollPos, ScrollSource, Shape, SurfaceFit, TextEdit,
+    Tx, canvas_with, col, el, row, spacer, text,
 };
 use rune_kit::{Markdown, MarkdownStyle};
 
@@ -616,32 +616,7 @@ where
 
         let card_max_w = if props.compact { 330.0 } else { 640.0 };
 
-        // 5. Interactive QuestionForm cards (paired with secretary portrait + speech-bubble tail)
-        for form in forms {
-            let card = question_form_card(
-                chat,
-                detail_chat_id,
-                form,
-                card_props,
-                lens.clone(),
-                emit.clone(),
-            );
-            feed = push_spaced(
-                feed,
-                &mut has_prev_item,
-                16.0,
-                secretary_speech_row(
-                    chat,
-                    props,
-                    format!("{prefix}-form-row-{}", form.id),
-                    card_max_w,
-                    true,
-                    card,
-                ),
-            );
-        }
-
-        // 6. Interactive PermissionRequest cards (paired with secretary portrait + speech-bubble tail)
+        // 5. PermissionRequest cards come first: nothing else can be answered until they are.
         for perm in permissions {
             let card = permission_request_card(
                 chat,
@@ -659,6 +634,31 @@ where
                     chat,
                     props,
                     format!("{prefix}-perm-row-{}", perm.id),
+                    card_max_w,
+                    true,
+                    card,
+                ),
+            );
+        }
+
+        // 6. Interactive QuestionForm cards (paired with secretary portrait + speech-bubble tail)
+        for form in forms {
+            let card = question_form_card(
+                chat,
+                detail_chat_id,
+                form,
+                card_props,
+                lens.clone(),
+                emit.clone(),
+            );
+            feed = push_spaced(
+                feed,
+                &mut has_prev_item,
+                16.0,
+                secretary_speech_row(
+                    chat,
+                    props,
+                    format!("{prefix}-form-row-{}", form.id),
                     card_max_w,
                     true,
                     card,
@@ -692,13 +692,32 @@ where
         .key(format!("{prefix}-transcript-wrap"))
         .w_full()
         .min_w(0.0)
-        .min_h(0.0);
+        .min_h(0.0)
+        .clip_rounded(0.0);
     if let Some(mh) = props.max_h {
         wrap = wrap.max_h(mh).shrink();
     } else {
         wrap = wrap.grow(1.0).shrink();
     }
-    wrap = wrap.child(pane.build(feed));
+    let lens_scroll = lens.clone();
+    wrap = wrap.child(
+        pane.build_observed(feed, move |s: &mut S, pos: ScrollPos, tx: &mut Tx| {
+            let hidden = pos.max[1] - pos.offset[1];
+            let st = lens_scroll(s);
+            let was = st.transcript_scrolled_up;
+            // Only the reader can scroll up; following new messages or gliding back never counts.
+            let now = if was {
+                hidden > 12.0
+            } else {
+                hidden > 72.0 && matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
+            };
+            if now == was {
+                tx.live_only();
+            } else {
+                st.transcript_scrolled_up = now;
+            }
+        }),
+    );
 
     // Floating "Jump to latest" pill when scrolled up (matching assets/readme/secretary-mobile.png)
     if chat.transcript_scrolled_up && !is_empty {

@@ -307,7 +307,6 @@ fn state_desktop_soft_warm_en() -> PreviewState {
 
 fn state_phone_soft_warm_en() -> PreviewState {
     let mut chat = ChatViewState::new();
-    chat.transcript_scrolled_up = true;
     chat.apply_list(ChatListResponse {
         default_mode: "secretary".into(),
         connected: true,
