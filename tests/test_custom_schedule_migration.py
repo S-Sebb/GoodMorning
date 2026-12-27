@@ -667,6 +667,37 @@ class CustomScheduleMigrationTests(unittest.TestCase):
         self.assertFalse((self.root / "inbox.sqlite").exists())
         self.assertTrue((self.root / "custom.sqlite").exists())
 
+    def test_open_readonly_closes_initial_connection_before_fallback(self):
+        from unittest.mock import patch
+
+        db_path = self.root / "inbox.sqlite"
+        closed = []
+        fallback_conns = []
+        orig_connect = sqlite3.connect
+
+        class FailingReadOnlyConn:
+            def execute(self, sql):
+                raise sqlite3.OperationalError("readonly wal error")
+
+            def close(self):
+                closed.append(True)
+
+        def fake_connect(target, *args, **kwargs):
+            if kwargs.get("uri"):
+                return FailingReadOnlyConn()
+            conn = orig_connect(target, *args, **kwargs)
+            fallback_conns.append(conn)
+            return conn
+
+        with patch.object(migration.sqlite3, "connect", side_effect=fake_connect):
+            conn = migration._open_readonly(db_path)
+        try:
+            self.assertEqual(closed, [True])
+            self.assertEqual(len(fallback_conns), 1)
+            self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 1)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

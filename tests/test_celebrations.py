@@ -273,6 +273,15 @@ class CelebrationTests(unittest.TestCase):
         result = self.step("init", {})
         self.assertEqual(result["next"]["section"][0], "weather")
 
+    def test_shown_rejects_malformed_json_shape_and_found_skips_milestone(self):
+        for bad in ("[]", '"bad"', "{}", '{"tasks": []}'):
+            (self.root / "celebrations.json").write_text(bad, encoding="utf-8")
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    celebrations.shown(self.root)
+                with patch.object(celebrations, "tasks_done", return_value=100):
+                    self.assertEqual(celebrations.found(self.root, DAY, "gm"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -334,7 +334,7 @@ def save(runtime, week, words, lang, today):
 def last_off(runtime):
     """The latest week letters were seen turned off; those weeks are not missed."""
     path = directory(runtime) / ".off"
-    return path.read_text().strip() if path.is_file() else ""
+    return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
 
 
 def due(runtime, day, edition):
@@ -393,7 +393,9 @@ def catch_up(runtime, today, lang):
     with letters_lock(runtime):
         for week in unfinished:
             letter = load(runtime, week)
-            del letter["open"]
+            if not letter or not letter.get("open"):
+                continue
+            letter.pop("open", None)
             write(runtime, {**letter, **facts(runtime, week, letter["lang"])})
         for week in missed:
             if letter_path(runtime, week).exists():

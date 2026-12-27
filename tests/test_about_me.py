@@ -324,6 +324,11 @@ class AboutMeHTTPTests(HTTPFixture):
             (400, "Include at least one letter or number."),
         )
         error.exception.close()
+        for bad_field in (123, None, ["industry"]):
+            with self.assertRaises(HTTPError) as error:
+                self.request("/api/about-me", {"field": bad_field, "value": "Design"})
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
 
 
 class AboutMeGatewayTests(GatewayFixture):

@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -298,51 +299,72 @@ def stage(archive, name):
         assert staged.get("archive") == archive_hash, "Never overwrite a release"
         print(json.dumps({"release": str(release), "alreadyStaged": True}))
         return
-    with tarfile.open(archive) as source:
-        members = source.getmembers()
-        check_members(members)
-        release.mkdir(mode=0o755)
-        source.extractall(release, filter="data")
-        files = {
-            item.name: hashlib.sha256(source.extractfile(item).read()).hexdigest()
-            for item in members
-        }
-    for name_, value in files.items():
-        assert digest(release / name_) == value, (
-            "Extracted file differs from the archive"
+    staging = Path(
+        tempfile.mkdtemp(prefix=f".{release.name}.staging-", dir=release.parent)
+    )
+    marker_tmp = None
+    try:
+        staging.chmod(0o755)
+        with tarfile.open(archive) as source:
+            members = source.getmembers()
+            check_members(members)
+            source.extractall(staging, filter="data")
+            files = {
+                item.name: hashlib.sha256(source.extractfile(item).read()).hexdigest()
+                for item in members
+            }
+        for name_, value in files.items():
+            assert digest(staging / name_) == value, (
+                "Extracted file differs from the archive"
+            )
+            (staging / name_).chmod(0o644)
+        assert {p.name for p in (staging / "scripts").iterdir()} == {"goodmorning.py"}
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        python = subprocess.run(
+            [PYTHON, "-B", "tests/run.py"],
+            cwd=staging,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
         )
-        (release / name_).chmod(0o644)
-    assert {p.name for p in (release / "scripts").iterdir()} == {"goodmorning.py"}
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    python = subprocess.run(
-        [PYTHON, "-B", "tests/run.py"],
-        cwd=release,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=900,
-    )
-    if python.returncode:
-        raise RuntimeError("Release tests failed: " + python.stderr[-5000:])
-    node = command(
-        [
-            NODE,
-            "--test",
-            "--test-reporter=tap",
-            str(release / "tests/test_parked_reasoning.mjs"),
-        ],
-        cwd=release,
-    )
-    with read_db() as db:
-        require_schema(db)
-    result = {
-        "archive": archive_hash,
-        "files": files,
-        "pythonTests": int(re.search(r"Ran (\d+) tests", python.stderr)[1]),
-        "nodeTests": int(re.search(r"# tests (\d+)", node.stdout)[1]),
-    }
-    marker.write_text(json.dumps(result))
-    marker.chmod(0o600)
+        if python.returncode:
+            raise RuntimeError("Release tests failed: " + python.stderr[-5000:])
+        node = command(
+            [
+                NODE,
+                "--test",
+                "--test-reporter=tap",
+                str(staging / "tests/test_parked_reasoning.mjs"),
+                str(staging / "tests/test_no_execute.mjs"),
+                str(staging / "tests/test_session_title.mjs"),
+            ],
+            cwd=staging,
+        )
+        with read_db() as db:
+            require_schema(db)
+        result = {
+            "archive": archive_hash,
+            "files": files,
+            "pythonTests": int(re.search(r"Ran (\d+) tests", python.stderr)[1]),
+            "nodeTests": int(re.search(r"# tests (\d+)", node.stdout)[1]),
+        }
+        marker_payload = json.dumps(result)
+        fd, marker_tmp_name = tempfile.mkstemp(
+            prefix=f".{marker.name}.tmp-", dir=marker.parent
+        )
+        marker_tmp = Path(marker_tmp_name)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(marker_payload)
+        staging.rename(release)
+        os.replace(marker_tmp, marker)
+        marker_tmp = None
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        if marker_tmp is not None and marker_tmp.exists():
+            marker_tmp.unlink(missing_ok=True)
+        raise
     print(
         json.dumps(
             {

@@ -2345,7 +2345,7 @@ def about_me_json(app):
 
 def _release_status(seen_version, seen_enabled, *, version=VERSION):
     info = release_info()
-    latest = info.get("latest")
+    latest = info.get("release")
     has_unseen = False
     if seen_enabled and latest:
         if not seen_version:

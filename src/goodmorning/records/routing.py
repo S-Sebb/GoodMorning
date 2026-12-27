@@ -1206,6 +1206,7 @@ def prepare(runtime, today, kind, offset=0, limit=7):
             result["today_next_offset"] = (
                 offset + limit if offset + limit < len(outcomes) else None
             )
+            schedule_tz = agenda.get("timezone")
             result["blocks"] = {
                 "tasks": [
                     "actions",
@@ -1220,7 +1221,7 @@ def prepare(runtime, today, kind, offset=0, limit=7):
                         [
                             r["id"],
                             r["revision"],
-                            *event_cells(r, events_timezone(runtime), place_for(kind)),
+                            *event_cells(r, schedule_tz, place_for(kind)),
                         ]
                         for r in result["schedule"]["items"]
                     ],

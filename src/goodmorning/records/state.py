@@ -767,7 +767,10 @@ def cmd_mark(
             )
         dest = daily_path(secretary_dir, day, suffix)
         if recovering:
-            if not os.path.isfile(dest) or parse(Path(dest).read_text()) != document:
+            if (
+                not os.path.isfile(dest)
+                or parse(Path(dest).read_text(encoding="utf-8")) != document
+            ):
                 return command_error(
                     "snapshot_exists",
                     "The owning run and saved edition do not match; preserve them",
@@ -788,7 +791,10 @@ def cmd_mark(
             return 0
         if os.path.isfile(dest) and not force and not replacement:
             # An interrupted save can resume only from this job's exact, owned preview.
-            if not (browser_job and parse(Path(dest).read_text()) == document):
+            if not (
+                browser_job
+                and parse(Path(dest).read_text(encoding="utf-8")) == document
+            ):
                 return command_error(
                     "snapshot_exists",
                     "snapshot exists; inspect it before an authorized replacement",

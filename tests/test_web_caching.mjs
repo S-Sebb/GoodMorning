@@ -1292,3 +1292,185 @@ test('boot-guard.js recovers when gm_web_bridge.js itself 404s, reloads at most 
   assert.equal(negGuard.getReloadCount(), 1, 'Real bridge script failure still reloads once');
   assert.equal(negStorage.get(`gm:bundle-reload:${negHash}`), '1');
 });
+
+test('SW Guard 2 evicts displaced hash and shared assets instead of keeping 3 bundle hashes', async () => {
+  const hA = 'aaaa1111aaaa1111';
+  const hB = 'bbbb2222bbbb2222';
+  const hC = 'cccc3333cccc3333';
+  let resolveSlowFetchA;
+  const slowFetchA = new Promise((resolve) => {
+    resolveSlowFetchA = resolve;
+  });
+
+  const sw = createSwHarness({
+    clientsList: [{ id: 'tab-A' }, { id: 'tab-B' }, { id: 'tab-C' }],
+    customFetch: async (url, makeResp) => {
+      if (url.includes(hA)) await slowFetchA;
+      return makeResp(url, `net:${url}`);
+    },
+  });
+
+  const syncA = sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hA,
+      precacheUrls: [`/rune-app/${hA}/gm_web_bg.wasm`],
+      sharedUrls: ['/rune-app/shared/only-a.svg'],
+      validSharedUrls: ['/rune-app/shared/only-a.svg'],
+    },
+    { id: 'tab-A' },
+  );
+
+  await sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hB,
+      precacheUrls: [`/rune-app/${hB}/gm_web_bg.wasm`],
+      sharedUrls: ['/rune-app/shared/only-b.svg'],
+      validSharedUrls: ['/rune-app/shared/only-b.svg'],
+    },
+    { id: 'tab-B' },
+  );
+
+  await sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: hC,
+      precacheUrls: [`/rune-app/${hC}/gm_web_bg.wasm`],
+      sharedUrls: ['/rune-app/shared/only-c.svg'],
+      validSharedUrls: ['/rune-app/shared/only-c.svg'],
+    },
+    { id: 'tab-C' },
+  );
+
+  resolveSlowFetchA();
+  await syncA;
+
+  const runeStore = sw.stores.get('rune-app-v1');
+  const staticStore = sw.stores.get('static-assets-v1');
+  const meta = await runeStore.get('https://gm.example.test/__gm_sw_meta__/rune-state.json').json();
+
+  assert.equal(meta.activeHash, hC);
+  assert.deepEqual(meta.recentHashes, [hA, hC]);
+  assert.ok(runeStore.has(`https://gm.example.test/rune-app/${hC}/gm_web_bg.wasm`));
+  assert.ok(runeStore.has(`https://gm.example.test/rune-app/${hA}/gm_web_bg.wasm`));
+  assert.ok(
+    !runeStore.has(`https://gm.example.test/rune-app/${hB}/gm_web_bg.wasm`),
+    'Displaced hB must be evicted so at most 2 bundle hashes stay cached',
+  );
+  assert.equal(meta.sharedByHash[hB], undefined, 'Displaced hB sharedByHash metadata cleaned');
+  assert.ok(
+    !staticStore.has('https://gm.example.test/rune-app/shared/only-b.svg'),
+    'Displaced hB orphaned shared asset evicted',
+  );
+});
+
+test('SW offline refresh aborts and deletes owner cache if sign-out forget happens during open/put', async () => {
+  let signOutHook;
+  const stores = new Map();
+  const listeners = {};
+  let openedOwnerOnce = false;
+
+  const makeStore = (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const map = stores.get(name);
+    return {
+      async match(req) {
+        const key = typeof req === 'string' ? req : req.url;
+        return map.get(key) || undefined;
+      },
+      async put(req, resp) {
+        const key = typeof req === 'string' ? req : req.url;
+        map.set(key, resp);
+      },
+      async add() {},
+      async keys() {
+        return [...map.keys()].map((url) => ({ url }));
+      },
+      async delete(req) {
+        const key = typeof req === 'string' ? req : req.url;
+        return map.delete(key);
+      },
+    };
+  };
+
+  class MockResponse {
+    constructor(body, init = {}) {
+      const hdrs = new Map();
+      for (const [k, v] of Object.entries(init.headers || {})) hdrs.set(k.toLowerCase(), String(v));
+      this.body = body;
+      this.status = init.status ?? 200;
+      this.ok = this.status >= 200 && this.status < 300;
+      this.type = 'basic';
+      this.headers = { get: (k) => hdrs.get(String(k).toLowerCase()) ?? null };
+    }
+    async text() {
+      return String(this.body ?? '');
+    }
+    clone() {
+      return new MockResponse(this.body, { status: this.status });
+    }
+  }
+
+  const caches = {
+    async open(name) {
+      const store = makeStore(name);
+      if (name === 'goodmorning-offline-v1-owner1' && !openedOwnerOnce) {
+        openedOwnerOnce = true;
+        // Simulate sign-out (`forget` message) arriving while caches.open() resolves.
+        await signOutHook();
+      }
+      return store;
+    },
+    async keys() {
+      return [...stores.keys()];
+    },
+    async delete(name) {
+      return stores.delete(name);
+    },
+  };
+
+  const sandbox = {
+    URL,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    JSON,
+    String,
+    Number,
+    Headers: globalThis.Headers,
+    Intl,
+    Response: MockResponse,
+    caches,
+    location: { origin: 'https://gm.example.test' },
+    self: null,
+    clients: { claim: async () => {}, matchAll: async () => [] },
+    setTimeout,
+    clearTimeout,
+    fetch: async () =>
+      new MockResponse('<html>private</html>', {
+        status: 200,
+        headers: { 'X-GoodMorning-Owner': 'owner1', ETag: '"e1"' },
+      }),
+  };
+  sandbox.self = sandbox;
+  sandbox.addEventListener = (type, fn) => {
+    listeners[type] = fn;
+  };
+  vm.runInNewContext(swCode, sandbox);
+
+  const dispatchMessage = async (data) => {
+    const waits = [];
+    listeners.message({ data, source: { id: 'tab-1' }, waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  };
+  signOutHook = () => dispatchMessage('forget');
+
+  await dispatchMessage('refresh');
+  assert.ok(
+    !stores.has('goodmorning-offline-v1-owner1'),
+    'Signed-out owner offline cache must be deleted when stale() trips after caches.open()',
+  );
+});

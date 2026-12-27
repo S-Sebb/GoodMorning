@@ -247,6 +247,7 @@ def accepts_encoding(header: str, name: str) -> bool:
     encodings: dict[str, float] = {}
     for part in header.lower().split(","):
         token, *params = part.strip().split(";")
+        token = token.strip()
         if not token:
             continue
         q = 1.0

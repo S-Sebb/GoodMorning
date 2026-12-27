@@ -1783,6 +1783,12 @@ function runHarness(opts = {}) {
             self.assertEqual(status_bob, 200, ep)
             self.assertNotEqual(headers_bob.get("ETag"), alice_etags[ep], ep)
 
+    def test_accepts_encoding_trims_whitespace_before_q_parameter(self):
+        self.assertFalse(rune_app.accepts_encoding("br ; q=0, gzip", "br"))
+        self.assertFalse(rune_app.accepts_encoding("br ; q=0, *", "br"))
+        self.assertTrue(rune_app.accepts_encoding("br ; q=0.5, gzip", "br"))
+        self.assertTrue(rune_app.accepts_encoding("br ; q=0, gzip", "gzip"))
+
     def test_node_web_caching_suite_passes(self):
         import shutil
         import subprocess

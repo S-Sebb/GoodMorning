@@ -1284,38 +1284,43 @@ class BrowserApp:
         from goodmorning.briefings.briefing_replacement import snapshot
         from goodmorning.briefings.briefing_stream import bounded_json
 
-        with self.lock, ExitStack() as locks:
-            key = date + "." + kind
+        key = date + "." + kind
+        with self.lock:
             previous = self.jobs.get(key)
             if previous and previous.get("regeneration_request") == body["id"]:
                 return {"job": previous["id"]}
             if body["previous"] != (previous["id"] if previous else None):
                 raise ValueError("This briefing changed; refresh before regenerating")
+            if previous and (
+                previous["state"] in ("starting", "uncertain")
+                or previous["id"] in self.preparing
+            ):
+                raise ValueError(
+                    "A request may still be running. Ask your administrator to check it before regenerating."
+                )
+            prev_copy = dict(previous) if previous else None
+            language = ui.current()
+            model = site_models.current()
+
+        with ExitStack() as locks:
             baseline, raw = snapshot(self.runtime, date, kind)
-            if not previous and raw is None and not baseline["run"]["ran"]:
+            if not prev_copy and raw is None and not baseline["run"]["ran"]:
                 raise ValueError("Prepare a briefing before regenerating it")
-            if previous:
-                if (
-                    previous["state"] in ("starting", "uncertain")
-                    or previous["id"] in self.preparing
-                ):
-                    raise ValueError(
-                        "A request may still be running. Ask your administrator to check it before regenerating."
-                    )
+            if prev_copy:
                 locks.enter_context(
-                    runtime_lock(self.job_dir, previous["id"] + ".workflow.lock")
+                    runtime_lock(self.job_dir, prev_copy["id"] + ".workflow.lock")
                 )
                 locks.enter_context(
-                    runtime_lock(self.job_dir, previous["id"] + ".preview.lock")
+                    runtime_lock(self.job_dir, prev_copy["id"] + ".preview.lock")
                 )
             session = (
-                previous.get("session") if previous else baseline["run"]["session"]
+                prev_copy.get("session") if prev_copy else baseline["run"]["session"]
             )
             if session:
                 forms, permissions = self.chamber.pending(session)
                 # A complete job's session may still be tidying memory and replying; a replacement writes no memory, so it need not wait.
                 busy = (
-                    not (previous and previous["state"] == "complete")
+                    not (prev_copy and prev_copy["state"] == "complete")
                     and self.chamber.control("session.status", sessionId=session)[
                         "sessionStatus"
                     ]["type"]
@@ -1326,16 +1331,16 @@ class BrowserApp:
                         "Finish or stop the existing session and resolve pending inputs before regenerating"
                     )
             context = None
-            if previous:
-                target = context_path(self.runtime, previous["id"])
+            if prev_copy:
+                target = context_path(self.runtime, prev_copy["id"])
                 context = bounded_json(target, 300_000) if target.exists() else None
                 if (
                     context
                     and context.get("awaiting")
                     and context.get("browser_answer") is not None
-                    and has_committed_feedback(self.runtime, previous, context)
+                    and has_committed_feedback(self.runtime, prev_copy, context)
                 ):
-                    context = answer(self.runtime, previous, context["browser_answer"])
+                    context = answer(self.runtime, prev_copy, context["browser_answer"])
             locks.enter_context(runtime_lock(self.runtime, ".state.lock"))
             baseline, raw = snapshot(self.runtime, date, kind)
             job = {
@@ -1343,15 +1348,15 @@ class BrowserApp:
                 "date": date,
                 "kind": kind,
                 "state": "preflight",
-                "language": ui.current(),
-                "model": site_models.current(),
+                "language": language,
+                "model": model,
                 "created": time.time(),
                 "replacement": baseline,
                 "regeneration_request": body["id"],
             }
             # Replacing presentation must not change a reminder's original trigger.
             job["generation_started_at"] = (
-                previous.get("generation_started_at") if previous else None
+                prev_copy.get("generation_started_at") if prev_copy else None
             )
             try:
                 context = initialize(self.runtime, job, previous=context)
@@ -1363,21 +1368,50 @@ class BrowserApp:
                 raise ValueError(
                     "Regeneration stopped before the new briefing was saved. Your previous briefing is preserved."
                 ) from None
-            if raw is not None:
-                atomic_text(
-                    self.job_dir / (job["id"] + ".previous.json"), raw.decode("utf-8")
-                )
-            if previous:
-                self.jobs[key + "." + previous["id"]] = {
-                    **previous,
-                    "state": "superseded",
-                }
-            job["state"] = "preflight" if context["awaiting"] else "starting"
-            self.jobs[key] = job
-            self.save_jobs()  # Commit the new owner before any dispatch; old helpers now refuse writes.
-            if job["state"] == "starting":
-                threading.Thread(target=self.dispatch, args=(job,), daemon=True).start()
-            return {"job": job["id"]}
+            with self.lock:
+                current = self.jobs.get(key)
+                if current and current.get("regeneration_request") == body["id"]:
+                    return {"job": current["id"]}
+                if body["previous"] != (current["id"] if current else None):
+                    raise ValueError(
+                        "This briefing changed; refresh before regenerating"
+                    )
+                if current and (
+                    current["state"] in ("starting", "uncertain")
+                    or current["id"] in self.preparing
+                ):
+                    raise ValueError(
+                        "A request may still be running. Ask your administrator to check it before regenerating."
+                    )
+                if (
+                    current
+                    and prev_copy
+                    and (
+                        current["state"] != prev_copy["state"]
+                        or current.get("session") != prev_copy.get("session")
+                    )
+                ):
+                    raise ValueError(
+                        "This briefing changed; refresh before regenerating"
+                    )
+                if raw is not None:
+                    atomic_text(
+                        self.job_dir / (job["id"] + ".previous.json"),
+                        raw.decode("utf-8"),
+                    )
+                if current:
+                    self.jobs[key + "." + current["id"]] = {
+                        **current,
+                        "state": "superseded",
+                    }
+                job["state"] = "preflight" if context["awaiting"] else "starting"
+                self.jobs[key] = job
+                self.save_jobs()  # Commit the new owner before any dispatch; old helpers now refuse writes.
+                if job["state"] == "starting":
+                    threading.Thread(
+                        target=self.dispatch, args=(job,), daemon=True
+                    ).start()
+                return {"job": job["id"]}
 
     def recover(self, identifier, body):
         """Explicit recovery only: refresh undispatched feedback or resume a known idle session."""
@@ -1396,8 +1430,6 @@ class BrowserApp:
                 return {"job": identifier}
             if not self.preflight or not self.chamber or job["date"] != self.today():
                 raise ValueError("Only today’s connected workflow can be recovered")
-            status = self.status(identifier)
-            live = self.jobs[job["date"] + "." + job["kind"]]
             if (
                 job["state"] in ("starting", "uncertain", "complete")
                 or identifier in self.preparing
@@ -1405,17 +1437,30 @@ class BrowserApp:
                 raise ValueError(
                     "A request may still be running. Ask your administrator to check it; it won’t be sent again."
                 )
-            if not job.get("session") and job["state"] in ("preflight", "stopped"):
-                from goodmorning.briefings.briefing_job import context_path
-                from goodmorning.briefings.briefing_preflight import (
-                    answer,
-                    has_committed_feedback,
-                    initialize,
-                )
-                from goodmorning.briefings.briefing_stream import bounded_json
+            key = job["date"] + "." + job["kind"]
+            session = job.get("session")
+            preflight_recovery = not session and job["state"] in (
+                "preflight",
+                "stopped",
+            )
+            live_copy = None
+            if preflight_recovery:
+                self.preparing.add(identifier)
+                live_copy = dict(self.jobs[key])
 
+        if preflight_recovery:
+            from goodmorning.briefings.briefing_job import context_path
+            from goodmorning.briefings.briefing_preflight import (
+                answer,
+                has_committed_feedback,
+                initialize,
+            )
+            from goodmorning.briefings.briefing_stream import bounded_json
+
+            try:
                 target = context_path(self.runtime, identifier)
                 context = bounded_json(target, 300_000) if target.exists() else None
+                preflight_failed = False
                 if (
                     context
                     and not context.get("awaiting")
@@ -1427,50 +1472,101 @@ class BrowserApp:
                     context
                     and context.get("awaiting")
                     and context.get("browser_answer") is not None
-                    and has_committed_feedback(self.runtime, live, context)
+                    and has_committed_feedback(self.runtime, live_copy, context)
                 ):
                     # A saved input already amended the daily record or committed store feedback. Reconcile it, never discard it.
-                    context = answer(self.runtime, live, context["browser_answer"])
+                    context = answer(self.runtime, live_copy, context["browser_answer"])
                 else:
-                    revision = live.get("preflight_revision", 0) + 1
+                    revision = live_copy.get("preflight_revision", 0) + 1
                     if context:
                         atomic_text(
                             self.job_dir / (identifier + f".context-r{revision}.json"),
                             json.dumps(context) + "\n",
                         )
-                    live.update(preflight_revision=revision, state="preflight")
-                    self.save_jobs()
-                    try:
-                        context = initialize(self.runtime, live)
-                    except Exception as error:  # noqa: BLE001
-                        live.update(state="stopped", recovery_request=body["id"])
+                    live_copy["preflight_revision"] = revision
+                    live_copy["state"] = "preflight"
+                    with self.lock:
+                        live = self.jobs.get(key)
+                        if (
+                            not live
+                            or live["id"] != identifier
+                            or live["state"] == "superseded"
+                        ):
+                            raise ValueError(
+                                "This browser job was replaced; refresh the briefing"
+                            )
+                        live.update(preflight_revision=revision, state="preflight")
                         self.save_jobs()
+                    try:
+                        context = initialize(self.runtime, live_copy)
+                    except Exception as error:  # noqa: BLE001
+                        preflight_failed = True
                         logging.getLogger(__name__).warning(
                             "briefing_recovery_preflight_failed (%s)",
                             type(error).__name__,
                         )
+
+                with self.lock:
+                    live = self.jobs.get(key)
+                    if (
+                        not live
+                        or live["id"] != identifier
+                        or live["state"] == "superseded"
+                    ):
+                        raise ValueError(
+                            "This browser job was replaced; refresh the briefing"
+                        )
+                    if preflight_failed:
+                        live.update(state="stopped", recovery_request=body["id"])
+                        self.save_jobs()
                         return {"job": identifier}
-                live.update(
-                    recovery_request=body["id"],
-                    state="preflight" if context["awaiting"] else "starting",
+                    live.update(
+                        recovery_request=body["id"],
+                        state="preflight" if context["awaiting"] else "starting",
+                    )
+                    self.save_jobs()
+                    if live["state"] == "starting":
+                        threading.Thread(
+                            target=self.dispatch, args=(live,), daemon=True
+                        ).start()
+                    return {"job": identifier}
+            finally:
+                with self.lock:
+                    self.preparing.discard(identifier)
+
+        status = self.status(identifier)
+        if session and status["state"] == "stopped":
+            forms, permissions = self.chamber.pending(session)
+            if (
+                forms
+                or permissions
+                or self.chamber.control("session.status", sessionId=session)[
+                    "sessionStatus"
+                ]["type"]
+                != "idle"
+            ):
+                raise ValueError(
+                    "The existing session must be idle with no pending inputs"
                 )
-                self.save_jobs()
-                if live["state"] == "starting":
-                    threading.Thread(
-                        target=self.dispatch, args=(live,), daemon=True
-                    ).start()
-            elif job.get("session") and status["state"] == "stopped":
-                forms, permissions = self.chamber.pending(job["session"])
+            with self.lock:
+                live = self.jobs.get(key)
                 if (
-                    forms
-                    or permissions
-                    or self.chamber.control("session.status", sessionId=job["session"])[
-                        "sessionStatus"
-                    ]["type"]
-                    != "idle"
+                    not live
+                    or live["id"] != identifier
+                    or live["state"] == "superseded"
                 ):
                     raise ValueError(
-                        "The existing session must be idle with no pending inputs"
+                        "This browser job was replaced; refresh the briefing"
+                    )
+                if live.get("recovery_request") == body["id"]:
+                    return {"job": identifier}
+                if (
+                    live["state"] in ("starting", "uncertain", "complete")
+                    or identifier in self.preparing
+                    or live.get("session") != session
+                ):
+                    raise ValueError(
+                        "A request may still be running. Ask your administrator to check it; it won’t be sent again."
                     )
                 previous = live["state"]
                 live.update(state="starting", recovery_request=body["id"])
@@ -1478,9 +1574,8 @@ class BrowserApp:
                 threading.Thread(
                     target=self.continue_session, args=(live, previous), daemon=True
                 ).start()
-            else:
-                raise ValueError("This job does not need recovery")
             return {"job": identifier}
+        raise ValueError("This job does not need recovery")
 
     def park(self, identifier, session, forms):
         """Saves a briefing session's open questions, then closes them in the engine, as Chats.park
@@ -2570,8 +2665,12 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if path == "/api/app-chat":
                     return self.respond({"chat": app.chats.latest("secretary")})
                 if path == "/api/chat-uploads-check":
+                    ids_param = parse_qs(parsed.query).get("ids", [""])[0]
+                    ids = [item for item in ids_param.split(",") if item]
+                    if not ids:
+                        return self.respond({"error": "Missing upload ids"}, 400)
                     missing, files = [], []
-                    for identifier in parse_qs(parsed.query)["ids"][0].split(","):
+                    for identifier in ids:
                         try:
                             found = app.chats.uploads.get(identifier)
                         except ValueError:
@@ -2719,7 +2818,10 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     )
                 chat = re.fullmatch(r"/api/chats/([a-f0-9]{32})", path)
                 if chat:
-                    limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
+                    try:
+                        limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
+                    except ValueError:
+                        return self.respond({"error": "Invalid limit"}, 400)
                     return self.respond(
                         app.chats.status(chat[1], limit=limit),
                         compress=True,
@@ -2733,7 +2835,10 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 preview = re.fullmatch(r"/api/jobs/([0-9a-f]{32})/preview", path)
                 if preview:
                     query = parse_qs(parsed.query, keep_blank_values=True)
-                    after = int(query.get("after", ["-1"])[0])
+                    try:
+                        after = int(query.get("after", ["-1"])[0])
+                    except ValueError:
+                        return self.respond({"error": "Invalid preview offset"}, 400)
                     if ui_json.wants_json(parsed.query, self.headers):
                         return self.respond(
                             ui_json.preview_json(app, preview[1], after),
@@ -2987,11 +3092,14 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     ):
                         raise ValueError("Invalid settings form")
                     body = {key: values[0] for key, values in fields.items()}
-                    origin = f"http://127.0.0.1:{self.server.server_port}"
-                    if self.headers.get(
-                        "Origin"
-                    ) != origin or not secrets.compare_digest(body["csrf"], app.csrf):
-                        return self.respond({"error": "Forbidden"}, 403)
+                    if not gateway_key:
+                        origin = f"http://127.0.0.1:{self.server.server_port}"
+                        if self.headers.get(
+                            "Origin"
+                        ) != origin or not secrets.compare_digest(
+                            body["csrf"], app.csrf
+                        ):
+                            return self.respond({"error": "Forbidden"}, 403)
                 else:
                     body = json.loads(raw)
                 if path == "/api/release/seen":
@@ -3015,7 +3123,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     ui.CURRENT.set(selected)
                     target = body.get("return_to", "/")
                     if not re.fullmatch(
-                        r"/(?:|chat|schedule|about-me|(?:d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn)(?:\.html)?)",
+                        r"/(?:|chat|schedule|about-me|letters(?:/\d{4}-\d{2}-\d{2})?|(?:d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn)(?:\.html)?)",
                         target,
                     ):
                         target = "/"
@@ -3042,7 +3150,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                     site_colors.CURRENT.set(selected)
                     target = body.get("return_to", "/")
                     if not re.fullmatch(
-                        r"/(?:|chat|schedule|about-me|(?:d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn)(?:\.html)?)",
+                        r"/(?:|chat|schedule|about-me|letters(?:/\d{4}-\d{2}-\d{2})?|(?:d/\d{4}-\d{2}-\d{2}/)?(?:gm|gn)(?:\.html)?)",
                         target,
                     ):
                         target = "/"

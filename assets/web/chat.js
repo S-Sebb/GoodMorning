@@ -114,6 +114,7 @@ let messageSignature = '';
 let animateMessages = false;
 // Sent messages show at once and stay until the transcript includes their turn.
 let pendingMessages = [];
+const pendingPreviews = new Map();
 let shownMessages = [];
 let followNextUpdate = true;
 // Long conversations open on their latest messages; readers can load earlier ones a page at a time.
@@ -483,7 +484,22 @@ function imagePreview(source, name) {
 }
 
 function releasePreviews(entries) {
-  for (const entry of entries) if (entry.preview) URL.revokeObjectURL(entry.preview);
+  for (const entry of entries) if (entry.preview) {
+    URL.revokeObjectURL(entry.preview);
+    entry.preview = null;
+  }
+}
+
+function releasePendingPreviews(turn) {
+  const entry = pendingPreviews.get(turn);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pendingPreviews.delete(turn);
+  releasePreviews(entry.files);
+}
+
+function releaseAllPendingPreviews() {
+  for (const turn of [...pendingPreviews.keys()]) releasePendingPreviews(turn);
 }
 
 function showAttachments() {
@@ -652,6 +668,7 @@ function newConversation({resume = null} = {}) {
   history.replaceState(null, '', '/chat');
   markCurrentHistoryLink(null);
   formSignature = ''; messageSignature = ''; animateMessages = false;
+  releaseAllPendingPreviews();
   pendingMessages = []; shownMessages = [];
   historyLimit = shownLimit = 100; showEarlier(false);
   followNextUpdate = true;
@@ -706,6 +723,7 @@ function openConversation(id, {push = true} = {}) {
   else history.replaceState(null, '', '/chat?id=' + id);
   markCurrentHistoryLink(id);
   formSignature = ''; messageSignature = ''; animateMessages = false;
+  releaseAllPendingPreviews();
   pendingMessages = []; shownMessages = [];
   historyLimit = shownLimit = 100; showEarlier(false);
   followNextUpdate = true;
@@ -863,6 +881,7 @@ function showMessages(messages) {
   goodmorningSettings.update(chat, messages, state);
   shownMessages = messages;
   const delivered = new Set(messages.map(item => item.turn).filter(Boolean));
+  const settledTurns = pendingMessages.filter(item => delivered.has(item.turn)).map(item => item.turn);
   pendingMessages = pendingMessages.filter(item => !delivered.has(item.turn));
   const visible = [...messages, ...pendingMessages.map(item => ({...item, id: 'pending:' + item.turn, role: 'user', pending: true}))];
   const signature = JSON.stringify([visible, secretaryName]);
@@ -949,6 +968,7 @@ function showMessages(messages) {
   [...log.children].filter(node => !nodes.includes(node)).forEach(node => node.remove());
   nodes.forEach((node, index) => { if (log.children[index] !== node) log.insertBefore(node, log.children[index] || null); });
   document.querySelector('#chat-empty').hidden = visible.length > 0;
+  for (const turn of settledTurns) releasePendingPreviews(turn);
   messageSignature = signature;
   animateMessages = true;
   syncChatAvatar();
@@ -1204,7 +1224,13 @@ document.querySelector('#chat-compose').addEventListener('submit', async event =
       body);
     if (version !== revision) return;
     chat = current; textBox.value = ''; drafts.delete(mode); drafts.delete('id:' + current);
-    releasePreviews(selectedFiles);
+    if (selectedFiles.some(entry => entry.preview)) {
+      // Keep local previews until the pending turn is replaced by the delivered transcript (or timeout).
+      pendingPreviews.set(request, {
+        files: selectedFiles,
+        timer: setTimeout(() => releasePendingPreviews(request), 60000),
+      });
+    }
     resizeComposer();
     followNextUpdate = true;
     attachments = []; showAttachments();
@@ -1225,6 +1251,7 @@ document.querySelector('#chat-compose').addEventListener('submit', async event =
     errorBox.textContent = error.status === 429 ? chatT(error.message) : error.message;
     if (dispatching && error.uncertain) {
       chat = current; state = 'uncertain';
+      rememberWorkspace(null, null);
       history.replaceState(null, '', '/chat?id=' + chat);
     }
   } finally {

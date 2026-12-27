@@ -648,9 +648,20 @@ def main() -> int:
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
+    backup_dir: Path | None = None
     if out_dir.exists():
-        shutil.rmtree(out_dir)
-    stage_tmp.rename(out_dir)
+        backup_dir = out_dir.with_name(f".{out_dir.name}.bak-{os.getpid()}")
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        out_dir.rename(backup_dir)
+    try:
+        stage_tmp.rename(out_dir)
+    except Exception:
+        if backup_dir is not None and backup_dir.exists() and not out_dir.exists():
+            backup_dir.rename(out_dir)
+        raise
+    if backup_dir is not None and backup_dir.exists():
+        shutil.rmtree(backup_dir)
 
     def fmt(metrics: dict[str, int | None]) -> str:
         br = f"{metrics['brotli11']:,} B" if metrics["brotli11"] is not None else "n/a"

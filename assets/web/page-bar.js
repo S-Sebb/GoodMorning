@@ -11,11 +11,16 @@
     const link = event.target.closest('a.edition-link'), from = bar.querySelector('a.edition-link.selected');
     if (!link || !from || link === from || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const current = [...bar.querySelectorAll('a.edition-link')];
-    sessionStorage.setItem(key, JSON.stringify({from: current.indexOf(from), to: current.indexOf(link), at: Date.now()}));
+    try {
+      sessionStorage.setItem(key, JSON.stringify({from: current.indexOf(from), to: current.indexOf(link), at: Date.now()}));
+    } catch { /* Restricted storage skips the slide; navigation still works. */ }
   });
 
-  const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
-  sessionStorage.removeItem(key);
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+    sessionStorage.removeItem(key);
+  } catch { /* Restricted or corrupt storage skips the slide. */ }
   const from = links[saved?.from], to = links[saved?.to];
   // A click that never led here (a cancelled or slow navigation) is stale after a few seconds.
   if (!from || !to?.classList.contains('selected') || Date.now() - saved.at > 10000
