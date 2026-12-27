@@ -757,6 +757,48 @@ class AboutMeMemoryTests(unittest.TestCase):
             len(list(TaskStore(inbox).all())), 3, "forgetting keeps the to-dos"
         )
 
+    def test_rename_project_holds_memory_lock_across_sqlite_and_memory(self):
+        from goodmorning.runtime_files import runtime_lock
+
+        initialize(self.root)
+        inbox = InboxStore(self.root, write=True)
+        self.addCleanup(inbox.close)
+        inbox.mutate(
+            "add",
+            {"kind": "todo", "raw": "Step", "project": "Atlas"},
+            "ses_a",
+            "k-rename-lock-1",
+            stamp(self.root),
+        )
+        store = TaskStore(inbox)
+        # While another holder owns memory.lock, rename_project fails cleanly without updating SQLite.
+        with runtime_lock(self.root, "memory.lock"):
+            with patch.object(memory, "WAIT", 0):
+                with self.assertRaisesRegex(ValueError, "runtime_busy"):
+                    store.rename_project(
+                        {"from": "Atlas", "to": "Boreal"},
+                        "ses_a",
+                        "k-rename-lock-2",
+                        stamp(self.root),
+                    )
+        self.assertEqual(
+            [task["project"] for task in store.all()],
+            ["Atlas"],
+        )
+        # Once unlocked, rename_project succeeds atomically across both SQLite and memory.json.
+        res = store.rename_project(
+            {"from": "Atlas", "to": "Boreal"},
+            "ses_a",
+            "k-rename-lock-2",
+            stamp(self.root),
+        )
+        self.assertEqual(res["project"], "Boreal")
+        self.assertEqual([task["project"] for task in store.all()], ["Boreal"])
+        self.assertEqual(
+            [entry["name"] for entry in memory.load(self.root)["projects"]],
+            ["Boreal"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

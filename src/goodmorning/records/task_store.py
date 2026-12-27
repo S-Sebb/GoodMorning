@@ -1,5 +1,6 @@
 """Canonical actions and event drafts in the inbox transaction, never section tables."""
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -1286,8 +1287,10 @@ class TaskStore:
 
         A rename is not activity: `updated_at` stays, so tonight's tidy and the stale checks keep each to-do's dates. It never
         starts an entry, so a forgotten project stays forgotten."""
+        from goodmorning.runtime_files import runtime_lock
+
+        from .memory import WAIT, load, project_name, rename, renamed
         from .memory import key as same
-        from .memory import load, project_name, rename, renamed
 
         if not isinstance(payload, dict) or set(payload) != {"from", "to"}:
             raise ValueError(
@@ -1299,60 +1302,63 @@ class TaskStore:
         digest = hashlib.sha256(
             encode(["rename-project", payload, session]).encode()
         ).hexdigest()
-        with self.inbox.transaction(start_projects=False):
-            previous = self.db.execute(
-                "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
-                (key,),
-            ).fetchone()
-            if previous:
-                if previous["fingerprint"] != digest:
-                    raise ValueError("request_conflict: key belongs to different input")
-                return {**json.loads(previous["receipt"]), "replayed": True}
-            if self.db.execute(
-                "SELECT 1 FROM events WHERE request_key=?", (key,)
-            ).fetchone():
-                raise ValueError("request_conflict: key belongs to capture")
-            renamed(
-                load(self.inbox.directory), old, new
-            )  # project_exists before anything is renamed
-            count = 0
-            for identifier, raw in self.db.execute(
-                "SELECT id,data FROM tasks"
-            ).fetchall():
-                task = json.loads(raw)
-                if (
-                    task.get("project")
-                    and same(task["project"]) == same(old)
-                    and task["project"] != new
-                ):
-                    self.db.execute(
-                        "UPDATE tasks SET revision=revision+1,data=? WHERE id=?",
-                        (encode({**task, "project": new}), identifier),
-                    )
-                    count += 1
-            for identifier, project in self.db.execute(
-                "SELECT id,project FROM entries WHERE project!=''"
-            ).fetchall():
-                if same(project) == same(old) and project != new:
-                    self.db.execute(
-                        "UPDATE entries SET project=?,revision=revision+1 WHERE id=?",
-                        (new, identifier),
-                    )
-            result = {"saved": True, "project": new, "tasks": count}
-            self.db.execute(
-                "INSERT INTO task_events(item_id,action,at,session,snapshot,request_key,fingerprint,receipt) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    "project",
-                    "rename-project",
-                    now,
-                    session,
-                    encode(payload),
-                    key,
-                    digest,
-                    encode(result),
-                ),
-            )
-        rename(self.inbox.directory, old, new)
+        with runtime_lock(self.inbox.directory, "memory.lock", WAIT):
+            with self.inbox.transaction(start_projects=False):
+                previous = self.db.execute(
+                    "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
+                    (key,),
+                ).fetchone()
+                if previous:
+                    if previous["fingerprint"] != digest:
+                        raise ValueError(
+                            "request_conflict: key belongs to different input"
+                        )
+                    return {**json.loads(previous["receipt"]), "replayed": True}
+                if self.db.execute(
+                    "SELECT 1 FROM events WHERE request_key=?", (key,)
+                ).fetchone():
+                    raise ValueError("request_conflict: key belongs to capture")
+                renamed(
+                    load(self.inbox.directory), old, new
+                )  # project_exists before anything is renamed
+                count = 0
+                for identifier, raw in self.db.execute(
+                    "SELECT id,data FROM tasks"
+                ).fetchall():
+                    task = json.loads(raw)
+                    if (
+                        task.get("project")
+                        and same(task["project"]) == same(old)
+                        and task["project"] != new
+                    ):
+                        self.db.execute(
+                            "UPDATE tasks SET revision=revision+1,data=? WHERE id=?",
+                            (encode({**task, "project": new}), identifier),
+                        )
+                        count += 1
+                for identifier, project in self.db.execute(
+                    "SELECT id,project FROM entries WHERE project!=''"
+                ).fetchall():
+                    if same(project) == same(old) and project != new:
+                        self.db.execute(
+                            "UPDATE entries SET project=?,revision=revision+1 WHERE id=?",
+                            (new, identifier),
+                        )
+                result = {"saved": True, "project": new, "tasks": count}
+                self.db.execute(
+                    "INSERT INTO task_events(item_id,action,at,session,snapshot,request_key,fingerprint,receipt) VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        "project",
+                        "rename-project",
+                        now,
+                        session,
+                        encode(payload),
+                        key,
+                        digest,
+                        encode(result),
+                    ),
+                )
+            rename(self.inbox.directory, old, new, locked=True)
         return result
 
     def convert(self, runtime, identifier, expected, payload, session, key, now):
@@ -2331,12 +2337,12 @@ def migrate(directory, confirm=False, *, reviewed_tasks=None, session=None, now=
             raise ValueError(
                 "backup_exists: preserve the existing backup and inspect before upgrading"
             )
-        with sqlite3.connect(path) as db:
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
             import os
 
             fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
-            with sqlite3.connect(backup) as target:
+            with contextlib.closing(sqlite3.connect(backup)) as target, target:
                 db.backup(target)
             # Rebuild only the CHECK-constrained entry table; preserve IDs/audit bytes.
             db.execute("PRAGMA foreign_keys=OFF")

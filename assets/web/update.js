@@ -36,9 +36,10 @@
   const stale = () => initial === null || latest !== initial;
   const unseen = () => {
     if (typeof seen !== 'string') return true;
-    const [, minor, patchNumber] = release.split('.').map(Number);
-    const [, seenMinor, seenPatch] = seen.split('.').map(Number);
-    return minor > seenMinor || (minor === seenMinor && patchNumber > seenPatch);
+    const [major, minor, patchNumber] = release.split('.').map(Number);
+    const [seenMajor, seenMinor, seenPatch] = seen.split('.').map(Number);
+    return major > seenMajor
+      || (major === seenMajor && (minor > seenMinor || (minor === seenMinor && patchNumber > seenPatch)));
   };
 
   function render() {

@@ -1,5 +1,6 @@
 """Weekly letters: the code-built week, Sunday's evening section that saves it once, missed weeks, and the Letters pages."""
 
+import contextlib
 import io
 import json
 import os
@@ -651,6 +652,34 @@ class LetterTests(unittest.TestCase):
                         ),
                         (name, dates),
                     )
+
+    def test_catch_up_tolerates_letter_closed_concurrently_before_lock(self):
+        letters.write(
+            self.root,
+            {
+                "v": 1,
+                "week": WEEK,
+                "lang": "en",
+                "open": True,
+                "opening": "Hello",
+                "signoff": "Bye",
+                **letters.facts(self.root, WEEK, "en"),
+            },
+        )
+        orig_lock = letters.letters_lock
+
+        @contextlib.contextmanager
+        def close_before_lock(runtime):
+            # Simulate a concurrent worker closing the letter right before we acquire letters_lock.
+            data = letters.load(runtime, WEEK)
+            data.pop("open", None)
+            letters.write(runtime, data)
+            with orig_lock(runtime):
+                yield
+
+        with patch.object(letters, "letters_lock", side_effect=close_before_lock):
+            letters.catch_up(self.root, "2026-10-27", "en")
+        self.assertNotIn("open", letters.load(self.root, WEEK))
 
 
 if __name__ == "__main__":

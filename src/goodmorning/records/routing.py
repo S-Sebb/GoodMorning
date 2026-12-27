@@ -984,6 +984,7 @@ def schedule(runtime, today, kind, store=None, offset=0, limit=7):
         zone = profile_fields(runtime)["timezone"]
         start = dt.datetime.combine(start_day, dt.time(), ZoneInfo(zone))
         end = dt.datetime.combine(end_day, dt.time(), ZoneInfo(zone))
+        result["timezone"] = zone
         # A source-linked account view never follows another account's process override.
         path = Path(runtime) / "calendar.sqlite"
         if path.is_symlink():
@@ -1053,7 +1054,6 @@ def schedule(runtime, today, kind, store=None, offset=0, limit=7):
                     "owner": "attention",
                 }
             )
-        result["timezone"] = zone
     except (ValueError, KeyError, OSError, sqlite3.Error):
         result["warnings"].append(
             "Calendar unavailable; saved tasks do not establish free time."
@@ -1206,6 +1206,7 @@ def prepare(runtime, today, kind, offset=0, limit=7):
             result["today_next_offset"] = (
                 offset + limit if offset + limit < len(outcomes) else None
             )
+            schedule_tz = agenda.get("timezone")
             result["blocks"] = {
                 "tasks": [
                     "actions",
@@ -1220,7 +1221,7 @@ def prepare(runtime, today, kind, offset=0, limit=7):
                         [
                             r["id"],
                             r["revision"],
-                            *event_cells(r, events_timezone(runtime), place_for(kind)),
+                            *event_cells(r, schedule_tz, place_for(kind)),
                         ]
                         for r in result["schedule"]["items"]
                     ],

@@ -13,6 +13,7 @@
   const holidayRegions = JSON.parse(page.querySelector('[data-holiday-regions]')?.dataset.holidayRegions || '[]');
   const holidayName = code => {
     const region = holidayRegions.find(entry => entry.code === code);
+    if (!region) return code;
     const pick = pair => pair[document.documentElement.lang.startsWith('zh') ? 1 : 0];
     return region.region ? pick(region.country) + ' — ' + pick(region.region) : pick(region.country);
   };
@@ -28,7 +29,7 @@
     const language = document.documentElement.lang;
     page.querySelectorAll('[data-birthday]').forEach(node => { node.textContent = monthDay(node.dataset.birthday); });
     page.querySelectorAll('[data-holidays]').forEach(node => {
-      node.textContent = node.dataset.holidays.split(',').map(holidayName).join(language.startsWith('zh') ? '、' : ', ');
+      node.textContent = node.dataset.holidays.split(',').filter(Boolean).map(holidayName).join(language.startsWith('zh') ? '、' : ', ');
     });
     let regions;
     try { regions = new Intl.DisplayNames([language], {type: 'region'}); } catch { return; }

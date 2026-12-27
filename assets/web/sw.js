@@ -28,6 +28,13 @@ self.addEventListener('activate', event => event.waitUntil(Promise.all([self.cli
 // Rune web pages send `sync-rune-cache` after boot/handover to warm Visit #1 and prune old bundles.
 self.addEventListener('message', event => {
   if (event.data?.type === 'refresh-offline') event.waitUntil(updateWhenQuiet());
+  else if (event.data?.type === 'forget-offline') {
+    event.waitUntil(
+      forgetAll().finally(() => {
+        try { event.ports?.[0]?.postMessage({ok: true}); } catch {}
+      })
+    );
+  }
   else if (event.data?.type === 'sync-rune-cache') event.waitUntil(syncRuneCache(event.data, event.source));
 });
 
@@ -334,14 +341,36 @@ async function syncRuneCache(message, sourceClient) {
       };
 
       // Guard 2: If a newer sync already committed while this still-open tab was warming,
-      // never demote or evict `meta.activeHash`; just record this live tab's hash and shared set.
+      // never demote or evict `meta.activeHash`; keep at most two recent hashes and prune any
+      // displaced bundle or shared asset references.
       if (startedSeq < lastCommittedSyncSeq && meta.activeHash) {
-        recordSharedForHash(bundleHash);
         if (bundleHash !== meta.activeHash && openClients.length > 1) {
           meta.previousHash = bundleHash;
           meta.recentHashes = [bundleHash, meta.activeHash];
         }
+        const keepHashes = new Set(
+          meta.recentHashes.length > 0 ? meta.recentHashes : [meta.activeHash],
+        );
+        if (keepHashes.has(bundleHash)) recordSharedForHash(bundleHash);
+        for (const h of Object.keys(meta.sharedByHash)) {
+          if (!keepHashes.has(h)) delete meta.sharedByHash[h];
+        }
         await writeRuneMeta(runeCache, meta);
+        await pruneRuneCacheKeys(runeCache, keepHashes);
+        const allKeptHaveSharedSets = [...keepHashes].every(h => Array.isArray(meta.sharedByHash[h]));
+        if (allKeptHaveSharedSets) {
+          const referencedShared = new Set();
+          for (const h of keepHashes) {
+            for (const p of meta.sharedByHash[h]) referencedShared.add(p);
+          }
+          for (const entry of await staticCache.keys()) {
+            const pathname = new URL(entry.url).pathname;
+            if (RUNE_SHARED_RE.test(pathname) && !referencedShared.has(pathname)) {
+              await staticCache.delete(entry);
+            }
+          }
+        }
+        await boundStaticAssetsCache(staticCache);
         return;
       }
 
@@ -505,6 +534,13 @@ async function kept() {
 
 function forgetAll() {
   generation++;
+  again = false;
+  if (quiet) {
+    clearTimeout(quiet.timer);
+    const waiting = quiet;
+    quiet = null;
+    waiting.done();
+  }
   return forget();
 }
 
@@ -542,9 +578,19 @@ async function refresh() {
     const owner = response.headers.get('X-GoodMorning-Owner');
     if (!owner || stale()) return;  // Maintenance or an outage: keep what this device has.
     await forget(PREFIX + owner);
+    if (stale()) return;
     cache = await caches.open(PREFIX + owner);
-    if (response.status === 200) await cache.put(path, response);
-    else if (response.status === 404) await cache.delete(path);  // No saved edition this week.
+    if (stale()) {
+      await caches.delete(PREFIX + owner);
+      return;
+    }
+    if (response.status === 200) {
+      await cache.put(path, response);
+      if (stale()) {
+        await caches.delete(PREFIX + owner);
+        return;
+      }
+    } else if (response.status === 404) await cache.delete(path);  // No saved edition this week.
   }
   if (cache && !stale()) await keepFiles(cache, stale);
 }

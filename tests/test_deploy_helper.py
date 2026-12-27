@@ -212,6 +212,138 @@ class DeployHelperTests(unittest.TestCase):
         self.assertIn("rust/web-dist/app/a1b2c3d4e5f60718/gm_web_bg.wasm.br", names)
         self.assertFalse(any(name.startswith("rust/crates/") for name in names))
 
+    def test_vault_service_uses_managed_python_for_start_and_stop(self):
+        unit = (ROOT / "deploy/goodmorning-vault@.service").read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/opt/goodmorning/python/bin/python ", unit)
+        self.assertIn("ExecStop=/opt/goodmorning/python/bin/python ", unit)
+        self.assertNotIn("/usr/bin/python3", unit)
+
+    def test_stage_cleans_up_temp_dir_on_failure_and_runs_all_three_plugin_test_suites(
+        self,
+    ):
+        import io
+        import sqlite3
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+            base = Path(tmp)
+            releases = base / "releases"
+            accounts = base / "accounts"
+            releases.mkdir()
+            accounts.mkdir()
+            archive = base / "release.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                for rel, content in (
+                    ("scripts/goodmorning.py", b"# entry\n"),
+                    ("tests/run.py", b""),
+                    ("tests/test_parked_reasoning.mjs", b""),
+                    ("tests/test_no_execute.mjs", b""),
+                    ("tests/test_session_title.mjs", b""),
+                ):
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(content)
+                    tar.addfile(info, io.BytesIO(content))
+
+            # 1. Failing python tests must remove temp staging dir and leave release/marker absent.
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=1, stderr="boom", stdout=""
+                    ),
+                ),
+                self.assertRaisesRegex(RuntimeError, "Release tests failed"),
+            ):
+                helper.stage(archive, "20261015-ship-3a5b299")
+            self.assertEqual(list(releases.iterdir()), [])
+            self.assertEqual(list(accounts.iterdir()), [])
+
+            # 2. Passing checks atomically promote release and run all 3 OpenCode plugin test suites.
+            node_calls = []
+
+            def fake_command(args, **kwargs):
+                node_calls.append(args)
+                return SimpleNamespace(stdout="# tests 16\n", stderr="")
+
+            db_path = accounts / "accounts.sqlite"
+            con = sqlite3.connect(db_path)
+            con.close()
+
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stderr="Ran 42 tests in 1.0s\nOK\n", stdout=""
+                    ),
+                ),
+                patch.object(helper, "command", side_effect=fake_command),
+                patch.object(helper, "require_schema"),
+            ):
+                helper.stage(archive, "20261015-ship-3a5b299")
+
+            self.assertTrue((releases / "20261015-ship-3a5b299").is_dir())
+            self.assertEqual(
+                [p.name for p in releases.iterdir()], ["20261015-ship-3a5b299"]
+            )
+            self.assertTrue((accounts / "20261015-ship-3a5b299-staged.json").is_file())
+            self.assertEqual(len(node_calls), 1)
+            for suite in (
+                "tests/test_parked_reasoning.mjs",
+                "tests/test_no_execute.mjs",
+                "tests/test_session_title.mjs",
+            ):
+                self.assertTrue(
+                    any(arg.endswith(suite) for arg in node_calls[0]),
+                    (suite, node_calls[0]),
+                )
+
+            # 3. Failed marker os.replace must roll back the newly promoted release so retry succeeds.
+            retry_name = "20261016-ship-3a5b299"
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stderr="Ran 42 tests in 1.0s\nOK\n", stdout=""
+                    ),
+                ),
+                patch.object(helper, "command", side_effect=fake_command),
+                patch.object(helper, "require_schema"),
+                patch.object(
+                    helper.os, "replace", side_effect=OSError("disk full on marker")
+                ),
+                self.assertRaisesRegex(OSError, "disk full"),
+            ):
+                helper.stage(archive, retry_name)
+            self.assertFalse((releases / retry_name).exists())
+            self.assertFalse((accounts / (retry_name + "-staged.json")).exists())
+
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0, stderr="Ran 42 tests in 1.0s\nOK\n", stdout=""
+                    ),
+                ),
+                patch.object(helper, "command", side_effect=fake_command),
+                patch.object(helper, "require_schema"),
+            ):
+                helper.stage(archive, retry_name)
+            self.assertTrue((releases / retry_name).is_dir())
+            self.assertTrue((accounts / (retry_name + "-staged.json")).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,9 +139,12 @@ def state_path(runtime):
 def shown(runtime):
     """Milestones already celebrated: {"tasks": {"100": "YYYY-MM-DD"}}, the day each first showed."""
     path = state_path(runtime)
-    return (
-        json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"tasks": {}}
-    )
+    if not path.exists():
+        return {"tasks": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), dict):
+        raise ValueError("Invalid celebrations state")
+    return data
 
 
 def found(runtime, day, kind):

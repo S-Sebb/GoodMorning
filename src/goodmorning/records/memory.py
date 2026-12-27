@@ -7,6 +7,7 @@ each part, edit or forget each project, or turn memory off. Unlike other records
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sqlite3
@@ -280,10 +281,15 @@ def renamed(data, old, new):
     return entry if entry and entry["name"] != new else None
 
 
-def rename(runtime, old, new):
+def rename(runtime, old, new, *, locked=False):
     """Move a project's entry to the new name its to-dos now carry."""
     new = project_name(new)
-    with runtime_lock(runtime, "memory.lock", WAIT):
+    lock = (
+        contextlib.nullcontext()
+        if locked
+        else runtime_lock(runtime, "memory.lock", WAIT)
+    )
+    with lock:
         data = load(runtime)
         entry = renamed(data, old, new)
         if entry:

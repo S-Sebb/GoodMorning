@@ -1503,6 +1503,24 @@ class GatewayUIJsonAPITests(GatewayFixture):
             self.assertEqual(bob_payload["greeting"], "Bob private morning briefing")
             self.assertNotIn(b"Rain after noon, two meetings", raw)
 
+    def test_release_status_reads_release_key_for_unseen_badge(self):
+        with mock.patch.object(
+            ui_json,
+            "release_info",
+            return_value={
+                "version": "hash-abc",
+                "release": "0.95.0",
+                "note": {"version": "0.95.0"},
+                "notes": [{"version": "0.95.0"}],
+            },
+        ):
+            unseen = ui_json._release_status("0.94.0", True)
+            self.assertEqual(unseen["latest"], "0.95.0")
+            self.assertTrue(unseen["has_unseen"])
+            seen = ui_json._release_status("0.95.0", True)
+            self.assertEqual(seen["latest"], "0.95.0")
+            self.assertFalse(seen["has_unseen"])
+
 
 if __name__ == "__main__":
     unittest.main()

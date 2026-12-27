@@ -899,6 +899,330 @@ class HTTPTests(HTTPFixture):
         )
         self.assertEqual(self.request("/api/jobs/" + job)["forms"], [])
 
+    def test_query_validation_and_letters_return_to(self):
+        from urllib.parse import urlencode
+        from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+        # Missing or empty ids on /api/chat-uploads-check returns 400.
+        for path in ("/api/chat-uploads-check", "/api/chat-uploads-check?ids="):
+            with self.assertRaises(HTTPError) as error:
+                self.request(path)
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
+
+        # Invalid integer query params return 400, not 404.
+        fake_id = "a" * 32
+        for path in (
+            f"/api/chats/{fake_id}?limit=notanint",
+            f"/api/jobs/{fake_id}/preview?after=notanint",
+        ):
+            with self.assertRaises(HTTPError) as error:
+                self.request(path)
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
+
+        # Form POSTs to /api/language and /api/color-schemes preserve /letters and /letters/YYYY-MM-DD return_to.
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = build_opener(NoRedirect)
+        origin = self.address
+        for path, payload, target, expected in (
+            (
+                "/api/language",
+                {"csrf": self.csrf, "language": "en", "return_to": "/letters"},
+                "/letters",
+                "/letters",
+            ),
+            (
+                "/api/language",
+                {
+                    "csrf": self.csrf,
+                    "language": "en",
+                    "return_to": "/letters/2026-10-19",
+                },
+                "/letters/2026-10-19",
+                "/letters/2026-10-19",
+            ),
+            (
+                "/api/color-schemes",
+                {
+                    "csrf": self.csrf,
+                    "day": "morning-sky",
+                    "night": "starry",
+                    "return_to": "/letters/2026-10-19",
+                },
+                "/letters/2026-10-19",
+                "/letters/2026-10-19",
+            ),
+            (
+                "/api/color-schemes",
+                {
+                    "csrf": self.csrf,
+                    "day": "morning-sky",
+                    "night": "starry",
+                    "return_to": "/letters/evil",
+                },
+                "/letters/evil",
+                "/",
+            ),
+        ):
+            req = Request(
+                origin + path,
+                data=urlencode(payload).encode(),
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Origin": origin,
+                },
+            )
+            with self.assertRaises(HTTPError) as resp:
+                opener.open(req)
+            self.assertEqual(resp.exception.code, 303, (path, target))
+            self.assertEqual(resp.exception.headers["Location"], expected)
+            resp.exception.close()
+
+    def test_gateway_mode_form_post_skips_loopback_origin_and_csrf_check(self):
+        from urllib.parse import urlencode
+        from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+        from support import start_server
+
+        gw_app = BrowserApp(self.root, FakeChamber())
+        gw_server = start_server(
+            gw_app,
+            gateway_key="secret-gateway-key",
+            public_origins=("https://gm.example.test",),
+        )
+        gw_port = gw_server.server_port
+        self.addCleanup(gw_server.server_close)
+        self.addCleanup(gw_server.shutdown)
+
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = build_opener(NoRedirect)
+        req = Request(
+            f"http://127.0.0.1:{gw_port}/api/language",
+            data=urlencode(
+                {
+                    "csrf": "gateway-session-csrf",
+                    "language": "en",
+                    "return_to": "/letters",
+                }
+            ).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Authorization": "Bearer secret-gateway-key",
+                "X-GoodMorning-Origin": "https://gm.example.test",
+            },
+        )
+        with self.assertRaises(HTTPError) as resp:
+            opener.open(req)
+        self.assertEqual(resp.exception.code, 303)
+        self.assertEqual(resp.exception.headers["Location"], "/letters")
+        resp.exception.close()
+
+    def test_regenerate_and_recover_release_app_lock_during_slow_preflight_and_chamber_calls(
+        self,
+    ):
+        import threading
+
+        from goodmorning.briefings import briefing_preflight
+
+        chamber = FakeChamber()
+        app = BrowserApp(self.root, chamber, preflight=True)
+        existing_id = "1" * 32
+        app.jobs[self.date + ".gm"] = {
+            "id": existing_id,
+            "date": self.date,
+            "kind": "gm",
+            "state": "stopped",
+            "session": "ses_existing",
+            "language": "en",
+            "model": "default",
+            "created": 1.0,
+        }
+        app.save_jobs()
+
+        entered = threading.Event()
+        release = threading.Event()
+        lock_available = []
+
+        orig_control = chamber.control
+
+        def slow_control(action, **params):
+            if action == "session.status":
+                entered.set()
+                release.wait(timeout=5)
+                return {"sessionStatus": {"type": "idle"}}
+            return orig_control(action, **params)
+
+        def check_lock():
+            entered.wait(timeout=5)
+            acquired = app.lock.acquire(blocking=False)
+            if acquired:
+                app.lock.release()
+            lock_available.append(acquired)
+            release.set()
+
+        # 1. recover() with existing session must release app.lock across chamber.control.
+        checker = threading.Thread(target=check_lock)
+        checker.start()
+        with (
+            patch.object(chamber, "pending", return_value=([], [])),
+            patch.object(chamber, "control", side_effect=slow_control),
+            patch.object(app, "continue_session"),
+        ):
+            res = app.recover(existing_id, {"id": "2" * 32})
+        checker.join(timeout=5)
+        self.assertEqual(res, {"job": existing_id})
+        self.assertEqual(lock_available, [True])
+
+        # 2. regenerate() must release app.lock across initialize() preflight.
+        app.jobs[self.date + ".gm"]["state"] = "stopped"
+        app.jobs[self.date + ".gm"]["session"] = None
+        app.save_jobs()
+        entered.clear()
+        release.clear()
+        lock_available.clear()
+
+        def slow_initialize(runtime, job, previous=None):
+            entered.set()
+            release.wait(timeout=5)
+            return {"awaiting": True}
+
+        checker = threading.Thread(target=check_lock)
+        checker.start()
+        with patch.object(
+            briefing_preflight, "initialize", side_effect=slow_initialize
+        ):
+            regen = app.regenerate(
+                {
+                    "date": self.date,
+                    "kind": "gm",
+                    "id": "3" * 32,
+                    "previous": existing_id,
+                }
+            )
+        checker.join(timeout=5)
+        self.assertIn("job", regen)
+        self.assertEqual(lock_available, [True])
+
+    def test_competing_recover_and_reply_prevent_double_dispatch(self):
+        import threading
+
+        from goodmorning.briefings import briefing_preflight
+
+        chamber = FakeChamber()
+        app = BrowserApp(self.root, chamber, preflight=True)
+        existing_id = "4" * 32
+        app.jobs[self.date + ".gm"] = {
+            "id": existing_id,
+            "date": self.date,
+            "kind": "gm",
+            "state": "stopped",
+            "session": "ses_existing",
+            "language": "en",
+            "model": "default",
+            "created": 1.0,
+        }
+        app.save_jobs()
+
+        entered = threading.Event()
+        release = threading.Event()
+        dispatched = []
+
+        def slow_control(action, **params):
+            if action == "session.status":
+                entered.set()
+                release.wait(timeout=5)
+                return {"sessionStatus": {"type": "idle"}}
+            return chamber.control(action, **params)
+
+        def fake_continue(live, previous, question=None):
+            dispatched.append(live.get("recovery_request"))
+            with app.lock:
+                live["state"] = "running"
+                app.save_jobs()
+
+        second_error = []
+
+        def competing_recover():
+            entered.wait(timeout=5)
+            try:
+                app.recover(existing_id, {"id": "6" * 32})
+            except ValueError as err:
+                second_error.append(str(err))
+            finally:
+                release.set()
+
+        # 1. Two competing recover() calls with different IDs must never double-dispatch.
+        competitor = threading.Thread(target=competing_recover)
+        competitor.start()
+        with (
+            patch.object(chamber, "pending", return_value=([], [])),
+            patch.object(chamber, "control", side_effect=slow_control),
+            patch.object(app, "continue_session", side_effect=fake_continue),
+        ):
+            res = app.recover(existing_id, {"id": "5" * 32})
+        competitor.join(timeout=5)
+        self.assertEqual(res, {"job": existing_id})
+        self.assertEqual(len(second_error), 1)
+        self.assertIn("may still be running", second_error[0])
+        # Wait briefly for continue_session thread to record its single dispatch.
+        deadline = threading.Event()
+        for _ in range(50):
+            if dispatched:
+                break
+            deadline.wait(0.02)
+        self.assertEqual(dispatched, ["5" * 32])
+
+        # 2. Competing reply() vs preflight recover() must refuse reply() while recover() holds transitioning/preparing.
+        preflight_id = "7" * 32
+        app.jobs[self.date + ".gm"] = {
+            "id": preflight_id,
+            "date": self.date,
+            "kind": "gm",
+            "state": "preflight",
+            "session": None,
+            "language": "en",
+            "model": "default",
+            "created": 1.0,
+        }
+        app.save_jobs()
+        (app.job_dir / (preflight_id + ".context.json")).write_text(
+            json.dumps({"awaiting": True, "form": {"id": "frm_pre"}}),
+            encoding="utf-8",
+        )
+        entered.clear()
+        release.clear()
+        reply_error = []
+
+        def slow_init(runtime, job, previous=None):
+            entered.set()
+            release.wait(timeout=5)
+            return {"awaiting": True, "form": {"id": "frm_pre_2"}}
+
+        def competing_reply():
+            entered.wait(timeout=5)
+            try:
+                app.reply(preflight_id, "form", "frm_pre", {"answer": {}})
+            except ValueError as err:
+                reply_error.append(str(err))
+            finally:
+                release.set()
+
+        r_thread = threading.Thread(target=competing_reply)
+        r_thread.start()
+        with patch.object(briefing_preflight, "initialize", side_effect=slow_init):
+            app.recover(preflight_id, {"id": "8" * 32})
+        r_thread.join(timeout=5)
+        self.assertEqual(len(reply_error), 1)
+        self.assertIn("feedback form changed", reply_error[0])
+        self.assertEqual(app.jobs[self.date + ".gm"]["state"], "preflight")
+
 
 if __name__ == "__main__":
     if "--serve-fixture" in sys.argv:

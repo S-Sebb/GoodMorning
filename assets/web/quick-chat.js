@@ -42,7 +42,7 @@
   const titles = new Map();
   let ready = false, connected = false, secretaryName = null;
   let chat = null, mode = 'secretary', state = null, statusLabel = '', permissionsPending = false;
-  let open = false, sending = false, polling = false, revision = 0, timer, titleTimer, titleRetries = 0;
+  let open = false, sending = false, polling = false, revision = 0, timer, titleTimer, titleRetries = 0, unavailableRetries = 0;
   let messageSignature = '', formSignature = '', follow = true, unread = false;
   // A conversation the secretary opened, waiting to be read (persisted server-side).
   let note = null;
@@ -276,6 +276,8 @@
       const result = await api(`/api/chats/${current}${full ? '' : '/status'}`);
       if (version !== revision) return;
       const wasActive = ['starting', 'running', 'queued'].includes(state);
+      if (state === 'unavailable' && result.state !== 'unavailable') errorBox.textContent = '';
+      if (result.state !== 'unavailable') unavailableRetries = 0;
       mode = result.mode; state = result.state; statusLabel = result.label; permissionsPending = Boolean(result.permissions?.length);
       if (typeof result.secretary_name === 'string' && result.secretary_name) secretaryName = result.secretary_name;
       if (result.reservation_required === false) {
@@ -305,8 +307,14 @@
       polling = false;
       if (version === revision) {
         showStatus();
-        // Uncertain delivery settles on the server, so keep checking until it does.
-        if (chat && !['idle', 'unavailable'].includes(state) && (open || state !== 'waiting')) timer = setTimeout(poll, 2500);
+        // Uncertain delivery settles on the server, so keep checking until it does;
+        // transient unavailability retries with exponential backoff while open.
+        if (chat && state === 'unavailable' && open) {
+          const delay = Math.min(30000, 2500 * Math.pow(2, Math.min(unavailableRetries++, 4)));
+          timer = setTimeout(poll, delay);
+        } else if (chat && !['idle', 'unavailable'].includes(state) && (open || state !== 'waiting')) {
+          timer = setTimeout(poll, 2500);
+        }
       } else if (chat) timer = setTimeout(poll, 0);
     }
   }
@@ -330,7 +338,7 @@
   }
 
   function reset() {
-    clearTimeout(timer); clearTimeout(titleTimer); revision++; titleRetries = 0;
+    clearTimeout(timer); clearTimeout(titleTimer); revision++; titleRetries = 0; unavailableRetries = 0;
     state = null; statusLabel = ''; messageSignature = ''; formSignature = ''; follow = true; unread = false;
     pendingMessages = []; shownMessages = [];
     log.replaceChildren(); questions.replaceChildren(); errorBox.textContent = '';

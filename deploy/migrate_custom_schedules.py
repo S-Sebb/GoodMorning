@@ -134,6 +134,7 @@ def check_metadata(paths):
 
 def _open_readonly(path):
     """Open a SQLite DB read-only, including committed WAL frames when WAL mode is active."""
+    conn = None
     try:
         conn = sqlite3.connect(
             path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0
@@ -142,8 +143,14 @@ def _open_readonly(path):
         conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
         return conn
     except sqlite3.OperationalError:
+        if conn is not None:
+            conn.close()
         conn = sqlite3.connect(str(path), timeout=0)
-        conn.execute("PRAGMA query_only=ON")
+        try:
+            conn.execute("PRAGMA query_only=ON")
+        except Exception:
+            conn.close()
+            raise
         return conn
 
 

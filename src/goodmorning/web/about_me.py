@@ -728,6 +728,7 @@ def save(app, body):
     if (
         not isinstance(body, dict)
         or set(body) - {"revision"} != {"field", "value"}
+        or not isinstance(body["field"], str)
         or not isinstance(body["value"], str)
     ):
         raise ValueError("Invalid About me change")
