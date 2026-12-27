@@ -186,14 +186,21 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
             let has_briefing = slot
                 .worker
                 .as_ref()
-                .is_some_and(AndroidWorker::has_active_briefing_poll);
+                .is_some_and(AndroidWorker::has_due_briefing_poll);
             let offline_in = slot.worker.as_ref().and_then(|w| {
-                match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                }
+                let briefing_backoff = if has_briefing {
+                    None
+                } else {
+                    w.next_briefing_poll_in()
+                };
+                [
+                    w.next_offline_retry_in(),
+                    w.next_post_link_poll_in(),
+                    briefing_backoff,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             });
             (has_briefing, offline_in)
         };
@@ -288,7 +295,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
             let has_briefing = slot
                 .worker
                 .as_ref()
-                .is_some_and(AndroidWorker::has_active_briefing_poll);
+                .is_some_and(AndroidWorker::has_due_briefing_poll);
             let poll_briefing =
                 if has_briefing && now_secs - slot.last_briefing_poll_secs >= POLL_INTERVAL_SECS {
                     slot.last_briefing_poll_secs = now_secs;
@@ -300,12 +307,19 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
             let offline_in = slot.worker.as_ref().and_then(|w| {
                 let _ = w.check_offline_retry_due();
                 let _ = w.check_post_link_poll_due();
-                match (w.next_offline_retry_in(), w.next_post_link_poll_in()) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                }
+                let briefing_backoff = if has_briefing {
+                    None
+                } else {
+                    w.next_briefing_poll_in()
+                };
+                [
+                    w.next_offline_retry_in(),
+                    w.next_post_link_poll_in(),
+                    briefing_backoff,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
             });
 
             (dt, poll_chat, poll_briefing, has_briefing, offline_in)
@@ -426,35 +440,22 @@ pub fn on_activity_resumed(notifications_enabled: bool, device_id: Option<String
     }
 }
 
-/// Called via JNI (`GmBridge.nativeOnAttachmentPicked`) after the user picks a file in Android's
-/// `ACTION_OPEN_DOCUMENT` picker.
-pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u8>) {
-    let upload_id = gm_chat::state::generate_page_token();
+/// Stages a picked attachment onto `state.chat` and dispatches `WorkerMsg::UploadAttachment`
+/// using the exact `active_chat_id` observed on the UI thread at staging time.
+fn stage_attachment_and_dispatch(
+    state: &mut GoodMorningAppState,
+    upload_id: String,
+    filename: String,
+    mime: Option<String>,
+    bytes: Vec<u8>,
+    worker_tx: &std::sync::mpsc::Sender<WorkerMsg>,
+) {
     let size = bytes.len() as u64;
-    let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
-    let Some(handle) = slot.handle.clone() else {
-        return;
-    };
-    let Some(worker) = slot.worker.as_ref() else {
-        return;
-    };
-    let name_ui = filename.clone();
-    let uid_ui = upload_id.clone();
-    let mime_ui = mime.clone();
-    let origin_chat_slot = std::sync::Arc::new(Mutex::new(None::<String>));
-    let origin_capture = origin_chat_slot.clone();
-
-    handle.update_if(move |s, _| {
-        *origin_capture.lock().unwrap_or_else(|p| p.into_inner()) = s.chat.active_chat_id.clone();
-        s.chat.stage_upload(uid_ui, name_ui, size, mime_ui, None);
-        true
-    });
-
-    let origin_chat_id = origin_chat_slot
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    worker.send(WorkerMsg::UploadAttachment {
+    let origin_chat_id = state.chat.active_chat_id.clone();
+    state
+        .chat
+        .stage_upload(upload_id.clone(), filename.clone(), size, mime, None);
+    let _ = worker_tx.send(WorkerMsg::UploadAttachment {
         origin_chat_id,
         upload_id,
         filename,
@@ -462,15 +463,88 @@ pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u
     });
 }
 
+/// Called via JNI (`GmBridge.nativeOnAttachmentPicked`) after the user picks a file in Android's
+/// `ACTION_OPEN_DOCUMENT` picker.
+pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u8>) {
+    let upload_id = gm_chat::state::generate_page_token();
+    let (handle, worker_tx) = {
+        let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(handle) = slot.handle.clone() else {
+            return;
+        };
+        let Some(worker) = slot.worker.as_ref() else {
+            return;
+        };
+        (handle, worker.sender())
+    };
+    let mut pending = Some((upload_id, filename, mime, bytes));
+
+    handle.update_if(move |s, _| {
+        let Some((upload_id, filename, mime, bytes)) = pending.take() else {
+            return false;
+        };
+        stage_attachment_and_dispatch(s, upload_id, filename, mime, bytes, &worker_tx);
+        true
+    });
+}
+
+/// Surfaces an attachment read/size error in the chat error banner without mutating any
+/// concurrent in-flight message send (`sending` / `in_flight_send_chat`).
+fn apply_attachment_failure(
+    state: &mut GoodMorningAppState,
+    filename: &str,
+    error_code: Option<&str>,
+) {
+    let msg = match error_code {
+        Some("too_large") => gm_app::tr_or(
+            state.locale,
+            "Files must be 50 MB or smaller.",
+            "文件大小不能超过 50 MB。",
+        ),
+        _ if !filename.trim().is_empty() => match state.locale {
+            Locale::ZhCn => format!("没能读取“{}”。请重新添加一次。", filename.trim()),
+            Locale::En => format!(
+                "Couldn't read \"{}\". Try attaching it again.",
+                filename.trim()
+            ),
+        },
+        _ => gm_app::tr_or(
+            state.locale,
+            "Could not read the selected file. Try again.",
+            "无法读取所选文件，请再试一次。",
+        ),
+    };
+    state.chat.error_banner = Some(msg);
+}
+
+/// Called via JNI (`GmBridge.nativeOnAttachmentFailed`) when Android rejects or cannot read a
+/// picked attachment (e.g. `too_large` or `unreadable`).
+pub fn on_attachment_failed(filename: String, error_code: Option<String>) {
+    let handle = {
+        let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(handle) = slot.handle.clone() else {
+            return;
+        };
+        handle
+    };
+    handle.update_if(move |s, _| {
+        apply_attachment_failure(s, &filename, error_code.as_deref());
+        true
+    });
+}
+
 /// Called via JNI (`GmBridge.nativeOnAvatarPicked`) after the user picks an avatar image in
 /// Android's `ACTION_OPEN_DOCUMENT` picker.
 pub fn on_avatar_picked(variant_raw: String, bytes: Vec<u8>, error_code: Option<String>) {
-    let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
-    let Some(handle) = slot.handle.clone() else {
-        return;
-    };
-    let Some(worker) = slot.worker.as_ref() else {
-        return;
+    let (handle, worker_tx) = {
+        let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(handle) = slot.handle.clone() else {
+            return;
+        };
+        let Some(worker) = slot.worker.as_ref() else {
+            return;
+        };
+        (handle, worker.sender())
     };
     let Some(variant) = gm_core::secondary::AvatarUploadVariant::from_str_code(&variant_raw) else {
         return;
@@ -522,7 +596,7 @@ pub fn on_avatar_picked(variant_raw: String, bytes: Vec<u8>, error_code: Option<
         s.mark_avatar_uploading();
         true
     });
-    worker.send(WorkerMsg::UploadAvatar { variant, bytes });
+    let _ = worker_tx.send(WorkerMsg::UploadAvatar { variant, bytes });
 }
 
 /// Builds the Android [`AppSpec`] with bundled WOFF2 fonts, safe-area wrapper, Back key handler,
@@ -722,6 +796,70 @@ mod tests {
         assert!(
             !light_system_bars_for_state(&state),
             "Evening Night theme should use white status-bar icons (light=false)"
+        );
+    }
+
+    #[test]
+    fn stage_attachment_captures_active_chat_id_atomically_for_worker() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let chat_id = "b".repeat(32);
+        state.chat.select_chat(&chat_id);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        stage_attachment_and_dispatch(
+            &mut state,
+            "upload-1".to_string(),
+            "photo.png".to_string(),
+            Some("image/png".to_string()),
+            vec![1, 2, 3, 4],
+            &tx,
+        );
+
+        let msg = rx
+            .try_recv()
+            .expect("UploadAttachment must be dispatched from UI closure");
+        match msg {
+            WorkerMsg::UploadAttachment {
+                origin_chat_id,
+                upload_id,
+                filename,
+                bytes,
+            } => {
+                assert_eq!(origin_chat_id.as_deref(), Some(chat_id.as_str()));
+                assert_eq!(upload_id, "upload-1");
+                assert_eq!(filename, "photo.png");
+                assert_eq!(bytes, vec![1, 2, 3, 4]);
+            }
+            other => panic!("unexpected WorkerMsg: {other:?}"),
+        }
+        assert!(
+            state
+                .chat
+                .pending_attachments
+                .iter()
+                .any(|a| a.id == "upload-1"),
+            "attachment must be staged on chat state"
+        );
+    }
+
+    #[test]
+    fn attachment_failure_sets_error_banner_without_unlocking_inflight_send() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let chat_id = "c".repeat(32);
+        state.chat.select_chat(&chat_id);
+        state.chat.sending = true;
+
+        apply_attachment_failure(&mut state, "video.mp4", Some("too_large"));
+
+        assert_eq!(
+            state.chat.error_banner.as_deref(),
+            Some("Files must be 50 MB or smaller.")
+        );
+        assert!(
+            state.chat.sending,
+            "attachment error must not clear concurrent sending flag"
         );
     }
 }

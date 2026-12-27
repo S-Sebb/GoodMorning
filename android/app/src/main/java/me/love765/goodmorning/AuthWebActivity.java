@@ -10,8 +10,6 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-import java.util.Locale;
-
 /**
  * Dedicated same-origin WebView strictly limited to `/login` and `/password` authentication flows.
  *
@@ -33,12 +31,15 @@ public class AuthWebActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        String rawServer = getIntent().getStringExtra(EXTRA_SERVER_URL);
-        if (rawServer == null || rawServer.trim().isEmpty()) {
-            rawServer = Server.get(this);
+        Intent intent = getIntent();
+        String rawServer = intent == null ? null : intent.getStringExtra(EXTRA_SERVER_URL);
+        serverOrigin = resolveAllowedOrigin(rawServer, Server.get(this), BuildConfig.DEBUG);
+        if (serverOrigin == null) {
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
         }
-        serverOrigin = trimTrailingSlash(rawServer == null ? Server.DEFAULT : rawServer.trim());
-        String requested = getIntent().getStringExtra(EXTRA_AUTH_PATH);
+        String requested = intent.getStringExtra(EXTRA_AUTH_PATH);
         initialPath = "/password".equals(requested) || "/change-password".equals(requested)
                 ? "/password"
                 : "/login";
@@ -130,6 +131,37 @@ public class AuthWebActivity extends Activity {
         return "/login".equals(path) || "/password".equals(path);
     }
 
+    /**
+     * Validates {@link #EXTRA_SERVER_URL} against {@link Server#origin(String)} and the saved
+     * server origin from {@link Server#get(android.content.Context)}, allowing loopback origins
+     * only in debug builds. Returns {@code null} when missing, invalid, or mismatched.
+     */
+    static String resolveAllowedOrigin(String extraServerUrl, String savedServerUrl, boolean isDebug) {
+        if (extraServerUrl == null || extraServerUrl.trim().isEmpty()) {
+            return null;
+        }
+        if (isDebug) {
+            String loopback = WebActivity.normalizeLoopbackOrigin(extraServerUrl);
+            if (loopback != null) {
+                return loopback;
+            }
+        } else if (WebActivity.isLoopbackOrigin(extraServerUrl)) {
+            return null;
+        }
+        if (savedServerUrl == null || savedServerUrl.trim().isEmpty()) {
+            return null;
+        }
+        String requestedOrigin = Server.origin(extraServerUrl);
+        String savedOrigin = Server.origin(savedServerUrl);
+        if (requestedOrigin == null || savedOrigin == null || !requestedOrigin.equals(savedOrigin)) {
+            return null;
+        }
+        if (!isDebug && WebActivity.isLoopbackOrigin(requestedOrigin)) {
+            return null;
+        }
+        return requestedOrigin;
+    }
+
     private static boolean isSameOrigin(Uri uri, String origin) {
         if (uri == null || origin == null) return false;
         Uri base = Uri.parse(origin);
@@ -137,12 +169,6 @@ public class AuthWebActivity extends Activity {
                 && base.getScheme().equalsIgnoreCase(uri.getScheme())
                 && base.getAuthority() != null
                 && base.getAuthority().equalsIgnoreCase(uri.getAuthority());
-    }
-
-    private static String trimTrailingSlash(String origin) {
-        int end = origin.length();
-        while (end > 0 && origin.charAt(end - 1) == '/') end--;
-        return origin.substring(0, end).toLowerCase(Locale.ROOT);
     }
 
     @Override

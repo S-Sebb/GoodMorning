@@ -44,6 +44,7 @@ use crate::transport::{AndroidHttpTransport, block_on_immediate};
 use crate::widgets::{notify_chat_departed, refresh_widgets_via_sync};
 
 const OFFLINE_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
+const BRIEFING_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 
 /// Messages sent from Rune's UI thread / JNI hooks to the background HTTP worker thread.
 #[derive(Debug)]
@@ -86,10 +87,34 @@ enum ActiveBriefingPoll {
         kind: EditionKind,
         date: String,
         held: Option<Box<PreviewResponse>>,
+        consecutive_errors: u32,
+        next_poll_at: Option<Instant>,
     },
     Queued {
         date: String,
+        consecutive_errors: u32,
+        next_poll_at: Option<Instant>,
     },
+}
+
+impl ActiveBriefingPoll {
+    fn date(&self) -> &str {
+        match self {
+            Self::Preview { date, .. } | Self::Queued { date, .. } => date,
+        }
+    }
+
+    fn next_poll_at(&self) -> Option<Instant> {
+        match self {
+            Self::Preview { next_poll_at, .. } | Self::Queued { next_poll_at, .. } => *next_poll_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedAvatarSlot {
+    url: String,
+    bytes: Arc<[u8]>,
 }
 
 /// Shared worker metadata & in-flight polling gates readable from `android_poll` without blocking.
@@ -108,7 +133,7 @@ pub struct WorkerShared {
     post_link_poll_remaining: u8,
     post_link_initial_count: usize,
     next_link_poll_at: Option<Instant>,
-    last_custom_avatar_urls: (Option<String>, Option<String>, Option<String>),
+    custom_avatar_cache: [Option<CachedAvatarSlot>; 3],
 }
 
 /// Handle to the single background HTTP worker owned by the Android runtime.
@@ -167,6 +192,10 @@ impl AndroidWorker {
         let _ = self.tx.send(msg);
     }
 
+    pub fn sender(&self) -> Sender<WorkerMsg> {
+        self.tx.clone()
+    }
+
     pub fn base_url(&self) -> String {
         self.transport.base_url()
     }
@@ -197,9 +226,33 @@ impl AndroidWorker {
             .is_empty()
     }
 
+    /// Returns `true` when at least one active briefing poll is due now (not in error backoff).
+    pub fn has_due_briefing_poll(&self) -> bool {
+        let now = Instant::now();
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .briefing_polls
+            .values()
+            .any(|p| p.next_poll_at().is_none_or(|at| now >= at))
+    }
+
+    /// Returns the remaining duration until the earliest backed-off briefing poll becomes due.
+    pub fn next_briefing_poll_in(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .briefing_polls
+            .values()
+            .filter_map(|p| p.next_poll_at())
+            .map(|at| at.saturating_duration_since(now))
+            .min()
+    }
+
     /// Attempts to schedule ONE in-flight briefing preview/queue poll; returns `false` if busy.
     pub fn try_request_briefing_poll(&self) -> bool {
-        if !self.has_active_briefing_poll() {
+        if !self.has_due_briefing_poll() {
             return false;
         }
         if self
@@ -382,7 +435,7 @@ fn run_worker_loop(
                         s.briefing_polls.clear();
                         s.post_link_poll_remaining = 0;
                         s.next_link_poll_at = None;
-                        s.last_custom_avatar_urls = (None, None, None);
+                        s.custom_avatar_cache = Default::default();
                     }
                     let _ = handle_bootstrap(&mut client, &handle, &shared, None);
                 }
@@ -404,7 +457,7 @@ fn run_worker_loop(
                 client.transport().install_session_cookie(&session_cookie);
                 let route = {
                     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                    s.last_custom_avatar_urls = (None, None, None);
+                    s.custom_avatar_cache = Default::default();
                     s.post_link_poll_remaining = 0;
                     s.next_link_poll_at = None;
                     s.last_route.unwrap_or(AppRoute::Morning)
@@ -448,7 +501,7 @@ fn run_worker_loop(
                         report_global_error(&handle, err);
                         handle.update_if(move |s, _| {
                             s.chat.remove_pending_attachment(&upload_id);
-                            s.chat.on_send_failed(msg);
+                            s.chat.error_banner = Some(msg);
                             true
                         });
                     }
@@ -621,6 +674,8 @@ fn handle_bootstrap(
                             kind,
                             date,
                             held: None,
+                            consecutive_errors: 0,
+                            next_poll_at: None,
                         });
                 }
             }
@@ -649,6 +704,12 @@ fn handle_bootstrap(
                 {
                     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                     s.next_offline_retry_at = None;
+                    if matches!(
+                        err,
+                        ApiError::Unauthorized | ApiError::PasswordChangeRequired
+                    ) {
+                        s.briefing_polls.clear();
+                    }
                 }
                 report_global_error(handle, err);
             } else {
@@ -674,16 +735,16 @@ fn sync_custom_avatar_images(
             None
         }
     };
-    let urls = (
+    let desired = [
         custom.and_then(|c| sanitize(c.day.as_deref())),
         custom.and_then(|c| sanitize(c.night.as_deref())),
         custom.and_then(|c| sanitize(c.profile.as_deref())),
-    );
-    if urls.0.is_none() && urls.1.is_none() && urls.2.is_none() {
+    ];
+    if desired.iter().all(Option::is_none) {
         let had_prev = {
             let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-            let prev = s.last_custom_avatar_urls != (None, None, None);
-            s.last_custom_avatar_urls = (None, None, None);
+            let prev = s.custom_avatar_cache.iter().any(Option::is_some);
+            s.custom_avatar_cache = Default::default();
             prev
         };
         if had_prev {
@@ -695,22 +756,34 @@ fn sync_custom_avatar_images(
         return;
     }
 
-    {
+    let prev_cache = {
         let s = shared.lock().unwrap_or_else(|p| p.into_inner());
-        if s.last_custom_avatar_urls == urls {
+        if (0..3).all(|i| {
+            desired[i].as_deref() == s.custom_avatar_cache[i].as_ref().map(|c| c.url.as_str())
+        }) {
             return;
         }
-    }
+        s.custom_avatar_cache.clone()
+    };
 
-    let mut unique: Vec<String> = Vec::new();
-    for u in [&urls.0, &urls.1, &urls.2].into_iter().flatten() {
-        if !unique.iter().any(|x| x == u) {
-            unique.push(u.clone());
+    // Only fetch URLs that are missing or changed compared to the per-slot cache.
+    let mut to_fetch: Vec<String> = Vec::new();
+    for (i, want) in desired.iter().enumerate() {
+        let Some(url) = want.as_ref() else {
+            continue;
+        };
+        let already_have = prev_cache[i].as_ref().is_some_and(|c| c.url == *url)
+            || prev_cache
+                .iter()
+                .flatten()
+                .any(|c| c.url == *url);
+        if !already_have && !to_fetch.iter().any(|x| x == url) {
+            to_fetch.push(url.clone());
         }
     }
 
     let mut fetched: HashMap<String, Arc<[u8]>> = HashMap::new();
-    for url in unique {
+    for url in to_fetch {
         match client.transport().fetch_bytes(&url) {
             Ok(bytes) if !bytes.is_empty() => {
                 fetched.insert(url, Arc::from(bytes));
@@ -722,32 +795,69 @@ fn sync_custom_avatar_images(
         }
     }
 
-    if fetched.is_empty() {
+    let mut next_cache: [Option<CachedAvatarSlot>; 3] = Default::default();
+    let mut changed = false;
+    for i in 0..3 {
+        next_cache[i] = match desired[i].as_ref() {
+            None => {
+                if prev_cache[i].is_some() {
+                    changed = true;
+                }
+                None
+            }
+            Some(url) => {
+                if let Some(bytes) = fetched.get(url) {
+                    changed = true;
+                    Some(CachedAvatarSlot {
+                        url: url.clone(),
+                        bytes: bytes.clone(),
+                    })
+                } else if let Some(existing) = prev_cache[i].as_ref().filter(|c| c.url == *url) {
+                    Some(existing.clone())
+                } else if let Some(reused) =
+                    prev_cache.iter().flatten().find(|c| c.url == *url)
+                {
+                    changed = true;
+                    Some(reused.clone())
+                } else {
+                    // Transient failure for this slot: retain any previously loaded slot image
+                    // so we never blank it, while keeping its old URL so the next sync retries.
+                    prev_cache[i].clone()
+                }
+            }
+        };
+    }
+
+    if !changed {
         return;
     }
 
     {
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-        s.last_custom_avatar_urls = urls.clone();
+        s.custom_avatar_cache = next_cache.clone();
     }
 
+    let cached_urls = (
+        next_cache[0].as_ref().map(|c| c.url.clone()),
+        next_cache[1].as_ref().map(|c| c.url.clone()),
+        next_cache[2].as_ref().map(|c| c.url.clone()),
+    );
     handle.update_if(move |s, _| {
         let (day_img, night_img, profile_img) = {
             let Some(reg) = s.assets.as_ref() else {
                 return false;
             };
-            let decode = |url: &Option<String>, pt: f32| -> Option<rune::Image> {
-                let u = url.as_ref()?;
-                let bytes = fetched.get(u)?.clone();
+            let decode = |slot: &Option<CachedAvatarSlot>, pt: f32| -> Option<rune::Image> {
+                let bytes = slot.as_ref()?.bytes.clone();
                 Some(reg.cache.load_scaled(bytes, pt, 2.0))
             };
             (
-                decode(&urls.0, 256.0),
-                decode(&urls.1, 256.0),
-                decode(&urls.2, 128.0),
+                decode(&next_cache[0], 256.0),
+                decode(&next_cache[1], 256.0),
+                decode(&next_cache[2], 128.0),
             )
         };
-        s.set_custom_avatar_images(day_img, night_img, profile_img, urls);
+        s.set_custom_avatar_images(day_img, night_img, profile_img, cached_urls);
         true
     });
 }
@@ -809,6 +919,8 @@ fn fetch_edition(
                         kind,
                         date: ed.date.clone(),
                         held: None,
+                        consecutive_errors: 0,
+                        next_poll_at: None,
                     },
                 );
             } else if !ed.missing {
@@ -848,16 +960,75 @@ fn fetch_edition(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BriefingPollErrorAction {
+    ClearedAll,
+    FetchEdition { date: String },
+    BackedOff(Duration),
+}
+
+fn record_briefing_poll_error(
+    shared: &Arc<Mutex<WorkerShared>>,
+    kind: EditionKind,
+    err: &ApiError,
+) -> BriefingPollErrorAction {
+    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if matches!(
+        err,
+        ApiError::Unauthorized | ApiError::PasswordChangeRequired
+    ) {
+        s.briefing_polls.clear();
+        return BriefingPollErrorAction::ClearedAll;
+    }
+    if matches!(
+        err,
+        ApiError::HttpStatus {
+            status: 404 | 410,
+            ..
+        }
+    ) {
+        let date = s
+            .briefing_polls
+            .remove(&kind)
+            .map(|p| p.date().to_string())
+            .unwrap_or_default();
+        return BriefingPollErrorAction::FetchEdition { date };
+    }
+    let delay = match s.briefing_polls.get_mut(&kind) {
+        Some(ActiveBriefingPoll::Preview {
+            consecutive_errors,
+            next_poll_at,
+            ..
+        })
+        | Some(ActiveBriefingPoll::Queued {
+            consecutive_errors,
+            next_poll_at,
+            ..
+        }) => {
+            let idx = (*consecutive_errors as usize).min(BRIEFING_POLL_BACKOFF_SECS.len() - 1);
+            let secs = BRIEFING_POLL_BACKOFF_SECS[idx];
+            *consecutive_errors = consecutive_errors.saturating_add(1);
+            let d = Duration::from_secs(secs);
+            *next_poll_at = Some(Instant::now() + d);
+            d
+        }
+        None => Duration::from_secs(BRIEFING_POLL_BACKOFF_SECS[0]),
+    };
+    BriefingPollErrorAction::BackedOff(delay)
+}
+
 fn poll_active_briefings(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
 ) {
+    let now = Instant::now();
     let snapshot: Vec<(EditionKind, ActiveBriefingPoll)> = shared
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .briefing_polls
         .iter()
+        .filter(|(_, v)| v.next_poll_at().is_none_or(|at| now >= at))
         .map(|(k, v)| (*k, v.clone()))
         .collect();
 
@@ -878,6 +1049,8 @@ fn poll_active_briefings(
                                 kind: cur_kind,
                                 date: cur_date,
                                 held: cur_held,
+                                consecutive_errors,
+                                next_poll_at,
                             }) = s.briefing_polls.get_mut(&kind)
                             else {
                                 continue;
@@ -885,6 +1058,8 @@ fn poll_active_briefings(
                             if *cur_id != job_id || *cur_kind != update.kind || *cur_date != date {
                                 continue;
                             }
+                            *consecutive_errors = 0;
+                            *next_poll_at = None;
                             if let Some(existing) = cur_held.as_deref_mut() {
                                 existing.apply_preview_update(update);
                             } else {
@@ -908,70 +1083,135 @@ fn poll_active_briefings(
                         }
                     }
                     Err(err) => {
+                        let action = record_briefing_poll_error(shared, kind, &err);
                         report_global_error(handle, err);
+                        if let BriefingPollErrorAction::FetchEdition { date } = action {
+                            let refresh_date = (!date.is_empty()).then_some(date);
+                            fetch_edition(client, handle, shared, refresh_date, kind);
+                        }
                     }
                 }
             }
             ActiveBriefingPoll::Queued { date, .. } => {
-                if let Ok(q) = block_on_immediate(client.get_queue()) {
-                    let queued_match = q
-                        .queue
-                        .iter()
-                        .find(|item| item.edition == Some(kind))
-                        .cloned();
-                    let depth = q.depth;
-                    handle.update_if(move |s, _| {
-                        s.apply_queue(q);
-                        true
-                    });
-                    if let Some(item) = queued_match {
-                        let pos = item.position;
-                        let d_clone = date.clone();
+                let mut tick_error: Option<ApiError> = None;
+                match block_on_immediate(client.get_queue()) {
+                    Ok(q) => {
+                        let queued_match = q
+                            .queue
+                            .iter()
+                            .find(|item| item.edition == Some(kind))
+                            .cloned();
+                        let depth = q.depth;
                         handle.update_if(move |s, _| {
-                            let target = match kind {
-                                EditionKind::Gm => &mut s.morning,
-                                EditionKind::Gn => &mut s.evening,
-                            };
-                            target.set_source(BriefingSource::WaitingRoom {
-                                kind,
-                                date: d_clone,
-                                job: None,
-                                queued_position: Some(pos),
-                                queued_depth: Some(depth),
-                                can_generate: false,
-                            });
+                            s.apply_queue(q);
                             true
                         });
+                        if let Some(item) = queued_match {
+                            let pos = item.position;
+                            let d_clone = date.clone();
+                            handle.update_if(move |s, _| {
+                                let target = match kind {
+                                    EditionKind::Gm => &mut s.morning,
+                                    EditionKind::Gn => &mut s.evening,
+                                };
+                                target.set_source(BriefingSource::WaitingRoom {
+                                    kind,
+                                    date: d_clone,
+                                    job: None,
+                                    queued_position: Some(pos),
+                                    queued_depth: Some(depth),
+                                    can_generate: false,
+                                });
+                                true
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        if matches!(
+                            err,
+                            ApiError::Unauthorized
+                                | ApiError::PasswordChangeRequired
+                                | ApiError::HttpStatus {
+                                    status: 404 | 410,
+                                    ..
+                                }
+                        ) {
+                            let action = record_briefing_poll_error(shared, kind, &err);
+                            report_global_error(handle, err);
+                            if let BriefingPollErrorAction::FetchEdition { date } = action {
+                                let refresh_date = (!date.is_empty()).then_some(date);
+                                fetch_edition(client, handle, shared, refresh_date, kind);
+                            }
+                            continue;
+                        }
+                        tick_error = Some(err);
                     }
                 }
                 // Check edition endpoint to see if a job started or the edition is now ready.
-                if let Ok(ed) = block_on_immediate(client.edition(&date, kind)) {
-                    if let Some(job_id) = ed.job.as_deref().filter(|id| !id.is_empty())
-                        && ed
-                            .status
-                            .as_ref()
-                            .map_or(!is_terminal_job_state(&ed.state), |st| {
-                                !is_terminal_job_state(&st.state)
-                            })
-                    {
-                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        s.briefing_polls.insert(
-                            kind,
-                            ActiveBriefingPoll::Preview {
-                                job_id: job_id.to_string(),
+                match block_on_immediate(client.edition(&date, kind)) {
+                    Ok(ed) => {
+                        if let Some(job_id) = ed.job.as_deref().filter(|id| !id.is_empty())
+                            && ed
+                                .status
+                                .as_ref()
+                                .map_or(!is_terminal_job_state(&ed.state), |st| {
+                                    !is_terminal_job_state(&st.state)
+                                })
+                        {
+                            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            s.briefing_polls.insert(
                                 kind,
-                                date: ed.date.clone(),
-                                held: None,
-                            },
-                        );
-                    } else if !ed.missing {
-                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        s.briefing_polls.remove(&kind);
-                        handle.update_if(move |s, _| {
-                            s.apply_edition(ed);
-                            true
-                        });
-                        refresh_widgets_via_sync();
+                                ActiveBriefingPoll::Preview {
+                                    job_id: job_id.to_string(),
+                                    kind,
+                                    date: ed.date.clone(),
+                                    held: None,
+                                    consecutive_errors: 0,
+                                    next_poll_at: None,
+                                },
+                            );
+                        } else if !ed.missing {
+                            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            s.briefing_polls.remove(&kind);
+                            handle.update_if(move |s, _| {
+                                s.apply_edition(ed);
+                                true
+                            });
+                            refresh_widgets_via_sync();
+                        } else if let Some(err) = tick_error {
+                            let _ = record_briefing_poll_error(shared, kind, &err);
+                            report_global_error(handle, err);
+                        } else {
+                            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                            if let Some(ActiveBriefingPoll::Queued {
+                                consecutive_errors,
+                                next_poll_at,
+                                ..
+                            }) = s.briefing_polls.get_mut(&kind)
+                            {
+                                *consecutive_errors = 0;
+                                *next_poll_at = None;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let action = record_briefing_poll_error(shared, kind, &err);
+                        report_global_error(handle, err);
+                        if let BriefingPollErrorAction::FetchEdition { date } = action {
+                            handle.update_if(move |s, _| {
+                                let target = match kind {
+                                    EditionKind::Gm => &mut s.morning,
+                                    EditionKind::Gn => &mut s.evening,
+                                };
+                                target.set_source(BriefingSource::Error {
+                                    kind,
+                                    date: (!date.is_empty()).then_some(date),
+                                    message: msg,
+                                });
+                                true
+                            });
+                        }
                     }
                 }
             }
@@ -1237,6 +1477,8 @@ fn dispatch_command(
                                     kind,
                                     date: date.clone(),
                                     held: Some(Box::new(resp.clone())),
+                                    consecutive_errors: 0,
+                                    next_poll_at: None,
                                 },
                             );
                         }
@@ -1443,7 +1685,7 @@ fn dispatch_command(
                         s.active_chat_id = None;
                         s.post_link_poll_remaining = 0;
                         s.next_link_poll_at = None;
-                        s.last_custom_avatar_urls = (None, None, None);
+                        s.custom_avatar_cache = Default::default();
                     }
                     handle.update_if(|s, _| {
                         s.apply_api_error(&ApiError::Unauthorized);
@@ -1754,6 +1996,8 @@ fn start_briefing_tracking(
                     kind,
                     date: date.clone(),
                     held: None,
+                    consecutive_errors: 0,
+                    next_poll_at: None,
                 },
             );
         }
@@ -1781,8 +2025,14 @@ fn start_briefing_tracking(
     } else if queued {
         {
             let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-            s.briefing_polls
-                .insert(kind, ActiveBriefingPoll::Queued { date: date.clone() });
+            s.briefing_polls.insert(
+                kind,
+                ActiveBriefingPoll::Queued {
+                    date: date.clone(),
+                    consecutive_errors: 0,
+                    next_poll_at: None,
+                },
+            );
         }
         handle.update_if(move |s, _| {
             let target = match kind {
@@ -2196,5 +2446,263 @@ mod tests {
         let cmds = state.drain_commands();
         assert!(cmds.contains(&AppCommand::FetchQueue));
         assert!(cmds.contains(&AppCommand::Navigate(AppRoute::Schedule)));
+    }
+
+    #[test]
+    fn briefing_poll_backs_off_transient_errors_and_clears_terminal_errors() {
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        {
+            let mut s = shared.lock().unwrap();
+            s.briefing_polls.insert(
+                EditionKind::Gm,
+                ActiveBriefingPoll::Preview {
+                    job_id: "job-gm".to_string(),
+                    kind: EditionKind::Gm,
+                    date: "2026-10-13".to_string(),
+                    held: None,
+                    consecutive_errors: 0,
+                    next_poll_at: None,
+                },
+            );
+            s.briefing_polls.insert(
+                EditionKind::Gn,
+                ActiveBriefingPoll::Queued {
+                    date: "2026-10-13".to_string(),
+                    consecutive_errors: 0,
+                    next_poll_at: None,
+                },
+            );
+        }
+
+        // 404 removes only the affected kind and asks caller to refresh the edition.
+        assert_eq!(
+            record_briefing_poll_error(
+                &shared,
+                EditionKind::Gm,
+                &ApiError::HttpStatus {
+                    status: 404,
+                    message: "Not found".to_string(),
+                }
+            ),
+            BriefingPollErrorAction::FetchEdition {
+                date: "2026-10-13".to_string(),
+            }
+        );
+        {
+            let s = shared.lock().unwrap();
+            assert!(!s.briefing_polls.contains_key(&EditionKind::Gm));
+            assert!(s.briefing_polls.contains_key(&EditionKind::Gn));
+        }
+
+        // Transient errors do NOT delete the poll; instead they apply capped exponential backoff.
+        for expected_secs in [3u64, 6, 12, 30, 30] {
+            assert_eq!(
+                record_briefing_poll_error(
+                    &shared,
+                    EditionKind::Gn,
+                    &ApiError::Network("timeout".to_string())
+                ),
+                BriefingPollErrorAction::BackedOff(Duration::from_secs(expected_secs))
+            );
+            let s = shared.lock().unwrap();
+            let poll = s
+                .briefing_polls
+                .get(&EditionKind::Gn)
+                .expect("transient outage must keep poll alive for auto-recovery");
+            assert!(poll.next_poll_at().is_some());
+        }
+
+        // 410 removes entry and requests edition refresh; Unauthorized clears all polls.
+        {
+            let mut s = shared.lock().unwrap();
+            s.briefing_polls.insert(
+                EditionKind::Gm,
+                ActiveBriefingPoll::Queued {
+                    date: "2026-10-14".to_string(),
+                    consecutive_errors: 0,
+                    next_poll_at: None,
+                },
+            );
+        }
+        assert_eq!(
+            record_briefing_poll_error(
+                &shared,
+                EditionKind::Gm,
+                &ApiError::HttpStatus {
+                    status: 410,
+                    message: "Gone".to_string(),
+                }
+            ),
+            BriefingPollErrorAction::FetchEdition {
+                date: "2026-10-14".to_string(),
+            }
+        );
+        assert_eq!(shared.lock().unwrap().briefing_polls.len(), 1);
+        assert_eq!(
+            record_briefing_poll_error(&shared, EditionKind::Gn, &ApiError::Unauthorized),
+            BriefingPollErrorAction::ClearedAll
+        );
+        assert!(shared.lock().unwrap().briefing_polls.is_empty());
+    }
+
+    #[test]
+    fn custom_avatar_slot_cache_retains_loaded_slots_and_404_preview_refreshes_edition() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+
+        let gone_job_id = "a".repeat(32);
+        let gone_job_path = format!("GET /api/jobs/{gone_job_id}/preview?format=json&after=-1 ");
+
+        let server = std::thread::spawn(move || {
+            let serve_one = |expected_path: &str, status: &str, body: &[u8]| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    req.contains(expected_path),
+                    "expected request for {expected_path}, got: {req}"
+                );
+                let hdr = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(hdr.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            };
+
+            // Sync 1: day succeeds, night fails transiently (503).
+            serve_one("GET /api/avatar/image/day.png ", "200 OK", b"PNGDAY");
+            serve_one(
+                "GET /api/avatar/image/night.png ",
+                "503 Service Unavailable",
+                b"err",
+            );
+            // Sync 2: ONLY missing night is fetched (day is retained from cache without re-fetching).
+            serve_one("GET /api/avatar/image/night.png ", "200 OK", b"PNGNIGHT");
+            // Sync 3: day URL changes to day_v2 and fails transiently -> old day + night remain retained.
+            serve_one(
+                "GET /api/avatar/image/day_v2.png ",
+                "503 Service Unavailable",
+                b"err",
+            );
+            // Preview 404 -> poll removed AND fetch_edition called once to refresh UI.
+            serve_one(&gone_job_path, "404 Not Found", br#"{"error":"Gone"}"#);
+            serve_one(
+                "GET /api/edition/2026-10-13/gm?format=json ",
+                "200 OK",
+                br#"{"date":"2026-10-13","kind":"gm","state":"complete","missing":false}"#,
+            );
+            // Bootstrap 401 -> clears active briefing_polls.
+            serve_one(
+                "GET /api/ui/bootstrap?page=gm ",
+                "401 Unauthorized",
+                br#"{"error":"Login required"}"#,
+            );
+        });
+
+        let app = rune::App::new(crate::build_android_spec());
+        let handle = app.handle();
+        let transport = AndroidHttpTransport::with_persist_hook(
+            &origin,
+            "UA".to_string(),
+            None,
+            None,
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let mut client = GoodMorningClient::new(transport);
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let avatars = vec![gm_core::chat::AvatarOption {
+            id: "custom".to_string(),
+            day: Some("/api/avatar/image/day.png".to_string()),
+            night: Some("/api/avatar/image/night.png".to_string()),
+            profile: None,
+            night_animated: None,
+            day_animated: None,
+        }];
+
+        // Sync 1: night failed -> only day cached.
+        sync_custom_avatar_images(&client, &handle, &shared, &avatars);
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!(
+                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                Some("/api/avatar/image/day.png")
+            );
+            assert!(s.custom_avatar_cache[1].is_none());
+        }
+
+        // Sync 2: fetches ONLY night; day is retained from cache.
+        sync_custom_avatar_images(&client, &handle, &shared, &avatars);
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!(
+                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                Some("/api/avatar/image/day.png")
+            );
+            assert_eq!(
+                s.custom_avatar_cache[1].as_ref().map(|c| c.url.as_str()),
+                Some("/api/avatar/image/night.png")
+            );
+        }
+
+        // Sync 2b: both cached -> zero HTTP calls.
+        sync_custom_avatar_images(&client, &handle, &shared, &avatars);
+
+        // Sync 3: day changes to day_v2 and fails transiently -> previously loaded day & night are NOT blanked.
+        let avatars_v2 = vec![gm_core::chat::AvatarOption {
+            id: "custom".to_string(),
+            day: Some("/api/avatar/image/day_v2.png".to_string()),
+            night: Some("/api/avatar/image/night.png".to_string()),
+            profile: None,
+            night_animated: None,
+            day_animated: None,
+        }];
+        sync_custom_avatar_images(&client, &handle, &shared, &avatars_v2);
+        {
+            let s = shared.lock().unwrap();
+            assert_eq!(
+                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                Some("/api/avatar/image/day.png")
+            );
+            assert_eq!(
+                s.custom_avatar_cache[1].as_ref().map(|c| c.url.as_str()),
+                Some("/api/avatar/image/night.png")
+            );
+        }
+
+        // Preview 404 removes poll and triggers edition fetch.
+        shared.lock().unwrap().briefing_polls.insert(
+            EditionKind::Gm,
+            ActiveBriefingPoll::Preview {
+                job_id: gone_job_id,
+                kind: EditionKind::Gm,
+                date: "2026-10-13".to_string(),
+                held: None,
+                consecutive_errors: 0,
+                next_poll_at: None,
+            },
+        );
+        poll_active_briefings(&client, &handle, &shared);
+        assert!(shared.lock().unwrap().briefing_polls.is_empty());
+
+        // Seed active briefing poll, then bootstrap 401 -> must clear briefing_polls.
+        shared.lock().unwrap().briefing_polls.insert(
+            EditionKind::Gm,
+            ActiveBriefingPoll::Queued {
+                date: "2026-10-13".to_string(),
+                consecutive_errors: 0,
+                next_poll_at: None,
+            },
+        );
+        assert!(!handle_bootstrap(&mut client, &handle, &shared, Some("gm")));
+        assert!(shared.lock().unwrap().briefing_polls.is_empty());
+
+        server.join().unwrap();
     }
 }

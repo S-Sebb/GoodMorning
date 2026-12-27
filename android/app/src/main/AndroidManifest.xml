@@ -198,6 +198,10 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".UpdateInstallReceiver"
+            android:exported="false" />
+
         <service
             android:name=".UpdateJob"
             android:exported="false"

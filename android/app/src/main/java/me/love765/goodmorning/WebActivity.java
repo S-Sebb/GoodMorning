@@ -3,7 +3,9 @@ package me.love765.goodmorning;
 import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
@@ -13,12 +15,18 @@ import android.provider.OpenableColumns;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -300,23 +308,162 @@ public class WebActivity extends RuneActivity {
         }
     }
 
-    private void readAndDeliverAttachment(Uri uri) {
-        String name = queryDisplayName(uri);
-        String mime = getContentResolver().getType(uri);
-        try (InputStream in = getContentResolver().openInputStream(uri)) {
-            if (in == null) return;
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int total = 0;
-            for (int n; (n = in.read(buf)) != -1; ) {
-                total += n;
-                if (total > MAX_ATTACHMENT_BYTES) return;
-                out.write(buf, 0, n);
-            }
-            GmBridge.onAttachmentPicked(name, mime, out.toByteArray());
-        } catch (IOException | SecurityException ignored) {
-            // Best-effort attachment read.
+    static final class AttachmentTooLargeException extends IOException {
+        AttachmentTooLargeException() {
+            super("Attachment exceeds size limit");
         }
+    }
+
+    private void readAndDeliverAttachment(Uri uri) {
+        String name = "attachment";
+        try {
+            name = queryDisplayName(uri);
+            String mime = getContentResolver().getType(uri);
+            long knownSize = queryAttachmentSize(uri);
+            if (knownSize > MAX_ATTACHMENT_BYTES) {
+                reportAttachmentError(name, "too_large");
+                return;
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    reportAttachmentError(name, "unreadable");
+                    return;
+                }
+                byte[] data = readBoundedBytes(in, knownSize, MAX_ATTACHMENT_BYTES, getCacheDir());
+                GmBridge.onAttachmentPicked(name, mime, data);
+            }
+        } catch (AttachmentTooLargeException tooLarge) {
+            reportAttachmentError(name, "too_large");
+        } catch (IOException | RuntimeException | OutOfMemoryError error) {
+            reportAttachmentError(name, "unreadable");
+        }
+    }
+
+    private long queryAttachmentSize(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[] {OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                long size = cursor.getLong(0);
+                if (size >= 0) {
+                    return size;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to AssetFileDescriptor below.
+        }
+        try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null && afd.getLength() >= 0) {
+                return afd.getLength();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Size unknown; readBoundedBytes will enforce MAX_ATTACHMENT_BYTES while streaming.
+        }
+        return -1L;
+    }
+
+    /**
+     * Reads up to {@code maxBytes} from {@code in} without {@link ByteArrayOutputStream} doubling
+     * spikes. When {@code knownSize} is positive and within {@code maxBytes}, allocates an exact
+     * buffer once and returns it directly with zero extra copy when the stream matches. For
+     * unknown-size streams (or streams exceeding a smaller declared size), spools through a bounded
+     * temp file in {@code spoolDir} so peak Java heap stays at 1x the payload size.
+     */
+    static byte[] readBoundedBytes(InputStream in, long knownSize, int maxBytes, File spoolDir)
+            throws IOException {
+        if (knownSize > maxBytes) {
+            throw new AttachmentTooLargeException();
+        }
+        if (knownSize > 0) {
+            int expected = (int) knownSize;
+            byte[] exact = new byte[expected];
+            int offset = 0;
+            while (offset < expected) {
+                int n = in.read(exact, offset, expected - offset);
+                if (n == -1) {
+                    return Arrays.copyOf(exact, offset);
+                }
+                offset += n;
+            }
+            int extra = in.read();
+            if (extra == -1) {
+                return exact;
+            }
+            if (expected >= maxBytes) {
+                throw new AttachmentTooLargeException();
+            }
+            // Stream reported a smaller size than its actual contents; spool to temp file to avoid 2x heap.
+            return spoolBoundedToBytes(in, exact, extra, maxBytes, spoolDir);
+        }
+        int first = in.read();
+        if (first == -1) {
+            return new byte[0];
+        }
+        if (maxBytes <= 0) {
+            throw new AttachmentTooLargeException();
+        }
+        return spoolBoundedToBytes(in, null, first, maxBytes, spoolDir);
+    }
+
+    private static byte[] spoolBoundedToBytes(
+            InputStream in, byte[] prefix, int firstExtraByte, int maxBytes, File spoolDir)
+            throws IOException {
+        File temp = File.createTempFile("gm-attach-", ".tmp", spoolDir);
+        try {
+            int total = 0;
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                if (prefix != null && prefix.length > 0) {
+                    if (prefix.length > maxBytes) {
+                        throw new AttachmentTooLargeException();
+                    }
+                    out.write(prefix);
+                    total += prefix.length;
+                }
+                if (firstExtraByte >= 0) {
+                    if (total + 1 > maxBytes) {
+                        throw new AttachmentTooLargeException();
+                    }
+                    out.write(firstExtraByte);
+                    total += 1;
+                }
+                byte[] buf = new byte[64 * 1024];
+                for (int n; (n = in.read(buf)) != -1; ) {
+                    if (n > maxBytes - total) {
+                        throw new AttachmentTooLargeException();
+                    }
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+            }
+            // Release caller prefix reference before allocating the exact final buffer.
+            prefix = null;
+            byte[] result = new byte[total];
+            int offset = 0;
+            try (FileInputStream fis = new FileInputStream(temp)) {
+                while (offset < total) {
+                    int n = fis.read(result, offset, total - offset);
+                    if (n == -1) {
+                        return Arrays.copyOf(result, offset);
+                    }
+                    offset += n;
+                }
+            }
+            return result;
+        } finally {
+            // Always remove spooled attachment data from cacheDir.
+            temp.delete();
+        }
+    }
+
+    private void reportAttachmentError(String name, String errorCode) {
+        GmBridge.onAttachmentFailed(name, errorCode);
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            Context localized = Language.apply(this);
+            String msg = "too_large".equals(errorCode)
+                    ? localized.getString(R.string.ask_too_large)
+                    : localized.getString(R.string.ask_unreadable, name);
+            Toast.makeText(localized, msg, Toast.LENGTH_LONG).show();
+        });
     }
 
     private String queryDisplayName(Uri uri) {
@@ -380,21 +527,46 @@ public class WebActivity extends RuneActivity {
         return server + "/gm";
     }
 
-    /** True only for loopback/emulator origins (`127.0.0.1`, `localhost`, `10.0.2.2`). */
+    /** True only for loopback/emulator origins (`127.0.0.1`, `localhost`, `[::1]`, `10.0.2.2`). */
     static boolean isLoopbackOrigin(String raw) {
-        if (raw == null) return false;
+        return normalizeLoopbackOrigin(raw) != null;
+    }
+
+    /** Normalizes a loopback/emulator origin (`http(s)://127.0.0.1|localhost|[::1]|10.0.2.2[:port]`), or null. */
+    static String normalizeLoopbackOrigin(String raw) {
+        if (raw == null) return null;
         String trimmed = raw.trim();
-        if (trimmed.isEmpty()) return false;
-        Uri uri = Uri.parse(trimmed);
-        String scheme = uri.getScheme();
-        String host = uri.getHost();
-        if (scheme == null || host == null) return false;
-        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
-        if (uri.getUserInfo() != null) return false;
-        String lowerHost = host.toLowerCase(Locale.ROOT);
-        return "127.0.0.1".equals(lowerHost)
-                || "localhost".equals(lowerHost)
-                || "10.0.2.2".equals(lowerHost);
+        if (trimmed.isEmpty()) return null;
+        try {
+            URI uri = new URI(trimmed);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+            if (scheme == null || host == null) return null;
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return null;
+            if (uri.getRawUserInfo() != null
+                    || !path.replace("/", "").isEmpty()
+                    || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null) {
+                return null;
+            }
+            String lowerHost = host.toLowerCase(Locale.ROOT);
+            if (!"127.0.0.1".equals(lowerHost)
+                    && !"localhost".equals(lowerHost)
+                    && !"[::1]".equals(lowerHost)
+                    && !"::1".equals(lowerHost)
+                    && !"10.0.2.2".equals(lowerHost)) {
+                return null;
+            }
+            String lowerScheme = scheme.toLowerCase(Locale.ROOT);
+            int port = uri.getPort();
+            boolean defaultPort = ("http".equals(lowerScheme) && port == 80)
+                    || ("https".equals(lowerScheme) && port == 443);
+            String portPart = (port == -1 || defaultPort) ? "" : ":" + port;
+            return lowerScheme + "://" + lowerHost + portPart;
+        } catch (URISyntaxException error) {
+            return null;
+        }
     }
 
     private static String trimTrailingSlash(String origin) {

@@ -90,6 +90,15 @@ final class GmBridge {
         nativeOnAttachmentPicked(name, mime, bytes);
     }
 
+    static void onAttachmentFailed(String name, String errorCode) {
+        if (!loaded) return;
+        try {
+            nativeOnAttachmentFailed(name != null ? name : "", errorCode != null ? errorCode : "");
+        } catch (UnsatisfiedLinkError ignored) {
+            // Fallback toast is already shown by WebActivity.
+        }
+    }
+
     static void onAvatarPicked(String variant, byte[] bytes, String errorCode) {
         if (!loaded) return;
         nativeOnAvatarPicked(variant, bytes, errorCode != null ? errorCode : "");
@@ -113,6 +122,8 @@ final class GmBridge {
     private static native void nativeOnResumed(boolean notificationsEnabled, String deviceId);
 
     private static native void nativeOnAttachmentPicked(String name, String mime, byte[] bytes);
+
+    private static native void nativeOnAttachmentFailed(String name, String errorCode);
 
     private static native void nativeOnAvatarPicked(String variant, byte[] bytes, String errorCode);
 
