@@ -22,7 +22,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use rune::{
-    Align, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side, Tx,
+    Align, Color, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side, Tx,
     canvas_with, col, el, row, spacer, text,
 };
 
@@ -65,6 +65,8 @@ pub struct SectionRailItem {
     /// Relative bar length (any positive scale); lengths are clamped so short sections stay
     /// clickable.
     pub weight: f32,
+    /// Section color for the bar, number and preview; the theme accent when `None`.
+    pub tint: Option<Color>,
 }
 
 impl SectionRailItem {
@@ -79,6 +81,7 @@ impl SectionRailItem {
             excerpt: String::new(),
             icon: None,
             weight: 1.0,
+            tint: None,
         }
     }
 
@@ -100,6 +103,15 @@ impl SectionRailItem {
     pub fn weight(mut self, weight: f32) -> Self {
         self.weight = weight;
         self
+    }
+
+    pub fn tint(mut self, tint: Color) -> Self {
+        self.tint = Some(tint);
+        self
+    }
+
+    fn color(&self, t: &Theme) -> Color {
+        self.tint.map_or(t.accent, |tint| t.tint_ink(tint))
     }
 }
 
@@ -645,6 +657,7 @@ impl<'a> SectionScrollRail<'a> {
     ) -> El {
         let t = self.theme;
         let pixel = t.is_pixel();
+        let accent = item.color(t);
         let bar_h = (h - 2.0 * BAR_V_INSET).max(2.0);
         let bar = |suffix: &str| {
             let bar = el()
@@ -661,8 +674,8 @@ impl<'a> SectionScrollRail<'a> {
             }
         };
         let base = bar("bar").fill(t.control_idle());
-        let glow = bar("active").fill(t.accent.alpha(0.38));
-        let read = bar("read").fill(t.accent).live_h_frac(&live.progress);
+        let glow = bar("active").fill(accent.alpha(0.38));
+        let read = bar("read").fill(accent).live_h_frac(&live.progress);
         let number = el()
             .key(format!("{seg_key}-number"))
             .a11y_hidden()
@@ -671,7 +684,7 @@ impl<'a> SectionScrollRail<'a> {
             .child(
                 text(item.number_label.as_str())
                     .font(t.font_badge(self.locale))
-                    .color(t.accent),
+                    .color(accent),
             );
         let (glow, number) = if self.reduced_motion {
             (
@@ -736,6 +749,7 @@ impl<'a> SectionScrollRail<'a> {
     ) -> El {
         let t = self.theme;
         let l = self.locale;
+        let accent = item.color(t);
         let mut heading = row().w_full().items_center().gap(10.0);
         if let (Some(icon), Some(reg)) = (item.icon, self.assets) {
             heading = heading.child(assets::desk_icon_el(reg, icon, 26.0));
@@ -758,7 +772,7 @@ impl<'a> SectionScrollRail<'a> {
             copy = copy.child(
                 text(item.edition_eyebrow.as_str())
                     .font(font)
-                    .color(t.accent)
+                    .color(accent)
                     .truncate(),
             );
         }
@@ -772,7 +786,6 @@ impl<'a> SectionScrollRail<'a> {
             );
         }
         let wire = |w: f32| el().size(w, 2.0).fill(t.line_strong());
-        let accent = t.accent;
         let arrow = canvas_with(move |_, _| {
             Shape::new().stroke_svg(
                 "M 2 8 L 8 2 M 3.4 2 L 8 2 L 8 6.6",
@@ -797,7 +810,7 @@ impl<'a> SectionScrollRail<'a> {
             .child(
                 text(l.pick("Jump", "跳转"))
                     .font(t.font_button(l, true))
-                    .color(t.accent),
+                    .color(accent),
             )
             .child(arrow);
         let card = col()

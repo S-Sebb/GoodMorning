@@ -13,7 +13,7 @@ use std::rc::Rc;
 use rune::a11y::Action as A11yAction;
 use rune::{
     Color, Cursor, Drag, El, FocusGroupAxis, Image, ImageFilter, LineCap, Live, LiveRegion,
-    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, SurfaceFit, TextEdit, Tx,
+    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, ShapeGradient, SurfaceFit, TextEdit, Tx,
     canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
 };
 
@@ -1230,6 +1230,54 @@ impl<'a> Badge<'a> {
 // SurfaceCard & BentoCard
 // ---------------------------------------------------------------------------
 
+/// Stripe height of [`SurfaceCard::accent_tint`].
+const ACCENT_STRIPE_H: f32 = 4.0;
+/// How far down the card its header wash reaches.
+const ACCENT_WASH_H: f32 = 116.0;
+
+/// Paint layer of [`SurfaceCard::accent_tint`]. It draws the card's own corner curve instead of
+/// clipping the card, which would also cut off the card's shadow.
+fn card_accent_tint(t: &Theme, tint: Color) -> El {
+    let strength = if t.is_night { 0.13 } else { 0.15 };
+    let layer = if t.is_pixel() {
+        // Inside the notched outline; three flat steps instead of a gradient.
+        canvas_with(move |[w, h], _| {
+            let step = (ACCENT_WASH_H / 3.0).min(h / 3.0);
+            let mut s = Shape::with_capacity(4);
+            for (i, k) in [1.0, 0.6, 0.28].into_iter().enumerate() {
+                s = s.rect([0.0, step * i as f32, w, step], tint.alpha(strength * k));
+            }
+            s.rect([0.0, 0.0, w, ACCENT_STRIPE_H], tint)
+        })
+    } else {
+        let r = t.card_radius;
+        canvas_with(move |[w, h], _| {
+            // Where the corner arc crosses the stripe's lower edge.
+            let x = r - (r * r - (r - ACCENT_STRIPE_H).powi(2)).max(0.0).sqrt();
+            let wash_h = ACCENT_WASH_H.min(h);
+            Shape::with_capacity(2)
+                .rounded_rect_corners_gradient(
+                    [0.0, 0.0, w, wash_h],
+                    [r, r, 0.0, 0.0],
+                    ShapeGradient::vertical(tint.alpha(strength), tint.alpha(0.0)),
+                )
+                .fill_svg(
+                    &format!(
+                        "M{x} {ACCENT_STRIPE_H}A{r} {r} 0 0 1 {r} 0H{}A{r} {r} 0 0 1 {} {ACCENT_STRIPE_H}Z",
+                        w - r,
+                        w - x,
+                    ),
+                    tint,
+                )
+        })
+    };
+    let inset = Some(t.pixel_unit);
+    layer
+        .key("card-accent-tint")
+        .a11y_hidden()
+        .pin(inset, inset, inset, inset)
+}
+
 /// Base surface container automatically switching between Soft rounded card and Pixel notched
 /// 3D-beveled frame while preserving sibling identity across live Soft ↔ Pixel switches.
 pub struct SurfaceCard<'a> {
@@ -1241,6 +1289,7 @@ pub struct SurfaceCard<'a> {
     pub shadow: bool,
     pub stretch: bool,
     pub accent_bar: Option<Color>,
+    pub accent_tint: Option<Color>,
 }
 
 impl<'a> SurfaceCard<'a> {
@@ -1254,6 +1303,7 @@ impl<'a> SurfaceCard<'a> {
             shadow: true,
             stretch: false,
             accent_bar: None,
+            accent_tint: None,
         }
     }
 
@@ -1293,6 +1343,13 @@ impl<'a> SurfaceCard<'a> {
 
     pub fn accent_bar(mut self, color: Color) -> Self {
         self.accent_bar = Some(color);
+        self
+    }
+
+    /// Section color coding: a stripe along the card's top edge, following its corners, over a wash
+    /// of the same tint that fades out behind the header.
+    pub fn accent_tint(mut self, tint: Color) -> Self {
+        self.accent_tint = Some(tint);
         self
     }
 
@@ -1337,6 +1394,10 @@ impl<'a> SurfaceCard<'a> {
             ),
         };
 
+        if let Some(tint) = self.accent_tint {
+            card = card.child(card_accent_tint(t, tint));
+        }
+
         if let Some(bar_color) = self.accent_bar {
             let (left_inset, v_inset, bar_w, bar_r) = if t.is_pixel() {
                 (t.pixel_unit * 2.0, t.pixel_unit * 2.0, 4.0, 0.0)
@@ -1377,6 +1438,7 @@ pub struct BentoCard<'a> {
     pub eyebrow: Option<&'a str>,
     pub badge: Option<(&'a str, BadgeTone)>,
     pub accent_bar: Option<Color>,
+    pub accent_tint: Option<Color>,
     pub padding: f32,
     pub gap: f32,
     pub stretch: bool,
@@ -1392,6 +1454,7 @@ impl<'a> BentoCard<'a> {
             eyebrow: None,
             badge: None,
             accent_bar: None,
+            accent_tint: None,
             padding: 16.0,
             gap: 12.0,
             stretch: false,
@@ -1417,6 +1480,12 @@ impl<'a> BentoCard<'a> {
 
     pub fn accent_bar(mut self, color: Color) -> Self {
         self.accent_bar = Some(color);
+        self
+    }
+
+    /// See [`SurfaceCard::accent_tint`].
+    pub fn accent_tint(mut self, tint: Color) -> Self {
+        self.accent_tint = Some(tint);
         self
     }
 
@@ -1448,6 +1517,9 @@ impl<'a> BentoCard<'a> {
         }
         if let Some(bar) = self.accent_bar {
             sc = sc.accent_bar(bar);
+        }
+        if let Some(tint) = self.accent_tint {
+            sc = sc.accent_tint(tint);
         }
 
         let mut heading_col = col().gap(2.0).grow(1.0).min_w(0.0);
@@ -3257,119 +3329,13 @@ impl<'a> HeroSkyEmblem<'a> {
         };
 
         canvas_with(move |_, _| {
-            let mut s = Shape::with_capacity(28).view_box(200.0, 145.0);
-            if is_pixel {
-                if !is_night {
-                    // Stepped pixel sun + halo + pixel cloud + sparkle crosses
-                    s = s
-                        .rect([68.0, 36.0, 72.0, 72.0], rgb_hex(0xFFE3A0).alpha(0.32))
-                        .rect([78.0, 44.0, 52.0, 52.0], rgb_hex(0xF7CF7C))
-                        .rect([84.0, 38.0, 40.0, 64.0], rgb_hex(0xF7CF7C))
-                        .rect([72.0, 50.0, 64.0, 40.0], rgb_hex(0xF7CF7C))
-                        .rect([84.0, 44.0, 22.0, 14.0], rgb_hex(0xFFF4CF))
-                        // Stepped pixel cloud
-                        .rect([42.0, 96.0, 100.0, 18.0], rgb_hex(0xF6EAD9))
-                        .rect([48.0, 88.0, 84.0, 18.0], rgb_hex(0xFFFFFF))
-                        .rect([60.0, 78.0, 44.0, 18.0], rgb_hex(0xFFFFFF))
-                        .rect([100.0, 84.0, 26.0, 14.0], rgb_hex(0xFFFFFF))
-                        // Pixel sparkle crosses
-                        .rect([148.0, 22.0, 4.0, 14.0], warm_spark)
-                        .rect([143.0, 27.0, 14.0, 4.0], warm_spark)
-                        .rect([52.0, 36.0, 4.0, 10.0], warm_spark)
-                        .rect([49.0, 39.0, 10.0, 4.0], warm_spark)
-                        .rect([156.0, 56.0, 4.0, 4.0], warm_spark);
-                } else {
-                    // Solid connected stepped pixel crescent moon + twinkling golden pixel stars
-                    let moon_hi = rgb_hex(0xFFF6D6);
-                    let moon_mid = rgb_hex(0xF2DC9B);
-                    let moon_lo = rgb_hex(0xCBB57C);
-                    for (x, y, w, h, c) in [
-                        // Outer warm body (every adjacent row overlaps cleanly — zero loose bricks)
-                        (96.0, 26.0, 24.0, 6.0, moon_hi),
-                        (84.0, 32.0, 22.0, 6.0, moon_hi),
-                        (78.0, 38.0, 20.0, 6.0, moon_mid),
-                        (72.0, 44.0, 20.0, 8.0, moon_mid),
-                        (68.0, 52.0, 20.0, 16.0, moon_mid),
-                        (70.0, 68.0, 22.0, 12.0, moon_mid),
-                        (74.0, 80.0, 26.0, 8.0, moon_mid),
-                        (80.0, 88.0, 34.0, 8.0, moon_lo),
-                        (88.0, 96.0, 40.0, 8.0, moon_lo),
-                        (100.0, 104.0, 24.0, 6.0, moon_lo),
-                        // Smoothly connected lower-right crescent horn
-                        (118.0, 90.0, 16.0, 6.0, moon_mid),
-                        (124.0, 84.0, 12.0, 6.0, moon_hi),
-                        // Crisp sunlit rim along upper-left spine
-                        (78.0, 38.0, 8.0, 6.0, moon_hi),
-                        (72.0, 44.0, 8.0, 8.0, moon_hi),
-                        (68.0, 52.0, 6.0, 16.0, moon_hi),
-                        (70.0, 68.0, 6.0, 10.0, moon_hi),
-                    ] {
-                        s = s.rect([x, y, w, h], c);
-                    }
-                    s = s
-                        .rect([146.0, 22.0, 4.0, 14.0], warm_spark)
-                        .rect([141.0, 27.0, 14.0, 4.0], warm_spark)
-                        .rect([55.0, 33.0, 4.0, 10.0], warm_spark)
-                        .rect([52.0, 36.0, 10.0, 4.0], warm_spark)
-                        .rect([154.0, 56.0, 4.0, 4.0], warm_spark);
-                }
-            } else {
-                // Soft celestial arc matching `briefing_layout.py`
-                s = s.stroke_svg("M26 112a80 80 0 0 1 148 0", 1.2, LineCap::Round, arc_color);
-                if !is_night {
-                    // Multi-ring warm golden sun halo + orb + specular highlight
-                    for (r, alpha) in [(54.0_f32, 0.16_f32), (44.0, 0.24), (36.0, 0.30)] {
-                        s = s.rounded_rect(
-                            [104.0 - r, 72.0 - r, r * 2.0, r * 2.0],
-                            r,
-                            rgb_hex(0xFFE3A0).alpha(alpha),
-                        );
-                    }
-                    // Sun body (layered warm lower shadow + golden core + soft cream top highlight)
-                    s = s
-                        .rounded_rect([72.0, 40.0, 64.0, 64.0], 32.0, rgb_hex(0xEBA95C))
-                        .rounded_rect([73.0, 40.0, 62.0, 58.0], 30.0, rgb_hex(0xF7CF7C))
-                        .rounded_rect([80.0, 44.0, 44.0, 32.0], 18.0, rgb_hex(0xFFF4CF).alpha(0.68))
-                        // Fluffy cloud tucked over the lower half of the sun
-                        .fill_svg(
-                            "M40 112c0-9 7-15 16-15 3-10 12-16 22-16 10 0 18 6 21 14 3-2 6-3 9-3 9 0 16 7 17 15 7 1 12 5 12 5H40Z",
-                            rgb_hex(0xF6EAD9),
-                        )
-                        .fill_svg(
-                            "M42 109c0-8 6-14 15-14 3-9 11-15 21-15 9 0 17 5 20 13 3-2 6-3 9-3 8 0 15 6 16 14 6 1 10 4 10 5H42Z",
-                            rgb_hex(0xFFFFFF).alpha(0.92),
-                        )
-                        // Twinkling golden stars
-                        .stroke_svg(
-                            "M150 24v10m-5-5h10M54 38v6m-3-3h6",
-                            1.5,
-                            LineCap::Round,
-                            warm_spark,
-                        )
-                        .rounded_rect([154.5, 56.5, 3.0, 3.0], 1.5, warm_spark);
-                } else {
-                    // Subtle lunar glow + true cutout crescent moon SVG path + twinkling golden stars
-                    s = s
-                        .rounded_rect(
-                            [66.0, 22.0, 96.0, 96.0],
-                            48.0,
-                            rgb_hex(0xDDE6F7).alpha(0.08),
-                        )
-                        .fill_svg(
-                            "M111 26a44 44 0 1 0 43 60 37 37 0 0 1-43-60Z",
-                            rgb_hex(0xF0ECE0),
-                        )
-                        .stroke_svg(
-                            "M148 25v10m-5-5h10M57 35v6m-3-3h6",
-                            1.5,
-                            LineCap::Round,
-                            warm_spark,
-                        )
-                        .rounded_rect([152.5, 55.5, 3.0, 3.0], 1.5, warm_spark)
-                        .rounded_rect([68.0, 92.0, 2.5, 2.5], 1.25, warm_spark.alpha(0.75));
-                }
+            let s = Shape::with_capacity(48).view_box(200.0, 145.0);
+            match (is_pixel, is_night) {
+                (true, false) => pixel_sun(s, warm_spark),
+                (true, true) => pixel_moon(s, warm_spark),
+                (false, false) => soft_sun(s, arc_color, warm_spark),
+                (false, true) => soft_moon(s, arc_color, warm_spark),
             }
-            s
         })
         .key(if is_night {
             "gm-hero-emblem-night"
@@ -3381,12 +3347,251 @@ impl<'a> HeroSkyEmblem<'a> {
     }
 }
 
+// The emblems share one geometry in a 200 x 145 view box: body, halo and orbit are all centered on
+// (100, 70), and the larger stars sit on the orbit.
+
+/// Orbit of radius 62 around (100, 70), open at the bottom.
+const SKY_ORBIT: &str = "M43.8 96.2A62 62 0 1 1 156.2 96.2";
+
+fn centered_disc(s: Shape, r: f32, color: Color) -> Shape {
+    s.rounded_rect([100.0 - r, 70.0 - r, r * 2.0, r * 2.0], r, color)
+}
+
+/// Four-pointed twinkle star.
+fn twinkle(s: Shape, x: f32, y: f32, r: f32, color: Color) -> Shape {
+    let q = r * 0.16;
+    s.fill_svg(
+        &format!(
+            "M{x} {}Q{} {} {} {y}Q{} {} {x} {}Q{} {} {} {y}Q{} {} {x} {}Z",
+            y - r,
+            x + q,
+            y - q,
+            x + r,
+            x + q,
+            y + q,
+            y + r,
+            x - q,
+            y + q,
+            x - r,
+            x - q,
+            y - q,
+            y - r,
+        ),
+        color,
+    )
+}
+
+fn sky_stars(s: Shape, spark: Color) -> Shape {
+    let s = twinkle(s, 148.0, 30.6, 8.0, spark);
+    let s = twinkle(s, 51.0, 31.6, 5.5, spark);
+    let s = twinkle(s, 163.0, 60.0, 3.2, spark.alpha(0.85));
+    s.rounded_rect([32.0, 58.0, 2.6, 2.6], 1.3, spark.alpha(0.7))
+        .rounded_rect([132.0, 14.0, 2.4, 2.4], 1.2, spark.alpha(0.7))
+}
+
+fn soft_sun(s: Shape, arc: Color, spark: Color) -> Shape {
+    let mut s = s.stroke_svg(SKY_ORBIT, 1.2, LineCap::Round, arc);
+    for (r, alpha) in [(54.0, 0.16), (45.0, 0.24), (37.0, 0.30)] {
+        s = centered_disc(s, r, rgb_hex(0xFFE3A0).alpha(alpha));
+    }
+    s = s
+        .rounded_rect_gradient(
+            [68.0, 38.0, 64.0, 64.0],
+            32.0,
+            ShapeGradient::radial(
+                [90.0, 58.0],
+                48.0,
+                [
+                    (0.0, rgb_hex(0xFFF1C4)),
+                    (0.45, rgb_hex(0xF9D688)),
+                    (1.0, rgb_hex(0xEDAF5F)),
+                ],
+            ),
+        )
+        // Fluffy cloud tucked over the lower half of the sun
+        .fill_svg(
+            "M40 112c0-9 7-15 16-15 3-10 12-16 22-16 10 0 18 6 21 14 3-2 6-3 9-3 9 0 16 7 17 15 7 1 12 5 12 5H40Z",
+            rgb_hex(0xF6EAD9),
+        )
+        .fill_svg(
+            "M42 109c0-8 6-14 15-14 3-9 11-15 21-15 9 0 17 5 20 13 3-2 6-3 9-3 8 0 15 6 16 14 6 1 10 4 10 5H42Z",
+            rgb_hex(0xFFFFFF).alpha(0.92),
+        );
+    sky_stars(s, spark)
+}
+
+/// Crescent: the disc of radius 44 around (100, 70) minus one of radius 36 around (118, 57.4).
+/// Its horns reach past the disc's middle, so the lit shape spans the full disc width and height.
+fn soft_moon(s: Shape, arc: Color, spark: Color) -> Shape {
+    const CRESCENT: &str = "M100.4 26A44 44 0 1 0 141.5 84.7A36 36 0 1 1 100.4 26Z";
+    let mut s = s.stroke_svg(SKY_ORBIT, 1.2, LineCap::Round, arc);
+    let glow = rgb_hex(0xF3E6C8);
+    s = s.rounded_rect_gradient(
+        [32.0, 2.0, 136.0, 136.0],
+        68.0,
+        ShapeGradient::radial(
+            [100.0, 70.0],
+            68.0,
+            [
+                (0.0, glow.alpha(0.0)),
+                (0.62, glow.alpha(0.0)),
+                (0.64, glow.alpha(0.26)),
+                (0.80, glow.alpha(0.09)),
+                (1.0, glow.alpha(0.0)),
+            ],
+        ),
+    );
+    s = centered_disc(s, 53.0, glow.alpha(0.05));
+    // Earthshine keeps the whole disc faintly visible.
+    s = centered_disc(s, 44.0, rgb_hex(0x8C9CC8).alpha(0.20));
+    s = s.fill_svg_gradient(
+        CRESCENT,
+        ShapeGradient::linear(
+            [64.0, 95.0],
+            [118.0, 57.0],
+            [(0.0, rgb_hex(0xFFF8E6)), (1.0, rgb_hex(0xEFDDB6))],
+        ),
+    );
+    // Maria and craters. Each lies wholly between the limb and the terminator.
+    let mare = rgb_hex(0xC4A777);
+    s = s
+        .fill_svg(
+            "M66.5 77C68.5 72.6 75 72.4 79 75.4C83 78.2 84.6 84 81.4 87.4C78.2 90.8 71.4 89.6 68 86C65.6 83.4 65.2 80 66.5 77Z",
+            mare.alpha(0.42),
+        )
+        .fill_svg(
+            "M81 94.6C84.6 91.4 91 92.6 93 96.6C94.8 100.4 91.8 104.4 87.4 104.2C82.6 104 78 97.6 81 94.6Z",
+            mare.alpha(0.36),
+        );
+    for (x, y, r) in [
+        (69.5, 61.5, 5.0),
+        (79.5, 44.5, 3.4),
+        (105.5, 104.5, 4.0),
+        (121.5, 100.0, 2.6),
+        (75.0, 80.0, 2.4),
+    ] {
+        // A shaded bowl with its floor nudged toward the light leaves a crisp shadowed wall.
+        s = s
+            .rounded_rect([x - r, y - r, r * 2.0, r * 2.0], r, mare.alpha(0.62))
+            .rounded_rect(
+                [x - r * 0.95, y - r * 0.55, r * 1.5, r * 1.5],
+                r * 0.75,
+                rgb_hex(0xEBD9B2).alpha(0.85),
+            );
+    }
+    s = s
+        // Terminator: shade that hugs the inner curve and fades into the lit side.
+        .fill_svg_gradient(
+            CRESCENT,
+            ShapeGradient::radial(
+                [118.0, 57.4],
+                52.0,
+                [
+                    (0.0, rgb_hex(0x8E7448).alpha(0.55)),
+                    (0.69, rgb_hex(0x8E7448).alpha(0.55)),
+                    (0.80, rgb_hex(0x8E7448).alpha(0.20)),
+                    (1.0, rgb_hex(0x8E7448).alpha(0.0)),
+                ],
+            ),
+        )
+        // Luminous limb, tapering to nothing at both horns
+        .fill_svg(
+            "M100.4 26A44 44 0 1 0 141.5 84.7A43.4 43.4 0 1 1 100.4 26Z",
+            rgb_hex(0xFFFEF6),
+        );
+    sky_stars(s, spark)
+}
+
+fn pixel_sun(s: Shape, spark: Color) -> Shape {
+    // Stepped pixel sun + halo + pixel cloud
+    let s = s
+        .rect([64.0, 34.0, 72.0, 72.0], rgb_hex(0xFFE3A0).alpha(0.32))
+        .rect([74.0, 44.0, 52.0, 52.0], rgb_hex(0xF7CF7C))
+        .rect([80.0, 38.0, 40.0, 64.0], rgb_hex(0xF7CF7C))
+        .rect([68.0, 50.0, 64.0, 40.0], rgb_hex(0xF7CF7C))
+        .rect([80.0, 44.0, 22.0, 14.0], rgb_hex(0xFFF4CF))
+        .rect([42.0, 96.0, 100.0, 18.0], rgb_hex(0xF6EAD9))
+        .rect([48.0, 88.0, 84.0, 18.0], rgb_hex(0xFFFFFF))
+        .rect([60.0, 78.0, 44.0, 18.0], rgb_hex(0xFFFFFF))
+        .rect([100.0, 84.0, 26.0, 14.0], rgb_hex(0xFFFFFF));
+    pixel_stars(s, spark)
+}
+
+fn pixel_stars(s: Shape, spark: Color) -> Shape {
+    s.rect([152.0, 18.0, 4.0, 14.0], spark)
+        .rect([147.0, 23.0, 14.0, 4.0], spark)
+        .rect([42.0, 30.0, 4.0, 10.0], spark)
+        .rect([39.0, 33.0, 10.0, 4.0], spark)
+        .rect([160.0, 58.0, 4.0, 4.0], spark)
+}
+
+/// The moon as a 16 x 16 sprite of 5.5pt cells centered on (100, 70).
+fn pixel_moon(mut s: Shape, spark: Color) -> Shape {
+    // `o` outline, `h` lit limb, `m` body, `s` terminator shade, `c` crater, `d` crater wall,
+    // `.` unlit disc
+    const SPRITE: [&str; 16] = [
+        "     ooo...     ",
+        "   ooms......   ",
+        "  ohms........  ",
+        " ohhs.......... ",
+        " ohds.......... ",
+        "ohhms...........",
+        "ohdms...........",
+        "ohmms...........",
+        "ohmdds..........",
+        "ohmccs..........",
+        "ohmmmms........o",
+        " ohmmmdss.....o ",
+        " ohmmmccmssssso ",
+        "  ohhmmmmdmhho  ",
+        "   oohhhhhhoo   ",
+        "     oooooo     ",
+    ];
+    const CELL: f32 = 5.5;
+    let color = |c: u8| match c {
+        b'o' => Some(rgb_hex(0x8F7747)),
+        b'h' => Some(rgb_hex(0xFFF8DC)),
+        b'm' => Some(rgb_hex(0xF4E2AC)),
+        b's' => Some(rgb_hex(0xD3BC82)),
+        b'c' => Some(rgb_hex(0xDCC48A)),
+        b'd' => Some(rgb_hex(0xB99C61)),
+        b'.' => Some(rgb_hex(0x28355A)),
+        _ => None,
+    };
+    // Two flat halo rings built from the same cells
+    for radius in [10.3_f32, 9.2] {
+        for row in -11..11 {
+            let dy = row as f32 + 0.5;
+            let half = (radius * radius - dy * dy).max(0.0).sqrt().round() * CELL;
+            if half > 0.0 {
+                s = s.rect(
+                    [100.0 - half, 70.0 + row as f32 * CELL, half * 2.0, CELL],
+                    rgb_hex(0xF2DC9B).alpha(0.06),
+                );
+            }
+        }
+    }
+    let cell = |x: usize, y: usize| SPRITE.get(y).and_then(|r| r.as_bytes().get(x)).copied();
+    for (y, line) in SPRITE.iter().enumerate() {
+        for (x, c) in line.bytes().enumerate() {
+            let Some(fill) = color(c) else { continue };
+            let (px, py) = (56.0 + x as f32 * CELL, 26.0 + y as f32 * CELL);
+            // Bleed under the neighbors painted next, so fractional scales show no seams.
+            let bleed = |n: Option<u8>| if n.is_some_and(|n| n != b' ') { 0.6 } else { 0.0 };
+            s = s
+                .rect([px, py, CELL + bleed(cell(x + 1, y)), CELL], fill)
+                .rect([px, py, CELL, CELL + bleed(cell(x, y + 1))], fill);
+        }
+    }
+    pixel_stars(s, spark)
+}
+
 /// Convenience helper for [`HeroSkyEmblem`].
 pub fn hero_sky_emblem(theme: &Theme, is_night: bool) -> El {
     HeroSkyEmblem::new(theme, is_night).build()
 }
 
-/// Icon payload for [`EditorialSectionHeader`]'s tinted right-hand icon box.
+/// Icon payload for [`EditorialSectionHeader`]'s tinted icon tile.
 ///
 /// Both Soft and Pixel styles use the same [`SectionHeaderIcon::Desk`] artwork (matching
 /// `assets/web/briefing.css` + `assets/web/pixel.css`); [`SectionHeaderIcon::Gen`] is reserved
@@ -3400,17 +3605,34 @@ pub enum SectionHeaderIcon<'a> {
     Custom(El),
 }
 
+/// Quiet metadata pill in a section's tint (`"4 open"`, `"2 done · 1 partial"`, item counts).
+pub fn tint_pill(label: &str, tint: Color, t: &Theme, locale: Locale) -> El {
+    let (fill, line) = (t.tint_fill(tint), t.tint_line(tint));
+    let base = el().px(9.0 + t.pixel_unit).py(3.0 + t.pixel_unit);
+    let base = if t.is_pixel() {
+        attach_flat_notched_frame(base, fill, line, t.pixel_unit)
+    } else {
+        base.fill(fill).border(1.0, line).radius(t.pill_radius)
+    };
+    base.child(
+        text(label)
+            .font(t.font_badge(locale))
+            .color(t.tint_ink(tint)),
+    )
+}
+
 /// GoodMorning's signature editorial section header matching `weather.png`, `tasks.png`,
 /// `news.png`, and `stocks.png`:
-/// `(01)` circular/notched badge + warm editorial title (`Weather`, `Tasks`) + pastel-tinted
-/// right-hand icon tile (`DeskIcon` in both Soft and Pixel) + delicate horizontal hairline rule.
-/// Pass an empty `number` on unnumbered pages: the icon tile then leads the title instead.
+/// large tinted icon tile (`DeskIcon` in both Soft and Pixel) + warm editorial title (`Weather`,
+/// `Tasks`) + optional status pill + quiet `(01)` index badge on the right + hairline rule.
+/// Pass an empty `number` on unnumbered pages.
 pub struct EditorialSectionHeader<'a> {
     pub number: &'a str,
     pub title: &'a str,
     pub subtitle: Option<&'a str>,
     pub icon: Option<SectionHeaderIcon<'a>>,
     pub icon_tint: Option<Color>,
+    pub status: Option<&'a str>,
     pub show_rule: bool,
     pub compact: bool,
     pub locale: Locale,
@@ -3431,6 +3653,7 @@ impl<'a> EditorialSectionHeader<'a> {
             subtitle: None,
             icon,
             icon_tint: None,
+            status: None,
             show_rule: true,
             compact: false,
             locale,
@@ -3443,7 +3666,15 @@ impl<'a> EditorialSectionHeader<'a> {
         self
     }
 
-    /// Sets the pastel tint color for the right-hand icon tile (e.g. `theme.section_tints.weather`).
+    /// Short state summary such as `"4 open"`, shown as a tinted pill: beside the index badge, or
+    /// under the title when compact.
+    pub fn status(mut self, status: &'a str) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    /// Section identity color (e.g. `theme.section_tints.weather`) for the icon tile, status pill,
+    /// index badge and rule.
     pub fn tint(mut self, color: Color) -> Self {
         self.icon_tint = Some(color);
         self
@@ -3454,8 +3685,8 @@ impl<'a> EditorialSectionHeader<'a> {
         self
     }
 
-    /// Phone scale (`22pt` title, `28pt` number badge, `36pt` icon tile) when `true`; desktop
-    /// editorial scale (`29pt` title, `34pt` badge, `42pt` tile) when `false`.
+    /// Phone scale (`22pt` title, `28pt` number badge, `38pt` icon tile) when `true`; desktop
+    /// editorial scale (`29pt` title, `34pt` badge, `48pt` tile) when `false`.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -3466,17 +3697,20 @@ impl<'a> EditorialSectionHeader<'a> {
         let t = self.theme;
         let sz = if self.compact { 28.0 } else { 34.0 };
         let base = el().key("sec-number").a11y_hidden().size(sz, sz).center();
+        let (fill, line, ink) = match self.icon_tint {
+            Some(tint) => (t.tint_fill(tint), t.tint_line(tint), t.tint_ink(tint)),
+            None if t.is_pixel() => (t.wash, t.line, t.accent_badge_ink),
+            None => (t.wash, t.accent.alpha(0.55), t.accent_badge_ink),
+        };
         let base = if t.is_pixel() {
-            attach_flat_notched_frame(base, t.wash, t.line, t.pixel_unit)
+            attach_flat_notched_frame(base, fill, line, t.pixel_unit)
         } else {
-            base.fill(t.wash)
-                .border(1.0, t.accent.alpha(0.55))
-                .radius(999.0)
+            base.fill(fill).border(1.0, line).radius(999.0)
         };
         base.child(
             text(self.number)
                 .font(t.font_badge(self.locale))
-                .color(t.accent_badge_ink),
+                .color(ink),
         )
     }
 
@@ -3484,9 +3718,9 @@ impl<'a> EditorialSectionHeader<'a> {
     fn icon_tile(&self, icon: SectionHeaderIcon<'_>) -> El {
         let t = self.theme;
         let (tile, art) = if self.compact {
-            (36.0, 23.0)
+            (38.0, 24.0)
         } else {
-            (42.0, 27.0)
+            (48.0, 32.0)
         };
         let tint = self.icon_tint.unwrap_or(t.accent);
         let (fill, line) = (t.tint_fill(tint), t.tint_line(tint));
@@ -3494,7 +3728,7 @@ impl<'a> EditorialSectionHeader<'a> {
         let base = if t.is_pixel() {
             attach_flat_notched_frame(base, fill, line, t.pixel_unit)
         } else {
-            base.fill(fill).border(1.0, line).radius(13.0)
+            base.fill(fill).border(1.0, line).radius(tile * 0.29)
         };
         base.child(match icon {
             SectionHeaderIcon::Desk(img) => el()
@@ -3522,23 +3756,30 @@ impl<'a> EditorialSectionHeader<'a> {
             title_block = title_block.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
         }
 
+        let status = self
+            .status
+            .map(|label| tint_pill(label, self.icon_tint.unwrap_or(t.accent), t, self.locale));
         let mut top_row = row()
             .w_full()
             .items_center()
             .gap(if self.compact { 10.0 } else { 14.0 })
             .pb(if self.compact { 10.0 } else { 14.0 });
-        // Numbered briefing sections read `(01) Title …… [icon]`; unnumbered pages lead with the
-        // icon tile so the title never floats without an anchor.
-        if self.number.is_empty() {
-            if let Some(ic) = icon {
-                top_row = top_row.child(ic);
+        if let Some(ic) = icon {
+            top_row = top_row.child(ic);
+        }
+        if self.compact {
+            if let Some(pill) = status {
+                title_block = title_block.child(row().pt(3.0).child(pill));
             }
             top_row = top_row.child(title_block);
         } else {
-            top_row = top_row.child(self.number_badge()).child(title_block);
-            if let Some(ic) = icon {
-                top_row = top_row.child(ic);
+            top_row = top_row.child(title_block);
+            if let Some(pill) = status {
+                top_row = top_row.child(pill);
             }
+        }
+        if !self.number.is_empty() {
+            top_row = top_row.child(self.number_badge());
         }
 
         let mut header = col().w_full().child(top_row);
@@ -3548,7 +3789,7 @@ impl<'a> EditorialSectionHeader<'a> {
                     .a11y_hidden()
                     .w_full()
                     .h(if t.is_pixel() { 2.0 } else { 1.0 })
-                    .fill(t.line),
+                    .fill(self.icon_tint.map_or(t.line, |tint| t.tint_line(tint))),
             );
         }
         header
@@ -4195,6 +4436,7 @@ pub enum TaskMarkerStatus {
 pub struct TaskCheckMarker<'a> {
     pub status: TaskMarkerStatus,
     pub size: f32,
+    pub tint: Option<Color>,
     pub theme: &'a Theme,
 }
 
@@ -4203,6 +4445,7 @@ impl<'a> TaskCheckMarker<'a> {
         Self {
             status,
             size: 18.0,
+            tint: None,
             theme,
         }
     }
@@ -4212,8 +4455,20 @@ impl<'a> TaskCheckMarker<'a> {
         self
     }
 
+    /// Draws the marker in a section's tint instead of the theme accent.
+    pub fn tint(mut self, tint: Color) -> Self {
+        self.tint = Some(tint);
+        self
+    }
+
     pub fn build(self) -> El {
-        let t = *self.theme;
+        let mut t = *self.theme;
+        if let Some(tint) = self.tint {
+            t.accent = t.tint_ink(tint);
+            t.accent_ink = t.surface;
+            t.key = t.accent;
+            t.key_ink = t.surface;
+        }
         let status = self.status;
 
         canvas_with(move |_, _| {

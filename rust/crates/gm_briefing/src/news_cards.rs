@@ -51,7 +51,7 @@ fn render_category_header(label: &str, theme: &Theme, ui_locale: UiLocale) -> El
         .child(
             text(label)
                 .font(theme.font_eyebrow(ui_locale))
-                .color(theme.accent)
+                .color(theme.tint_ink(theme.section_tints.news))
                 .wrap(),
         )
 }

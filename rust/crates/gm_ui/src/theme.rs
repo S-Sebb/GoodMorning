@@ -687,32 +687,66 @@ impl ChatPaletteTokens {
     }
 }
 
-/// Cute pastel icon-box tints matching `assets/web/briefing.css` (`--tint-*`).
+/// Section identity hues: one per briefing section, spaced around the wheel so a section is
+/// recognizable from its color alone. Night values are lighter so stripes and icons stay vivid.
+///
+/// Use them through [`Theme::tint_fill`], [`Theme::tint_line`] and [`Theme::tint_ink`]; the raw
+/// values are for decorative bars and dots, not for text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SectionTintTokens {
+    /// Golden sky.
     pub weather: Color,
+    /// Rose coral.
     pub schedule: Color,
+    /// Sage emerald.
     pub tasks: Color,
+    /// Marigold apricot (reminders, decisions).
     pub attention: Color,
+    /// Sky indigo.
     pub news: Color,
+    /// Fallback lavender for letters and custom sections.
     pub other: Color,
     pub coral: Color,
+    /// Honey amber (the day's recap).
+    pub today: Color,
+    /// Teal mint.
+    pub stocks: Color,
+    /// Violet.
+    pub episodes: Color,
+    /// Berry.
+    pub deals: Color,
 }
 
 impl SectionTintTokens {
     pub const fn resolve(is_night: bool) -> Self {
-        Self {
-            weather: rgb_hex(0xE9A93B),
-            schedule: rgb_hex(0xE0697D),
-            tasks: rgb_hex(0x4D9A62),
-            attention: rgb_hex(0xE3A13A),
-            news: rgb_hex(0xD27A5C),
-            other: rgb_hex(0x7D86C9),
-            coral: if is_night {
-                rgb_hex(0xF0A08E)
-            } else {
-                rgb_hex(0xD0654F)
-            },
+        if is_night {
+            Self {
+                weather: rgb_hex(0xC49C35),
+                schedule: rgb_hex(0xE8687F),
+                tasks: rgb_hex(0x54B878),
+                attention: rgb_hex(0xEB8648),
+                news: rgb_hex(0x5B97EC),
+                other: rgb_hex(0x8E96D6),
+                coral: rgb_hex(0xF0A08E),
+                today: rgb_hex(0xDC9634),
+                stocks: rgb_hex(0x2DB4AB),
+                episodes: rgb_hex(0xA47BEA),
+                deals: rgb_hex(0xD966AC),
+            }
+        } else {
+            Self {
+                weather: rgb_hex(0xD9AE22),
+                schedule: rgb_hex(0xDD5F74),
+                tasks: rgb_hex(0x43965C),
+                attention: rgb_hex(0xE2793A),
+                news: rgb_hex(0x4481DB),
+                other: rgb_hex(0x7D86C9),
+                coral: rgb_hex(0xD0654F),
+                today: rgb_hex(0xDB9226),
+                stocks: rgb_hex(0x1F9C95),
+                episodes: rgb_hex(0x8D62D3),
+                deals: rgb_hex(0xC24C93),
+            }
         }
     }
 }
@@ -1748,17 +1782,65 @@ impl Theme {
         self.canvas.mix(self.muted, t.clamp(0.0, 1.0))
     }
 
-    /// Opaque pastel tile fill for a section tint (`section_tints.*`) sitting on `surface`, matching
-    /// `.sec-icon`'s `color-mix(tint 16%, surface)`.
+    /// Opaque pastel tile fill for a section tint (`section_tints.*`) sitting on `surface`.
+    /// `ink` and `muted` text stay readable on it.
     pub fn tint_fill(&self, tint: Color) -> Color {
-        self.surface
-            .mix(tint, if self.is_night { 0.09 } else { 0.17 })
+        // Pale tints (callers also pass `muted` itself) lift Night fills most, so they get less.
+        [0.15, 0.12, 0.09]
+            .into_iter()
+            .map(|night| self.tint_mix(self.surface, tint, night, 0.17))
+            .find(|fill| contrast_ratio(self.muted, *fill) >= 4.5)
+            .unwrap_or_else(|| self.tint_mix(self.surface, tint, 0.06, 0.12))
     }
 
     /// Hairline that pairs with [`Self::tint_fill`].
     pub fn tint_line(&self, tint: Color) -> Color {
-        self.surface
-            .mix(tint, if self.is_night { 0.22 } else { 0.38 })
+        self.tint_mix(self.surface, tint, 0.40, 0.42)
+    }
+
+    /// Quiet breath of a section tint over a large nested area (`base` is usually `surface` or
+    /// `surface_elevated`): day banners, finished task cards.
+    pub fn tint_wash(&self, base: Color, tint: Color) -> Color {
+        self.tint_mix(base, tint, 0.075, 0.09)
+    }
+
+    /// Night mixes in linear light, which keeps a small share of tint vivid on navy. The same mix
+    /// turns gray on near-white paper, so Day mixes in (approximate) sRGB instead.
+    fn tint_mix(&self, base: Color, tint: Color, night: f32, day: f32) -> Color {
+        if self.is_night {
+            return base.mix(tint, night);
+        }
+        let ch = |a: f32, b: f32| (a.sqrt() * (1.0 - day) + b.sqrt() * day).powi(2);
+        Color {
+            r: ch(base.r, tint.r),
+            g: ch(base.g, tint.g),
+            b: ch(base.b, tint.b),
+            a: base.a,
+        }
+    }
+
+    /// Text and glyph color in a section's hue: `tint` brightened (Night) or deepened (Day) only
+    /// as far as `4.5:1` on both `surface` and [`Self::tint_fill`] requires.
+    pub fn tint_ink(&self, tint: Color) -> Color {
+        let backgrounds = [self.surface, self.tint_fill(tint)];
+        // Scaling linear channels keeps the hue; mixing with bluish `ink` would turn amber salmon.
+        let step = if self.is_night { 1.12 } else { 0.9_f32 };
+        (0..16)
+            .map(|i| {
+                let k = step.powi(i);
+                Color {
+                    r: (tint.r * k).min(1.0),
+                    g: (tint.g * k).min(1.0),
+                    b: (tint.b * k).min(1.0),
+                    a: tint.a,
+                }
+            })
+            .find(|c| {
+                backgrounds
+                    .iter()
+                    .all(|bg| contrast_ratio(*c, *bg) >= 4.5)
+            })
+            .unwrap_or(self.ink)
     }
 
     /// Text color for a gain (`positive == true`) or a loss, `>= 4.5:1` on `surface`, `field`,
@@ -2242,6 +2324,53 @@ mod tests {
                         t.night,
                         t.is_night
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section_tints_keep_text_readable_in_every_palette() {
+        for style in StyleKind::ALL {
+            let days = DayScheme::ALL.map(|d| Theme::resolve(style, d, NightScheme::Starry, false));
+            let nights =
+                NightScheme::ALL.map(|n| Theme::resolve(style, DayScheme::MorningSky, n, true));
+            for t in days.into_iter().chain(nights) {
+                let s = t.section_tints;
+                for (name, tint) in [
+                    ("today", s.today),
+                    ("tasks", s.tasks),
+                    ("schedule", s.schedule),
+                    ("attention", s.attention),
+                    ("stocks", s.stocks),
+                    ("news", s.news),
+                    ("weather", s.weather),
+                    ("episodes", s.episodes),
+                    ("deals", s.deals),
+                    ("other", s.other),
+                    ("unconfirmed event", t.muted),
+                ] {
+                    let fill = t.tint_fill(tint);
+                    for (role, fg, bg) in [
+                        ("ink/fill", t.ink, fill),
+                        ("muted/fill", t.muted, fill),
+                        (
+                            "muted/wash",
+                            t.muted,
+                            t.tint_wash(t.surface_elevated, tint),
+                        ),
+                        ("tint_ink/fill", t.tint_ink(tint), fill),
+                        ("tint_ink/surface", t.tint_ink(tint), t.surface),
+                    ] {
+                        let ratio = contrast_ratio(fg, bg);
+                        assert!(
+                            ratio >= 4.5,
+                            "{style:?} {:?}/{:?} night={} {name} {role}: {ratio:.2}",
+                            t.day,
+                            t.night,
+                            t.is_night
+                        );
+                    }
                 }
             }
         }

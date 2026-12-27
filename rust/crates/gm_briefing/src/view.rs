@@ -12,8 +12,8 @@
 //!   crescent moon + twinkling stars),
 //! - Cute icon section anchor pills (`DeskIcon` in both Soft and Pixel) + subtle secondary
 //!   `Regenerate` / `Sections` controls,
-//! - Editorial section cards using `EditorialSectionHeader` (`(01)` circular badge + warm serif
-//!   title + pastel-tinted right icon tile),
+//! - Editorial section cards using `EditorialSectionHeader` (`(01)` index badge + warm serif
+//!   title + large section-tinted left icon tile) under a matching colored top stripe,
 //! - Floating bottom-right `QuickChatPill` with smiling cropped `SecretaryAvatar` portrait (hidden
 //!   when Offline; circular portrait on phones paired with bottom-left `Sections` FAB).
 
@@ -92,11 +92,11 @@ fn section_icon_spec(section: &BriefingSection, theme: &Theme) -> (DeskIcon, Col
         "news" => (DeskIcon::Letters, tints.news),
         "schedule" => (DeskIcon::Schedule, tints.schedule),
         "tasks" | "nice-to-do" => (DeskIcon::Done, tints.tasks),
-        "stocks" => (DeskIcon::Stocks, tints.other),
-        "celebration" => (DeskIcon::Gift, tints.weather),
+        "stocks" => (DeskIcon::Stocks, tints.stocks),
+        "celebration" => (DeskIcon::Gift, tints.coral),
         "letter" | "letters" => (DeskIcon::Letters, tints.other),
-        "episodes" | "anime" => (DeskIcon::Tv, tints.other),
-        "deals" | "games" => (DeskIcon::Tag, tints.coral),
+        "episodes" | "anime" => (DeskIcon::Tv, tints.episodes),
+        "deals" | "games" => (DeskIcon::Tag, tints.deals),
         "attention" | "decisions" | "reminders" => (DeskIcon::Idea, tints.attention),
         "today" => (
             if theme.is_night {
@@ -104,21 +104,109 @@ fn section_icon_spec(section: &BriefingSection, theme: &Theme) -> (DeskIcon, Col
             } else {
                 DeskIcon::Morning
             },
-            tints.weather,
+            tints.today,
         ),
         _ => match section.icon.as_str() {
-            "gift" => (DeskIcon::Gift, tints.weather),
+            "gift" => (DeskIcon::Gift, tints.coral),
             "morning" => (DeskIcon::Morning, tints.weather),
             "evening" => (DeskIcon::Evening, tints.other),
             "schedule" => (DeskIcon::Schedule, tints.schedule),
             "habit" | "done" => (DeskIcon::Done, tints.tasks),
             "notifications" | "idea" => (DeskIcon::Idea, tints.attention),
             "letters" => (DeskIcon::Letters, tints.other),
-            "stocks" => (DeskIcon::Stocks, tints.other),
-            "tv" => (DeskIcon::Tv, tints.other),
-            "tag" => (DeskIcon::Tag, tints.coral),
+            "stocks" => (DeskIcon::Stocks, tints.stocks),
+            "tv" => (DeskIcon::Tv, tints.episodes),
+            "tag" => (DeskIcon::Tag, tints.deals),
             _ => (DeskIcon::Secretary, tints.other),
         },
+    }
+}
+
+/// Identity color of a section, shared by its card, contents, anchor pill and rail bar.
+pub(crate) fn section_tint(section: &BriefingSection, theme: &Theme) -> Color {
+    section_icon_spec(section, theme).1
+}
+
+/// Item states across a section's task-like blocks.
+#[derive(Default)]
+struct TaskTally {
+    done: usize,
+    partial: usize,
+    blocked: usize,
+    open: usize,
+}
+
+impl TaskTally {
+    fn of(section: &BriefingSection) -> Self {
+        let mut tally = Self::default();
+        let mut add = |status: &str, done: bool| match status {
+            _ if done => tally.done += 1,
+            "done" => tally.done += 1,
+            "partial" => tally.partial += 1,
+            "blocked" => tally.blocked += 1,
+            _ => tally.open += 1,
+        };
+        for block in &section.blocks {
+            match block {
+                BriefingBlock::Actions(b) => b
+                    .days
+                    .iter()
+                    .flat_map(|d| &d.projects)
+                    .flat_map(|p| &p.items)
+                    .for_each(|i| add(&i.status, i.done)),
+                BriefingBlock::Tasks(b) => b.items.iter().for_each(|i| add(&i.status, i.done)),
+                BriefingBlock::Flexible(b) => b
+                    .days
+                    .iter()
+                    .flat_map(|d| &d.items)
+                    .for_each(|i| add(&i.status, i.done)),
+                _ => {}
+            }
+        }
+        tally
+    }
+
+    fn total(&self) -> usize {
+        self.done + self.partial + self.blocked + self.open
+    }
+
+    /// `"2 done · 1 partial"`, leaving out empty states.
+    fn label(&self, locale: Locale) -> String {
+        [
+            (self.done, "done", "项完成"),
+            (self.partial, "partial", "项部分完成"),
+            (self.blocked, "blocked", "项受阻"),
+            (self.open, "open", "项未完成"),
+        ]
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, en, zh)| format!("{n} {}", if locale == Locale::En { en } else { zh }))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+
+    /// Slim strip under the recap header: done, then partial, then what is left. The status pill
+    /// says the same in words.
+    fn progress_strip(&self, tint: Color, theme: &Theme) -> El {
+        let soft = !theme.is_pixel();
+        let r = if soft { 999.0 } else { 0.0 };
+        let left = self.blocked + self.open;
+        let mut strip = row()
+            .key("recap-progress")
+            .a11y_hidden()
+            .w_full()
+            .h(6.0)
+            .gap(3.0);
+        for (n, fill) in [
+            (self.done, tint),
+            (self.partial, theme.surface.mix(tint, 0.45)),
+            (left, theme.tint_fill(tint)),
+        ] {
+            if n > 0 {
+                strip = strip.child(el().w(0.0).grow(n as f32).h(6.0).radius(r).fill(fill));
+            }
+        }
+        strip
     }
 }
 
@@ -171,7 +259,7 @@ fn waiting_room_gen_icon(
     }
 }
 
-/// Resolves the right-hand [`SectionHeaderIcon`] for a section identically in Soft and Pixel modes.
+/// Resolves the [`SectionHeaderIcon`] for a section identically in Soft and Pixel modes.
 fn resolve_section_header_icon<'a>(
     section: &BriefingSection,
     assets: Option<&'a AssetRegistry>,
@@ -182,16 +270,29 @@ fn resolve_section_header_icon<'a>(
     (icon, tint)
 }
 
-/// Renders a tiny cute section icon (`16×16pt`) for hero section anchor pills — identical in Soft
-/// and Pixel modes.
+/// Renders the `16pt` section icon on a small section-tinted dot for the hero anchor pills, echoing
+/// the section header's icon tile. Without artwork the dot alone carries the color.
 fn render_anchor_pill_icon(
     section: &BriefingSection,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
-) -> Option<El> {
-    let reg = assets?;
-    let (desk, _) = section_icon_spec(section, theme);
-    Some(assets::desk_icon_el(reg, desk, 16.0))
+) -> El {
+    let (desk, tint) = section_icon_spec(section, theme);
+    let Some(reg) = assets else {
+        return el()
+            .a11y_hidden()
+            .size(8.0, 8.0)
+            .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+            .fill(tint);
+    };
+    let dot = el().a11y_hidden().size(24.0, 24.0).center();
+    let (fill, line) = (theme.tint_fill(tint), theme.surface.mix(tint, 0.62));
+    if theme.is_pixel() {
+        attach_flat_notched_frame(dot, fill, line, theme.pixel_unit)
+    } else {
+        dot.fill(fill).border(1.5, line).radius(999.0)
+    }
+    .child(assets::desk_icon_el(reg, desk, 16.0))
 }
 
 /// Localizes standard briefing section headings and anchor chip labels to the active `Locale`
@@ -1717,25 +1818,24 @@ fn render_open_air_hero<S: 'static>(
 fn render_section_anchor_pill<S: 'static>(
     key: &str,
     label: &str,
-    icon_rest: Option<El>,
-    icon_active: Option<El>,
+    icon_rest: El,
+    icon_active: El,
     active_live: rune::Live<f32>,
     theme: &Theme,
     ui_locale: gm_ui::theme::Locale,
     reduced_motion: bool,
     on_click: impl Fn(&mut S, &mut rune::Tx) + Clone + 'static,
 ) -> El {
-    let make_inner = |icon: Option<El>, fg: Color, inner_key: &'static str| {
-        let mut r = row()
+    let make_inner = |icon: El, fg: Color, inner_key: &'static str| {
+        row()
             .key(inner_key)
             .items_center()
-            .gap(6.0)
-            .px(13.0)
-            .py(7.0);
-        if let Some(ic) = icon {
-            r = r.child(ic);
-        }
-        r.child(text(label).font(theme.font_label(ui_locale)).color(fg))
+            .gap(7.0)
+            .pl(8.0)
+            .pr(14.0)
+            .py(6.0)
+            .child(icon)
+            .child(text(label).font(theme.font_label(ui_locale)).color(fg))
     };
 
     let rest_inner = make_inner(icon_rest, theme.ink, "anchor-inner");
@@ -2359,12 +2459,13 @@ fn build_section_rail_items(
                 (Locale::ZhCn, false) => format!("栏目 {num:02} / 早间版"),
                 (Locale::ZhCn, true) => format!("栏目 {num:02} / 晚间版"),
             };
-            let (desk_icon, _) = section_icon_spec(sec, theme);
+            let (desk_icon, tint) = section_icon_spec(sec, theme);
             let excerpt = section_rail_excerpt(sec);
             let mut item =
                 SectionRailItem::new(pos, format!("briefing-section-{}", sec.index), title)
                     .eyebrow(eyebrow)
                     .icon(desk_icon)
+                    .tint(tint)
                     .weight(estimate_section_height(sec, state));
             if !excerpt.is_empty() {
                 item = item.excerpt(excerpt);
@@ -2567,9 +2668,13 @@ fn render_single_section_card<S: 'static>(
         sub_parts.push(date_human.to_string());
     }
     let badge_lbl = localize_open_count(locale, section.open_count, &section.open_count_label);
-    if !badge_lbl.is_empty() {
-        sub_parts.push(badge_lbl);
-    }
+    // The evening recap reports what got done; every other section how much is still open.
+    let recap = (section.section_type == "today" && state.edition_kind().is_night())
+        .then(|| TaskTally::of(section))
+        .filter(|tally| tally.total() > 0);
+    let status_lbl = recap
+        .as_ref()
+        .map_or(badge_lbl, |tally| tally.label(locale));
     let sub_joined = sub_parts.join(" · ");
 
     let display_title = localize_section_title(section, state.edition_kind(), locale, false);
@@ -2580,6 +2685,9 @@ fn render_single_section_card<S: 'static>(
             .show_rule(true);
     if !sub_joined.is_empty() {
         header_builder = header_builder.subtitle(&sub_joined);
+    }
+    if !status_lbl.is_empty() {
+        header_builder = header_builder.status(&status_lbl);
     }
 
     let card_pad = if !is_desktop {
@@ -2621,6 +2729,7 @@ fn render_single_section_card<S: 'static>(
         .min_w(0.0)
         .gap(if is_desktop { 18.0 } else { 12.0 })
         .child(header_builder.build())
+        .children(recap.map(|tally| tally.progress_strip(tint, theme)))
         .child(body_wrap);
     if effective_stretch {
         content = content.grow(1.0);
@@ -2629,6 +2738,7 @@ fn render_single_section_card<S: 'static>(
         let note_key = format!("sec-{scope}-note");
         content = content.child(
             CommentaryNote::new(note, theme, ui_locale)
+                .accent(tint)
                 .key(&note_key)
                 .build(),
         );
@@ -2636,6 +2746,7 @@ fn render_single_section_card<S: 'static>(
 
     let mut card = SurfaceCard::new(theme)
         .key(&sec_key)
+        .accent_tint(tint)
         .padding(card_pad)
         .gap(12.0)
         .stretch(effective_stretch)
