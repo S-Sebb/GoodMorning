@@ -653,3 +653,310 @@ fn floating_quick_chat_pill_emits_open_action_and_clears_undo_toast_on_phone_and
         );
     }
 }
+
+fn make_harness_with_assets(
+    schedule: ScheduleViewState,
+    size: (f32, f32),
+    scale: f32,
+    dark: bool,
+    reduced_motion: bool,
+) -> UiTestHarness<TestAppState> {
+    let mut spec = AppSpec::new(
+        "gm_schedule assets test",
+        size,
+        || TestAppState {
+            schedule: ScheduleViewState::default(),
+            assets: None,
+        },
+        test_view,
+    );
+    assets::apply_spec_fonts(&mut spec);
+    spec.setup = Some(|s: &mut TestAppState, waker| {
+        s.assets = Some(AssetRegistry::load(waker, ""));
+    });
+    let app = App::new(spec).init(move || TestAppState {
+        schedule: schedule.clone(),
+        assets: None,
+    });
+    let mut harness = UiTestHarness::layout_only(
+        app,
+        HarnessConfig::default()
+            .size(size.0, size.1)
+            .scale(scale)
+            .dark(dark)
+            .reduced_motion(reduced_motion),
+    );
+    if let Some(reg) = &harness.state().assets {
+        reg.wait_ready();
+    }
+    harness.settle(24);
+    harness
+}
+
+#[test]
+fn standard_week_at_1280x720_fits_without_phantom_scroll_and_lines_up_with_masthead() {
+    // Representative balanced 7-day week (5 events + 5 tasks distributed across the week,
+    // matching `assets/readme/weekly-schedule.png`).
+    let mut week = parse_week_fixture();
+    for day in &mut week.days {
+        day.events.clear();
+        day.tasks.clear();
+    }
+    let sample_ev = |id: &str, title: &str, start: &str, place: &str, state: &str| ScheduleEvent {
+        id: id.to_string(),
+        title: title.to_string(),
+        unknown_time: false,
+        all_day: false,
+        tbc: false,
+        start: start.to_string(),
+        start_label: start.to_string(),
+        end: "11:00".to_string(),
+        end_label: "11:00".to_string(),
+        starts_at: None,
+        ends_at: None,
+        continues: false,
+        state: state.to_string(),
+        overlaps: vec![],
+        place: place.to_string(),
+        notes: String::new(),
+        source: "custom".to_string(),
+        timezone: "Europe/London".to_string(),
+    };
+    week.days[1]
+        .events
+        .push(sample_ev("e1", "Team check-in", "09:30", "Studio 2", "next"));
+    week.days[2]
+        .events
+        .push(sample_ev("e2", "Design review", "14:00", "Library", "next"));
+    week.days[2]
+        .events
+        .push(sample_ev("e3", "Planning", "15:00", "Studio 1", "next"));
+    week.days[3]
+        .events
+        .push(sample_ev("e4", "Dentist", "10:00", "Clinic", "past"));
+    week.days[4]
+        .events
+        .push(sample_ev("e5", "Tea with Sam", "15:00", "Garden café", "next"));
+    let sample_task = |id: &str, title: &str, done: bool| gm_core::schedule::ScheduleTask {
+        id: id.to_string(),
+        task_id: Some(id.to_string()),
+        revision: Some(1),
+        title: title.to_string(),
+        status: if done { "done" } else { "open" }.to_string(),
+        done,
+        tickable: true,
+        kind: "todo".to_string(),
+        icon: "project".to_string(),
+        icon_hint: String::new(),
+        category: Some("day".to_string()),
+        section: "flexible".to_string(),
+        optional: false,
+        project: String::new(),
+        cadence: String::new(),
+        time_of_day: String::new(),
+        time_label: String::new(),
+        timezone: Some("Europe/London".to_string()),
+        when: None,
+        trigger_label: String::new(),
+        due_date: None,
+        due_at: None,
+        due_soft: false,
+        due_label: String::new(),
+        marker: None,
+        closed: false,
+        detail: String::new(),
+        report_detail: String::new(),
+    };
+    week.days[0]
+        .tasks
+        .push(sample_task("t1", "Review the outline", true));
+    week.days[1]
+        .tasks
+        .push(sample_task("t2", "Draft methods", false));
+    week.days[1]
+        .tasks
+        .push(sample_task("t3", "Take a short walk", false));
+    week.days[1]
+        .tasks
+        .push(sample_task("t4", "Pick up books", true));
+    week.days[5]
+        .tasks
+        .push(sample_task("t5", "Water plants", false));
+    week.totals.events = 5;
+    week.totals.tasks = 5;
+    week.totals.done = 2;
+
+    let mut state = ScheduleViewState::new(
+        Some(week.clone()),
+        Locale::En,
+        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+    );
+    state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
+
+    let harness = make_harness_with_assets(state, (1280.0, 720.0), 1.25, false, false);
+
+    let vp = harness.presented("schedule-scroll").expect("scroll viewport").0;
+    let content = harness
+        .presented("schedule-page-content")
+        .expect("page content")
+        .0;
+    let max_y = (content[3] - vp[3]).max(0.0);
+    assert!(
+        max_y <= 0.5,
+        "standard 7-day week at 1280x720pt must have zero phantom scroll (max_y={max_y}, content_h={}, vp_h={})",
+        content[3],
+        vp[3]
+    );
+    assert!(!harness.state().schedule.needs_extra_clearance_for(true));
+
+    // Toggling show_quick_chat_pill updates clearance immediately from stored metrics even without
+    // a new layout callback, and same-mode refresh preserves the measured corner rect.
+    let mut toggle_state = ScheduleViewState::new(
+        Some(week.clone()),
+        Locale::En,
+        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+    );
+    toggle_state.record_pane_rect([0.0, 0.0, 1280.0, 720.0], false);
+    toggle_state.record_page_rect([0.0, 0.0, 1280.0, 670.0], false);
+    toggle_state.record_corner_rect([1000.0, 0.0, 200.0, 660.0], false);
+    assert!(!toggle_state.needs_extra_clearance_for(false));
+    assert!(toggle_state.needs_extra_clearance_for(true));
+    toggle_state.set_schedule(week.clone());
+    assert!(
+        toggle_state.needs_extra_clearance_for(true),
+        "same-mode schedule refresh must preserve valid corner measurement"
+    );
+    assert!(!toggle_state.needs_extra_clearance_for(false));
+
+    let bar_opacity = harness
+        .presented("schedule-scroll-scrollbar-hit")
+        .map_or(0.0, |(_, opacity)| opacity);
+    assert!(
+        bar_opacity <= 0.01,
+        "scrollbar hit strip must stay hidden when page fits (opacity={bar_opacity})"
+    );
+
+    // Sheet left/right edges match masthead padding (48pt at >= 1200pt).
+    let sheet = harness.presented("schedule-week-grid").expect("week sheet").0;
+    assert!(
+        (sheet[0] - 48.0).abs() <= 1.0,
+        "expected left sheet edge at 48pt, got {}",
+        sheet[0]
+    );
+    assert!(
+        ((1280.0 - (sheet[0] + sheet[2])) - 48.0).abs() <= 1.0,
+        "expected right sheet edge 48pt from viewport right, got {}",
+        1280.0 - (sheet[0] + sheet[2])
+    );
+
+    // At 1600pt width, max_w 1360pt with 48pt padding -> inner sheet width = 1360 - 96 = 1264pt.
+    let wide_state = ScheduleViewState::new(
+        Some(week),
+        Locale::En,
+        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+    );
+    let wide = make_harness_with_assets(wide_state, (1600.0, 720.0), 1.0, false, true);
+    let wide_sheet = wide.presented("schedule-week-grid").expect("wide sheet").0;
+    assert!(
+        (wide_sheet[2] - 1264.0).abs() <= 1.0,
+        "expected wide sheet width 1264pt (1360 - 96), got {}",
+        wide_sheet[2]
+    );
+    assert!(
+        (wide_sheet[0] - (1600.0 - 1264.0) * 0.5).abs() <= 1.0,
+        "expected wide sheet centered, got x={}",
+        wide_sheet[0]
+    );
+}
+
+#[test]
+fn busy_week_scrolls_and_reserves_quick_chat_clearance() {
+    let mut week = parse_week_fixture();
+    let last_idx = week.days.len() - 1;
+    let last_date = week.days[last_idx].date.clone();
+    for i in 0..12 {
+        week.days[last_idx].events.push(ScheduleEvent {
+            id: format!("busy-{i}"),
+            title: format!("Working Session {i}"),
+            unknown_time: false,
+            all_day: false,
+            tbc: false,
+            start: format!("{:02}:00", 8 + (i % 10)),
+            start_label: format!("{:02}:00", 8 + (i % 10)),
+            end: format!("{:02}:45", 8 + (i % 10)),
+            end_label: format!("{:02}:45", 8 + (i % 10)),
+            starts_at: None,
+            ends_at: None,
+            continues: false,
+            state: "next".to_string(),
+            overlaps: vec![],
+            place: "Studio".to_string(),
+            notes: String::new(),
+            source: "custom".to_string(),
+            timezone: "Europe/London".to_string(),
+        });
+    }
+
+    let mut state = ScheduleViewState::new(
+        Some(week),
+        Locale::En,
+        Appearance::new(StyleKind::Soft, DayScheme::MorningSky, NightScheme::Starry),
+    );
+    state.set_secretary(Some("Aria".to_string()), gm_ui::assets::SecretaryAvatar::F1);
+
+    let mut harness = make_harness_with_assets(state, (1280.0, 720.0), 1.25, false, true);
+    assert!(
+        harness.state().schedule.needs_extra_clearance(),
+        "overflowing busy week must enable bottom clearance"
+    );
+
+    let vp = harness.presented("schedule-scroll").expect("scroll viewport").0;
+    let content = harness
+        .presented("schedule-page-content")
+        .expect("page content")
+        .0;
+    assert!(
+        content[3] > vp[3] + 20.0,
+        "busy week must overflow and scroll (content_h={}, vp_h={})",
+        content[3],
+        vp[3]
+    );
+
+    // Scroll all the way down and confirm the last event clears the floating Quick Chat pill.
+    let target_key = format!("week-event-{last_date}-busy-11");
+    let ev_rect = harness.presented(&target_key).expect("last busy event").0;
+    let pill_rect = harness
+        .presented("schedule-quick-chat-pill")
+        .expect("quick chat pill")
+        .0;
+    let max_scroll = (content[3] - vp[3]).max(0.0);
+    let scrolled_ev_bottom = ev_rect[1] + ev_rect[3] - max_scroll;
+    assert!(
+        scrolled_ev_bottom <= pill_rect[1],
+        "after scrolling to bottom, last event bottom ({scrolled_ev_bottom}) must clear Quick Chat pill top ({})",
+        pill_rect[1]
+    );
+
+    harness.runtime_mut().check_live_only(false);
+}
+
+#[test]
+fn day_view_panels_end_level_in_soft_and_pixel() {
+    for style in [StyleKind::Soft, StyleKind::Pixel] {
+        let day = parse_day_fixture();
+        let state = ScheduleViewState::new(
+            Some(day),
+            Locale::En,
+            Appearance::new(style, DayScheme::MorningSky, NightScheme::Starry),
+        );
+        let harness = make_harness(state, (1280.0, 720.0), false, true);
+        let events_rect = harness.presented("day-events-panel").expect("events panel").0;
+        let tasks_rect = harness.presented("day-tasks-panel").expect("tasks panel").0;
+        let events_bottom = events_rect[1] + events_rect[3];
+        let tasks_bottom = tasks_rect[1] + tasks_rect[3];
+        assert!(
+            (events_bottom - tasks_bottom).abs() <= 0.5,
+            "day view panels must end level in {style:?}: events_bottom={events_bottom}, tasks_bottom={tasks_bottom}"
+        );
+    }
+}

@@ -232,6 +232,19 @@ fn empty_scratch_schedule() -> ScheduleResponse {
     }
 }
 
+/// Measured layout geometry used to decide whether `gm_schedule` needs extra bottom padding for
+/// scrolling or the floating Quick Chat pill, without oscillating or triggering extra rebuilds.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScheduleLayoutMetrics {
+    pane_h: f32,
+    content_h: f32,
+    page_top: f32,
+    corner_screen_bottom: f32,
+    has_pane: bool,
+    has_page: bool,
+    has_corner: bool,
+}
+
 /// State container for the Schedule Week & Day Rune view.
 #[derive(Debug, Clone)]
 pub struct ScheduleViewState {
@@ -263,6 +276,10 @@ pub struct ScheduleViewState {
     pub expanded_events: BTreeSet<String>,
     pub earlier_events_open: bool,
     pub done_section_open: bool,
+    layout_metrics: ScheduleLayoutMetrics,
+    /// Flips to `true` only when natural content overflows `pane_h` or the bottom-right corner
+    /// content would sit behind the floating Quick Chat pill.
+    needs_extra_clearance: bool,
     pending_actions: Vec<ScheduleAction>,
     session_id: String,
     retry_seq: u64,
@@ -328,6 +345,8 @@ impl ScheduleViewState {
             expanded_events: BTreeSet::new(),
             earlier_events_open: false,
             done_section_open: false,
+            layout_metrics: ScheduleLayoutMetrics::default(),
+            needs_extra_clearance: false,
             pending_actions: Vec::new(),
             session_id: sanitize_session_id(session_id.as_ref()),
             retry_seq: 1,
@@ -434,7 +453,15 @@ impl ScheduleViewState {
         // Release held positions for any non-in-flight, non-active-undo rows on fresh sync.
         self.prune_held_groups();
 
+        let mode_changed = self
+            .schedule
+            .as_ref()
+            .is_some_and(|prev| prev.mode != schedule.mode);
         self.schedule = Some(schedule);
+        if mode_changed {
+            self.layout_metrics.has_corner = false;
+            self.layout_metrics.corner_screen_bottom = 0.0;
+        }
         self.loading = false;
         self.refreshing = false;
         self.error = None;
@@ -543,6 +570,8 @@ impl ScheduleViewState {
         self.mode = mode;
         self.earlier_events_open = false;
         self.done_section_open = false;
+        self.layout_metrics.has_corner = false;
+        self.layout_metrics.corner_screen_bottom = 0.0;
         self.pending_actions.push(ScheduleAction::SetMode(mode));
     }
 
@@ -913,6 +942,73 @@ impl ScheduleViewState {
     /// Toggles the folded "Done · N" section in Day view when all tasks are completed.
     pub fn toggle_done_section(&mut self) {
         self.done_section_open = !self.done_section_open;
+    }
+
+    /// Returns whether the view currently reserves extra bottom clearance based on the last
+    /// recorded layout update. Prefer [`Self::needs_extra_clearance_for`] when the current
+    /// `show_quick_chat_pill` flag is known.
+    pub fn needs_extra_clearance(&self) -> bool {
+        self.needs_extra_clearance
+    }
+
+    /// Computes whether extra bottom clearance is needed for the given `show_quick_chat_pill`
+    /// state directly from the stored layout metrics, so toggling the pill updates padding
+    /// immediately without waiting for another layout callback.
+    pub fn needs_extra_clearance_for(&self, show_quick_chat_pill: bool) -> bool {
+        if !self.layout_metrics.has_pane || !self.layout_metrics.has_page {
+            return false;
+        }
+        let base = 24.0;
+        let fits = self.layout_metrics.content_h + base <= self.layout_metrics.pane_h;
+        let corner_bottom = if self.layout_metrics.has_corner {
+            (self.layout_metrics.corner_screen_bottom - self.layout_metrics.page_top).max(0.0)
+        } else {
+            0.0
+        };
+        let pill_covers_content =
+            show_quick_chat_pill && corner_bottom + 84.0 > self.layout_metrics.pane_h;
+        !fits || pill_covers_content
+    }
+
+    /// Records the laid-out height of the Schedule scroll pane. Returns `true` only when the
+    /// bottom-clearance boolean flips and a view rebuild is needed.
+    pub fn record_pane_rect(&mut self, rect: [f32; 4], show_quick_chat_pill: bool) -> bool {
+        let prev = self.needs_extra_clearance_for(show_quick_chat_pill);
+        self.layout_metrics.pane_h = rect[3].max(0.0);
+        self.layout_metrics.has_pane = rect[3] > 0.0;
+        let next = self.needs_extra_clearance_for(show_quick_chat_pill);
+        self.needs_extra_clearance = next;
+        prev != next
+    }
+
+    /// Records the natural height and top coordinate of the Schedule page content (excluding bottom
+    /// padding). Returns `true` only when the bottom-clearance boolean flips.
+    pub fn record_page_rect(&mut self, rect: [f32; 4], show_quick_chat_pill: bool) -> bool {
+        let prev = self.needs_extra_clearance_for(show_quick_chat_pill);
+        let new_top = rect[1];
+        if self.layout_metrics.has_page && self.layout_metrics.has_corner {
+            // Keep the measured corner bottom synchronized across scroll updates so a parent
+            // callback firing before its child cannot create a transient clearance spike.
+            self.layout_metrics.corner_screen_bottom += new_top - self.layout_metrics.page_top;
+        }
+        self.layout_metrics.page_top = new_top;
+        self.layout_metrics.content_h = rect[3].max(0.0);
+        self.layout_metrics.has_page = rect[3] > 0.0;
+        let next = self.needs_extra_clearance_for(show_quick_chat_pill);
+        self.needs_extra_clearance = next;
+        prev != next
+    }
+
+    /// Records the screen rect of the bottom-right corner content (last day column content in Week
+    /// view, or the Day tasks panel content / bottom-pinned note in Day view). Returns `true` only
+    /// when the bottom-clearance boolean flips.
+    pub fn record_corner_rect(&mut self, rect: [f32; 4], show_quick_chat_pill: bool) -> bool {
+        let prev = self.needs_extra_clearance_for(show_quick_chat_pill);
+        self.layout_metrics.corner_screen_bottom = rect[1] + rect[3].max(0.0);
+        self.layout_metrics.has_corner = true;
+        let next = self.needs_extra_clearance_for(show_quick_chat_pill);
+        self.needs_extra_clearance = next;
+        prev != next
     }
 }
 
