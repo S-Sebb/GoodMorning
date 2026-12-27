@@ -19,12 +19,13 @@ use gm_ui::theme::{DayScheme, Locale, NightScheme, StyleKind, Theme, WeatherTile
 use gm_ui::widgets::{
     Badge, BadgeTone, ButtonKind, CommentaryNote, EditorialSectionHeader, FilterPill,
     HeroSkyEmblem, PortraitAvatar, QuickChatPill, SceneBackdrop, SectionHeaderIcon,
-    SpeechBubbleCard, SurfaceCard, TactileButton, TactileSwitch, TaskCheckMarker, TaskMarkerStatus,
-    TextInputBox, attach_notched_frame,
+    SectionRailItem, SectionRailState, SectionScrollRail, SpeechBubbleCard, SurfaceCard,
+    TactileButton, TactileSwitch, TaskCheckMarker, TaskMarkerStatus, TextInputBox,
+    attach_notched_frame,
 };
 use rune::{
-    App, AppSpec, Color, Cx, El, LineCap, Shape, SurfaceFit, TextEdit, canvas_with, col, el, row,
-    spacer, text,
+    App, AppSpec, Color, Cx, El, LineCap, ScrollSpec, Shape, SurfaceFit, TextEdit, TextStyle,
+    canvas_with, col, el, row, spacer, text,
 };
 
 struct GalleryState {
@@ -980,6 +981,312 @@ fn render_gallery(
     println!("rendered {} ({w}x{h}, {bytes} bytes)", out_path.display());
 }
 
+// ---------------------------------------------------------------------------
+// Briefing foundation page: surface ladder, flush bento columns, section rail
+// ---------------------------------------------------------------------------
+
+struct PageState {
+    look: (StyleKind, DayScheme, NightScheme, bool, Locale),
+    rail: SectionRailState,
+    assets: Option<AssetRegistry>,
+}
+
+impl Default for PageState {
+    fn default() -> Self {
+        Self {
+            look: (
+                StyleKind::Soft,
+                DayScheme::MorningSky,
+                NightScheme::Starry,
+                false,
+                Locale::En,
+            ),
+            rail: SectionRailState::new(),
+            assets: None,
+        }
+    }
+}
+
+const PAGE_SIZE: (f32, f32) = (1280.0, 720.0);
+
+fn page_view(s: &PageState, cx: &mut Cx<PageState>) -> El {
+    let (style, day, night, is_night, l) = s.look;
+    let t = Theme::resolve(style, day, night, is_night);
+    let Some(reg) = &s.assets else {
+        return el();
+    };
+    let tints = t.section_tints;
+    let sections = [
+        (
+            "tasks",
+            l.pick("Tasks", "今日待办"),
+            DeskIcon::Done,
+            tints.tasks,
+            520.0,
+            l.pick(
+                "Four small wins planned, starting with the comparison outline.",
+                "今天有四件小事，先从对比大纲开始。",
+            ),
+        ),
+        (
+            "schedule",
+            l.pick("Schedule", "今日日程"),
+            DeskIcon::Schedule,
+            tints.schedule,
+            260.0,
+            l.pick("Two meetings, both before lunch.", "午饭前有两场会议。"),
+        ),
+        (
+            "reminders",
+            l.pick("Reminders", "提醒"),
+            DeskIcon::Notifications,
+            tints.attention,
+            220.0,
+            l.pick("Return the library books.", "记得还图书馆的书。"),
+        ),
+        (
+            "stocks",
+            l.pick("Stocks", "股票"),
+            DeskIcon::Stocks,
+            tints.news,
+            420.0,
+            l.pick(
+                "A calm green day: +1.24% overall, led by Northwind.",
+                "今天整体小涨 1.24%，北风领涨。",
+            ),
+        ),
+    ];
+    let header = |i: usize| {
+        let (_, title, icon, tint, _, _) = sections[i];
+        EditorialSectionHeader::new(
+            ["01", "02", "03", "04"][i],
+            title,
+            Some(SectionHeaderIcon::Desk(reg.desk_icon(icon))),
+            &t,
+            l,
+        )
+        .tint(tint)
+        .build()
+    };
+    let line = |title: &str, meta: &str| {
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(text(title).font(t.font_body_strong()).color(t.ink).wrap())
+            .child(text(meta).font(t.font_caption()).color(t.muted).wrap())
+    };
+    let card = |i: usize, body: El, note: &str| {
+        SurfaceCard::new(&t)
+            .key(sections[i].0)
+            .padding(20.0)
+            .stretch(true)
+            .build_with(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .gap(14.0)
+                    .child(header(i))
+                    .child(body)
+                    .child(spacer())
+                    .child(CommentaryNote::new(note, &t, l).build()),
+            )
+    };
+    let tasks = col().w_full().gap(14.0).children(
+        [
+            (
+                "Review the comparison outline",
+                "Project: Atlas · due today",
+            ),
+            ("Draft the methods section", "Project: Atlas · in progress"),
+            ("Water the balcony plants", "Habit · 3 day streak"),
+            ("Reply to the reading group", "Letters · by Friday"),
+        ]
+        .map(|(a, b)| line(a, b)),
+    );
+    let bento = row()
+        .w_full()
+        .gap(18.0)
+        .child(col().w(0.0).grow(1.05).child(card(
+            0,
+            tasks,
+            "Start small; the outline unlocks everything else.",
+        )))
+        .child(
+            col()
+                .w(0.0)
+                .grow(1.0)
+                .gap(18.0)
+                .child(card(
+                    1,
+                    line("Group meeting", "10:00 – 11:00 · Room 4"),
+                    "Both meetings are before lunch.",
+                ))
+                .child(card(
+                    2,
+                    line("Return the library books", "Any time before 18:00"),
+                    "It is on your way home.",
+                )),
+        );
+
+    let gain = t.gain_loss(true, l);
+    let loss = t.gain_loss(false, l);
+    let summary = col()
+        .w_full()
+        .padding(16.0)
+        .gap(4.0)
+        .fill(t.wash)
+        .radius(if t.is_pixel() { 0.0 } else { 14.0 })
+        .child(
+            text("US MARKETS · FRI, DEC 26")
+                .font(t.font_eyebrow(l))
+                .color(t.muted),
+        )
+        .child(
+            text("▲ +$1,284.20  +1.24%")
+                .font(TextStyle {
+                    size: 24.0,
+                    line_height: 30.0,
+                    ..t.font_body_strong()
+                })
+                .color(gain),
+        )
+        .child(
+            text("Total value $104,860.12")
+                .font(t.font_caption())
+                .color(t.muted),
+        );
+    let holding = |name: &str, meta: &str, amount: &str, up: bool| {
+        row()
+            .w_full()
+            .items_center()
+            .px(16.0)
+            .py(10.0)
+            .child(line(name, meta).grow(1.0).min_w(0.0))
+            .child(
+                text(amount)
+                    .font(t.font_body_strong())
+                    .color(if up { gain } else { loss }),
+            )
+    };
+    let rule = || el().w_full().h(1.0).fill(t.line);
+    let holdings = col()
+        .w_full()
+        .fill(t.surface_elevated)
+        .border(1.0, t.line)
+        .radius(if t.is_pixel() { 0.0 } else { 14.0 })
+        .child(holding(
+            "Northwind",
+            "NWND · 40 shares · $182.10",
+            "+$912.00",
+            true,
+        ))
+        .child(rule())
+        .child(holding(
+            "Contoso",
+            "CNTS · 25 shares · $96.44",
+            "−$118.50",
+            false,
+        ))
+        .child(rule())
+        .child(holding(
+            "Fabrikam",
+            "FBKM · 60 shares · $41.02",
+            "+$490.70",
+            true,
+        ));
+    let stocks = card(
+        3,
+        col().w_full().gap(14.0).child(summary).child(holdings),
+        "A calm day; nothing needs a decision.",
+    )
+    .min_h(420.0);
+
+    let items: Vec<_> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, (key, title, icon, _, weight, excerpt))| {
+            SectionRailItem::new(i, *key, *title)
+                .eyebrow(match l {
+                    Locale::En => format!("SECTION {:02} / MORNING EDITION", i + 1),
+                    Locale::Zh => format!("栏目 {:02} / 早间版", i + 1),
+                })
+                .excerpt(*excerpt)
+                .icon(*icon)
+                .weight(*weight)
+        })
+        .collect();
+    let rail = SectionScrollRail::new("rail", "page-scroll", "page-doc", &items, &s.rail, &t, l)
+        .assets(Some(reg))
+        .viewport_height(PAGE_SIZE.1)
+        .reduced_motion(cx.system_reduced_motion())
+        .build(|s: &mut PageState, i, tx| s.rail.jump_to(i, tx));
+    let doc = col()
+        .key("page-doc")
+        .w_full()
+        .max_w(1120.0)
+        .self_center()
+        .py(24.0)
+        .gap(22.0)
+        .child(bento)
+        .child(stocks);
+    let scroller = col()
+        .key("page-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut PageState, pos, tx| {
+            if !s.rail.update_scroll(pos, tx).needs_rebuild() {
+                tx.live_only();
+            }
+        })
+        .child(doc);
+    col()
+        .size(PAGE_SIZE.0, PAGE_SIZE.1)
+        .child(SceneBackdrop::new(&t, Some(reg)).build())
+        .child(scroller)
+        .child(rail)
+}
+
+fn render_page(
+    out_dir: &Path,
+    filename: &str,
+    look: (StyleKind, DayScheme, NightScheme, bool, Locale),
+    wheel: f32,
+) {
+    let mut spec = AppSpec::new(
+        "Briefing foundation",
+        PAGE_SIZE,
+        PageState::default,
+        page_view,
+    );
+    assets::apply_spec_fonts(&mut spec);
+    spec.setup = Some(|s: &mut PageState, waker| s.assets = Some(AssetRegistry::load(waker, "")));
+    let app = App::new(spec).init(move || PageState {
+        look,
+        ..PageState::default()
+    });
+    let mut harness = UiTestHarness::new(
+        app,
+        HarnessConfig::default()
+            .size(PAGE_SIZE.0, PAGE_SIZE.1)
+            .scale(1.25)
+            .dark(look.3),
+    )
+    .expect("create UiTestHarness");
+    if let Some(reg) = &harness.state().assets {
+        reg.wait_ready();
+    }
+    harness.settle(60);
+    harness.runtime_mut().wheel(400.0, 300.0, -wheel);
+    harness.settle(120);
+    harness.hover_by_key("rail-seg-3");
+    harness.settle(60);
+    let out_path = out_dir.join(filename);
+    let (w, h, bytes) = harness.save_png(&out_path).expect("save page PNG");
+    println!("rendered {} ({w}x{h}, {bytes} bytes)", out_path.display());
+}
+
 fn main() {
     let out_dir = std::env::args()
         .nth(1)
@@ -1023,4 +1330,37 @@ fn main() {
         false,
         Locale::Zh,
     );
+
+    let (soft, pixel) = (StyleKind::Soft, StyleKind::Pixel);
+    let (sky, starry) = (DayScheme::MorningSky, NightScheme::Starry);
+    let (picnic, picnic_night) = (DayScheme::Picnic, NightScheme::Picnic);
+    for (filename, look, wheel) in [
+        (
+            "page-soft-day.png",
+            (soft, sky, starry, false, Locale::En),
+            0.0,
+        ),
+        (
+            "page-soft-night.png",
+            (soft, sky, starry, true, Locale::En),
+            0.0,
+        ),
+        (
+            "page-soft-night-zh-scrolled.png",
+            (soft, sky, starry, true, Locale::Zh),
+            900.0,
+        ),
+        (
+            "page-pixel-day.png",
+            (pixel, picnic, picnic_night, false, Locale::En),
+            0.0,
+        ),
+        (
+            "page-pixel-night-scrolled.png",
+            (pixel, picnic, picnic_night, true, Locale::En),
+            900.0,
+        ),
+    ] {
+        render_page(&out_dir, filename, look, wheel);
+    }
 }

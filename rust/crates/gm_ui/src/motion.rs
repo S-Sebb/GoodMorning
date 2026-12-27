@@ -23,6 +23,11 @@ pub const COLOR_CROSSFADE: Spring = Spring::new(0.38, 0.0);
 /// Smooth card/pill hover lift & color transition spring (0.22s, zero bounce).
 pub const HOVER_SPRING: Spring = Spring::new(0.22, 0.0);
 
+/// Scrollbar / section-rail thumb widening under the pointer (0.18s, zero bounce).
+pub const RAIL_WIDEN: Spring = Spring::new(0.18, 0.0);
+/// Section-rail preview card slide and fade (0.20s, zero bounce).
+pub const RAIL_PREVIEW: Spring = Spring::new(0.20, 0.0);
+
 /// Fast ease-out press-down tween for tactile keycap travel (55ms).
 pub const PRESS_DOWN: Curve = Curve::tween(0.055, Easing::EASE_OUT);
 /// Smooth editorial enter tween (300ms).
