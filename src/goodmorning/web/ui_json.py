@@ -1145,6 +1145,7 @@ def extract_checkin(job_id, status_payload):
                 "form_id": form["id"],
                 "title": form.get("title", ""),
                 "fields": form.get("fields", []),
+                "already_done": list(form.get("already_done") or ()),
                 "recovery": status_payload.get("recovery"),
                 "recovery_action": status_payload.get("recovery_action"),
             }

@@ -604,6 +604,7 @@ fn sample_evening_checkin(form_id: &str) -> CheckinState {
         job_id: "0123456789abcdef0123456789abcdef".to_string(),
         form_id: form_id.to_string(),
         title: "Evening check-in".to_string(),
+        already_done: Vec::new(),
         fields: vec![
             QuestionField {
                 key: "completed".to_string(),
@@ -869,11 +870,16 @@ fn evening_checkin_wizard_walks_every_step_and_submits_the_browser_payload() {
         tap(&mut h, "checkin-due-done");
         type_key(&mut h, "n");
 
-        // Both answered: straight on to the extras.
+        // Both answered: straight on to the extras, collapsed by default with Skip.
         assert!(has_visible_text(&h, "Anything extra today?"));
-        assert!(has_visible_text(&h, "Nothing extra today. That’s fine."));
+        assert!(has_visible_text(&h, "Skip"));
+        assert!(h.presented("checkin-early-0").is_none());
+        assert!(!has_visible_text(&h, "Nothing extra today. That’s fine."));
+        tap(&mut h, "checkin-early-group-0");
+        assert!(h.presented("checkin-early-0").is_some());
         tap(&mut h, "checkin-early-0");
         assert!(has_visible_text(&h, "1 extra today"));
+        assert!(has_visible_text(&h, "Next"));
         h.assert_a11y_no_horizontal_overflow();
 
         // Back and forth without losing answers.
@@ -1230,6 +1236,65 @@ fn checkin_steps_omits_optionless_early_and_tidy_fields() {
         checkin_steps(&checkin.fields),
         vec![CheckinStep::Due, CheckinStep::Details]
     );
+}
+
+#[test]
+fn evening_checkin_counts_and_celebrates_pre_ticked_items_even_on_details_only_form() {
+    // 1) Structured form with pre-ticked items and zero new ticks.
+    let mut structured = sample_evening_checkin(CHECKIN_ID);
+    structured.already_done = vec!["Morning run".to_string(), "Review PR #548".to_string()];
+    let mut h = build_harness(
+        BriefingViewState::from_edition(
+            edition_with_checkin(structured),
+            Appearance::default(),
+            Locale::En,
+        ),
+        (1280.0, 900.0),
+    );
+    h.step_frames(2);
+    assert!(h.presented("checkin-already-done").is_some());
+    assert!(has_visible_text(&h, "2 already done today"));
+    tap(&mut h, "checkin-due-not-done");
+    tap(&mut h, "checkin-due-not-done");
+    // Step 2 stays collapsed -> Skip -> Step 3 -> Next -> Step 4 summary.
+    tap(&mut h, "checkin-next");
+    tap(&mut h, "checkin-next");
+    assert!(has_visible_text(&h, "2 done today"));
+    assert!(!has_visible_text(&h, "A quiet day. Thanks for checking in."));
+    assert!(has_visible_text(&h, "Morning run · ticked earlier"));
+    assert!(has_visible_text(&h, "Review PR #548 · ticked earlier"));
+    tap(&mut h, "checkin-submit");
+    h.update(|s, _| {
+        assert!(s.briefing.on_checkin_succeeded(CHECKIN_ID));
+    });
+    h.step_frames(2);
+    assert!(h.presented("checkin-thanks").is_some());
+    assert!(has_visible_text(&h, "2 done today"));
+
+    // 2) Details-only form (steps.len() == 1) with pre-ticked items still shows summary & count.
+    let mut details_only = sample_evening_checkin(CHECKIN_ID);
+    details_only.fields.retain(|f| f.key == "details");
+    details_only.already_done = vec!["Morning run".to_string(), "Review PR #548".to_string()];
+    let mut h2 = build_harness(
+        BriefingViewState::from_edition(
+            edition_with_checkin(details_only),
+            Appearance::default(),
+            Locale::En,
+        ),
+        (390.0, 844.0),
+    );
+    h2.step_frames(2);
+    assert!(h2.presented("checkin-summary").is_some());
+    assert!(has_visible_text(&h2, "2 done today"));
+    assert!(has_visible_text(&h2, "Morning run · ticked earlier"));
+    assert!(has_visible_text(&h2, "Review PR #548 · ticked earlier"));
+    tap(&mut h2, "checkin-submit");
+    h2.update(|s, _| {
+        assert!(s.briefing.on_checkin_succeeded(CHECKIN_ID));
+    });
+    h2.step_frames(2);
+    assert!(h2.presented("checkin-thanks").is_some());
+    assert!(has_visible_text(&h2, "2 done today"));
 }
 
 #[test]

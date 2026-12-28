@@ -518,17 +518,19 @@ impl<L, A> CheckinPages<'_, L, A> {
     where
         L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
     {
-        TactileButton::new(
-            "checkin-next",
-            &tr(self.state.locale, "Next"),
-            self.theme,
-            self.state.ui_locale(),
-        )
-        .kind(ButtonKind::Primary)
-        .reduced_motion(self.reduced_motion)
-        .build(self.edit::<S>(|d, c| d.next_step(&c.fields)))
-        .min_h(44.0)
-        .min_w(96.0)
+        self.next_button_labeled(&tr(self.state.locale, "Next"))
+    }
+
+    fn next_button_labeled<S: 'static>(&self, label: &str) -> El
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        TactileButton::new("checkin-next", label, self.theme, self.state.ui_locale())
+            .kind(ButtonKind::Primary)
+            .reduced_motion(self.reduced_motion)
+            .build(self.edit::<S>(|d, c| d.next_step(&c.fields)))
+            .min_h(44.0)
+            .min_w(96.0)
     }
 
     fn footer(&self, back: El, middle: Option<String>, forward: El) -> El {
@@ -631,18 +633,42 @@ impl<L, A> CheckinPages<'_, L, A> {
             .w_full()
             .min_w(0.0)
             .gap(12.0)
-            .child(self.lead(lead))
-            .child(
-                checkin_panel(
-                    card,
-                    theme.wash,
-                    theme.wash.mix(theme.accent, 0.35),
-                    20.0,
-                    18.0,
-                    theme,
-                )
-                .key("checkin-due-card"),
-            );
+            .child(self.lead(lead));
+        if !self.checkin.already_done.is_empty() {
+            let count_str = self.checkin.already_done.len().to_string();
+            let pill = row()
+                .key("checkin-already-done")
+                .items_center()
+                .gap(6.0)
+                .px(12.0)
+                .py(5.0)
+                .fill(theme.wash)
+                .border(1.0, theme.line.mix(theme.accent, 0.30))
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                .child(text("✓").font(theme.font_caption()).color(theme.accent))
+                .child(
+                    text(tr_args(
+                        locale,
+                        "{count} already done today",
+                        &[("count", &count_str)],
+                    ))
+                    .font(theme.font_caption())
+                    .color(theme.ink)
+                    .wrap(),
+                );
+            page = page.child(row().w_full().min_w(0.0).child(pill));
+        }
+        page = page.child(
+            checkin_panel(
+                card,
+                theme.wash,
+                theme.wash.mix(theme.accent, 0.35),
+                20.0,
+                18.0,
+                theme,
+            )
+            .key("checkin-due-card"),
+        );
         if let Some(message) = self.draft.validation_error.as_deref() {
             page = page.child(checkin_error(message, theme));
         }
@@ -794,17 +820,19 @@ impl<L, A> CheckinPages<'_, L, A> {
     where
         L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
     {
+        let theme = self.theme;
         let locale = self.state.locale;
+        let ui_locale = self.state.ui_locale();
         let extras = self.has_extras();
         let (title, lead) = if extras {
             (
                 "Anything extra today?",
-                "Nothing here was needed today. Tick only what you did anyway. Everything else stays as it is.",
+                "Tap a group if you did something extra—otherwise skip.",
             )
         } else {
             (
                 "Anything finished early?",
-                "None of these are due yet. Tick only what is completely done. Everything else simply stays open.",
+                "Tap a group if you got ahead—otherwise skip straight past.",
             )
         };
 
@@ -817,18 +845,87 @@ impl<L, A> CheckinPages<'_, L, A> {
                 None => groups.push((name, vec![(idx, opt)])),
             }
         }
-        let cards = groups
-            .into_iter()
-            .map(|(name, members)| {
-                let name = if name.is_empty() {
-                    tr(locale, "Other tasks")
-                } else {
-                    tr(locale, name)
-                };
-                let heading = text(name)
-                    .font(self.theme.font_eyebrow(self.state.ui_locale()))
-                    .color(self.theme.muted)
-                    .wrap();
+        let mut list = col().w_full().min_w(0.0).gap(8.0);
+        for (g_idx, (raw_name, members)) in groups.into_iter().enumerate() {
+            let is_open = self.draft.expanded_early_groups.contains(raw_name);
+            let picked = members
+                .iter()
+                .filter(|(_, o)| self.draft.early.contains(&o.value))
+                .count();
+            let total = members.len();
+            let name = if raw_name.is_empty() {
+                tr(locale, "Other tasks")
+            } else {
+                tr(locale, raw_name)
+            };
+            let badge = if picked > 0 {
+                let done_s = picked.to_string();
+                let total_s = total.to_string();
+                el().px(9.0)
+                    .py(3.0)
+                    .shrink_by(0.0)
+                    .fill(theme.surface.mix(theme.accent, 0.18))
+                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                    .child(
+                        text(format!(
+                            "✓ {}",
+                            tr_args(
+                                locale,
+                                "{done} of {total} done",
+                                &[("done", &done_s), ("total", &total_s)],
+                            )
+                        ))
+                        .font(theme.font_caption())
+                        .color(theme.ink),
+                    )
+            } else {
+                text(total.to_string())
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .shrink_by(0.0)
+            };
+            let toggle_key = raw_name.to_string();
+            let header = pressable(
+                row()
+                    .key(format!("checkin-early-group-{g_idx}"))
+                    .role("button")
+                    .label(name.clone())
+                    .expanded(is_open)
+                    .w_full()
+                    .min_w(0.0)
+                    .min_h(44.0)
+                    .items_center()
+                    .gap(10.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .child(
+                        el().w(14.0)
+                            .shrink_by(0.0)
+                            .a11y_hidden()
+                            .child(
+                                text(if is_open { "▾" } else { "▸" })
+                                    .font(theme.font_caption())
+                                    .color(theme.muted),
+                            ),
+                    )
+                    .child(
+                        text(name)
+                            .font(theme.font_body_strong())
+                            .color(theme.ink)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    )
+                    .child(badge),
+                theme,
+                self.edit::<S>(move |d, _| {
+                    if !d.expanded_early_groups.remove(&toggle_key) {
+                        d.expanded_early_groups.insert(toggle_key.clone());
+                    }
+                }),
+            );
+            let mut panel_body = col().w_full().min_w(0.0).child(header);
+            if is_open {
                 let rows = members.into_iter().map(|(idx, opt)| {
                     let value = opt.value.clone();
                     self.choice_row::<S>(
@@ -843,35 +940,60 @@ impl<L, A> CheckinPages<'_, L, A> {
                         }),
                     )
                 });
-                self.group_card(heading, None, rows)
-            })
-            .collect();
+                panel_body = panel_body
+                    .child(el().w_full().h(1.0).fill(theme.line))
+                    .child(
+                        col()
+                            .w_full()
+                            .min_w(0.0)
+                            .px(6.0)
+                            .py(6.0)
+                            .gap(2.0)
+                            .children(rows),
+                    );
+            }
+            let border = if picked > 0 {
+                theme.line.mix(theme.accent, 0.45)
+            } else {
+                theme.line
+            };
+            list = list.child(checkin_panel(panel_body, theme.wash, border, 0.0, 0.0, theme));
+        }
 
         let count = options
             .iter()
             .filter(|o| self.draft.early.contains(&o.value))
             .count();
         let count_words = match (count, extras) {
-            (0, true) => tr(locale, "Nothing extra today. That’s fine."),
-            (0, false) => tr(locale, "Nothing finished early. That’s fine."),
-            (n, true) => tr_args(locale, "{count} extra today", &[("count", &n.to_string())]),
-            (n, false) => tr_args(
+            (0, _) => None,
+            (n, true) => Some(tr_args(
+                locale,
+                "{count} extra today",
+                &[("count", &n.to_string())],
+            )),
+            (n, false) => Some(tr_args(
                 locale,
                 "{count} finished early",
                 &[("count", &n.to_string())],
-            ),
+            )),
         };
+        let forward_label = if count == 0 {
+            tr_or(locale, "Skip", "跳过")
+        } else {
+            tr(locale, "Next")
+        };
+        let _ = ui_locale;
         (
             col()
                 .w_full()
                 .min_w(0.0)
                 .gap(14.0)
                 .child(self.title_and_lead(tr(locale, title), Some(tr(locale, lead))))
-                .child(self.board(cards)),
+                .child(list),
             self.footer(
                 self.back_button::<S>(),
-                Some(count_words),
-                self.next_button::<S>(),
+                count_words,
+                self.next_button_labeled::<S>(&forward_label),
             ),
         )
     }
@@ -1097,7 +1219,7 @@ impl<L, A> CheckinPages<'_, L, A> {
                 words(field.and_then(|f| f.description.as_deref())),
             ))
             .child(note);
-        if checkin_steps(&self.checkin.fields).len() > 1 {
+        if checkin_steps(&self.checkin.fields).len() > 1 || !self.checkin.already_done.is_empty() {
             page = page.child(self.summary());
         }
         if let Some(message) = self
@@ -1144,7 +1266,7 @@ impl<L, A> CheckinPages<'_, L, A> {
                 match draft.build_answers(&checkin.fields, &note, &edits, locale) {
                     Ok(answers) => {
                         draft.validation_error = None;
-                        draft.sent_total = draft.done_total(&checkin.fields);
+                        draft.sent_total = draft.done_total_with_earlier(&checkin);
                         draft.status = SubmissionStatus::Pending;
                         on_action(
                             s,
@@ -1180,6 +1302,13 @@ impl<L, A> CheckinPages<'_, L, A> {
                 .filter(move |o| draft.verdicts.get(&o.value) == Some(&done))
         };
         let mut lines: Vec<(&str, String, Color)> = Vec::new();
+        let ticked_earlier = tr_or(locale, "ticked earlier", "稍早已勾");
+        lines.extend(
+            self.checkin
+                .already_done
+                .iter()
+                .map(|title| ("✓", format!("{title} · {ticked_earlier}"), theme.ink)),
+        );
         lines.extend(verdict(true).map(|o| ("✓", o.label.clone(), theme.ink)));
         lines.extend(
             self.early_options()
@@ -1199,7 +1328,7 @@ impl<L, A> CheckinPages<'_, L, A> {
             verdict(false).map(|o| ("–", format!("{} · {stays_open}", o.label), theme.muted)),
         );
 
-        let total = draft.done_total(&self.checkin.fields);
+        let total = draft.done_total_with_earlier(&self.checkin);
         let headline = if total > 0 {
             tr_args(
                 locale,
@@ -2060,6 +2189,11 @@ fn render_generic_form_body<S: 'static>(
                 } else {
                     st.job_form_edits.get(&fid).cloned().unwrap_or_default()
                 };
+                let already_done_len = if is_checkin {
+                    st.active_checkin().map_or(0, |c| c.already_done.len())
+                } else {
+                    0
+                };
                 let d = if is_checkin {
                     if st.checkin_draft.is_none() {
                         st.checkin_draft = Some(CheckinDraft::from_fields(&fid, &flds));
@@ -2071,6 +2205,9 @@ fn render_generic_form_body<S: 'static>(
                 match d.build_answers(&flds, &details_txt, &edits_snapshot, loc) {
                     Ok(answers) => {
                         d.validation_error = None;
+                        if is_checkin {
+                            d.sent_total = already_done_len;
+                        }
                         d.status = SubmissionStatus::Pending;
                         let action = if is_checkin {
                             BriefingAction::SubmitCheckin {

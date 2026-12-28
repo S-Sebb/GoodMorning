@@ -229,6 +229,17 @@ def initialize(runtime, job, previous=None):
     context.update(missed=[], missed_total=0, past_missing_choice="continue_today")
     if previous and previous.get("feedback", {}).get("saved") is True:
         context["feedback"] = dict(previous["feedback"])
+    reported_pairs = (
+        _completed_for_day(runtime, job["date"]) if job["kind"] == "gn" else []
+    )
+    already_done = [
+        title
+        for _, title in (
+            reported_pairs
+            if reported_pairs or "feedback_tasks" in context
+            else [("", t["text"]) for t in context["daily"]["tasks"] if t.get("done")]
+        )
+    ]
     if job["kind"] == "gn" and not context.get("feedback"):
         # A stale task is asked about once, in the tidy-up, whose "I already did it" also completes it.
         tidied = {t["id"] for t in context.get("tidy", [])}
@@ -439,12 +450,15 @@ def initialize(runtime, job, previous=None):
                             "label": "Nothing extra to add today.",
                         }
                     ],
-                    "description": "There aren’t any saved tasks to tick off for this review. You can still share what you worked on or any progress you made.",
+                    "description": (
+                        "Everything planned for today is already ticked off. Add any extra notes or progress if you’d like."
+                        if already_done
+                        else "There aren’t any saved tasks to tick off for this review. You can still share what you worked on or any progress you made."
+                    ),
                 }
             )
     context["awaiting"] = bool(fields)
     if job["kind"] == "gn" and not context["awaiting"]:
-        reported_pairs = _completed_for_day(runtime, job["date"])
         if context.get("feedback"):
             existing_titles = list(context["feedback"].get("completed") or [])
             existing_ids = list((previous or {}).get("feedback_completed_ids") or [])
@@ -540,7 +554,14 @@ def initialize(runtime, job, previous=None):
                 lang=selected,
             ),
             "fields": fields,
-            **({"checkin": True} if job["kind"] == "gn" else {}),
+            **(
+                {
+                    "checkin": True,
+                    **({"already_done": already_done} if already_done else {}),
+                }
+                if job["kind"] == "gn"
+                else {}
+            ),
         }
         if fields
         else None

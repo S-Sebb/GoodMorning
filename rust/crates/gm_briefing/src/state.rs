@@ -341,6 +341,8 @@ pub struct CheckinDraft {
     pub verdicts: BTreeMap<String, bool>,
     /// Selected values for `"completed_longterm"` (early finishes & rest-day extras).
     pub early: BTreeSet<String>,
+    /// Expanded project group keys on the Step 2 ("Finished early?") accordion.
+    pub expanded_early_groups: BTreeSet<String>,
     /// `field.key -> chosen option.value` for stale-task `tidy == true` fields.
     pub tidy: BTreeMap<String, String>,
     /// Generic single-select answers (`field.key -> option.value`).
@@ -428,6 +430,11 @@ impl CheckinDraft {
         due + early + tidied
     }
 
+    /// Everything done today, including tasks already ticked earlier on Schedule, chat, or widget.
+    pub fn done_total_with_earlier(&self, checkin: &CheckinState) -> usize {
+        self.done_total(&checkin.fields) + checkin.already_done.len()
+    }
+
     /// Initializes a draft from a [`CheckinState`], populating field defaults cleanly.
     pub fn from_checkin(checkin: &CheckinState) -> Self {
         Self::from_fields(&checkin.form_id, &checkin.fields)
@@ -444,6 +451,7 @@ impl CheckinDraft {
             form_id: form_id.to_string(),
             verdicts: BTreeMap::new(),
             early: BTreeSet::new(),
+            expanded_early_groups: BTreeSet::new(),
             tidy: BTreeMap::new(),
             single_choices: BTreeMap::new(),
             multi_choices: BTreeMap::new(),

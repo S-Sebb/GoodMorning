@@ -751,6 +751,7 @@ fn state_declutter_evening_checkin() -> GoodMorningAppState {
             "title": "Evening check-in",
             "recovery": "Refresh task list",
             "recovery_action": "refresh",
+            "already_done": ["Morning run", "Review PR #548"],
             "fields": [
                 {
                     "key": "completed",
@@ -836,9 +837,15 @@ fn render_checkin_suite(out_dir: &Path) {
         (
             "step2-early-desktop",
             DESKTOP,
+            Box::new(move |s| answer(s, &[true, false])),
+        ),
+        (
+            "step2-early-expanded-desktop",
+            DESKTOP,
             Box::new(move |s| {
                 answer(s, &[true, false]);
                 let draft = s.evening.checkin_draft.as_mut().unwrap();
+                draft.expanded_early_groups.insert("Atlas".to_string());
                 draft.early.insert("e1".to_string());
             }),
         ),
@@ -846,6 +853,16 @@ fn render_checkin_suite(out_dir: &Path) {
             "step2-early-phone",
             PHONE,
             Box::new(move |s| answer(s, &[true, false])),
+        ),
+        (
+            "step2-early-expanded-phone",
+            PHONE,
+            Box::new(move |s| {
+                answer(s, &[true, false]);
+                let draft = s.evening.checkin_draft.as_mut().unwrap();
+                draft.expanded_early_groups.insert("Atlas".to_string());
+                draft.early.insert("e1".to_string());
+            }),
         ),
         (
             "step3-tidy-desktop",
@@ -874,9 +891,10 @@ fn render_checkin_suite(out_dir: &Path) {
             DESKTOP,
             Box::new(move |s| {
                 details(s);
+                let checkin = s.evening.active_checkin().unwrap().clone();
                 let form_id = {
                     let draft = s.evening.checkin_draft.as_mut().unwrap();
-                    draft.sent_total = 3;
+                    draft.sent_total = draft.done_total_with_earlier(&checkin);
                     draft.status = SubmissionStatus::Pending;
                     draft.form_id.clone()
                 };

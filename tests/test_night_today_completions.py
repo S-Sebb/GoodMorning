@@ -221,6 +221,20 @@ class NightTodayCompletionChannelTests(unittest.TestCase):
         job = self.make_gn_job("1" * 32)
         context = initialize(self.root, job)
         self.assertTrue(context["awaiting"])
+        self.assertEqual(len(context["form"]["already_done"]), 8)
+        self.assertEqual(
+            set(context["form"]["already_done"]),
+            {
+                "Reply to reviewer",
+                "Submit expense form",
+                "Stretch 10 minutes",
+                "Buy groceries",
+                "Renew library book",
+                "Go gym",
+                "Water plants",
+                "Evening walk",
+            },
+        )
         answered = answer(
             self.root,
             job,
@@ -361,6 +375,13 @@ class NightTodayCompletionChannelTests(unittest.TestCase):
         context = initialize(self.root, job)
         # No "completed" field since everything is already ticked
         self.assertEqual([f["key"] for f in context["form"]["fields"]], ["details"])
+        self.assertEqual(
+            set(context["form"]["already_done"]), {"Finish slides", "Morning run"}
+        )
+        self.assertEqual(
+            context["form"]["fields"][0]["description"],
+            "Everything planned for today is already ticked off. Add any extra notes or progress if you’d like.",
+        )
         answered = answer(self.root, job, {"details": "No updates today"})
         self.assertEqual(
             set(answered["feedback"]["completed"]), {"Finish slides", "Morning run"}
