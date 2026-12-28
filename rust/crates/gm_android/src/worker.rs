@@ -111,12 +111,6 @@ impl ActiveBriefingPoll {
     }
 }
 
-#[derive(Debug, Clone)]
-struct CachedAvatarSlot {
-    url: String,
-    bytes: Arc<[u8]>,
-}
-
 /// Shared worker metadata & in-flight polling gates readable from `android_poll` without blocking.
 #[derive(Debug, Default)]
 pub struct WorkerShared {
@@ -134,7 +128,9 @@ pub struct WorkerShared {
     post_link_poll_remaining: u8,
     post_link_initial_count: usize,
     next_link_poll_at: Option<Instant>,
-    custom_avatar_cache: [Option<CachedAvatarSlot>; 3],
+    /// URL-only cache for `[day, night, profile]` slots; raw encoded bytes are dropped once
+    /// handed to the UI thread for decoding into `rune::Image`.
+    custom_avatar_cache: [Option<String>; 3],
 }
 
 /// Handle to the single background HTTP worker owned by the Android runtime.
@@ -439,7 +435,7 @@ fn run_worker_loop(
                 });
             }
             WorkerMsg::RefreshChat { chat_id } => {
-                fetch_chat_detail(&client, &handle, &shared, &chat_id, None);
+                fetch_chat_detail(&client, &handle, &shared, &chat_id, None, true);
                 chat_poll_in_flight.store(false, Ordering::Release);
             }
             WorkerMsg::PollBriefing => {
@@ -448,13 +444,12 @@ fn run_worker_loop(
             }
             WorkerMsg::AuthComplete { session_cookie } => {
                 client.transport().install_session_cookie(&session_cookie);
-                let route = {
-                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                    s.custom_avatar_cache = Default::default();
-                    s.post_link_poll_remaining = 0;
-                    s.next_link_poll_at = None;
-                    s.last_route.unwrap_or(AppRoute::Morning)
-                };
+                invalidate_worker_session(&shared);
+                let route = shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .last_route
+                    .unwrap_or(AppRoute::Morning);
                 if handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page()) {
                     fetch_route_data(&client, &handle, &shared, route);
                 }
@@ -786,27 +781,21 @@ fn sync_custom_avatar_images(
         return;
     }
 
-    let prev_cache = {
+    let prev_urls = {
         let s = shared.lock().unwrap_or_else(|p| p.into_inner());
-        if (0..3).all(|i| {
-            desired[i].as_deref() == s.custom_avatar_cache[i].as_ref().map(|c| c.url.as_str())
-        }) {
+        if (0..3).all(|i| desired[i].as_deref() == s.custom_avatar_cache[i].as_deref()) {
             return;
         }
         s.custom_avatar_cache.clone()
     };
 
-    // Only fetch URLs that are missing or changed compared to the per-slot cache.
+    // Only fetch URLs that are missing or changed compared to each slot's cached URL.
     let mut to_fetch: Vec<String> = Vec::new();
     for (i, want) in desired.iter().enumerate() {
         let Some(url) = want.as_ref() else {
             continue;
         };
-        let already_have = prev_cache[i].as_ref().is_some_and(|c| c.url == *url)
-            || prev_cache
-                .iter()
-                .flatten()
-                .any(|c| c.url == *url);
+        let already_have = prev_urls[i].as_deref() == Some(url.as_str());
         if !already_have && !to_fetch.iter().any(|x| x == url) {
             to_fetch.push(url.clone());
         }
@@ -825,37 +814,30 @@ fn sync_custom_avatar_images(
         }
     }
 
-    let mut next_cache: [Option<CachedAvatarSlot>; 3] = Default::default();
+    let mut next_urls: [Option<String>; 3] = Default::default();
+    let mut next_bytes: [Option<Arc<[u8]>>; 3] = Default::default();
     let mut changed = false;
     for i in 0..3 {
-        next_cache[i] = match desired[i].as_ref() {
+        match desired[i].as_ref() {
             None => {
-                if prev_cache[i].is_some() {
+                if prev_urls[i].is_some() {
                     changed = true;
                 }
-                None
             }
             Some(url) => {
                 if let Some(bytes) = fetched.get(url) {
                     changed = true;
-                    Some(CachedAvatarSlot {
-                        url: url.clone(),
-                        bytes: bytes.clone(),
-                    })
-                } else if let Some(existing) = prev_cache[i].as_ref().filter(|c| c.url == *url) {
-                    Some(existing.clone())
-                } else if let Some(reused) =
-                    prev_cache.iter().flatten().find(|c| c.url == *url)
-                {
-                    changed = true;
-                    Some(reused.clone())
+                    next_urls[i] = Some(url.clone());
+                    next_bytes[i] = Some(bytes.clone());
+                } else if prev_urls[i].as_deref() == Some(url.as_str()) {
+                    next_urls[i] = Some(url.clone());
                 } else {
-                    // Transient failure for this slot: retain any previously loaded slot image
+                    // Transient failure for this slot: retain any previously loaded slot URL/image
                     // so we never blank it, while keeping its old URL so the next sync retries.
-                    prev_cache[i].clone()
+                    next_urls[i] = prev_urls[i].clone();
                 }
             }
-        };
+        }
     }
 
     if !changed {
@@ -864,27 +846,55 @@ fn sync_custom_avatar_images(
 
     {
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-        s.custom_avatar_cache = next_cache.clone();
+        s.custom_avatar_cache = next_urls.clone();
     }
 
     let cached_urls = (
-        next_cache[0].as_ref().map(|c| c.url.clone()),
-        next_cache[1].as_ref().map(|c| c.url.clone()),
-        next_cache[2].as_ref().map(|c| c.url.clone()),
+        next_urls[0].clone(),
+        next_urls[1].clone(),
+        next_urls[2].clone(),
     );
     handle.update_if(move |s, _| {
         let (day_img, night_img, profile_img) = {
             let Some(reg) = s.assets.as_ref() else {
                 return false;
             };
-            let decode = |slot: &Option<CachedAvatarSlot>, pt: f32| -> Option<rune::Image> {
-                let bytes = slot.as_ref()?.bytes.clone();
-                Some(reg.cache.load_scaled(bytes, pt, 2.0))
+            let decode_or_keep = |bytes: Option<Arc<[u8]>>,
+                                  existing: Option<&rune::Image>,
+                                  existing_url: Option<&str>,
+                                  target_url: Option<&str>,
+                                  pt: f32|
+             -> Option<rune::Image> {
+                if let Some(raw) = bytes {
+                    Some(reg.cache.load_scaled(raw, pt, 2.0))
+                } else if target_url.is_some() && existing_url == target_url {
+                    existing.cloned()
+                } else {
+                    None
+                }
             };
             (
-                decode(&next_cache[0], 256.0),
-                decode(&next_cache[1], 256.0),
-                decode(&next_cache[2], 128.0),
+                decode_or_keep(
+                    next_bytes[0].take(),
+                    s.settings.custom_avatar_day.as_ref(),
+                    s.settings.custom_avatar_urls.0.as_deref(),
+                    cached_urls.0.as_deref(),
+                    256.0,
+                ),
+                decode_or_keep(
+                    next_bytes[1].take(),
+                    s.settings.custom_avatar_night.as_ref(),
+                    s.settings.custom_avatar_urls.1.as_deref(),
+                    cached_urls.1.as_deref(),
+                    256.0,
+                ),
+                decode_or_keep(
+                    next_bytes[2].take(),
+                    s.settings.custom_avatar_profile.as_ref(),
+                    s.settings.custom_avatar_urls.2.as_deref(),
+                    cached_urls.2.as_deref(),
+                    128.0,
+                ),
             )
         };
         s.set_custom_avatar_images(day_img, night_img, profile_img, cached_urls);
@@ -1306,6 +1316,42 @@ fn update_active_chat_with_departure(shared: &Arc<Mutex<WorkerShared>>, next_cha
     }
 }
 
+fn try_update_active_chat_with_departure(
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    next_chat: Option<String>,
+) -> bool {
+    let departed = {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        if s.session_gen != worker_gen {
+            return false;
+        }
+        let prev = s.active_chat_id.clone();
+        s.active_chat_id = next_chat.clone();
+        prev.filter(|p| next_chat.as_deref() != Some(p.as_str()))
+    };
+    if let Some(prev_id) = departed {
+        notify_chat_departed(&prev_id);
+    }
+    true
+}
+
+fn should_apply_chat_detail(
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    cid: &str,
+    background_refresh: bool,
+) -> bool {
+    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.session_gen != worker_gen {
+        return false;
+    }
+    if background_refresh && s.active_chat_id.as_deref() != Some(cid) {
+        return false;
+    }
+    true
+}
+
 fn fetch_chat_list(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
@@ -1339,7 +1385,7 @@ fn fetch_chat_list(
             });
 
             if let Some(cid) = preferred_id {
-                fetch_chat_detail(client, handle, shared, &cid, None);
+                fetch_chat_detail(client, handle, shared, &cid, None, false);
             }
         }
         Err(err) => {
@@ -1355,15 +1401,36 @@ fn fetch_chat_detail(
     shared: &Arc<Mutex<WorkerShared>>,
     chat_id: &str,
     limit: Option<u32>,
+    background_refresh: bool,
 ) {
+    let worker_gen = current_session_gen(shared);
     match block_on_immediate(client.get_chat(chat_id, limit)) {
         Ok(detail) => {
             let cid = detail.chat.clone();
-            update_active_chat_with_departure(shared, Some(cid.clone()));
+            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+                return;
+            }
+            if !background_refresh
+                && !try_update_active_chat_with_departure(shared, worker_gen, Some(cid.clone()))
+            {
+                return;
+            }
+            let shared_ui = Arc::clone(shared);
+            let cid_ui = cid.clone();
             handle.update_if(move |s, _| {
+                if current_session_gen(&shared_ui) != worker_gen {
+                    return false;
+                }
+                if background_refresh && s.chat.active_chat_id.as_deref() != Some(cid_ui.as_str())
+                {
+                    return false;
+                }
                 s.apply_chat_detail(detail);
                 true
             });
+            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+                return;
+            }
             let _ = block_on_immediate(client.mark_chat_seen(&cid));
         }
         Err(err) => {
@@ -1470,7 +1537,7 @@ fn dispatch_command(
                         true
                     });
                     if !chat_id.is_empty() {
-                        fetch_chat_detail(client, handle, shared, &chat_id, None);
+                        fetch_chat_detail(client, handle, shared, &chat_id, None, false);
                     }
                 }
                 Err(err) => report_global_error(handle, shared, err),
@@ -2297,7 +2364,7 @@ fn dispatch_chat_action(
 ) {
     match action {
         ChatAction::SelectChat(chat_id) => {
-            fetch_chat_detail(client, handle, shared, &chat_id, None);
+            fetch_chat_detail(client, handle, shared, &chat_id, None, false);
         }
         ChatAction::StartNewChat => {
             update_active_chat_with_departure(shared, None);
@@ -2377,7 +2444,7 @@ fn dispatch_chat_action(
                         active == origin_chat_id || active.as_deref() == Some(cid.as_str())
                     };
                     if !cid.is_empty() && still_on_origin {
-                        fetch_chat_detail(client, handle, shared, &cid, None);
+                        fetch_chat_detail(client, handle, shared, &cid, None, false);
                     }
                     refresh_widgets_via_sync();
                 }
@@ -2402,7 +2469,7 @@ fn dispatch_chat_action(
                 page: None,
             };
             match block_on_immediate(client.reply_chat_form(&chat_id, &request_id, &req)) {
-                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
+                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None, false),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -2420,7 +2487,7 @@ fn dispatch_chat_action(
         } => {
             match block_on_immediate(client.reply_chat_permission(&chat_id, &request_id, decision))
             {
-                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
+                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None, false),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -2441,7 +2508,7 @@ fn dispatch_chat_action(
             let req = ChatSettingClaimRequest { setting, page, tap };
             match block_on_immediate(client.claim_chat_setting(&chat_id, seq, &req)) {
                 Ok(_) => {
-                    fetch_chat_detail(client, handle, shared, &chat_id, None);
+                    fetch_chat_detail(client, handle, shared, &chat_id, None, false);
                     refresh_widgets_via_sync();
                 }
                 Err(err) => {
@@ -2686,7 +2753,7 @@ mod tests {
         {
             let s = shared.lock().unwrap();
             assert_eq!(
-                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[0].as_deref(),
                 Some("/api/avatar/image/day.png")
             );
             assert!(s.custom_avatar_cache[1].is_none());
@@ -2697,11 +2764,11 @@ mod tests {
         {
             let s = shared.lock().unwrap();
             assert_eq!(
-                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[0].as_deref(),
                 Some("/api/avatar/image/day.png")
             );
             assert_eq!(
-                s.custom_avatar_cache[1].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[1].as_deref(),
                 Some("/api/avatar/image/night.png")
             );
         }
@@ -2722,11 +2789,11 @@ mod tests {
         {
             let s = shared.lock().unwrap();
             assert_eq!(
-                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[0].as_deref(),
                 Some("/api/avatar/image/day.png")
             );
             assert_eq!(
-                s.custom_avatar_cache[1].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[1].as_deref(),
                 Some("/api/avatar/image/night.png")
             );
         }
@@ -2759,5 +2826,44 @@ mod tests {
         assert!(shared.lock().unwrap().briefing_polls.is_empty());
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_chat_detail_ignores_stale_session_and_switched_chat_on_refresh() {
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        {
+            let mut s = shared.lock().unwrap();
+            s.session_gen = 3;
+            s.active_chat_id = Some("chat-a".to_string());
+        }
+
+        // Matching generation and active chat are accepted for background refresh.
+        assert!(should_apply_chat_detail(&shared, 3, "chat-a", true));
+        // Background refresh for another chat or when user opened New Chat must be rejected.
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-b", true));
+        shared.lock().unwrap().active_chat_id = None;
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-a", true));
+        // Explicit user selection still works within the current session generation.
+        assert!(should_apply_chat_detail(&shared, 3, "chat-b", false));
+        assert!(try_update_active_chat_with_departure(
+            &shared,
+            3,
+            Some("chat-b".to_string())
+        ));
+        assert_eq!(
+            shared.lock().unwrap().active_chat_id.as_deref(),
+            Some("chat-b")
+        );
+
+        // Session invalidation bumps session_gen and rejects both explicit and refresh responses.
+        invalidate_worker_session(&shared);
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-b", false));
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-b", true));
+        assert!(!try_update_active_chat_with_departure(
+            &shared,
+            3,
+            Some("chat-c".to_string())
+        ));
+        assert!(shared.lock().unwrap().active_chat_id.is_none());
     }
 }

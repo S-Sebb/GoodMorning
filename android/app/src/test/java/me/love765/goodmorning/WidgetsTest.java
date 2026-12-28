@@ -223,4 +223,30 @@ public class WidgetsTest {
             assertTrue(name + " should use @drawable/round_card", hasRoundCard);
         }
     }
+
+    @Test
+    public void widgetSliceDiffSkipsUnchangedKindsAndFlagsChangedOnes() {
+        java.util.Map<String, String> previous = new java.util.HashMap<>();
+        String common = "linked|en|morning-sky|false|2026-12-28";
+        String weatherA = Widgets.widgetSliceHash("Weather", common, "temp=12");
+        String weatherB = Widgets.widgetSliceHash("Weather", common, "temp=15");
+        String chatA = Widgets.widgetSliceHash("Chat", common, "msg=hi");
+
+        assertTrue(Widgets.shouldUpdateWidgetKind(previous, "Weather", weatherA));
+        previous.put("Weather", weatherA);
+        previous.put("Chat", chatA);
+
+        assertFalse(Widgets.shouldUpdateWidgetKind(previous, "Weather", weatherA));
+        assertTrue(Widgets.shouldUpdateWidgetKind(previous, "Weather", weatherB));
+        assertFalse(Widgets.shouldUpdateWidgetKind(previous, "Chat", chatA));
+    }
+
+    @Test
+    public void updateActivityRecoversStuckIndeterminateProgressOnlyWhenIdleAndUnconfirmed() {
+        assertTrue(UpdateActivity.shouldRecoverStuckProgress(false, false, true, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(true, false, true, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, true, true, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, false, false, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, false, true, false));
+    }
 }

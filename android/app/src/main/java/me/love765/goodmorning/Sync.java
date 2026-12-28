@@ -35,6 +35,11 @@ import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** Reads the app summary from the server and keeps the widgets, status notifications and event reminders up to date. */
 final class Sync {
@@ -45,8 +50,24 @@ final class Sync {
     private static final Object LOCK = new Object();
     /** Guards every read-modify-write of the saved summary and of the ticks ({@link Ticks}). */
     static final Object CACHE = new Object();
+    /** Shared bounded executor for background sync, refresh, generate, and tick network calls. */
+    static final ExecutorService WORKER = createWorker();
     /** The account's day turns at 04:00, as on the website. */
     static final LocalTime ROLLOVER = LocalTime.of(4, 0);
+
+    private static ExecutorService createWorker() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                2, 2, 30L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(32),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "gm-sync-worker");
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy());
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     private Sync() {}
 
@@ -120,7 +141,11 @@ final class Sync {
 
     static void inBackground(Context context) {
         Context app = context.getApplicationContext();
-        new Thread(() -> run(app)).start();
+        try {
+            WORKER.execute(() -> run(app));
+        } catch (RejectedExecutionException ignored) {
+            // Queue is saturated; an in-flight or scheduled sync will cover it.
+        }
     }
 
     /** Runs every fifteen minutes while the phone is linked; Android batches it with other work. */
@@ -197,7 +222,7 @@ final class Sync {
             }
             // Taps held back by a refusal go out now with the summary's revision; any still waiting wait for the retry job.
             if (Ticks.pending(Ticks.load(context))) Ticks.send(context);
-            Widgets.updateAll(context);
+            Widgets.updateChanged(context);
             Ticks.arm(context, Jobs.TICKS);
             return chatChecked;
         }
@@ -301,7 +326,7 @@ final class Sync {
                 // No summary yet; the next one shows the state either way.
             }
         }
-        Widgets.updateAll(context);
+        Widgets.updateChanged(context);
     }
 
     /**
@@ -427,7 +452,7 @@ final class Sync {
                 // The next summary corrects the widget either way.
             }
         }
-        Widgets.updateAll(context);
+        Widgets.updateChanged(context);
     }
 
     /** Called with {@link #CACHE} held; each write has its own temporary file, renamed over the summary. */

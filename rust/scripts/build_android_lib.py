@@ -99,6 +99,22 @@ def verify_load_alignment(phdrs_text: str, min_align: int = 0x4000) -> list[int]
     return aligns
 
 
+def verify_shared_library(so_path: Path, readelf_bin: Path) -> None:
+    """Verify ELF PT_LOAD 16 KiB alignment and exported JNI_OnLoad symbol."""
+    phdrs = subprocess.check_output(
+        [str(readelf_bin), "-l", "-W", str(so_path)], text=True
+    )
+    try:
+        verify_load_alignment(phdrs)
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {so_path}: {exc}") from exc
+    dynsyms = subprocess.check_output(
+        [str(readelf_bin), "--dyn-syms", str(so_path)], text=True
+    )
+    if "JNI_OnLoad" not in dynsyms:
+        raise SystemExit(f"ERROR: {so_path} does not export JNI_OnLoad")
+
+
 def build_abi(
     abi: str, profile: str, api_level: int, llvm_bin: Path, target_dir: Path
 ) -> Path:
@@ -152,24 +168,17 @@ def build_abi(
     dst_dir = JNILIBS_DIR / abi
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_so = dst_dir / "libgoodmorning_android.so"
-    shutil.copy2(raw_so, dst_so)
-
-    if profile == "dev" and strip_bin.is_file():
-        subprocess.run([str(strip_bin), "--strip-debug", str(dst_so)], check=True)
-
-    if readelf_bin.is_file():
-        phdrs = subprocess.check_output(
-            [str(readelf_bin), "-l", "-W", str(dst_so)], text=True
-        )
-        try:
-            verify_load_alignment(phdrs)
-        except ValueError as exc:
-            raise SystemExit(f"ERROR: {dst_so}: {exc}") from exc
-        dynsyms = subprocess.check_output(
-            [str(readelf_bin), "--dyn-syms", str(dst_so)], text=True
-        )
-        if "JNI_OnLoad" not in dynsyms:
-            raise SystemExit(f"ERROR: {dst_so} does not export JNI_OnLoad")
+    tmp_so = dst_dir / f".{dst_so.name}.{os.getpid()}.tmp"
+    shutil.copy2(raw_so, tmp_so)
+    try:
+        if profile == "dev" and strip_bin.is_file():
+            subprocess.run([str(strip_bin), "--strip-debug", str(tmp_so)], check=True)
+        if readelf_bin.is_file():
+            verify_shared_library(tmp_so, readelf_bin)
+        os.replace(tmp_so, dst_so)
+    except BaseException:
+        tmp_so.unlink(missing_ok=True)
+        raise
 
     size_mib = dst_so.stat().st_size / (1024 * 1024)
     print(f"    Staged {dst_so} ({size_mib:.2f} MiB)", flush=True)
