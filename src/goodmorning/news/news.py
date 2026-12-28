@@ -93,6 +93,9 @@ STOPWORDS = frozenset(
 # Only real tags: a literal "x < y and z > w" in a headline is text, not markup.
 TAG = re.compile(r"</?[A-Za-z][^<>]*>")
 CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]+")
+WORD_RE = re.compile(r"[a-z0-9]+")
+NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+NEGATED_RE = re.compile(r"\b(?:not|no|never|denies|denied)\b", re.IGNORECASE)
 MEDIA_NS = ("{http://search.yahoo.com/mrss/}", "{http://www.rssboard.org/media-rss}")
 CONTENT_ENCODED = "{http://purl.org/rss/1.0/modules/content/}encoded"
 IMG_SRC = re.compile(
@@ -622,9 +625,7 @@ def bucket(items, source, section, lean, since, until, timezone=dt.UTC):
 
 def title_words(title):
     words = {
-        w
-        for w in re.findall(r"[a-z0-9]+", title.lower())
-        if len(w) > 2 and w not in STOPWORDS
+        w for w in WORD_RE.findall(title.lower()) if len(w) > 2 and w not in STOPWORDS
     }
     # Chinese has no spaces between words; character pairs approximate them.
     return words | {
@@ -726,41 +727,71 @@ def coverage_for(stories, since, until, country=None):
     return coverage
 
 
+def _matches_meta(a, b):
+    # a, b are (url, casefolded, words, numbers, negated) within the same (period, section) partition.
+    if a[0] == b[0] or a[1] == b[1]:
+        return True
+    if a[3] and b[3] and a[3] != b[3]:
+        return False
+    if a[4] != b[4]:
+        return False
+    words, other = a[2], b[2]
+    common = len(words & other)
+    return common >= 4 and common / (len(words) + len(other) - common) >= 0.55
+
+
 def group_stories(items):
     """Conservative headline matching; no transitive chains or neutrality claims."""
     groups = {}
+    partitions_meta = {}
+    indexes = {}
     for item in sorted(
         items, key=lambda i: (i["date"], i["section"], i["url"], i["title"])
     ):
-        words = title_words(item["title"])
+        title = item["title"]
+        url = item["url"]
+        cf = title.casefold()
+        words = title_words(title)
+        numbers = frozenset(NUMBER_RE.findall(title))
+        negated = bool(NEGATED_RE.search(title))
+        meta = (url, cf, words, numbers, negated)
 
-        def matches(member):
-            if period(item) != period(member) or item["section"] != member["section"]:
-                return False
-            if (
-                item["url"] == member["url"]
-                or item["title"].casefold() == member["title"].casefold()
-            ):
-                return True
-            other = title_words(member["title"])
-            numbers = set(re.findall(r"\b\d+(?:\.\d+)?\b", item["title"]))
-            other_numbers = set(re.findall(r"\b\d+(?:\.\d+)?\b", member["title"]))
-            if numbers and other_numbers and numbers != other_numbers:
-                return False
-            negated = lambda text: bool(
-                re.search(r"\b(?:not|no|never|denies|denied)\b", text, re.IGNORECASE)
-            )
-            if negated(item["title"]) != negated(member["title"]):
-                return False
-            common = len(words & other)
-            return common >= 4 and common / len(words | other) >= 0.55
+        pkey = (period(item), item["section"])
+        partition = groups.setdefault(pkey, [])
+        p_meta = partitions_meta.setdefault(pkey, [])
+        by_url, by_title, by_word = indexes.setdefault(pkey, ({}, {}, {}))
 
-        partition = groups.setdefault((period(item), item["section"]), [])
-        group = next((g for g in partition if all(matches(m) for m in g)), None)
-        if group is None:
+        candidates = set()
+        if url in by_url:
+            candidates.update(by_url[url])
+        if cf in by_title:
+            candidates.update(by_title[cf])
+        if len(words) >= 4:
+            counts = {}
+            for w in words:
+                for gid in by_word.get(w, ()):
+                    c = counts.get(gid, 0) + 1
+                    counts[gid] = c
+                    if c == 4:
+                        candidates.add(gid)
+
+        matched_gid = None
+        if candidates:
+            for gid in sorted(candidates):
+                if all(_matches_meta(meta, m_meta) for m_meta in p_meta[gid]):
+                    matched_gid = gid
+                    break
+        if matched_gid is None:
+            gid = len(partition)
             partition.append([item])
+            p_meta.append([meta])
+            by_url.setdefault(url, []).append(gid)
+            by_title.setdefault(cf, []).append(gid)
+            for w in words:
+                by_word.setdefault(w, []).append(gid)
         else:
-            group.append(item)
+            partition[matched_gid].append(item)
+            p_meta[matched_gid].append(meta)
     stories = []
     for members in (g for partition in groups.values() for g in partition):
         members.sort(

@@ -120,17 +120,16 @@ def habits(inbox, start, end, lang="en"):
     from .task_store import UNCHECKED, TaskStore, is_habit
 
     store = TaskStore(inbox)
+    done_by_task = {}
+    for task_id, day in inbox.db.execute(
+        "SELECT task_id, date FROM task_occurrences WHERE status='done'"
+    ):
+        done_by_task.setdefault(task_id, []).append(day)
     result = []
     for task in store.all():
         if task.get("kind") in UNCHECKED or not is_habit(task):
             continue
-        days = [
-            row[0]
-            for row in inbox.db.execute(
-                "SELECT date FROM task_occurrences WHERE task_id=? AND status='done'",
-                (task["id"],),
-            )
-        ]
+        days = done_by_task.get(task["id"], ())
         times = sum(start <= day <= end for day in days)
         if not times:
             continue  # A quiet week is left out, never shown as a break.

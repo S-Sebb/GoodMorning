@@ -209,6 +209,7 @@ class CalendarStore:
                 at TEXT NOT NULL, snapshot TEXT NOT NULL,
                 UNIQUE(event_id, revision)
             );
+            CREATE INDEX IF NOT EXISTS history_action_at ON history(action, at);
             CREATE TABLE IF NOT EXISTS editions (edition TEXT PRIMARY KEY, at TEXT NOT NULL, synced TEXT NOT NULL);
             PRAGMA user_version=1;
         """)
@@ -256,15 +257,21 @@ class CalendarStore:
             out[key.removesuffix("_json")] = json.loads(value) if value else None
         return out
 
-    def annual_occurrence(self, row, year):
-        data = normalize(json.loads(row["approved_json"]))
-        if (
-            self.con.execute(
+    def annual_occurrence(
+        self, row, year, *, _data=None, _prefix_count=None, _existing_ids=None
+    ):
+        data = (
+            _data if _data is not None else normalize(json.loads(row["approved_json"]))
+        )
+        prefix_count = (
+            _prefix_count
+            if _prefix_count is not None
+            else self.con.execute(
                 "SELECT COUNT(*) FROM events WHERE substr(id,1,12)=? AND json_type(approved_json,'$.repeat')='object'",
                 (row["id"][:12],),
             ).fetchone()[0]
-            != 1
-        ):
+        )
+        if prefix_count != 1:
             raise ValueError(
                 "annual series identity is ambiguous; preserve both sources and inspect"
             )
@@ -275,9 +282,16 @@ class CalendarStore:
         if target == original:
             return {"id": row["id"], "approved": data}
         identifier = format(year, "04x") + row["id"][:12]
-        if self.con.execute(
-            "SELECT 1 FROM events WHERE id=?", (identifier,)
-        ).fetchone():
+        conflicts = (
+            identifier in _existing_ids
+            if _existing_ids is not None
+            else bool(
+                self.con.execute(
+                    "SELECT 1 FROM events WHERE id=?", (identifier,)
+                ).fetchone()
+            )
+        )
+        if conflicts:
             raise ValueError(
                 "annual occurrence identity conflicts with a saved event; preserve both and inspect"
             )
@@ -645,16 +659,53 @@ class CalendarStore:
                 }
             )
         if series:
+            prefixes = list({row["id"][:12] for row in series})
+            prefix_counts = {}
+            for i in range(0, len(prefixes), 500):
+                chunk = prefixes[i : i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for prefix, cnt in self.con.execute(
+                    f"SELECT substr(id,1,12), COUNT(*) FROM events "
+                    f"WHERE substr(id,1,12) IN ({placeholders}) "
+                    f"AND json_type(approved_json,'$.repeat')='object' "
+                    f"GROUP BY substr(id,1,12)",
+                    chunk,
+                ):
+                    prefix_counts[prefix] = cnt
+            prepared_series = []
+            candidate_ids = []
             for row in series:
-                data = json.loads(row["approved_json"])
+                data = normalize(json.loads(row["approved_json"]))
                 first = max(
                     start_local.year, date.fromisoformat(data["repeat"]["start"]).year
                 )
                 last = end_local.year
                 if limit >= 0:
                     last = min(last, first + limit + offset)
+                original_year = date.fromisoformat(data["start"]).year
                 for year in range(first, last + 1):
-                    projected = self.annual_occurrence(row, year)
+                    if year != original_year:
+                        candidate_ids.append(format(year, "04x") + row["id"][:12])
+                prepared_series.append((row, data, first, last))
+            existing_ids = set()
+            unique_candidates = list(dict.fromkeys(candidate_ids))
+            for i in range(0, len(unique_candidates), 500):
+                chunk = unique_candidates[i : i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for (eid,) in self.con.execute(
+                    f"SELECT id FROM events WHERE id IN ({placeholders})", chunk
+                ):
+                    existing_ids.add(eid)
+            for row, data, first, last in prepared_series:
+                pcount = prefix_counts.get(row["id"][:12], 0)
+                for year in range(first, last + 1):
+                    projected = self.annual_occurrence(
+                        row,
+                        year,
+                        _data=data,
+                        _prefix_count=pcount,
+                        _existing_ids=existing_ids,
+                    )
                     if not projected or projected["id"] == row["id"]:
                         continue  # The original approved occurrence was already queried.
                     value = projected["approved"]

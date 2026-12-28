@@ -1649,6 +1649,37 @@ class WeatherTests(unittest.TestCase):
                 [h[0] for h in frame["hours"]], [float(i) for i in range(18)]
             )
 
+    def test_forecast_frame_handles_spring_forward_dst_without_nonexistent_hour(self):
+        from datetime import UTC, datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        utc_start = datetime(2026, 3, 7, 18, 0, tzinfo=ny).astimezone(UTC)
+        # Local-offset provider omits nonexistent 2026-03-08T02:00 on US spring-forward night.
+        times = [
+            (utc_start + timedelta(hours=i)).astimezone(ny).strftime("%Y-%m-%dT%H:%M")
+            for i in range(24)
+        ]
+        self.assertNotIn("2026-03-08T02:00", times)
+        self.assertIn("2026-03-08T03:00", times)
+        out = {
+            "timezone": "America/New_York",
+            "latitude": 40.71,
+            "longitude": -74.0,
+            "hourly": {
+                "time": times,
+                "temp": [float(i) for i in range(24)],
+                "prob": [15] * 24,
+            },
+            "sun": [],
+        }
+        now = datetime(2026, 3, 7, 19, 0, tzinfo=ny).timestamp()
+        frame = w.forecast_frame(out, None, now=now)
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["start"], "2026-03-07T18:00")
+        self.assertEqual(len(frame["hours"]), w.FRAME_HOURS)
+        self.assertEqual([h[0] for h in frame["hours"]], [float(i) for i in range(18)])
+
 
 if __name__ == "__main__":
     unittest.main()

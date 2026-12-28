@@ -1116,6 +1116,71 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].subject, "Padded component")
 
+    def test_recurring_utc_duration_across_dst_and_duplicate_non_recurring_uids(self):
+        # Master starts on UK fall-back night 2026-10-25 00:30 BST (+01:00) to 02:30 GMT (+00:00) = 3h real UTC duration.
+        feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:overnight-dst",
+                "SUMMARY:Overnight shift",
+                "DTSTART;TZID=Europe/London:20261025T003000",
+                "DTEND;TZID=Europe/London:20261025T023000",
+                "RRULE:FREQ=WEEKLY;COUNT=2",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-uid",
+                "SEQUENCE:2",
+                "SUMMARY:Higher sequence wins",
+                "DTSTART:20261026T100000Z",
+                "DTEND:20261026T110000Z",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-uid",
+                "SEQUENCE:1",
+                "SUMMARY:Stale lower sequence",
+                "DTSTART:20261026T120000Z",
+                "DTEND:20261026T130000Z",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-tie",
+                "SUMMARY:First tie",
+                "DTSTART:20261027T100000Z",
+                "DTEND:20261027T110000Z",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-tie",
+                "SUMMARY:Last write wins on tie",
+                "DTSTART:20261027T140000Z",
+                "DTEND:20261027T150000Z",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        start = datetime(2026, 10, 24, tzinfo=LONDON)
+        end = datetime(2026, 11, 5, tzinfo=LONDON)
+        found = calendar_ics.events(feed, start, end, LONDON)
+        shifts = [e for e in found if e.external_id == "overnight-dst"]
+        self.assertEqual(len(shifts), 2)
+        # Second occurrence on 2026-11-01 (GMT) must keep the 3h UTC duration (00:30..03:30 GMT).
+        self.assertEqual(
+            shifts[1].end.astimezone(UTC) - shifts[1].start.astimezone(UTC),
+            timedelta(hours=3),
+        )
+        # Duplicate non-recurring UIDs deduplicate cleanly without aborting sync.
+        res = calendar_ics.sync(
+            self.store, "outlook", feed, start, end, LONDON, "Europe/London", "test"
+        )
+        self.assertEqual(res["new"], 4)
+        by_uid = {
+            e.external_id: e.subject for e in found if e.external_id.startswith("dup-")
+        }
+        self.assertEqual(
+            by_uid,
+            {"dup-uid": "Higher sequence wins", "dup-tie": "Last write wins on tie"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

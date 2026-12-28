@@ -1205,14 +1205,28 @@ def forecast_frame(out, aqi, now=None, day=None):
         start = now.replace(
             hour=18 if now.hour >= 18 else 6, minute=0, second=0, microsecond=0
         )
-    # Exactly the 18 provider-local hours: a gap would shift every later hour onto the wrong label.
+    # Prefer continuous provider-local wall-clock hours (which Open-Meteo returns with one
+    # fixed offset across DST nights); fall back to UTC-stepped local hours when a provider
+    # omits a spring-forward nonexistent hour such as 02:00.
     stamps = [
         (start + timedelta(hours=index)).strftime("%Y-%m-%dT%H:%M")
         for index in range(FRAME_HOURS)
     ]
     rows = dict(zip(hourly["time"], zip(hourly["temp"], hourly["prob"])))
+    used_utc_stamps = False
     if not all(stamp in rows for stamp in stamps):
-        return None
+        utc_start = start.astimezone(UTC)
+        utc_stamps = [
+            (utc_start + timedelta(hours=index))
+            .astimezone(zone)
+            .strftime("%Y-%m-%dT%H:%M")
+            for index in range(FRAME_HOURS)
+        ]
+        if utc_stamps != stamps and all(stamp in rows for stamp in utc_stamps):
+            stamps = utc_stamps
+            used_utc_stamps = True
+        else:
+            return None
     temps, probs = zip(*(rows[stamp] for stamp in stamps))
     if None in temps or None in probs:
         return None
@@ -1233,7 +1247,15 @@ def forecast_frame(out, aqi, now=None, day=None):
             if all(values.get(stamp) is not None for stamp in stamps):
                 air = [values[stamp] for stamp in stamps]
     offset = lambda stamp: (
-        (datetime.fromisoformat(stamp).replace(tzinfo=zone) - start).total_seconds()
+        (
+            datetime.fromisoformat(stamp).replace(tzinfo=zone).astimezone(UTC)
+            - start.astimezone(UTC)
+        ).total_seconds()
+        / 3600
+        if used_utc_stamps
+        else (
+            datetime.fromisoformat(stamp).replace(tzinfo=zone) - start
+        ).total_seconds()
         / 3600
     )
     sun, light = [], []

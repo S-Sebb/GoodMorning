@@ -161,55 +161,86 @@ def reminder_eligible(store, task, day):
         return True
     from zoneinfo import ZoneInfo
 
-    if task["when"].get("unless_experiment_plan"):
-        for candidate in store.all():
-            if (
-                candidate.get("work_kind") != "experiment"
-                or candidate["status"] == "cancelled"
-            ):
-                continue
-            try:
-                if store.occurrence(candidate, day)["status"] != "cancelled":
-                    return False
-            except ValueError:
-                pass
-    if task["when"].get("unless_experiment_plan") or task["when"].get(
-        "unless_timed_plan"
-    ):
-        from goodmorning.calendar.calendar_store import CalendarStore
-
-        target = dt.datetime.combine(
-            dt.date.fromisoformat(day), dt.time(), ZoneInfo(task["timezone"])
-        )
-        calendar_path = store.inbox.directory / "calendar.sqlite"
-        if calendar_path.is_symlink():
-            raise ValueError(
-                "unsafe_path: calendar conditions must belong to this runtime"
-            )
-        calendar = CalendarStore(str(calendar_path), readonly=True)
-        try:
-            for row in calendar.query(
-                target, target + dt.timedelta(days=1), details=True, limit=-1
-            ):
-                if task["when"].get("unless_experiment_plan") and "实验" in (
-                    row["subject"] + " " + row.get("notes", "")
+    memo = store._cache["reminder"] if store._cache is not None else None
+    when = task["when"]
+    if when.get("unless_experiment_plan"):
+        exp_key = ("exp_task", day)
+        if memo is not None and exp_key in memo:
+            has_exp = memo[exp_key]
+        else:
+            has_exp = False
+            for candidate in store.all():
+                if (
+                    candidate.get("work_kind") != "experiment"
+                    or candidate["status"] == "cancelled"
                 ):
-                    return False
-                if task["when"].get("unless_timed_plan") and not row.get("all_day"):
-                    return False
-        finally:
-            calendar.close()
-    if "morning_before" not in task["when"]:
+                    continue
+                try:
+                    if store.occurrence(candidate, day)["status"] != "cancelled":
+                        has_exp = True
+                        break
+                except ValueError:
+                    pass
+            if memo is not None:
+                memo[exp_key] = has_exp
+        if has_exp:
+            return False
+    if when.get("unless_experiment_plan") or when.get("unless_timed_plan"):
+        cal_key = ("calendar", day, task["timezone"])
+        if memo is not None and cal_key in memo:
+            has_exp_event, has_timed_event = memo[cal_key]
+        else:
+            from goodmorning.calendar.calendar_store import CalendarStore
+
+            target = dt.datetime.combine(
+                dt.date.fromisoformat(day), dt.time(), ZoneInfo(task["timezone"])
+            )
+            calendar_path = store.inbox.directory / "calendar.sqlite"
+            if calendar_path.is_symlink():
+                raise ValueError(
+                    "unsafe_path: calendar conditions must belong to this runtime"
+                )
+            has_exp_event, has_timed_event = False, False
+            calendar = CalendarStore(str(calendar_path), readonly=True)
+            try:
+                for row in calendar.query(
+                    target, target + dt.timedelta(days=1), details=True, limit=-1
+                ):
+                    if not has_exp_event and "实验" in (
+                        row["subject"] + " " + row.get("notes", "")
+                    ):
+                        has_exp_event = True
+                    if not has_timed_event and not row.get("all_day"):
+                        has_timed_event = True
+                    if has_exp_event and has_timed_event:
+                        break
+            finally:
+                calendar.close()
+            if memo is not None:
+                memo[cal_key] = (has_exp_event, has_timed_event)
+        if when.get("unless_experiment_plan") and has_exp_event:
+            return False
+        if when.get("unless_timed_plan") and has_timed_event:
+            return False
+    if "morning_before" not in when:
         return True
     from goodmorning.briefings.briefing_stream import bounded_json
     from goodmorning.web.generation_clock import timestamp
 
-    path = store.inbox.directory / "browser-jobs/jobs.json"
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ValueError("unsafe_path: generation trigger must belong to this runtime")
-    if not path.exists():
+    jobs_key = ("jobs",)
+    if memo is not None and jobs_key in memo:
+        jobs = memo[jobs_key]
+    else:
+        path = store.inbox.directory / "browser-jobs/jobs.json"
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError(
+                "unsafe_path: generation trigger must belong to this runtime"
+            )
+        jobs = bounded_json(path, 2_000_000) if path.exists() else None
+        if memo is not None:
+            memo[jobs_key] = jobs
+    if jobs is None:
         return False
-    jobs = bounded_json(path, 2_000_000)
     job = jobs.get(day + ".gm", {})
     started = job.get("generation_started_at")
     if started is None:
@@ -217,7 +248,7 @@ def reminder_eligible(store, task, day):
     local = dt.datetime.fromtimestamp(timestamp(started), ZoneInfo(task["timezone"]))
     return (
         local.date().isoformat() == day
-        and local.strftime("%H:%M") < task["when"]["morning_before"]
+        and local.strftime("%H:%M") < when["morning_before"]
     )
 
 
@@ -322,151 +353,148 @@ def task_view(store, today, kind="gm", offset=0, limit=7, owned=()):
     day = dt.date.fromisoformat(today)
     start = day + dt.timedelta(days=kind == "gn")
     rows = []
-    for task in store.all():
-        if (
-            task["status"] in ("done", "cancelled")
-            or task["category"] == "reference"
-            or waiting(store, task)
-        ):
-            continue
-        nudge = task["category"] in ("nudge", "errand")
-        if nudge and kind == "gn":
-            continue  # Heads-ups and errands are for the morning; the evening never asks about them.
-        flexible = is_flexible(effective_repeat(task))
-        scheduled = []
-        target = start.isoformat()
-        quiet = (
-            kind == "gn" and notice_days(task, kind, 1) == 0
-        )  # Asked never to be told the night before.
-        if (
-            not quiet
-            and reminder_eligible(store, task, target)
-            and (task.get("follow_up") != "until-done" or planned_on(task, target))
-        ):
-            if flexible:
-                decision = store.repeat_due(task, target)
-                if decision["due"] and (kind == "gm" or decision["reason"] == "due"):
-                    occ_row = store.db.execute(
-                        "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
-                        (task["id"], target),
-                    ).fetchone()
-                    occ = (
-                        dict(occ_row)
-                        if occ_row
-                        else {
-                            "id": occurrence_id(task["id"], target),
-                            "task_id": task["id"],
-                            "date": target,
-                            "revision": 0,
-                            "status": task["status"],
-                            "detail": "",
-                        }
-                    )
-                    if occ["status"] not in ("done", "cancelled"):
-                        scheduled.append(task_row(task, target, occ, "planned"))
-            else:
-                try:
-                    occ = store.occurrence(task, target)
-                except ValueError:
-                    occ = None
-                if occ and occ["status"] not in ("done", "cancelled"):
-                    scheduled.append(
-                        task_row(task, target, occ, "nudge" if nudge else "planned")
-                    )
-        if nudge:
-            if scheduled:
-                rows.extend(scheduled)
-            elif not triggered(task) and reminder_eligible(store, task, today):
-                rows.append(task_row(task, today, None, "nudge"))
-            continue
-        if (
-            task.get("when")
-            and not scheduled
-            and not (kind == "gn" and reminder_eligible(store, task, today))
-        ):
-            continue  # A future morning's trigger has not been established.
-        if task.get("defer_until") and today < task["defer_until"]:
-            continue
-        if (
-            task.get("notice")
-            and not scheduled
-            and not task["due_date"]
-            and (task["planned_date"] or task["repeat"])
-        ):
-            # The nearest later day within the notice, as a heads-up or an early option.
-            for n in range(1, notice_days(task, kind, 0) + 1 - int(kind == "gn")):
-                target = (start + dt.timedelta(days=n)).isoformat()
-                if not reminder_eligible(store, task, target):
-                    continue
+    with store.read_cache():
+        for task in store.all():
+            if (
+                task["status"] in ("done", "cancelled")
+                or task["category"] == "reference"
+                or waiting(store, task)
+            ):
+                continue
+            nudge = task["category"] in ("nudge", "errand")
+            if nudge and kind == "gn":
+                continue  # Heads-ups and errands are for the morning; the evening never asks about them.
+            flexible = is_flexible(effective_repeat(task))
+            scheduled = []
+            target = start.isoformat()
+            quiet = (
+                kind == "gn" and notice_days(task, kind, 1) == 0
+            )  # Asked never to be told the night before.
+            if (
+                not quiet
+                and reminder_eligible(store, task, target)
+                and (task.get("follow_up") != "until-done" or planned_on(task, target))
+            ):
                 if flexible:
                     decision = store.repeat_due(task, target)
-                    if not (decision["due"] and decision["reason"] == "due"):
-                        continue
-                    occ_row = store.db.execute(
-                        "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
-                        (task["id"], target),
-                    ).fetchone()
-                    occ = (
-                        dict(occ_row)
-                        if occ_row
-                        else {
-                            "id": occurrence_id(task["id"], target),
-                            "task_id": task["id"],
-                            "date": target,
-                            "revision": 0,
-                            "status": task["status"],
-                            "detail": "",
-                        }
-                    )
+                    if decision["due"] and (
+                        kind == "gm" or decision["reason"] == "due"
+                    ):
+                        occ_row = store.occurrence_for(task["id"], target)
+                        occ = (
+                            occ_row
+                            if occ_row
+                            else {
+                                "id": occurrence_id(task["id"], target),
+                                "task_id": task["id"],
+                                "date": target,
+                                "revision": 0,
+                                "status": task["status"],
+                                "detail": "",
+                            }
+                        )
+                        if occ["status"] not in ("done", "cancelled"):
+                            scheduled.append(task_row(task, target, occ, "planned"))
                 else:
                     try:
                         occ = store.occurrence(task, target)
                     except ValueError:
-                        continue  # Not one of its days.
-                if occ["status"] not in ("done", "cancelled"):
-                    scheduled.append(coming(task_row(task, target, occ), task))
-                break
-        if scheduled:
-            rows.extend(scheduled)
-        elif kind == "gm" and chasing(task, today):
-            rows.append(
-                task_row(task, today, store.occurrence(task, today), "follow-up")
-            )
-        elif task["due_date"] and task["due_date"] <= notice_end(
-            today, task, kind, 7 if kind == "gm" else 1
-        ):
-            if (
-                task["due_date"] > today
-                and (task.get("notice") or {}).get("early") is False
-            ):
-                rows.append(
-                    coming(task_row(task, task["due_date"]), task)
-                )  # Only on the day: a heads-up until then.
-            else:
-                rows.append(task_row(task, group="deadline"))
-        elif kind == "gn" and (
-            task["planned_date"] == today or (task["repeat"] and not is_habit(task))
-        ):
-            try:
-                occ = store.occurrence(task, today)
-            except ValueError:
+                        occ = None
+                    if occ and occ["status"] not in ("done", "cancelled"):
+                        scheduled.append(
+                            task_row(task, target, occ, "nudge" if nudge else "planned")
+                        )
+            if nudge:
+                if scheduled:
+                    rows.extend(scheduled)
+                elif not triggered(task) and reminder_eligible(store, task, today):
+                    rows.append(task_row(task, today, None, "nudge"))
                 continue
-            if occ["status"] not in ("done", "cancelled"):
-                rows.append(task_row(task, today, occ, "still-open"))
-        elif kind == "gn" and task["status"] in ("partial", "blocked"):
-            rows.append(task_row(task, group="still-open"))
-        elif kind == "gm" and task["planned_date"] and task["planned_date"] < today:
-            occ = store.occurrence(task, task["planned_date"])
-            if occ["status"] not in ("done", "cancelled"):
-                rows.append(task_row(task, task["planned_date"], occ, "still-open"))
-        elif (
-            kind == "gm"
-            and not task["planned_date"]
-            and not task["repeat"]
-            and (not task["defer_until"] or task["defer_until"] <= today)
-            and not (task.get("notice") and task["due_date"])
-        ):  # A chosen notice waits until it starts.
-            rows.append(task_row(task))
+            if (
+                task.get("when")
+                and not scheduled
+                and not (kind == "gn" and reminder_eligible(store, task, today))
+            ):
+                continue  # A future morning's trigger has not been established.
+            if task.get("defer_until") and today < task["defer_until"]:
+                continue
+            if (
+                task.get("notice")
+                and not scheduled
+                and not task["due_date"]
+                and (task["planned_date"] or task["repeat"])
+            ):
+                # The nearest later day within the notice, as a heads-up or an early option.
+                for n in range(1, notice_days(task, kind, 0) + 1 - int(kind == "gn")):
+                    target = (start + dt.timedelta(days=n)).isoformat()
+                    if not reminder_eligible(store, task, target):
+                        continue
+                    if flexible:
+                        decision = store.repeat_due(task, target)
+                        if not (decision["due"] and decision["reason"] == "due"):
+                            continue
+                        occ_row = store.occurrence_for(task["id"], target)
+                        occ = (
+                            occ_row
+                            if occ_row
+                            else {
+                                "id": occurrence_id(task["id"], target),
+                                "task_id": task["id"],
+                                "date": target,
+                                "revision": 0,
+                                "status": task["status"],
+                                "detail": "",
+                            }
+                        )
+                    else:
+                        try:
+                            occ = store.occurrence(task, target)
+                        except ValueError:
+                            continue  # Not one of its days.
+                    if occ["status"] not in ("done", "cancelled"):
+                        scheduled.append(coming(task_row(task, target, occ), task))
+                    break
+            if scheduled:
+                rows.extend(scheduled)
+            elif kind == "gm" and chasing(task, today):
+                rows.append(
+                    task_row(task, today, store.occurrence(task, today), "follow-up")
+                )
+            elif task["due_date"] and task["due_date"] <= notice_end(
+                today, task, kind, 7 if kind == "gm" else 1
+            ):
+                if (
+                    task["due_date"] > today
+                    and (task.get("notice") or {}).get("early") is False
+                ):
+                    rows.append(
+                        coming(task_row(task, task["due_date"]), task)
+                    )  # Only on the day: a heads-up until then.
+                else:
+                    rows.append(task_row(task, group="deadline"))
+            elif kind == "gn" and (
+                task["planned_date"] == today or (task["repeat"] and not is_habit(task))
+            ):
+                try:
+                    occ = store.occurrence(task, today)
+                except ValueError:
+                    continue
+                if occ["status"] not in ("done", "cancelled"):
+                    rows.append(task_row(task, today, occ, "still-open"))
+            elif kind == "gn" and task["status"] in ("partial", "blocked"):
+                rows.append(task_row(task, group="still-open"))
+            elif kind == "gm" and task["planned_date"] and task["planned_date"] < today:
+                occ = store.occurrence(task, task["planned_date"])
+                if occ["status"] not in ("done", "cancelled"):
+                    rows.append(task_row(task, task["planned_date"], occ, "still-open"))
+            elif (
+                kind == "gm"
+                and not task["planned_date"]
+                and not task["repeat"]
+                and (not task["defer_until"] or task["defer_until"] <= today)
+                and not (task.get("notice") and task["due_date"])
+            ):  # A chosen notice waits until it starts.
+                rows.append(task_row(task))
     rows = [row for row in rows if (row["id"], row["occurrence_id"]) not in owned]
     # The secretary does errands itself; they are never cards unless it reports a finding.
     from goodmorning.web import language as ui
@@ -574,36 +602,37 @@ def stale_tasks(store, today):
         return []
     rested = (day - dt.timedelta(days=TIDY_REST)).isoformat()
     rows = []
-    for row in task_view(store, today, "gm", limit=10_000)["items"]:
-        if row["group"] not in TIDY_DAYS or row["category"] in UNCHECKED:
-            continue
-        if tonight is not None:
-            if row["id"] not in tonight:
+    with store.read_cache():
+        for row in task_view(store, today, "gm", limit=10_000)["items"]:
+            if row["group"] not in TIDY_DAYS or row["category"] in UNCHECKED:
                 continue
-        elif row["id"] in kept or asked.get(row["id"], "") > rested:
-            continue
-        task = store.show(row["id"])
-        base = {
-            "still-open": task["planned_date"],
-            "deadline": task["due_date"],
-            "other": task["created_at"][:10],
-        }[row["group"]]
-        since = max(base, task["defer_until"], task["updated_at"][:10])
-        if (
-            tonight is not None
-            or (day - dt.date.fromisoformat(since)).days >= TIDY_DAYS[row["group"]]
-        ):
-            rows.append(
-                {
-                    "id": task["id"],
-                    "revision": task["revision"],
-                    "title": task["title"],
-                    "project": task["project"],
-                    "group": row["group"],
-                    "date": base,
-                    "since": since,
-                }
-            )
+            if tonight is not None:
+                if row["id"] not in tonight:
+                    continue
+            elif row["id"] in kept or asked.get(row["id"], "") > rested:
+                continue
+            task = store.show(row["id"])
+            base = {
+                "still-open": task["planned_date"],
+                "deadline": task["due_date"],
+                "other": task["created_at"][:10],
+            }[row["group"]]
+            since = max(base, task["defer_until"], task["updated_at"][:10])
+            if (
+                tonight is not None
+                or (day - dt.date.fromisoformat(since)).days >= TIDY_DAYS[row["group"]]
+            ):
+                rows.append(
+                    {
+                        "id": task["id"],
+                        "revision": task["revision"],
+                        "title": task["title"],
+                        "project": task["project"],
+                        "group": row["group"],
+                        "date": base,
+                        "since": since,
+                    }
+                )
     return sorted(rows, key=lambda r: (r["since"], r["id"]))[:TIDY_LIMIT]
 
 
@@ -634,59 +663,59 @@ def errand_memory(directory, today, days=60):
 def planned_day(store, day, completed=True, chase=False, *, flexible=True):
     """Agreed work for one day. Heads-ups, errands and reference notes are never work to tick off."""
     rows = []
-    for task in store.all():
-        if task["status"] == "cancelled" or task["category"] in UNCHECKED:
-            continue
-        if not reminder_eligible(store, task, day):
-            continue
-        if is_flexible(effective_repeat(task)):
-            if not flexible:
+    with store.read_cache():
+        for task in store.all():
+            if task["status"] == "cancelled" or task["category"] in UNCHECKED:
                 continue
-            occ_row = store.db.execute(
-                "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
-                (task["id"], day),
-            ).fetchone()
-            if occ_row:
-                occ = dict(occ_row)
-                if occ["status"] != "cancelled" and (
-                    completed or occ["status"] != "done"
-                ):
-                    rows.append(task_row(task, day, occ, "planned"))
-            elif task["status"] == "open":
-                decision = store.repeat_due(task, day)
-                if decision["due"] and (chase or decision["reason"] == "due"):
-                    occ = {
-                        "id": occurrence_id(task["id"], day),
-                        "task_id": task["id"],
-                        "date": day,
-                        "revision": 0,
-                        "status": "open",
-                        "detail": "",
-                    }
-                    rows.append(task_row(task, day, occ, "planned"))
-            continue
-        if (
-            task.get("follow_up") == "until-done"
-            and not planned_on(task, day)
-            and not (chase and chasing(task, day))
-        ):
-            continue
-        try:
-            occ = store.occurrence(task, day)
-        except ValueError:
-            continue
-        if (
-            not task["repeat"]
-            and task["planned_date"]
-            and task["planned_date"] != day
-            and not (chase and chasing(task, day))
-            and occ["status"] in ("done", "open")
-        ):
-            continue
-        if task["status"] == "done" and (occ["revision"] == 0 or not task["repeat"]):
-            occ = {**occ, "status": "done"}
-        if occ["status"] != "cancelled" and (completed or occ["status"] != "done"):
-            rows.append(task_row(task, day, occ, "planned"))
+            if not reminder_eligible(store, task, day):
+                continue
+            if is_flexible(effective_repeat(task)):
+                if not flexible:
+                    continue
+                occ_row = store.occurrence_for(task["id"], day)
+                if occ_row:
+                    occ = occ_row
+                    if occ["status"] != "cancelled" and (
+                        completed or occ["status"] != "done"
+                    ):
+                        rows.append(task_row(task, day, occ, "planned"))
+                elif task["status"] == "open":
+                    decision = store.repeat_due(task, day)
+                    if decision["due"] and (chase or decision["reason"] == "due"):
+                        occ = {
+                            "id": occurrence_id(task["id"], day),
+                            "task_id": task["id"],
+                            "date": day,
+                            "revision": 0,
+                            "status": "open",
+                            "detail": "",
+                        }
+                        rows.append(task_row(task, day, occ, "planned"))
+                continue
+            if (
+                task.get("follow_up") == "until-done"
+                and not planned_on(task, day)
+                and not (chase and chasing(task, day))
+            ):
+                continue
+            try:
+                occ = store.occurrence(task, day)
+            except ValueError:
+                continue
+            if (
+                not task["repeat"]
+                and task["planned_date"]
+                and task["planned_date"] != day
+                and not (chase and chasing(task, day))
+                and occ["status"] in ("done", "open")
+            ):
+                continue
+            if task["status"] == "done" and (
+                occ["revision"] == 0 or not task["repeat"]
+            ):
+                occ = {**occ, "status": "done"}
+            if occ["status"] != "cancelled" and (completed or occ["status"] != "done"):
+                rows.append(task_row(task, day, occ, "planned"))
     return rows
 
 
@@ -696,140 +725,165 @@ def calendar_day_extras(store, day, today):
     A flexible habit's future days are projections from its saved rule and confirmed
     completions; they move when the user actually does it earlier or later."""
     rows = []
-    for task in store.all():
-        if (
-            task["category"] == "deadline"
-            and task["due_date"] == day
-            and task["status"] != "cancelled"
-            and not task["repeat"]
-        ):
-            rows.append({**task_row(task, day, None, "due"), "marker": "due"})
-        if task["category"] in UNCHECKED or not is_flexible(effective_repeat(task)):
-            continue
-        occ_row = store.db.execute(
-            "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
-            (task["id"], day),
-        ).fetchone()
-        if day <= today and occ_row and occ_row["status"] == "done":
-            rows.append(
-                {
-                    **task_row(task, day, dict(occ_row), "planned"),
-                    "marker": "flexible",
-                    "closed": task["status"] != "open",
-                }
-            )
-            continue
-        if (
-            day >= today
-            and task["status"] == "open"
-            and reminder_eligible(store, task, day)
-        ):
-            if occ_row and occ_row["status"] == "cancelled":
+    with store.read_cache():
+        for task in store.all():
+            if (
+                task["category"] == "deadline"
+                and task["due_date"] == day
+                and task["status"] != "cancelled"
+                and not task["repeat"]
+            ):
+                rows.append({**task_row(task, day, None, "due"), "marker": "due"})
+            if task["category"] in UNCHECKED or not is_flexible(effective_repeat(task)):
                 continue
-            decision = store.repeat_due(task, day)
-            if decision["due"] and (day == today or decision["reason"] == "due"):
-                occ = (
-                    dict(occ_row)
-                    if occ_row
-                    else {
-                        "id": occurrence_id(task["id"], day),
-                        "task_id": task["id"],
-                        "date": day,
-                        "revision": 0,
-                        "status": "open",
-                        "detail": "",
+            occ_row = store.occurrence_for(task["id"], day)
+            if day <= today and occ_row and occ_row["status"] == "done":
+                rows.append(
+                    {
+                        **task_row(task, day, occ_row, "planned"),
+                        "marker": "flexible",
+                        "closed": task["status"] != "open",
                     }
                 )
-                rows.append(
-                    {**task_row(task, day, occ, "planned"), "marker": "flexible"}
-                )
+                continue
+            if (
+                day >= today
+                and task["status"] == "open"
+                and reminder_eligible(store, task, day)
+            ):
+                if occ_row and occ_row["status"] == "cancelled":
+                    continue
+                decision = store.repeat_due(task, day)
+                if decision["due"] and (day == today or decision["reason"] == "due"):
+                    occ = (
+                        occ_row
+                        if occ_row
+                        else {
+                            "id": occurrence_id(task["id"], day),
+                            "task_id": task["id"],
+                            "date": day,
+                            "revision": 0,
+                            "status": "open",
+                            "detail": "",
+                        }
+                    )
+                    rows.append(
+                        {**task_row(task, day, occ, "planned"), "marker": "flexible"}
+                    )
     return rows
 
 
 def reported_day(store, day):
     """Actual dated reports only; a global status/audit timestamp is not daily evidence."""
-    return [
-        task_row(store.show(row["task_id"]), day, dict(row), "reported")
+    if store._cache is not None:
+        return [
+            task_row(store.show(occ["task_id"]), day, dict(occ), "reported")
+            for occ in store._cache["occ_by_date"].get(day, ())
+            if occ["status"] in ("done", "partial", "blocked")
+        ]
+    occ_rows = store.db.execute(
+        "SELECT * FROM task_occurrences WHERE date=? AND status IN ('done','partial','blocked') ORDER BY rowid",
+        (day,),
+    ).fetchall()
+    if not occ_rows:
+        return []
+    from .task_store import category
+
+    task_ids = list(dict.fromkeys(row["task_id"] for row in occ_rows))
+    tasks_by_id = {}
+    for offset in range(0, len(task_ids), 500):
+        chunk = task_ids[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
         for row in store.db.execute(
-            "SELECT * FROM task_occurrences WHERE date=? AND status IN ('done','partial','blocked') ORDER BY rowid",
-            (day,),
-        )
-    ]
+            f"SELECT * FROM tasks WHERE id IN ({placeholders})", chunk
+        ):
+            item = dict(row)
+            item.update(json.loads(item.pop("data")))
+            item["category"] = category(item)
+            tasks_by_id[item["id"]] = item
+    out = []
+    for row in occ_rows:
+        task = tasks_by_id.get(row["task_id"])
+        if task is None:
+            raise ValueError("not_found: task/event draft does not exist")
+        out.append(task_row(task, day, dict(row), "reported"))
+    return out
 
 
-def feedback_day(store, day):
+def feedback_day(store, day, *, morning_doc=None):
     """Today's plan plus saved morning choices, without assigning new workdays."""
-    rows = {row["id"]: row for row in planned_day(store, day, chase=True)}
-    for task in store.all():
-        # A hard deadline that has arrived is checked tonight even without a morning edition.
-        if (
-            task["id"] not in rows
-            and task["category"] == "deadline"
-            and task["due_date"] <= day
-            and task["status"] not in ("done", "cancelled")
-            and not waiting(store, task)
-        ):
-            rows[task["id"]] = {
-                **task_row(
-                    task,
-                    day,
-                    {
-                        "id": occurrence_id(task["id"], day),
-                        "status": task["status"],
-                        "detail": "",
-                    },
-                    "reported",
-                ),
-                "actual": True,
-                "due_now": True,
-            }
-    morning = store.inbox.directory / "daily" / (day + ".gm.json")
-    if not morning.exists():
-        return list(rows.values())
-    from goodmorning.briefings.briefing_document import validate
-    from goodmorning.briefings.briefing_stream import bounded_json
+    with store.read_cache():
+        rows = {row["id"]: row for row in planned_day(store, day, chase=True)}
+        for task in store.all():
+            # A hard deadline that has arrived is checked tonight even without a morning edition.
+            if (
+                task["id"] not in rows
+                and task["category"] == "deadline"
+                and task["due_date"] <= day
+                and task["status"] not in ("done", "cancelled")
+                and not waiting(store, task)
+            ):
+                rows[task["id"]] = {
+                    **task_row(
+                        task,
+                        day,
+                        {
+                            "id": occurrence_id(task["id"], day),
+                            "status": task["status"],
+                            "detail": "",
+                        },
+                        "reported",
+                    ),
+                    "actual": True,
+                    "due_now": True,
+                }
+        document = morning_doc
+        if document is None:
+            morning = store.inbox.directory / "daily" / (day + ".gm.json")
+            if not morning.exists():
+                return list(rows.values())
+            from goodmorning.briefings.briefing_document import validate
+            from goodmorning.briefings.briefing_stream import bounded_json
 
-    document = validate(bounded_json(morning, 150_000))
-    identifiers = {
-        row[0]
-        for section in document["sections"]
-        if section[0] == "tasks"
-        for block in section[1]
-        if block[0] == "actions"
-        for row in block[1]
-    }
-    for task in store.all():
-        if (
-            task["id"] not in identifiers
-            or task["id"] in rows
-            or task["status"] in ("done", "cancelled")
-            or task["category"] in UNCHECKED
-        ):
-            continue
-        if (task.get("notice") or {}).get("early") is False and (
-            task["repeat"] or day < (task["planned_date"] or task["due_date"] or day)
-        ):
-            continue  # Only possible on its own day: never offered as done early.
-        # Selection reports actual work today; the archived date/revision is not a live plan.
-        occurrence = store.db.execute(
-            "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
-            (task["id"], day),
-        ).fetchone()
-        occurrence = (
-            dict(occurrence)
-            if occurrence
-            else {
-                "id": occurrence_id(task["id"], day),
-                "status": task["status"],
-                "detail": "",
-            }
-        )
-        if occurrence["status"] == "cancelled":
-            continue
-        row = task_row(task, day, occurrence, "reported")
-        row["actual"] = True
-        rows[task["id"]] = row
-    return list(rows.values())
+            document = validate(bounded_json(morning, 150_000))
+        identifiers = {
+            row[0]
+            for section in document["sections"]
+            if section[0] == "tasks"
+            for block in section[1]
+            if block[0] == "actions"
+            for row in block[1]
+        }
+        for task in store.all():
+            if (
+                task["id"] not in identifiers
+                or task["id"] in rows
+                or task["status"] in ("done", "cancelled")
+                or task["category"] in UNCHECKED
+            ):
+                continue
+            if (task.get("notice") or {}).get("early") is False and (
+                task["repeat"]
+                or day < (task["planned_date"] or task["due_date"] or day)
+            ):
+                continue  # Only possible on its own day: never offered as done early.
+            # Selection reports actual work today; the archived date/revision is not a live plan.
+            occurrence = store.occurrence_for(task["id"], day)
+            occurrence = (
+                occurrence
+                if occurrence
+                else {
+                    "id": occurrence_id(task["id"], day),
+                    "status": task["status"],
+                    "detail": "",
+                }
+            )
+            if occurrence["status"] == "cancelled":
+                continue
+            row = task_row(task, day, occurrence, "reported")
+            row["actual"] = True
+            rows[task["id"]] = row
+        return list(rows.values())
 
 
 def idea_line(entry, today):
@@ -1185,22 +1239,23 @@ def prepare(runtime, today, kind, offset=0, limit=7):
         store = TaskStore(inbox)
         with inbox.db:
             inbox.db.execute("BEGIN")
-            agenda = schedule(runtime, today, kind, store, offset, limit)
-            result = {
-                "tasks": task_view(
-                    store, today, kind, offset, limit, agenda["owned_tasks"]
-                ),
-                "attention": attention(
-                    store, today, kind, offset, limit, agenda["calendar_changes"]
-                ),
-                "schedule": {
-                    k: v
-                    for k, v in agenda.items()
-                    if k not in ("calendar_changes", "owned_tasks")
-                },
-                "warnings": [],
-            }
-            outcomes = reported_day(store, today) if kind == "gn" else []
+            with store.read_cache():
+                agenda = schedule(runtime, today, kind, store, offset, limit)
+                result = {
+                    "tasks": task_view(
+                        store, today, kind, offset, limit, agenda["owned_tasks"]
+                    ),
+                    "attention": attention(
+                        store, today, kind, offset, limit, agenda["calendar_changes"]
+                    ),
+                    "schedule": {
+                        k: v
+                        for k, v in agenda.items()
+                        if k not in ("calendar_changes", "owned_tasks")
+                    },
+                    "warnings": [],
+                }
+                outcomes = reported_day(store, today) if kind == "gn" else []
             result["today"] = outcomes[offset : offset + limit]
             result["today_total"] = len(outcomes)
             result["today_next_offset"] = (
@@ -1279,24 +1334,27 @@ def validate_sources(runtime, document, today, kind, published=()):
     try:
         store = TaskStore(inbox)
         inbox.db.execute("BEGIN")
-        agenda = schedule(runtime, today, kind, store, limit=None)
-        view = task_view(store, today, kind, limit=1000000, owned=agenda["owned_tasks"])
-        tasks = {(r["id"], r["occurrence_id"]): r for r in view["items"]}
-        errands = {r["id"]: r for r in view["errands"]}
-        outcomes = {
-            (r["id"], r["occurrence_id"]): r for r in reported_day(store, today)
-        }
-        events = {r["id"]: r for r in agenda["items"]}
-        decisions = {
-            r["id"]: r
-            for r in attention(
-                store,
-                today,
-                kind,
-                limit=1000000,
-                calendar_changes=agenda["calendar_changes"],
-            )["items"]
-        }
+        with store.read_cache():
+            agenda = schedule(runtime, today, kind, store, limit=None)
+            view = task_view(
+                store, today, kind, limit=1000000, owned=agenda["owned_tasks"]
+            )
+            tasks = {(r["id"], r["occurrence_id"]): r for r in view["items"]}
+            errands = {r["id"]: r for r in view["errands"]}
+            outcomes = {
+                (r["id"], r["occurrence_id"]): r for r in reported_day(store, today)
+            }
+            events = {r["id"]: r for r in agenda["items"]}
+            decisions = {
+                r["id"]: r
+                for r in attention(
+                    store,
+                    today,
+                    kind,
+                    limit=1000000,
+                    calendar_changes=agenda["calendar_changes"],
+                )["items"]
+            }
         for section in document["sections"]:
             for block in section[1]:
                 tag = block[0]

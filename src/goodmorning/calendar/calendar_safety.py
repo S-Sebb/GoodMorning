@@ -157,7 +157,7 @@ def clean_preparation(text: str | None) -> str:
         if not line:
             continue
         lowered = line.casefold()
-        if not re.search(r"[a-z0-9]", lowered):
+        if not any(ch.isalnum() for ch in lowered):
             continue
         if "meeting options" in lowered:
             continue
@@ -185,6 +185,6 @@ def clean_preparation(text: str | None) -> str:
     result = "\n".join(kept)
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
     result = re.sub(r"[ \t]{2,}", " ", result)
-    if result and not re.search(r"[A-Za-z0-9]", result):
+    if result and not any(ch.isalnum() for ch in result):
         return ""
     return result

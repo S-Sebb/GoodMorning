@@ -79,6 +79,12 @@ class DataTests(unittest.TestCase):
             [("CN", year)],
         )
         self.assertEqual(
+            public_holidays.unlisted(
+                ["CN"], f"{year - 1}-01-01", f"{year}-01-01", exclusive=True
+            ),
+            [],
+        )
+        self.assertEqual(
             public_holidays.unlisted(["GB-SCT"], "2026-12-28", "2027-01-03"), []
         )
 

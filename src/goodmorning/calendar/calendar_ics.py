@@ -26,6 +26,26 @@ FEED_DAYS = 30
 WINDOWS = json.loads((Path(__file__).parent / "windows_zones.json").read_text())
 ESCAPES = {"n": "\n", "N": "\n", ",": ",", ";": ";", "\\": "\\"}
 
+_UNFOLD_RE = re.compile(r"\r?\n[ \t]")
+_LINE_RE = re.compile(r'((?:[^:"]|"[^"]*")*):(.*)')
+_PARAM_RE = re.compile(r'(?:[^;"]|"[^"]*")+')
+_UNESCAPE_RE = re.compile(r"\\(.)")
+_DATE_RE = re.compile(r"\d{8}")
+_DURATION_RE = re.compile(
+    r"([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?"
+)
+
+
+class _ParsedFeed(str):
+    """A validated ICS string carrying its parsed VEVENT components to avoid double-parsing."""
+
+    __slots__ = ("_components",)
+
+    def __new__(cls, text, components):
+        obj = super().__new__(cls, text)
+        obj._components = components
+        return obj
+
 
 @dataclass
 class Item:
@@ -170,27 +190,49 @@ def _read_body(response):
     return bytes(out)
 
 
-def _validate_ics(text):
+def _parse_components(text, *, validate=False):
     stack = []
     calendars = 0
-    for name, _, value in lines(text):
-        comp = value.strip().upper()
+    components, current, depth = [], None, 0
+    for name, params, value in lines(text):
         if name == "BEGIN":
-            if not comp or (not stack and comp != "VCALENDAR"):
+            comp = value.strip().upper()
+            if validate and (not comp or (not stack and comp != "VCALENDAR")):
                 raise ValueError(
                     "calendar feed is not a valid ICS calendar; nothing imported"
                 )
-            stack.append(comp)
+            if validate:
+                stack.append(comp)
+            if current is None:
+                if comp == "VEVENT":
+                    current, depth = [], 0
+            else:
+                depth += 1
         elif name == "END":
-            if not stack or stack[-1] != comp:
-                raise ValueError(
-                    "calendar feed is not a valid ICS calendar; nothing imported"
-                )
-            stack.pop()
-            if not stack and comp == "VCALENDAR":
-                calendars += 1
-    if calendars == 0 or stack:
+            comp = value.strip().upper()
+            if validate:
+                if not stack or stack[-1] != comp:
+                    raise ValueError(
+                        "calendar feed is not a valid ICS calendar; nothing imported"
+                    )
+                stack.pop()
+                if not stack and comp == "VCALENDAR":
+                    calendars += 1
+            if current is not None:
+                if depth > 0:
+                    depth -= 1
+                elif comp == "VEVENT":
+                    components.append(current)
+                    current = None
+        elif current is not None and depth == 0:
+            current.append((name, params, value))
+    if validate and (calendars == 0 or stack):
         raise ValueError("calendar feed is not a valid ICS calendar; nothing imported")
+    return components
+
+
+def _validate_ics(text):
+    return _parse_components(text, validate=True)
 
 
 def fetch(url):
@@ -234,8 +276,8 @@ def fetch(url):
         finally:
             connection.close()
         text = data.decode("utf-8-sig", "replace")
-        _validate_ics(text)
-        return text
+        components = _validate_ics(text)
+        return _ParsedFeed(text, components)
     raise ValueError("too many calendar feed redirects; nothing imported")
 
 
@@ -253,20 +295,32 @@ def zone(name, fallback):
 
 def lines(text):
     """Unfolded content lines as (NAME, params, value)."""
-    for line in re.sub(r"\r?\n[ \t]", "", text).splitlines():
-        match = re.match(r'((?:[^:"]|"[^"]*")*):(.*)', line)
-        if not match:
-            continue
-        name, *parts = re.findall(r'(?:[^;"]|"[^"]*")+', match[1]) or [""]
+    for line in _UNFOLD_RE.sub("", text).splitlines():
+        if '"' not in line:
+            head, sep, value = line.partition(":")
+            if not sep:
+                continue
+            if ";" not in head:
+                yield head.upper(), {}, value
+                continue
+            name, *parts = head.split(";")
+        else:
+            match = _LINE_RE.match(line)
+            if not match:
+                continue
+            name, *parts = _PARAM_RE.findall(match[1]) or [""]
+            value = match[2]
         params = {
-            key.upper(): value.strip('"')
-            for key, _, value in (p.partition("=") for p in parts)
+            key.upper(): val.strip('"')
+            for key, _, val in (p.partition("=") for p in parts)
         }
-        yield name.upper(), params, match[2]
+        yield name.upper(), params, value
 
 
 def unescape(value):
-    return re.sub(r"\\(.)", lambda m: ESCAPES.get(m[1], m[1]), value)
+    if "\\" not in value:
+        return value
+    return _UNESCAPE_RE.sub(lambda m: ESCAPES.get(m[1], m[1]), value)
 
 
 def text(value):
@@ -274,7 +328,7 @@ def text(value):
 
 
 def stamp(value, params, fallback):
-    if params.get("VALUE") == "DATE" or re.fullmatch(r"\d{8}", value):
+    if params.get("VALUE") == "DATE" or _DATE_RE.fullmatch(value):
         return datetime.strptime(value, "%Y%m%d").replace(tzinfo=fallback), True
     if value.endswith("Z"):
         return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC), False
@@ -284,9 +338,7 @@ def stamp(value, params, fallback):
 
 
 def duration(value):
-    match = re.fullmatch(
-        r"([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", value
-    )
+    match = _DURATION_RE.fullmatch(value)
     if not match:
         raise ValueError("unsupported calendar feed duration; nothing imported")
     weeks, days, hours, minutes, seconds = (int(v or 0) for v in match.groups()[1:])
@@ -296,26 +348,22 @@ def duration(value):
     return -delta if match.group(1) == "-" else delta
 
 
+def _sequence(first):
+    raw = first.get("SEQUENCE", ({}, "0"))[1].strip()
+    try:
+        return int(raw) if raw else 0
+    except ValueError:
+        return 0
+
+
 def events(feed, start, end, tz):
     """Every occurrence overlapping [start, end), with stable source identities."""
-    components, current, depth = [], None, 0
-    for name, params, value in lines(feed):
-        if name == "BEGIN":
-            if current is None:
-                if value.strip().upper() == "VEVENT":
-                    current, depth = [], 0
-            else:
-                depth += 1
-        elif name == "END":
-            if current is not None:
-                if depth > 0:
-                    depth -= 1
-                elif value.strip().upper() == "VEVENT":
-                    components.append(current)
-                    current = None
-        elif current is not None and depth == 0:
-            current.append((name, params, value))
-    masters, overrides, items = {}, {}, []
+    components = (
+        feed._components
+        if isinstance(feed, _ParsedFeed)
+        else _parse_components(feed, validate=False)
+    )
+    masters, overrides, singles, items = {}, {}, {}, []
     for props in components:
         first = {}
         for name, params, value in props:
@@ -333,10 +381,15 @@ def events(feed, start, end, tz):
                 if "DURATION" in first
                 else timedelta(days=all_day)
             )
-        if finish <= begin:
+        if (
+            finish <= begin
+            if all_day
+            else finish.astimezone(UTC) <= begin.astimezone(UTC)
+        ):
             raise ValueError(
                 "calendar feed event without a positive duration; nothing imported"
             )
+        seq = _sequence(first)
         item = Item(
             text(first["UID"][1]),
             "",
@@ -355,9 +408,10 @@ def events(feed, start, end, tz):
                 first["RECURRENCE-ID"][1], first["RECURRENCE-ID"][0], tz
             )
             rec_id = occurrence_id(original, rec_all_day)
-            overrides.setdefault(item.external_id, {})[rec_id] = replace(
-                item, occurrence_id=rec_id
-            )
+            bucket = overrides.setdefault(item.external_id, {})
+            existing = bucket.get(rec_id)
+            if existing is None or seq >= existing[0]:
+                bucket[rec_id] = (seq, replace(item, occurrence_id=rec_id))
             continue
         rules = []
         for name, params, value in props:
@@ -369,13 +423,28 @@ def events(feed, start, end, tz):
                 )
                 rules.append(head + ":" + value)
         if rules:
-            masters[item.external_id] = (item, rules)
-        elif item.end > start and item.start < end:
+            existing_master = masters.get(item.external_id)
+            if existing_master is None or seq >= existing_master[0]:
+                masters[item.external_id] = (seq, item, rules)
+        else:
+            existing_single = singles.get(item.external_id)
+            if existing_single is None or seq >= existing_single[0]:
+                singles[item.external_id] = (seq, item)
+    for _, item in singles.values():
+        if item.end > start and item.start < end:
             items.append(item)
-    for key, (master, rules) in masters.items():
-        length = master.end - master.start
-        moved = overrides.pop(key, {})
-        for begin, excluded in expand(rules, master.start, end, master.all_day):
+    for key, (_, master, rules) in masters.items():
+        length = (
+            master.end - master.start
+            if master.all_day
+            else master.end.astimezone(UTC) - master.start.astimezone(UTC)
+        )
+        moved = {rec_id: ov for rec_id, (_, ov) in overrides.pop(key, {}).items()}
+        has_exdate = any(r.startswith("EXDATE") for r in rules)
+        window_start = None if (moved and has_exdate) else (start - length)
+        for begin, excluded in expand(
+            rules, master.start, end, master.all_day, start=window_start
+        ):
             identity = occurrence_id(begin, master.all_day)
             finish = (
                 begin + length
@@ -400,8 +469,8 @@ def events(feed, start, end, tz):
                     )
                 )
         items.extend(o for o in moved.values() if o.end > start and o.start < end)
-    for moved in overrides.values():
-        items.extend(o for o in moved.values() if o.end > start and o.start < end)
+    for bucket in overrides.values():
+        items.extend(o for _, o in bucket.values() if o.end > start and o.start < end)
     if len(items) > 10000:
         raise ValueError("calendar feed exceeds occurrence limit; nothing imported")
     return sorted(items, key=lambda i: (i.start, i.external_id, i.occurrence_id))

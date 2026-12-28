@@ -1397,6 +1397,123 @@ class CategoryTests(unittest.TestCase):
             (self.root / "daily" / (night + ".md")).read_text(),
         )
 
+    def test_tidy_concurrent_conflict_reconciles_feedback_and_store_conflict_raises_preflight_conflict(
+        self,
+    ):
+        from goodmorning.briefings.briefing_preflight import PreflightConflictError
+        from goodmorning.records.task_store import TaskStore
+
+        night = "2026-11-13"
+        garage = self.capture(title="Tidy the garage")
+        attic = self.capture(title="Clear the attic")
+        job = {"id": "1" * 32, "date": night, "kind": "gn", "state": "preflight"}
+        preflight(self.root, job)
+
+        # Simulate a concurrent edit landing right after tidy_changed() runs, before tidy() mutates.
+        real_tidy = TaskStore.tidy
+
+        def racing_tidy(store_self, offered, answers, day, session, key, now):
+            self.tasks.mutate(
+                garage,
+                self.tasks.show(garage)["revision"],
+                {"title": "Tidy the garage (raced)"},
+                "ses_chat",
+                "race-edit",
+                NOW,
+            )
+            return real_tidy(store_self, offered, answers, day, session, key, now)
+
+        with (
+            patch(
+                "goodmorning.records.inbox_store.stamp",
+                return_value=night + "T21:00:00+00:00",
+            ),
+            patch.object(TaskStore, "tidy", racing_tidy),
+        ):
+            result = answer(
+                self.root,
+                job,
+                {
+                    "details": "No other updates",
+                    "tidy_" + garage: "done",
+                    "tidy_" + attic: "done",
+                },
+            )
+        # Reconciled from authoritative tidy()["changed"]: garage is NOT listed as completed.
+        self.assertEqual(result["feedback"]["completed"], ["Clear the attic"])
+        self.assertEqual(self.tasks.show(garage)["status"], "open")
+        self.assertEqual(self.tasks.show(attic)["status"], "done")
+        daily_text = (self.root / "daily" / (night + ".md")).read_text()
+        self.assertNotIn("Completed: Tidy the garage", daily_text)
+        self.assertIn(
+            "Changed since this check-in started, so left as is: Tidy the garage",
+            daily_text,
+        )
+
+        # A non-revision store conflict during tidy() maps to PreflightConflictError.
+        shed = self.capture(title="Paint the shed")
+        job2 = {
+            "id": "2" * 32,
+            "date": "2026-11-20",
+            "kind": "gn",
+            "state": "preflight",
+        }
+        preflight(self.root, job2)
+        with (
+            patch(
+                "goodmorning.records.inbox_store.stamp",
+                return_value="2026-11-20T21:00:00+00:00",
+            ),
+            patch.object(
+                TaskStore,
+                "tidy",
+                side_effect=ValueError("not_found: task/event draft does not exist"),
+            ),
+            self.assertRaises(PreflightConflictError),
+        ):
+            answer(
+                self.root,
+                job2,
+                {"details": "No other updates", "tidy_" + shed: "drop"},
+            )
+
+    def test_nightly_always_rest_day_skips_before_start_and_after_until(self):
+        night = "2026-10-14"
+        future_habit = self.capture(
+            title="Future stretch",
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-20",
+                "nightly": "always",
+            },
+            timezone="UTC",
+        )
+        ended_habit = self.capture(
+            title="Ended stretch",
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-01",
+                "until": "2026-10-10",
+                "nightly": "always",
+            },
+            timezone="UTC",
+        )
+        active_rest = self.capture(
+            title="Active stretch",
+            repeat={
+                "interval_days": 2,
+                "start": "2026-10-13",
+                "nightly": "always",
+            },
+            timezone="UTC",
+        )
+        job = {"id": "3" * 32, "date": night, "kind": "gn", "state": "preflight"}
+        ctx = preflight(self.root, job)
+        offered_ids = {t["task_id"] for t in ctx["feedback_tasks"]}
+        self.assertNotIn(future_habit, offered_ids)
+        self.assertNotIn(ended_habit, offered_ids)
+        self.assertIn(active_rest, offered_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

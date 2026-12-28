@@ -194,6 +194,14 @@ class PublisherBoundaryTests(unittest.TestCase):
         self.assertEqual(
             images.ascii_url("https://例子.中国/a"), "https://xn--fsqu00a.xn--fiqs8s/a"
         )
+        for bad in (
+            "http://例子.中国/a",
+            "https://user:pass@例子.中国/a",
+            "https://user@例子.中国/a",
+            "https://例子.中国:8443/a",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                images.ascii_url(bad)
         page = '<meta charset="gbk"><meta property="og:image:alt" content="台风过后">'.encode(
             "gbk"
         )
@@ -309,6 +317,20 @@ class PublisherBoundaryTests(unittest.TestCase):
                 receipt = images.cache_previews([url], root)
                 self.assertEqual(fetch.call_count, 2)
             self.assertEqual(receipt[url]["status"], "cached")
+            self.assertEqual(
+                (receipt[url]["width"], receipt[url]["height"]), (640, 320)
+            )
+            # Responsive hot reads use stored manifest dimensions without invoking Pillow.
+            with patch.object(
+                Image, "open", side_effect=AssertionError("should not decode")
+            ):
+                resp_selected, resp_files = images.cached_previews(
+                    root, [url, url], responsive=True
+                )
+            self.assertEqual(resp_selected[url]["width"], 640)
+            self.assertEqual(resp_selected[url]["height"], 320)
+            self.assertEqual(resp_selected[url]["small_width"], 320)
+            self.assertEqual(len(resp_files), 1)
             selected, files = images.cached_previews(root, [url])
             self.assertEqual(len(selected), 1)
             self.assertEqual(len(files), 1)

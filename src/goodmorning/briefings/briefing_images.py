@@ -179,10 +179,23 @@ def page_text(page, content_type):
 def ascii_url(url):
     """Publishers link raw non-ASCII paths (common for Chinese sites); HTTP needs them percent-encoded."""
     parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Preview fetch requires public HTTPS") from exc
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or port not in (None, 443)
+    ):
+        raise ValueError("Preview fetch requires public HTTPS")
     netloc = (
         parts.netloc
         if parts.netloc.isascii()
-        else (parts.hostname or "").encode("idna").decode("ascii")
+        else parts.hostname.encode("idna").decode("ascii")
+        + (f":{port}" if port is not None else "")
     )
     return urlunsplit(
         (
@@ -200,8 +213,8 @@ def public_target(url):
     if (
         parts.scheme != "https"
         or not parts.hostname
-        or parts.username
-        or parts.password
+        or parts.username is not None
+        or parts.password is not None
         or parts.port not in (None, 443)
     ):
         raise ValueError("Preview fetch requires public HTTPS")
@@ -419,15 +432,19 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
             image.seek(0)
             image = ImageOps.exif_transpose(image).convert("RGB")
             image.thumbnail((640, 480))
+            width, height = image.size
             output = io.BytesIO()
             image.save(output, format="WEBP", quality=84)
         data = output.getvalue()
-        name = hashlib.sha256(data).hexdigest() + ".webp"
+        digest = hashlib.sha256(data).hexdigest()
+        name = digest + ".webp"
         store_image(shared_directory or directory, name, data)
         return {
             "status": "cached",
             "file": name,
-            "sha256": hashlib.sha256(data).hexdigest(),
+            "sha256": digest,
+            "width": width,
+            "height": height,
             "image_url": image_url,
             "article_url": url,
             "alt": alt,
@@ -487,15 +504,21 @@ def cached_previews(directory, urls, responsive=False):
     if not isinstance(entries, dict):
         return {}, {}
     selected, files = {}, {}
+    verified_data = {}
+    verified_dims = {}
     for url in urls:
         entry = entries.get(url, {})
         name = object_name(entry)
         if not name:
             continue
-        asset = directory / name
-        if not asset.exists():
-            asset = directory.parent / "objects" / name
-        data = checked_image(asset, entry.get("sha256"))
+        if name in verified_data:
+            data = verified_data[name]
+        else:
+            asset = directory / name
+            if not asset.exists():
+                asset = directory.parent / "objects" / name
+            data = checked_image(asset, entry.get("sha256"))
+            verified_data[name] = data
         if data is None:
             continue
         alt = entry.get("alt")
@@ -505,27 +528,40 @@ def cached_previews(directory, urls, responsive=False):
             "alt": alt if isinstance(alt, str) else "Publisher article preview",
         }
         if responsive:
-            try:
-                from PIL import Image
+            dims = verified_dims.get(name, ...)
+            if dims is ...:
+                w, h = entry.get("width"), entry.get("height")
+                if type(w) is int and type(h) is int and 0 < w <= 640 and 0 < h <= 480:
+                    dims = (w, h)
+                    verified_dims[name] = dims
+                else:
+                    try:
+                        from PIL import Image
 
-                with Image.open(io.BytesIO(data)) as image:
-                    if (
-                        image.format != "WEBP"
-                        or not 0 < image.width <= 640
-                        or not 0 < image.height <= 480
-                    ):
-                        selected.pop(url)
-                        continue
-                    selected[url].update(
-                        width=image.width,
-                        height=image.height,
-                        small_width=thumbnail_dimensions(image.width, image.height)[0],
-                        small_src="/media/thumb-v1/" + name,
-                    )
-            except ImportError:
-                pass  # Optional Pillow absent: keep the existing full-size preview.
-            except (ValueError, OSError, Image.DecompressionBombError):
+                        with Image.open(io.BytesIO(data)) as image:
+                            if (
+                                image.format != "WEBP"
+                                or not 0 < image.width <= 640
+                                or not 0 < image.height <= 480
+                            ):
+                                dims = None
+                            else:
+                                dims = (image.width, image.height)
+                    except ImportError:
+                        dims = False  # Optional Pillow absent: keep the existing full-size preview.
+                    except (ValueError, OSError, Image.DecompressionBombError):
+                        dims = None
+                    verified_dims[name] = dims
+            if dims is None:
                 selected.pop(url)
                 continue
+            if dims is not False:
+                width, height = dims
+                selected[url].update(
+                    width=width,
+                    height=height,
+                    small_width=thumbnail_dimensions(width, height)[0],
+                    small_src="/media/thumb-v1/" + name,
+                )
         files["media/" + name] = data
     return selected, files

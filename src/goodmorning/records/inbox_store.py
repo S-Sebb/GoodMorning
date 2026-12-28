@@ -156,8 +156,8 @@ def validate(payload, action):
     return dict(payload)
 
 
-def stamp(directory):
-    zone = profile_fields(directory).get("timezone")
+def stamp(directory, *, timezone=None):
+    zone = timezone or profile_fields(directory).get("timezone")
     if not zone:
         raise ValueError("setup_required: profile timezone is missing")
     return dt.datetime.now(ZoneInfo(zone)).isoformat(timespec="seconds")
@@ -255,6 +255,18 @@ class InboxStore:
                 raise ValueError(
                     "migration_required: review task --migrate, then explicitly upgrade with --confirm"
                 )
+            if write and version == 2:
+                existing_indexes = {
+                    r[0]
+                    for r in self.db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    )
+                }
+                from .task_store import EXTRA_INDEXES
+
+                for name, ddl in EXTRA_INDEXES:
+                    if name not in existing_indexes:
+                        self.db.execute(ddl)
             self.status_sql = (
                 """(CASE WHEN kind='todo' AND EXISTS(SELECT 1 FROM tasks WHERE source_entry_id=entries.id)
                 THEN CASE WHEN EXISTS(SELECT 1 FROM tasks WHERE source_entry_id=entries.id

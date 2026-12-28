@@ -21,14 +21,36 @@ CREATE TABLE task_occurrences (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
     date TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL,
     detail TEXT NOT NULL, UNIQUE(task_id,date));
+CREATE INDEX IF NOT EXISTS task_occurrences_date_status ON task_occurrences(date,status);
 CREATE TABLE task_events (
     seq INTEGER PRIMARY KEY, item_id TEXT NOT NULL, action TEXT NOT NULL,
     at TEXT NOT NULL, session TEXT NOT NULL, snapshot TEXT NOT NULL,
     request_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, receipt TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_events_action_seq ON task_events(action,seq);
+CREATE INDEX IF NOT EXISTS task_events_item_action_seq ON task_events(item_id,action,seq);
 CREATE TABLE event_drafts (
     id TEXT PRIMARY KEY, source_entry_id TEXT NOT NULL REFERENCES entries(id),
     revision INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS event_drafts_sources ON event_drafts(source_entry_id);
 """
+EXTRA_INDEXES = (
+    (
+        "task_occurrences_date_status",
+        "CREATE INDEX IF NOT EXISTS task_occurrences_date_status ON task_occurrences(date,status)",
+    ),
+    (
+        "task_events_action_seq",
+        "CREATE INDEX IF NOT EXISTS task_events_action_seq ON task_events(action,seq)",
+    ),
+    (
+        "task_events_item_action_seq",
+        "CREATE INDEX IF NOT EXISTS task_events_item_action_seq ON task_events(item_id,action,seq)",
+    ),
+    (
+        "event_drafts_sources",
+        "CREATE INDEX IF NOT EXISTS event_drafts_sources ON event_drafts(source_entry_id)",
+    ),
+)
 STATES = ("open", "partial", "blocked", "done", "cancelled")
 FIELDS = {
     "title",
@@ -166,6 +188,52 @@ def _week_bounds(day):
     target = dt.date.fromisoformat(day)
     monday = target - dt.timedelta(days=target.weekday())
     return monday.isoformat(), (monday + dt.timedelta(days=6)).isoformat()
+
+
+def _fixed_due_state(rule, day):
+    """Return (day_is_due, latest_due_date_or_None) in O(1) modular arithmetic plus overrides."""
+    start = dt.date.fromisoformat(rule["start"])
+    stop_str = min(day, rule["until"]) if rule.get("until") else day
+    target = dt.date.fromisoformat(stop_str)
+    if target < start:
+        return False, None
+    excluded = set(rule.get("exclude", ()))
+    included = [
+        d
+        for d in rule.get("include", ())
+        if rule["start"] <= d <= stop_str and d not in excluded
+    ]
+    latest_included = max(included) if included else None
+    day_included = day in included
+    if "interval_days" in rule:
+        step = rule["interval_days"]
+        delta = (target - start).days
+        day_on_rule = day == stop_str and delta % step == 0 and day not in excluded
+        cursor = target - dt.timedelta(days=delta % step)
+        while cursor >= start and cursor.isoformat() in excluded:
+            cursor -= dt.timedelta(days=step)
+        latest_rule = cursor.isoformat() if cursor >= start else None
+    else:
+        weekdays = set(rule["weekdays"])
+        day_on_rule = (
+            day == stop_str and target.weekday() in weekdays and day not in excluded
+        )
+        cursor = target
+        latest_rule = None
+        while cursor >= start:
+            if cursor.weekday() in weekdays:
+                iso = cursor.isoformat()
+                if iso not in excluded:
+                    latest_rule = iso
+                    break
+            cursor -= dt.timedelta(days=1)
+    if latest_rule is None:
+        latest = latest_included
+    elif latest_included is None:
+        latest = latest_rule
+    else:
+        latest = max(latest_rule, latest_included)
+    return (day_on_rule or day_included), latest
 
 
 def _fixed_due_dates(rule, day):
@@ -793,10 +861,74 @@ class TaskStore:
     def __init__(self, inbox):
         self.inbox, self.db = inbox, inbox.db
         self._event_days = {}
+        self._cache = None
+        self._cache_depth = 0
         if inbox.version != 2:
             raise ValueError(
                 "migration_required: use task --migrate --confirm after reviewing its dry run"
             )
+
+    @contextlib.contextmanager
+    def read_cache(self):
+        """Re-entrant read-view cache: preload tasks & occurrences once per read view."""
+        if self._cache_depth == 0:
+            tasks_list = []
+            tasks_by_id = {}
+            for row in self.db.execute("SELECT * FROM tasks ORDER BY rowid"):
+                item = dict(row)
+                item.update(json.loads(item.pop("data")))
+                item["category"] = category(item)
+                tasks_list.append(item)
+                tasks_by_id[item["id"]] = item
+            occ_by_id = {}
+            occ_by_task_date = {}
+            occ_resolved_by_task = {}
+            occ_by_date = {}
+            for row in self.db.execute("SELECT * FROM task_occurrences ORDER BY rowid"):
+                occ = {
+                    "id": row["id"],
+                    "task_id": row["task_id"],
+                    "date": row["date"],
+                    "revision": row["revision"],
+                    "status": row["status"],
+                    "detail": row["detail"],
+                }
+                occ_by_id[occ["id"]] = occ
+                occ_by_task_date[(occ["task_id"], occ["date"])] = occ
+                occ_by_date.setdefault(occ["date"], []).append(occ)
+                if occ["status"] in ("done", "cancelled"):
+                    occ_resolved_by_task.setdefault(occ["task_id"], []).append(
+                        (occ["date"], occ["status"])
+                    )
+            for entries in occ_resolved_by_task.values():
+                if len(entries) > 1:
+                    entries.sort(key=lambda pair: pair[0])
+            self._cache = {
+                "tasks_list": tasks_list,
+                "tasks_by_id": tasks_by_id,
+                "occ_by_id": occ_by_id,
+                "occ_by_task_date": occ_by_task_date,
+                "occ_resolved_by_task": occ_resolved_by_task,
+                "occ_by_date": occ_by_date,
+                "reminder": {},
+            }
+        self._cache_depth += 1
+        try:
+            yield self._cache
+        finally:
+            self._cache_depth -= 1
+            if self._cache_depth == 0:
+                self._cache = None
+
+    def occurrence_for(self, task_id, day):
+        if self._cache is not None:
+            occ = self._cache["occ_by_task_date"].get((task_id, day))
+            return dict(occ) if occ is not None else None
+        row = self.db.execute(
+            "SELECT * FROM task_occurrences WHERE task_id=? AND date=?",
+            (task_id, day),
+        ).fetchone()
+        return dict(row) if row is not None else None
 
     def event_days(self, task):
         """Local dates of approved appointments named by a preparation rule, read once per rule."""
@@ -886,10 +1018,13 @@ class TaskStore:
                 "last_done": None,
                 "next_due": "",
             }
-        occ_rows = self.db.execute(
-            "SELECT date, status FROM task_occurrences WHERE task_id=? AND status IN ('done', 'cancelled') ORDER BY date",
-            (task["id"],),
-        ).fetchall()
+        if self._cache is not None:
+            occ_rows = self._cache["occ_resolved_by_task"].get(task["id"], ())
+        else:
+            occ_rows = self.db.execute(
+                "SELECT date, status FROM task_occurrences WHERE task_id=? AND status IN ('done', 'cancelled') ORDER BY date",
+                (task["id"],),
+            ).fetchall()
         done_dates_list = [row[0] for row in occ_rows if row[1] == "done"]
         done_dates = set(done_dates_list)
         cancelled_dates = {row[0] for row in occ_rows if row[1] == "cancelled"}
@@ -971,8 +1106,8 @@ class TaskStore:
                     "last_done": last_done,
                     "next_due": nxt,
                 }
-            fixed = _fixed_due_dates(rule, day)
-            if day in fixed and day not in done_dates:
+            day_due, latest_fixed = _fixed_due_state(rule, day)
+            if day_due and day not in done_dates:
                 return {
                     "due": True,
                     "reason": "due",
@@ -985,10 +1120,10 @@ class TaskStore:
                 "reason": "off_cadence",
                 "weekly_count": weekly_count,
                 "last_done": last_done,
-                "next_due": fixed[-1] if fixed else nxt,
+                "next_due": latest_fixed if latest_fixed else nxt,
             }
-        fixed = _fixed_due_dates(rule, day)
-        if day in fixed:
+        day_due, latest_fixed = _fixed_due_state(rule, day)
+        if day_due:
             if day in done_dates:
                 return {
                     "due": False,
@@ -1004,15 +1139,14 @@ class TaskStore:
                 "last_done": last_done,
                 "next_due": day,
             }
-        if miss_policy == "chase" and fixed:
-            latest = fixed[-1]
-            if not (last_resolved and last_resolved >= latest):
+        if miss_policy == "chase" and latest_fixed:
+            if not (last_resolved and last_resolved >= latest_fixed):
                 return {
                     "due": True,
                     "reason": "chasing_missed",
                     "weekly_count": weekly_count,
                     "last_done": last_done,
-                    "next_due": latest,
+                    "next_due": latest_fixed,
                 }
         if day in done_dates:
             return {
@@ -1020,17 +1154,22 @@ class TaskStore:
                 "reason": "already_done",
                 "weekly_count": weekly_count,
                 "last_done": last_done,
-                "next_due": fixed[-1] if fixed else rule["start"],
+                "next_due": latest_fixed if latest_fixed else rule["start"],
             }
         return {
             "due": False,
             "reason": "off_cadence",
             "weekly_count": weekly_count,
             "last_done": last_done,
-            "next_due": fixed[-1] if fixed else rule["start"],
+            "next_due": latest_fixed if latest_fixed else rule["start"],
         }
 
     def show(self, identifier, draft=False):
+        if not draft and self._cache is not None:
+            item = self._cache["tasks_by_id"].get(identifier)
+            if item is None:
+                raise ValueError("not_found: task/event draft does not exist")
+            return item
         row = self.db.execute(
             "SELECT * FROM " + ("event_drafts" if draft else "tasks") + " WHERE id=?",
             (identifier,),
@@ -1044,6 +1183,9 @@ class TaskStore:
         return item
 
     def all(self, draft=False):
+        if not draft and self._cache is not None:
+            yield from self._cache["tasks_list"]
+            return
         table = "event_drafts" if draft else "tasks"
         for row in self.db.execute("SELECT * FROM " + table + " ORDER BY rowid"):
             item = dict(row)
@@ -1119,9 +1261,12 @@ class TaskStore:
     def occurrence(self, task, day):
         date(day)
         identifier = occurrence_id(task["id"], day)
-        row = self.db.execute(
-            "SELECT * FROM task_occurrences WHERE id=?", (identifier,)
-        ).fetchone()
+        if self._cache is not None:
+            row = self._cache["occ_by_id"].get(identifier)
+        else:
+            row = self.db.execute(
+                "SELECT * FROM task_occurrences WHERE id=?", (identifier,)
+            ).fetchone()
         if row:
             return dict(
                 row
@@ -1759,43 +1904,61 @@ class TaskStore:
 
         "keep" and "later" change nothing; the record alone keeps them out of later tidy-ups."""
         date(day)
-        changed = self.tidy_changed(offered, answers, key)
+        answers_map = {item["id"]: answers.get(item["id"], "") for item in offered}
+        digest = hashlib.sha256(
+            encode([answers_map, day, session]).encode()
+        ).hexdigest()
+        previous = self.db.execute(
+            "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
+            (key,),
+        ).fetchone()
+        if previous:
+            if previous["fingerprint"] != digest:
+                raise ValueError("request_conflict: tidy-up input changed")
+            return {**json.loads(previous["receipt"]), "replayed": True}
+        changed = []
         for item in offered:
-            choice, item_key = answers.get(item["id"], ""), key + ":" + item["id"]
-            if item["id"] in changed:
+            choice, item_key = answers_map[item["id"]], key + ":" + item["id"]
+            if choice not in ("snooze", "drop", "done"):
                 continue
-            if choice == "snooze":
-                later = (dt.date.fromisoformat(day) + dt.timedelta(days=7)).isoformat()
-                self.mutate(
-                    item["id"],
-                    item["revision"],
-                    {"defer_until": later},
-                    session,
-                    item_key,
-                    now,
-                )
-            elif choice == "drop":
-                self.mutate(
-                    item["id"],
-                    item["revision"],
-                    {"status": "cancelled"},
-                    session,
-                    item_key,
-                    now,
-                )
-            elif choice == "done":
-                self.mutate(
-                    item["id"],
-                    item["revision"],
-                    {"status": "done", "confirmed_completion": True},
-                    session,
-                    item_key,
-                    now,
-                    day=day,
-                    actual=True,
-                )
-        answers = {item["id"]: answers.get(item["id"], "") for item in offered}
-        digest = hashlib.sha256(encode([answers, day, session]).encode()).hexdigest()
+            try:
+                if choice == "snooze":
+                    later = (
+                        dt.date.fromisoformat(day) + dt.timedelta(days=7)
+                    ).isoformat()
+                    self.mutate(
+                        item["id"],
+                        item["revision"],
+                        {"defer_until": later},
+                        session,
+                        item_key,
+                        now,
+                    )
+                elif choice == "drop":
+                    self.mutate(
+                        item["id"],
+                        item["revision"],
+                        {"status": "cancelled"},
+                        session,
+                        item_key,
+                        now,
+                    )
+                elif choice == "done":
+                    self.mutate(
+                        item["id"],
+                        item["revision"],
+                        {"status": "done", "confirmed_completion": True},
+                        session,
+                        item_key,
+                        now,
+                        day=day,
+                        actual=True,
+                    )
+            except ValueError as error:
+                if str(error).startswith("write_conflict: task/draft revision changed"):
+                    changed.append(item["id"])
+                    continue
+                raise
         with self.inbox.transaction():
             previous = self.db.execute(
                 "SELECT fingerprint,receipt FROM task_events WHERE request_key=?",
@@ -1805,7 +1968,7 @@ class TaskStore:
                 if previous["fingerprint"] != digest:
                     raise ValueError("request_conflict: tidy-up input changed")
                 return {**json.loads(previous["receipt"]), "replayed": True}
-            result = {"saved": True, "answers": answers, "changed": changed}
+            result = {"saved": True, "answers": answers_map, "changed": changed}
             self.db.execute(
                 "INSERT INTO task_events(item_id,action,at,session,snapshot,request_key,fingerprint,receipt) VALUES (?,?,?,?,?,?,?,?)",
                 (
@@ -1813,7 +1976,7 @@ class TaskStore:
                     "tidy",
                     now,
                     session,
-                    encode({"answers": answers}),
+                    encode({"answers": answers_map}),
                     key,
                     digest,
                     encode(result),

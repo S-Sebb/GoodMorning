@@ -161,6 +161,9 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(clean_preparation(mixed), "Bring slides.")
         public = "Bring slides. https://example.org/registration?p=2"
         self.assertEqual(clean_preparation(public), public)
+        cjk = "请带好实验数据报告\nMicrosoft Teams meeting Join: https://teams.microsoft.com/l/meetup-join/abc"
+        self.assertEqual(clean_preparation(cjk), "请带好实验数据报告")
+        self.assertEqual(clean_preparation("———\n。。。"), "")
 
     def test_schedule_query_filters_boilerplate_but_show_keeps_original(self):
         notes = (

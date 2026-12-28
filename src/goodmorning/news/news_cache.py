@@ -57,6 +57,8 @@ class NewsCache:
             raise
 
     def _initialize(self):
+        if self.enabled:
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS responses (
                 url TEXT PRIMARY KEY, body BLOB, checked REAL NOT NULL,

@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date as Date
 from datetime import datetime, timedelta
 from datetime import time as Time
@@ -46,6 +47,7 @@ SZSE_CALENDAR = (
 )
 USER_AGENT = "GoodMorning/1.0 (https://github.com/S-Sebb/GoodMorning)"
 TTL = 600
+CALENDAR_TTL = 86400
 MAX_BYTES = 2_000_000
 MAX_HOLDINGS = 50
 SYMBOL = r"(?:sh|sz|bj)\d{6}|us[A-Z][A-Z0-9.-]{0,9}"
@@ -71,10 +73,11 @@ class StockError(Exception):
 
 
 def request(url, cache=None, encoding="utf-8"):
-    """GET text; successful responses are cached for ten minutes."""
+    """GET text; successful responses are cached for ten minutes (24h for exchange calendars)."""
     key = hashlib.sha256(url.encode()).hexdigest()
     stored = Path(cache) / "stocks" / (key + ".txt") if cache else None
-    if stored and stored.is_file() and time.time() - stored.stat().st_mtime < TTL:
+    ttl = CALENDAR_TTL if url.startswith(SZSE_CALENDAR) else TTL
+    if stored and stored.is_file() and time.time() - stored.stat().st_mtime < ttl:
         return stored.read_text(encoding="utf-8")
     try:
         with urllib.request.urlopen(
@@ -332,13 +335,25 @@ def report(runtime, language, cache=None, now=None):
     known = quotes(list(chosen), cache)
     missing = [symbol for symbol in chosen if symbol not in known]
     rows = []
-    for symbol, info in known.items():
+    entries = list(known.items())
+
+    def fetch_holding(entry):
+        symbol, info = entry
         shares, cost, since = chosen[symbol]
         # Enough history for the day's move, and every corporate action since the holding was stated.
         start = (
             min(since, (now.date() - timedelta(days=20)).isoformat()) if since else None
         )
-        series = settled(bars(info["code"], start, cache), info["currency"], now)
+        return symbol, info, shares, cost, since, bars(info["code"], start, cache)
+
+    if len(entries) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(entries))) as pool:
+            fetched = list(pool.map(fetch_holding, entries))
+    else:
+        fetched = [fetch_holding(entry) for entry in entries]
+
+    for symbol, info, shares, cost, since, raw_series in fetched:
+        series = settled(raw_series, info["currency"], now)
         if not series:
             missing.append(symbol)
             continue
@@ -393,16 +408,26 @@ def indices(currencies, now, cache=None):
     """[code, session_date, close, previous_close]: each held market's indices at their latest closed session; none when any read fails.
 
     The overview only adds to the holdings, so a failure leaves them alone."""
-    rows = []
+    selected = [
+        (code, currency)
+        for code, (_, currency) in INDICES.items()
+        if currency in currencies
+    ]
+    if not selected:
+        return []
+
+    def fetch_index(entry):
+        code, currency = entry
+        series = settled(bars(code, None, cache), currency, now)
+        return [code, series[-1][0], series[-1][1], series[-2][1]]
+
     try:
-        for code, (_, currency) in INDICES.items():
-            if currency not in currencies:
-                continue
-            series = settled(bars(code, None, cache), currency, now)
-            rows.append([code, series[-1][0], series[-1][1], series[-2][1]])
+        if len(selected) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(selected))) as pool:
+                return list(pool.map(fetch_index, selected))
+        return [fetch_index(selected[0])]
     except (StockError, ValueError, KeyError, TypeError, IndexError):
         return []
-    return rows
 
 
 def summaries(rows, language="en", closed=None, overview=()):
