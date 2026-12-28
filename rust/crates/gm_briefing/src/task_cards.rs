@@ -328,7 +328,9 @@ fn next_iso_date(raw: &str) -> Option<String> {
 
 fn is_overdue_label(label: &str) -> bool {
     let norm = label.trim();
-    norm.len() >= 10 && norm[..10].eq_ignore_ascii_case("still open") || norm.starts_with("尚未完成")
+    norm.get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("still open"))
+        || norm.starts_with("尚未完成")
 }
 
 fn day_priority(day: &ActionDayGroup, state_date: &str, tomorrow_date: Option<&str>) -> u8 {
@@ -380,11 +382,12 @@ pub(crate) fn render_actions_block<S: 'static>(
     });
 
     let multi_day = ordered.len() >= 2;
-    let mut stack = col()
-        .key(key_prefix)
-        .w_full()
-        .min_w(0.0)
-        .gap(if multi_day { 16.0 } else { 14.0 });
+    let mut stack =
+        col()
+            .key(key_prefix)
+            .w_full()
+            .min_w(0.0)
+            .gap(if multi_day { 16.0 } else { 14.0 });
     for (orig_idx, prio, day) in ordered {
         stack = stack.child(render_action_day(
             &format!("{key_prefix}-day-{orig_idx}"),
@@ -620,13 +623,8 @@ fn render_action_day<S: 'static>(
             );
         }
         header_bar = header_bar.child(el().grow(1.0)).child(
-            render_day_header_pill(
-                &item_count.to_string(),
-                pill_ink,
-                border_color,
-                theme,
-            )
-            .key(format!("{key_prefix}-count")),
+            render_day_header_pill(&item_count.to_string(), pill_ink, border_color, theme)
+                .key(format!("{key_prefix}-count")),
         );
 
         let inner = col()
@@ -1087,4 +1085,19 @@ pub(crate) fn render_flexible_block(
         stack = stack.child(day_col);
     }
     stack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_overdue_label;
+
+    #[test]
+    fn is_overdue_label_handles_utf8_and_prefixes() {
+        assert!(is_overdue_label("Still open — Mon, Oct 12"));
+        assert!(is_overdue_label("STILL OPEN"));
+        assert!(is_overdue_label("  尚未完成"));
+        assert!(is_overdue_label("尚未完成 — 10月12日"));
+        assert!(!is_overdue_label("明天"));
+        assert!(!is_overdue_label("中文字段测试不崩溃"));
+    }
 }
