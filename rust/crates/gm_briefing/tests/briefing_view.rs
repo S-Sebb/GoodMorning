@@ -1254,6 +1254,14 @@ fn evening_checkin_counts_and_celebrates_pre_ticked_items_even_on_details_only_f
     h.step_frames(2);
     assert!(h.presented("checkin-already-done").is_some());
     assert!(has_visible_text(&h, "2 already done today"));
+    assert!(has_visible_text(
+        &h,
+        "2 things left to check for today. Did you get each one done?"
+    ));
+    assert!(!has_visible_text(
+        &h,
+        "2 things were planned for today. Did you get each one done?"
+    ));
     tap(&mut h, "checkin-due-not-done");
     tap(&mut h, "checkin-due-not-done");
     // Step 2 stays collapsed -> Skip -> Step 3 -> Next -> Step 4 summary.

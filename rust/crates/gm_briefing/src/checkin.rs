@@ -587,17 +587,26 @@ impl<L, A> CheckinPages<'_, L, A> {
         let verdict = self.draft.verdicts.get(&item.value).copied();
         let total = items.len().to_string();
 
-        let lead = if items.len() == 1 {
-            tr(
+        let has_earlier = !self.checkin.already_done.is_empty();
+        let lead = match (items.len(), has_earlier) {
+            (1, true) => tr(
+                locale,
+                "One thing left to check for today. Did you get it done?",
+            ),
+            (_, true) => tr_args(
+                locale,
+                "{count} things left to check for today. Did you get each one done?",
+                &[("count", &total)],
+            ),
+            (1, false) => tr(
                 locale,
                 "One thing was planned for today. Did you get it done?",
-            )
-        } else {
-            tr_args(
+            ),
+            (_, false) => tr_args(
                 locale,
                 "{count} things were planned for today. Did you get each one done?",
                 &[("count", &total)],
-            )
+            ),
         };
 
         let mut card = col().w_full().min_w(0.0).gap(4.0).child(

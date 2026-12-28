@@ -847,8 +847,14 @@ function nightCheckin(info) {
     const { done, notDone, earlyDone, tidyDone } = wins();
     if (step === 'due') {
       const option = dueItems[state.index];
-      body.push(make('p', dueItems.length === 1 ? t('One thing was planned for today. Did you get it done?')
-        : t('{count} things were planned for today. Did you get each one done?', { count: dueItems.length }), 'checkin-lead'));
+      const leadText = alreadyDone.length
+        ? (dueItems.length === 1
+          ? t('One thing left to check for today. Did you get it done?')
+          : t('{count} things left to check for today. Did you get each one done?', { count: dueItems.length }))
+        : (dueItems.length === 1
+          ? t('One thing was planned for today. Did you get it done?')
+          : t('{count} things were planned for today. Did you get each one done?', { count: dueItems.length }));
+      body.push(make('p', leadText, 'checkin-lead'));
       if (alreadyDone.length) {
         body.push(make('p', '✓ ' + t('{count} already done today', { count: alreadyDone.length }), 'checkin-already-done'));
       }
