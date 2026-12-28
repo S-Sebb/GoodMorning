@@ -917,7 +917,9 @@ fn evening_checkin_wizard_walks_every_step_and_submits_the_browser_payload() {
         );
 
         // A failure keeps the answers and offers the refresh the server's message asks for.
-        h.update(|s, _| s.briefing.on_checkin_failed(CHECKIN_ID, "Server busy"));
+        h.update(|s, _| {
+            assert!(s.briefing.on_checkin_failed(CHECKIN_ID, "Server busy"));
+        });
         h.step_frames(2);
         assert!(has_visible_text(&h, "Server busy"));
         assert!(h.presented("checkin-modal-recover").is_some());
@@ -930,7 +932,7 @@ fn evening_checkin_wizard_walks_every_step_and_submits_the_browser_payload() {
             writing.checkin = None;
             s.briefing
                 .set_source(BriefingSource::Edition(Box::new(writing)));
-            s.briefing.on_checkin_succeeded(CHECKIN_ID);
+            assert!(s.briefing.on_checkin_succeeded(CHECKIN_ID));
         });
         h.step_frames(2);
         assert!(h.presented("checkin-thanks").is_some());
@@ -1046,7 +1048,9 @@ fn evening_checkin_with_plain_questions_uses_the_same_pop_up() {
         submitted_checkins(&h)[0].1["mood"],
         serde_json::json!("Calm")
     );
-    h.update(|s, _| s.briefing.on_checkin_succeeded(CHECKIN_ID));
+    h.update(|s, _| {
+        assert!(s.briefing.on_checkin_succeeded(CHECKIN_ID));
+    });
     h.step_frames(2);
     assert!(has_visible_text(&h, "Thanks for checking in"));
 }
@@ -1070,8 +1074,8 @@ fn evening_checkin_ignores_stale_callbacks_from_previous_form() {
 
     // Late success and failure responses for form A must not touch form B.
     h.update(|s, _| {
-        s.briefing.on_checkin_succeeded(CHECKIN_ID);
-        s.briefing.on_checkin_failed(CHECKIN_ID, "stale error");
+        assert!(!s.briefing.on_checkin_succeeded(CHECKIN_ID));
+        assert!(!s.briefing.on_checkin_failed(CHECKIN_ID, "stale error"));
     });
     h.step_frames(2);
     assert_eq!(checkin_draft(&h).status, SubmissionStatus::Idle);

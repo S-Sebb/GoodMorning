@@ -2777,13 +2777,16 @@ fn spawn_reply_job_form(
                         EditionKind::Gm => &mut state.morning,
                         EditionKind::Gn => &mut state.evening,
                     };
-                    if is_checkin {
-                        target.on_checkin_succeeded(&request_id);
+                    let accepted = if is_checkin {
+                        target.on_checkin_succeeded(&request_id)
                     } else {
                         target.on_job_form_succeeded(&request_id);
+                        true
+                    };
+                    if accepted {
+                        start_preview_polling(job_id, kind, date, -1);
                     }
-                    start_preview_polling(job_id, kind, date, -1);
-                    true
+                    accepted
                 });
             }
             Err(err) => {

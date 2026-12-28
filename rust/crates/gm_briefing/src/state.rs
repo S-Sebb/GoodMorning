@@ -1358,13 +1358,13 @@ impl BriefingViewState {
     }
 
     /// Marks the active evening check-in submission as confirmed by the server, ignoring late
-    /// callbacks that no longer match the pending draft.
-    pub fn on_checkin_succeeded(&mut self, form_id: &str) {
+    /// callbacks that no longer match the pending draft. Returns `true` when accepted.
+    pub fn on_checkin_succeeded(&mut self, form_id: &str) -> bool {
         let Some(d) = self.checkin_draft.as_mut() else {
-            return;
+            return false;
         };
         if d.form_id != form_id || d.status != SubmissionStatus::Pending {
-            return;
+            return false;
         }
         d.validation_error = None;
         d.status = SubmissionStatus::Succeeded;
@@ -1375,18 +1375,21 @@ impl BriefingViewState {
             self.checkin_thanks = Some(d.sent_total);
             self.checkin_modal_open = false;
         }
+        true
     }
 
     /// Records a check-in submission failure, re-enabling editing without losing answers and
-    /// ignoring late callbacks that no longer match the pending draft.
-    pub fn on_checkin_failed(&mut self, form_id: &str, error: impl Into<String>) {
+    /// ignoring late callbacks that no longer match the pending draft. Returns `true` when
+    /// accepted.
+    pub fn on_checkin_failed(&mut self, form_id: &str, error: impl Into<String>) -> bool {
         let Some(d) = self.checkin_draft.as_mut() else {
-            return;
+            return false;
         };
         if d.form_id != form_id || d.status != SubmissionStatus::Pending {
-            return;
+            return false;
         }
         d.status = SubmissionStatus::Failed(error.into());
+        true
     }
 
     /// Marks a generic job form submission as confirmed by the server.
