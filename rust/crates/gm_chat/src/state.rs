@@ -1,7 +1,7 @@
 //! State model and typed action boundary for Secretary Chat and Floating Quick Chat (`gm_chat`).
 
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -679,6 +679,9 @@ pub struct ChatViewState {
     pub(crate) in_flight_send_chat: Option<Option<String>>,
     pub(crate) in_flight_sends: BTreeMap<Option<String>, InFlightSendSnapshot>,
     pub(crate) empty_edit: TextEdit,
+    owned_turns_order: VecDeque<String>,
+    draft_order: VecDeque<Option<String>>,
+    thumbnail_order: VecDeque<String>,
 }
 
 impl Default for ChatViewState {
@@ -751,6 +754,9 @@ impl ChatViewState {
             in_flight_send_chat: None,
             in_flight_sends: BTreeMap::new(),
             empty_edit: TextEdit::new(""),
+            owned_turns_order: VecDeque::new(),
+            draft_order: VecDeque::new(),
+            thumbnail_order: VecDeque::new(),
         }
     }
 
@@ -766,29 +772,92 @@ impl ChatViewState {
 
     /// Records a turn ID originated by this page so settings emitted in that turn can be claimed.
     pub fn remember_owned_turn(&mut self, turn_id: impl Into<String>) {
+        const MAX_OWNED_TURNS: usize = 128;
         let id = turn_id.into();
-        if !id.is_empty() {
-            self.owned_turns.insert(id);
+        if id.is_empty() {
+            return;
+        }
+        if self.owned_turns.insert(id.clone()) {
+            self.owned_turns_order.push_back(id);
+        }
+        while self.owned_turns.len() > MAX_OWNED_TURNS {
+            if let Some(oldest) = self.owned_turns_order.pop_front() {
+                self.owned_turns.remove(&oldest);
+            } else if let Some(first) = self.owned_turns.first().cloned() {
+                self.owned_turns.remove(&first);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn cap_setting_claims(&mut self) {
+        const MAX_SETTING_CLAIMS: usize = 256;
+        if self.setting_claims.len() <= MAX_SETTING_CLAIMS {
+            return;
+        }
+        let excess = self.setting_claims.len() - MAX_SETTING_CLAIMS;
+        let active = self.active_chat_id.as_deref();
+        let mut to_remove: Vec<(String, u64)> = self
+            .setting_claims
+            .keys()
+            .filter(|(cid, _)| active != Some(cid.as_str()))
+            .take(excess)
+            .cloned()
+            .collect();
+        if to_remove.len() < excess {
+            let remaining = excess - to_remove.len();
+            to_remove.extend(
+                self.setting_claims
+                    .keys()
+                    .filter(|(cid, _)| active == Some(cid.as_str()))
+                    .take(remaining)
+                    .cloned(),
+            );
+        }
+        for key in to_remove {
+            self.setting_claims.remove(&key);
         }
     }
 
     /// Saves the current conversation's draft text and staged attachments keyed by conversation ID.
     pub fn save_current_draft(&mut self) {
+        const MAX_DRAFTS: usize = 20;
         let key = self.active_chat_id.clone();
         if self.composer.text.is_empty() && self.pending_attachments.is_empty() {
             self.drafts.remove(&key);
+            self.draft_order.retain(|k| k != &key);
         } else {
             self.drafts.insert(
-                key,
+                key.clone(),
                 ConversationDraft {
                     text: self.composer.text.clone(),
                     attachments: self.pending_attachments.clone(),
                 },
             );
+            self.draft_order.retain(|k| k != &key);
+            self.draft_order.push_back(key.clone());
+            while self.drafts.len() > MAX_DRAFTS {
+                if let Some(oldest) = self.draft_order.pop_front() {
+                    if oldest != key {
+                        self.drafts.remove(&oldest);
+                    } else {
+                        self.draft_order.push_back(oldest);
+                        break;
+                    }
+                } else if let Some(evict) =
+                    self.drafts.keys().find(|k| **k != key).cloned()
+                {
+                    self.drafts.remove(&evict);
+                } else {
+                    break;
+                }
+            }
         }
     }
 
     fn restore_draft(&mut self, key: &Option<String>) {
+        self.draft_order.retain(|k| k != key);
         if let Some(saved) = self.drafts.remove(key) {
             self.composer = TextEdit::new(saved.text);
             self.pending_attachments = saved.attachments;
@@ -817,6 +886,8 @@ impl ChatViewState {
         self.active_queued = None;
         self.activities.clear();
         self.expanded_activities.clear();
+        self.attachment_thumbnails.clear();
+        self.thumbnail_order.clear();
         self.transcript_scrolled_up = false;
         self.error_banner = None;
         let key = self.active_chat_id.clone();
@@ -842,6 +913,8 @@ impl ChatViewState {
         self.active_queued = None;
         self.activities.clear();
         self.expanded_activities.clear();
+        self.attachment_thumbnails.clear();
+        self.thumbnail_order.clear();
         self.transcript_scrolled_up = false;
         self.error_banner = None;
         self.restore_draft(&None);
@@ -851,6 +924,13 @@ impl ChatViewState {
     pub fn apply_list(&mut self, mut list: ChatListResponse) {
         list.chats.sort_by(|a, b| b.active.total_cmp(&a.active));
         self.custom_avatar_is_photo = list.avatar == "custom";
+        if !self.setting_claims.is_empty() {
+            let known_ids: BTreeSet<&str> = list.chats.iter().map(|c| c.id.as_str()).collect();
+            let active = self.active_chat_id.as_deref();
+            self.setting_claims
+                .retain(|(cid, _), _| known_ids.contains(cid.as_str()) || active == Some(cid.as_str()));
+            self.cap_setting_claims();
+        }
         self.list = list;
         self.list_loaded = true;
     }
@@ -912,6 +992,10 @@ impl ChatViewState {
             self.turn_status = ChatTurnStatus::from_detail(&detail);
         }
 
+        let active_form_ids: BTreeSet<&str> =
+            detail.forms.iter().map(|f| f.id.as_str()).collect();
+        self.form_drafts
+            .retain(|id, _| active_form_ids.contains(id.as_str()));
         for form in &detail.forms {
             self.form_drafts
                 .entry(form.id.clone())
@@ -977,6 +1061,7 @@ impl ChatViewState {
                 tap: false,
             });
         }
+        self.cap_setting_claims();
         out
     }
 
@@ -986,6 +1071,7 @@ impl ChatViewState {
             (chat_id.to_owned(), seq),
             SettingClaimStatus::Claimed(note.into()),
         );
+        self.cap_setting_claims();
     }
 
     /// Marks an in-flight setting claim as failed.
@@ -994,6 +1080,7 @@ impl ChatViewState {
             (chat_id.to_owned(), seq),
             SettingClaimStatus::Failed(err.into()),
         );
+        self.cap_setting_claims();
     }
 
     /// Completes a `POST /api/chats` or `POST /api/chats/<id>/messages` send for the active
@@ -1243,7 +1330,7 @@ impl ChatViewState {
         if self.active_chat_id.as_deref() == origin_chat_id || origin_chat_id.is_none() {
             let mut matched = false;
             for att in &mut self.pending_attachments {
-                if att.id == upload_id {
+                if att.id == upload_id && att.is_uploading() {
                     att.state = AttachmentUploadState::Failed(msg.clone());
                     matched = true;
                 }
@@ -1256,7 +1343,7 @@ impl ChatViewState {
         if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned)) {
             let mut matched = false;
             for att in &mut saved.attachments {
-                if att.id == upload_id {
+                if att.id == upload_id && att.is_uploading() {
                     att.state = AttachmentUploadState::Failed(msg.clone());
                     matched = true;
                 }
@@ -1271,7 +1358,7 @@ impl ChatViewState {
             }
             let mut matched = false;
             for att in &mut saved.attachments {
-                if att.id == upload_id {
+                if att.id == upload_id && att.is_uploading() {
                     att.state = AttachmentUploadState::Failed(msg.clone());
                     matched = true;
                 }
@@ -1500,7 +1587,30 @@ impl ChatViewState {
 
     /// Helper to attach an optional thumbnail preview image for a transcript [`ChatAttachment`].
     pub fn register_attachment_thumbnail(&mut self, attachment_id: impl Into<String>, img: Image) {
-        self.attachment_thumbnails.insert(attachment_id.into(), img);
+        const MAX_ATTACHMENT_THUMBNAILS: usize = 32;
+        let id = attachment_id.into();
+        self.attachment_thumbnails.insert(id.clone(), img);
+        self.thumbnail_order.retain(|k| k != &id);
+        self.thumbnail_order.push_back(id.clone());
+        while self.attachment_thumbnails.len() > MAX_ATTACHMENT_THUMBNAILS {
+            if let Some(oldest) = self.thumbnail_order.pop_front() {
+                if oldest != id {
+                    self.attachment_thumbnails.remove(&oldest);
+                } else {
+                    self.thumbnail_order.push_back(oldest);
+                    break;
+                }
+            } else if let Some(evict) = self
+                .attachment_thumbnails
+                .keys()
+                .find(|k| **k != id)
+                .cloned()
+            {
+                self.attachment_thumbnails.remove(&evict);
+            } else {
+                break;
+            }
+        }
     }
 
     /// Returns the thumbnail [`Image`] for a transcript attachment, if loaded.
@@ -1609,6 +1719,7 @@ mod tests {
             ],
             setup: None,
             checkin: false,
+            already_done: vec![],
             metadata: None,
         };
 
@@ -1664,6 +1775,7 @@ mod tests {
             }],
             setup: None,
             checkin: false,
+            already_done: vec![],
             metadata: None,
         };
         let d2 = FormDraft::default();
@@ -2097,6 +2209,44 @@ mod tests {
         assert_eq!(
             st.pending_attachments[1].state,
             AttachmentUploadState::Failed("Upload failed".into())
+        );
+    }
+
+    #[test]
+    fn on_upload_failed_skips_already_uploaded_attachments() {
+        let mut st = ChatViewState::default();
+        st.select_chat("chat_a");
+        st.stage_upload("up_done", "photo.png", 64, Some("image/png".into()), None);
+        assert!(st.on_upload_completed(
+            Some("chat_a"),
+            &ChatUploadResponse {
+                id: "up_done".into(),
+                name: "photo.png".into(),
+                size: 64,
+                mime: Some("image/png".into()),
+                removed: false,
+            },
+        ));
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploaded
+        );
+
+        // Late failure for an already-uploaded attachment must NOT downgrade it or set error_banner.
+        st.on_upload_failed(Some("chat_a"), "up_done", "Late timeout");
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploaded
+        );
+        assert_eq!(st.error_banner, None);
+
+        // Same when moved into background drafts.
+        st.select_chat("chat_b");
+        st.on_upload_failed(Some("chat_a"), "up_done", "Late timeout");
+        st.select_chat("chat_a");
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploaded
         );
     }
 }

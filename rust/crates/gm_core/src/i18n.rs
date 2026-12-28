@@ -222,7 +222,7 @@ pub fn interpolate(template: &str, args: &[(&str, &str)]) -> String {
             && let Some(rel_end) = template[i + 1..].find('}')
         {
             let name = &template[i + 1..i + 1 + rel_end];
-            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase()) {
                 if let Some((_, val)) = args.iter().find(|(k, _)| *k == name) {
                     out.push_str(val);
                 } else {
@@ -272,6 +272,15 @@ mod tests {
         );
         // Unsupplied placeholder stays intact.
         assert_eq!(tr.t_args(Locale::En, "Hello {name}", &[]), "Hello {name}");
+        // Only ASCII lowercase `[a-z]+` placeholders match `assets/web/language.js`.
+        assert_eq!(
+            interpolate("Keep {snake_case} and {UPPER}, replace {name}", &[
+                ("snake_case", "nope"),
+                ("UPPER", "nope"),
+                ("name", "ok"),
+            ]),
+            "Keep {snake_case} and {UPPER}, replace ok"
+        );
     }
 
     #[test]

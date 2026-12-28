@@ -397,6 +397,7 @@ fn interactive_form_permission_lock_and_chat_settings_contract() {
             }],
             setup: None,
             checkin: true,
+            already_done: vec![],
             metadata: None,
         }];
         detail.permissions = vec![PermissionRequest {
@@ -553,6 +554,7 @@ fn interactive_form_permission_lock_and_chat_settings_contract() {
             ],
             setup: None,
             checkin: false,
+            already_done: vec![],
             metadata: None,
         }];
     }
@@ -1228,6 +1230,7 @@ fn secretary_speech_bubble_tails_render_for_messages_forms_permissions_and_cards
                 }],
                 setup: None,
                 checkin: false,
+                already_done: vec![],
                 metadata: None,
             }];
             d.permissions = vec![PermissionRequest {

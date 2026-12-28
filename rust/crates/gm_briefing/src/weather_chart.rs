@@ -36,49 +36,53 @@ pub fn temp_in_unit(temp_c: f64, unit: TemperatureUnit) -> f64 {
 /// Converts numeric Celsius degree tokens (e.g. `"20°"`, `"19°C"`, `"low 12°"`) into Fahrenheit
 /// when `unit == TemperatureUnit::Fahrenheit`.
 pub fn convert_degree_copy(input: &str, unit: TemperatureUnit) -> String {
-    if unit == TemperatureUnit::Celsius {
+    if unit == TemperatureUnit::Celsius || !input.contains('°') {
         return input.to_string();
     }
-    let chars: Vec<char> = input.chars().collect();
+    use std::fmt::Write;
     let mut out = String::with_capacity(input.len() + 8);
-    let mut i = 0;
-    while i < chars.len() {
-        let start = i;
-        let is_neg = (chars[i] == '-' || chars[i] == '\u{2212}')
-            && i + 1 < chars.len()
-            && chars[i + 1].is_ascii_digit();
-        if is_neg || chars[i].is_ascii_digit() {
-            if is_neg {
-                i += 1;
+    let mut iter = input.char_indices().peekable();
+    while let Some((start, ch)) = iter.next() {
+        let is_neg = (ch == '-' || ch == '\u{2212}')
+            && iter.peek().is_some_and(|&(_, next)| next.is_ascii_digit());
+        if is_neg || ch.is_ascii_digit() {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(idx, next)) = iter.peek() {
+                if next.is_ascii_digit() || next == '.' {
+                    end = idx + next.len_utf8();
+                    iter.next();
+                } else {
+                    break;
+                }
             }
-            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                i += 1;
-            }
-            if i < chars.len() && chars[i] == '°' {
-                let already_f = i + 1 < chars.len() && chars[i + 1] == 'F';
+            if let Some(&(_, '°')) = iter.peek() {
+                let after_deg_byte = end + '°'.len_utf8();
+                let already_f = input[after_deg_byte..].starts_with('F');
                 if !already_f {
-                    let num_str: String = chars[start..i]
-                        .iter()
-                        .map(|&ch| if ch == '\u{2212}' { '-' } else { ch })
-                        .collect();
-                    if let Ok(c_val) = num_str.parse::<f64>() {
+                    let raw_num = &input[start..end];
+                    let parsed = if is_neg && ch == '\u{2212}' {
+                        let abs_str = &raw_num['\u{2212}'.len_utf8()..];
+                        abs_str.parse::<f64>().map(|v| -v)
+                    } else {
+                        raw_num.parse::<f64>()
+                    };
+                    if let Ok(c_val) = parsed
+                        && c_val.is_finite()
+                    {
                         let f_val = celsius_to_fahrenheit(c_val).round_ties_even() as i32;
-                        out.push_str(&format!("{f_val}°"));
-                        i += 1;
-                        if i < chars.len() && chars[i] == 'C' {
+                        let _ = write!(out, "{f_val}°");
+                        iter.next(); // consume '°'
+                        if let Some(&(_, 'C')) = iter.peek() {
                             out.push('F');
-                            i += 1;
+                            iter.next();
                         }
                         continue;
                     }
                 }
             }
-            for &ch in &chars[start..i] {
-                out.push(ch);
-            }
+            out.push_str(&input[start..end]);
         } else {
-            out.push(chars[i]);
-            i += 1;
+            out.push(ch);
         }
     }
     out
@@ -1356,13 +1360,13 @@ fn render_precip_mini_chart(
     wide_grid: bool,
 ) -> El {
     let n = hourly.points.len();
-    let peak_idx = hourly
+    let peak_idx: Option<usize> = hourly
         .points
         .iter()
         .enumerate()
+        .filter(|(_, p)| p.precip_prob_pct.is_finite())
         .max_by(|a, b| a.1.precip_prob_pct.total_cmp(&b.1.precip_prob_pct))
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+        .map(|(i, _)| i);
 
     let bars_data: Vec<(f64, bool, bool)> = hourly
         .points
@@ -1456,19 +1460,19 @@ fn render_precip_mini_chart(
     .h(chart_h);
 
     let mut pct_row = el().w_full().h(18.0);
-    let label_indices = pick_hourly_label_indices(n, &[peak_idx], wide_grid);
+    let label_indices = pick_hourly_label_indices(n, peak_idx.as_slice(), wide_grid);
     for &i in &label_indices {
         let raw_prob = hourly.points[i].precip_prob_pct;
-        let pct = if raw_prob.is_finite() {
-            raw_prob.round() as i32
-        } else {
-            0
-        };
-        if pct < 5 && i != peak_idx {
+        if !raw_prob.is_finite() {
+            continue;
+        }
+        let pct = raw_prob.round() as i32;
+        let is_peak = Some(i) == peak_idx;
+        if pct < 5 && !is_peak {
             continue;
         }
         let cx_frac = (i as f32 + 0.5) / n as f32;
-        let fg = if i == peak_idx || hourly.points[i].wet {
+        let fg = if is_peak || hourly.points[i].wet {
             accent
         } else {
             theme.muted
@@ -2100,6 +2104,94 @@ mod tests {
                 assert_eq!(convert_degree_copy(&token, unit), expected);
             }
         }
+    }
+
+    #[test]
+    fn precip_mini_chart_handles_nan_without_panicking_or_fake_peak() {
+        use gm_core::briefing::{WeatherAsOf, WeatherHourly, WeatherHourlyPoint, WeatherUnits};
+        use gm_core::format::WeatherYScale;
+        use std::collections::BTreeMap;
+
+        let hourly = WeatherHourly {
+            start: "08:00".into(),
+            past: 0,
+            snow: false,
+            wet_threshold_pct: 40.0,
+            units: WeatherUnits {
+                temperature: "°C".into(),
+                precipitation: "%".into(),
+                aqi: "US".into(),
+            },
+            y_scale: WeatherYScale {
+                max: 20,
+                mid: 15,
+                min: 10,
+            },
+            periods: vec![],
+            sun: vec![],
+            night: vec![],
+            links: BTreeMap::new(),
+            as_of: WeatherAsOf::default(),
+            air_now: None,
+            points: vec![
+                WeatherHourlyPoint {
+                    index: 0,
+                    time: "08:00".into(),
+                    past: false,
+                    temperature_c: 15.0,
+                    temperature_rounded: 15,
+                    precip_prob_pct: f64::NAN,
+                    wet: false,
+                    aqi: None,
+                },
+                WeatherHourlyPoint {
+                    index: 1,
+                    time: "09:00".into(),
+                    past: false,
+                    temperature_c: 16.0,
+                    temperature_rounded: 16,
+                    precip_prob_pct: 65.0,
+                    wet: true,
+                    aqi: None,
+                },
+                WeatherHourlyPoint {
+                    index: 2,
+                    time: "10:00".into(),
+                    past: false,
+                    temperature_c: 17.0,
+                    temperature_rounded: 17,
+                    precip_prob_pct: f64::INFINITY,
+                    wet: false,
+                    aqi: None,
+                },
+            ],
+        };
+        let theme = gm_ui::theme::Appearance::default().resolve(false);
+        let _el = super::render_precip_mini_chart(
+            "test-precip",
+            &hourly,
+            false,
+            theme.weather_tiles.precip_accent,
+            &theme,
+            Locale::En,
+            true,
+        );
+
+        // Also verify all-NaN points renders cleanly with peak_idx == None.
+        let mut all_nan = hourly;
+        for p in &mut all_nan.points {
+            p.precip_prob_pct = f64::NAN;
+            p.wet = false;
+        }
+        let _el2 = super::render_precip_mini_chart(
+            "test-precip-nan",
+            &all_nan,
+            false,
+            theme.weather_tiles.precip_accent,
+            &theme,
+            Locale::En,
+            true,
+        );
     }
 
     #[test]

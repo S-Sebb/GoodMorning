@@ -352,6 +352,8 @@ pub struct QuestionForm {
     pub setup: Option<String>,
     #[serde(default)]
     pub checkin: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub already_done: Vec<String>,
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
 }
@@ -557,4 +559,35 @@ pub struct QuickChatConfig {
     pub workspace_scope: String,
     #[serde(rename = "maxUploadBytes")]
     pub max_upload_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn question_form_preserves_already_done_round_trip() {
+        let json = r#"{
+            "id": "frm_1",
+            "title": "Evening check-in",
+            "checkin": true,
+            "already_done": ["Take vitamins", "Walk dog"],
+            "fields": []
+        }"#;
+        let parsed: QuestionForm = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.already_done, vec!["Take vitamins", "Walk dog"]);
+
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: QuestionForm = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let empty_json = r#"{"id": "frm_2"}"#;
+        let empty_parsed: QuestionForm = serde_json::from_str(empty_json).unwrap();
+        assert!(empty_parsed.already_done.is_empty());
+        assert!(
+            !serde_json::to_string(&empty_parsed)
+                .unwrap()
+                .contains("already_done")
+        );
+    }
 }

@@ -1229,6 +1229,10 @@ impl BriefingViewState {
             self.pending_ideas.clear();
             self.closed_ideas.clear();
             self.failed_ideas.clear();
+            self.loaded_media.clear();
+            self.pending_permissions.clear();
+            self.resolved_permissions.clear();
+            self.failed_permissions.clear();
             self.section_rail = SectionRailState::new();
             self.reading_progress = 0.0;
             self.desk_hero_visible = true;
@@ -1247,6 +1251,37 @@ impl BriefingViewState {
         }
         self.sync_checkin_draft();
         self.sync_job_forms();
+        let active_form = self.active_checkin().map(|c| c.form_id.clone());
+        self.prune_checkin_history(active_form.as_deref());
+    }
+
+    fn prune_checkin_history(&mut self, active_form_id: Option<&str>) {
+        const MAX_CHECKIN_FORMS: usize = 16;
+        let active_base = active_form_id
+            .and_then(checkin_base_id)
+            .or(self.checkin_note_base.as_deref())
+            .map(str::to_string);
+        let is_protected = |id: &str| {
+            active_form_id == Some(id)
+                || active_base
+                    .as_deref()
+                    .is_some_and(|b| checkin_base_id(id) == Some(b))
+        };
+        for map in [&mut self.checkin_seen_forms, &mut self.checkin_form_open] {
+            if map.len() <= MAX_CHECKIN_FORMS {
+                continue;
+            }
+            let excess = map.len() - MAX_CHECKIN_FORMS;
+            let to_remove: Vec<String> = map
+                .keys()
+                .filter(|k| !is_protected(k))
+                .take(excess)
+                .cloned()
+                .collect();
+            for k in to_remove {
+                map.remove(&k);
+            }
+        }
     }
 
     /// Ensures `checkin_draft` matches the active [`CheckinState`] (if any), preserving the user's
@@ -1317,12 +1352,15 @@ impl BriefingViewState {
                 self.checkin_modal_open = false;
             }
         }
+        let active_form = self.active_checkin().map(|c| c.form_id.clone());
+        self.prune_checkin_history(active_form.as_deref());
     }
 
     pub fn open_checkin_modal(&mut self) {
         if let Some(form_id) = self.active_checkin().map(|c| c.form_id.clone()) {
             self.checkin_modal_open = true;
-            self.checkin_form_open.insert(form_id, true);
+            self.checkin_form_open.insert(form_id.clone(), true);
+            self.prune_checkin_history(Some(&form_id));
         } else {
             self.checkin_modal_open = false;
         }
@@ -1338,7 +1376,8 @@ impl BriefingViewState {
             .or_else(|| self.checkin_draft.as_ref().map(|d| d.form_id.clone()))
         {
             self.checkin_seen_forms.insert(form_id.clone(), true);
-            self.checkin_form_open.insert(form_id, false);
+            self.checkin_form_open.insert(form_id.clone(), false);
+            self.prune_checkin_history(Some(&form_id));
         }
     }
 

@@ -79,6 +79,21 @@ impl BrowserTransport {
         blob: &web_sys::Blob,
         csrf_token: &str,
     ) -> Result<ChatUploadResponse, ApiError> {
+        let (parsed, _raw) = self
+            .upload_blob_same_origin_with_raw(upload_id, filename, blob, csrf_token)
+            .await?;
+        Ok(parsed)
+    }
+
+    /// Uploads a browser `Blob` / `File` and returns both the parsed [`ChatUploadResponse`] and
+    /// the original validated JSON body so callers can forward JSON to JS without re-serializing.
+    pub async fn upload_blob_same_origin_with_raw(
+        &self,
+        upload_id: &str,
+        filename: &str,
+        blob: &web_sys::Blob,
+        csrf_token: &str,
+    ) -> Result<(ChatUploadResponse, String), ApiError> {
         let upload_id = validate_upload_id(upload_id).map_err(|e| ApiError::InvalidInput(e.0))?;
         let filename =
             validate_upload_filename(filename).map_err(|e| ApiError::InvalidInput(e.0))?;
@@ -98,7 +113,7 @@ impl BrowserTransport {
         init.set_body(blob.as_ref());
 
         let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
-        parse_json_response(resp)
+        parse_upload_with_raw(resp)
     }
 
     /// Uploads a custom secretary avatar `Blob` / `File` directly to
@@ -110,6 +125,20 @@ impl BrowserTransport {
         blob: &web_sys::Blob,
         csrf_token: &str,
     ) -> Result<AvatarSettingsResponse, ApiError> {
+        let (parsed, _raw) = self
+            .upload_avatar_blob_same_origin_with_raw(variant, blob, csrf_token)
+            .await?;
+        Ok(parsed)
+    }
+
+    /// Uploads a custom secretary avatar `Blob` / `File` and returns both the parsed
+    /// [`AvatarSettingsResponse`] and the original validated JSON body without re-serializing.
+    pub async fn upload_avatar_blob_same_origin_with_raw(
+        &self,
+        variant: AvatarUploadVariant,
+        blob: &web_sys::Blob,
+        csrf_token: &str,
+    ) -> Result<(AvatarSettingsResponse, String), ApiError> {
         if csrf_token.trim().is_empty() {
             return Err(ApiError::InvalidInput(
                 "X-Briefing-CSRF token is required for avatar uploads".to_string(),
@@ -129,8 +158,20 @@ impl BrowserTransport {
         init.set_body(blob.as_ref());
 
         let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
-        parse_json_response(resp)
+        parse_upload_with_raw(resp)
     }
+}
+
+fn parse_upload_with_raw<R: serde::de::DeserializeOwned>(
+    resp: HttpResponse,
+) -> Result<(R, String), ApiError> {
+    if (200..300).contains(&resp.status) {
+        let parsed = serde_json::from_str::<R>(&resp.body)
+            .map_err(|err| ApiError::Decode(format!("Invalid JSON response: {err}")))?;
+        return Ok((parsed, resp.body));
+    }
+    let _: R = parse_json_response(resp)?;
+    unreachable!("non-2xx parse_json_response always returns Err")
 }
 
 fn build_headers(

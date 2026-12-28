@@ -302,10 +302,19 @@ pub fn location_modal(
             ),
     );
 
-    DrawerSheet::new("location-modal", &title, theme, ui_locale)
+    let mut sheet = DrawerSheet::new("location-modal", &title, theme, ui_locale)
         .max_w(max_w)
         .centered(viewport.0 >= 840.0)
-        .focus_return("top-settings-btn")
-        .reduced_motion(reduced_motion)
-        .build(|s: &mut GoodMorningAppState| s.close_overlay(), body)
+        .reduced_motion(reduced_motion);
+    if let Some(return_focus) = state.location.return_focus.as_deref() {
+        let resolved = if viewport.0 < crate::shell::DESKTOP_NAV_BREAKPOINT
+            && return_focus == "top-settings-btn"
+        {
+            "nav-more"
+        } else {
+            return_focus
+        };
+        sheet = sheet.focus_return(resolved);
+    }
+    sheet.build(|s: &mut GoodMorningAppState| s.close_overlay(), body)
 }

@@ -19,11 +19,72 @@ pub fn jobs_visually_equal(
     a: &gm_core::briefing::BriefingJob,
     b: &gm_core::briefing::BriefingJob,
 ) -> bool {
-    let mut lhs = a.clone();
-    let mut rhs = b.clone();
-    lhs.elapsed = None;
-    rhs.elapsed = None;
-    lhs == rhs
+    let gm_core::briefing::BriefingJob {
+        id: a_id,
+        state: a_state,
+        progress: a_progress,
+        progress_cap: a_progress_cap,
+        label: a_label,
+        step_label: a_step_label,
+        section: a_section,
+        scene: a_scene,
+        language: a_language,
+        date: a_date,
+        kind: a_kind,
+        elapsed: _,
+        preview_revision: a_preview_revision,
+        image_revision: a_image_revision,
+        preview_error: a_preview_error,
+        reservation_required: a_reservation_required,
+        recovery: a_recovery,
+        recovery_action: a_recovery_action,
+        regeneratable: a_regeneratable,
+        forms: a_forms,
+        permissions: a_permissions,
+    } = a;
+    let gm_core::briefing::BriefingJob {
+        id: b_id,
+        state: b_state,
+        progress: b_progress,
+        progress_cap: b_progress_cap,
+        label: b_label,
+        step_label: b_step_label,
+        section: b_section,
+        scene: b_scene,
+        language: b_language,
+        date: b_date,
+        kind: b_kind,
+        elapsed: _,
+        preview_revision: b_preview_revision,
+        image_revision: b_image_revision,
+        preview_error: b_preview_error,
+        reservation_required: b_reservation_required,
+        recovery: b_recovery,
+        recovery_action: b_recovery_action,
+        regeneratable: b_regeneratable,
+        forms: b_forms,
+        permissions: b_permissions,
+    } = b;
+    a_id == b_id
+        && a_state == b_state
+        && a_progress == b_progress
+        && a_progress_cap == b_progress_cap
+        && a_label == b_label
+        && a_step_label == b_step_label
+        && a_section == b_section
+        && a_scene == b_scene
+        && a_language == b_language
+        && a_date == b_date
+        && a_kind == b_kind
+        && a_preview_revision == b_preview_revision
+        && a_image_revision == b_image_revision
+        && a_preview_error == b_preview_error
+        && a_reservation_required == b_reservation_required
+        && a_recovery == b_recovery
+        && a_recovery_action == b_recovery_action
+        && a_regeneratable == b_regeneratable
+        && a_forms == b_forms
+        && a_permissions == b_permissions
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -65,6 +126,16 @@ mod tests {
         let mut recovery_changed = base.clone();
         recovery_changed.recovery = Some("Retry in a moment.".to_string());
         assert!(!jobs_visually_equal(&base, &recovery_changed));
+
+        let mut perm_changed = base.clone();
+        perm_changed
+            .permissions
+            .push(gm_core::chat::PermissionRequest {
+                id: "p1".into(),
+                action: "read".into(),
+                resources: vec![],
+            });
+        assert!(!jobs_visually_equal(&base, &perm_changed));
     }
 }
 

@@ -1523,13 +1523,18 @@ fn build_week_strip(
                 t.pixel_unit,
             ),
         };
+        let dot_color = match status {
+            StripDayStatus::HasPlans => dot,
+            StripDayStatus::Unavailable => t.warning,
+            StripDayStatus::Free => Color::TRANSPARENT,
+        };
         strip = strip.child(
             tile.child(text(top).font(t.font_badge(ui_locale)).color(top_ink))
                 .child(text(day_num).font(t.font_body_strong()).color(num_ink))
                 .child(
                     el().size(6.0, 6.0)
                         .radius(if t.is_pixel() { 0.0 } else { 999.0 })
-                        .fill(if has_plans { dot } else { Color::TRANSPARENT }),
+                        .fill(dot_color),
                 ),
         );
     }
@@ -2004,10 +2009,17 @@ fn build_week_tasks_section<S: 'static>(
     }
 
     if !day.tasks.is_empty() || day.plan_error.is_error() {
-        let mut ordered_tasks: Vec<&ScheduleTask> = day.tasks.iter().collect();
-        ordered_tasks.sort_by_key(|task| state.visual_done_group(&day.date, task));
+        let mut open_tasks: Vec<&ScheduleTask> = Vec::with_capacity(day.tasks.len());
+        let mut done_tasks: Vec<&ScheduleTask> = Vec::new();
+        for task in &day.tasks {
+            if state.visual_done_group(&day.date, task) {
+                done_tasks.push(task);
+            } else {
+                open_tasks.push(task);
+            }
+        }
 
-        for task in ordered_tasks {
+        for task in open_tasks.into_iter().chain(done_tasks) {
             task_col = task_col.child(build_week_task_row(
                 state,
                 &day.date,
@@ -2147,8 +2159,6 @@ fn build_week_event_card<S: 'static>(
     };
 
     let card_key = format!("week-event-{date}-{}", ev.id);
-    let date_owned = date.to_string();
-    let id_owned = ev.id.clone();
 
     let stripe = if ev.tbc {
         // Dashed look for TBC events: stacked mini dashes in muted tone
@@ -2199,6 +2209,8 @@ fn build_week_event_card<S: 'static>(
     };
 
     if has_details {
+        let date_owned = date.to_string();
+        let id_owned = ev.id.clone();
         let l_press = lens.clone();
         let d1 = date_owned.clone();
         let i1 = id_owned.clone();

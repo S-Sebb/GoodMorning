@@ -511,9 +511,9 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let checkin_open = state.render_backdrop && !picker_open && state.is_checkin_modal_visible();
     let show_floating_controls = show_floating_controls && !checkin_open;
 
-    // Build and sync rail items for BOTH desktop and phone whenever `>= 2` sections exist so phone
-    // anchor pills, mobile section drawer, and `section_rail.jump_to` track active sections live
-    // without mounting the visible desktop rail on phones.
+    // Build rail items whenever `>= 2` sections exist. On desktop (`show_rail == true`),
+    // `SectionScrollRail::build` calls `sync_items` once; on phone we sync here so top anchor
+    // pills, mobile section drawer, and `section_rail.jump_to` track active sections live.
     let rail_items = if ordered_sections.len() >= 2 {
         let items = build_section_rail_items(
             &ordered_sections,
@@ -522,9 +522,11 @@ pub fn briefing_view_with_chrome<S: 'static>(
             locale,
             &theme,
         );
-        state
-            .section_rail
-            .sync_items("briefing-scroll", "briefing-doc", &items);
+        if !show_rail {
+            state
+                .section_rail
+                .sync_items("briefing-scroll", "briefing-doc", &items);
+        }
         items
     } else {
         Vec::new()
@@ -2693,14 +2695,6 @@ impl<'a> BentoPlan<'a> {
         out.extend(self.extras.iter().copied());
         out
     }
-
-    /// 1-based display number (`01`, `02`, ...) matching the shared on-screen order.
-    fn display_number_for(&self, section_index: usize) -> usize {
-        self.ordered()
-            .iter()
-            .position(|s| s.index == section_index)
-            .map_or(1, |pos| pos + 1)
-    }
 }
 
 /// Cheap content-based height estimate (in logical points) shared by `SectionScrollRail` bar
@@ -2791,15 +2785,11 @@ fn estimate_section_height(section: &BriefingSection, state: Option<&BriefingVie
     est.max(120.0)
 }
 
-fn col_est_height(sections: &[&BriefingSection], gap: f32) -> f32 {
-    if sections.is_empty() {
+fn col_est_height(heights: &[f32], gap: f32) -> f32 {
+    if heights.is_empty() {
         return 0.0;
     }
-    sections
-        .iter()
-        .map(|s| estimate_section_height(s, None))
-        .sum::<f32>()
-        + gap * (sections.len().saturating_sub(1) as f32)
+    heights.iter().sum::<f32>() + gap * (heights.len().saturating_sub(1) as f32)
 }
 
 fn truncate_excerpt(raw: &str, max_chars: usize) -> String {
@@ -3050,17 +3040,27 @@ fn plan_bento_sections<'a>(
     // If neither fits without leaving a card more than a third empty, drop to full-width cards.
     let mut paired_day_row = !day_left.is_empty() && !day_right.is_empty();
     if paired_day_row {
-        let lh = col_est_height(&day_left, gap);
-        let rh = col_est_height(&day_right, gap);
+        let mut left_heights: Vec<f32> = day_left
+            .iter()
+            .map(|s| estimate_section_height(s, None))
+            .collect();
+        let mut right_heights: Vec<f32> = day_right
+            .iter()
+            .map(|s| estimate_section_height(s, None))
+            .collect();
+        let lh = col_est_height(&left_heights, gap);
+        let rh = col_est_height(&right_heights, gap);
         let left_single_short = day_left.len() == 1 && rh > lh * 1.6;
         let right_single_short = day_right.len() == 1 && lh > rh * 1.6;
 
         if left_single_short {
             if day_right.len() >= 2 {
                 let moved = day_right.pop().expect("len >= 2");
+                let moved_h = right_heights.pop().expect("len >= 2");
                 day_left.push(moved);
-                let new_lh = col_est_height(&day_left, gap);
-                let new_rh = col_est_height(&day_right, gap);
+                left_heights.push(moved_h);
+                let new_lh = col_est_height(&left_heights, gap);
+                let new_rh = col_est_height(&right_heights, gap);
                 if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
                     let back = day_left.pop().expect("just pushed");
                     day_right.push(back);
@@ -3072,9 +3072,11 @@ fn plan_bento_sections<'a>(
         } else if right_single_short {
             if day_left.len() >= 2 {
                 let moved = day_left.pop().expect("len >= 2");
+                let moved_h = left_heights.pop().expect("len >= 2");
                 day_right.push(moved);
-                let new_lh = col_est_height(&day_left, gap);
-                let new_rh = col_est_height(&day_right, gap);
+                right_heights.push(moved_h);
+                let new_lh = col_est_height(&left_heights, gap);
+                let new_rh = col_est_height(&right_heights, gap);
                 if new_lh.max(new_rh) > new_lh.min(new_rh) * 1.5 {
                     let back = day_right.pop().expect("just pushed");
                     day_left.push(back);
@@ -3263,10 +3265,13 @@ fn render_bento_sections<S: 'static>(
         .min_w(0.0)
         .gap(gap);
 
-    let render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
+    let mut next_display_number = 1_usize;
+    let mut render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
+        let display_number = next_display_number;
+        next_display_number += 1;
         render_single_section_card(
             section,
-            plan.display_number_for(section.index),
+            display_number,
             state,
             assets,
             theme,

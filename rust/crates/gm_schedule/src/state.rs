@@ -5,7 +5,7 @@
 //! toggles, in-flight tick correlation & Undo row-hold tracking, and a pure action queue
 //! ([`ScheduleAction`]) for host shells (Web, Android, or headless tests).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gm_core::appearance::{
@@ -15,7 +15,7 @@ use gm_core::appearance::{
 use gm_core::i18n::Translator;
 use gm_core::schedule::{
     ScheduleMode, ScheduleResponse, ScheduleTask, ScheduleTickController, ScheduleTickRequest,
-    ScheduleTickResponse, ScheduleTotals, TickActionError, TickFailureKind, UndoBanner,
+    ScheduleTickResponse, TickActionError, TickFailureKind, UndoBanner,
 };
 use gm_ui::assets::SecretaryAvatar;
 use gm_ui::theme::{
@@ -200,37 +200,9 @@ struct InFlightTick {
     optimistic_done: bool,
     optimistic_status: String,
     is_undo: bool,
-    /// Set to `true` when `set_schedule` receives a server snapshot whose revision for this task
-    /// has already moved past `request.revision`. Late errors/confirmations for superseded ticks
-    /// drain `ScheduleTickController` without mutating the newer `schedule`.
-    superseded_by_refresh: bool,
 }
 
-fn empty_scratch_schedule() -> ScheduleResponse {
-    ScheduleResponse {
-        schema_version: 1,
-        ready: false,
-        mode: ScheduleMode::Day,
-        offset: 0,
-        week: 0,
-        today: None,
-        start: None,
-        end: None,
-        timezone: None,
-        theme: EditionKind::Gm,
-        checked: None,
-        revision: None,
-        heading: None,
-        range_label: None,
-        relative_label: None,
-        navigation: None,
-        warnings: Vec::new(),
-        calendar_error: false,
-        unlisted_holidays: Vec::new(),
-        totals: ScheduleTotals::default(),
-        days: Vec::new(),
-    }
-}
+const MAX_SUPERSEDED_TICK_KEYS: usize = 64;
 
 /// Measured layout geometry used to decide whether `gm_schedule` needs extra bottom padding for
 /// scrolling or the floating Quick Chat pill, without oscillating or triggering extra rebuilds.
@@ -283,11 +255,14 @@ pub struct ScheduleViewState {
     pending_actions: Vec<ScheduleAction>,
     session_id: String,
     retry_seq: u64,
-    in_flight: BTreeMap<(String, String), InFlightTick>,
-    /// Visual group override (`date, canonical_id -> original_done`) so a just-ticked row holds its
-    /// position while in-flight or while its Undo toast is active ("rows never move under the
+    in_flight: BTreeMap<String, BTreeMap<String, InFlightTick>>,
+    /// Key-correlated tombstones for ticks superseded by a newer `set_schedule` snapshot so late
+    /// responses for the old `retry_key` are ignored cleanly without blocking immediate re-ticking.
+    superseded_tick_keys: VecDeque<String>,
+    /// Visual group override (`date -> canonical_id -> original_done`) so a just-ticked row holds
+    /// its position while in-flight or while its Undo toast is active ("rows never move under the
     /// finger"), then smoothly spring-settles once Undo ends or is dismissed.
-    held_group_done: BTreeMap<(String, String), bool>,
+    held_group_done: BTreeMap<String, BTreeMap<String, bool>>,
     /// Originating `(date, canonical_id)` scope for `conflict_notice` so confirming an unrelated
     /// task never wipes another task's conflict warning.
     conflict_scope: Option<(String, String)>,
@@ -351,6 +326,7 @@ impl ScheduleViewState {
             session_id: sanitize_session_id(session_id.as_ref()),
             retry_seq: 1,
             in_flight: BTreeMap::new(),
+            superseded_tick_keys: VecDeque::new(),
             held_group_done: BTreeMap::new(),
             conflict_scope: None,
             error_scope: None,
@@ -388,18 +364,64 @@ impl ScheduleViewState {
     /// Returns the active in-flight [`ScheduleTickRequest`] for `(date, id)`, if any, so network
     /// retries of the same operation reuse the exact same idempotency retry key.
     pub fn active_tick_request(&self, date: &str, id: &str) -> Option<&ScheduleTickRequest> {
+        if self.in_flight.is_empty() {
+            return None;
+        }
         self.in_flight
-            .get(&(date.to_string(), id.to_string()))
+            .get(date)
+            .and_then(|by_id| by_id.get(id))
             .map(|entry| &entry.request)
+    }
+
+    fn insert_in_flight(&mut self, date: String, id: String, tick: InFlightTick) {
+        self.in_flight.entry(date).or_default().insert(id, tick);
+    }
+
+    fn remove_in_flight(&mut self, date: &str, id: &str) -> Option<InFlightTick> {
+        let by_id = self.in_flight.get_mut(date)?;
+        let removed = by_id.remove(id);
+        if by_id.is_empty() {
+            self.in_flight.remove(date);
+        }
+        removed
+    }
+
+    fn remove_held_group(&mut self, date: &str, id: &str) {
+        if let Some(by_id) = self.held_group_done.get_mut(date) {
+            by_id.remove(id);
+            if by_id.is_empty() {
+                self.held_group_done.remove(date);
+            }
+        }
+    }
+
+    fn record_superseded_key(&mut self, key: String) {
+        if self.superseded_tick_keys.len() >= MAX_SUPERSEDED_TICK_KEYS {
+            self.superseded_tick_keys.pop_front();
+        }
+        self.superseded_tick_keys.push_back(key);
+    }
+
+    fn take_superseded_key(&mut self, key: &str) -> bool {
+        if let Some(pos) = self.superseded_tick_keys.iter().position(|k| k == key) {
+            self.superseded_tick_keys.remove(pos);
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns whether a task should visually sit in the Done group (`true`) or Open group
     /// (`false`), holding just-ticked rows in place while in-flight or while their Undo toast is
     /// active so rapid tapping never hits a shifted row.
     pub fn visual_done_group(&self, date: &str, task: &ScheduleTask) -> bool {
+        if self.held_group_done.is_empty() {
+            return task.done;
+        }
         let canonical = canonical_task_id(task);
         self.held_group_done
-            .get(&(date.to_string(), canonical.to_string()))
+            .get(date)
+            .and_then(|by_id| by_id.get(canonical))
             .copied()
             .unwrap_or(task.done)
     }
@@ -429,25 +451,44 @@ impl ScheduleViewState {
         }
 
         // Reconcile any in-flight optimistic ticks against the newly received snapshot.
+        // If a task moved past our originating revision (or disappeared), release the pending
+        // lock immediately so the refreshed task stays interactive and keep a key-correlated
+        // tombstone so late responses for the old `req_key` are ignored cleanly.
         let mut reapplied_any = false;
-        for ((date, id), inflight) in &mut self.in_flight {
-            if let Some(task) = schedule.find_task_mut(date, id) {
-                if task.revision == Some(inflight.request.revision) {
-                    task.done = inflight.optimistic_done;
-                    task.status = inflight.optimistic_status.clone();
-                    inflight.superseded_by_refresh = false;
-                    reapplied_any = true;
+        let mut superseded: Vec<(String, String, String)> = Vec::new();
+        for (date, by_id) in &self.in_flight {
+            for (id, inflight) in by_id {
+                if let Some(task) = schedule.find_task_mut(date, id) {
+                    if task.revision == Some(inflight.request.revision) {
+                        task.done = inflight.optimistic_done;
+                        task.status = inflight.optimistic_status.clone();
+                        reapplied_any = true;
+                    } else {
+                        superseded.push((date.clone(), id.clone(), inflight.request.key.clone()));
+                    }
                 } else {
-                    // Server moved past our originating revision: keep server truth and guard
-                    // against any late 409 rollback overwriting the newer revision.
-                    inflight.superseded_by_refresh = true;
+                    superseded.push((date.clone(), id.clone(), inflight.request.key.clone()));
                 }
-            } else {
-                inflight.superseded_by_refresh = true;
             }
+        }
+        for (date, id, key) in superseded {
+            self.remove_in_flight(&date, &id);
+            self.tick_controller.release_pending(&date, &id);
+            self.record_superseded_key(key);
         }
         if reapplied_any {
             schedule.recount_done();
+        }
+
+        // Prune `expanded_events` to retain only dates present in the loaded schedule.
+        if !self.expanded_events.is_empty() {
+            let valid_dates: BTreeSet<&str> =
+                schedule.days.iter().map(|d| d.date.as_str()).collect();
+            self.expanded_events.retain(|entry| {
+                entry
+                    .split_once(':')
+                    .is_some_and(|(date, _)| valid_dates.contains(date))
+            });
         }
 
         // Release held positions for any non-in-flight, non-active-undo rows on fresh sync.
@@ -580,6 +621,7 @@ impl ScheduleViewState {
             return;
         }
         self.mode = mode;
+        self.expanded_events.clear();
         self.earlier_events_open = false;
         self.done_section_open = false;
         self.layout_metrics.has_corner = false;
@@ -599,6 +641,7 @@ impl ScheduleViewState {
             .and_then(|s| s.navigation)
             .and_then(|n| n.prev_offset)
         {
+            self.expanded_events.clear();
             self.earlier_events_open = false;
             self.done_section_open = false;
             self.pending_actions
@@ -618,6 +661,7 @@ impl ScheduleViewState {
             .and_then(|s| s.navigation)
             .and_then(|n| n.next_offset)
         {
+            self.expanded_events.clear();
             self.earlier_events_open = false;
             self.done_section_open = false;
             self.pending_actions
@@ -627,6 +671,7 @@ impl ScheduleViewState {
 
     /// Emits [`ScheduleAction::JumpToday`] to return to the current week or day.
     pub fn on_jump_today(&mut self) {
+        self.expanded_events.clear();
         self.earlier_events_open = false;
         self.done_section_open = false;
         self.pending_actions.push(ScheduleAction::JumpToday);
@@ -682,9 +727,13 @@ impl ScheduleViewState {
             .undo_banner()
             .map(|u| (u.date.as_str(), u.id.as_str()));
         let in_flight = &self.in_flight;
-        self.held_group_done.retain(|key, _| {
-            in_flight.contains_key(key)
-                || active_undo.is_some_and(|(ud, ui)| ud == key.0 && ui == key.1)
+        self.held_group_done.retain(|date, by_id| {
+            let flight_for_date = in_flight.get(date);
+            by_id.retain(|id, _| {
+                flight_for_date.is_some_and(|m| m.contains_key(id))
+                    || active_undo.is_some_and(|(ud, ui)| ud == date && ui == id)
+            });
+            !by_id.is_empty()
         });
     }
 
@@ -714,19 +763,20 @@ impl ScheduleViewState {
             .map(|t| t.status.clone())
             .unwrap_or_else(|| if req.done { "done" } else { "open" }.to_string());
 
-        let map_key = (req.date.clone(), req.id.clone());
         // Hold the row in its pre-tick visual group if not already anchored.
         self.held_group_done
-            .entry(map_key.clone())
+            .entry(req.date.clone())
+            .or_default()
+            .entry(req.id.clone())
             .or_insert(previous_done);
-        self.in_flight.insert(
-            map_key,
+        self.insert_in_flight(
+            req.date.clone(),
+            req.id.clone(),
             InFlightTick {
                 request: req.clone(),
                 optimistic_done: req.done,
                 optimistic_status,
                 is_undo: false,
-                superseded_by_refresh: false,
             },
         );
         self.clear_notices_for(&req.date, &req.id);
@@ -749,15 +799,14 @@ impl ScheduleViewState {
             .map(|t| t.status.clone())
             .unwrap_or_else(|| if req.done { "done" } else { "open" }.to_string());
 
-        let map_key = (req.date.clone(), req.id.clone());
-        self.in_flight.insert(
-            map_key,
+        self.insert_in_flight(
+            req.date.clone(),
+            req.id.clone(),
             InFlightTick {
                 request: req.clone(),
                 optimistic_done: req.done,
                 optimistic_status,
                 is_undo: true,
-                superseded_by_refresh: false,
             },
         );
         self.clear_notices_for(&req.date, &req.id);
@@ -793,44 +842,26 @@ impl ScheduleViewState {
         expected_key: Option<&str>,
         response: &ScheduleTickResponse,
     ) {
-        let map_key = (response.date.clone(), response.id.clone());
-        if let Some(req_key) = expected_key
-            && !self
-                .in_flight
-                .get(&map_key)
-                .is_some_and(|inflight| inflight.request.key == req_key)
-        {
-            return;
+        if let Some(req_key) = expected_key {
+            if self.take_superseded_key(req_key) {
+                return;
+            }
+            if !self
+                .active_tick_request(&response.date, &response.id)
+                .is_some_and(|req| req.key == req_key)
+            {
+                return;
+            }
         }
-        let inflight = self.in_flight.remove(&map_key);
-        let superseded = inflight
-            .as_ref()
-            .is_some_and(|entry| entry.superseded_by_refresh);
+        let inflight = self.remove_in_flight(&response.date, &response.id);
         let was_undo = inflight.as_ref().is_some_and(|entry| entry.is_undo);
 
-        // If a refresh already removed the task or moved it to an equal or newer revision, drain
-        // the controller on a scratch schedule so we never overwrite newer server state with a
-        // stale confirmation.
-        let server_at_or_beyond = self
-            .schedule
-            .as_ref()
-            .and_then(|s| s.days.iter().find(|d| d.date == response.date))
-            .and_then(|d| {
-                d.tasks
-                    .iter()
-                    .find(|t| t.id == response.id || t.task_id.as_deref() == Some(&response.id))
-            })
-            .is_none_or(|t| t.revision.is_some_and(|rev| rev >= response.revision));
-
-        if superseded && server_at_or_beyond {
-            let mut scratch = empty_scratch_schedule();
-            self.tick_controller.confirm_tick(&mut scratch, response);
-        } else if let Some(schedule) = self.schedule.as_mut() {
+        if let Some(schedule) = self.schedule.as_mut() {
             self.tick_controller.confirm_tick(schedule, response);
         }
 
         if was_undo {
-            self.held_group_done.remove(&map_key);
+            self.remove_held_group(&response.date, &response.id);
         }
         self.prune_held_groups();
         self.clear_notices_for(&response.date, &response.id);
@@ -879,33 +910,27 @@ impl ScheduleViewState {
         failure: TickFailureKind,
         message: Option<String>,
     ) {
-        let map_key = (date.to_string(), id.to_string());
-        if let Some(req_key) = expected_key
-            && !self
-                .in_flight
-                .get(&map_key)
-                .is_some_and(|inflight| inflight.request.key == req_key)
-        {
-            return;
+        if let Some(req_key) = expected_key {
+            if self.take_superseded_key(req_key) {
+                return;
+            }
+            if !self
+                .active_tick_request(date, id)
+                .is_some_and(|req| req.key == req_key)
+            {
+                return;
+            }
         }
-        let inflight = self.in_flight.remove(&map_key);
-        let superseded = inflight
-            .as_ref()
-            .is_some_and(|entry| entry.superseded_by_refresh);
+        let _inflight = self.remove_in_flight(date, id);
 
-        if superseded {
-            // A fresher `set_schedule` already updated this task to a newer server revision:
-            // drain `ScheduleTickController` without rolling back the newer revision to stale data.
-            let mut scratch = empty_scratch_schedule();
-            self.tick_controller
-                .fail_tick(&mut scratch, date, id, failure);
-        } else if let Some(schedule) = self.schedule.as_mut() {
+        if let Some(schedule) = self.schedule.as_mut() {
             self.tick_controller.fail_tick(schedule, date, id, failure);
         }
 
-        self.held_group_done.remove(&map_key);
+        self.remove_held_group(date, id);
         self.prune_held_groups();
 
+        let map_key = (date.to_string(), id.to_string());
         let tr = Translator::embedded();
         match failure {
             TickFailureKind::Conflict => {
@@ -949,7 +974,16 @@ impl ScheduleViewState {
 
     /// Returns whether an event's detail drawer is currently expanded.
     pub fn is_event_expanded(&self, date: &str, event_id: &str) -> bool {
-        self.expanded_events.contains(&format!("{date}:{event_id}"))
+        if self.expanded_events.is_empty() {
+            return false;
+        }
+        let target_len = date.len() + 1 + event_id.len();
+        self.expanded_events.iter().any(|k| {
+            k.len() == target_len
+                && k.as_bytes().get(date.len()) == Some(&b':')
+                && k.starts_with(date)
+                && &k[date.len() + 1..] == event_id
+        })
     }
 
     /// Toggles the "Earlier today" ended events section in Day view.
@@ -1034,7 +1068,8 @@ impl ScheduleViewState {
 mod tests {
     use super::*;
     use gm_core::schedule::{
-        ScheduleDateLabels, ScheduleDay, ScheduleNavigation, SchedulePlanError, is_valid_retry_key,
+        ScheduleDateLabels, ScheduleDay, ScheduleNavigation, SchedulePlanError, ScheduleTotals,
+        is_valid_retry_key,
     };
 
     fn sample_task(id: &str, task_id: &str, title: &str, rev: i64, status: &str) -> ScheduleTask {
@@ -1227,23 +1262,27 @@ mod tests {
         refreshed.days[0].tasks[0].done = false;
         st.set_schedule(refreshed);
 
-        // Newer server revision must stay intact (not overwritten with stale optimistic done)
+        // Newer server revision must stay intact AND pending lock is released immediately so
+        // the task is clickable without waiting for the superseded response.
+        assert!(!st.tick_controller.is_pending("2026-10-10", "task_1"));
         let task = &st.schedule.as_ref().unwrap().days[0].tasks[0];
         assert_eq!(task.revision, Some(5));
         assert_eq!(task.status, "blocked");
         assert!(!task.done);
 
-        // Late 409 arrives for the superseded rev 2 request -> MUST NOT roll rev 5 back to rev 2!
+        // User can immediately tick task_1 again at rev 5 before the late rev 2 response arrives.
+        let retry_req = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
+        assert_eq!(retry_req.revision, 5);
+        assert!(st.tick_controller.is_pending("2026-10-10", "task_1"));
+
+        // Late 409 arrives for the superseded rev 2 request -> MUST be ignored cleanly (never
+        // rolls back rev 5, never clears pending for retry_req, never sets stale conflict notice)!
         st.apply_tick_conflict_for_key(&req.key, "2026-10-10", "task_1");
         let task = &st.schedule.as_ref().unwrap().days[0].tasks[0];
         assert_eq!(task.revision, Some(5));
-        assert_eq!(task.status, "blocked");
-        assert!(!task.done);
-        assert!(st.conflict_notice.is_some());
-
-        // Task is no longer stuck pending and can be ticked again cleanly at rev 5
-        let retry_req = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
-        assert_eq!(retry_req.revision, 5);
+        assert!(task.done);
+        assert!(st.tick_controller.is_pending("2026-10-10", "task_1"));
+        assert!(st.conflict_notice.is_none());
     }
 
     #[test]

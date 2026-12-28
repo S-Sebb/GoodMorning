@@ -579,6 +579,7 @@ where
         };
 
         // 3. Messages (`6pt` between grouped bubbles from same speaker, `16pt` between speakers)
+        let md_style = chat_markdown_style(t, l);
         let mut prev_is_user: Option<bool> = None;
         for msg in messages {
             let is_user = msg.role == ChatRole::User;
@@ -595,6 +596,7 @@ where
                     conversation_finished,
                     msg,
                     grouped,
+                    &md_style,
                     props,
                     card_props,
                     lens.clone(),
@@ -746,7 +748,6 @@ where
     let l = props.locale;
     let label = tr(l, "Jump to latest");
     let scroll_key_p = scroll_key.to_owned();
-    let lens_p = lens.clone();
 
     let mut base = el()
         .key(key)
@@ -792,16 +793,8 @@ where
         ),
     }
     .on_press(move |s: &mut S, tx: &mut Tx| {
-        lens_p(s).transcript_scrolled_up = false;
+        lens(s).transcript_scrolled_up = false;
         tx.scroll_to_bottom(&scroll_key_p);
-    })
-    .on_a11y_action(move |s: &mut S, _, action: A11yAction, _| {
-        if action == A11yAction::Click {
-            lens(s).transcript_scrolled_up = false;
-            true
-        } else {
-            false
-        }
     })
     .child(text(label).font(t.font_button(l, true)).color(t.ink));
 
@@ -985,6 +978,7 @@ fn render_message_row<S, L, E>(
     conversation_finished: bool,
     msg: &ChatMessage,
     grouped_secretary: bool,
+    md_style: &MarkdownStyle,
     props: TranscriptProps<'_>,
     card_props: CardProps<'_>,
     lens: L,
@@ -999,10 +993,10 @@ where
     let l = props.locale;
     let prefix = props.key_prefix;
     let is_user = msg.role == ChatRole::User;
-    let parts = msg.parts();
 
     // Standalone setting card or action receipt message (`[data-special="action"]` in chat.css)
-    if let [ChatMessagePart::ActionChip { receipt, title }] = parts.as_slice() {
+    if let Some(receipt) = msg.action.as_ref() {
+        let title = msg.text.as_str();
         let max_w = if props.compact { 330.0 } else { 460.0 };
         if receipt.target == "setting" {
             let card = setting_claim_card(
@@ -1067,12 +1061,28 @@ where
         };
     }
 
+    let primary_part = match msg.kind.as_ref() {
+        Some(
+            kind @ (ChatMessageKind::Expired
+            | ChatMessageKind::Skipped
+            | ChatMessageKind::Undelivered
+            | ChatMessageKind::Note),
+        ) => Some(ChatMessagePart::Notice {
+            kind,
+            text: &msg.text,
+            reason: msg.reason.as_deref(),
+        }),
+        _ if !msg.text.is_empty() => Some(ChatMessagePart::MarkdownText(&msg.text)),
+        _ => None,
+    };
+
     // Short ordinary single-part text messages shrink to hug their copy cleanly on desktop up to
     // `max_w`, while compact viewports, multi-part messages, headings, lists, code blocks, and
     // longer replies fill the column so narrow phone viewports wrap with zero overflow.
     let is_short_plain_text = !props.compact
         && msg.kind.is_none()
-        && matches!(parts.as_slice(), [ChatMessagePart::MarkdownText(src)]
+        && msg.attachments.is_empty()
+        && matches!(primary_part, Some(ChatMessagePart::MarkdownText(src))
             if src.chars().count() <= 32
                 && !src.contains('\n')
                 && !src.contains("```")
@@ -1108,23 +1118,22 @@ where
         );
     }
 
-    let md_style = chat_markdown_style(t, l);
     let user_plain_ink = if is_user && special_accent.is_none() {
         t.key_ink
     } else {
         t.ink
     };
-    for (p_idx, part) in parts.iter().enumerate() {
+    if let Some(part) = primary_part {
         match part {
             ChatMessagePart::MarkdownText(src) => {
                 if is_user {
                     content =
-                        content.child(text(*src).font(t.font_body()).color(user_plain_ink).wrap());
+                        content.child(text(src).font(t.font_body()).color(user_plain_ink).wrap());
                 } else {
                     let emit_link = emit.clone();
-                    let md_key = format!("{prefix}-md-{}-{p_idx}", msg.id);
+                    let md_key = format!("{prefix}-md-{}-0", msg.id);
                     content = content.child(
-                        Markdown::new(*src)
+                        Markdown::new(src)
                             .key(md_key)
                             .wrap_anywhere(true)
                             .wrap_code(true)
@@ -1133,24 +1142,22 @@ where
                                     emit_link(s, ChatAction::OpenExternalUrl(url.to_owned()));
                                 }
                             })
-                            .render(&md_style),
+                            .render(md_style),
                     );
                 }
-            }
-            ChatMessagePart::ActionChip { receipt, title } => {
-                content = content.child(render_action_receipt(receipt, title, props.assets, t, l));
             }
             ChatMessagePart::Notice {
                 kind,
                 text: body,
                 reason,
             } => {
-                content = content.child(render_notice_part(kind, body, *reason, t, l));
+                content = content.child(render_notice_part(kind, body, reason, t, l));
             }
-            ChatMessagePart::Attachment(att) => {
-                content = content.child(render_attachment_card(chat, att, t, l));
-            }
+            ChatMessagePart::ActionChip { .. } | ChatMessagePart::Attachment(_) => {}
         }
+    }
+    for att in &msg.attachments {
+        content = content.child(render_attachment_card(chat, att, t, l));
     }
 
     let bubble_pad = if props.compact { 11.0 } else { 15.0 };

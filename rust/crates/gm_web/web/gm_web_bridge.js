@@ -711,6 +711,35 @@ const bridge = {
     }
     forgetCheckins();
     await postJsonWithCsrf('/api/auth/logout', csrf, {});
+    // Tell the active service worker to bump its generation and forget offline copies
+    // before deleting offline-* caches directly (mirroring assets/web/auth.js).
+    try {
+      const reg =
+        'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      const worker =
+        (navigator.serviceWorker && navigator.serviceWorker.controller) || (reg && reg.active);
+      if (worker) {
+        await new Promise((resolve) => {
+          const done = window.setTimeout(resolve, 1500);
+          try {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => {
+              window.clearTimeout(done);
+              resolve();
+            };
+            worker.postMessage({ type: 'forget-offline' }, [channel.port2]);
+          } catch {
+            window.clearTimeout(done);
+            try {
+              worker.postMessage({ type: 'forget-offline' });
+            } catch {}
+            resolve();
+          }
+        });
+      }
+    } catch {
+      // No active service worker; fall through to direct cache cleanup.
+    }
     if ('caches' in window) {
       try {
         for (const name of await caches.keys()) {
