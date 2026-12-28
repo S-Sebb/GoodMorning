@@ -29,6 +29,8 @@ use crate::jni_bridge::take_in_memory_launch;
 use crate::worker::{AndroidWorker, WorkerMsg};
 
 const POLL_INTERVAL_SECS: f64 = 1.5;
+const ACTIVITY_POLL_ACTIVE_SECS: f64 = 2.5;
+const ACTIVITY_POLL_IDLE_SECS: f64 = 10.0;
 
 struct RuntimeSlot {
     worker: Option<AndroidWorker>,
@@ -36,6 +38,7 @@ struct RuntimeSlot {
     last_poll_secs: f64,
     last_chat_poll_secs: f64,
     last_briefing_poll_secs: f64,
+    last_activity_poll_secs: f64,
     last_light_system_bars: Option<bool>,
 }
 
@@ -47,6 +50,7 @@ impl Default for RuntimeSlot {
             last_poll_secs: 0.0,
             last_chat_poll_secs: 0.0,
             last_briefing_poll_secs: 0.0,
+            last_activity_poll_secs: 0.0,
             last_light_system_bars: None,
         }
     }
@@ -185,6 +189,13 @@ pub fn schedule_idle_wake(
     if has_active_briefing_poll {
         consider(Duration::from_millis(1500));
     }
+    if !state.is_offline_route() && !state.is_unauthorized() {
+        if state.activity.total_active() > 0 {
+            consider(Duration::from_millis(2500));
+        } else if state.bootstrap.is_some() {
+            consider(Duration::from_secs(10));
+        }
+    }
     if let Some(d) = offline_retry_in {
         consider(d);
     }
@@ -204,6 +215,13 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
     if !was_visible && visible {
         let (has_briefing_poll, offline_retry_in) = {
             let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+            if !state.is_offline_route()
+                && !state.is_unauthorized()
+                && state.bootstrap.is_some()
+                && let Some(worker) = slot.worker.as_ref()
+            {
+                let _ = worker.try_request_activity_poll(true);
+            }
             let has_briefing = slot
                 .worker
                 .as_ref()
@@ -292,7 +310,14 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
     }
 
     let visible = state.host_visible;
-    let (dt_ms, should_poll_chat, should_poll_briefing, has_briefing_poll, offline_retry_in) = {
+    let (
+        dt_ms,
+        should_poll_chat,
+        should_poll_briefing,
+        should_poll_activity,
+        has_briefing_poll,
+        offline_retry_in,
+    ) = {
         let mut slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
         let dt = if slot.last_poll_secs > 0.0 && now_secs >= slot.last_poll_secs {
             ((now_secs - slot.last_poll_secs) * 1000.0).min(1000.0) as u32
@@ -302,7 +327,7 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
         slot.last_poll_secs = now_secs;
 
         if !visible {
-            (0, false, false, false, None)
+            (0, false, false, false, false, None)
         } else {
             let poll_chat = if state.chat.turn_status.is_busy()
                 && now_secs - slot.last_chat_poll_secs >= POLL_INTERVAL_SECS
@@ -325,6 +350,27 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
                     false
                 };
 
+            let activity_interval = if state.activity.total_active() > 0 {
+                ACTIVITY_POLL_ACTIVE_SECS
+            } else {
+                ACTIVITY_POLL_IDLE_SECS
+            };
+            let activity_eligible = !state.is_offline_route()
+                && !state.is_unauthorized()
+                && (state.activity.total_active() > 0 || state.bootstrap.is_some())
+                && slot
+                    .worker
+                    .as_ref()
+                    .is_some_and(AndroidWorker::is_activity_poll_due);
+            let poll_activity = if activity_eligible
+                && now_secs - slot.last_activity_poll_secs >= activity_interval
+            {
+                slot.last_activity_poll_secs = now_secs;
+                true
+            } else {
+                false
+            };
+
             let offline_in = slot.worker.as_ref().and_then(|w| {
                 let _ = w.check_offline_retry_due();
                 let _ = w.check_post_link_poll_due();
@@ -343,7 +389,14 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
                 .min()
             });
 
-            (dt, poll_chat, poll_briefing, has_briefing, offline_in)
+            (
+                dt,
+                poll_chat,
+                poll_briefing,
+                poll_activity,
+                has_briefing,
+                offline_in,
+            )
         }
     };
 
@@ -362,6 +415,13 @@ fn android_poll(state: &mut GoodMorningAppState, now_secs: f64, tx: &mut Tx) -> 
         let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
         if let Some(worker) = slot.worker.as_ref() {
             let _ = worker.try_request_briefing_poll();
+        }
+    }
+
+    if should_poll_activity {
+        let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(worker) = slot.worker.as_ref() {
+            let _ = worker.try_request_activity_poll(false);
         }
     }
 
@@ -822,6 +882,58 @@ mod tests {
             "backgrounded android_poll must return false"
         );
         assert!(!state.should_play_desk_animation(false));
+    }
+
+    #[test]
+    fn activity_refresh_wakes_while_visible_and_pauses_when_backgrounded_offline_or_signed_out() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
+        let mut tx = Tx::default();
+
+        // Active activity schedules 2.5s wake while visible and online.
+        state.apply_activity(gm_core::secondary::ActivityResponse {
+            activity: vec![gm_core::secondary::ActivityItem {
+                mode: "gm".to_string(),
+                state: "working".to_string(),
+                url: "/d/2026-10-13/gm".to_string(),
+            }],
+        });
+        assert_eq!(
+            schedule_idle_wake(&state, false, None, &mut tx),
+            Some(Duration::from_millis(2500))
+        );
+
+        // Backgrounding pauses activity wake immediately.
+        android_on_visibility(&mut state, false, &mut tx);
+        assert_eq!(schedule_idle_wake(&state, false, None, &mut tx), None);
+
+        // Foregrounding restores the 2.5s active wake.
+        android_on_visibility(&mut state, true, &mut tx);
+        assert_eq!(
+            schedule_idle_wake(&state, false, None, &mut tx),
+            Some(Duration::from_millis(2500))
+        );
+
+        // Offline route pauses activity wake completely.
+        state.navigate(AppRoute::Offline(gm_core::appearance::EditionKind::Gm));
+        assert_eq!(schedule_idle_wake(&state, false, None, &mut tx), None);
+
+        // Returning online with bootstrap loaded and idle activity schedules 10s periodic wake.
+        state.navigate(AppRoute::Morning);
+        state.apply_activity(gm_core::secondary::ActivityResponse::default());
+        let bs: gm_core::bootstrap::BootstrapResponse = serde_json::from_str(include_str!(
+            "../../gm_core/tests/fixtures/bootstrap_gm.json"
+        ))
+        .expect("bootstrap_gm.json");
+        state.apply_bootstrap(bs);
+        assert_eq!(
+            schedule_idle_wake(&state, false, None, &mut tx),
+            Some(Duration::from_secs(10))
+        );
+
+        // Unauthorized (401) stops activity wake completely.
+        state.apply_api_error(&gm_core::client::ApiError::Unauthorized);
+        assert_eq!(schedule_idle_wake(&state, false, None, &mut tx), None);
     }
 
     #[test]

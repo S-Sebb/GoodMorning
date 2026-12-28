@@ -1,14 +1,16 @@
-//! Live Floating Account Activity & Hosted Gateway Queue window (`gm_app::views::activity`).
+//! Live Floating Account Activity window (`gm_app::views::activity`).
 //!
-//! Matches GoodMorning's authentic floating `#account-activity` widget (`assets/web/activity.js`
-//! & `assets/web/activity.css`):
+//! Driven exclusively by `/api/activity` (which already includes hosted queued items with
+//! `state: "queued"`), matching GoodMorning's authentic `#account-activity` widget
+//! (`assets/web/activity.js` & `assets/web/activity.css`):
 //! - Completely hidden when idle (`state.activity.total_active() == 0`),
 //! - Defaults to expanded on desktop (`>= 760pt`) and collapsed pill on phone (`< 760pt`),
-//! - Pinned cleanly without colliding with Quick Chat, chat composer, or mobile floating controls,
-//! - Shows cozy localized desk-secretary cards for `/api/activity` items and compact queue rows
-//!   for `/api/queue`, with one-click in-app navigation and minimize/restore toggle.
+//! - Collision-free pinning across Briefing (clearing scroll rail, Back-to-top, Quick Chat),
+//!   Schedule, and Chat (clearing sidebar open/collapsed, header, and multi-line composer),
+//! - Transfers keyboard focus cleanly between minimize and restore controls via `tx.focus(...)`.
 
-use gm_core::appearance::{AppRoute, EditionKind, Locale};
+use gm_chat::full_chat::DESKTOP_SIDEBAR_BREAKPOINT;
+use gm_core::appearance::{AppRoute, Locale};
 use gm_ui::assets::{self, AssetRegistry, GenIcon};
 use gm_ui::motion;
 use gm_ui::theme::{Locale as UiLocale, StyleKind, Theme};
@@ -17,15 +19,30 @@ use gm_ui::widgets::{
     attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Color, Cursor, El, Shape, canvas_with, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, Shape, Tx, canvas_with, col, el, row, spacer, text};
 
 use crate::shell::DESKTOP_NAV_BREAKPOINT;
 use crate::state::GoodMorningAppState;
 use crate::tr_or;
 
+/// Cozy working titles matching `assets/web/activity.js`'s `workingTitles`, assigned distinctly
+/// per active working item so concurrent tasks stay visually distinguishable.
+const WORKING_TITLES: [(&str, &str); 10] = [
+    ("Busy hands, cozy desk.", "忙忙碌碌的小书桌。"),
+    ("Little desk, big bustle.", "小小书桌，热火朝天。"),
+    ("Pens out, sleeves rolled up.", "挽起袖子，提笔开忙。"),
+    ("Lamp on, pen dancing.", "台灯亮起，笔尖飞舞。"),
+    ("Sticky notes fluttering about.", "便利贴在桌边翻飞。"),
+    ("Scribbling away at the notes.", "正在沙沙地记笔记。"),
+    ("Scribbling between coffee sips.", "边喝咖啡边刷刷记录。"),
+    ("Doodling stars in the margins.", "还在页边画了几颗小星星。"),
+    ("Circling the important bits.", "正在把重点圈出来。"),
+    ("Fresh page, pen sprinting.", "翻开新页，奋笔疾书。"),
+];
+
 /// Renders the floating Activity window (expanded card or minimized restore pill) pinned in a
 /// collision-free screen corner. Callers must only mount this when `state.activity.total_active() > 0`
-/// and no modal/overlay/Quick Chat/offline route is covering the screen.
+/// and no modal/overlay/Quick Chat/sidebar drawer/offline route is covering the screen.
 pub fn floating_activity_window(
     state: &GoodMorningAppState,
     theme: &Theme,
@@ -36,20 +53,36 @@ pub fn floating_activity_window(
     let locale = state.locale;
     let ui_locale = state.ui_locale();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
+    let is_chat = state.route == AppRoute::Chat;
     let collapsed = state.activity.is_collapsed(is_desktop);
 
-    let (pin_left, pin_right, pin_bottom) = if state.route == AppRoute::Chat {
-        if is_desktop {
-            (Some(24.0), None, Some(24.0))
+    // Collision-free pinning per route & breakpoint:
+    // - Chat: pinned top-right cleanly below the top chrome + chat header so it never collides
+    //   with the conversation sidebar (open or collapsed at >= 840pt), mobile header actions
+    //   (< 840pt), or a tall multi-line draft in the bottom composer.
+    // - Briefing/other routes >= 1400pt: right: 76pt clears SectionScrollRail (right 4..48),
+    //   Back-to-top (right 16..60), and Quick Chat pill (right 12..64 / 16..68).
+    // - Briefing 760..1399pt: right: 64pt clears SectionScrollRail (right 4..48) and
+    //   Back-to-top (right 2..46).
+    // - Other desktop routes 760..1399pt: right: 24pt, bottom: 24pt.
+    // - Phone (< 760pt, non-Chat): right: 16pt, bottom: 72pt (clear of mobile floating FAB).
+    let (pin_left, pin_top, pin_right, pin_bottom) = if is_chat {
+        if viewport.0 >= DESKTOP_SIDEBAR_BREAKPOINT {
+            (None, Some(200.0), Some(36.0), None)
         } else {
-            (None, Some(16.0), Some(84.0))
+            (None, Some(184.0), Some(16.0), None)
         }
     } else if viewport.0 >= QUICK_CHAT_FLOAT_MIN_W {
-        (None, Some(24.0), Some(96.0))
+        (None, None, Some(76.0), Some(24.0))
     } else if is_desktop {
-        (None, Some(24.0), Some(24.0))
+        let right = if matches!(state.route, AppRoute::Morning | AppRoute::Evening) {
+            64.0
+        } else {
+            24.0
+        };
+        (None, None, Some(right), Some(24.0))
     } else {
-        (None, Some(16.0), Some(72.0))
+        (None, None, Some(16.0), Some(72.0))
     };
 
     let content = if collapsed {
@@ -62,12 +95,14 @@ pub fn floating_activity_window(
             ui_locale,
             assets,
             viewport,
+            is_desktop,
+            is_chat,
             reduced_motion,
         )
     };
 
     el().key("floating-activity-pin")
-        .pin(pin_left, None, pin_right, pin_bottom)
+        .pin(pin_left, pin_top, pin_right, pin_bottom)
         .transition(rune::Transition::none())
         .child(content)
 }
@@ -95,11 +130,11 @@ fn render_minimized_pill(
     };
 
     let base_summary = if state.activity.has_waiting() {
-        tr_or(locale, "Needs your answer", "等你回复")
+        tr_or(locale, "Needs your answer", "等待回复")
     } else if let Some(first) = state.activity.items.first() {
         match first.state.as_str() {
             "working" => tr_or(locale, "Your secretary is working", "秘书正在处理"),
-            "waiting" => tr_or(locale, "Needs your answer", "等你回复"),
+            "waiting" => tr_or(locale, "Needs your answer", "等待回复"),
             "queued" => tr_or(locale, "Queued", "排队中"),
             _ => tr_or(locale, "Check status", "请查看状态"),
         }
@@ -107,7 +142,10 @@ fn render_minimized_pill(
         tr_or(locale, "Queued", "排队中")
     };
     let summary = if total > 1 {
-        format!("{base_summary} ({total})")
+        match locale {
+            Locale::En => format!("{base_summary} · {total} active"),
+            Locale::ZhCn => format!("{base_summary} · 共 {total} 项"),
+        }
     } else {
         base_summary
     };
@@ -188,16 +226,22 @@ fn render_minimized_pill(
         ),
     };
 
-    pill.on_press(|s: &mut GoodMorningAppState| s.activity.set_collapsed(false))
-        .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+    pill.on_press(|s: &mut GoodMorningAppState, tx: &mut Tx| {
+        s.activity.set_collapsed(false);
+        tx.focus("activity-minimize-btn", tx.by_keys());
+    })
+    .on_a11y_action(
+        |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut Tx| {
             if action == A11yAction::Click {
                 s.activity.set_collapsed(false);
+                tx.focus("activity-minimize-btn", true);
                 true
             } else {
                 false
             }
-        })
-        .child(inner)
+        },
+    )
+    .child(inner)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,10 +252,19 @@ fn render_expanded_card(
     ui_locale: UiLocale,
     assets: Option<&AssetRegistry>,
     viewport: (f32, f32),
+    is_desktop: bool,
+    is_chat: bool,
     reduced_motion: bool,
 ) -> El {
     let card_w = (viewport.0 - 32.0).clamp(260.0, 316.0);
-    let list_max_h = (viewport.1 - 240.0).clamp(110.0, 340.0);
+    // On Chat routes, keep a shorter scroll cap so even a 6-line draft in the bottom composer
+    // always stays well below the top-right floating card.
+    let list_max_h = if is_chat {
+        (viewport.1 - 440.0).clamp(110.0, 260.0)
+    } else {
+        (viewport.1 - 240.0).clamp(110.0, 340.0)
+    };
+    let min_btn_sz = if is_desktop { 40.0 } else { 44.0 };
 
     let eyebrow = text(tr_or(locale, "Your secretary", "你的秘书"))
         .font(theme.font_eyebrow(ui_locale))
@@ -222,7 +275,7 @@ fn render_expanded_card(
         .role("button")
         .label(tr_or(locale, "Minimize activity", "收起动态"))
         .focusable(true)
-        .size(30.0, 28.0)
+        .size(min_btn_sz, min_btn_sz)
         .center()
         .hit()
         .cursor(Cursor::Pointer)
@@ -230,7 +283,7 @@ fn render_expanded_card(
         .hover_fill(theme.wash)
         .press_brightness(0.94)
         .focus_ring(2.0, 1.0, theme.focus_ring)
-        .radius(if theme.is_pixel() { 0.0 } else { 8.0 });
+        .radius(if theme.is_pixel() { 0.0 } else { 10.0 });
 
     if reduced_motion {
         min_btn = min_btn
@@ -240,15 +293,21 @@ fn render_expanded_card(
     }
 
     let min_btn = min_btn
-        .on_press(|s: &mut GoodMorningAppState| s.activity.set_collapsed(true))
-        .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-            if action == A11yAction::Click {
-                s.activity.set_collapsed(true);
-                true
-            } else {
-                false
-            }
+        .on_press(|s: &mut GoodMorningAppState, tx: &mut Tx| {
+            s.activity.set_collapsed(true);
+            tx.focus("floating-activity-restore", tx.by_keys());
         })
+        .on_a11y_action(
+            |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut Tx| {
+                if action == A11yAction::Click {
+                    s.activity.set_collapsed(true);
+                    tx.focus("floating-activity-restore", true);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
         .child(minimize_dash_icon(theme.muted, theme.is_pixel()));
 
     let header = row()
@@ -261,11 +320,18 @@ fn render_expanded_card(
         .child(spacer())
         .child(min_btn);
 
-    let mut list_col = col().w_full().min_w(0.0).gap(0.0);
-    let mut rendered_any = false;
+    // Reserve a scrollbar gutter whenever 3+ items may scroll inside the floating card so the
+    // vertical scrollbar never overlaps item text or the right-aligned "Open →" button.
+    let list_pr = if state.activity.items.len() > 2 && (is_chat || state.activity.items.len() > 3) {
+        12.0
+    } else {
+        0.0
+    };
+    let mut list_col = col().w_full().min_w(0.0).gap(0.0).pr(list_pr);
+    let mut working_slot = 0usize;
 
     for (idx, item) in state.activity.items.iter().enumerate() {
-        if rendered_any {
+        if idx > 0 {
             list_col = list_col.child(
                 el().a11y_hidden()
                     .w_full()
@@ -274,7 +340,6 @@ fn render_expanded_card(
                     .fill(theme.line),
             );
         }
-        rendered_any = true;
 
         let is_waiting = item.state == "waiting";
         let is_alert = matches!(item.state.as_str(), "uncertain" | "unavailable");
@@ -286,7 +351,13 @@ fn render_expanded_card(
             theme.accent
         };
 
-        let cozy_title = activity_cozy_title(&item.state, locale);
+        let cozy_title = if item.state == "working" {
+            let title = working_title_for_slot(working_slot, locale);
+            working_slot += 1;
+            title
+        } else {
+            activity_cozy_title(&item.state, locale)
+        };
         let detail = activity_detail_label(&item.state, locale);
         let mode_lbl = activity_mode_label(&item.mode, locale);
 
@@ -328,7 +399,7 @@ fn render_expanded_card(
             .gap(2.0)
             .child(
                 text(cozy_title)
-                    .font(theme.font_heading(ui_locale, 14.0))
+                    .font(theme.font_heading(ui_locale, 15.0))
                     .color(theme.ink)
                     .w_full()
                     .wrap(),
@@ -392,7 +463,7 @@ fn render_expanded_card(
             .min_w(0.0)
             .items_center()
             .gap(8.0)
-            .pt(7.0)
+            .pt(2.0)
             .child(mode_chip)
             .child(open_btn);
 
@@ -400,109 +471,11 @@ fn render_expanded_card(
             .key(format!("activity-item-{idx}"))
             .w_full()
             .min_w(0.0)
-            .gap(8.0)
+            .gap(6.0)
             .child(body_row)
-            .child(
-                el().a11y_hidden()
-                    .w_full()
-                    .h(1.0)
-                    .fill(theme.line.alpha(0.7)),
-            )
             .child(footer_row);
 
         list_col = list_col.child(item_card);
-    }
-
-    for (idx, q) in state.activity.queue.iter().enumerate() {
-        if rendered_any {
-            list_col = list_col.child(
-                el().a11y_hidden()
-                    .w_full()
-                    .h(1.0)
-                    .my(10.0)
-                    .fill(theme.line),
-            );
-        }
-        rendered_any = true;
-
-        let pos_lbl = match locale {
-            Locale::En => format!("#{} in queue", q.position),
-            Locale::ZhCn => format!("第 {} 位排队", q.position),
-        };
-        let work_lbl = activity_mode_label(&q.work, locale);
-        let mut meta = vec![work_lbl.clone()];
-        if let Some(d) = q.date.as_deref() {
-            meta.push(short_date(d, locale));
-        }
-        if let Some(ed) = q.edition
-            && !matches!(q.work.as_str(), "gm" | "gn")
-        {
-            meta.push(match ed {
-                EditionKind::Gm => tr_or(locale, "Morning", "早报"),
-                EditionKind::Gn => tr_or(locale, "Evening", "晚报"),
-            });
-        }
-        let meta_str = meta.join(" · ");
-
-        let q_owned = q.clone();
-        let q_a = q.clone();
-        let open_a11y = format!(
-            "{}: {pos_lbl} · {meta_str}",
-            tr_or(locale, "Open queued item", "打开排队任务")
-        );
-        let open_btn = render_open_button(
-            format!("queue-open-{idx}"),
-            open_a11y,
-            theme,
-            locale,
-            ui_locale,
-            reduced_motion,
-            move |s: &mut GoodMorningAppState| s.open_queue_item(&q_owned),
-            move |s: &mut GoodMorningAppState| s.open_queue_item(&q_a),
-        );
-
-        let queue_row = row()
-            .key(format!("queue-item-{idx}"))
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .gap(8.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(
-                        row()
-                            .items_center()
-                            .gap(6.0)
-                            .child(
-                                el().a11y_hidden()
-                                    .size(7.0, 7.0)
-                                    .fill(theme.accent)
-                                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
-                                    .shrink_by(0.0),
-                            )
-                            .child(
-                                text(pos_lbl)
-                                    .font(theme.font_body_strong())
-                                    .color(theme.ink)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .wrap(),
-                            ),
-                    )
-                    .child(
-                        text(meta_str)
-                            .font(theme.font_meta())
-                            .color(theme.muted)
-                            .w_full()
-                            .wrap(),
-                    ),
-            )
-            .child(open_btn);
-
-        list_col = list_col.child(queue_row);
     }
 
     let scroll = ThemedScrollPane::new("activity-list-scroll", theme)
@@ -513,7 +486,7 @@ fn render_expanded_card(
     let card_body = col()
         .w_full()
         .min_w(0.0)
-        .gap(8.0)
+        .gap(4.0)
         .child(header)
         .child(scroll);
 
@@ -521,7 +494,7 @@ fn render_expanded_card(
         .key("floating-activity-window")
         .elevated(true)
         .padding(12.0)
-        .gap(6.0)
+        .gap(4.0)
         .build_with(card_body)
         .role("region")
         .label(tr_or(locale, "Ongoing activity", "正在进行的动态"))
@@ -644,24 +617,14 @@ fn open_arrow_icon(color: Color, is_pixel: bool) -> El {
     .size(12.0, 12.0)
 }
 
-/// `2026-10-13` as `Oct 13` / `10月13日`; anything else is shown unchanged.
-fn short_date(iso: &str, locale: Locale) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let mut parts = iso.splitn(3, '-').skip(1).map(str::parse::<usize>);
-    match (parts.next(), parts.next()) {
-        (Some(Ok(m @ 1..=12)), Some(Ok(d))) => match locale {
-            Locale::En => format!("{} {d}", MONTHS[m - 1]),
-            Locale::ZhCn => format!("{m}月{d}日"),
-        },
-        _ => iso.to_string(),
-    }
+fn working_title_for_slot(slot: usize, locale: Locale) -> String {
+    let (en, zh) = WORKING_TITLES[slot % WORKING_TITLES.len()];
+    tr_or(locale, en, zh)
 }
 
 fn activity_cozy_title(state: &str, locale: Locale) -> String {
     match state {
-        "working" => tr_or(locale, "Busy hands, cozy desk.", "忙忙碌碌的小书桌。"),
+        "working" => working_title_for_slot(0, locale),
         "waiting" => tr_or(locale, "A little question for you.", "有个小问题想问你。"),
         "queued" => tr_or(locale, "Your request is in line.", "请求正在排队中。"),
         _ => tr_or(locale, "Let's check on this.", "请查看状态。"),

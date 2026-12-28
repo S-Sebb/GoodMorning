@@ -242,6 +242,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         && !state.is_quick_chat_open()
         && !state.is_checkin_modal_visible()
         && !state.is_section_picker_open()
+        && !(state.route == AppRoute::Chat && state.chat.mobile_sidebar_open)
     {
         root = root.child(floating_activity_window(
             state,
