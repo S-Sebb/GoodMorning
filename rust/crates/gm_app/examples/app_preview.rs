@@ -29,8 +29,8 @@ use gm_core::schedule::ScheduleResponse;
 use gm_core::secondary::{
     AboutMeResponse, ActivityItem, ActivityResponse, AppLinkItem, LetterFinishedGroup,
     LetterFinishedItem, LetterHabit, LetterWeekSummary, LettersResponse, PatchNotesDocument,
-    ProfileStockHolding, PushDeviceItem, PushNotificationSettings, PushOverviewResponse, QueueItem,
-    QueueStatusResponse, WidgetTheme,
+    ProfileStockHolding, PushDeviceItem, PushNotificationSettings, PushOverviewResponse,
+    WidgetTheme,
 };
 use gm_ui::testing::{HarnessConfig, UiTestHarness};
 use rune::{App, TextEdit};
@@ -1144,26 +1144,17 @@ fn state_overlay_base(style: StyleKind, locale: Locale, is_night: bool) -> GoodM
 }
 
 fn fill_activity(state: &mut GoodMorningAppState) {
-    let item = |mode: &str, status: &str| ActivityItem {
+    let item = |mode: &str, status: &str, url: &str| ActivityItem {
         mode: mode.to_string(),
         state: status.to_string(),
-        url: "/chat".to_string(),
+        url: url.to_string(),
     };
     state.apply_activity(ActivityResponse {
-        activity: vec![item("gm", "working"), item("secretary", "waiting")],
-    });
-    state.apply_queue(QueueStatusResponse {
-        queue: vec![QueueItem {
-            work: "gn".to_string(),
-            position: 2,
-            chat: None,
-            job: None,
-            date: Some("2026-10-13".to_string()),
-            edition: Some(EditionKind::Gn),
-            previous: None,
-        }],
-        depth: 2,
-        active: Some(true),
+        activity: vec![
+            item("gm", "working", "/d/2026-10-13/gm"),
+            item("secretary", "waiting", "/chat"),
+            item("gn", "queued", "/d/2026-10-13/gn"),
+        ],
     });
 }
 
@@ -1326,7 +1317,7 @@ fn render_overlays(out_dir: &Path, shard: usize, shards: usize) {
     let more_desktop: fn(&mut GoodMorningAppState) = |s| s.open_desktop_more();
     let activity: fn(&mut GoodMorningAppState) = |s| {
         fill_activity(s);
-        s.open_activity();
+        s.activity.set_collapsed(false);
     };
     let shots: Vec<(&str, (f32, f32), bool, Build)> = vec![
         // More drawers and header breakpoints

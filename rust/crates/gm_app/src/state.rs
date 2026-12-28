@@ -27,8 +27,8 @@ use gm_core::secondary::{
     AppLinkItem, AvatarSettingsResponse, AvatarUploadVariant, LettersResponse, LinkPhoneResponse,
     LocationSaveRequest, LocationSaveResponse, LocationSearchResponse, LocationSearchResult,
     LocationSettings, PatchNotesDocument, PushDeviceItem, PushNotificationSettings,
-    PushOverviewResponse, PushTarget, QueueItem, QueueStatusResponse, ReleaseInfoResponse,
-    ReleaseSeenResponse, WidgetTheme, format_phone_link_code, is_valid_reminder_time,
+    PushOverviewResponse, PushTarget, ReleaseInfoResponse, ReleaseSeenResponse, WidgetTheme,
+    format_phone_link_code, is_valid_reminder_time,
 };
 use gm_schedule::{ScheduleAction, ScheduleViewState};
 use gm_ui::assets::{AssetRegistry, SecretaryAvatar};
@@ -115,7 +115,6 @@ pub enum AppCommand {
     FetchAboutMe,
     SaveAboutMe(AboutMePatchRequest),
     FetchActivity,
-    FetchQueue,
     SearchLocation {
         query: String,
     },
@@ -168,7 +167,6 @@ pub enum ActiveOverlay {
     #[default]
     None,
     Settings,
-    Activity,
     Location,
     PatchNotes,
 }
@@ -534,72 +532,63 @@ fn apply_field_value_to_about_me(data: &mut AboutMeResponse, field: &str, value:
     }
 }
 
-/// Live Activity & Hosted Gateway Queue drawer state (`/api/activity`, `/api/queue`).
+/// Live Floating Activity state (`/api/activity`, including queued work items).
 #[derive(Debug, Clone, Default)]
 pub struct ActivityDrawerState {
     pub items: Vec<ActivityItem>,
-    pub queue: Vec<QueueItem>,
-    pub queue_depth: u32,
     pub loading: bool,
-    pub activity_error: Option<String>,
-    pub queue_error: Option<String>,
-    /// Combined error surfaced in the Activity drawer (derived from `activity_error` / `queue_error`).
     pub error: Option<String>,
+    /// User-selected collapsed state for the floating Activity window.
+    /// `None` uses the responsive default: expanded on desktop (`>= 760pt`), collapsed pill on phone.
+    pub collapsed: Option<bool>,
 }
 
 impl ActivityDrawerState {
     pub fn total_active(&self) -> usize {
-        self.items.len() + self.queue.len()
+        self.items.len()
     }
 
     pub fn has_waiting(&self) -> bool {
         self.items.iter().any(|it| it.state == "waiting")
     }
 
-    fn sync_error(&mut self) {
-        self.error = self
-            .activity_error
-            .clone()
-            .or_else(|| self.queue_error.clone());
+    /// Returns whether the floating Activity window should render collapsed as its compact pill.
+    pub fn is_collapsed(&self, is_desktop: bool) -> bool {
+        self.collapsed.unwrap_or(!is_desktop)
+    }
+
+    /// Sets the floating Activity window's collapsed/expanded state explicitly.
+    pub fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = Some(collapsed);
     }
 
     pub fn clear_errors(&mut self) {
-        self.activity_error = None;
-        self.queue_error = None;
         self.error = None;
     }
 
     pub fn apply_activity(&mut self, resp: ActivityResponse) {
         self.items = resp.activity;
         self.loading = false;
-        self.activity_error = None;
-        self.sync_error();
-    }
-
-    pub fn apply_queue(&mut self, resp: QueueStatusResponse) {
-        self.queue = resp.queue;
-        self.queue_depth = resp.depth;
-        self.loading = false;
-        self.queue_error = None;
-        self.sync_error();
+        self.error = None;
     }
 
     pub fn apply_activity_error(&mut self, error: impl Into<String>) {
         self.loading = false;
-        self.activity_error = Some(error.into());
-        self.sync_error();
+        self.error = Some(error.into());
     }
 
-    pub fn apply_queue_error(&mut self, error: impl Into<String>) {
-        self.loading = false;
-        self.queue_error = Some(error.into());
-        self.sync_error();
-    }
-
-    pub fn clear_queue_unavailable(&mut self) {
-        self.loading = false;
-        self.queue_error = None;
-        self.sync_error();
+    /// Marks any known active items as `"unavailable"` while preserving their URLs and modes
+    /// (matching `assets/web/activity.js`) so transient outages do not leave stale `"working"` copy.
+    /// Returns `true` when at least one item's state changed.
+    pub fn mark_items_unavailable(&mut self) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if item.state != "unavailable" {
+                item.state = "unavailable".to_string();
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn apply_error(&mut self, error: impl Into<String>) {
@@ -1166,7 +1155,7 @@ pub struct GoodMorningAppState {
     pub patch_notes: PatchNotesModalState,
     pub settings: SettingsModalState,
     pub overlay: ActiveOverlay,
-    /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Activity`, `Location`).
+    /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Location`).
     pub phone_more_open: bool,
     /// Compact mid-width desktop (`760..1020pt`) "More" drawer (`Letters`, `About me`).
     pub desktop_more_open: bool,
@@ -1175,9 +1164,6 @@ pub struct GoodMorningAppState {
     /// Deadline (`ms`) during which an overlay/drawer is smoothly animating closed so browser-native
     /// APNG `<img>` stays suppressed underneath the closing sheet (`~220ms`).
     pub overlay_closing_until_ms: f64,
-    /// Element key to restore focus to when closing the Activity drawer (`"top-activity-btn"`,
-    /// `"nav-more"`, or `"top-settings-btn"`).
-    pub activity_return_focus: &'static str,
     pub maintenance: Option<MaintenanceOverlay>,
     pub auth_required: Option<AuthPromptKind>,
     /// Monotonic session generation incremented on HTTP 401 / sign-out so late responses captured
@@ -1307,7 +1293,6 @@ impl GoodMorningAppState {
             desktop_more_open: false,
             host_now_ms: 0.0,
             overlay_closing_until_ms: 0.0,
-            activity_return_focus: "top-activity-btn",
             maintenance: None,
             auth_required: None,
             session_gen: 0,
@@ -1557,7 +1542,11 @@ impl GoodMorningAppState {
                 }
                 continue;
             }
+            let fetch_activity = matches!(action, ChatAction::SendMessage { .. });
             self.pending_commands.push(AppCommand::Chat(action));
+            if fetch_activity {
+                self.pending_commands.push(AppCommand::FetchActivity);
+            }
         }
 
         std::mem::take(&mut self.pending_commands)
@@ -1590,7 +1579,14 @@ impl GoodMorningAppState {
                 self.note_overlay_closed();
             }
             other => {
+                let fetch_activity = matches!(
+                    other,
+                    BriefingAction::Generate { .. } | BriefingAction::Regenerate { .. }
+                );
                 self.pending_commands.push(AppCommand::Briefing(other));
+                if fetch_activity {
+                    self.pending_commands.push(AppCommand::FetchActivity);
+                }
             }
         }
     }
@@ -1607,7 +1603,11 @@ impl GoodMorningAppState {
                     .push(AppCommand::Chat(ChatAction::CloseQuickChat));
             }
             other => {
+                let fetch_activity = matches!(other, ChatAction::SendMessage { .. });
                 self.pending_commands.push(AppCommand::Chat(other));
+                if fetch_activity {
+                    self.pending_commands.push(AppCommand::FetchActivity);
+                }
             }
         }
     }
@@ -1722,42 +1722,6 @@ impl GoodMorningAppState {
         self.close_overlay();
         if let Some(target) = self.parse_in_app_activity_target(raw_url) {
             self.apply_activity_target(target);
-        }
-    }
-
-    /// Jumps directly to a queued item from `/api/queue`.
-    pub fn open_queue_item(&mut self, item: &QueueItem) {
-        self.close_overlay();
-        if let Some(chat_id) = item
-            .chat
-            .as_deref()
-            .filter(|id| validate_hex32_id(id, "chat_id").is_ok())
-        {
-            self.apply_activity_target(InAppActivityTarget::OpenChat {
-                chat_id: chat_id.to_string(),
-            });
-            return;
-        }
-        if let Some(kind) = item.edition {
-            let date = item
-                .date
-                .as_deref()
-                .filter(|d| validate_iso_date(d).is_ok())
-                .map(str::to_string);
-            self.apply_activity_target(InAppActivityTarget::OpenEdition { date, kind });
-            return;
-        }
-        match item.work.as_str() {
-            "initialize" => self.apply_activity_target(InAppActivityTarget::StartInitialize),
-            "gm" => self.apply_activity_target(InAppActivityTarget::OpenEdition {
-                date: item.date.clone(),
-                kind: EditionKind::Gm,
-            }),
-            "gn" => self.apply_activity_target(InAppActivityTarget::OpenEdition {
-                date: item.date.clone(),
-                kind: EditionKind::Gn,
-            }),
-            _ => self.apply_activity_target(InAppActivityTarget::Route(AppRoute::Chat)),
         }
     }
 
@@ -3067,23 +3031,6 @@ impl GoodMorningAppState {
         self.desktop_more_open = true;
     }
 
-    pub fn open_activity(&mut self) {
-        self.open_activity_from("top-activity-btn");
-    }
-
-    pub fn open_activity_from(&mut self, return_focus: &'static str) {
-        if self.is_offline_route() || self.has_blocking_overlay() {
-            return;
-        }
-        self.chat.quick_chat_open = false;
-        self.phone_more_open = false;
-        self.desktop_more_open = false;
-        self.activity_return_focus = return_focus;
-        self.overlay = ActiveOverlay::Activity;
-        self.pending_commands.push(AppCommand::FetchActivity);
-        self.pending_commands.push(AppCommand::FetchQueue);
-    }
-
     pub fn open_location(&mut self) {
         self.open_location_inner(None);
     }
@@ -3269,6 +3216,7 @@ impl GoodMorningAppState {
     /// Emits [`AppCommand::SignOut`].
     pub fn sign_out(&mut self) {
         self.overlay = ActiveOverlay::None;
+        self.activity.collapsed = None;
         self.pending_commands.push(AppCommand::SignOut);
     }
 
@@ -3635,29 +3583,12 @@ impl GoodMorningAppState {
         self.activity.apply_activity(resp);
     }
 
-    /// Applies `GET /api/queue`.
-    pub fn apply_queue(&mut self, resp: QueueStatusResponse) {
-        if self.is_unauthorized() {
-            return;
-        }
-        self.activity.apply_queue(resp);
-    }
-
     /// Applies a failed `/api/activity` fetch, clearing `loading` and surfacing the activity error.
     pub fn apply_activity_error(&mut self, error: impl Into<String>) {
         if self.is_unauthorized() {
             return;
         }
         self.activity.apply_activity_error(error);
-    }
-
-    /// Applies a failed `/api/queue` fetch, clearing `loading` and surfacing the queue error
-    /// independently from `/api/activity`.
-    pub fn apply_queue_error(&mut self, error: impl Into<String>) {
-        if self.is_unauthorized() {
-            return;
-        }
-        self.activity.apply_queue_error(error);
     }
 
     /// Applies `GET /api/location/search` (dropped automatically if stale).
@@ -4170,69 +4101,48 @@ mod tests {
     }
 
     #[test]
-    fn activity_and_queue_errors_are_tracked_independently() {
+    fn activity_state_tracks_items_errors_collapsed_and_unavailable_fallback() {
         let mut app = GoodMorningAppState::default();
-        app.activity.loading = true;
+        assert_eq!(app.activity.total_active(), 0);
+        assert!(!app.activity.is_collapsed(true));
+        assert!(app.activity.is_collapsed(false));
 
-        // 1. `/api/activity` fails, then `/api/queue` succeeds: activity error MUST stay visible.
+        app.activity.loading = true;
         app.apply_activity_error("activity timeout");
         assert!(!app.activity.loading);
-        assert_eq!(
-            app.activity.activity_error.as_deref(),
-            Some("activity timeout")
-        );
         assert_eq!(app.activity.error.as_deref(), Some("activity timeout"));
 
-        app.apply_queue(QueueStatusResponse {
-            queue: Vec::new(),
-            depth: 0,
-            active: None,
-        });
-        assert_eq!(
-            app.activity.activity_error.as_deref(),
-            Some("activity timeout")
-        );
-        assert_eq!(app.activity.queue_error, None);
-        assert_eq!(
-            app.activity.error.as_deref(),
-            Some("activity timeout"),
-            "queue success must not clear an active /api/activity error"
-        );
-
-        // 2. `/api/activity` recovers -> clears activity error and combined error.
         app.apply_activity(ActivityResponse {
-            activity: Vec::new(),
+            activity: vec![
+                ActivityItem {
+                    mode: "gm".to_string(),
+                    state: "working".to_string(),
+                    url: "/d/2026-10-13/gm".to_string(),
+                },
+                ActivityItem {
+                    mode: "gn".to_string(),
+                    state: "queued".to_string(),
+                    url: "/d/2026-10-13/gn".to_string(),
+                },
+            ],
         });
-        assert_eq!(app.activity.activity_error, None);
         assert_eq!(app.activity.error, None);
+        assert_eq!(app.activity.total_active(), 2);
 
-        // 3. `/api/queue` fails, then `/api/activity` succeeds: queue error MUST stay visible.
-        app.apply_queue_error("queue unavailable");
-        assert_eq!(
-            app.activity.queue_error.as_deref(),
-            Some("queue unavailable")
+        // Transient outage fallback preserves links while flipping states to "unavailable".
+        assert!(app.activity.mark_items_unavailable());
+        assert!(
+            app.activity
+                .items
+                .iter()
+                .all(|it| it.state == "unavailable")
         );
-        assert_eq!(app.activity.error.as_deref(), Some("queue unavailable"));
+        assert_eq!(app.activity.items[0].url, "/d/2026-10-13/gm");
+        assert!(!app.activity.mark_items_unavailable());
 
-        app.apply_activity(ActivityResponse {
-            activity: Vec::new(),
-        });
-        assert_eq!(app.activity.activity_error, None);
-        assert_eq!(
-            app.activity.queue_error.as_deref(),
-            Some("queue unavailable")
-        );
-        assert_eq!(
-            app.activity.error.as_deref(),
-            Some("queue unavailable"),
-            "activity success must not clear an active /api/queue error"
-        );
-
-        // 4. Refresh / Retry clears both errors cleanly.
-        app.apply_activity_error("activity failed too");
+        app.activity.set_collapsed(true);
+        assert!(app.activity.is_collapsed(true));
         app.activity.clear_errors();
-        assert_eq!(app.activity.activity_error, None);
-        assert_eq!(app.activity.queue_error, None);
         assert_eq!(app.activity.error, None);
     }
 

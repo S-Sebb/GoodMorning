@@ -5,8 +5,7 @@
 //! `assets/readme/secretary-mobile.png`):
 //! - Open-air warm editorial serif `GoodMorning` wordmark + italic `Lora` subtitle directly on
 //!   the scenic sky/parchment/cosmos backdrop (no cold grey header box),
-//! - Subtle top-right utility pills (`Activity`, `EN / 中文`, `⚙ Settings ▾`, `✦ What's new`)
-//!   with unseen/active dots,
+//! - Subtle top-right utility pills (`⚙ Settings ▾`, `✦ What's new`) with unseen dots,
 //! - Cute kawaii icon navigation pills (`Morning`, `Evening`, `Schedule`, `Secretary`, plus
 //!   `Letters` and `About Me` on desktop and in Settings on phone),
 //! - Solid 100%-opacity zero-ghosting `gm_ui::motion::screen_enter` route transitions,
@@ -36,7 +35,8 @@ use rune::{Color, Cursor, Cx, El, Shape, SurfaceFit, canvas_with, col, el, row, 
 
 use crate::state::{ActiveOverlay, AuthPromptKind, GoodMorningAppState, MaintenanceOverlay};
 use crate::views::{
-    about_me_view, activity_drawer, letters_view, location_modal, patch_notes_modal, settings_modal,
+    about_me_view, floating_activity_window, letters_view, location_modal, patch_notes_modal,
+    settings_modal,
 };
 use crate::{tr, tr_args, tr_or};
 
@@ -232,7 +232,28 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         ));
     }
 
-    // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`, Phone/Desktop `More`)
+    // 3b. Floating Activity Window (mounted only when active and unobscured)
+    if !is_offline
+        && state.activity.total_active() > 0
+        && !state.has_blocking_overlay()
+        && state.overlay == ActiveOverlay::None
+        && !phone_more_active
+        && !desktop_more_active
+        && !state.is_quick_chat_open()
+        && !state.is_checkin_modal_visible()
+        && !state.is_section_picker_open()
+        && !(state.route == AppRoute::Chat && state.chat.mobile_sidebar_open)
+    {
+        root = root.child(floating_activity_window(
+            state,
+            &theme,
+            assets,
+            viewport,
+            reduced_motion,
+        ));
+    }
+
+    // 4. Active Modal DrawerSheet (`Settings`, `Location`, `PatchNotes`, Phone/Desktop `More`)
     // Suppressed whenever a blocking global overlay (Maintenance 503 or Auth 401/403) is active.
     if !state.has_blocking_overlay() {
         if phone_more_active {
@@ -260,15 +281,6 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
             ActiveOverlay::None => {}
             ActiveOverlay::Settings => {
                 root = root.child(settings_modal(
-                    state,
-                    &theme,
-                    assets,
-                    viewport,
-                    reduced_motion,
-                ));
-            }
-            ActiveOverlay::Activity => {
-                root = root.child(activity_drawer(
                     state,
                     &theme,
                     assets,
@@ -474,7 +486,7 @@ fn render_top_chrome(
         .gap(if is_desktop { 8.0 } else { 6.0 });
 
     if is_desktop {
-        // Row 1: Right-aligned calm utility pills (Activity, Settings, compact What's new icon)
+        // Row 1: Right-aligned calm utility pills (Settings, compact What's new icon)
         let mut util_row = row()
             .key("gm-utility-row")
             .w_full()
@@ -495,15 +507,6 @@ fn render_top_chrome(
                 ));
             }
             util_row = util_row
-                .child(render_activity_pill(
-                    state,
-                    theme,
-                    locale,
-                    ui_locale,
-                    assets,
-                    false,
-                    reduced_motion,
-                ))
                 .child(render_settings_pill(
                     theme,
                     locale,
@@ -593,13 +596,7 @@ fn render_top_chrome(
     } else {
         // Phone (`< 760pt`): ONE crisp top header row (brand logo + compact What's new & Settings
         // icon buttons), followed by the compact icon nav bar — saving substantial above-the-fold height!
-        // Four buttons share the row while work is running, which is tight on the smallest phones.
-        let tight = viewport_w < 380.0 && state.activity.total_active() > 0;
-        let title_size = match (theme.is_pixel(), tight) {
-            (true, _) => 20.0,
-            (false, false) => 23.0,
-            (false, true) => 19.0,
-        };
+        let title_size = if theme.is_pixel() { 20.0 } else { 23.0 };
         let brand = scenic_header_panel(
             "gm-phone-brand-backing",
             theme,
@@ -614,7 +611,7 @@ fn render_top_chrome(
             .w_full()
             .min_w(0.0)
             .items_center()
-            .gap(if tight { 3.0 } else { 6.0 })
+            .gap(6.0)
             .child(el().key("gm-phone-brand-box").child(brand))
             .child(spacer());
 
@@ -623,17 +620,6 @@ fn render_top_chrome(
                 header_row = header_row.child(render_docked_chat_btn(
                     state,
                     theme,
-                    ui_locale,
-                    assets,
-                    true,
-                    reduced_motion,
-                ));
-            }
-            if state.activity.total_active() > 0 {
-                header_row = header_row.child(render_activity_pill(
-                    state,
-                    theme,
-                    locale,
                     ui_locale,
                     assets,
                     true,
@@ -805,71 +791,6 @@ fn corner_dot(key: &str, color: Color, theme: &Theme) -> El {
         .border(1.5, theme.surface_elevated)
         .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
         .pin(None, Some(-2.0), Some(-2.0), None)
-}
-
-fn render_activity_pill(
-    state: &GoodMorningAppState,
-    theme: &Theme,
-    locale: Locale,
-    ui_locale: UiLocale,
-    assets: Option<&AssetRegistry>,
-    is_phone: bool,
-    reduced_motion: bool,
-) -> El {
-    let count = state.activity.total_active();
-    let label = tr_or(locale, "Activity", "动态");
-    let a11y = if count > 0 {
-        format!("{label} ({count})")
-    } else {
-        label.clone()
-    };
-
-    let mut content = row().items_center().gap(if is_phone { 3.0 } else { 6.0 });
-    if let Some(reg) = assets {
-        content = content.child(assets::desk_icon_el(reg, DeskIcon::Secretary, 16.0));
-    }
-    if !is_phone {
-        content = content.child(
-            text(label)
-                .font(theme.font_button(ui_locale, true))
-                .color(theme.ink),
-        );
-    }
-    if count > 0 {
-        let dot_color = if state.activity.has_waiting() {
-            theme.warm
-        } else {
-            theme.accent
-        };
-        content = content.child(
-            el().key("top-activity-dot")
-                .a11y_hidden()
-                .px(5.0)
-                .py(1.0)
-                .fill(dot_color)
-                .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
-                .child(
-                    text(count.to_string())
-                        .font(theme.font_badge(ui_locale))
-                        .color(theme.accent_ink),
-                ),
-        );
-    }
-
-    let pill = utility_pill_frame(
-        "top-activity-btn",
-        a11y,
-        theme,
-        if is_phone { 44.0 } else { 32.0 },
-        reduced_motion,
-        content,
-        |s| s.open_activity(),
-    );
-    if is_phone {
-        pill.px(5.0).min_w(44.0)
-    } else {
-        pill
-    }
 }
 
 /// Crisp sparkle vector/pixel icon for the compact "What's new" utility button (never relies
@@ -1406,7 +1327,7 @@ fn render_desktop_nav_pill(
 }
 
 /// Phone 5-column kawaii icon pill bar (`Morning`, `Evening`, `Schedule`, `Secretary`, `More`)
-/// keeping `Letters`, `About me`, and `Activity` one tap away on mobile with `>= 44pt` touch
+/// keeping `Letters`, `About me`, and `Location` one tap away on mobile with `>= 44pt` touch
 /// targets and zero horizontal overflow at `390×844`.
 fn render_phone_nav_bar(
     state: &GoodMorningAppState,
@@ -1523,7 +1444,7 @@ fn render_phone_nav_bar(
         bar = bar.child(item);
     }
 
-    // 5th compact "More" button surfacing Letters, About me, Activity & Location in 1 tap.
+    // 5th compact "More" button surfacing Letters, About me & Location in 1 tap.
     // Solid only for a page that lives under More; merely open gets a light tint.
     let more_active = matches!(state.route, AppRoute::Letters | AppRoute::AboutMe);
     let more_open = state.phone_more_open && !more_active;
@@ -1638,15 +1559,6 @@ fn render_phone_more_drawer(
     } else {
         crate::views::wrappable_zone(&loc_summary)
     };
-    let active_count = state.activity.total_active();
-    let act_sub = if active_count > 0 {
-        match locale {
-            Locale::En => format!("{active_count} active right now"),
-            Locale::ZhCn => format!("{active_count} 项任务正在运行"),
-        }
-    } else {
-        tr_or(locale, "Active briefings & queue", "查看进行中的简报与排队")
-    };
 
     let make_row = |key: &str,
                     item_title: String,
@@ -1740,13 +1652,6 @@ fn render_phone_more_drawer(
             ),
             nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0),
             |s| s.navigate(AppRoute::AboutMe),
-        ))
-        .child(make_row(
-            "phone-more-activity",
-            tr_or(locale, "Activity", "动态"),
-            act_sub,
-            assets.map(|r| assets::desk_icon_el(r, DeskIcon::Secretary, 20.0)),
-            |s| s.open_activity_from("nav-more"),
         ))
         .child(make_row(
             "phone-more-location",

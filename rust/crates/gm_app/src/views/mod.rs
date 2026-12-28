@@ -8,7 +8,7 @@ pub mod patch_notes;
 pub mod settings;
 
 pub use about_me::about_me_view;
-pub use activity::activity_drawer;
+pub use activity::floating_activity_window;
 pub use letters::letters_view;
 pub use location::location_modal;
 pub use patch_notes::patch_notes_modal;

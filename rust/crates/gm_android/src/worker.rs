@@ -45,6 +45,7 @@ use crate::widgets::{notify_chat_departed, refresh_widgets_via_sync};
 
 const OFFLINE_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 const BRIEFING_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
+const ACTIVITY_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 
 /// Messages sent from Rune's UI thread / JNI hooks to the background HTTP worker thread.
 #[derive(Debug)]
@@ -67,6 +68,7 @@ pub enum WorkerMsg {
         background_refresh: bool,
     },
     PollBriefing,
+    PollActivity,
     AuthComplete {
         session_cookie: String,
     },
@@ -131,6 +133,8 @@ pub struct WorkerShared {
     bootstrap_succeeded: bool,
     hosted: bool,
     last_route: Option<AppRoute>,
+    activity_poll_failures: u32,
+    next_activity_poll_at: Option<Instant>,
     post_link_poll_remaining: u8,
     post_link_initial_count: usize,
     next_link_poll_at: Option<Instant>,
@@ -147,6 +151,7 @@ pub struct AndroidWorker {
     shared: Arc<Mutex<WorkerShared>>,
     chat_poll_in_flight: Arc<AtomicBool>,
     briefing_poll_in_flight: Arc<AtomicBool>,
+    activity_poll_in_flight: Arc<AtomicBool>,
 }
 
 impl Drop for AndroidWorker {
@@ -177,8 +182,10 @@ impl AndroidWorker {
         let shared_worker = shared.clone();
         let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
         let briefing_poll_in_flight = Arc::new(AtomicBool::new(false));
+        let activity_poll_in_flight = Arc::new(AtomicBool::new(false));
         let chat_flag = chat_poll_in_flight.clone();
         let briefing_flag = briefing_poll_in_flight.clone();
+        let activity_flag = activity_poll_in_flight.clone();
 
         let _ = std::thread::Builder::new()
             .name("gm-android-http".to_string())
@@ -193,6 +200,7 @@ impl AndroidWorker {
                         shutdown: shutdown_worker,
                         chat_poll_in_flight: chat_flag,
                         briefing_poll_in_flight: briefing_flag,
+                        activity_poll_in_flight: activity_flag,
                     },
                 );
             });
@@ -204,6 +212,7 @@ impl AndroidWorker {
             shared,
             chat_poll_in_flight,
             briefing_poll_in_flight,
+            activity_poll_in_flight,
         }
     }
 
@@ -281,6 +290,45 @@ impl AndroidWorker {
         {
             if self.tx.send(WorkerMsg::PollBriefing).is_err() {
                 self.briefing_poll_in_flight.store(false, Ordering::Release);
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Returns `true` when background `/api/activity` polling is not currently in error backoff.
+    pub fn is_activity_poll_due(&self) -> bool {
+        let now = Instant::now();
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .next_activity_poll_at
+            .is_none_or(|at| now >= at)
+    }
+
+    /// Clears any activity poll error backoff (called on foreground/resume).
+    pub fn reset_activity_poll_backoff(&self) {
+        let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.activity_poll_failures = 0;
+        s.next_activity_poll_at = None;
+    }
+
+    /// Attempts to schedule ONE in-flight `/api/activity` poll; returns `false` if busy or
+    /// still in error backoff (unless `force` is true, e.g. on app foreground/resume).
+    pub fn try_request_activity_poll(&self, force: bool) -> bool {
+        if force {
+            self.reset_activity_poll_backoff();
+        } else if !self.is_activity_poll_due() {
+            return false;
+        }
+        if self
+            .activity_poll_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            if self.tx.send(WorkerMsg::PollActivity).is_err() {
+                self.activity_poll_in_flight.store(false, Ordering::Release);
                 return false;
             }
             return true;
@@ -390,6 +438,7 @@ struct WorkerFlags {
     shutdown: Arc<AtomicBool>,
     chat_poll_in_flight: Arc<AtomicBool>,
     briefing_poll_in_flight: Arc<AtomicBool>,
+    activity_poll_in_flight: Arc<AtomicBool>,
 }
 
 fn run_worker_loop(
@@ -404,6 +453,7 @@ fn run_worker_loop(
         shutdown,
         chat_poll_in_flight,
         briefing_poll_in_flight,
+        activity_poll_in_flight,
     } = flags;
     let mut client = GoodMorningClient::new(transport);
     while !shutdown.load(Ordering::Acquire)
@@ -490,6 +540,10 @@ fn run_worker_loop(
                 poll_active_briefings(&client, &handle, &shared);
                 briefing_poll_in_flight.store(false, Ordering::Release);
             }
+            WorkerMsg::PollActivity => {
+                fetch_activity(&client, &handle, &shared, true);
+                activity_poll_in_flight.store(false, Ordering::Release);
+            }
             WorkerMsg::AuthComplete { session_cookie } => {
                 client.transport().install_session_cookie(&session_cookie);
                 invalidate_worker_session(&shared);
@@ -503,17 +557,25 @@ fn run_worker_loop(
                 }
             }
             WorkerMsg::RetryBootstrapIfOffline => {
-                let (needs_retry, route) = {
+                let (needs_retry, route, bootstrapped) = {
                     let s = shared.lock().unwrap_or_else(|p| p.into_inner());
                     (
                         !s.bootstrap_succeeded || s.offline_failures > 0,
                         s.last_route.unwrap_or(AppRoute::Morning),
+                        s.bootstrap_succeeded,
                     )
                 };
-                if needs_retry
-                    && handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page())
-                {
-                    fetch_route_data(&client, &handle, &shared, &worker_tx, route);
+                if needs_retry {
+                    if handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page()) {
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, route);
+                    }
+                } else if bootstrapped && !matches!(route, AppRoute::Offline(_)) {
+                    {
+                        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        s.activity_poll_failures = 0;
+                        s.next_activity_poll_at = None;
+                    }
+                    fetch_activity(&client, &handle, &shared, true);
                 }
             }
             WorkerMsg::UploadAttachment {
@@ -637,6 +699,8 @@ fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
     s.loaded_chats = false;
     s.active_chat_id = None;
     s.bootstrap_succeeded = false;
+    s.activity_poll_failures = 0;
+    s.next_activity_poll_at = None;
     s.post_link_poll_remaining = 0;
     s.next_link_poll_at = None;
     s.custom_avatar_cache = Default::default();
@@ -764,6 +828,7 @@ fn handle_bootstrap(
                 true
             });
             sync_custom_avatar_images(client, handle, shared, &resp_avatars);
+            fetch_activity(client, handle, shared, true);
             true
         }
         Err(err) => {
@@ -1168,6 +1233,7 @@ fn poll_active_briefings(
                         }
                         if finished {
                             fetch_edition(client, handle, shared, Some(date), kind);
+                            fetch_activity(client, handle, shared, true);
                             refresh_widgets_via_sync();
                         }
                     }
@@ -1191,10 +1257,6 @@ fn poll_active_briefings(
                             .find(|item| item.edition == Some(kind))
                             .cloned();
                         let depth = q.depth;
-                        handle.update_if(move |s, _| {
-                            s.apply_queue(q);
-                            true
-                        });
                         if let Some(item) = queued_match {
                             let pos = item.position;
                             let d_clone = date.clone();
@@ -1262,10 +1324,12 @@ fn poll_active_briefings(
                         } else if !ed.missing {
                             let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                             s.briefing_polls.remove(&kind);
+                            drop(s);
                             handle.update_if(move |s, _| {
                                 s.apply_edition(ed);
                                 true
                             });
+                            fetch_activity(client, handle, shared, true);
                             refresh_widgets_via_sync();
                         } else if let Some(err) = tick_error {
                             let _ = record_briefing_poll_error(shared, kind, &err);
@@ -1485,6 +1549,7 @@ fn fetch_chat_detail(
     match block_on_immediate(client.get_chat(chat_id, limit)) {
         Ok(detail) => {
             let cid = detail.chat.clone();
+            let turn_idle = detail.state == gm_core::chat::ChatRunState::Idle;
             if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
                 return;
             }
@@ -1505,10 +1570,85 @@ fn fetch_chat_detail(
                     &mark_seen_tx,
                 )
             });
+            if background_refresh && turn_idle {
+                fetch_activity(client, handle, shared, true);
+            }
         }
         Err(err) => {
             eprintln!("gm_android: get_chat({chat_id}) failed: {err}");
             report_global_error(handle, shared, err);
+        }
+    }
+}
+
+fn fetch_activity(
+    client: &GoodMorningClient<AndroidHttpTransport>,
+    handle: &AppHandle<GoodMorningAppState>,
+    shared: &Arc<Mutex<WorkerShared>>,
+    background_poll: bool,
+) {
+    let worker_gen = current_session_gen(shared);
+    match block_on_immediate(client.activity()) {
+        Ok(resp) => {
+            if current_session_gen(shared) != worker_gen {
+                return;
+            }
+            {
+                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                s.activity_poll_failures = 0;
+                s.next_activity_poll_at = None;
+            }
+            let shared_ui = Arc::clone(shared);
+            handle.update_if(move |s, _| {
+                if current_session_gen(&shared_ui) != worker_gen || s.is_offline_route() {
+                    return false;
+                }
+                if s.activity.items == resp.activity
+                    && !s.activity.loading
+                    && s.activity.error.is_none()
+                {
+                    return false;
+                }
+                s.apply_activity(resp);
+                true
+            });
+        }
+        Err(err) => {
+            if current_session_gen(shared) != worker_gen {
+                return;
+            }
+            if matches!(err, ApiError::Unauthorized | ApiError::PasswordChangeRequired) {
+                report_global_error(handle, shared, err);
+                return;
+            }
+            if background_poll {
+                let failures = {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    s.activity_poll_failures = s.activity_poll_failures.saturating_add(1);
+                    let idx = (s.activity_poll_failures.saturating_sub(1) as usize)
+                        .min(ACTIVITY_POLL_BACKOFF_SECS.len() - 1);
+                    s.next_activity_poll_at =
+                        Some(Instant::now() + Duration::from_secs(ACTIVITY_POLL_BACKOFF_SECS[idx]));
+                    s.activity_poll_failures
+                };
+                if failures >= 2 {
+                    let shared_ui = Arc::clone(shared);
+                    handle.update_if(move |s, _| {
+                        if current_session_gen(&shared_ui) != worker_gen
+                            || s.activity.items.is_empty()
+                        {
+                            return false;
+                        }
+                        s.activity.mark_items_unavailable()
+                    });
+                }
+            } else {
+                let msg = err.to_string();
+                handle.update_if(move |s, _| {
+                    s.apply_activity_error(msg);
+                    true
+                });
+            }
         }
     }
 }
@@ -1727,43 +1867,9 @@ fn dispatch_command(
                 }
             }
         }
-        AppCommand::FetchActivity => match block_on_immediate(client.activity()) {
-            Ok(resp) => {
-                handle.update_if(move |s, _| {
-                    s.apply_activity(resp);
-                    true
-                });
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                report_global_error(handle, shared, err);
-                handle.update_if(move |s, _| {
-                    s.apply_activity_error(msg);
-                    true
-                });
-            }
-        },
-        AppCommand::FetchQueue => match block_on_immediate(client.get_queue()) {
-            Ok(resp) => {
-                handle.update_if(move |s, _| {
-                    s.apply_queue(resp);
-                    true
-                });
-            }
-            Err(err) => {
-                let is_404 = matches!(err, ApiError::HttpStatus { status: 404, .. });
-                let msg = err.to_string();
-                report_global_error(handle, shared, err);
-                handle.update_if(move |s, _| {
-                    if !s.is_hosted() && is_404 {
-                        s.activity.clear_queue_unavailable();
-                    } else {
-                        s.apply_queue_error(msg);
-                    }
-                    true
-                });
-            }
-        },
+        AppCommand::FetchActivity => {
+            fetch_activity(client, handle, shared, false);
+        }
         AppCommand::SearchLocation { query } => {
             match block_on_immediate(client.search_locations(&query)) {
                 Ok(resp) => {
@@ -2636,13 +2742,13 @@ mod tests {
     fn deep_link_route_preserves_unrelated_queued_commands() {
         let mut state =
             GoodMorningAppState::new(AppRoute::Morning, Appearance::default(), Locale::En);
-        state.push_command(AppCommand::FetchQueue);
+        state.push_command(AppCommand::FetchActivity);
 
         apply_deep_link_to_state(&mut state, &DeepLinkTarget::Route(AppRoute::Schedule));
 
         assert_eq!(state.route, AppRoute::Schedule);
         let cmds = state.drain_commands();
-        assert!(cmds.contains(&AppCommand::FetchQueue));
+        assert!(cmds.contains(&AppCommand::FetchActivity));
         assert!(cmds.contains(&AppCommand::Navigate(AppRoute::Schedule)));
     }
 
@@ -3040,6 +3146,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let chat_flag = Arc::new(AtomicBool::new(false));
         let briefing_flag = Arc::new(AtomicBool::new(false));
+        let activity_flag = Arc::new(AtomicBool::new(false));
         let jh = std::thread::spawn(move || {
             run_worker_loop(
                 rx,
@@ -3051,6 +3158,7 @@ mod tests {
                     shutdown: shutdown_worker,
                     chat_poll_in_flight: chat_flag,
                     briefing_poll_in_flight: briefing_flag,
+                    activity_poll_in_flight: activity_flag,
                 },
             );
             exited_flag.store(true, Ordering::Release);
@@ -3070,10 +3178,55 @@ mod tests {
             shared: Arc::new(Mutex::new(WorkerShared::default())),
             chat_poll_in_flight: Arc::new(AtomicBool::new(false)),
             briefing_poll_in_flight: Arc::new(AtomicBool::new(false)),
+            activity_poll_in_flight: Arc::new(AtomicBool::new(false)),
         };
         drop(worker);
 
         jh.join().expect("worker thread must exit cleanly on drop");
         assert!(exited.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn activity_poll_respects_single_in_flight_gate_and_backoff_force_override() {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let worker = AndroidWorker {
+            tx,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            transport: AndroidHttpTransport::with_persist_hook(
+                "http://127.0.0.1:1",
+                "UA".to_string(),
+                None,
+                None,
+                false,
+                Arc::new(|_, _| {}),
+            ),
+            shared: shared.clone(),
+            chat_poll_in_flight: Arc::new(AtomicBool::new(false)),
+            briefing_poll_in_flight: Arc::new(AtomicBool::new(false)),
+            activity_poll_in_flight: Arc::new(AtomicBool::new(false)),
+        };
+
+        // First poll succeeds and enqueues PollActivity; second concurrent poll is gated.
+        assert!(worker.try_request_activity_poll(false));
+        assert!(matches!(rx.try_recv(), Ok(WorkerMsg::PollActivity)));
+        assert!(!worker.try_request_activity_poll(false));
+
+        // Clear in-flight gate and simulate error backoff.
+        worker
+            .activity_poll_in_flight
+            .store(false, Ordering::Release);
+        {
+            let mut s = shared.lock().unwrap();
+            s.activity_poll_failures = 2;
+            s.next_activity_poll_at = Some(Instant::now() + Duration::from_secs(30));
+        }
+        assert!(!worker.is_activity_poll_due());
+        assert!(!worker.try_request_activity_poll(false));
+
+        // Forced foreground/resume refresh clears backoff and dispatches immediately.
+        assert!(worker.try_request_activity_poll(true));
+        assert!(matches!(rx.try_recv(), Ok(WorkerMsg::PollActivity)));
+        assert!(worker.is_activity_poll_due());
     }
 }
