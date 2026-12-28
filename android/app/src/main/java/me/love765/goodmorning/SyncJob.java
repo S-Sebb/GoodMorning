@@ -79,11 +79,15 @@ public class SyncJob extends JobService {
                     };
                     completed = true;
                 } finally {
-                    if (finishActiveJob(activeJobs, jobId, job)) {
-                        jobFinished(params, again);
-                        // Only now, as a check scheduled while this one still ran would be dropped.
-                        if (completed && jobId == Jobs.SOON && Sync.busy(this)) Sync.soon(this, true);
-                    }
+                    final boolean needsReschedule = again;
+                    final boolean scheduleSoon = completed && jobId == Jobs.SOON && Sync.busy(this);
+                    mainHandler().post(() -> {
+                        if (finishActiveJob(activeJobs, jobId, job)) {
+                            jobFinished(params, needsReschedule);
+                            // Only now, as a check scheduled while this one still ran would be dropped.
+                            if (scheduleSoon) Sync.soon(this, true);
+                        }
+                    });
                 }
             });
             job.future = future;
