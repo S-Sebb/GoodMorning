@@ -287,11 +287,11 @@ class LanguageTests(unittest.TestCase):
             now=lambda: datetime(2026, 10, 11, 12, tzinfo=UTC),
             preflight=True,
         )
-        with language("zh-CN"):
-            with patch(
-                "goodmorning.web.briefing_server.threading.Thread", ImmediateThread
-            ):
-                job = app.start("2026-10-11", "gm")["job"]
+        with (
+            language("zh-CN"),
+            patch("goodmorning.web.briefing_server.threading.Thread", ImmediateThread),
+        ):
+            job = app.start("2026-10-11", "gm")["job"]
         with language("en"):
             receipt = act(root, job, "ses_fixture", "prepare")
             self.assertEqual(receipt["website_language"], "zh-CN")
@@ -321,6 +321,35 @@ class LanguageTests(unittest.TestCase):
         document = native.parse((root / "daily/2026-10-11.gm.json").read_text())
         self.assertEqual(document["lang"], "zh-CN")
         self.assertFalse("secretary_language" in profile_fields(root))
+
+    def test_translations_json_has_zero_duplicate_keys_and_placeholder_parity(self):
+        import re
+
+        translations_path = (
+            Path(__file__).resolve().parents[1] / "assets" / "web" / "translations.json"
+        )
+        duplicates = []
+
+        def check_pairs(pairs):
+            seen = set()
+            for key, _ in pairs:
+                if key in seen:
+                    duplicates.append(key)
+                seen.add(key)
+            return dict(pairs)
+
+        data = json.loads(
+            translations_path.read_text(encoding="utf-8"),
+            object_pairs_hook=check_pairs,
+        )
+        self.assertEqual(duplicates, [], f"Duplicate translation keys: {duplicates}")
+        placeholder_re = re.compile(r"\{[a-zA-Z0-9_]+\}")
+        for key, value in data.items():
+            self.assertEqual(
+                sorted(placeholder_re.findall(key)),
+                sorted(placeholder_re.findall(value)),
+                f"Placeholder mismatch for {key!r} -> {value!r}",
+            )
 
 
 if __name__ == "__main__":

@@ -181,20 +181,42 @@ class StorageUsageTests(unittest.TestCase):
     def test_measure_marks_incomplete_on_generic_oserror_during_stat(self):
         kept = self.add("secretary/kept", 7)
         denied = self.add("secretary/denied", 9)
-        orig_stat = Path.stat
+        orig_lstat = Path.lstat
 
-        def flaky_stat(path_self, *args, **kwargs):
+        def flaky_lstat(path_self, *args, **kwargs):
             if path_self == denied:
                 raise PermissionError("EACCES")
-            return orig_stat(path_self, *args, **kwargs)
+            return orig_lstat(path_self, *args, **kwargs)
 
-        with patch.object(Path, "stat", autospec=True, side_effect=flaky_stat):
+        with patch.object(Path, "lstat", autospec=True, side_effect=flaky_lstat):
             result = measure(self.runtime)
         self.assertEqual(
             (result["complete"], result["files"], result["logical_bytes"]),
             (False, 1, 7),
         )
         self.assertTrue(kept.exists())
+
+    def test_measure_uses_single_lstat_without_is_symlink_stat_toctou(self):
+        self.add("secretary/regular.bin", 12)
+        target = self.root / "outside.bin"
+        target.write_bytes(b"z" * 99)
+        (self.runtime / "sym.bin").symlink_to(target)
+        with (
+            patch.object(
+                Path, "is_symlink", side_effect=AssertionError("Must use lstat()")
+            ),
+            patch.object(Path, "stat", side_effect=AssertionError("Must use lstat()")),
+        ):
+            result = measure(self.runtime)
+        self.assertEqual(
+            (
+                result["complete"],
+                result["files"],
+                result["logical_bytes"],
+                result["skipped_symlinks"],
+            ),
+            (True, 1, 12, 1),
+        )
 
 
 if __name__ == "__main__":

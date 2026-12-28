@@ -31,7 +31,7 @@ class LocalBridge(Chamber):
             "Basic " + base64.b64encode(("opencode:" + password).encode()).decode()
         )
 
-    def request(self, path, body=None, method=None):
+    def request(self, path, body=None, method=None, *, timeout=20):
         from urllib.parse import quote
 
         headers = {
@@ -46,7 +46,7 @@ class LocalBridge(Chamber):
             headers=headers,
             method=method,
         )
-        with build_opener(NoRedirect).open(request, timeout=20) as response:
+        with build_opener(NoRedirect).open(request, timeout=timeout) as response:
             return read_json(
                 response,
                 attachment_data=path.split("?")[0].endswith(("/prompt", "/message")),

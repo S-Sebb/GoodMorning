@@ -1,6 +1,7 @@
 """Minimal activity metadata, without transcripts, mutations or inferred completion."""
 
 import html
+import inspect
 import json
 
 from goodmorning.briefings.briefing_job import context_path
@@ -9,6 +10,18 @@ from goodmorning.briefings.briefing_stream import bounded_json
 from .briefing_chat import parked_forms
 
 ACTIVITY_PATH = r"/api/activity/(chat|job)/([a-f0-9]{32})"
+ACTIVITY_POLL_TIMEOUT = 3
+
+
+def _supports_timeout(func):
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "timeout" for p in params
+    )
+
 
 DESK_SVG = '<img class="activity-desk-icon" src="/icons/gen-activity-desk.png" alt="" width="48" height="48" decoding="async">'
 
@@ -42,7 +55,12 @@ def snapshot(app, kind, identifier):
     if not item.get("session"):
         return summary("working")
     try:
-        forms, permissions = app.chamber.pending(item["session"])
+        if _supports_timeout(app.chamber.pending):
+            forms, permissions = app.chamber.pending(
+                item["session"], timeout=ACTIVITY_POLL_TIMEOUT
+            )
+        else:
+            forms, permissions = app.chamber.pending(item["session"])
         receipts = item.get("replied_inputs", [])
         forms = [
             form for form in forms if "form:" + form["id"] not in receipts
@@ -52,9 +70,16 @@ def snapshot(app, kind, identifier):
             for permission in permissions
             if "permission:" + permission["id"] not in receipts
         ]
-        state = app.chamber.control("session.status", sessionId=item["session"])[
-            "sessionStatus"
-        ]["type"]
+        if _supports_timeout(app.chamber.control):
+            state = app.chamber.control(
+                "session.status",
+                sessionId=item["session"],
+                timeout=ACTIVITY_POLL_TIMEOUT,
+            )["sessionStatus"]["type"]
+        else:
+            state = app.chamber.control("session.status", sessionId=item["session"])[
+                "sessionStatus"
+            ]["type"]
         state = (
             "waiting"
             if forms or permissions

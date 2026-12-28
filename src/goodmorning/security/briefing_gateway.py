@@ -163,6 +163,10 @@ def pump_forever(gateway, interval=PUMP_INTERVAL):
             gateway.remind_briefings()
         except Exception:  # noqa: BLE001, S110
             pass
+        try:
+            gateway.prune_account_caches(force=False)
+        except Exception:  # noqa: BLE001, S110
+            pass
 
 
 def same_work(first, second):
@@ -227,6 +231,7 @@ class Gateway:
         self.html_cache = ByteCache(8 * 1024 * 1024, 32)
         self.reminders = {}  # account -> (last read, upcoming events)
         self.briefing_checks = {}  # account -> (last read, today's editions and reminder lines)
+        self._last_cache_prune = time.monotonic()
         self.html_lock = threading.RLock()
         self._backends_lock = threading.Lock()
         self._backends_cache = (
@@ -240,7 +245,7 @@ class Gateway:
             shared.append(parts[0])
         self.language_domain = ".".join(shared[::-1]) if len(shared) >= 2 else None
 
-    def backend(self, identifier):
+    def _backend_registry(self):
         # No username/path/URL from the browser selects another account's backend.
         self.accounts.check()
         path = self.accounts.directory / "backends.json"
@@ -262,23 +267,37 @@ class Gateway:
         with self._backends_lock:
             cached = self._backends_cache
             if cached is not None and cached[0] == signature:
-                registry = cached[1]
-            else:
-                registry = None
-        if registry is None:
-            try:
-                loaded = json.loads(path.read_text())
-            except Exception:
-                with self._backends_lock:
-                    self._backends_cache = None
-                raise
-            if not isinstance(loaded, dict):
-                with self._backends_lock:
-                    self._backends_cache = None
-                raise ValueError("Invalid private backend registry")
+                return cached[1]
+        try:
+            loaded = json.loads(path.read_text())
+        except Exception:
             with self._backends_lock:
-                self._backends_cache = (signature, loaded)
-            registry = loaded
+                self._backends_cache = None
+            raise
+        if not isinstance(loaded, dict):
+            with self._backends_lock:
+                self._backends_cache = None
+            raise ValueError("Invalid private backend registry")
+        with self._backends_lock:
+            self._backends_cache = (signature, loaded)
+        return loaded
+
+    def prune_account_caches(self, *, force=True):
+        """Prune dead-account entries (absent from current backends.json) from in-memory caches."""
+        now = time.monotonic()
+        if not force and now - self._last_cache_prune < 300:
+            return
+        self._last_cache_prune = now
+        try:
+            active_accounts = set(self._backend_registry())
+        except (OSError, ValueError):
+            return
+        for mapping in (self.dropped_backoff, self.reminders, self.briefing_checks):
+            for user in [key for key in list(mapping) if key not in active_accounts]:
+                mapping.pop(user, None)
+
+    def backend(self, identifier):
+        registry = self._backend_registry()
         if identifier not in registry:
             raise BackendPending(BACKEND_PENDING)
         entry = registry.get(identifier)
@@ -1657,6 +1676,7 @@ class Gateway:
                             urgency="high",
                             only=device,
                         )
+        self.prune_account_caches(force=False)
 
     def briefing_targets(self):
         """Each account's browsers and notifying linked phones with a briefing reminder on, and their choices."""
@@ -1837,6 +1857,7 @@ class Gateway:
                     )
             except Exception:  # noqa: BLE001, S112
                 continue  # One account's backend never stops another's reminders.
+        self.prune_account_caches(force=False)
 
     @staticmethod
     def _valid_queue_entry(entry):
@@ -1984,14 +2005,25 @@ class Gateway:
 
     def _recover_dispatching(self):
         """A dispatch record this process isn't working on was left by a crash: its backend may or may
-        not have the message, so report it as dropped and let that backend's own record decide."""
+        not have the message, so report it as dropped and let that backend's own record decide.
+        Never mark an entry refused while its matching ticket still holds the active generation slot
+        as uncertain."""
         with self.accounts.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?", ("generation",)
+            ).fetchone()
+            active = json.loads(row[0]) if row else None
             with self.dispatch_lock:
                 left = [
                     entry
                     for entry in self._read_list(db, DISPATCHING_KEY)
                     if self._message_key(entry) not in self.dispatching
+                    and not (
+                        active
+                        and active.get("dispatching")
+                        and same_request(active, entry.get("candidate"))
+                    )
                 ]
             for entry in left:
                 self._settle_dispatching(db, entry, True)
@@ -2053,6 +2085,7 @@ class Gateway:
                 # From the failure, which may come a whole call timeout into the pass.
                 failed = now + time.monotonic() - started
                 self.dropped_backoff[user] = (failed + wait, wait)
+        self.prune_account_caches(force=False)
 
     def _forget_dropped(self, entry, retry=False):
         """Removes a notice; one to `retry` goes to the back, so a notice its backend keeps refusing
@@ -2993,7 +3026,7 @@ def handler_for(gateway):
                     data = (
                         resource.compressed
                         if resource
-                        else gzip.compress(data, mtime=0)
+                        else gzip.compress(data, compresslevel=4, mtime=0)
                     )
                     content_encoding = "gzip"
             self.send_response(status)
@@ -3638,6 +3671,27 @@ def handler_for(gateway):
                     if found is None:
                         return self.respond({"error": "Not found"}, 404)
                     data, mime, is_immutable, pre_enc, asset_etag = found
+                    will_gzip = (
+                        pre_enc is None
+                        and bool(data)
+                        and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                        and mime.startswith(
+                            (
+                                "text/",
+                                "application/json",
+                                "application/wasm",
+                                "image/svg+xml",
+                            )
+                        )
+                        and not mime.startswith("text/html")
+                    )
+                    if (
+                        will_gzip
+                        and asset_etag
+                        and not asset_etag.startswith("W/")
+                        and asset_etag.endswith('"')
+                    ):
+                        asset_etag = asset_etag[:-1] + '-gzip"'
                     cached = any(
                         value.strip().removeprefix("W/")
                         in (asset_etag.removeprefix("W/"), "*")

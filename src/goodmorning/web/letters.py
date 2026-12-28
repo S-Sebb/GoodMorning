@@ -7,7 +7,7 @@ from datetime import date as Date
 
 from goodmorning.briefings.briefing_day import briefing_day
 from goodmorning.records import letters
-from goodmorning.runtime_files import normalize_secretary_name, profile_fields
+from goodmorning.runtime_files import normalize_secretary_name
 
 from . import language as ui
 from . import quick_chat
@@ -271,7 +271,8 @@ def reading(letter, number, today, signature):
 
 
 def page(app, week=None):
-    zone = app.profile().get("timezone")
+    profile = app.profile()
+    zone = profile.get("timezone")
     now = app.now() if app.now else datetime.now(UTC)
     today = briefing_day(zone or "UTC", now)
     theme = clock_theme(zone, now)["theme"]
@@ -297,9 +298,7 @@ def page(app, week=None):
     if week:
         avatar = app.avatar_sources().get(app.avatar()) or {}
         signature = (
-            normalize_secretary_name(
-                profile_fields(app.runtime).get("secretary_name", "")
-            ),
+            normalize_secretary_name(profile.get("secretary_name", "")),
             avatar.get("profile") or avatar.get(avatar_variant(theme)) or "",
         )
         letter = reading(
@@ -351,7 +350,7 @@ def page(app, week=None):
         '<nav class="edition-switch" aria-label="Your desk"><a class="edition-link" href="/gm">Morning</a><a class="edition-link" href="/gn">Evening</a>'
         '<a class="edition-link" href="/schedule">Schedule</a><a class="edition-link selected" href="/letters" aria-current="page">Letters</a>'
         '<a class="edition-link" href="/chat">Secretary</a>'
-        + desk_link(app.profile())
+        + desk_link(profile)
         + "</nav></header><main>"
         + content
         + "</main></body></html>"

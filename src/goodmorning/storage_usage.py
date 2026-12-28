@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat as stat_mod
 from pathlib import Path
 
 MAX_ENTRIES = 100_000
@@ -17,10 +18,17 @@ def measure(directory, *, exclude=(), limit=MAX_ENTRIES):
         "skipped_symlinks": 0,
         "complete": True,
     }
-    if directory.is_symlink():
+    try:
+        root_st = directory.lstat()
+    except FileNotFoundError:
+        return result
+    except OSError:
+        result["complete"] = False
+        return result
+    if stat_mod.S_ISLNK(root_st.st_mode):
         result.update(skipped_symlinks=1, complete=False)
         return result
-    if not directory.is_dir():
+    if not stat_mod.S_ISDIR(root_st.st_mode):
         return result
     result["present"] = True
     visited = 0
@@ -35,28 +43,37 @@ def measure(directory, *, exclude=(), limit=MAX_ENTRIES):
                 result["complete"] = False
                 return result
             path = Path(root) / name
-            if path in exclude or path.is_symlink():
+            if path in exclude:
                 dirs.remove(name)
-                result["skipped_symlinks"] += int(path.is_symlink())
+                continue
+            try:
+                st = path.lstat()
+            except OSError:
+                dirs.remove(name)
+                result["complete"] = False
+                continue
+            if stat_mod.S_ISLNK(st.st_mode):
+                dirs.remove(name)
+                result["skipped_symlinks"] += 1
         for name in files:
             visited += 1
             if visited > limit:
                 result["complete"] = False
                 return result
             path = Path(root) / name
-            if path.is_symlink():
-                result["skipped_symlinks"] += 1
-                continue
             try:
-                stat = path.stat()
+                st = path.lstat()
             except OSError:
                 result["complete"] = False
                 continue  # Live caches can change or be unreadable while a read-only inventory runs.
+            if stat_mod.S_ISLNK(st.st_mode):
+                result["skipped_symlinks"] += 1
+                continue
             result["files"] += 1
-            result["logical_bytes"] += stat.st_size
-            result["allocated_bytes"] += getattr(stat, "st_blocks", 0) * 512
+            result["logical_bytes"] += st.st_size
+            result["allocated_bytes"] += getattr(st, "st_blocks", 0) * 512
             if path.suffix in (".so", ".node"):
-                result["library_bytes"] += stat.st_size
+                result["library_bytes"] += st.st_size
     return result
 
 

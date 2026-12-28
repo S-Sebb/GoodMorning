@@ -12,6 +12,8 @@ const RUNE_SHARED_RE = /^\/rune-app\/shared\/([0-9a-f]{16})\/.+$/;
 const STATIC_IMMUTABLE_RE = /^\/assets\/([0-9a-f]{64})\/.+$/;
 const RUNE_MAX_HASHES = 2;
 const STATIC_MAX_ASSETS = 160;
+const STATIC_MAX_SHARED = 64;
+const WARM_CONCURRENCY = 4;
 let runePruneQueue = Promise.resolve();
 let syncSeqCounter = 0;
 let lastCommittedSyncSeq = 0;
@@ -22,8 +24,8 @@ let quiet = null;
 let generation = 0;
 
 self.addEventListener('install', () => self.skipWaiting());
-// The page that registered this worker already loaded, so the first copies are fetched now.
-self.addEventListener('activate', event => event.waitUntil(Promise.all([self.clients.claim(), update()])));
+// Claim clients immediately without contending with Visit #1 Rune boot; defer legacy offline fetches.
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim().then(() => { updateWhenQuiet(); })));
 // Finishing a briefing in place does not navigate, so browser.js asks for an offline refresh here.
 // Rune web pages send `sync-rune-cache` after boot/handover to warm Visit #1 and prune old bundles.
 self.addEventListener('message', event => {
@@ -189,20 +191,38 @@ async function pruneRuneCacheKeys(runeCache, keepHashes) {
   }
 }
 
-async function boundStaticAssetsCache(staticCache) {
+async function boundStaticAssetsCache(staticCache, capShared = false) {
   try {
     const assetEntries = [];
+    const sharedEntries = [];
     for (const entry of await staticCache.keys()) {
       const pathname = new URL(entry.url).pathname;
       if (STATIC_IMMUTABLE_RE.test(pathname)) assetEntries.push(entry);
+      else if (capShared && RUNE_SHARED_RE.test(pathname)) sharedEntries.push(entry);
     }
     while (assetEntries.length > STATIC_MAX_ASSETS) {
       const oldest = assetEntries.shift();
       await staticCache.delete(oldest);
     }
+    if (capShared) {
+      while (sharedEntries.length > STATIC_MAX_SHARED) {
+        const oldest = sharedEntries.shift();
+        await staticCache.delete(oldest);
+      }
+    }
   } catch {
     // Ignore Cache Storage errors.
   }
+}
+
+async function runBounded(items, concurrency, worker) {
+  const queue = [...items];
+  const limit = Math.min(concurrency, queue.length);
+  await Promise.all(Array.from({length: limit}, async () => {
+    while (queue.length > 0) {
+      await worker(queue.shift());
+    }
+  }));
 }
 
 function enqueueRuneOp(fn) {
@@ -298,9 +318,13 @@ async function syncRuneCache(message, sourceClient) {
     return;
   }
 
-  // Warm active bundle and shared/static assets BEFORE pruning anything.
-  for (const pathname of bundleToWarm) await warmCacheUrl(runeCache, pathname);
-  for (const pathname of staticToWarm) await warmCacheUrl(staticCache, pathname);
+  // If a deferred offline refresh was scheduled by `activate`, push it past Rune warming.
+  if (quiet) updateWhenQuiet();
+
+  // Warm active bundle and shared/static assets BEFORE pruning anything, with bounded concurrency.
+  await runBounded(bundleToWarm, WARM_CONCURRENCY, pathname => warmCacheUrl(runeCache, pathname));
+  await runBounded(staticToWarm, WARM_CONCURRENCY, pathname => warmCacheUrl(staticCache, pathname));
+  if (quiet) updateWhenQuiet();
 
   await enqueueRuneOp(async () => {
     try {
@@ -370,7 +394,7 @@ async function syncRuneCache(message, sourceClient) {
             }
           }
         }
-        await boundStaticAssetsCache(staticCache);
+        await boundStaticAssetsCache(staticCache, !allKeptHaveSharedSets);
         return;
       }
 
@@ -442,7 +466,7 @@ async function syncRuneCache(message, sourceClient) {
           }
         }
       }
-      await boundStaticAssetsCache(staticCache);
+      await boundStaticAssetsCache(staticCache, !allKeptHaveSharedSets);
     } catch {
       // Cache Storage failure must never destabilize the worker.
     }
@@ -572,7 +596,8 @@ async function refresh() {
   let cache = await kept();
   for (const path of COPIES) {
     const copy = cache && await cache.match(path, {ignoreVary: true});
-    const response = await fetch(path, {cache: 'no-store', redirect: 'manual', headers: copy ? {'If-None-Match': copy.headers.get('ETag')} : {}});
+    const etag = copy?.headers.get('ETag');
+    const response = await fetch(path, {cache: 'no-store', redirect: 'manual', headers: etag ? {'If-None-Match': etag} : {}});
     // A redirect to sign-in or the password page, or a refusal: nobody this device may keep a copy for.
     if (response.type === 'opaqueredirect' || response.status === 401 || response.status === 403) return forgetAll();
     const owner = response.headers.get('X-GoodMorning-Owner');

@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -106,6 +107,53 @@ def command(args, timeout=90, **kwargs):
     return subprocess.run(
         args, check=True, capture_output=True, text=True, timeout=timeout, **kwargs
     )
+
+
+def best_effort(args, timeout=90, **kwargs):
+    """Run a rollback command without raising on non-zero exit or subprocess errors."""
+    try:
+        return subprocess.run(
+            args, check=False, capture_output=True, text=True, timeout=timeout, **kwargs
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"rollback step failed ({args!r}): {error}", file=sys.stderr)
+        return None
+
+
+def replace_symlink(target, link_to):
+    """Atomically replace symlink `target` using a unique temporary symlink with cleanup."""
+    pointer = target.with_name(
+        f".{target.name}.switch-{os.getpid()}-{secrets.token_hex(6)}"
+    )
+    replaced = False
+    try:
+        pointer.symlink_to(link_to)
+        pointer.replace(target)
+        replaced = True
+    finally:
+        if not replaced:
+            pointer.unlink(missing_ok=True)
+
+
+def write_text_atomic(target, text, mode=0o644):
+    """Atomically write UTF-8 text to `target` using a unique temporary file in its directory."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.tmp-", dir=target.parent)
+    tmp = Path(tmp_name)
+    replaced = False
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(target)
+        replaced = True
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if not replaced:
+            tmp.unlink(missing_ok=True)
 
 
 def digest(path):
@@ -477,15 +525,74 @@ def install(source, target, backup):
     return True
 
 
+def validate_nginx(data):
+    """Validate candidate nginx config in a temporary directory before modifying live NGINX."""
+    with tempfile.TemporaryDirectory(prefix="goodmorning-nginx-test-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        tmp_conf_d = tmp_root / "conf.d"
+        tmp_conf_d.mkdir(mode=0o755)
+        candidate = tmp_conf_d / NGINX.name
+        candidate.write_bytes(data)
+        if NGINX.parent.is_dir():
+            for existing in NGINX.parent.glob("*.conf"):
+                if existing.name == NGINX.name:
+                    continue
+                (tmp_conf_d / existing.name).symlink_to(existing)
+        main_conf = Path("/etc/nginx/nginx.conf")
+        test_conf = tmp_root / "nginx.conf"
+        conf_glob = str(NGINX.parent / "*.conf")
+        if main_conf.is_file():
+            main_text = main_conf.read_text(encoding="utf-8")
+            if conf_glob in main_text:
+                patched = main_text.replace(conf_glob, str(tmp_conf_d / "*.conf"))
+                patched = re.sub(
+                    r"(?m)^\s*pid\s+[^;]+;",
+                    f"pid {tmp_root / 'nginx.pid'};",
+                    patched,
+                )
+                test_conf.write_text(patched, encoding="utf-8")
+                command(["nginx", "-t", "-c", str(test_conf)])
+                return
+        mime_line = (
+            "    include /etc/nginx/mime.types;\n"
+            if Path("/etc/nginx/mime.types").is_file()
+            else ""
+        )
+        test_conf.write_text(
+            f"pid {tmp_root / 'nginx.pid'};\n"
+            "events {}\n"
+            "http {\n"
+            f"{mime_line}"
+            f"    include {candidate};\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        command(["nginx", "-t", "-c", str(test_conf)])
+
+
 def write_nginx(data):
     """Atomic replacement keeping the live file's owner and mode."""
     state = NGINX.stat()
-    temporary = NGINX.with_name(".goodmorning-native-switch.tmp")
-    with temporary.open("xb") as target:
-        target.write(data)
-    temporary.chmod(state.st_mode & 0o777)
-    os.chown(temporary, state.st_uid, state.st_gid)
-    temporary.replace(NGINX)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".goodmorning-native-switch-", suffix=".tmp", dir=NGINX.parent
+    )
+    temporary = Path(tmp_name)
+    replaced = False
+    try:
+        os.fchmod(fd, state.st_mode & 0o777)
+        with os.fdopen(fd, "wb") as target:
+            fd = -1
+            target.write(data)
+            target.flush()
+            os.fsync(target.fileno())
+        os.chown(temporary, state.st_uid, state.st_gid)
+        temporary.replace(NGINX)
+        replaced = True
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if not replaced:
+            temporary.unlink(missing_ok=True)
 
 
 def staged_record(name):
@@ -678,9 +785,13 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
     except Busy as error:
         print(json.dumps({"notIdle": str(error), "changed": False}))
         sys.exit(NOT_IDLE)
-    installed, switched, nginx_changed, engine_switched = [], False, False, False
+    installed, listen_backups = [], []
+    switched, nginx_changed, engine_switched = False, False, False
+    ticket_held = True
     started = time.monotonic()
     try:
+        if NGINX.read_bytes() != candidate_nginx:
+            validate_nginx(candidate_nginx)
         command(["systemctl", "stop", "goodmorning-gateway.service", *viewers])
         idle()
         assert unchanged()
@@ -703,9 +814,17 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
                 Path("/etc/systemd/system")
                 / f"goodmorning-account@{identifier}.socket.d"
             )
+            dir_created = not listen.exists()
             listen.mkdir(mode=0o755, exist_ok=True)
-            (listen / "listen.conf").write_text(
-                f"[Socket]\nListenStream=127.0.0.1:{configs[identifier]['chamberPort']}\n"
+            listen_file = listen / "listen.conf"
+            backup_file = None
+            if listen_file.exists():
+                backup_file = backup / f"listen-{identifier}.conf"
+                shutil.copy2(listen_file, backup_file)
+            listen_backups.append((listen_file, backup_file, dir_created))
+            write_text_atomic(
+                listen_file,
+                f"[Socket]\nListenStream=127.0.0.1:{configs[identifier]['chamberPort']}\n",
             )
         for unit in UNITS:
             if install(
@@ -715,16 +834,10 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
         if install(release / "deploy/goodmorning-certbot-hook.py", HOOK, backup):
             installed.append(HOOK)
             HOOK.chmod(0o755)
-        pointer = CURRENT.with_name("current-native-switch")
-        assert not pointer.exists() and not pointer.is_symlink()
-        pointer.symlink_to(release)
-        pointer.replace(CURRENT)
+        replace_symlink(CURRENT, release)
         switched = True
         if new_engine != old_engine:
-            pointer = ENGINES / "current-native-switch"
-            assert not pointer.exists() and not pointer.is_symlink()
-            pointer.symlink_to(new_engine.name)
-            pointer.replace(ENGINE_CURRENT)
+            replace_symlink(ENGINE_CURRENT, new_engine.name)
             engine_switched = True
         command(["systemctl", "daemon-reload"])
         command(["systemctl", "enable", *MAINTENANCE_UNITS, *sockets])
@@ -762,54 +875,75 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
                 "Agent must use the new release directory"
             )
         gateway.clear_ticket(ticket)
+        ticket_held = False
         assert not gateway.ticket()
         with store.db() as db:
             require_paused(db)
-    except Exception:
-        command(
+    except BaseException:
+        best_effort(
             ["systemctl", "stop", "goodmorning-gateway.service", *viewers, *accounts]
         )
-        subprocess.run(
-            ["systemctl", "disable", "--now", *sockets], capture_output=True, timeout=60
-        )
+        best_effort(["systemctl", "disable", "--now", *sockets], timeout=60)
         if switched:
-            pointer = CURRENT.with_name("current-native-rollback")
-            pointer.symlink_to(old)
-            pointer.replace(CURRENT)
+            try:
+                replace_symlink(CURRENT, old)
+            except OSError as error:
+                print(f"rollback CURRENT symlink failed: {error}", file=sys.stderr)
         if engine_switched:
-            if old_engine:
-                pointer = ENGINES / "current-native-rollback"
-                pointer.symlink_to(old_engine.name)
-                pointer.replace(ENGINE_CURRENT)
-            else:
-                ENGINE_CURRENT.unlink()
-        for target in installed:
-            if (backup / target.name).exists():
-                shutil.copy2(backup / target.name, target)
-            else:
-                subprocess.run(
-                    ["systemctl", "disable", "--now", target.name],
-                    capture_output=True,
-                    timeout=30,
+            try:
+                if old_engine:
+                    replace_symlink(ENGINE_CURRENT, old_engine.name)
+                else:
+                    ENGINE_CURRENT.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"rollback ENGINE_CURRENT failed: {error}", file=sys.stderr)
+        for listen_file, backup_file, dir_created in reversed(listen_backups):
+            try:
+                if backup_file is not None and backup_file.exists():
+                    shutil.copy2(backup_file, listen_file)
+                else:
+                    listen_file.unlink(missing_ok=True)
+                    if dir_created:
+                        try:
+                            listen_file.parent.rmdir()
+                        except OSError:
+                            pass
+            except OSError as error:
+                print(
+                    f"rollback listen.conf failed ({listen_file}): {error}",
+                    file=sys.stderr,
                 )
-                target.unlink()
+        for target in installed:
+            try:
+                if (backup / target.name).exists():
+                    shutil.copy2(backup / target.name, target)
+                else:
+                    best_effort(
+                        ["systemctl", "disable", "--now", target.name], timeout=30
+                    )
+                    target.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"rollback unit failed ({target}): {error}", file=sys.stderr)
         if nginx_changed:
-            write_nginx((backup / "nginx-goodmorning.conf").read_bytes())
-            command(["nginx", "-t"])
-            command(["systemctl", "reload", "nginx"])
-        command(["systemctl", "daemon-reload"])
+            try:
+                write_nginx((backup / "nginx-goodmorning.conf").read_bytes())
+            except OSError as error:
+                print(f"rollback nginx file failed: {error}", file=sys.stderr)
+            best_effort(["nginx", "-t"])
+            best_effort(["systemctl", "reload", "nginx"])
+        best_effort(["systemctl", "daemon-reload"])
         if (
             engine_switched
             or Path("/etc/systemd/system/goodmorning-engine.service") in installed
         ):
-            command(["systemctl", "restart", "goodmorning-engine.service"])
+            best_effort(["systemctl", "restart", "goodmorning-engine.service"])
         if Path("/etc/systemd/system/goodmorning-account@.socket").exists():
-            command(["systemctl", "enable", *sockets])
-            command(["systemctl", "start", *services])
+            best_effort(["systemctl", "enable", *sockets])
+            best_effort(["systemctl", "start", *services])
         else:
             # The restored units start engines at boot again.
-            command(["systemctl", "enable", *accounts])
-            command(
+            best_effort(["systemctl", "enable", *accounts])
+            best_effort(
                 [
                     "systemctl",
                     "start",
@@ -818,8 +952,13 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
                     "goodmorning-gateway.service",
                 ]
             )
-        gateway.clear_ticket(ticket)
         raise
+    finally:
+        if ticket_held:
+            try:
+                gateway.clear_ticket(ticket)
+            except Exception as error:
+                print(f"rollback clear_ticket failed: {error}", file=sys.stderr)
     # Only after the switch, so a rollback keeps the previous release's timer.
     obsolete = [Path("/etc/systemd/system") / unit for unit in OBSOLETE_UNITS]
     if any(path.exists() for path in obsolete):

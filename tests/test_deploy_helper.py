@@ -344,6 +344,47 @@ class DeployHelperTests(unittest.TestCase):
             self.assertTrue((releases / retry_name).is_dir())
             self.assertTrue((accounts / (retry_name + "-staged.json")).is_file())
 
+    def test_validate_nginx_tests_candidate_without_touching_live_file_and_cleans_up(
+        self,
+    ):
+        import subprocess
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+            conf_d = Path(tmp) / "conf.d"
+            conf_d.mkdir()
+            live = conf_d / "goodmorning.conf"
+            live.write_bytes(b"# live config\n")
+            tested_cmds = []
+
+            def failing_nginx(args, **kwargs):
+                tested_cmds.append(args)
+                raise subprocess.CalledProcessError(1, args, stderr="syntax error")
+
+            with (
+                patch.object(helper, "NGINX", live),
+                patch.object(helper, "command", side_effect=failing_nginx),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                helper.validate_nginx(b"# broken candidate\n")
+            self.assertEqual(live.read_bytes(), b"# live config\n")
+            self.assertEqual(tested_cmds[0][:3], ["nginx", "-t", "-c"])
+
+            # replace_symlink cleans up unique temp symlink on failure and swaps cleanly on success.
+            link = Path(tmp) / "current"
+            target1 = Path(tmp) / "rel1"
+            target2 = Path(tmp) / "rel2"
+            target1.mkdir()
+            target2.mkdir()
+            helper.replace_symlink(link, target1)
+            self.assertEqual(link.resolve(), target1.resolve())
+            helper.replace_symlink(link, target2)
+            self.assertEqual(link.resolve(), target2.resolve())
+            self.assertEqual(
+                [p.name for p in Path(tmp).iterdir() if p.name.startswith(".current.")],
+                [],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

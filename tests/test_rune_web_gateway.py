@@ -1789,6 +1789,138 @@ function runHarness(opts = {}) {
         self.assertTrue(rune_app.accepts_encoding("br ; q=0.5, gzip", "br"))
         self.assertTrue(rune_app.accepts_encoding("br ; q=0, gzip", "gzip"))
 
+    def test_preferred_encodings_and_sidecar_selection_honor_q_values(self):
+        # Descending q-values: gzip;q=1.0 beats br;q=0.5 even though br is listed first in server prefs.
+        self.assertEqual(
+            rune_app.preferred_encodings("br;q=0.5, gzip;q=1.0"), ["gzip", "br"]
+        )
+        # Ties favor br.
+        self.assertEqual(
+            rune_app.preferred_encodings("gzip;q=0.8, br;q=0.8"), ["br", "gzip"]
+        )
+        # q=0 excluded even when wildcard is present.
+        self.assertEqual(rune_app.preferred_encodings("br;q=0, *;q=0.5"), ["gzip"])
+        # End-to-end read_static_asset picks .gz when gzip has higher q-value than br.
+        rune_app.clear_static_asset_cache()
+        found = rune_app.read_static_asset(
+            f"{self.bundle_hash}/gm_web_bg.wasm", "gzip;q=1.0, br;q=0.2"
+        )
+        self.assertIsNotNone(found)
+        data, _, _, enc, etag = found
+        self.assertEqual(enc, "gzip")
+        self.assertEqual(data, self.wasm_gz)
+        self.assertTrue(etag.endswith('-gzip"'))
+
+    def test_rune_app_on_the_fly_gzip_appends_gzip_etag_before_if_none_match(self):
+        self.permanent()
+        # helper.js has NO .br or .gz sidecar in _create_fake_rune_dist, so gateway compresses on the fly.
+        path = f"/rune-app/{self.bundle_hash}/snippets/rune-web-deadbeef/src/helper.js"
+        status, headers, body = self.request(path, headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        etag_gzip = headers["ETag"]
+        self.assertTrue(etag_gzip.endswith('-gzip"'), etag_gzip)
+        self.assertEqual(gzip.decompress(body), b"export const ok = true;\n")
+
+        # Conditional request with Accept-Encoding: gzip and matching -gzip ETag returns 304.
+        status_304, headers_304, body_304 = self.request(
+            path,
+            headers={"Accept-Encoding": "gzip", "If-None-Match": etag_gzip},
+        )
+        self.assertEqual((status_304, body_304), (304, b""))
+        self.assertEqual(headers_304["ETag"], etag_gzip)
+
+        # RFC 9110 §8.8.3: identity request carrying the -gzip ETag MUST NOT receive 304.
+        status_id, headers_id, body_id = self.request(
+            path, headers={"Accept-Encoding": "identity", "If-None-Match": etag_gzip}
+        )
+        self.assertEqual(status_id, 200)
+        self.assertIsNone(headers_id.get("Content-Encoding"))
+        self.assertFalse(headers_id["ETag"].endswith('-gzip"'))
+        self.assertEqual(body_id, b"export const ok = true;\n")
+
+    def test_precache_urls_omits_unstaged_lora_italic_font(self):
+        asset_urls = {
+            "fonts/lora-italic.woff2": f"/assets/{'a' * 64}/fonts/lora-italic.woff2",
+            "fonts/ebgaramond-regular.woff2": f"/assets/{'b' * 64}/fonts/ebgaramond-regular.woff2",
+            "icons/app-32.png": f"/assets/{'c' * 64}/icons/app-32.png",
+        }
+        web_assets = rune_app._build_web_asset_urls(self.dist_root, asset_urls)
+        precache = rune_app._build_precache_urls(self.dist_root, web_assets, asset_urls)
+        self.assertFalse(
+            any("lora-italic" in url for url in precache),
+            f"Unstaged lora-italic must not be precached: {precache}",
+        )
+
+    def test_build_web_app_modulepreload_dts_exclusion_and_one_gen_retention(self):
+        import importlib.util
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "scripts"
+            / "build_web_app.py"
+        )
+        spec = importlib.util.spec_from_file_location("build_web_app_r3", script)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+            root = Path(tmp)
+            # 1. Dead .d.ts files excluded from bundle and hash computation.
+            bdir = root / "raw"
+            snip = bdir / "snippets" / "pkg-abc" / "src"
+            snip.mkdir(parents=True)
+            (bdir / "gm_web.js").write_text(
+                "import { foo } from './snippets/pkg-abc/src/bridge.js';\nexport default function() {}\n",
+                encoding="utf-8",
+            )
+            (snip / "bridge.js").write_text("export const foo = 1;\n", encoding="utf-8")
+            h_clean = mod.compute_directory_hash(bdir)
+            (bdir / "gm_web.d.ts").write_text(
+                "export type X = number;\n", encoding="utf-8"
+            )
+            (bdir / "gm_web_bg.wasm.d.ts").write_text(
+                "export const m: any;\n", encoding="utf-8"
+            )
+            self.assertEqual(mod.compute_directory_hash(bdir), h_clean)
+            removed = mod.prune_dead_dts_files(bdir)
+            self.assertEqual(sorted(removed), ["gm_web.d.ts", "gm_web_bg.wasm.d.ts"])
+            self.assertFalse((bdir / "gm_web.d.ts").exists())
+
+            # 2. Static snippet imports parsed and emitted as modulepreload tags.
+            imports = mod.extract_static_snippet_imports(
+                (bdir / "gm_web.js").read_text(encoding="utf-8"), bdir
+            )
+            self.assertEqual(imports, ["snippets/pkg-abc/src/bridge.js"])
+            html_in = f'<head><link rel="modulepreload" href="/rune-app/{h_clean}/gm_web.js" /></head>'
+            html_out = mod.inject_snippet_modulepreloads(html_in, h_clean, imports)
+            self.assertIn(
+                f'<link rel="modulepreload" href="/rune-app/{h_clean}/snippets/pkg-abc/src/bridge.js" />',
+                html_out,
+            )
+
+            # 3. Publish retains at most 1 prior <bundle_hash>/ across 3 builds without recursing.
+            out_dir = root / "app"
+            for h in ("1111111111111111", "2222222222222222", "3333333333333333"):
+                stage = root / f".app.next-{h}"
+                (stage / h).mkdir(parents=True)
+                (stage / h / "gm_web.js").write_text(f"// {h}\n", encoding="utf-8")
+                (stage / "index.html").write_text("<!doctype html>", encoding="utf-8")
+                (stage / "manifest.json").write_text(
+                    json.dumps({"bundle_hash": h}), encoding="utf-8"
+                )
+                mod.publish_staged_dir(stage, out_dir, h)
+                self.assertFalse(stage.exists())
+            hash_dirs = sorted(
+                p.name
+                for p in out_dir.iterdir()
+                if p.is_dir() and mod.BUNDLE_HASH_RE.fullmatch(p.name)
+            )
+            self.assertEqual(hash_dirs, ["2222222222222222", "3333333333333333"])
+            self.assertFalse((out_dir / "1111111111111111").exists())
+
     def test_node_web_caching_suite_passes(self):
         import shutil
         import subprocess

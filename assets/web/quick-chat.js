@@ -514,6 +514,7 @@
     goodmorningSettings.remember(request);
     showMessages(shownMessages); scrollToLatest();
     let result;
+    let dispatching = false;
     try {
       for (const entry of selectedFiles) {
         if (!entry.uploaded) {
@@ -524,6 +525,7 @@
       }
       const body = {...(first ? {id: current, mode: 'secretary', text} : {id: request, text}), page: goodmorningSettings.page};
       if (selectedFiles.length) body.attachments = selectedFiles.map(entry => entry.id);
+      dispatching = true;
       result = await api(first ? '/api/chats' : `/api/chats/${current}/messages`, body);
       if (version !== revision) return;
       chat = current;
@@ -539,7 +541,7 @@
       pendingMessages = pendingMessages.filter(item => item !== pending);
       showMessages(shownMessages);
       errorBox.textContent = error.status === 429 ? t(error.message) : error.message;
-      if (error.uncertain) { chat = current; state = 'uncertain'; remember(null, null); }
+      if (dispatching && error.uncertain) { chat = current; state = 'uncertain'; remember(null, null); }
     } finally {
       if (version === revision) {
         sending = false; showStatus();

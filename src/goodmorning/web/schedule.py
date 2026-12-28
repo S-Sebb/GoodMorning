@@ -54,39 +54,23 @@ def schedule_query(query):
     return "day", int(value)
 
 
-def saved_day(runtime, zone, now, offset):
-    if type(offset) is not int or not -DAY_RANGE <= offset <= DAY_RANGE:
-        raise ValueError("Schedule outside the seven-week window")
-    today = date.fromisoformat(briefing_day(zone, now))
-    target = today + timedelta(days=offset)
-    week = (
-        target
-        - timedelta(days=target.weekday())
-        - (today - timedelta(days=today.weekday()))
-    ).days // 7
-    data = saved_week(runtime, zone, now, week)
-    return {
-        **data,
-        "offset": offset,
-        "week": week,
-        "days": [data["days"][target.weekday()]],
-    }
+_UNSET = object()
 
 
-def saved_week(runtime, zone, now, offset):
-    if type(offset) is not int or not -3 <= offset <= 3:
-        raise ValueError("Schedule outside the seven-week window")
-    local = now.astimezone(ZoneInfo(zone))
-    today = date.fromisoformat(briefing_day(zone, now))
-    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=offset)
+def _saved_range(
+    runtime, zone, now, range_start, num_days, *, today, holiday_countries=_UNSET
+):
+    tz = ZoneInfo(zone)
+    local = now.astimezone(tz)
+    range_end = range_start + timedelta(days=num_days)
     days = [
         {
-            "date": (monday + timedelta(days=i)).isoformat(),
+            "date": (range_start + timedelta(days=i)).isoformat(),
             "events": [],
             "tasks": [],
             "plan_error": False,
         }
-        for i in range(7)
+        for i in range(num_days)
     ]
     warnings = []
     converted = set()
@@ -99,8 +83,8 @@ def saved_week(runtime, zone, now, offset):
             store = CalendarStore(str(calendar), readonly=True)
             try:
                 store.con.execute("BEGIN")
-                start = datetime.combine(monday, time(), local.tzinfo)
-                end = datetime.combine(monday + timedelta(days=7), time(), local.tzinfo)
+                start = datetime.combine(range_start, time(), local.tzinfo)
+                end = datetime.combine(range_end, time(), local.tzinfo)
                 events = [
                     worded(event, "event")
                     for event in safe_value(
@@ -160,8 +144,8 @@ def saved_week(runtime, zone, now, offset):
                     for draft in safe_value(
                         confirmed_drafts(
                             store,
-                            monday.isoformat(),
-                            (monday + timedelta(days=7)).isoformat(),
+                            range_start.isoformat(),
+                            range_end.isoformat(),
                             converted,
                         )
                     )
@@ -209,16 +193,19 @@ def saved_week(runtime, zone, now, offset):
             if inbox:
                 inbox.close()
     try:
-        codes = public_holidays.regions(
+        raw_holidays = (
             profile_fields(runtime).get("holiday_countries")
+            if holiday_countries is _UNSET
+            else holiday_countries
         )
+        codes = public_holidays.regions(raw_holidays)
     except ValueError:
         codes = []
         warnings.append(
             "Your public holiday choice could not be read, so no holidays are shown."
         )
     listed = public_holidays.days(
-        codes, days[0]["date"], (monday + timedelta(days=7)).isoformat(), ui.current()
+        codes, days[0]["date"], range_end.isoformat(), ui.current()
     )
     for day in days:
         day["holidays"] = [
@@ -234,8 +221,6 @@ def saved_week(runtime, zone, now, offset):
         unlisted.setdefault(year, []).append(public_holidays.choice(code, ui.current()))
     return {
         "today": today.isoformat(),
-        "start": monday.isoformat(),
-        "offset": offset,
         "timezone": zone,
         "days": days,
         "warnings": warnings,
@@ -243,6 +228,43 @@ def saved_week(runtime, zone, now, offset):
         "unlisted_holidays": [
             [year, ", ".join(names)] for year, names in sorted(unlisted.items())
         ],
+    }
+
+
+def saved_day(runtime, zone, now, offset, *, holiday_countries=_UNSET):
+    if type(offset) is not int or not -DAY_RANGE <= offset <= DAY_RANGE:
+        raise ValueError("Schedule outside the seven-week window")
+    today = date.fromisoformat(briefing_day(zone, now))
+    target = today + timedelta(days=offset)
+    week = (
+        target
+        - timedelta(days=target.weekday())
+        - (today - timedelta(days=today.weekday()))
+    ).days // 7
+    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=week)
+    data = _saved_range(
+        runtime, zone, now, target, 1, today=today, holiday_countries=holiday_countries
+    )
+    return {
+        **data,
+        "start": monday.isoformat(),
+        "offset": offset,
+        "week": week,
+    }
+
+
+def saved_week(runtime, zone, now, offset, *, holiday_countries=_UNSET):
+    if type(offset) is not int or not -3 <= offset <= 3:
+        raise ValueError("Schedule outside the seven-week window")
+    today = date.fromisoformat(briefing_day(zone, now))
+    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=offset)
+    data = _saved_range(
+        runtime, zone, now, monday, 7, today=today, holiday_countries=holiday_countries
+    )
+    return {
+        **data,
+        "start": monday.isoformat(),
+        "offset": offset,
     }
 
 
@@ -1420,11 +1442,16 @@ def day_view(data, checked, now):
 
 def compact(app):
     """Seven days from today for the Android widgets: plain fields, no markup."""
-    zone = app.profile().get("timezone")
+    profile = app.profile()
+    zone = profile.get("timezone")
     if not zone:
         raise ValueError("Initialize your profile timezone first")
     now = app.now() if app.now else datetime.now(UTC)
-    weeks = [saved_week(app.runtime, zone, now, offset) for offset in (0, 1)]
+    holidays = profile.get("holiday_countries")
+    weeks = [
+        saved_week(app.runtime, zone, now, offset, holiday_countries=holidays)
+        for offset in (0, 1)
+    ]
     today = weeks[0]["today"]
     days = [day for week in weeks for day in week["days"] if day["date"] >= today][:7]
     result = []
@@ -1583,11 +1610,18 @@ def upcoming(app, hours=3):
 
 
 def snapshot(app, offset, mode="week"):
-    zone = app.profile().get("timezone")
+    profile = app.profile()
+    zone = profile.get("timezone")
     if not zone:
         raise ValueError("Initialize your profile timezone first")
     now = app.now() if app.now else datetime.now(UTC)
-    data = (saved_day if mode == "day" else saved_week)(app.runtime, zone, now, offset)
+    data = (saved_day if mode == "day" else saved_week)(
+        app.runtime,
+        zone,
+        now,
+        offset,
+        holiday_countries=profile.get("holiday_countries"),
+    )
     parser = ui.InterfaceHTML()
     checked = now.astimezone(ZoneInfo(zone)).strftime("%H:%M")
     markup, states = (

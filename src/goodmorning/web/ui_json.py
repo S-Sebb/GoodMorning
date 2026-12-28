@@ -39,7 +39,6 @@ from goodmorning.records import memory as memories
 from goodmorning.runtime_files import (
     calendar_config,
     normalize_secretary_name,
-    profile_fields,
 )
 from goodmorning.setup_flow import GENDERS
 from goodmorning.stocks import INDICES
@@ -1276,17 +1275,22 @@ def preview_json(app, identifier, after=-1):
     return result
 
 
-def _week_days(app, selected_date, kind):
-    today = app.today()
+def _week_days(app, selected_date, kind, *, valid_dates=None, today=None):
+    if kind not in KINDS:
+        raise ValueError("Edition outside the seven-day window")
+    if valid_dates is None:
+        valid_dates = app.dates()
+    if today is None:
+        today = valid_dates[0] if valid_dates else app.today()
     days = []
-    for day in reversed(app.dates()):
+    for day in reversed(valid_dates):
         days.append(
             {
                 "date": day,
                 "label": ui.day_text(day),
                 "is_today": day == today,
                 "selected": day == selected_date,
-                "ready": app.source(day, kind).is_file(),
+                "ready": native.source_path(app.runtime, day, kind).is_file(),
                 "href": f"/{kind}" if day == today else f"/d/{day}/{kind}",
             }
         )
@@ -1295,8 +1299,16 @@ def _week_days(app, selected_date, kind):
 
 def edition_json(app, date, kind):
     """Structured JSON version of GET /api/edition/<date>/<kind>."""
-    source = app.source(date, kind)
-    today = app.today()
+    profile = app.profile()
+    zone = profile.get("timezone")
+    if not zone:
+        raise ValueError("Initialize your profile timezone first")
+    today = briefing_day(zone, app.now() if app.now else None)
+    today_date = Date.fromisoformat(today)
+    valid_dates = [(today_date - timedelta(days=i)).isoformat() for i in range(7)]
+    if date not in valid_dates or kind not in KINDS:
+        raise ValueError("Edition outside the seven-day window")
+    source = native.source_path(app.runtime, date, kind)
     current_job = app.jobs.get(date + "." + kind)
     job_id = current_job["id"] if current_job else None
     job_status = app.status(job_id) if job_id else None
@@ -1310,7 +1322,7 @@ def edition_json(app, date, kind):
     if confirmed:
         document = native.parse(source.read_text(encoding="utf-8"))
         doc_payload = briefing_document_json(app, document, date, kind)
-        prepared_dt = datetime.fromtimestamp(source.stat().st_mtime, ZoneInfo(app.zone))
+        prepared_dt = datetime.fromtimestamp(source.stat().st_mtime, ZoneInfo(zone))
         prepared_at = prepared_dt.isoformat(timespec="seconds")
         prepared_time = f"{prepared_dt:%H:%M}"
     state = "ready" if confirmed else (job_status["state"] if job_status else "missing")
@@ -1320,7 +1332,7 @@ def edition_json(app, date, kind):
         "date": date,
         "kind": kind,
         "today": today,
-        "timezone": app.zone,
+        "timezone": zone,
         "job": job_id,
         "regeneration_request": current_job.get("regeneration_request")
         if current_job
@@ -1332,7 +1344,7 @@ def edition_json(app, date, kind):
         "can_regenerate": date == today and bool(app.chamber) and app.preflight,
         "prepared_at": prepared_at,
         "prepared_time": prepared_time,
-        "week_days": _week_days(app, date, kind),
+        "week_days": _week_days(app, date, kind, valid_dates=valid_dates, today=today),
         "status": job_status,
         "checkin": checkin,
         "document": doc_payload,
@@ -1439,8 +1451,10 @@ def _schedule_range_label(first, last):
     return f"{start_str}–{end_str}"
 
 
-def _schedule_event_json(event, day_iso, zone, now, day_items):
-    tz = ZoneInfo(zone)
+def _schedule_event_json(
+    event, day_iso, zone, now, day_items, *, tz=None, local=None, today_iso=None
+):
+    tz = tz or ZoneInfo(zone)
     if event.get("draft"):
         return (
             "",
@@ -1466,7 +1480,7 @@ def _schedule_event_json(event, day_iso, zone, now, day_items):
             },
         )
     begins, ends = (point.astimezone(tz) for point in endpoints(event, tz))
-    local = now.astimezone(tz)
+    local = local or now.astimezone(tz)
     all_day = bool(event["all_day"])
     continues = (not all_day) and begins.date().isoformat() != day_iso
     if all_day:
@@ -1497,9 +1511,10 @@ def _schedule_event_json(event, day_iso, zone, now, day_items):
                 time=end,
             )
         )
+        today_str = today_iso if today_iso is not None else briefing_day(zone, now)
         state = (
             ""
-            if day_iso not in (local.date().isoformat(), briefing_day(zone, now))
+            if day_iso not in (local.date().isoformat(), today_str)
             else "past"
             if span[1] <= now
             else "now"
@@ -1604,7 +1619,8 @@ def _schedule_task_json(task, day_iso):
 
 def schedule_json(app, offset, mode="week"):
     """Structured JSON version of GET /api/schedule (Week & Day views)."""
-    zone = app.profile().get("timezone")
+    profile = app.profile()
+    zone = profile.get("timezone")
     if not zone:
         return {
             "schema_version": SCHEMA_VERSION,
@@ -1627,14 +1643,19 @@ def schedule_json(app, offset, mode="week"):
         }
     now = app.now() if app.now else datetime.now(UTC)
     data = (schedule_web.saved_day if mode == "day" else schedule_web.saved_week)(
-        app.runtime, zone, now, offset
+        app.runtime,
+        zone,
+        now,
+        offset,
+        holiday_countries=profile.get("holiday_countries"),
     )
-    checked = now.astimezone(ZoneInfo(zone)).strftime("%H:%M")
+    tz = ZoneInfo(zone)
+    local = now.astimezone(tz)
+    checked = local.strftime("%H:%M")
     days_out = []
     states_for_rev = []
     for day in data["days"]:
         day_iso = day["date"]
-        tz = ZoneInfo(zone)
         # Precompute spans for overlap detection.
         spans = []
         for ev in day["events"]:
@@ -1656,7 +1677,17 @@ def schedule_json(app, offset, mode="week"):
                     }
                 )
         event_pairs = [
-            _schedule_event_json(ev, day_iso, zone, now, spans) for ev in day["events"]
+            _schedule_event_json(
+                ev,
+                day_iso,
+                zone,
+                now,
+                spans,
+                tz=tz,
+                local=local,
+                today_iso=data["today"],
+            )
+            for ev in day["events"]
         ]
         if mode == "day":
             event_pairs.sort(key=lambda pair: pair[0])
@@ -1847,7 +1878,8 @@ def _serialize_letter(letter, number, today, signature):
 
 def letters_json(app, week=None):
     """Structured JSON for GET /api/letters and GET /api/letters/<week>."""
-    zone = app.profile().get("timezone")
+    profile = app.profile()
+    zone = profile.get("timezone")
     now = app.now() if app.now else datetime.now(UTC)
     today = briefing_day(zone or "UTC", now)
     theme = clock_theme(zone, now)["theme"]
@@ -1860,9 +1892,7 @@ def letters_json(app, week=None):
     if selected and selected not in saved:
         raise ValueError("No letter for that week")
     avatar = app.avatar_sources().get(app.avatar()) or {}
-    sec_name = normalize_secretary_name(
-        profile_fields(app.runtime).get("secretary_name", "")
-    )
+    sec_name = normalize_secretary_name(profile.get("secretary_name", ""))
     signature = {
         "name": sec_name,
         "portrait": avatar.get("profile") or avatar.get(avatar_variant(theme)) or "",
@@ -2030,7 +2060,7 @@ def _extras_json(runtime, fields):
 
 def about_me_json(app):
     """Structured JSON for GET /api/about-me matching POST /api/about-me contracts."""
-    fields = profile_fields(app.runtime)
+    fields = app.profile()
     ready = (app.runtime / "profile.md").is_file()
     zone = fields.get("timezone")
     now = app.now() if app.now else datetime.now(UTC)
@@ -2381,7 +2411,12 @@ def bootstrap_json(app, page=None):
     zone = profile.get("timezone")
     now = app.now() if app.now else None
     clock = clock_theme(zone, now)
-    today = app.today() if zone else None
+    today = briefing_day(zone, now) if zone else None
+    valid_dates = (
+        [(Date.fromisoformat(today) - timedelta(days=i)).isoformat() for i in range(7)]
+        if today
+        else []
+    )
     model_id = site_models.current()
     schemes = site_colors.current()
     appearance_options = {
@@ -2396,8 +2431,9 @@ def bootstrap_json(app, page=None):
 
     editions_state = {}
     if today:
+        tz = ZoneInfo(zone)
         for kind in KINDS:
-            source = app.source(today, kind)
+            source = native.source_path(app.runtime, today, kind)
             with app.lock:
                 raw_job = app.jobs.get(today + "." + kind)
                 job = dict(raw_job) if raw_job else None
@@ -2409,9 +2445,7 @@ def bootstrap_json(app, page=None):
             )
             prepared_time = None
             if confirmed:
-                prepared_dt = datetime.fromtimestamp(
-                    source.stat().st_mtime, ZoneInfo(zone)
-                )
+                prepared_dt = datetime.fromtimestamp(source.stat().st_mtime, tz)
                 prepared_time = f"{prepared_dt:%H:%M}"
             editions_state[kind] = {
                 "date": today,
@@ -2433,7 +2467,11 @@ def bootstrap_json(app, page=None):
         page_context = {
             "kind": page,
             "edition": editions_state.get(page),
-            "week_days": _week_days(app, today, page) if today else [],
+            "week_days": _week_days(
+                app, today, page, valid_dates=valid_dates, today=today
+            )
+            if today
+            else [],
         }
     elif page == "schedule":
         page_context = {"ready": bool(zone), "today": today, "default_mode": "week"}

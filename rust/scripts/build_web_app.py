@@ -18,14 +18,19 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import gzip
 import hashlib
 import io
 import json
 import os
+import posixpath
+import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +42,10 @@ COMPRESSIBLE_SUFFIXES = {".wasm", ".js", ".css", ".ttf"}
 STAGED_WEB_FONTS = ("ebgaramond-regular.woff2",)
 RUNE_INTER_FONTS = ("Inter-Regular.ttf", "Inter-Medium.ttf", "Inter-SemiBold.ttf")
 WEB_APNG_SIZE = (384, 384)
+BUNDLE_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
+_STATIC_SNIPPET_IMPORT_RE = re.compile(
+    r"""(?:^|[\r\n;])\s*import\s+(?:[^'"]*\s+from\s+)?['"](\./snippets/[A-Za-z0-9_./-]+\.js)['"]"""
+)
 WASM_OPT_FEATURE_FLAGS = [
     "--enable-bulk-memory",
     "--enable-nontrapping-float-to-int",
@@ -382,15 +391,193 @@ def generate_scaled_web_apngs(
     return media_paths, sizes
 
 
+def prune_dead_dts_files(bundle_dir: Path) -> list[str]:
+    """Removes TypeScript `.d.ts` declaration files emitted by wasm-bindgen (unused at runtime)."""
+    removed: list[str] = []
+    for path in sorted(bundle_dir.rglob("*.d.ts")):
+        if path.is_file() or path.is_symlink():
+            removed.append(path.relative_to(bundle_dir).as_posix())
+            path.unlink()
+    return removed
+
+
+def extract_static_snippet_imports(gm_web_js_text: str, bundle_dir: Path) -> list[str]:
+    """Parses static `./snippets/...js` ES imports from `gm_web.js` that exist inside `bundle_dir`."""
+    found: list[str] = []
+    seen: set[str] = set()
+    root = bundle_dir.resolve()
+    for match in _STATIC_SNIPPET_IMPORT_RE.finditer(gm_web_js_text):
+        normalized = posixpath.normpath(match.group(1)).lstrip("./")
+        if (
+            not normalized.startswith("snippets/")
+            or ".." in normalized.split("/")
+            or normalized in seen
+        ):
+            continue
+        candidate = bundle_dir / normalized
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        try:
+            candidate.resolve().relative_to(root)
+        except ValueError:
+            continue
+        seen.add(normalized)
+        found.append(normalized)
+    return found
+
+
+def inject_snippet_modulepreloads(
+    rendered_html: str, bundle_hash: str, snippet_imports: list[str]
+) -> str:
+    """Emits `<link rel="modulepreload">` tags for static snippet imports to avoid a critical-path RTT."""
+    tags = []
+    for rel in snippet_imports:
+        href = f"/rune-app/{bundle_hash}/{rel}"
+        if href in rendered_html:
+            continue
+        tags.append(f'  <link rel="modulepreload" href="{href}" />')
+    if not tags:
+        return rendered_html
+    block = "\n".join(tags)
+    anchor = f'<link rel="modulepreload" href="/rune-app/{bundle_hash}/gm_web.js" />'
+    if anchor in rendered_html:
+        return rendered_html.replace(anchor, f"{anchor}\n{block}", 1)
+    if "</head>" in rendered_html:
+        return rendered_html.replace("</head>", f"{block}\n</head>", 1)
+    return rendered_html + "\n" + block
+
+
 def compute_directory_hash(bundle_dir: Path) -> str:
     hasher = hashlib.sha256()
-    for path in sorted(p for p in bundle_dir.rglob("*") if p.is_file()):
+    for path in sorted(
+        p for p in bundle_dir.rglob("*") if p.is_file() and not p.name.endswith(".d.ts")
+    ):
         rel = path.relative_to(bundle_dir).as_posix()
         hasher.update(rel.encode("utf-8"))
         hasher.update(b"\0")
         hasher.update(path.read_bytes())
         hasher.update(b"\0")
     return hasher.hexdigest()[:16]
+
+
+def _copy_dir_no_symlinks(src: Path, dst: Path) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src, followlinks=False):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src)
+        dirs[:] = [d for d in dirs if not (root_path / d).is_symlink()]
+        target_root = dst / rel_root
+        target_root.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            src_file = root_path / name
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            shutil.copy2(src_file, target_root / name)
+
+
+def retain_prior_bundle_dir(
+    out_dir: Path, stage_tmp: Path, current_bundle_hash: str
+) -> str | None:
+    """Retains at most ONE prior `<bundle_hash>/` directory from `out_dir` inside `stage_tmp`
+    so open tabs lazily fetching old chunks don't 404 mid-deploy (never recursing across builds)."""
+    if not out_dir.is_dir() or out_dir.is_symlink():
+        return None
+    manifest_path = out_dir / "manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return None
+    try:
+        prev_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(prev_manifest, dict):
+        return None
+    candidate = prev_manifest.get("bundle_hash")
+    if candidate == current_bundle_hash:
+        candidate = prev_manifest.get("previous_bundle_hash")
+    if (
+        not isinstance(candidate, str)
+        or not BUNDLE_HASH_RE.fullmatch(candidate)
+        or candidate == current_bundle_hash
+    ):
+        return None
+    prev_dir = out_dir / candidate
+    if not prev_dir.is_dir() or prev_dir.is_symlink():
+        return None
+    target_dir = stage_tmp / candidate
+    if target_dir.exists():
+        return None
+    _copy_dir_no_symlinks(prev_dir, target_dir)
+    return candidate
+
+
+def _atomic_exchange_dirs(src: Path, dst: Path) -> bool:
+    """Atomically exchanges two existing directories on Linux via `renameat2(RENAME_EXCHANGE)`."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameat2 = getattr(libc, "renameat2", None)
+        if renameat2 is None:
+            return False
+        renameat2.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        renameat2.restype = ctypes.c_int
+        at_fdcwd = -100
+        rename_exchange = 2
+        return (
+            renameat2(
+                at_fdcwd,
+                os.fsencode(src),
+                at_fdcwd,
+                os.fsencode(dst),
+                rename_exchange,
+            )
+            == 0
+        )
+    except OSError:
+        return False
+
+
+def publish_staged_dir(stage_tmp: Path, out_dir: Path, bundle_hash: str) -> str | None:
+    """Publishes `stage_tmp` to `out_dir` cleanly with at most 1 prior `<bundle_hash>/` retained."""
+    retained = retain_prior_bundle_dir(out_dir, stage_tmp, bundle_hash)
+    if retained is not None:
+        manifest_file = stage_tmp / "manifest.json"
+        if manifest_file.is_file():
+            try:
+                manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                if isinstance(manifest, dict):
+                    manifest["previous_bundle_hash"] = retained
+                    manifest_file.write_text(
+                        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
+            except (OSError, ValueError):
+                pass
+    if not out_dir.exists():
+        stage_tmp.rename(out_dir)
+        return retained
+    if _atomic_exchange_dirs(stage_tmp, out_dir):
+        shutil.rmtree(stage_tmp, ignore_errors=True)
+        return retained
+    backup_dir = out_dir.with_name(
+        f".{out_dir.name}.bak-{os.getpid()}-{secrets.token_hex(4)}"
+    )
+    out_dir.rename(backup_dir)
+    try:
+        stage_tmp.rename(out_dir)
+    except BaseException:
+        if backup_dir.exists() and not out_dir.exists():
+            backup_dir.rename(out_dir)
+        raise
+    finally:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    return retained
 
 
 def check_no_jspi_or_wgsl() -> None:
@@ -483,185 +670,189 @@ def main() -> int:
         print(f"ERROR: compiled wasm not found at {wasm_path}", file=sys.stderr)
         return 1
 
-    stage_tmp = out_dir.parent / f".{out_dir.name}.next"
-    if stage_tmp.exists():
-        shutil.rmtree(stage_tmp)
-    raw_bundle = stage_tmp / "_bundle"
-    raw_bundle.mkdir(parents=True, exist_ok=True)
-
-    run(
-        [
-            "wasm-bindgen",
-            "--target",
-            "web",
-            "--out-dir",
-            str(raw_bundle),
-            str(wasm_path),
-        ]
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    stage_tmp = Path(
+        tempfile.mkdtemp(
+            prefix=f".{out_dir.name}.next-{os.getpid()}-", dir=out_dir.parent
+        )
     )
+    try:
+        raw_bundle = stage_tmp / "_bundle"
+        raw_bundle.mkdir(parents=True, exist_ok=True)
 
-    # Guard strictly against WebAssembly.Suspending (JSPI) in all generated JS glue.
-    for js_file in raw_bundle.rglob("*.js"):
-        if "Suspending" in js_file.read_text(encoding="utf-8", errors="replace"):
-            print(
-                f"ERROR: WebAssembly.Suspending (JSPI) detected in {js_file}",
-                file=sys.stderr,
-            )
-            shutil.rmtree(stage_tmp, ignore_errors=True)
-            return 1
+        run(
+            [
+                "wasm-bindgen",
+                "--target",
+                "web",
+                "--out-dir",
+                str(raw_bundle),
+                str(wasm_path),
+            ]
+        )
 
-    wasm_opt_info: dict[str, object]
-    wasm_bg = raw_bundle / "gm_web_bg.wasm"
-    wasm_opt_bin = find_wasm_opt()
-    if args.no_wasm_opt:
-        wasm_opt_info = {"applied": False, "reason": "disabled"}
-    else:
-        if wasm_opt_bin is None:
-            wasm_opt_info = {"applied": False, "reason": "not_found"}
+        # Exclude dead TypeScript declaration files from bundle contents and hash computation.
+        prune_dead_dts_files(raw_bundle)
+
+        # Guard strictly against WebAssembly.Suspending (JSPI) in all generated JS glue.
+        for js_file in raw_bundle.rglob("*.js"):
+            if "Suspending" in js_file.read_text(encoding="utf-8", errors="replace"):
+                print(
+                    f"ERROR: WebAssembly.Suspending (JSPI) detected in {js_file}",
+                    file=sys.stderr,
+                )
+                return 1
+
+        wasm_opt_info: dict[str, object]
+        wasm_bg = raw_bundle / "gm_web_bg.wasm"
+        wasm_opt_bin = find_wasm_opt()
+        if args.no_wasm_opt:
+            wasm_opt_info = {"applied": False, "reason": "disabled"}
         else:
-            wasm_opt_flags = WASM_OPT_PROFILES[args.wasm_opt_level]
-            before_raw, after_raw = optimize_wasm(wasm_bg, wasm_opt_bin, wasm_opt_flags)
-            wasm_opt_info = {
-                "applied": True,
-                "level": args.wasm_opt_level,
-                "flags": wasm_opt_flags,
-                "raw_before": before_raw,
-                "raw_after": after_raw,
-                "raw_saved": before_raw - after_raw,
-            }
+            if wasm_opt_bin is None:
+                wasm_opt_info = {"applied": False, "reason": "not_found"}
+            else:
+                wasm_opt_flags = WASM_OPT_PROFILES[args.wasm_opt_level]
+                before_raw, after_raw = optimize_wasm(
+                    wasm_bg, wasm_opt_bin, wasm_opt_flags
+                )
+                wasm_opt_info = {
+                    "applied": True,
+                    "level": args.wasm_opt_level,
+                    "flags": wasm_opt_flags,
+                    "raw_before": before_raw,
+                    "raw_after": after_raw,
+                    "raw_saved": before_raw - after_raw,
+                }
 
-    simd128_detected = detect_wasm_simd128(wasm_bg, wasm_opt_bin)
-    if not args.skip_build and simd128_detected is False:
-        shutil.rmtree(stage_tmp, ignore_errors=True)
-        raise RuntimeError(
-            f"Expected WASM SIMD128 instructions in {wasm_bg}, but none were detected"
-        )
+        simd128_detected = detect_wasm_simd128(wasm_bg, wasm_opt_bin)
+        if not args.skip_build and simd128_detected is False:
+            raise RuntimeError(
+                f"Expected WASM SIMD128 instructions in {wasm_bg}, but none were detected"
+            )
 
-    shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
-    shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
-    inter_font_metrics = stage_rune_inter_fonts(raw_bundle)
+        shutil.copy2(WEB_SRC_DIR / "gm_web_bridge.js", raw_bundle / "gm_web_bridge.js")
+        shutil.copy2(WEB_SRC_DIR / "gm_web_shell.css", raw_bundle / "gm_web_shell.css")
+        inter_font_metrics = stage_rune_inter_fonts(raw_bundle)
 
-    # Content-address deploy-variant bundle files (WASM, JS, bridge, CSS, wasm-bindgen
-    # `snippets/...`, and Rune's relative-fetched `Inter-*.ttf` faces) under `<bundle_hash>/`,
-    # while deploy-invariant shared fonts and scaled 384x384 APNGs live under per-file
-    # `shared/<sha16>/...` so unchanged assets stay cached across version updates.
-    bundle_hash = compute_directory_hash(raw_bundle)
-    bundle_dir = stage_tmp / bundle_hash
-    raw_bundle.rename(bundle_dir)
+        # Content-address deploy-variant bundle files (WASM, JS, bridge, CSS, wasm-bindgen
+        # `snippets/...`, and Rune's relative-fetched `Inter-*.ttf` faces) under `<bundle_hash>/`,
+        # while deploy-invariant shared fonts and scaled 384x384 APNGs live under per-file
+        # `shared/<sha16>/...` so unchanged assets stay cached across version updates.
+        bundle_hash = compute_directory_hash(raw_bundle)
+        bundle_dir = stage_tmp / bundle_hash
+        raw_bundle.rename(bundle_dir)
 
-    shared_root = stage_tmp / "shared"
-    media_paths, media_metrics = generate_scaled_web_apngs(shared_root)
-    font_paths, font_metrics = stage_web_fonts(shared_root)
-    shared_entries: dict[str, str] = {}
-    shared_entries.update(media_paths)
-    shared_entries.update(font_paths)
+        shared_root = stage_tmp / "shared"
+        media_paths, media_metrics = generate_scaled_web_apngs(shared_root)
+        font_paths, font_metrics = stage_web_fonts(shared_root)
+        shared_entries: dict[str, str] = {}
+        shared_entries.update(media_paths)
+        shared_entries.update(font_paths)
 
-    # Emit build-time precompressed `.br` and `.gz` sidecars for compressible assets
-    # (`.wasm`, `.js`, `.css`, `.ttf`; never `.woff2` or `.png`).
-    asset_metrics: dict[str, dict[str, int | None]] = {}
-    sidecar_count = 0
-    for asset_file in sorted(p for p in bundle_dir.rglob("*") if p.is_file()):
-        if asset_file.suffix.lower() not in COMPRESSIBLE_SUFFIXES:
-            continue
-        metrics = write_sidecars_and_measure(asset_file)
-        rel = asset_file.relative_to(bundle_dir).as_posix()
-        if rel in (
-            "gm_web_bg.wasm",
-            "gm_web.js",
-            "gm_web_bridge.js",
-            "gm_web_shell.css",
-            *RUNE_INTER_FONTS,
-        ):
-            asset_metrics[rel] = metrics
-        if asset_file.with_name(asset_file.name + ".gz").is_file():
-            sidecar_count += 1
-        if asset_file.with_name(asset_file.name + ".br").is_file():
-            sidecar_count += 1
-    if shared_root.is_dir():
-        for shared_file in sorted(p for p in shared_root.rglob("*") if p.is_file()):
-            if shared_file.suffix.lower() not in COMPRESSIBLE_SUFFIXES:
+        # Emit build-time precompressed `.br` and `.gz` sidecars for compressible assets
+        # (`.wasm`, `.js`, `.css`, `.ttf`; never `.woff2` or `.png`).
+        asset_metrics: dict[str, dict[str, int | None]] = {}
+        sidecar_count = 0
+        for asset_file in sorted(p for p in bundle_dir.rglob("*") if p.is_file()):
+            if asset_file.suffix.lower() not in COMPRESSIBLE_SUFFIXES:
                 continue
-            write_sidecars_and_measure(shared_file)
-            if shared_file.with_name(shared_file.name + ".gz").is_file():
-                sidecar_count += 1
-            if shared_file.with_name(shared_file.name + ".br").is_file():
-                sidecar_count += 1
-
-    snippet_rel_paths = (
-        sorted(
-            f"{bundle_hash}/{p.relative_to(bundle_dir).as_posix()}"
-            for p in (bundle_dir / "snippets").rglob("*.js")
-            if p.is_file()
-        )
-        if (bundle_dir / "snippets").is_dir()
-        else []
-    )
-
-    html_template = (WEB_SRC_DIR / "index.html").read_text(encoding="utf-8")
-    rendered_html = (
-        html_template.replace("__GM_BUNDLE_HASH__", bundle_hash)
-        .replace("__GM_WASM_JS__", f"{bundle_hash}/gm_web.js")
-        .replace("__GM_WASM_BIN__", f"{bundle_hash}/gm_web_bg.wasm")
-        .replace("__GM_BRIDGE_JS__", f"{bundle_hash}/gm_web_bridge.js")
-        .replace("__GM_SHELL_CSS__", f"{bundle_hash}/gm_web_shell.css")
-    )
-    (stage_tmp / "index.html").write_text(rendered_html, encoding="utf-8")
-    boot_guard_src = WEB_SRC_DIR / "boot_guard.js"
-    if boot_guard_src.is_file():
-        boot_guard_dst = stage_tmp / "boot-guard.js"
-        shutil.copy2(boot_guard_src, boot_guard_dst)
-        write_sidecars_and_measure(boot_guard_dst)
-        if boot_guard_dst.with_name(boot_guard_dst.name + ".gz").is_file():
-            sidecar_count += 1
-        if boot_guard_dst.with_name(boot_guard_dst.name + ".br").is_file():
-            sidecar_count += 1
-
-    manifest = {
-        "profile": args.profile,
-        "bundle_hash": bundle_hash,
-        "simd128": simd128_detected,
-        "jspi_suspending_count": 0,
-        "wasm_opt": wasm_opt_info,
-        "assets": {
-            name: f"{bundle_hash}/{name}"
-            for name in (
+            metrics = write_sidecars_and_measure(asset_file)
+            rel = asset_file.relative_to(bundle_dir).as_posix()
+            if rel in (
                 "gm_web_bg.wasm",
                 "gm_web.js",
                 "gm_web_bridge.js",
                 "gm_web_shell.css",
                 *RUNE_INTER_FONTS,
-            )
-        },
-        "snippets": snippet_rel_paths,
-        "inter_fonts": {
-            name: f"{bundle_hash}/{name}" for name in sorted(inter_font_metrics)
-        },
-        "shared": dict(sorted(shared_entries.items())),
-        "media": dict(sorted(media_paths.items())),
-        "media_sizes": media_metrics,
-        "fonts": dict(sorted(font_paths.items())),
-        "font_sizes": font_metrics,
-        "sizes": asset_metrics,
-        "precompressed_sidecars": sidecar_count,
-    }
-    (stage_tmp / "manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+            ):
+                asset_metrics[rel] = metrics
+            if asset_file.with_name(asset_file.name + ".gz").is_file():
+                sidecar_count += 1
+            if asset_file.with_name(asset_file.name + ".br").is_file():
+                sidecar_count += 1
+        if shared_root.is_dir():
+            for shared_file in sorted(p for p in shared_root.rglob("*") if p.is_file()):
+                if shared_file.suffix.lower() not in COMPRESSIBLE_SUFFIXES:
+                    continue
+                write_sidecars_and_measure(shared_file)
+                if shared_file.with_name(shared_file.name + ".gz").is_file():
+                    sidecar_count += 1
+                if shared_file.with_name(shared_file.name + ".br").is_file():
+                    sidecar_count += 1
 
-    backup_dir: Path | None = None
-    if out_dir.exists():
-        backup_dir = out_dir.with_name(f".{out_dir.name}.bak-{os.getpid()}")
-        if backup_dir.exists():
-            shutil.rmtree(backup_dir)
-        out_dir.rename(backup_dir)
-    try:
-        stage_tmp.rename(out_dir)
-    except Exception:
-        if backup_dir is not None and backup_dir.exists() and not out_dir.exists():
-            backup_dir.rename(out_dir)
-        raise
-    if backup_dir is not None and backup_dir.exists():
-        shutil.rmtree(backup_dir)
+        snippet_rel_paths = (
+            sorted(
+                f"{bundle_hash}/{p.relative_to(bundle_dir).as_posix()}"
+                for p in (bundle_dir / "snippets").rglob("*.js")
+                if p.is_file()
+            )
+            if (bundle_dir / "snippets").is_dir()
+            else []
+        )
+        gm_web_js_text = (bundle_dir / "gm_web.js").read_text(encoding="utf-8")
+        static_snippet_imports = extract_static_snippet_imports(
+            gm_web_js_text, bundle_dir
+        )
+
+        html_template = (WEB_SRC_DIR / "index.html").read_text(encoding="utf-8")
+        rendered_html = (
+            html_template.replace("__GM_BUNDLE_HASH__", bundle_hash)
+            .replace("__GM_WASM_JS__", f"{bundle_hash}/gm_web.js")
+            .replace("__GM_WASM_BIN__", f"{bundle_hash}/gm_web_bg.wasm")
+            .replace("__GM_BRIDGE_JS__", f"{bundle_hash}/gm_web_bridge.js")
+            .replace("__GM_SHELL_CSS__", f"{bundle_hash}/gm_web_shell.css")
+        )
+        rendered_html = inject_snippet_modulepreloads(
+            rendered_html, bundle_hash, static_snippet_imports
+        )
+        (stage_tmp / "index.html").write_text(rendered_html, encoding="utf-8")
+        boot_guard_src = WEB_SRC_DIR / "boot_guard.js"
+        if boot_guard_src.is_file():
+            boot_guard_dst = stage_tmp / "boot-guard.js"
+            shutil.copy2(boot_guard_src, boot_guard_dst)
+            write_sidecars_and_measure(boot_guard_dst)
+            if boot_guard_dst.with_name(boot_guard_dst.name + ".gz").is_file():
+                sidecar_count += 1
+            if boot_guard_dst.with_name(boot_guard_dst.name + ".br").is_file():
+                sidecar_count += 1
+
+        manifest = {
+            "profile": args.profile,
+            "bundle_hash": bundle_hash,
+            "simd128": simd128_detected,
+            "jspi_suspending_count": 0,
+            "wasm_opt": wasm_opt_info,
+            "assets": {
+                name: f"{bundle_hash}/{name}"
+                for name in (
+                    "gm_web_bg.wasm",
+                    "gm_web.js",
+                    "gm_web_bridge.js",
+                    "gm_web_shell.css",
+                    *RUNE_INTER_FONTS,
+                )
+            },
+            "snippets": snippet_rel_paths,
+            "inter_fonts": {
+                name: f"{bundle_hash}/{name}" for name in sorted(inter_font_metrics)
+            },
+            "shared": dict(sorted(shared_entries.items())),
+            "media": dict(sorted(media_paths.items())),
+            "media_sizes": media_metrics,
+            "fonts": dict(sorted(font_paths.items())),
+            "font_sizes": font_metrics,
+            "sizes": asset_metrics,
+            "precompressed_sidecars": sidecar_count,
+        }
+        (stage_tmp / "manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+        publish_staged_dir(stage_tmp, out_dir, bundle_hash)
+    finally:
+        if stage_tmp.exists():
+            shutil.rmtree(stage_tmp, ignore_errors=True)
 
     def fmt(metrics: dict[str, int | None]) -> str:
         br = f"{metrics['brotli11']:,} B" if metrics["brotli11"] is not None else "n/a"
