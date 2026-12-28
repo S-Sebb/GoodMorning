@@ -655,11 +655,13 @@ class CLITests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-        with patch.object(
-            news.urllib.request, "urlopen", return_value=OversizedResponse()
+        with (
+            patch.object(
+                news.urllib.request, "urlopen", return_value=OversizedResponse()
+            ),
+            self.assertRaises(ValueError),
         ):
-            with self.assertRaises(ValueError):
-                news.http_get("https://example.com/feed.xml", timeout=5)
+            news.http_get("https://example.com/feed.xml", timeout=5)
 
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
             cache = NewsCache(directory)
@@ -672,6 +674,52 @@ class CLITests(unittest.TestCase):
                 feed_images(directory, urls),
                 {"https://example.com/item-1050": "https://cdn.example.com/img.jpg"},
             )
+
+    def test_news_cache_survives_locked_wal_pragma_and_concurrent_opens(self):
+        import sqlite3
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            # First verify concurrent initialization does not raise database is locked.
+            def open_close(_):
+                cache = NewsCache(directory)
+                cache.close()
+                return True
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                self.assertEqual(list(pool.map(open_close, range(16))), [True] * 16)
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            # Verify OperationalError specifically on PRAGMA journal_mode=WAL falls back cleanly.
+            real_connect = sqlite3.connect
+
+            class WalLockedConnection:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def execute(self, sql, *args, **kwargs):
+                    if "journal_mode=WAL" in sql:
+                        raise sqlite3.OperationalError("database is locked")
+                    return self._inner.execute(sql, *args, **kwargs)
+
+                def __getattr__(self, name):
+                    return getattr(self._inner, name)
+
+                def __enter__(self):
+                    return self._inner.__enter__()
+
+                def __exit__(self, *args):
+                    return self._inner.__exit__(*args)
+
+            with patch(
+                "goodmorning.news.news_cache.sqlite3.connect",
+                side_effect=lambda *a, **kw: WalLockedConnection(
+                    real_connect(*a, **kw)
+                ),
+            ):
+                cache = NewsCache(directory)
+                cache.archive([article(url="https://example.com/wal-fallback")], "rss")
+                cache.close()
 
 
 if __name__ == "__main__":

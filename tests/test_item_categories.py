@@ -1514,6 +1514,40 @@ class CategoryTests(unittest.TestCase):
         self.assertNotIn(ended_habit, offered_ids)
         self.assertIn(active_rest, offered_ids)
 
+    def test_task_store_mutate_invalidates_active_read_cache(self):
+        import json
+
+        tid = self.capture(title="Original title")
+        with self.tasks.read_cache():
+            self.assertEqual(self.tasks.show(tid)["title"], "Original title")
+            receipt = self.tasks.mutate(
+                tid,
+                1,
+                {"title": "Updated title"},
+                "ses_test",
+                "cache-inv-1",
+                NOW,
+            )
+            self.assertEqual(receipt["revision"], 2)
+            # Subsequent read and second mutation inside the same block see live state, not stale cache.
+            self.assertEqual(self.tasks.show(tid)["title"], "Updated title")
+            self.assertEqual(self.tasks.show(tid)["revision"], 2)
+            receipt2 = self.tasks.mutate(
+                tid,
+                2,
+                {"title": "Updated again"},
+                "ses_test",
+                "cache-inv-2",
+                NOW,
+            )
+            self.assertEqual(receipt2["revision"], 3)
+        event = self.tasks.db.execute(
+            "SELECT snapshot FROM task_events WHERE request_key='cache-inv-1'"
+        ).fetchone()
+        self.assertEqual(
+            json.loads(event["snapshot"])["item"]["title"], "Updated title"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

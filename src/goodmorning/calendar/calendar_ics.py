@@ -337,15 +337,59 @@ def stamp(value, params, fallback):
     ), False
 
 
-def duration(value):
+def _duration_parts(value):
+    """Split an ICS DURATION into (nominal_calendar_days, elapsed_time)."""
     match = _DURATION_RE.fullmatch(value)
     if not match:
         raise ValueError("unsupported calendar feed duration; nothing imported")
     weeks, days, hours, minutes, seconds = (int(v or 0) for v in match.groups()[1:])
-    delta = timedelta(
-        weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds
-    )
-    return -delta if match.group(1) == "-" else delta
+    sign = -1 if match.group(1) == "-" else 1
+    nominal = timedelta(weeks=weeks, days=days) * sign
+    elapsed = timedelta(hours=hours, minutes=minutes, seconds=seconds) * sign
+    return nominal, elapsed
+
+
+def duration(value):
+    nominal, elapsed = _duration_parts(value)
+    return nominal + elapsed
+
+
+def _is_nonexistent(value):
+    if not isinstance(value.tzinfo, ZoneInfo):
+        return False
+    return value.astimezone(UTC).astimezone(value.tzinfo).replace(
+        tzinfo=None
+    ) != value.replace(tzinfo=None)
+
+
+def _normalize_nonexistent(value):
+    if not _is_nonexistent(value):
+        return value
+    return value.astimezone(UTC).astimezone(value.tzinfo)
+
+
+def _dst_transition(value):
+    """Find the exact post-transition local instant for a spring-forward gap time."""
+    tz = value.tzinfo
+    lo = int(value.replace(fold=1).astimezone(UTC).timestamp())
+    hi = int(value.replace(fold=0).astimezone(UTC).timestamp())
+    if lo >= hi:
+        return value.astimezone(UTC).astimezone(tz)
+    target_off = datetime.fromtimestamp(hi, tz).utcoffset()
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if datetime.fromtimestamp(mid, tz).utcoffset() == target_off:
+            hi = mid
+        else:
+            lo = mid + 1
+    return datetime.fromtimestamp(lo, tz)
+
+
+def _apply_duration(begin, nominal, elapsed, all_day):
+    if all_day:
+        return begin + nominal + elapsed
+    mid = _normalize_nonexistent(begin + nominal) if nominal else begin
+    return (mid.astimezone(UTC) + elapsed).astimezone(begin.tzinfo)
 
 
 def _sequence(first):
@@ -363,6 +407,14 @@ def events(feed, start, end, tz):
         if isinstance(feed, _ParsedFeed)
         else _parse_components(feed, validate=False)
     )
+    start_utc = start.astimezone(UTC)
+    end_utc = end.astimezone(UTC)
+
+    def overlaps(begin, finish, all_day):
+        if all_day:
+            return finish > start and begin < end
+        return finish.astimezone(UTC) > start_utc and begin.astimezone(UTC) < end_utc
+
     masters, overrides, singles, items = {}, {}, {}, []
     for props in components:
         first = {}
@@ -372,15 +424,37 @@ def events(feed, start, end, tz):
             raise ValueError(
                 "calendar feed event without UID or start; nothing imported"
             )
-        begin, all_day = stamp(first["DTSTART"][1], first["DTSTART"][0], tz)
+        raw_begin, all_day = stamp(first["DTSTART"][1], first["DTSTART"][0], tz)
+        begin_gap = (not all_day) and _is_nonexistent(raw_begin)
+        begin = _normalize_nonexistent(raw_begin) if begin_gap else raw_begin
+        dur_parts = None
         if "DTEND" in first:
-            finish = stamp(first["DTEND"][1], first["DTEND"][0], tz)[0]
+            raw_finish = stamp(first["DTEND"][1], first["DTEND"][0], tz)[0]
+            finish_gap = (not all_day) and _is_nonexistent(raw_finish)
+            finish = _normalize_nonexistent(raw_finish) if finish_gap else raw_finish
+            if (
+                begin_gap
+                and not finish_gap
+                and raw_finish.tzinfo == raw_begin.tzinfo
+                and raw_finish.replace(tzinfo=None) > raw_begin.replace(tzinfo=None)
+                and finish.astimezone(UTC) <= begin.astimezone(UTC)
+            ):
+                trans = _dst_transition(raw_begin)
+                if finish.astimezone(UTC) > trans.astimezone(UTC):
+                    begin = trans
+                else:
+                    wall_delta = raw_finish.replace(tzinfo=None) - raw_begin.replace(
+                        tzinfo=None
+                    )
+                    begin = trans
+                    finish = (trans.astimezone(UTC) + wall_delta).astimezone(
+                        trans.tzinfo
+                    )
+        elif "DURATION" in first:
+            dur_parts = _duration_parts(first["DURATION"][1])
+            finish = _apply_duration(begin, dur_parts[0], dur_parts[1], all_day)
         else:
-            finish = begin + (
-                duration(first["DURATION"][1])
-                if "DURATION" in first
-                else timedelta(days=all_day)
-            )
+            finish = begin + timedelta(days=all_day)
         if (
             finish <= begin
             if all_day
@@ -425,36 +499,63 @@ def events(feed, start, end, tz):
         if rules:
             existing_master = masters.get(item.external_id)
             if existing_master is None or seq >= existing_master[0]:
-                masters[item.external_id] = (seq, item, rules)
+                masters[item.external_id] = (seq, item, rules, dur_parts)
         else:
             existing_single = singles.get(item.external_id)
             if existing_single is None or seq >= existing_single[0]:
                 singles[item.external_id] = (seq, item)
     for _, item in singles.values():
-        if item.end > start and item.start < end:
+        if overlaps(item.start, item.end, item.all_day):
             items.append(item)
-    for key, (_, master, rules) in masters.items():
-        length = (
-            master.end - master.start
-            if master.all_day
-            else master.end.astimezone(UTC) - master.start.astimezone(UTC)
-        )
+    for key, (_, master, rules, dur_parts) in masters.items():
+        if dur_parts is not None:
+            nominal, elapsed = dur_parts
+            span = (
+                nominal + elapsed
+                if master.all_day
+                else nominal
+                + elapsed
+                + (timedelta(hours=2) if nominal else timedelta())
+            )
+            length = None
+        else:
+            length = (
+                master.end - master.start
+                if master.all_day
+                else master.end.astimezone(UTC) - master.start.astimezone(UTC)
+            )
+            span = length
         moved = {rec_id: ov for rec_id, (_, ov) in overrides.pop(key, {}).items()}
         has_exdate = any(r.startswith("EXDATE") for r in rules)
-        window_start = None if (moved and has_exdate) else (start - length)
+        window_start = (
+            None
+            if (moved and has_exdate)
+            else (
+                start - span
+                if master.all_day
+                else (start_utc - span).astimezone(start.tzinfo)
+            )
+        )
         for begin, excluded in expand(
             rules, master.start, end, master.all_day, start=window_start
         ):
             identity = occurrence_id(begin, master.all_day)
-            finish = (
-                begin + length
-                if master.all_day
-                else (begin.astimezone(UTC) + length).astimezone(begin.tzinfo)
-            )
+            if dur_parts is not None:
+                finish = _apply_duration(
+                    begin, dur_parts[0], dur_parts[1], master.all_day
+                )
+            else:
+                finish = (
+                    begin + length
+                    if master.all_day
+                    else (begin.astimezone(UTC) + length).astimezone(begin.tzinfo)
+                )
             override = moved.pop(identity, None)
-            in_window = finish > start and begin < end
+            in_window = overlaps(begin, finish, master.all_day)
             if override is not None:
-                if in_window or (override.end > start and override.start < end):
+                if in_window or overlaps(
+                    override.start, override.end, override.all_day
+                ):
                     items.append(
                         replace(override, status="cancelled") if excluded else override
                     )
@@ -468,12 +569,16 @@ def events(feed, start, end, tz):
                         status="cancelled" if excluded else master.status,
                     )
                 )
-        items.extend(o for o in moved.values() if o.end > start and o.start < end)
+        items.extend(o for o in moved.values() if overlaps(o.start, o.end, o.all_day))
     for bucket in overrides.values():
-        items.extend(o for _, o in bucket.values() if o.end > start and o.start < end)
+        items.extend(
+            o for _, o in bucket.values() if overlaps(o.start, o.end, o.all_day)
+        )
     if len(items) > 10000:
         raise ValueError("calendar feed exceeds occurrence limit; nothing imported")
-    return sorted(items, key=lambda i: (i.start, i.external_id, i.occurrence_id))
+    return sorted(
+        items, key=lambda i: (i.start.astimezone(UTC), i.external_id, i.occurrence_id)
+    )
 
 
 def batch(items, tzname):

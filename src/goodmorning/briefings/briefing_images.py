@@ -487,6 +487,36 @@ def collect_previews(urls, directory, shared_directory, hints=None, direct=False
     return entries
 
 
+def _webp_dimensions(data):
+    """Parse (width, height) directly from a RIFF WEBP header without Pillow.
+
+    Returns None for unrecognized or malformed chunks so callers fall back to Pillow.
+    """
+    if len(data) < 25 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return None
+    chunk = data[12:16]
+    if chunk == b"VP8 ":
+        if len(data) < 30 or (data[20] & 1) != 0 or data[23:26] != b"\x9d\x01\x2a":
+            return None
+        width = int.from_bytes(data[26:28], "little") & 0x3FFF
+        height = int.from_bytes(data[28:30], "little") & 0x3FFF
+        return (width, height) if width > 0 and height > 0 else None
+    if chunk == b"VP8L":
+        if len(data) < 25 or data[20] != 0x2F:
+            return None
+        bits = int.from_bytes(data[21:25], "little")
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+        return (width, height) if width > 0 and height > 0 else None
+    if chunk == b"VP8X":
+        if len(data) < 30:
+            return None
+        width = int.from_bytes(data[24:27], "little") + 1
+        height = int.from_bytes(data[27:30], "little") + 1
+        return (width, height) if width > 0 and height > 0 else None
+    return None
+
+
 def cached_previews(directory, urls, responsive=False):
     """Read only checked raster assets for the selected briefing's citations."""
     path = directory / "manifest.json"
@@ -530,9 +560,10 @@ def cached_previews(directory, urls, responsive=False):
         if responsive:
             dims = verified_dims.get(name, ...)
             if dims is ...:
-                w, h = entry.get("width"), entry.get("height")
-                if type(w) is int and type(h) is int and 0 < w <= 640 and 0 < h <= 480:
-                    dims = (w, h)
+                parsed = _webp_dimensions(data)
+                if parsed is not None:
+                    w, h = parsed
+                    dims = (w, h) if (0 < w <= 640 and 0 < h <= 480) else None
                     verified_dims[name] = dims
                 else:
                     try:

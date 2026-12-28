@@ -320,7 +320,7 @@ class PublisherBoundaryTests(unittest.TestCase):
             self.assertEqual(
                 (receipt[url]["width"], receipt[url]["height"]), (640, 320)
             )
-            # Responsive hot reads use stored manifest dimensions without invoking Pillow.
+            # Responsive hot reads parse WebP headers directly without invoking Pillow.
             with patch.object(
                 Image, "open", side_effect=AssertionError("should not decode")
             ):
@@ -331,6 +331,55 @@ class PublisherBoundaryTests(unittest.TestCase):
             self.assertEqual(resp_selected[url]["height"], 320)
             self.assertEqual(resp_selected[url]["small_width"], 320)
             self.assertEqual(len(resp_files), 1)
+            # Tampered manifest dimensions cannot spoof the verified blob's real dimensions.
+            tampered = {**receipt, url: {**receipt[url], "width": 100, "height": 50}}
+            (root / "manifest.json").write_text(json.dumps(tampered))
+            with patch.object(
+                Image, "open", side_effect=AssertionError("should not decode")
+            ):
+                checked_selected, _ = images.cached_previews(
+                    root, [url], responsive=True
+                )
+            self.assertEqual(
+                (checked_selected[url]["width"], checked_selected[url]["height"]),
+                (640, 320),
+            )
+            # An oversized WebP blob (exceeding 640x480) is rejected even if manifest claims small dims.
+            import hashlib
+
+            big_buf = io.BytesIO()
+            Image.new("RGB", (700, 400), "red").save(big_buf, format="WEBP")
+            big_bytes = big_buf.getvalue()
+            big_sha = hashlib.sha256(big_bytes).hexdigest()
+            (root / (big_sha + ".webp")).write_bytes(big_bytes)
+            spoofed = {
+                url: {
+                    "status": "cached",
+                    "file": big_sha + ".webp",
+                    "sha256": big_sha,
+                    "width": 320,
+                    "height": 200,
+                    "alt": "Oversized",
+                }
+            }
+            (root / "manifest.json").write_text(json.dumps(spoofed))
+            self.assertEqual(
+                images.cached_previews(root, [url], responsive=True), ({}, {})
+            )
+            # Lossless VP8L and extended VP8X WebP headers also parse without Pillow.
+            for label, save_kwargs in (
+                ("lossless", {"lossless": True}),
+                ("extended", {"icc_profile": b"\x00" * 64}),
+            ):
+                buf = io.BytesIO()
+                Image.new("RGBA", (320, 180), (10, 20, 30, 255)).save(
+                    buf, format="WEBP", **save_kwargs
+                )
+                self.assertEqual(
+                    images._webp_dimensions(buf.getvalue()), (320, 180), label
+                )
+            # Restore original manifest for subsequent corruption checks.
+            (root / "manifest.json").write_text(json.dumps(receipt))
             selected, files = images.cached_previews(root, [url])
             self.assertEqual(len(selected), 1)
             self.assertEqual(len(files), 1)

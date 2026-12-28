@@ -1181,6 +1181,110 @@ class FeedTests(unittest.TestCase):
             {"dup-uid": "Higher sequence wins", "dup-tie": "Last write wins on tie"},
         )
 
+    def test_spring_forward_overnight_duration_and_nonexistent_local_times(self):
+        ny = ZoneInfo("America/New_York")
+        # 1) Overnight recurring event starting Sat 22:30 EST with 25h elapsed duration ends Mon 00:30 EDT.
+        # Querying from Mon 2026-03-09 00:00 EDT must keep this overlapping occurrence and not cancel it on resync.
+        overnight_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:ny-overnight",
+                "SUMMARY:Weekend on-call",
+                "DTSTART;TZID=America/New_York:20260228T223000",
+                "DTEND;TZID=America/New_York:20260301T233000",
+                "RRULE:FREQ=WEEKLY",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        s1 = datetime(2026, 3, 7, 0, 0, tzinfo=ny)
+        res1 = calendar_ics.sync(
+            self.store,
+            "nycal",
+            overnight_feed,
+            s1,
+            s1 + timedelta(days=7),
+            ny,
+            "America/New_York",
+            "test",
+        )
+        self.assertGreaterEqual(res1["new"], 1)
+        s2 = datetime(2026, 3, 9, 0, 0, tzinfo=ny)
+        found = calendar_ics.events(overnight_feed, s2, s2 + timedelta(days=2), ny)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].start.isoformat(), "2026-03-07T22:30:00-05:00")
+        self.assertEqual(found[0].end.isoformat(), "2026-03-09T00:30:00-04:00")
+        res2 = calendar_ics.sync(
+            self.store,
+            "nycal",
+            overnight_feed,
+            s2,
+            s2 + timedelta(days=2),
+            ny,
+            "America/New_York",
+            "test",
+        )
+        self.assertEqual(res2["removed"], 0)
+
+        # 2) Explicit DURATION:PT2H across spring-forward preserves 2 elapsed hours on both Mar 8 and Mar 9,
+        # and a nonexistent 02:30-03:15 event on Mar 8 does not abort valid events in the same feed.
+        dst_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:pt2h-series",
+                "SUMMARY:Night maintenance",
+                "DTSTART;TZID=America/New_York:20260308T013000",
+                "DURATION:PT2H",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:p1d-series",
+                "SUMMARY:Day pass",
+                "DTSTART;TZID=America/New_York:20260307T100000",
+                "DURATION:P1D",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:gap-event",
+                "SUMMARY:Spring gap meeting",
+                "DTSTART;TZID=America/New_York:20260308T023000",
+                "DTEND;TZID=America/New_York:20260308T031500",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:valid-neighbor",
+                "SUMMARY:Monday standup",
+                "DTSTART;TZID=America/New_York:20260309T090000",
+                "DTEND;TZID=America/New_York:20260309T093000",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        evs = calendar_ics.events(
+            dst_feed,
+            datetime(2026, 3, 7, 0, 0, tzinfo=ny),
+            datetime(2026, 3, 10, 0, 0, tzinfo=ny),
+            ny,
+        )
+        pt2h = [e for e in evs if e.external_id == "pt2h-series"]
+        self.assertEqual(len(pt2h), 2)
+        self.assertEqual(
+            [e.end.astimezone(UTC) - e.start.astimezone(UTC) for e in pt2h],
+            [timedelta(hours=2), timedelta(hours=2)],
+        )
+        self.assertEqual(pt2h[0].end.isoformat(), "2026-03-08T04:30:00-04:00")
+        self.assertEqual(pt2h[1].end.isoformat(), "2026-03-09T03:30:00-04:00")
+        p1d = [e for e in evs if e.external_id == "p1d-series"]
+        self.assertEqual(p1d[0].end.isoformat(), "2026-03-08T10:00:00-04:00")
+        self.assertEqual(p1d[1].end.isoformat(), "2026-03-09T10:00:00-04:00")
+        gap = [e for e in evs if e.external_id == "gap-event"]
+        self.assertEqual(len(gap), 1)
+        self.assertGreater(gap[0].end.astimezone(UTC), gap[0].start.astimezone(UTC))
+        self.assertTrue(any(e.external_id == "valid-neighbor" for e in evs))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1205,28 +1205,25 @@ def forecast_frame(out, aqi, now=None, day=None):
         start = now.replace(
             hour=18 if now.hour >= 18 else 6, minute=0, second=0, microsecond=0
         )
-    # Prefer continuous provider-local wall-clock hours (which Open-Meteo returns with one
-    # fixed offset across DST nights); fall back to UTC-stepped local hours when a provider
-    # omits a spring-forward nonexistent hour such as 02:00.
-    stamps = [
-        (start + timedelta(hours=index)).strftime("%Y-%m-%dT%H:%M")
-        for index in range(FRAME_HOURS)
-    ]
+    # Keep all 18 continuous wall-clock slots (start + index) so frame_ahead() and UI
+    # hour labels stay exact. If a local-offset provider omits a genuine spring-forward
+    # nonexistent hour (e.g. 02:00), fill only that nonexistent slot from its adjacent
+    # real hour (e.g. 03:00) while keeping every real hour at its true clock index.
+    slot_dts = [start + timedelta(hours=index) for index in range(FRAME_HOURS)]
     rows = dict(zip(hourly["time"], zip(hourly["temp"], hourly["prob"])))
-    used_utc_stamps = False
-    if not all(stamp in rows for stamp in stamps):
-        utc_start = start.astimezone(UTC)
-        utc_stamps = [
-            (utc_start + timedelta(hours=index))
-            .astimezone(zone)
-            .strftime("%Y-%m-%dT%H:%M")
-            for index in range(FRAME_HOURS)
-        ]
-        if utc_stamps != stamps and all(stamp in rows for stamp in utc_stamps):
-            stamps = utc_stamps
-            used_utc_stamps = True
-        else:
-            return None
+    stamps = []
+    for slot_dt in slot_dts:
+        stamp = slot_dt.strftime("%Y-%m-%dT%H:%M")
+        if stamp in rows:
+            stamps.append(stamp)
+            continue
+        roundtrip = slot_dt.astimezone(UTC).astimezone(zone)
+        if roundtrip.replace(tzinfo=None) != slot_dt.replace(tzinfo=None):
+            fallback = roundtrip.strftime("%Y-%m-%dT%H:%M")
+            if fallback in rows:
+                stamps.append(fallback)
+                continue
+        return None
     temps, probs = zip(*(rows[stamp] for stamp in stamps))
     if None in temps or None in probs:
         return None
@@ -1247,15 +1244,7 @@ def forecast_frame(out, aqi, now=None, day=None):
             if all(values.get(stamp) is not None for stamp in stamps):
                 air = [values[stamp] for stamp in stamps]
     offset = lambda stamp: (
-        (
-            datetime.fromisoformat(stamp).replace(tzinfo=zone).astimezone(UTC)
-            - start.astimezone(UTC)
-        ).total_seconds()
-        / 3600
-        if used_utc_stamps
-        else (
-            datetime.fromisoformat(stamp).replace(tzinfo=zone) - start
-        ).total_seconds()
+        (datetime.fromisoformat(stamp).replace(tzinfo=zone) - start).total_seconds()
         / 3600
     )
     sun, light = [], []

@@ -50,11 +50,15 @@ def _date(value, zone, date_only=False):
         raise ValueError("all-day recurrence requires DATE values")
     if _DATETIME_RE.fullmatch(value):
         utc = value.endswith("Z")
-        return (
-            datetime.strptime(value.rstrip("Z"), "%Y%m%dT%H%M%S")
-            .replace(tzinfo=UTC if utc else zone)
-            .astimezone(zone)
+        parsed = datetime.strptime(value.rstrip("Z"), "%Y%m%dT%H%M%S").replace(
+            tzinfo=UTC if utc else zone
         )
+        if not utc:
+            return parsed
+        try:
+            return parsed.astimezone(zone)
+        except OverflowError:
+            return parsed
     raise ValueError("unsupported recurrence date")
 
 
@@ -137,19 +141,27 @@ def _rule(value, seed, stop, all_day, start=None):
     skip_before = None
     if count is None and start is not None:
         win_date = start.date() if all_day else start.astimezone(seed_tz).date()
-        skip_before = win_date - timedelta(days=1)
+        skip_before = win_date - timedelta(days=1) if win_date > date.min else date.min
 
     # Finish the last period so BYSETPOS is evaluated against its whole set.
     last = stop.date()
     if until is not None:
-        until_date = (
-            until.date()
-            if all_day
-            else until.astimezone(seed_tz).date() + timedelta(days=1)
-        )
+        if all_day:
+            until_date = until.date()
+        else:
+            try:
+                until_local = until.astimezone(seed_tz).date()
+                until_date = (
+                    until_local + timedelta(days=1)
+                    if until_local < date.max
+                    else date.max
+                )
+            except OverflowError:
+                until_date = date.max if until.year >= 5000 else date.min
         last = min(last, until_date)
     if freq == "WEEKLY":
-        last += timedelta(days=6 - (last.weekday() - wkst) % 7)
+        pad = 6 - (last.weekday() - wkst) % 7
+        last = date.max if (date.max - last).days < pad else last + timedelta(days=pad)
     elif freq == "MONTHLY":
         last = last.replace(day=_monthrange(last.year, last.month)[1])
     elif freq == "YEARLY":
@@ -238,21 +250,18 @@ def _rule(value, seed, stop, all_day, start=None):
         if positions and not (1 in positions or -1 in positions):
             return
         weekday_set = {wd for _, wd in weekdays} if weekdays else None
-        day = first
+        max_diff = (last - first).days
+        diff = 0
         if skip_before is not None and skip_before > first:
-            diff = (skip_before - first).days
-            rem = diff % interval
-            day = (
-                skip_before
-                if rem == 0
-                else skip_before + timedelta(days=interval - rem)
-            )
-        step = timedelta(days=interval)
-        while day <= last:
+            raw_diff = (skip_before - first).days
+            rem = raw_diff % interval
+            diff = raw_diff if rem == 0 else raw_diff + (interval - rem)
+        while diff <= max_diff:
+            day = first + timedelta(days=diff)
             if (months_set and day.month not in months_set) or (
                 weekday_set is not None and day.weekday() not in weekday_set
             ):
-                day += step
+                diff += interval
                 continue
             if monthdays_set:
                 length = _monthrange(day.year, day.month)[1]
@@ -260,7 +269,7 @@ def _rule(value, seed, stop, all_day, start=None):
                     day.day not in monthdays_set
                     and (day.day - length - 1) not in monthdays_set
                 ):
-                    day += step
+                    diff += interval
                     continue
             stamp = make_stamp(day)
             if stamp is not None:
@@ -281,7 +290,7 @@ def _rule(value, seed, stop, all_day, start=None):
                         yield stamp
                 if count is not None and emitted >= count:
                     return
-            day += step
+            diff += interval
         return
 
     if freq == "WEEKLY":
@@ -290,15 +299,14 @@ def _rule(value, seed, stop, all_day, start=None):
         matching_offsets = tuple(
             off for off in range(7) if (wkst + off) % 7 in weekday_set
         )
+        max_week_idx = (last - week_anchor).days // 7
         week_idx = 0
         if skip_before is not None and skip_before > week_anchor:
             w_idx = (skip_before - week_anchor).days // 7
             rem = w_idx % interval
             week_idx = w_idx if rem == 0 else w_idx + (interval - rem)
-        while True:
+        while week_idx <= max_week_idx:
             w_start = week_anchor + timedelta(days=week_idx * 7)
-            if w_start > last:
-                break
             candidates = []
             for off in matching_offsets:
                 d = w_start + timedelta(days=off)

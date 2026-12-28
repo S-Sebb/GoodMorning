@@ -57,8 +57,12 @@ class NewsCache:
             raise
 
     def _initialize(self):
+        self.db.execute("PRAGMA busy_timeout=15000")
         if self.enabled:
-            self.db.execute("PRAGMA journal_mode=WAL")
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS responses (
                 url TEXT PRIMARY KEY, body BLOB, checked REAL NOT NULL,

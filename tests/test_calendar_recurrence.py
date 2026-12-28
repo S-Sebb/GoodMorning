@@ -135,6 +135,22 @@ class RuleTests(unittest.TestCase):
             [("2026-01-01", False), ("2026-01-02", False)],
         )
 
+    def test_extreme_until_and_huge_interval_do_not_overflow(self):
+        for tz_name in ("Asia/Shanghai", "America/New_York"):
+            tz = ZoneInfo(tz_name)
+            seed = datetime(2026, 1, 1, 9, 0, tzinfo=tz)
+            stop = datetime(2026, 1, 5, 0, 0, tzinfo=tz)
+            res = expand(["RRULE:FREQ=DAILY;UNTIL=99991231T235959Z"], seed, stop)
+            self.assertEqual(
+                [s.date().isoformat() for s, _ in res],
+                ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"],
+            )
+            for freq in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY"):
+                huge = expand([f"RRULE:FREQ={freq};INTERVAL=1000000"], seed, stop)
+                self.assertEqual(
+                    [s.date().isoformat() for s, _ in huge], ["2026-01-01"]
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

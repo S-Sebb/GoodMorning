@@ -236,32 +236,6 @@ def _fixed_due_state(rule, day):
     return (day_on_rule or day_included), latest
 
 
-def _fixed_due_dates(rule, day):
-    start = dt.date.fromisoformat(rule["start"])
-    stop_str = min(day, rule["until"]) if rule.get("until") else day
-    target = dt.date.fromisoformat(stop_str)
-    if target < start:
-        return []
-    excluded = set(rule.get("exclude", []))
-    included = {d for d in rule.get("include", []) if rule["start"] <= d <= stop_str}
-    if "interval_days" in rule:
-        step = rule["interval_days"]
-        dates = set(included)
-        cursor = start
-        while cursor <= target:
-            dates.add(cursor.isoformat())
-            cursor += dt.timedelta(days=step)
-        return sorted(dates - excluded)
-    dates = {
-        d.isoformat()
-        for d in (
-            start + dt.timedelta(days=n) for n in range((target - start).days + 1)
-        )
-        if d.weekday() in rule["weekdays"]
-    } | included
-    return sorted(dates - excluded)
-
-
 def _next_after_last(rule, last_done):
     base = dt.date.fromisoformat(last_done)
     excluded = set(rule.get("exclude", []))
@@ -868,10 +842,13 @@ class TaskStore:
                 "migration_required: use task --migrate --confirm after reviewing its dry run"
             )
 
+    def _invalidate_cache(self):
+        self._cache = None
+
     @contextlib.contextmanager
     def read_cache(self):
         """Re-entrant read-view cache: preload tasks & occurrences once per read view."""
-        if self._cache_depth == 0:
+        if self._cache is None:
             tasks_list = []
             tasks_by_id = {}
             for row in self.db.execute("SELECT * FROM tasks ORDER BY rowid"):
@@ -1304,6 +1281,7 @@ class TaskStore:
         }
 
     def adopt(self, identifier, expected, payload, session, key, now):
+        self._invalidate_cache()
         checked(session, 200, False)
         checked(key, 240, False)
         if (
@@ -1432,6 +1410,7 @@ class TaskStore:
 
         A rename is not activity: `updated_at` stays, so tonight's tidy and the stale checks keep each to-do's dates. It never
         starts an entry, so a forgotten project stays forgotten."""
+        self._invalidate_cache()
         from goodmorning.runtime_files import runtime_lock
 
         from .memory import WAIT, load, project_name, rename, renamed
@@ -1508,6 +1487,7 @@ class TaskStore:
 
     def convert(self, runtime, identifier, expected, payload, session, key, now):
         """Persist conversion intent, use stable calendar identity, then finalize the receipt."""
+        self._invalidate_cache()
         from goodmorning.calendar.calendar_store import CalendarStore, normalize
         from goodmorning.runtime_files import calendar_path
 
@@ -1720,6 +1700,7 @@ class TaskStore:
 
     def plan_complete_day(self, selections, day, session, key, now, details):
         """Validate selected completions without mutating; call inside a write transaction for atomicity."""
+        self._invalidate_cache()
         checked(session, 200, False)
         checked(key, 240, False)
         checked(details)
@@ -1783,6 +1764,7 @@ class TaskStore:
 
     def complete_one_off(self, task, now):
         """Mark a non-repeating task done inside an active transaction and stamp its completion day."""
+        self._invalidate_cache()
         if task.get("repeat"):
             raise ValueError(
                 "occurrence_required: use task --report for one recurring day"
@@ -1801,6 +1783,7 @@ class TaskStore:
 
     def reopen_one_off(self, task, now):
         """Reopen a completed non-repeating task inside an active transaction and clear its 'done' occurrences."""
+        self._invalidate_cache()
         data = {k: v for k, v in task.items() if k in FIELDS}
         if "time_of_day" in data:
             data["time_of_day"] = time_of_day(data["time_of_day"])
@@ -1814,6 +1797,7 @@ class TaskStore:
 
     def apply_complete_day(self, plan, day, now):
         """Apply a plan produced by `plan_complete_day` inside the caller's write transaction."""
+        self._invalidate_cache()
         if plan["replayed"]:
             return plan["receipt"]
         for task, occ, already_done in plan["resolved"]:
@@ -1867,6 +1851,7 @@ class TaskStore:
 
     def offer_tidy(self, offered, day, session, now):
         """Record the items tonight's tidy-up shows: shown counts as asked, even if the check-in is never saved."""
+        self._invalidate_cache()
         date(day)
         ids = [item["id"] for item in offered]
         digest = hashlib.sha256(encode([ids, day]).encode()).hexdigest()
@@ -1903,6 +1888,7 @@ class TaskStore:
         """One evening tidy-up: apply each chosen answer, then record what was asked, even when every item was skipped.
 
         "keep" and "later" change nothing; the record alone keeps them out of later tidy-ups."""
+        self._invalidate_cache()
         date(day)
         answers_map = {item["id"]: answers.get(item["id"], "") for item in offered}
         digest = hashlib.sha256(
@@ -1986,6 +1972,7 @@ class TaskStore:
 
     def done(self, task, occ, day, now):
         """The check-in's Done: that day's occurrence, and a one-off task as a whole."""
+        self._invalidate_cache()
         self.db.execute(
             "INSERT INTO task_occurrences VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
             "revision=excluded.revision,status=excluded.status,detail=excluded.detail",
@@ -2003,6 +1990,7 @@ class TaskStore:
         """One Schedule tap. Done means the check-in's Done. When the task is unchanged since the
         previous tap, the opposite tap restores exactly what that tap replaced; otherwise not
         done reopens the day (and a one-off task)."""
+        self._invalidate_cache()
         checked(session, 200, False)
         checked(key, 240, False)
         date(day)
@@ -2223,6 +2211,7 @@ class TaskStore:
         draft=False,
         actual=False,
     ):
+        self._invalidate_cache()
         if not isinstance(payload, dict) or not payload:
             raise ValueError("invalid_input: nonempty update required")
         checked(session, 200, False)
