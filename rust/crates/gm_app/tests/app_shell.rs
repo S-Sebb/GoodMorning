@@ -327,16 +327,15 @@ fn desktop_nav_tabs_live_settings_pending_rollback_and_standalone_account_hiding
 fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
     let mut harness = make_harness((1280.0, 900.0));
 
-    // 1. Activity drawer opens, fetches activity/queue, and jumps to own-origin chat ID in-app!
-    harness.click_by_key("top-activity-btn");
-    assert_eq!(harness.state().overlay, ActiveOverlay::Activity);
+    // 1. Top-right Activity button is gone; Activity lives solely in the floating window,
+    //    expanded by default on desktop when active.
+    assert!(harness.presented("top-activity-btn").is_none());
+    assert!(harness.presented("floating-activity-window").is_some());
+    assert!(harness.presented("floating-activity-restore").is_none());
     assert!(harness.presented("activity-item-0").is_some());
     assert!(harness.presented("activity-item-1").is_some());
     assert!(harness.presented("queue-item-0").is_some());
     assert!(harness.presented("queue-open-0").is_some());
-    let cmds = harness.state_mut().drain_commands();
-    assert!(cmds.contains(&AppCommand::FetchActivity));
-    assert!(cmds.contains(&AppCommand::FetchQueue));
 
     // Clicking activity item 0 (`https://gm.example.test/chat?id=0123...`) opens chat in-app!
     harness.click_by_key("activity-open-0");
@@ -355,9 +354,17 @@ fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
         "own-origin /chat?id=... must emit OpenChat and NEVER OpenExternalUrl"
     );
 
-    // Re-open Activity and click `/d/2026-10-12/gn` -> Evening edition fetch
-    harness.click_by_key("top-activity-btn");
-    let _ = harness.state_mut().drain_commands();
+    // On desktop Chat route, the floating Activity window stays expanded on the bottom-left.
+    let (chat_win, _) = harness
+        .presented("floating-activity-window")
+        .expect("floating-activity-window visible on Chat route");
+    assert!(
+        chat_win[0] <= 32.0,
+        "desktop Chat route should pin floating Activity bottom-left (got x={})",
+        chat_win[0]
+    );
+
+    // Click `/d/2026-10-12/gn` -> Evening edition fetch
     harness.click_by_key("activity-open-1");
     assert_eq!(harness.state().route, AppRoute::Evening);
     assert_eq!(
@@ -368,9 +375,7 @@ fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
         }]
     );
 
-    // Re-open Activity and click Queue row jump button -> OpenChat with queued chat ID
-    harness.click_by_key("top-activity-btn");
-    let _ = harness.state_mut().drain_commands();
+    // Click Queue row jump button -> OpenChat with queued chat ID
     harness.click_by_key("queue-open-0");
     assert_eq!(harness.state().route, AppRoute::Chat);
     assert_eq!(
@@ -384,6 +389,10 @@ fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
     assert!(harness.state().patch_notes.release_status.has_unseen);
     harness.click_by_key("top-whats-new-btn");
     assert_eq!(harness.state().overlay, ActiveOverlay::PatchNotes);
+    assert!(
+        harness.presented("floating-activity-window").is_none(),
+        "floating Activity must hide while Patch Notes overlay is open"
+    );
     assert!(!harness.state().patch_notes.release_status.has_unseen);
     let cmds = harness.state_mut().drain_commands();
     assert!(cmds.contains(&AppCommand::MarkReleaseSeen {
@@ -946,29 +955,21 @@ fn visual_polish_regressions_wrapped_letters_quote_and_accessible_phone_quick_ch
     phone.step_frames(2);
     assert!(!phone.state().is_quick_chat_open());
 
-    // Phone "More" tab opens drawer with 1-tap access to Weekly letters, About me, and Activity
+    // Phone "More" tab opens drawer with 1-tap access to Weekly letters, About me, and Location
+    // (Activity lives solely in the floating Activity window, never in top bar or More drawer).
     phone.click_by_key("nav-more");
     phone.step_frames(2);
     assert!(phone.state().phone_more_open);
     assert!(phone.presented("phone-more-letters").is_some());
     assert!(phone.presented("phone-more-about-me").is_some());
-    assert!(phone.presented("phone-more-activity").is_some());
+    assert!(phone.presented("phone-more-activity").is_none());
+    assert!(phone.presented("top-activity-btn").is_none());
+    assert!(phone.presented("floating-activity-restore").is_none());
     phone.click_by_key("phone-more-letters");
     phone.step_frames(2);
     assert_eq!(phone.state().route, AppRoute::Letters);
     assert!(!phone.state().phone_more_open);
     phone.assert_a11y_no_horizontal_overflow();
-
-    // Opening Activity from Phone "More" returns focus to "nav-more" (not absent "top-activity-btn").
-    phone.click_by_key("nav-more");
-    phone.step_frames(2);
-    phone.click_by_key("phone-more-activity");
-    phone.step_frames(2);
-    assert_eq!(phone.state().overlay, ActiveOverlay::Activity);
-    assert_eq!(phone.state().activity_return_focus, "nav-more");
-    phone.press_key(Key::Escape);
-    phone.step_frames(2);
-    assert_eq!(phone.state().overlay, ActiveOverlay::None);
 
     // Desktop (`>= 760pt`) clears stale `phone_more_open` and never suppresses floating Quick Chat.
     let mut desktop = make_harness((1280.0, 900.0));
@@ -2038,15 +2039,227 @@ fn wave_2c_masthead_height_nav_alignment_and_zero_phantom_scrollbars() {
     }
     harness.update(|s, _| s.close_overlay());
 
-    // 5. Short Activity list shows zero phantom scrollbar at 1280x720.
-    harness.update(|s, _| s.open_activity());
+    // 5. Short floating Activity window shows zero phantom scrollbar at 1280x720.
+    harness.update(|s, _| {
+        s.apply_activity(ActivityResponse {
+            activity: vec![ActivityItem {
+                mode: "gm".to_string(),
+                state: "working".to_string(),
+                url: "/d/2026-10-12/gm".to_string(),
+            }],
+        });
+        s.apply_queue(QueueStatusResponse::default());
+    });
     harness.step_frames(4);
+    assert!(harness.presented("floating-activity-window").is_some());
     if let Some((_, op)) = harness.presented("activity-list-scroll-scrollbar-hit") {
         assert!(
             op < 0.01,
             "short Activity list must not show a phantom scrollbar (opacity={op})"
         );
     }
+}
+
+#[test]
+fn floating_activity_window_responsive_behavior_visibility_and_commands() {
+    // 1. Desktop 1440x900: never shows top-activity-btn; expanded by default when active;
+    //    zero overlap with floating Quick Chat pill (`briefing-quick-chat-btn`);
+    //    minimizes to `floating-activity-restore` and restores back.
+    let mut desktop = make_harness((1440.0, 900.0));
+    assert!(desktop.presented("top-activity-btn").is_none());
+    let (win_r, _) = desktop
+        .presented("floating-activity-window")
+        .expect("floating-activity-window expanded on desktop");
+    let (qc_r, _) = desktop
+        .presented("briefing-quick-chat-btn")
+        .expect("briefing-quick-chat-btn visible at 1440x900");
+    assert!(
+        win_r[1] + win_r[3] <= qc_r[1] - 4.0,
+        "floating-activity-window (bottom={}) must sit cleanly above briefing-quick-chat-btn (top={})",
+        win_r[1] + win_r[3],
+        qc_r[1]
+    );
+    assert!(
+        win_r[0] + win_r[2] <= 1440.0 + 0.5,
+        "floating-activity-window must stay inside viewport right edge"
+    );
+
+    // Minimize -> pill; Restore -> expanded card
+    desktop.click_by_key("activity-minimize-btn");
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_none());
+    let (pill_r, _) = desktop
+        .presented("floating-activity-restore")
+        .expect("minimized floating-activity-restore pill");
+    assert!(
+        pill_r[1] + pill_r[3] <= qc_r[1] - 4.0,
+        "minimized pill (bottom={}) must also sit cleanly above briefing-quick-chat-btn (top={})",
+        pill_r[1] + pill_r[3],
+        qc_r[1]
+    );
+
+    desktop.click_by_key("floating-activity-restore");
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+    assert!(desktop.presented("floating-activity-restore").is_none());
+
+    // 2. Hidden completely when idle (`total_active() == 0`), and top-activity-btn stays absent.
+    desktop.update(|s, _| {
+        s.apply_activity(ActivityResponse::default());
+        s.apply_queue(QueueStatusResponse::default());
+    });
+    desktop.step_frames(2);
+    assert!(desktop.presented("top-activity-btn").is_none());
+    assert!(desktop.presented("floating-activity-window").is_none());
+    assert!(desktop.presented("floating-activity-restore").is_none());
+
+    // Restore active items for overlay suppression checks.
+    desktop.update(|s, _| {
+        s.apply_activity(ActivityResponse {
+            activity: vec![ActivityItem {
+                mode: "gm".to_string(),
+                state: "working".to_string(),
+                url: "/d/2026-10-12/gm".to_string(),
+            }],
+        });
+    });
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+
+    // Hides when Quick Chat opens
+    desktop.click_by_key("briefing-quick-chat-btn");
+    desktop.step_frames(2);
+    assert!(desktop.state().is_quick_chat_open());
+    assert!(desktop.presented("floating-activity-window").is_none());
+    assert!(desktop.presented("floating-activity-restore").is_none());
+    desktop.press_key(Key::Escape);
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+
+    // Hides when Settings opens
+    desktop.click_by_key("top-settings-btn");
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_none());
+    desktop.press_key(Key::Escape);
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+
+    // Hides when Check-in modal is visible
+    desktop.update(|s, _| {
+        let mut evening: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+        evening.checkin = Some(
+            serde_json::from_value(serde_json::json!({
+                "active": true,
+                "job_id": "job_1",
+                "form_id": "preflight_0123456789abcdef0123456789abcdef",
+                "title": "Evening check-in",
+                "fields": [{ "key": "details", "title": "Anything else?", "type": "string" }]
+            }))
+            .unwrap(),
+        );
+        s.apply_edition(evening);
+        s.navigate(AppRoute::Evening);
+    });
+    desktop.step_frames(2);
+    assert!(desktop.state().is_checkin_modal_visible());
+    assert!(desktop.presented("floating-activity-window").is_none());
+    desktop.press_key(Key::Escape);
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+
+    // Hides on Offline route
+    let snap_gm: OfflineSnapshotResponse =
+        serde_json::from_str(OFFLINE_GM_JSON).expect("offline_morning.json");
+    desktop.update(|s, _| s.apply_offline(snap_gm));
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_none());
+    assert!(desktop.presented("floating-activity-restore").is_none());
+    desktop.update(|s, _| s.navigate(AppRoute::Morning));
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+
+    // Hides on Maintenance 503
+    desktop.update(|s, _| {
+        s.apply_api_error(&ApiError::Maintenance {
+            retry_after: Some(30),
+            message: Some("Updating".to_string()),
+        });
+    });
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_none());
+    desktop.update(|s, _| s.maintenance = None);
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_some());
+
+    // Hides on Auth 401 (and resets activity + collapsed state)
+    desktop.update(|s, _| {
+        s.activity.set_collapsed(true);
+        s.apply_api_error(&ApiError::Unauthorized);
+    });
+    desktop.step_frames(2);
+    assert!(desktop.presented("floating-activity-window").is_none());
+    assert!(desktop.presented("floating-activity-restore").is_none());
+    assert_eq!(desktop.state().activity.collapsed, None);
+
+    // 3. Phone 390x844: never shows top-activity-btn; defaults to collapsed pill;
+    //    tapping pill expands; zero horizontal overflow in both states.
+    let mut phone = make_harness((390.0, 844.0));
+    assert!(phone.presented("top-activity-btn").is_none());
+    assert!(phone.presented("floating-activity-window").is_none());
+    let (phone_pill, _) = phone
+        .presented("floating-activity-restore")
+        .expect("phone defaults to collapsed floating-activity-restore pill");
+    assert!(
+        phone_pill[0] >= 0.0 && phone_pill[0] + phone_pill[2] <= 390.0 + 0.5,
+        "phone pill must stay within 390pt viewport"
+    );
+    phone.assert_a11y_no_horizontal_overflow();
+
+    phone.click_by_key("floating-activity-restore");
+    phone.step_frames(2);
+    let (phone_card, _) = phone
+        .presented("floating-activity-window")
+        .expect("tapping phone pill expands floating-activity-window");
+    assert!(
+        phone_card[0] >= 0.0 && phone_card[0] + phone_card[2] <= 390.0 + 0.5,
+        "phone expanded card must stay within 390pt viewport (rect={phone_card:?})"
+    );
+    phone.assert_a11y_no_horizontal_overflow();
+
+    // Idle phone hides both pill and card, and still never renders top-activity-btn.
+    phone.update(|s, _| {
+        s.apply_activity(ActivityResponse::default());
+        s.apply_queue(QueueStatusResponse::default());
+    });
+    phone.step_frames(2);
+    assert!(phone.presented("top-activity-btn").is_none());
+    assert!(phone.presented("floating-activity-window").is_none());
+    assert!(phone.presented("floating-activity-restore").is_none());
+
+    // 4. Sending chat messages and generating/regenerating briefings emit FetchActivity;
+    //    sign_out resets collapsed state.
+    let mut state = populated_state();
+    state.activity.set_collapsed(true);
+    state.handle_briefing_action(BriefingAction::Generate {
+        kind: EditionKind::Gm,
+    });
+    assert!(state.drain_commands().contains(&AppCommand::FetchActivity));
+
+    state.handle_briefing_action(BriefingAction::Regenerate {
+        date: "2026-10-12".to_string(),
+        kind: EditionKind::Gn,
+    });
+    assert!(state.drain_commands().contains(&AppCommand::FetchActivity));
+
+    state.handle_chat_action(gm_chat::ChatAction::SendMessage {
+        chat_id: None,
+        text: "Hello secretary".to_string(),
+        attachment_ids: Vec::new(),
+    });
+    assert!(state.drain_commands().contains(&AppCommand::FetchActivity));
+
+    state.sign_out();
+    assert_eq!(state.activity.collapsed, None);
 }
 
 #[test]

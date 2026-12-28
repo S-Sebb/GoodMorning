@@ -1326,7 +1326,7 @@ fn render_overlays(out_dir: &Path, shard: usize, shards: usize) {
     let more_desktop: fn(&mut GoodMorningAppState) = |s| s.open_desktop_more();
     let activity: fn(&mut GoodMorningAppState) = |s| {
         fill_activity(s);
-        s.open_activity();
+        s.activity.set_collapsed(false);
     };
     let shots: Vec<(&str, (f32, f32), bool, Build)> = vec![
         // More drawers and header breakpoints

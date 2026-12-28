@@ -168,7 +168,6 @@ pub enum ActiveOverlay {
     #[default]
     None,
     Settings,
-    Activity,
     Location,
     PatchNotes,
 }
@@ -534,7 +533,7 @@ fn apply_field_value_to_about_me(data: &mut AboutMeResponse, field: &str, value:
     }
 }
 
-/// Live Activity & Hosted Gateway Queue drawer state (`/api/activity`, `/api/queue`).
+/// Live Floating Activity & Hosted Gateway Queue state (`/api/activity`, `/api/queue`).
 #[derive(Debug, Clone, Default)]
 pub struct ActivityDrawerState {
     pub items: Vec<ActivityItem>,
@@ -543,8 +542,11 @@ pub struct ActivityDrawerState {
     pub loading: bool,
     pub activity_error: Option<String>,
     pub queue_error: Option<String>,
-    /// Combined error surfaced in the Activity drawer (derived from `activity_error` / `queue_error`).
+    /// Combined error surfaced for activity/queue fetches (derived from `activity_error` / `queue_error`).
     pub error: Option<String>,
+    /// User-selected collapsed state for the floating Activity window.
+    /// `None` uses the responsive default: expanded on desktop (`>= 760pt`), collapsed pill on phone.
+    pub collapsed: Option<bool>,
 }
 
 impl ActivityDrawerState {
@@ -554,6 +556,16 @@ impl ActivityDrawerState {
 
     pub fn has_waiting(&self) -> bool {
         self.items.iter().any(|it| it.state == "waiting")
+    }
+
+    /// Returns whether the floating Activity window should render collapsed as its compact pill.
+    pub fn is_collapsed(&self, is_desktop: bool) -> bool {
+        self.collapsed.unwrap_or(!is_desktop)
+    }
+
+    /// Sets the floating Activity window's collapsed/expanded state explicitly.
+    pub fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = Some(collapsed);
     }
 
     fn sync_error(&mut self) {
@@ -1166,7 +1178,7 @@ pub struct GoodMorningAppState {
     pub patch_notes: PatchNotesModalState,
     pub settings: SettingsModalState,
     pub overlay: ActiveOverlay,
-    /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Activity`, `Location`).
+    /// Compact mobile "More" navigation drawer (`Letters`, `About me`, `Location`).
     pub phone_more_open: bool,
     /// Compact mid-width desktop (`760..1020pt`) "More" drawer (`Letters`, `About me`).
     pub desktop_more_open: bool,
@@ -1175,9 +1187,6 @@ pub struct GoodMorningAppState {
     /// Deadline (`ms`) during which an overlay/drawer is smoothly animating closed so browser-native
     /// APNG `<img>` stays suppressed underneath the closing sheet (`~220ms`).
     pub overlay_closing_until_ms: f64,
-    /// Element key to restore focus to when closing the Activity drawer (`"top-activity-btn"`,
-    /// `"nav-more"`, or `"top-settings-btn"`).
-    pub activity_return_focus: &'static str,
     pub maintenance: Option<MaintenanceOverlay>,
     pub auth_required: Option<AuthPromptKind>,
     /// Monotonic session generation incremented on HTTP 401 / sign-out so late responses captured
@@ -1307,7 +1316,6 @@ impl GoodMorningAppState {
             desktop_more_open: false,
             host_now_ms: 0.0,
             overlay_closing_until_ms: 0.0,
-            activity_return_focus: "top-activity-btn",
             maintenance: None,
             auth_required: None,
             session_gen: 0,
@@ -1557,7 +1565,11 @@ impl GoodMorningAppState {
                 }
                 continue;
             }
+            let fetch_activity = matches!(action, ChatAction::SendMessage { .. });
             self.pending_commands.push(AppCommand::Chat(action));
+            if fetch_activity {
+                self.pending_commands.push(AppCommand::FetchActivity);
+            }
         }
 
         std::mem::take(&mut self.pending_commands)
@@ -1590,7 +1602,14 @@ impl GoodMorningAppState {
                 self.note_overlay_closed();
             }
             other => {
+                let fetch_activity = matches!(
+                    other,
+                    BriefingAction::Generate { .. } | BriefingAction::Regenerate { .. }
+                );
                 self.pending_commands.push(AppCommand::Briefing(other));
+                if fetch_activity {
+                    self.pending_commands.push(AppCommand::FetchActivity);
+                }
             }
         }
     }
@@ -1607,7 +1626,11 @@ impl GoodMorningAppState {
                     .push(AppCommand::Chat(ChatAction::CloseQuickChat));
             }
             other => {
+                let fetch_activity = matches!(other, ChatAction::SendMessage { .. });
                 self.pending_commands.push(AppCommand::Chat(other));
+                if fetch_activity {
+                    self.pending_commands.push(AppCommand::FetchActivity);
+                }
             }
         }
     }
@@ -3067,23 +3090,6 @@ impl GoodMorningAppState {
         self.desktop_more_open = true;
     }
 
-    pub fn open_activity(&mut self) {
-        self.open_activity_from("top-activity-btn");
-    }
-
-    pub fn open_activity_from(&mut self, return_focus: &'static str) {
-        if self.is_offline_route() || self.has_blocking_overlay() {
-            return;
-        }
-        self.chat.quick_chat_open = false;
-        self.phone_more_open = false;
-        self.desktop_more_open = false;
-        self.activity_return_focus = return_focus;
-        self.overlay = ActiveOverlay::Activity;
-        self.pending_commands.push(AppCommand::FetchActivity);
-        self.pending_commands.push(AppCommand::FetchQueue);
-    }
-
     pub fn open_location(&mut self) {
         self.open_location_inner(None);
     }
@@ -3269,6 +3275,7 @@ impl GoodMorningAppState {
     /// Emits [`AppCommand::SignOut`].
     pub fn sign_out(&mut self) {
         self.overlay = ActiveOverlay::None;
+        self.activity.collapsed = None;
         self.pending_commands.push(AppCommand::SignOut);
     }
 

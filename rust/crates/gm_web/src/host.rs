@@ -50,6 +50,8 @@ use crate::routing::{
 const PREVIEW_POLL_MS: i32 = 2000;
 const QUEUE_POLL_MS: i32 = 2500;
 const CHAT_POLL_MS: i32 = 1800;
+const ACTIVITY_POLL_ACTIVE_MS: i32 = 2500;
+const ACTIVITY_POLL_IDLE_MS: i32 = 10_000;
 const POLL_BACKOFF_CAP_MS: i32 = 30_000;
 const MAX_POLL_RETRIES: u8 = 8;
 
@@ -80,6 +82,19 @@ struct PreviewPollSlot {
     scheduled: bool,
     consecutive_failures: u8,
     connection_warning: Option<String>,
+}
+
+#[derive(Default)]
+struct ActivityPollSlot {
+    gen_id: u64,
+    timer_gen: u64,
+    timer: Option<browser::TimeoutHandle>,
+    enabled: bool,
+    active: bool,
+    hosted: bool,
+    scheduled: bool,
+    in_flight: bool,
+    consecutive_failures: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +147,7 @@ struct WebHost {
     chat_poll_scheduled: bool,
     chat_poll_failures: u8,
     chat_connection_warning: Option<String>,
+    activity_poll: ActivityPollSlot,
     pending_phone_pair_poll: Option<(usize, u8, u64)>,
     edition_seq_gm: u64,
     edition_seq_gn: u64,
@@ -192,6 +208,7 @@ impl Default for WebHost {
             chat_poll_scheduled: false,
             chat_poll_failures: 0,
             chat_connection_warning: None,
+            activity_poll: ActivityPollSlot::default(),
             pending_phone_pair_poll: None,
             edition_seq_gm: 0,
             edition_seq_gn: 0,
@@ -314,6 +331,19 @@ fn cancel_queue_polling_for(kind: EditionKind) {
     });
 }
 
+fn cancel_activity_polling() {
+    with_host(|h| {
+        let slot = &mut h.activity_poll;
+        slot.gen_id = slot.gen_id.wrapping_add(1);
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        slot.timer = None;
+        slot.enabled = false;
+        slot.scheduled = false;
+        slot.in_flight = false;
+        slot.consecutive_failures = 0;
+    });
+}
+
 /// Invalidates all in-flight web requests, polls, and cached snapshots when HTTP 401 fires so
 /// late responses captured before re-authentication can never repopulate data or clear 401.
 fn invalidate_web_session() {
@@ -351,6 +381,14 @@ fn invalidate_web_session() {
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
         h.chat_connection_warning = None;
+        h.activity_poll.gen_id = h.activity_poll.gen_id.wrapping_add(1);
+        h.activity_poll.timer_gen = h.activity_poll.timer_gen.wrapping_add(1);
+        h.activity_poll.timer = None;
+        h.activity_poll.enabled = false;
+        h.activity_poll.active = false;
+        h.activity_poll.scheduled = false;
+        h.activity_poll.in_flight = false;
+        h.activity_poll.consecutive_failures = 0;
         h.edition_seq_gm = h.edition_seq_gm.wrapping_add(1);
         h.edition_seq_gn = h.edition_seq_gn.wrapping_add(1);
         h.schedule_seq = h.schedule_seq.wrapping_add(1);
@@ -550,8 +588,18 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
                 state.select_letter_week(week);
             }
         }
-        AppRoute::Offline(kind) => spawn_fetch_offline(kind),
+        AppRoute::Offline(kind) => {
+            cancel_activity_polling();
+            spawn_fetch_offline(kind);
+        }
         AppRoute::AboutMe | AppRoute::Initialize => {}
+    }
+
+    if !state.is_offline_route()
+        && !state.is_unauthorized()
+        && with_host(|h| h.bootstrap_loaded && !h.activity_poll.enabled)
+    {
+        start_activity_polling(state.is_hosted(), state.activity.total_active() > 0);
     }
 
     sync_document_title_and_meta(state);
@@ -611,6 +659,7 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
         maybe_schedule_preview_poll(EditionKind::Gn);
         maybe_schedule_queue_poll();
         maybe_schedule_chat_poll();
+        kick_activity_poll(false);
         if let Some((initial_count, attempt, session_gen)) =
             with_host(|h| h.pending_phone_pair_poll.take())
         {
@@ -1151,6 +1200,13 @@ fn execute_command_inner(
                 state.letters.selected_week.as_deref(),
             );
             flush_workspace_to_session_storage(state);
+            if matches!(route, AppRoute::Offline(_)) {
+                cancel_activity_polling();
+            } else if !state.is_unauthorized()
+                && with_host(|h| h.bootstrap_loaded && !h.activity_poll.enabled)
+            {
+                start_activity_polling(state.is_hosted(), state.activity.total_active() > 0);
+            }
             if state.settings.avatar_id == "custom" {
                 spawn_sync_custom_avatar_images(state);
             }
@@ -1216,6 +1272,7 @@ fn execute_command_inner(
             start_preview_polling(job_id, kind, date, after.map_or(-1, |n| n as i32));
         }
         AppCommand::FetchOffline(kind) => {
+            cancel_activity_polling();
             push_route_url(tx, AppRoute::Offline(kind), None, None, None);
             spawn_fetch_offline(kind);
         }
@@ -1240,7 +1297,11 @@ fn execute_command_inner(
             spawn_save_about_me(req);
         }
         AppCommand::FetchActivity => {
-            spawn_fetch_activity();
+            if with_host(|h| h.activity_poll.enabled) {
+                kick_activity_poll(true);
+            } else if !state.is_offline_route() && !state.is_unauthorized() {
+                spawn_fetch_activity();
+            }
         }
         AppCommand::FetchQueue => {
             spawn_fetch_queue();
@@ -1812,6 +1873,7 @@ fn spawn_save_widget_theme(link_id: String, theme: WidgetTheme) {
 }
 
 fn spawn_sign_out() {
+    cancel_activity_polling();
     let (csrf, session_gen) = with_host(|h| (h.csrf.clone(), h.session_gen));
     let handle = current_handle();
     spawn_local(async move {
@@ -1828,6 +1890,12 @@ fn spawn_sign_out() {
                 };
                 target.toast = Some((err.clone(), gm_ui::widgets::BadgeTone::Danger));
                 state.chat.error_banner = Some(err);
+                if !state.is_offline_route()
+                    && !state.is_unauthorized()
+                    && with_host(|h| h.bootstrap_loaded && !h.activity_poll.enabled)
+                {
+                    start_activity_polling(state.is_hosted(), state.activity.total_active() > 0);
+                }
                 true
             });
         }
@@ -2073,6 +2141,8 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
                         h.preview_poll_gn.job = None;
                         h.queued_briefing = None;
                         h.chat_poll_id = None;
+                        h.activity_poll.enabled = false;
+                        h.activity_poll.timer = None;
                         return true;
                     }
                     if let Some(token) = csrf {
@@ -2113,7 +2183,12 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
                     if load_active_route {
                         load_route_data_after_bootstrap(state, &live_loc);
                     }
-                    spawn_fetch_activity();
+                    if !state.is_offline_route() && !state.is_unauthorized() {
+                        start_activity_polling(
+                            state.is_hosted(),
+                            state.activity.total_active() > 0,
+                        );
+                    }
                     spawn_sync_custom_avatar_images(state);
                     if hosted_push_capable {
                         spawn_sync_push_subscription();
@@ -2930,6 +3005,7 @@ fn spawn_generate_briefing(date: String, kind: EditionKind) {
                     } else {
                         spawn_fetch_edition(Some(date), kind, state);
                     }
+                    kick_activity_poll(true);
                     true
                 });
             }
@@ -2986,6 +3062,7 @@ fn spawn_regenerate_briefing(req: BriefingRegenerateRequest) {
                     } else {
                         spawn_fetch_edition(Some(date), kind, state);
                     }
+                    kick_activity_poll(true);
                     true
                 });
             }
@@ -3699,6 +3776,7 @@ fn spawn_send_chat_message(
                         // when the user switched to "New chat").
                         spawn_refresh_chat_list_only();
                     }
+                    kick_activity_poll(true);
                 }
                 Err(err) => {
                     handle_api_error(state, &err);
@@ -3947,6 +4025,239 @@ fn spawn_save_about_me(req: gm_core::secondary::AboutMePatchRequest) {
                     handle_api_error(state, &err);
                     state.apply_about_me_failed(&field, err.to_string());
                     true
+                });
+            }
+        }
+    });
+}
+
+fn start_activity_polling(hosted: bool, active: bool) {
+    let initial = with_host(|h| {
+        let slot = &mut h.activity_poll;
+        slot.gen_id = slot.gen_id.wrapping_add(1);
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        slot.timer = None;
+        slot.enabled = true;
+        slot.active = active;
+        slot.hosted = hosted;
+        slot.scheduled = false;
+        slot.in_flight = false;
+        slot.consecutive_failures = 0;
+        if h.visible {
+            Some((slot.gen_id, h.session_gen))
+        } else {
+            None
+        }
+    });
+    if let Some((gen_id, session_gen)) = initial {
+        spawn_poll_activity_tick(gen_id, session_gen, hosted);
+    }
+}
+
+fn kick_activity_poll(force_queue: bool) {
+    let next = with_host(|h| {
+        if !h.visible || !h.activity_poll.enabled {
+            return None;
+        }
+        let slot = &mut h.activity_poll;
+        slot.consecutive_failures = 0;
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        slot.timer = None;
+        slot.scheduled = false;
+        if slot.in_flight {
+            return None;
+        }
+        Some((slot.gen_id, h.session_gen))
+    });
+    if let Some((gen_id, session_gen)) = next {
+        spawn_poll_activity_tick(gen_id, session_gen, force_queue);
+    }
+}
+
+fn maybe_schedule_activity_poll() {
+    let scheduled = with_host(|h| {
+        if !h.visible {
+            return None;
+        }
+        let slot = &mut h.activity_poll;
+        if !slot.enabled || slot.scheduled || slot.in_flight {
+            return None;
+        }
+        let base_ms = if slot.active {
+            ACTIVITY_POLL_ACTIVE_MS
+        } else {
+            ACTIVITY_POLL_IDLE_MS
+        };
+        let delay_ms = next_poll_delay_ms(base_ms, slot.consecutive_failures);
+        slot.scheduled = true;
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        Some((slot.gen_id, slot.timer_gen, h.session_gen, delay_ms))
+    });
+    let Some((expected_gen, expected_timer_gen, expected_session_gen, delay_ms)) = scheduled else {
+        return;
+    };
+    let timer = browser::set_cancellable_timeout(delay_ms, move || {
+        let should_run = with_host(|h| {
+            let visible = h.visible;
+            let session_matches = h.session_gen == expected_session_gen;
+            let slot = &mut h.activity_poll;
+            if !session_matches
+                || !slot.enabled
+                || slot.gen_id != expected_gen
+                || slot.timer_gen != expected_timer_gen
+            {
+                return false;
+            }
+            slot.scheduled = false;
+            slot.timer = None;
+            visible && !slot.in_flight
+        });
+        if should_run {
+            spawn_poll_activity_tick(expected_gen, expected_session_gen, false);
+        }
+    });
+    with_host(|h| {
+        let slot = &mut h.activity_poll;
+        if h.session_gen == expected_session_gen
+            && slot.enabled
+            && slot.gen_id == expected_gen
+            && slot.timer_gen == expected_timer_gen
+        {
+            slot.timer = timer;
+            if slot.timer.is_none() {
+                slot.scheduled = false;
+            }
+        }
+    });
+}
+
+fn spawn_poll_activity_tick(expected_gen: u64, session_gen: u64, force_queue: bool) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let params = with_host(|h| {
+        if h.session_gen != session_gen
+            || !h.activity_poll.enabled
+            || h.activity_poll.gen_id != expected_gen
+        {
+            return None;
+        }
+        h.activity_poll.in_flight = true;
+        h.activity_seq = h.activity_seq.wrapping_add(1);
+        Some((h.activity_seq, h.activity_poll.hosted, h.activity_poll.active))
+    });
+    let Some((seq, hosted, was_active)) = params else {
+        return;
+    };
+    let client = build_client();
+    spawn_local(async move {
+        match client.activity().await {
+            Ok(resp) => {
+                let poll_queue = hosted && (force_queue || was_active || !resp.activity.is_empty());
+                let queue_res = if poll_queue {
+                    Some(client.get_queue().await)
+                } else {
+                    None
+                };
+                handle.update_if(move |state, _tx| {
+                    let valid = with_host(|h| {
+                        h.session_gen == session_gen
+                            && h.activity_seq == seq
+                            && h.activity_poll.enabled
+                            && h.activity_poll.gen_id == expected_gen
+                    });
+                    if !valid {
+                        return false;
+                    }
+                    if state.is_offline_route() || state.is_unauthorized() {
+                        cancel_activity_polling();
+                        return false;
+                    }
+                    let mut changed = false;
+                    if state.activity.items != resp.activity
+                        || state.activity.loading
+                        || state.activity.activity_error.is_some()
+                    {
+                        state.apply_activity(resp);
+                        changed = true;
+                    }
+                    if let Some(q_res) = queue_res {
+                        match q_res {
+                            Ok(q_resp) => {
+                                if state.activity.queue != q_resp.queue
+                                    || state.activity.queue_depth != q_resp.depth
+                                    || state.activity.queue_error.is_some()
+                                {
+                                    state.apply_queue(q_resp);
+                                    changed = true;
+                                }
+                            }
+                            Err(q_err) => {
+                                if matches!(
+                                    q_err,
+                                    ApiError::Unauthorized
+                                        | ApiError::PasswordChangeRequired
+                                        | ApiError::Maintenance { .. }
+                                ) {
+                                    handle_api_error(state, &q_err);
+                                    cancel_activity_polling();
+                                    return true;
+                                }
+                                if matches!(q_err, ApiError::HttpStatus { status: 404, .. }) {
+                                    let had_err = state.activity.queue_error.is_some()
+                                        || state.activity.loading;
+                                    state.activity.clear_queue_unavailable();
+                                    if had_err {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let is_active = state.activity.total_active() > 0;
+                    let is_hosted = state.is_hosted();
+                    with_host(|h| {
+                        let slot = &mut h.activity_poll;
+                        slot.in_flight = false;
+                        slot.consecutive_failures = 0;
+                        slot.active = is_active;
+                        slot.hosted = is_hosted;
+                    });
+                    maybe_schedule_activity_poll();
+                    changed
+                });
+            }
+            Err(err) => {
+                handle.update_if(move |state, _tx| {
+                    let valid = with_host(|h| {
+                        h.session_gen == session_gen
+                            && h.activity_seq == seq
+                            && h.activity_poll.enabled
+                            && h.activity_poll.gen_id == expected_gen
+                    });
+                    if !valid {
+                        return false;
+                    }
+                    with_host(|h| {
+                        h.activity_poll.in_flight = false;
+                    });
+                    if matches!(
+                        err,
+                        ApiError::Unauthorized
+                            | ApiError::PasswordChangeRequired
+                            | ApiError::Maintenance { .. }
+                    ) {
+                        handle_api_error(state, &err);
+                        cancel_activity_polling();
+                        return true;
+                    }
+                    // Transient failure: preserve known active items gracefully and back off.
+                    with_host(|h| {
+                        h.activity_poll.consecutive_failures =
+                            h.activity_poll.consecutive_failures.saturating_add(1);
+                    });
+                    maybe_schedule_activity_poll();
+                    false
                 });
             }
         }
