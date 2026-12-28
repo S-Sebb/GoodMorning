@@ -284,6 +284,64 @@ fn render_day_banner(label: &str, theme: &Theme) -> El {
     )
 }
 
+fn is_today_label(label: &str) -> bool {
+    let norm = label.trim();
+    norm.eq_ignore_ascii_case("today") || norm == "今天" || norm == "今日"
+}
+
+fn is_tomorrow_label(label: &str) -> bool {
+    let norm = label.trim();
+    norm.eq_ignore_ascii_case("tomorrow") || norm == "明天"
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+
+/// Advances an ISO `YYYY-MM-DD` date string by one calendar day.
+fn next_iso_date(raw: &str) -> Option<String> {
+    let mut parts = raw.trim().split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
+        return None;
+    }
+    let (ny, nm, nd) = if d < days_in_month(y, m) {
+        (y, m, d + 1)
+    } else if m < 12 {
+        (y, m + 1, 1)
+    } else {
+        (y + 1, 1, 1)
+    };
+    Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+}
+
+fn day_priority(day: &ActionDayGroup, state_date: &str, tomorrow_date: Option<&str>) -> u8 {
+    let d = day.date.trim();
+    if is_today_label(&day.label) || (!state_date.is_empty() && !d.is_empty() && d == state_date) {
+        0
+    } else if is_tomorrow_label(&day.label)
+        || tomorrow_date.is_some_and(|t| !d.is_empty() && d == t)
+    {
+        1
+    } else if !d.is_empty() {
+        2
+    } else {
+        3
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_actions_block<S: 'static>(
     key_prefix: &str,
@@ -296,11 +354,35 @@ pub(crate) fn render_actions_block<S: 'static>(
     reduced_motion: bool,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(14.0);
-    for (d_idx, day) in block.days.iter().enumerate() {
+    let state_date = state.date().trim();
+    let tomorrow_date = next_iso_date(state_date);
+    let mut ordered: Vec<(usize, u8, &ActionDayGroup)> = block
+        .days
+        .iter()
+        .enumerate()
+        .map(|(orig_idx, day)| {
+            let prio = day_priority(day, state_date, tomorrow_date.as_deref());
+            (orig_idx, prio, day)
+        })
+        .collect();
+    ordered.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.2.date.trim().cmp(b.2.date.trim()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let multi_day = ordered.len() >= 2;
+    let mut stack = col()
+        .key(key_prefix)
+        .w_full()
+        .min_w(0.0)
+        .gap(if multi_day { 16.0 } else { 14.0 });
+    for (orig_idx, prio, day) in ordered {
         stack = stack.child(render_action_day(
-            &format!("{key_prefix}-day-{d_idx}"),
+            &format!("{key_prefix}-day-{orig_idx}"),
             day,
+            prio,
+            multi_day,
             section,
             state,
             assets,
@@ -313,10 +395,23 @@ pub(crate) fn render_actions_block<S: 'static>(
     stack
 }
 
+/// Renders a quiet semantic pill inside a multi-day Tasks header band (e.g. `Still open`,
+/// `Up next`, or item count). Uses `theme.surface` fill so it reads crisply on tinted bands.
+fn render_day_header_pill(label: &str, ink: Color, border: Color, theme: &Theme) -> El {
+    el().px(8.0)
+        .py(2.0)
+        .fill(theme.surface)
+        .border(1.0, border)
+        .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+        .child(text(label).font(theme.font_caption()).color(ink))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_action_day<S: 'static>(
     key_prefix: &str,
     day: &ActionDayGroup,
+    priority: u8,
+    multi_day: bool,
     section: &BriefingSection,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
@@ -327,7 +422,9 @@ fn render_action_day<S: 'static>(
 ) -> El {
     let locale = state.locale;
     let ui_locale = state.ui_locale();
+    let is_night = state.edition_kind().is_night();
     let day_title = localize_day_label(locale, &day.label);
+    let item_count = day.projects.iter().map(|p| p.items.len()).sum::<usize>();
 
     let build_projects_col = || {
         let mut projects_col = col().w_full().min_w(0.0).gap(12.0);
@@ -349,7 +446,6 @@ fn render_action_day<S: 'static>(
     if day.collapsible {
         let day_key = format!("{key_prefix}-collapsible");
         let open = state.is_day_open(&day_key, false);
-        let item_count = day.projects.iter().map(|p| p.items.len()).sum::<usize>();
         let key_p = day_key.clone();
         let key_a = day_key.clone();
         let l_p = lens.clone();
@@ -424,6 +520,131 @@ fn render_action_day<S: 'static>(
             .min_w(0.0)
             .gap(12.0)
             .child(build_projects_col())
+    } else if multi_day {
+        let (rail_color, header_bg, body_bg, border_color, pill_ink, semantic_pill) = match priority
+        {
+            0 => {
+                let accent = if is_night { theme.warm } else { theme.accent };
+                let pill = is_night.then(|| {
+                    match locale {
+                        Locale::En => "Still open",
+                        Locale::ZhCn => "今日未完",
+                    }
+                    .to_string()
+                });
+                (
+                    accent,
+                    theme.tint_fill(accent),
+                    theme.tint_wash(theme.surface, accent),
+                    theme.tint_line(accent),
+                    theme.tint_ink(accent),
+                    pill,
+                )
+            }
+            1 => {
+                let accent = theme.weather_tiles.cool_accent;
+                let pill = is_night.then(|| {
+                    match locale {
+                        Locale::En => "Up next",
+                        Locale::ZhCn => "明日计划",
+                    }
+                    .to_string()
+                });
+                (
+                    accent,
+                    theme.tint_fill(accent),
+                    theme.tint_wash(theme.surface, accent),
+                    theme.tint_line(accent),
+                    theme.tint_ink(accent),
+                    pill,
+                )
+            }
+            _ => (
+                theme.line_strong(),
+                theme.wash,
+                theme.surface_elevated,
+                theme.line,
+                theme.muted,
+                None,
+            ),
+        };
+
+        let rail_w = 4.0_f32;
+        let px_unit = if theme.is_pixel() {
+            theme.pixel_unit
+        } else {
+            0.0
+        };
+        let mut header_bar = row()
+            .key(format!("{key_prefix}-header"))
+            .w_full()
+            .min_w(0.0)
+            .flex_wrap()
+            .items_center()
+            .gap(8.0)
+            .px(14.0)
+            .py(10.0)
+            .fill(header_bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], border_color)
+            .child(
+                text(day_title)
+                    .font(theme.font_body_strong())
+                    .color(theme.ink)
+                    .wrap(),
+            );
+        if let Some(pill_label) = semantic_pill {
+            header_bar = header_bar.child(
+                render_day_header_pill(&pill_label, pill_ink, border_color, theme)
+                    .key(format!("{key_prefix}-pill")),
+            );
+        }
+        header_bar = header_bar.child(el().grow(1.0)).child(
+            render_day_header_pill(
+                &item_count.to_string(),
+                pill_ink,
+                border_color,
+                theme,
+            )
+            .key(format!("{key_prefix}-count")),
+        );
+
+        let inner = col()
+            .w_full()
+            .min_w(0.0)
+            .pl(rail_w + px_unit)
+            .pr(px_unit)
+            .pt(px_unit)
+            .pb(px_unit)
+            .child(header_bar)
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(12.0)
+                    .child(build_projects_col()),
+            );
+
+        let left_rail = el()
+            .a11y_hidden()
+            .pin(Some(px_unit), Some(px_unit), None, Some(px_unit))
+            .w(rail_w)
+            .fill(rail_color);
+
+        let base = col().key(key_prefix).w_full().min_w(0.0);
+        match theme.style {
+            StyleKind::Soft => base
+                .fill(body_bg)
+                .border(1.0, border_color)
+                .radius(14.0)
+                .clip_rounded(14.0)
+                .child(left_rail)
+                .child(inner),
+            StyleKind::Pixel => {
+                attach_flat_notched_frame(base, body_bg, border_color, theme.pixel_unit)
+                    .child(left_rail)
+                    .child(inner)
+            }
+        }
     } else {
         col()
             .key(key_prefix)

@@ -3323,8 +3323,8 @@ impl<'a> HeroSkyEmblem<'a> {
         Self {
             theme,
             is_night,
-            width: 148.0,
-            height: 108.0,
+            width: 196.0,
+            height: 162.0,
         }
     }
 
@@ -3375,7 +3375,7 @@ const MOON_CELLS: usize = 16;
 impl SkyGrid {
     fn new([w, h]: [f32; 2], scale: f32, body_cells: usize) -> Self {
         let snap = |v: f32| (v * scale).round() / scale;
-        let cell = snap((w / 26.0).min(h / 26.4)).max(1.0 / scale);
+        let cell = (((w / 24.2).min(h / 21.5) * scale).floor() / scale).max(1.0 / scale);
         let half = body_cells as f32 * 0.5;
         let center = |len: f32| snap(len * 0.5 - half * cell) + half * cell;
         Self {

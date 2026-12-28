@@ -448,7 +448,7 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                 .gap(14.0)
                 .child(
                     EditorialSectionHeader::new(
-                        "01",
+                        "",
                         l.pick("Weather", "天气"),
                         weather_icon,
                         &t,
@@ -594,7 +594,7 @@ fn gallery_view(s: &GalleryState, _cx: &mut Cx<GalleryState>) -> El {
                 .w_full()
                 .gap(10.0)
                 .child(
-                    EditorialSectionHeader::new("02", l.pick("Tasks", "今日待办"), tasks_icon, &t, l)
+                    EditorialSectionHeader::new("", l.pick("Tasks", "今日待办"), tasks_icon, &t, l)
                         .tint(t.section_tints.tasks)
                         .build(),
                 )
@@ -1037,7 +1037,7 @@ fn page_view(s: &PageState, cx: &mut Cx<PageState>) -> El {
     let header = |i: usize| {
         let (_, title, icon, tint, _, _) = sections[i];
         EditorialSectionHeader::new(
-            ["01", "02", "03", "04"][i],
+            "",
             title,
             Some(SectionHeaderIcon::Desk(reg.desk_icon(icon))),
             &t,

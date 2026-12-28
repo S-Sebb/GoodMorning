@@ -2520,7 +2520,7 @@ fn build_day_events_panel<S: 'static>(
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Schedule)));
 
     let header = EditorialSectionHeader::new(
-        "01",
+        "",
         &tr.t(core_locale, "Schedule"),
         header_icon,
         t,
@@ -3019,7 +3019,7 @@ fn build_day_tasks_panel<S: 'static>(
     let header_icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(DeskIcon::Done)));
 
     let todos_title = tr.t(core_locale, "To-dos");
-    let header = EditorialSectionHeader::new("02", &todos_title, header_icon, t, ui_locale)
+    let header = EditorialSectionHeader::new("", &todos_title, header_icon, t, ui_locale)
         .tint(t.section_tints.tasks)
         .build()
         .key("day-tasks-head");

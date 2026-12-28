@@ -383,9 +383,23 @@ fn localize_section_title(
             Locale::En => "Reminders",
             Locale::ZhCn => "提醒",
         }),
-        "today" => Some(match locale {
-            Locale::En => "Today",
-            Locale::ZhCn => "今日",
+        "today" => Some(if edition_kind.is_night() {
+            if for_chip {
+                match locale {
+                    Locale::En => "Recap",
+                    Locale::ZhCn => "回顾",
+                }
+            } else {
+                match locale {
+                    Locale::En => "Today's recap",
+                    Locale::ZhCn => "今日回顾",
+                }
+            }
+        } else {
+            match locale {
+                Locale::En => "Today",
+                Locale::ZhCn => "今日",
+            }
         }),
         _ => None,
     };
@@ -421,7 +435,10 @@ fn bind_headline_tail(raw: &str) -> String {
     out
 }
 
-const PHONE_EMBLEM_W: f32 = 42.0;
+const PHONE_EMBLEM_W: f32 = 62.0;
+const PHONE_EMBLEM_SMALL_W: f32 = 54.0;
+const PHONE_EMBLEM_H: f32 = 58.0;
+const PHONE_EMBLEM_SMALL_H: f32 = 52.0;
 const PHONE_HERO_GAP: f32 = 6.0;
 
 /// Shrinks a phone headline by up to 6pt when that saves its third line.
@@ -563,7 +580,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .px(page_pad)
         .pt(if is_desktop { 16.0 } else { 6.0 })
         .pb(if is_desktop { 24.0 } else { 14.0 })
-        .gap(if is_desktop { 20.0 } else { 12.0 });
+        .gap(if is_desktop { 10.0 } else { 8.0 });
 
     // 1. Offline Snapshot Read-Only Banner (zero mutating controls anywhere when offline!)
     if let BriefingSource::Offline(snap) = &state.source {
@@ -1320,6 +1337,7 @@ fn render_floating_day_tiles<S: 'static>(
         .key("briefing-week-days")
         .w_full()
         .min_w(0.0)
+        .pb(if is_desktop { 6.0 } else { 2.0 })
         .equal_columns(cols)
         .gap(if is_desktop { 10.0 } else { 3.0 });
 
@@ -1705,11 +1723,21 @@ fn render_open_air_hero<S: 'static>(
         (false, false) => 92.0,
         (false, true) => 78.0,
     };
+    let phone_emblem_w = if small_phone {
+        PHONE_EMBLEM_SMALL_W
+    } else {
+        PHONE_EMBLEM_W
+    };
+    let phone_emblem_h = if small_phone {
+        PHONE_EMBLEM_SMALL_H
+    } else {
+        PHONE_EMBLEM_H
+    };
     let headline = bind_headline_tail(&greeting_text);
     let greeting_size = if is_desktop {
         greeting_size
     } else {
-        let headline_w = viewport_w - 32.0 - desk_size - PHONE_EMBLEM_W - 2.0 * PHONE_HERO_GAP;
+        let headline_w = viewport_w - 32.0 - desk_size - phone_emblem_w - 2.0 * PHONE_HERO_GAP;
         phone_headline_size(&headline, greeting_size, headline_w, theme, ui_locale)
     };
     let greeting_el = text(headline)
@@ -1743,7 +1771,7 @@ fn render_open_air_hero<S: 'static>(
     });
 
     // Open-air scenic hero arrangement: zero bottom padding so the gap from `briefing-anchor-bar`
-    // to the first section card stays tight (20pt desktop, 12pt phone).
+    // to the first section card stays tight (10pt desktop, 8pt phone).
     let mut hero_stack = col()
         .key("briefing-hero-card")
         .w_full()
@@ -1776,8 +1804,13 @@ fn render_open_air_hero<S: 'static>(
         if let Some(bubble) = speech_bubble_opt {
             center_col = center_col.child(el().w_full().max_w(780.0).child(bubble));
         }
+        let (emblem_w, emblem_h) = if viewport_w >= 1000.0 {
+            (196.0, 162.0)
+        } else {
+            (148.0, 124.0)
+        };
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(146.0, 106.0)
+            .size(emblem_w, emblem_h)
             .build();
 
         hero_stack = hero_stack.child(
@@ -1808,7 +1841,7 @@ fn render_open_air_hero<S: 'static>(
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(PHONE_EMBLEM_W, 46.0)
+            .size(phone_emblem_w, phone_emblem_h)
             .build()
             .shrink_by(0.0);
         let headline = col().grow(1.0).min_w(0.0).child(scenic_header_panel(
@@ -3120,7 +3153,6 @@ fn plan_bento_sections<'a>(
 #[allow(clippy::too_many_arguments)]
 fn render_single_section_card<S: 'static>(
     section: &BriefingSection,
-    display_number: usize,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
@@ -3141,7 +3173,6 @@ fn render_single_section_card<S: 'static>(
     // Keep progressive streaming cards unstretched until the edition is complete (§2.4).
     let effective_stretch = stretch && !progressive;
 
-    let num_str = format!("{:02}", display_number.max(1));
     let (header_icon, tint) = resolve_section_header_icon(section, assets, theme);
 
     let mut sub_parts: Vec<String> = Vec::new();
@@ -3164,7 +3195,7 @@ fn render_single_section_card<S: 'static>(
 
     let display_title = localize_section_title(section, state.edition_kind(), locale, false);
     let mut header_builder =
-        EditorialSectionHeader::new(&num_str, &display_title, header_icon, theme, ui_locale)
+        EditorialSectionHeader::new("", &display_title, header_icon, theme, ui_locale)
             .tint(tint)
             .compact(!is_desktop);
     if !sub_joined.is_empty() {
@@ -3265,13 +3296,9 @@ fn render_bento_sections<S: 'static>(
         .min_w(0.0)
         .gap(gap);
 
-    let mut next_display_number = 1_usize;
-    let mut render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
-        let display_number = next_display_number;
-        next_display_number += 1;
+    let render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
         render_single_section_card(
             section,
-            display_number,
             state,
             assets,
             theme,
@@ -3292,15 +3319,15 @@ fn render_bento_sections<S: 'static>(
         grid = grid.child(render_card(section, false, false));
     }
 
-    // Band 2: Paired 2-column Day Row (equal-height stretched columns; full-width if unpaired).
+    // Band 2: Paired 2-column Day Row (content-hugging cards so shorter cards avoid hollow gaps).
     if plan.paired_day_row {
         let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
         for section in &plan.day_left {
-            left_col = left_col.child(render_card(section, true, true));
+            left_col = left_col.child(render_card(section, true, false));
         }
         let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
         for section in &plan.day_right {
-            right_col = right_col.child(render_card(section, true, true));
+            right_col = right_col.child(render_card(section, true, false));
         }
         grid = grid.child(
             row()
