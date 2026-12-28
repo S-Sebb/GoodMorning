@@ -415,10 +415,11 @@ def _unit_confirmed_inactive(unit):
             ["systemctl", "is-active", unit],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=10,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return False
     return result.returncode == 3 and result.stdout.strip() in {"inactive", "failed"}
 

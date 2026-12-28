@@ -488,6 +488,12 @@ class MaintenanceUnitTests(unittest.TestCase):
                         maintain.subprocess, "run", return_value=bad_proc
                     ):
                         self.assertTrue(maintain._is_viewer_active(acct_good), bad_proc)
+                with mock.patch.object(
+                    maintain.subprocess,
+                    "run",
+                    side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+                ):
+                    self.assertTrue(maintain._is_viewer_active(acct_good))
                 for inactive_state in ("inactive\n", "failed\n"):
                     with mock.patch.object(
                         maintain.subprocess,
