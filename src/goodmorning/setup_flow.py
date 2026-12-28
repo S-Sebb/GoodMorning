@@ -10,6 +10,7 @@ note; the secretary uses `setup next|ask|answer` (`setup_check.main`) for everyt
 import io
 import json
 import re
+import secrets
 import shlex
 import time
 from contextlib import contextmanager, redirect_stdout
@@ -745,6 +746,9 @@ def commands(runtime, session):
     }
 
 
+FINALIZE_CLAIM_TTL = 60.0
+
+
 def _run_finalize_checks(runtime, needs_verify):
     """Run network verification and index rebuild without holding the per-chat lock."""
     fields = profile_fields(runtime)
@@ -770,31 +774,43 @@ def _run_finalize_checks(runtime, needs_verify):
     return checks, rebuilt
 
 
-def finalize(runtime, state):
-    """After the last step: check weather and news when the place or news changed (always for a new
-    setup), then rebuild the state index. Runs once; failed checks stay pending, never retried."""
-    needs_verify = state["mode"] == "new" or any(
-        key in state["changed"] for key in CHECK_FIELDS
-    )
-    checks, rebuilt = _run_finalize_checks(runtime, needs_verify)
-    state.update(phase="done", checks=checks, rebuilt=rebuilt)
-
-
 def receipt(runtime, chat, session, lang, *, contract=False):
     """The rules and commands for the current step only, in the website language."""
     with speaking(lang):
-        needs_finalize = False
+        claim_token = None
+        claim_revision = None
         needs_verify = False
+        finalizing_busy = False
+        finished = False
         with locked(runtime, chat):
             state = load(runtime, chat)
             if state is None:
                 raise SetupError("setup_not_active: this session has no setup")
             step = current(state)
             if step is None and state["phase"] != "done":
-                needs_finalize = True
-                needs_verify = state["mode"] == "new" or any(
-                    key in state["changed"] for key in CHECK_FIELDS
-                )
+                existing = state.get("finalizing")
+                now_ts = time.time()
+                if (
+                    state["phase"] == "finalizing"
+                    and isinstance(existing, dict)
+                    and isinstance(existing.get("started"), (int, float))
+                    and (now_ts - existing["started"]) < FINALIZE_CLAIM_TTL
+                ):
+                    finalizing_busy = True
+                else:
+                    claim_token = secrets.token_hex(16)
+                    state["revision"] = int(state.get("revision", 0)) + 1
+                    claim_revision = state["revision"]
+                    state["phase"] = "finalizing"
+                    state["finalizing"] = {
+                        "claim": claim_token,
+                        "revision": claim_revision,
+                        "started": now_ts,
+                    }
+                    needs_verify = state["mode"] == "new" or any(
+                        key in state["changed"] for key in CHECK_FIELDS
+                    )
+                    store(runtime, chat, state)
             else:
                 if step and not state.get("shown"):
                     state["shown"] = _remaining_fields_snapshot(
@@ -803,18 +819,45 @@ def receipt(runtime, chat, session, lang, *, contract=False):
                 finished = step is None and not state.get("summarized")
                 state["summarized"] = step is None
                 store(runtime, chat, state)
-        if needs_finalize:
-            checks, rebuilt = _run_finalize_checks(runtime, needs_verify)
+        if claim_token is not None:
+            try:
+                checks, rebuilt = _run_finalize_checks(runtime, needs_verify)
+            except BaseException:
+                with locked(runtime, chat):
+                    latest = load(runtime, chat)
+                    if (
+                        latest is not None
+                        and latest.get("phase") == "finalizing"
+                        and (latest.get("finalizing") or {}).get("claim") == claim_token
+                        and latest.get("revision") == claim_revision
+                    ):
+                        latest["phase"] = "steps"
+                        latest.pop("finalizing", None)
+                        store(runtime, chat, latest)
+                raise
             with locked(runtime, chat):
                 state = load(runtime, chat)
                 if state is None:
                     raise SetupError("setup_not_active: this session has no setup")
                 step = current(state)
-                if step is None and state["phase"] != "done":
+                if (
+                    step is None
+                    and state.get("phase") == "finalizing"
+                    and (state.get("finalizing") or {}).get("claim") == claim_token
+                    and state.get("revision") == claim_revision
+                ):
                     state.update(phase="done", checks=checks, rebuilt=rebuilt)
-                finished = step is None and not state.get("summarized")
-                state["summarized"] = step is None
-                store(runtime, chat, state)
+                    state.pop("finalizing", None)
+                    finished = not state.get("summarized")
+                    state["summarized"] = True
+                    store(runtime, chat, state)
+                elif step is None and state.get("phase") == "finalizing":
+                    finalizing_busy = True
+                else:
+                    finished = step is None and not state.get("summarized")
+                    if finished:
+                        state["summarized"] = True
+                        store(runtime, chat, state)
         fields = profile_fields(runtime)
         words = setup_guides.text(lang)
         reply = {
@@ -858,6 +901,12 @@ def receipt(runtime, chat, session, lang, *, contract=False):
                     "command": actions["ask"],
                     "input": {"step": step, "title": "…"},
                 },
+            }
+        elif finalizing_busy:
+            result["next"] = {
+                "action": "in_progress",
+                "busy": True,
+                "guide": words["done"],
             }
         elif finished:
             result["next"] = {

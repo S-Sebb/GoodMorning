@@ -110,14 +110,21 @@ def command(args, timeout=90, **kwargs):
 
 
 def best_effort(args, timeout=90, **kwargs):
-    """Run a rollback command without raising on non-zero exit or subprocess errors."""
+    """Run a rollback command without raising, logging non-zero exit or subprocess errors."""
     try:
-        return subprocess.run(
+        result = subprocess.run(
             args, check=False, capture_output=True, text=True, timeout=timeout, **kwargs
         )
     except (OSError, subprocess.SubprocessError) as error:
         print(f"rollback step failed ({args!r}): {error}", file=sys.stderr)
         return None
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        print(
+            f"rollback step exited {result.returncode} ({args!r}): {detail}",
+            file=sys.stderr,
+        )
+    return result
 
 
 def replace_symlink(target, link_to):
@@ -540,18 +547,30 @@ def validate_nginx(data):
                 (tmp_conf_d / existing.name).symlink_to(existing)
         main_conf = Path("/etc/nginx/nginx.conf")
         test_conf = tmp_root / "nginx.conf"
-        conf_glob = str(NGINX.parent / "*.conf")
+        prefix = (
+            str(main_conf.parent) if main_conf.parent.is_dir() else str(NGINX.parent)
+        )
+        abs_glob = str(NGINX.parent / "*.conf")
+        rel_glob = (
+            str(NGINX.parent.relative_to(main_conf.parent) / "*.conf")
+            if NGINX.parent.is_relative_to(main_conf.parent)
+            else None
+        )
         if main_conf.is_file():
             main_text = main_conf.read_text(encoding="utf-8")
-            if conf_glob in main_text:
-                patched = main_text.replace(conf_glob, str(tmp_conf_d / "*.conf"))
+            patched = None
+            if abs_glob in main_text:
+                patched = main_text.replace(abs_glob, str(tmp_conf_d / "*.conf"))
+            elif rel_glob and rel_glob in main_text:
+                patched = main_text.replace(rel_glob, str(tmp_conf_d / "*.conf"))
+            if patched is not None:
                 patched = re.sub(
                     r"(?m)^\s*pid\s+[^;]+;",
                     f"pid {tmp_root / 'nginx.pid'};",
                     patched,
                 )
                 test_conf.write_text(patched, encoding="utf-8")
-                command(["nginx", "-t", "-c", str(test_conf)])
+                command(["nginx", "-t", "-p", prefix, "-c", str(test_conf)])
                 return
         mime_line = (
             "    include /etc/nginx/mime.types;\n"
@@ -567,7 +586,7 @@ def validate_nginx(data):
             "}\n",
             encoding="utf-8",
         )
-        command(["nginx", "-t", "-c", str(test_conf)])
+        command(["nginx", "-t", "-p", prefix, "-c", str(test_conf)])
 
 
 def write_nginx(data):
@@ -765,8 +784,6 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
                     raise
                 time.sleep(1)
 
-    backup = ACCOUNTS / f"{name}-unit-backup-{int(time.time())}"
-    backup.mkdir(mode=0o700)
     candidate_nginx = (release / "deploy/nginx-goodmorning.conf").read_bytes()
     assert (
         NGINX.is_file()
@@ -774,6 +791,11 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
         and HOOK.is_file()
         and not HOOK.is_symlink()
     )
+    # Validate candidate nginx config BEFORE reserving or stopping any healthy services.
+    if NGINX.read_bytes() != candidate_nginx:
+        validate_nginx(candidate_nginx)
+    backup = ACCOUNTS / f"{name}-unit-backup-{int(time.time())}"
+    backup.mkdir(mode=0o700)
     accounts = [
         f"goodmorning-account@{identifier}.service" for identifier in identifiers
     ]
@@ -790,8 +812,6 @@ print(json.dumps({'profileReady':status['profile_ready'],'nativeEditions':count}
     ticket_held = True
     started = time.monotonic()
     try:
-        if NGINX.read_bytes() != candidate_nginx:
-            validate_nginx(candidate_nginx)
         command(["systemctl", "stop", "goodmorning-gateway.service", *viewers])
         idle()
         assert unchanged()

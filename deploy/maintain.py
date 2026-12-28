@@ -18,6 +18,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat as stat_mod
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,6 @@ import deploy_native as native
 
 STATE = Path("/var/lib/goodmorning-maintenance")
 HOLD = STATE / "hold.json"
-VACUUM_STATE = STATE / "last-vacuum.json"
 BY = "daily maintenance"
 IDLE_WAIT = 20 * 60
 READY_TIMEOUT = 10 * 60
@@ -47,6 +47,7 @@ JOB_RETENTION_DAYS = 14
 VACUUM_INTERVAL_SECONDS = 7 * 24 * 60 * 60
 AUTH_IDLE_SECONDS = 1800
 AUTH_ATTEMPT_WINDOW = 900
+_ACCOUNT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _OBJECT_FILE_RE = re.compile(r"^[0-9a-f]{64}\.webp$")
 _JOB_TRANSIENT_RE = re.compile(
@@ -66,6 +67,70 @@ def step(name, action):
     except Exception:
         log(f"{name}: failed\n{traceback.format_exc()}")
         return False
+
+
+def _ensure_src_path():
+    src_dir = native.CURRENT / "src"
+    if src_dir.is_dir() and str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+
+
+def _encrypted_mount(path):
+    _ensure_src_path()
+    from goodmorning.security.briefing_accounts import encrypted_mount
+
+    return encrypted_mount(path)
+
+
+def _validate_no_symlink_components(root, target):
+    """Validate every path component from `root` down to `target` (no symlinks anywhere)."""
+    root = Path(root).absolute()
+    target = Path(target).absolute()
+    root_st = root.lstat()
+    if stat_mod.S_ISLNK(root_st.st_mode) or not stat_mod.S_ISDIR(root_st.st_mode):
+        raise ValueError(f"Unsafe root directory: {root}")
+    if root.resolve() != root:
+        raise ValueError(f"Root path resolves through a symlink: {root}")
+    try:
+        rel = target.relative_to(root)
+    except ValueError as error:
+        raise ValueError(f"Path {target} escapes root {root}") from error
+    cur = root
+    for part in rel.parts:
+        if part in ("", ".", ".."):
+            raise ValueError(f"Unsafe path component in {target}")
+        cur = cur / part
+        st = cur.lstat()
+        if stat_mod.S_ISLNK(st.st_mode):
+            raise ValueError(f"Refusing symlinked path component: {cur}")
+    if target.resolve() != target:
+        raise ValueError(f"Path resolves through a symlink: {target}")
+    return target
+
+
+def _safe_existing_subpath(root, *parts):
+    """Return validated non-symlink target under `root`, or None if missing; raises on symlinks."""
+    root = Path(root).absolute()
+    cur = root
+    root_st = cur.lstat()
+    if stat_mod.S_ISLNK(root_st.st_mode) or not stat_mod.S_ISDIR(root_st.st_mode):
+        raise ValueError(f"Unsafe root directory: {root}")
+    if cur.resolve() != cur:
+        raise ValueError(f"Root path resolves through a symlink: {root}")
+    for raw in parts:
+        for part in Path(raw).parts:
+            if part in ("", ".", "..", "/"):
+                raise ValueError(f"Unsafe path component: {raw!r}")
+            cur = cur / part
+            try:
+                st = cur.lstat()
+            except FileNotFoundError:
+                return None
+            if stat_mod.S_ISLNK(st.st_mode):
+                raise ValueError(f"Refusing symlinked path component: {cur}")
+    if cur.resolve() != cur:
+        raise ValueError(f"Path resolves through a symlink: {cur}")
+    return cur
 
 
 def _atomic_write_json(target, payload, mode=0o600):
@@ -111,8 +176,9 @@ def gc_browser_images(runtime, *, retention_days=IMAGE_RETENTION_DAYS, today=Non
         "catalog_pruned": 0,
         "skipped_sweep": False,
     }
-    root = Path(runtime) / "browser-images"
-    if not root.exists() or root.is_symlink() or not root.is_dir():
+    runtime = Path(runtime).absolute()
+    root = _safe_existing_subpath(runtime, "browser-images")
+    if root is None or not root.is_dir():
         return report
     today_date = (
         Date.today()
@@ -121,7 +187,8 @@ def gc_browser_images(runtime, *, retention_days=IMAGE_RETENTION_DAYS, today=Non
     )
     remaining_date_dirs = []
     for entry in sorted(root.iterdir()):
-        if entry.is_symlink() or not entry.is_dir():
+        st = entry.lstat()
+        if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISDIR(st.st_mode):
             continue
         if not _DATE_DIR_RE.fullmatch(entry.name):
             continue
@@ -135,8 +202,8 @@ def gc_browser_images(runtime, *, retention_days=IMAGE_RETENTION_DAYS, today=Non
         else:
             remaining_date_dirs.append(entry)
 
-    objects_dir = root / "objects"
-    if not objects_dir.exists() or objects_dir.is_symlink() or not objects_dir.is_dir():
+    objects_dir = _safe_existing_subpath(runtime, "browser-images", "objects")
+    if objects_dir is None or not objects_dir.is_dir():
         return report
 
     referenced = set()
@@ -170,7 +237,8 @@ def gc_browser_images(runtime, *, retention_days=IMAGE_RETENTION_DAYS, today=Non
                 referenced.add(filename)
 
     for obj in sorted(objects_dir.iterdir()):
-        if obj.is_symlink() or not obj.is_file():
+        st = obj.lstat()
+        if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISREG(st.st_mode):
             continue
         if not _OBJECT_FILE_RE.fullmatch(obj.name):
             continue
@@ -178,10 +246,13 @@ def gc_browser_images(runtime, *, retention_days=IMAGE_RETENTION_DAYS, today=Non
             obj.unlink()
             report["objects_removed"] += 1
 
-    catalog = objects_dir / "catalog.sqlite"
-    if catalog.exists() and not catalog.is_symlink() and catalog.is_file():
+    catalog = _safe_existing_subpath(
+        runtime, "browser-images", "objects", "catalog.sqlite"
+    )
+    if catalog is not None and catalog.is_file():
         con = sqlite3.connect(str(catalog), timeout=15)
         try:
+            con.execute("PRAGMA temp_store=MEMORY")
             with con:
                 rows = con.execute("SELECT url, entry FROM previews").fetchall()
                 stale_urls = []
@@ -196,21 +267,35 @@ def gc_browser_images(runtime, *, retention_days=IMAGE_RETENTION_DAYS, today=Non
                 if stale_urls:
                     con.executemany("DELETE FROM previews WHERE url=?", stale_urls)
                     report["catalog_pruned"] = len(stale_urls)
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as error:
+            log(f"catalog prune failed ({catalog}): {error}")
         finally:
             con.close()
     return report
 
 
 def gc_jobs_and_transients(
-    runtime, *, older_than_days=JOB_RETENTION_DAYS, today=None, now=None
+    runtime,
+    *,
+    older_than_days=JOB_RETENTION_DAYS,
+    today=None,
+    now=None,
+    allow_registry_rewrite=True,
 ):
-    """Prune old terminal jobs via session_inventory patterns and remove orphaned old transients."""
-    report = {"pruned_jobs": 0, "transients_removed": 0, "orphans_removed": 0}
-    runtime = Path(runtime)
-    job_dir = runtime / "browser-jobs"
-    if not job_dir.exists() or job_dir.is_symlink() or not job_dir.is_dir():
+    """Prune old terminal jobs via session_inventory patterns and remove orphaned old transients.
+
+    When `allow_registry_rewrite` is False (e.g. account viewer is running with `jobs` in RAM),
+    `jobs.json` is never rewritten so the live viewer cannot overwrite pruned entries later.
+    """
+    report = {
+        "pruned_jobs": 0,
+        "transients_removed": 0,
+        "orphans_removed": 0,
+        "registry_skipped": not allow_registry_rewrite,
+    }
+    runtime = Path(runtime).absolute()
+    job_dir = _safe_existing_subpath(runtime, "browser-jobs")
+    if job_dir is None or not job_dir.is_dir():
         return report
     today_iso = (
         Date.today().isoformat()
@@ -219,14 +304,11 @@ def gc_jobs_and_transients(
     )
     now_ts = time.time() if now is None else now
 
-    # Ensure release src is importable when invoked standalone on the host.
-    src_dir = native.CURRENT / "src"
-    if src_dir.is_dir() and str(src_dir) not in sys.path:
-        sys.path.insert(0, str(src_dir))
+    _ensure_src_path()
     from goodmorning.web import session_inventory
 
-    registry = job_dir / "jobs.json"
-    if registry.exists():
+    registry = _safe_existing_subpath(runtime, "browser-jobs", "jobs.json")
+    if allow_registry_rewrite and registry is not None and registry.is_file():
         pruned = session_inventory.prune_jobs(
             runtime, older_than_days=older_than_days, today=today_iso, apply=True
         )
@@ -235,26 +317,28 @@ def gc_jobs_and_transients(
 
     # Sweep orphaned transient files whose job ID is absent from jobs.json and older than window.
     active_ids = set()
-    if registry.exists() and not registry.is_symlink():
+    if registry is not None and registry.is_file():
         try:
             jobs = json.loads(registry.read_text(encoding="utf-8"))
-            if isinstance(jobs, dict):
-                active_ids = {
-                    job.get("id")
-                    for job in jobs.values()
-                    if isinstance(job, dict) and isinstance(job.get("id"), str)
-                }
+            if not isinstance(jobs, dict):
+                return report
+            active_ids = {
+                job.get("id")
+                for job in jobs.values()
+                if isinstance(job, dict) and isinstance(job.get("id"), str)
+            }
         except (OSError, ValueError):
             return report
     cutoff = now_ts - older_than_days * 86400
     for entry in sorted(job_dir.iterdir()):
-        if entry.is_symlink() or not entry.is_file():
+        st = entry.lstat()
+        if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISREG(st.st_mode):
             continue
         match = _JOB_TRANSIENT_RE.fullmatch(entry.name)
         if not match or match.group(1) in active_ids:
             continue
         try:
-            if entry.stat().st_mtime < cutoff:
+            if st.st_mtime < cutoff:
                 entry.unlink()
                 report["orphans_removed"] += 1
         except OSError:
@@ -281,30 +365,170 @@ def gc_auth_db(store, *, now=None):
         }
 
 
-def _vacuum_sqlite(path):
-    """Run SQLite VACUUM safely on a regular, non-symlink database file."""
-    path = Path(path)
-    if not path.exists() or path.is_symlink() or not path.is_file():
-        return False
-    con = sqlite3.connect(str(path), timeout=30, isolation_level=None)
+def _vacuum_sqlite(path, *, mount_root, tmp_dir=None, require_encrypted=False):
+    """Run SQLite VACUUM safely on a validated non-symlink DB without spilling plaintext to /tmp."""
+    mount_root = Path(mount_root).absolute()
+    if require_encrypted:
+        _encrypted_mount(mount_root)
+    target = _validate_no_symlink_components(mount_root, Path(path).absolute())
+    st = target.lstat()
+    if stat_mod.S_ISLNK(st.st_mode) or not stat_mod.S_ISREG(st.st_mode):
+        raise ValueError(f"Refusing non-regular database path: {target}")
+    use_memory_temp = True
+    if tmp_dir is not None:
+        safe_tmp = _validate_no_symlink_components(mount_root, Path(tmp_dir).absolute())
+        if safe_tmp.is_dir() and os.environ.get("SQLITE_TMPDIR") == str(safe_tmp):
+            use_memory_temp = False
+    con = sqlite3.connect(str(target), timeout=30, isolation_level=None)
     try:
         con.execute("PRAGMA busy_timeout=30000")
+        if use_memory_temp:
+            # Never spill unencrypted VACUUM temp files onto /tmp or root disk.
+            con.execute("PRAGMA temp_store=MEMORY")
         con.execute("VACUUM")
         return True
     finally:
         con.close()
 
 
+def _vacuum_state_path():
+    return STATE / "last-vacuum.json"
+
+
 def _should_vacuum(now_ts, *, interval_seconds=VACUUM_INTERVAL_SECONDS, force=False):
     if force:
         return True
-    if not VACUUM_STATE.exists() or VACUUM_STATE.is_symlink():
+    state_file = _vacuum_state_path()
+    if not state_file.exists() or state_file.is_symlink():
         return True
     try:
-        last = json.loads(VACUUM_STATE.read_text(encoding="utf-8")).get("last_vacuum")
+        last = json.loads(state_file.read_text(encoding="utf-8")).get("last_vacuum")
         return not isinstance(last, (int, float)) or (now_ts - last) >= interval_seconds
     except (OSError, ValueError):
         return True
+
+
+def _is_viewer_active(identifier):
+    try:
+        return native.active_unit(f"goodmorning-viewer@{identifier}.service")
+    except (OSError, subprocess.SubprocessError):
+        return True  # Fail safe: assume viewer is running if systemctl check fails.
+
+
+def _run_account_gc_in_process(
+    volume,
+    *,
+    today=None,
+    now=None,
+    do_vacuum=False,
+    allow_registry_rewrite=False,
+    require_encrypted=False,
+):
+    """Execute per-account GC (images, jobs, SQLite VACUUM) under the account's own UID/GID."""
+    volume = Path(volume).absolute()
+    if require_encrypted:
+        _encrypted_mount(volume)
+    runtime = _safe_existing_subpath(volume, "secretary")
+    if runtime is None or not runtime.is_dir():
+        return {"images": None, "jobs": None, "vacuumed": [], "errors": []}
+
+    enc_tmp = _safe_existing_subpath(volume, "tmp")
+    if enc_tmp is not None and not enc_tmp.is_dir():
+        enc_tmp = None
+
+    result = {"images": None, "jobs": None, "vacuumed": [], "errors": []}
+    try:
+        result["images"] = gc_browser_images(runtime, today=today)
+    except Exception as error:
+        log(f"account gc images failed ({runtime}): {error}")
+        result["errors"].append(f"images: {error}")
+
+    try:
+        result["jobs"] = gc_jobs_and_transients(
+            runtime,
+            today=today,
+            now=now,
+            allow_registry_rewrite=allow_registry_rewrite,
+        )
+    except Exception as error:
+        log(f"account gc jobs failed ({runtime}): {error}")
+        result["errors"].append(f"jobs: {error}")
+
+    if do_vacuum:
+        for rel in (
+            ("secretary", "calendar.sqlite"),
+            ("secretary", "inbox.sqlite"),
+            ("secretary", "browser-images", "objects", "catalog.sqlite"),
+        ):
+            try:
+                candidate = _safe_existing_subpath(volume, *rel)
+                if candidate is not None and candidate.is_file():
+                    if _vacuum_sqlite(
+                        candidate,
+                        mount_root=volume,
+                        tmp_dir=enc_tmp,
+                        require_encrypted=require_encrypted,
+                    ):
+                        result["vacuumed"].append(str(candidate))
+            except Exception as error:
+                log(f"account vacuum failed ({volume / Path(*rel)}): {error}")
+                result["errors"].append(f"vacuum {'/'.join(rel)}: {error}")
+    return result
+
+
+def _run_account_gc_dropped(
+    volume,
+    *,
+    today=None,
+    now=None,
+    do_vacuum=False,
+    allow_registry_rewrite=False,
+    require_encrypted=True,
+):
+    """Run per-account GC dropped to the account directory's non-root UID/GID via subprocess."""
+    volume = Path(volume).absolute()
+    if require_encrypted:
+        _encrypted_mount(volume)
+    runtime = _safe_existing_subpath(volume, "secretary")
+    if runtime is None or not runtime.is_dir():
+        return {"images": None, "jobs": None, "vacuumed": [], "errors": []}
+    st = runtime.lstat()
+    uid, gid = st.st_uid, st.st_gid
+    if uid == 0 or gid == 0:
+        raise ValueError(
+            f"Refusing per-account GC on root-owned runtime directory: {runtime}"
+        )
+    enc_tmp = _safe_existing_subpath(volume, "tmp")
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if enc_tmp is not None and enc_tmp.is_dir():
+        env["TMPDIR"] = str(enc_tmp)
+        env["SQLITE_TMPDIR"] = str(enc_tmp)
+    payload = json.dumps(
+        {
+            "volume": str(volume),
+            "today": today.isoformat() if isinstance(today, Date) else today,
+            "now": now,
+            "do_vacuum": bool(do_vacuum),
+            "allow_registry_rewrite": bool(allow_registry_rewrite),
+            "require_encrypted": bool(require_encrypted),
+        }
+    )
+    proc = subprocess.run(
+        [native.PYTHON, "-B", str(Path(__file__).resolve()), "_account-gc", payload],
+        user=uid,
+        group=gid,
+        extra_groups=[],
+        umask=0o077,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=True,
+    )
+    return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
 def run_gc(
@@ -315,44 +539,87 @@ def run_gc(
     today=None,
     now=None,
     force_vacuum=False,
+    require_encrypted=None,
+    viewer_active_fn=None,
 ):
     """Run safe maintenance GC across accounts.sqlite and each provisioned account runtime."""
     base_dir = native.BASE if base is None else Path(base)
     now_ts = time.time() if now is None else now
-    summary = {"auth": None, "accounts": {}, "vacuumed": []}
+    is_root = os.geteuid() == 0
+    if require_encrypted is None:
+        require_encrypted = not getattr(store, "testing", False)
+    check_viewer = _is_viewer_active if viewer_active_fn is None else viewer_active_fn
+    do_vacuum = _should_vacuum(now_ts, force=force_vacuum)
+    summary = {"auth": None, "accounts": {}, "vacuumed": [], "errors": []}
 
     if hasattr(store, "db"):
-        summary["auth"] = gc_auth_db(store, now=now_ts)
+        try:
+            summary["auth"] = gc_auth_db(store, now=now_ts)
+        except Exception as error:
+            log(f"auth db cleanup failed: {error}")
+            summary["errors"].append(f"auth: {error}")
 
-    sqlite_targets = []
-    if hasattr(store, "path"):
-        sqlite_targets.append(Path(store.path))
+    if do_vacuum and hasattr(store, "path") and hasattr(store, "directory"):
+        try:
+            if hasattr(store, "check"):
+                store.check()
+            if _vacuum_sqlite(
+                store.path,
+                mount_root=store.directory,
+                tmp_dir=None,
+                require_encrypted=require_encrypted,
+            ):
+                summary["vacuumed"].append(str(store.path))
+        except Exception as error:
+            log(f"auth db vacuum failed: {error}")
+            summary["errors"].append(f"auth_vacuum: {error}")
 
     for identifier in identifiers:
-        runtime = base_dir / identifier / "secretary"
-        if not runtime.is_dir() or runtime.is_symlink():
+        if not isinstance(identifier, str) or not _ACCOUNT_ID_RE.fullmatch(identifier):
+            log(f"skipping invalid account identifier: {identifier!r}")
+            summary["errors"].append(f"account {identifier!r}: invalid identifier")
             continue
-        img_report = gc_browser_images(runtime, today=today)
-        job_report = gc_jobs_and_transients(runtime, today=today, now=now_ts)
-        summary["accounts"][identifier] = {
-            "images": img_report,
-            "jobs": job_report,
-        }
-        for rel in (
-            "calendar.sqlite",
-            "inbox.sqlite",
-            "browser-images/objects/catalog.sqlite",
-        ):
-            candidate = runtime / rel
-            if candidate.is_file() and not candidate.is_symlink():
-                sqlite_targets.append(candidate)
+        volume = base_dir / identifier
+        try:
+            if not volume.exists():
+                continue
+            allow_rewrite = not check_viewer(identifier)
+            if is_root:
+                acct_report = _run_account_gc_dropped(
+                    volume,
+                    today=today,
+                    now=now_ts,
+                    do_vacuum=do_vacuum,
+                    allow_registry_rewrite=allow_rewrite,
+                    require_encrypted=require_encrypted,
+                )
+            else:
+                acct_report = _run_account_gc_in_process(
+                    volume,
+                    today=today,
+                    now=now_ts,
+                    do_vacuum=do_vacuum,
+                    allow_registry_rewrite=allow_rewrite,
+                    require_encrypted=require_encrypted,
+                )
+            summary["accounts"][identifier] = {
+                "images": acct_report.get("images"),
+                "jobs": acct_report.get("jobs"),
+            }
+            summary["vacuumed"].extend(acct_report.get("vacuumed") or [])
+            for err in acct_report.get("errors") or []:
+                summary["errors"].append(f"{identifier}: {err}")
+        except Exception as error:
+            log(f"account gc failed ({identifier}): {error}")
+            summary["errors"].append(f"{identifier}: {error}")
 
-    if sqlite_targets and _should_vacuum(now_ts, force=force_vacuum):
-        for db_path in sqlite_targets:
-            if _vacuum_sqlite(db_path):
-                summary["vacuumed"].append(str(db_path))
-        if STATE.exists() or HOLD.exists():
-            _atomic_write_json(VACUUM_STATE, {"last_vacuum": now_ts}, mode=0o600)
+    if do_vacuum and summary["vacuumed"] and (STATE.exists() or HOLD.exists()):
+        try:
+            _atomic_write_json(
+                _vacuum_state_path(), {"last_vacuum": now_ts}, mode=0o600
+            )
+        except Exception as error:
+            log(f"vacuum timestamp update failed: {error}")
     return summary
 
 
@@ -401,6 +668,10 @@ def hold():
             log("Held: every account is idle")
             return 0
     except BaseException:
+        try:
+            HOLD.unlink(missing_ok=True)
+        except OSError:
+            pass
         gateway.clear_ticket(ticket)
         resume(store, pause)
         raise
@@ -493,8 +764,22 @@ def status():
 
 
 def main(argv):
-    assert os.geteuid() == 0, "Run as root"
     sys.dont_write_bytecode = True
+    # Internal dropped-privilege worker invoked by root `run_gc` under an account's non-root UID/GID.
+    if len(argv) == 2 and argv[0] == "_account-gc":
+        assert os.geteuid() != 0, "Account GC worker must never run as root"
+        params = json.loads(argv[1])
+        result = _run_account_gc_in_process(
+            params["volume"],
+            today=params.get("today"),
+            now=params.get("now"),
+            do_vacuum=bool(params.get("do_vacuum")),
+            allow_registry_rewrite=bool(params.get("allow_registry_rewrite")),
+            require_encrypted=bool(params.get("require_encrypted", True)),
+        )
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
+    assert os.geteuid() == 0, "Run as root"
     # A stopping unit sends SIGTERM; exit through the cleanup above.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped by SIGTERM"))
     commands = {

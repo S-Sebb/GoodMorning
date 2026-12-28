@@ -545,6 +545,7 @@ def _atomic_exchange_dirs(src: Path, dst: Path) -> bool:
 
 def publish_staged_dir(stage_tmp: Path, out_dir: Path, bundle_hash: str) -> str | None:
     """Publishes `stage_tmp` to `out_dir` cleanly with at most 1 prior `<bundle_hash>/` retained."""
+    os.chmod(stage_tmp, 0o755)
     retained = retain_prior_bundle_dir(out_dir, stage_tmp, bundle_hash)
     if retained is not None:
         manifest_file = stage_tmp / "manifest.json"
@@ -569,14 +570,25 @@ def publish_staged_dir(stage_tmp: Path, out_dir: Path, bundle_hash: str) -> str 
         f".{out_dir.name}.bak-{os.getpid()}-{secrets.token_hex(4)}"
     )
     out_dir.rename(backup_dir)
+    published = False
+    restored = False
     try:
         stage_tmp.rename(out_dir)
+        published = True
     except BaseException:
         if backup_dir.exists() and not out_dir.exists():
-            backup_dir.rename(out_dir)
+            try:
+                backup_dir.rename(out_dir)
+                restored = True
+            except OSError as restore_error:
+                print(
+                    f"ERROR: failed to restore {out_dir} from {backup_dir}: {restore_error}",
+                    file=sys.stderr,
+                )
         raise
     finally:
-        shutil.rmtree(backup_dir, ignore_errors=True)
+        if published or restored:
+            shutil.rmtree(backup_dir, ignore_errors=True)
     return retained
 
 
@@ -676,6 +688,7 @@ def main() -> int:
             prefix=f".{out_dir.name}.next-{os.getpid()}-", dir=out_dir.parent
         )
     )
+    os.chmod(stage_tmp, 0o755)
     try:
         raw_bundle = stage_tmp / "_bundle"
         raw_bundle.mkdir(parents=True, exist_ok=True)

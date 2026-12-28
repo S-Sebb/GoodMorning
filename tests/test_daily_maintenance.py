@@ -146,7 +146,6 @@ class MaintenanceUnitTests(unittest.TestCase):
             with (
                 mock.patch.object(maintain, "STATE", state_dir),
                 mock.patch.object(maintain, "HOLD", hold_path),
-                mock.patch.object(maintain, "VACUUM_STATE", vacuum_path),
             ):
                 maintain.write_hold(
                     {"ticket": {"maintenance": "2026-12-28"}, "paused": 100.0}
@@ -288,6 +287,8 @@ class MaintenanceUnitTests(unittest.TestCase):
                     today="2026-12-28",
                     now=now_ts,
                     force_vacuum=True,
+                    require_encrypted=False,
+                    viewer_active_fn=lambda _: False,
                 )
                 self.assertFalse(old_day.exists())
                 self.assertTrue(recent_day.exists())
@@ -319,6 +320,158 @@ class MaintenanceUnitTests(unittest.TestCase):
                 corrupt_rep = maintain.gc_browser_images(runtime, today="2026-12-28")
                 self.assertTrue(corrupt_rep["skipped_sweep"])
                 self.assertTrue((objects / f"{dead_sha}.webp").exists())
+
+    def test_gc_error_isolation_live_viewer_skip_symlink_parent_and_sigterm_cleanup(
+        self,
+    ):
+        import json
+        import sqlite3
+        import time
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as name:
+            root = Path(name)
+            state_dir = root / "state"
+            hold_path = state_dir / "hold.json"
+            vacuum_path = state_dir / "last-vacuum.json"
+
+            acct_bad = "a" * 32
+            acct_good = "b" * 32
+            # Account A has corrupt jobs.json AND a locked SQLite DB.
+            bad_rt = root / "live" / acct_bad / "secretary"
+            (bad_rt / "browser-jobs").mkdir(parents=True)
+            (bad_rt / "browser-jobs" / "jobs.json").write_text("{not-json")
+            bad_db = bad_rt / "calendar.sqlite"
+            con = sqlite3.connect(bad_db)
+            con.execute("CREATE TABLE t (x INT)")
+            con.commit()
+            con.close()
+
+            # Account B has a valid expired browser-images dir and valid jobs.json.
+            good_rt = root / "live" / acct_good / "secretary"
+            (good_rt / "browser-images" / "2026-01-01").mkdir(parents=True)
+            (good_rt / "browser-jobs").mkdir(parents=True)
+            good_jobs = good_rt / "browser-jobs" / "jobs.json"
+            good_jobs.write_text(
+                json.dumps(
+                    {
+                        "2026-01-01.gm": {
+                            "id": "1" * 32,
+                            "date": "2026-01-01",
+                            "kind": "gm",
+                            "state": "complete",
+                        }
+                    }
+                )
+            )
+            good_jobs_before = good_jobs.read_text()
+
+            with (
+                mock.patch.object(maintain, "STATE", state_dir),
+                mock.patch.object(maintain, "HOLD", hold_path),
+            ):
+                # 1. With viewer active, jobs.json is NOT rewritten, while images are still pruned;
+                #    Account A's corrupt jobs.json / vacuum error does NOT block Account B.
+                orig_vacuum = maintain._vacuum_sqlite
+
+                def fail_bad_db(path, **kwargs):
+                    if Path(path) == bad_db:
+                        raise sqlite3.OperationalError("database is locked")
+                    return orig_vacuum(path, **kwargs)
+
+                with mock.patch.object(
+                    maintain, "_vacuum_sqlite", side_effect=fail_bad_db
+                ):
+                    summary = maintain.run_gc(
+                        [acct_bad, acct_good],
+                        "no-db-store",
+                        base=root / "live",
+                        today="2026-12-28",
+                        now=time.time(),
+                        force_vacuum=True,
+                        require_encrypted=False,
+                        viewer_active_fn=lambda _: True,
+                    )
+                self.assertFalse((good_rt / "browser-images" / "2026-01-01").exists())
+                self.assertEqual(good_jobs.read_text(), good_jobs_before)
+                self.assertTrue(
+                    summary["accounts"][acct_good]["jobs"]["registry_skipped"]
+                )
+                self.assertTrue(
+                    any("database is locked" in e for e in summary["errors"])
+                )
+
+                # 2. Symlinked intermediate parent directory MUST be rejected before SQLite VACUUM.
+                outside = root / "outside"
+                outside.mkdir()
+                outside_db = outside / "real.sqlite"
+                sqlite3.connect(outside_db).close()
+                vol = root / "live" / ("c" * 32)
+                (vol / "secretary").mkdir(parents=True)
+                (vol / "secretary" / "linked-dir").symlink_to(
+                    outside, target_is_directory=True
+                )
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    maintain._vacuum_sqlite(
+                        vol / "secretary" / "linked-dir" / "real.sqlite",
+                        mount_root=vol,
+                        require_encrypted=False,
+                    )
+
+                # 3. Root-mode GC drops privileges to account UID/GID and refuses root-owned dirs.
+                with (
+                    mock.patch.object(maintain.os, "geteuid", return_value=0),
+                    mock.patch.object(
+                        maintain, "_run_account_gc_dropped", return_value={}
+                    ) as dropped_mock,
+                ):
+                    maintain.run_gc(
+                        [acct_good],
+                        "no-db-store",
+                        base=root / "live",
+                        today="2026-12-28",
+                        now=time.time(),
+                        require_encrypted=False,
+                        viewer_active_fn=lambda _: True,
+                    )
+                dropped_mock.assert_called_once()
+                fake_root_stat = mock.Mock(st_uid=0, st_gid=0)
+                with (
+                    mock.patch.object(Path, "lstat", return_value=fake_root_stat),
+                    mock.patch.object(
+                        maintain, "_safe_existing_subpath", return_value=good_rt
+                    ),
+                    self.assertRaisesRegex(ValueError, "root-owned"),
+                ):
+                    maintain._run_account_gc_dropped(
+                        root / "live" / acct_good, require_encrypted=False
+                    )
+
+                # 4. SIGTERM (SystemExit) during GC inside hold() removes hold.json, clears ticket, resumes.
+                pause = Pause()
+                gateway = mock.Mock()
+                with (
+                    mock.patch.object(
+                        maintain,
+                        "clients",
+                        lambda: ([acct_good], "store", gateway, {}, pause),
+                    ),
+                    mock.patch.object(
+                        maintain.native, "wait_idle", lambda idle, timeout: None
+                    ),
+                    mock.patch.object(maintain.native, "reserve", mock.Mock()),
+                    mock.patch.object(
+                        maintain,
+                        "run_gc",
+                        side_effect=SystemExit("Stopped by SIGTERM"),
+                    ),
+                    self.assertRaises(SystemExit),
+                ):
+                    maintain.hold()
+                self.assertFalse(
+                    hold_path.exists(), "hold.json must be cleaned up on SIGTERM"
+                )
+                self.assertIsNone(pause.state, "Website must resume on SIGTERM")
+                gateway.clear_ticket.assert_called_once()
 
 
 if __name__ == "__main__":

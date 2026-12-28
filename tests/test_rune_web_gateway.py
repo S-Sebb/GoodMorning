@@ -1921,6 +1921,41 @@ function runHarness(opts = {}) {
             self.assertEqual(hash_dirs, ["2222222222222222", "3333333333333333"])
             self.assertFalse((out_dir / "1111111111111111").exists())
 
+            # 4. Published output dir gets world-readable 0o755 (not mkdtemp's 0o700).
+            stage_700 = Path(tempfile.mkdtemp(prefix=".app.next-", dir=root))
+            self.assertEqual(stage_700.stat().st_mode & 0o777, 0o700)
+            (stage_700 / "4444444444444444").mkdir()
+            (stage_700 / "manifest.json").write_text(
+                json.dumps({"bundle_hash": "4444444444444444"}), encoding="utf-8"
+            )
+            mod.publish_staged_dir(stage_700, out_dir, "4444444444444444")
+            self.assertEqual(out_dir.stat().st_mode & 0o777, 0o755)
+
+            # 5. If both fallback publish and rollback restore fail, backup_dir is preserved.
+            stage_fail = root / ".app.next-fail"
+            (stage_fail / "5555555555555555").mkdir(parents=True)
+            (stage_fail / "manifest.json").write_text(
+                json.dumps({"bundle_hash": "5555555555555555"}), encoding="utf-8"
+            )
+            orig_rename = Path.rename
+
+            def flaky_rename(path_self, target):
+                if path_self == stage_fail:
+                    raise OSError("simulated publish rename failure")
+                if path_self.name.startswith(".app.bak-"):
+                    raise OSError("simulated rollback rename failure")
+                return orig_rename(path_self, target)
+
+            with (
+                patch.object(mod, "_atomic_exchange_dirs", return_value=False),
+                patch.object(Path, "rename", autospec=True, side_effect=flaky_rename),
+                self.assertRaisesRegex(OSError, "simulated publish rename failure"),
+            ):
+                mod.publish_staged_dir(stage_fail, out_dir, "5555555555555555")
+            backups = [p for p in root.iterdir() if p.name.startswith(".app.bak-")]
+            self.assertEqual(len(backups), 1, "Recovery backup_dir must be preserved")
+            self.assertTrue((backups[0] / "4444444444444444").is_dir())
+
     def test_node_web_caching_suite_passes(self):
         import shutil
         import subprocess

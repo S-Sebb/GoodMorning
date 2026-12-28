@@ -368,7 +368,31 @@ class DeployHelperTests(unittest.TestCase):
             ):
                 helper.validate_nginx(b"# broken candidate\n")
             self.assertEqual(live.read_bytes(), b"# live config\n")
-            self.assertEqual(tested_cmds[0][:3], ["nginx", "-t", "-c"])
+            self.assertEqual(tested_cmds[0][:3], ["nginx", "-t", "-p"])
+            self.assertEqual(tested_cmds[0][4], "-c")
+
+            # best_effort logs non-zero exit code and stderr instead of silently ignoring failures.
+            import io
+            from contextlib import redirect_stderr
+            from types import SimpleNamespace
+
+            err_buf = io.StringIO()
+            with (
+                patch.object(
+                    helper.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=1, stdout="", stderr="unit failed to start\n"
+                    ),
+                ),
+                redirect_stderr(err_buf),
+            ):
+                res = helper.best_effort(
+                    ["systemctl", "start", "goodmorning-gateway.service"]
+                )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("exited 1", err_buf.getvalue())
+            self.assertIn("unit failed to start", err_buf.getvalue())
 
             # replace_symlink cleans up unique temp symlink on failure and swaps cleanly on success.
             link = Path(tmp) / "current"
@@ -384,6 +408,100 @@ class DeployHelperTests(unittest.TestCase):
                 [p.name for p in Path(tmp).iterdir() if p.name.startswith(".current.")],
                 [],
             )
+
+    def test_switch_validates_nginx_before_reserving_or_stopping_services(self):
+        import json
+        import sqlite3
+        import subprocess
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+            base = Path(tmp)
+            releases = base / "releases"
+            accounts = base / "accounts"
+            engines = base / "engines"
+            node_home = base / "node"
+            releases.mkdir()
+            accounts.mkdir()
+            (engines / "opencode-2.1.4" / "lib" / "node_modules").mkdir(parents=True)
+            (node_home / "bin").mkdir(parents=True)
+            (node_home / "bin" / "node").write_text("")
+
+            old_rel = releases / "20261014-ship-1111111"
+            new_rel = releases / "20261015-ship-2222222"
+            old_rel.mkdir()
+            (new_rel / "deploy").mkdir(parents=True)
+            nginx_src = new_rel / "deploy" / "nginx-goodmorning.conf"
+            nginx_src.write_bytes(b"# invalid candidate\n")
+            current = base / "current"
+            current.symlink_to(old_rel)
+            engine_current = engines / "current"
+            engine_current.symlink_to("opencode-2.1.4")
+
+            live_nginx = base / "goodmorning.conf"
+            live_nginx.write_bytes(b"# healthy live config\n")
+            hook = base / "hook"
+            hook.write_text("#!/bin/sh\n")
+            (accounts / "backends.json").write_text("{}")
+            (accounts / "20261015-ship-2222222-staged.json").write_text(
+                json.dumps(
+                    {
+                        "files": {
+                            "deploy/nginx-goodmorning.conf": helper.digest(nginx_src)
+                        },
+                        "pythonTests": 1,
+                        "nodeTests": 1,
+                    }
+                )
+            )
+            db_path = accounts / "accounts.sqlite"
+            con = sqlite3.connect(db_path)
+            con.execute(
+                "CREATE TABLE users (id TEXT, name TEXT, salt BLOB, digest BLOB, revision INT, temporary INT, enabled INT)"
+            )
+            con.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+            con.execute(
+                "INSERT INTO metadata VALUES ('maintenance', '{\"enabled\":true}')"
+            )
+            con.commit()
+            con.close()
+
+            fake_store = SimpleNamespace(db=lambda: sqlite3.connect(db_path))
+            reserve_mock = Mock()
+            cmd_mock = Mock()
+
+            with (
+                patch.object(helper, "RELEASES", releases),
+                patch.object(helper, "ACCOUNTS", accounts),
+                patch.object(helper, "CURRENT", current),
+                patch.object(helper, "ENGINES", engines),
+                patch.object(helper, "ENGINE_CURRENT", engine_current),
+                patch.object(helper, "NODE_HOME", node_home),
+                patch.object(helper, "NGINX", live_nginx),
+                patch.object(helper, "HOOK", hook),
+                patch.object(helper, "require_schema"),
+                patch.object(helper, "provisioned", return_value=([], [])),
+                patch.object(
+                    helper,
+                    "live_clients",
+                    return_value=(fake_store, Mock(), {}, {}),
+                ),
+                patch.object(helper, "wait_idle", return_value=None),
+                patch.object(helper, "reserve", reserve_mock),
+                patch.object(helper, "command", cmd_mock),
+                patch.object(
+                    helper,
+                    "validate_nginx",
+                    side_effect=subprocess.CalledProcessError(1, ["nginx", "-t"]),
+                ),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                helper.switch("20261015-ship-2222222")
+
+            reserve_mock.assert_not_called()
+            cmd_mock.assert_not_called()
+            self.assertEqual(live_nginx.read_bytes(), b"# healthy live config\n")
 
 
 if __name__ == "__main__":

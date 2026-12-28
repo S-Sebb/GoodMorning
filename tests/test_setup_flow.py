@@ -526,6 +526,49 @@ class SetupFlowTests(unittest.TestCase):
             setup_flow.command(self.root, "ses_other", "next", None)
         self.assertEqual(json.loads(output.getvalue())["error"], "setup_not_active")
 
+    def test_concurrent_receipt_during_finalization_does_not_run_verify_twice(self):
+        import threading
+
+        self.assertFalse(hasattr(setup_flow, "finalize"))
+        self.ready()
+        state = setup_flow.load(self.root, CHAT)
+        state["done"] = list(setup_flow.STEPS)
+        state["phase"] = "steps"
+        setup_flow.store(self.root, CHAT, state)
+
+        entered = threading.Event()
+        release = threading.Event()
+        verify_calls = []
+        second_result = []
+
+        def slow_verify(*args, **kwargs):
+            verify_calls.append(1)
+            entered.set()
+            release.wait(timeout=5)
+            return {"weather": {"status": "verified"}}
+
+        def racing_caller():
+            entered.wait(timeout=5)
+            try:
+                second_result.append(setup_flow.receipt(self.root, CHAT, SESSION, "en"))
+            finally:
+                release.set()
+
+        with patch.object(setup_flow, "verify", side_effect=slow_verify):
+            worker = threading.Thread(target=racing_caller)
+            worker.start()
+            first = setup_flow.receipt(self.root, CHAT, SESSION, "en")
+            worker.join(timeout=5)
+
+        self.assertEqual(
+            len(verify_calls),
+            1,
+            "verify() must run only once across concurrent receipts",
+        )
+        self.assertEqual(first["next"]["action"], "finish")
+        self.assertEqual(second_result[0]["next"]["action"], "in_progress")
+        self.assertTrue(second_result[0]["next"]["busy"])
+
 
 if __name__ == "__main__":
     unittest.main()
