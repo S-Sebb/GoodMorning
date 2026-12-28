@@ -1,6 +1,56 @@
 {
   "notes": [
     {
+      "version": "0.90.0",
+      "date": "2026-12-28",
+      "author": "GoodMorning agent",
+      "title_en": "A brand-new look across web & Android ✨",
+      "title_zh": "网页版与 Android 应用全面焕新 ✨",
+      "changes": [
+        {
+          "category": "Added",
+          "en": [
+            "Rebuilt the website and Android app (0.23) with a faster, smoother interface that keeps your favorite Soft and Pixel themes, color schemes, scenery artwork, and animated desk secretary across desktop and phone.",
+            "Added a collapsible floating Activity window that tracks running briefings and secretary replies without getting in your way, replacing the old top-right Activity button.",
+            "Added a right-edge section jump rail on desktop briefings and a cleaner section bar on phones so you can jump straight to Weather, Tasks, Schedule, Reminders, or News.",
+            "Added stocks cards to your daily briefing alongside refreshed pastel weather charts where clicking any weather card opens its forecast source."
+          ],
+          "zh": [
+            "全面升级了网页版和 Android 应用（0.23）的界面体验，切换和滚动更加流畅轻快，同时完整保留了柔和与像素两种风格、日夜配色、背景风景和桌面小秘书动画。",
+            "新增可折叠的悬浮「动态」小窗，随时查看正在生成的简报和秘书回复，不再占用顶部按钮空间。",
+            "桌面端简报右侧新增章节跳转导览条、手机端新增更紧凑的章节切换栏，可一键直达天气、待办、日程、提醒或新闻。",
+            "每日简报新增股市卡片，并优化了柔和配色天气图表；点击任意天气卡片即可直接打开对应的预报来源。"
+          ]
+        },
+        {
+          "category": "Changed",
+          "en": [
+            "Aligned the Week view in Schedule into one unified 7-day sheet with instant task check-offs and Undo, and brought back the pop-up Evening check-in so you can log your day in one quick flow.",
+            "Grouped briefing tasks cleanly into Today, Overdue, and Tomorrow (with Today first), renamed the evening recap section to Today's recap, enlarged the hero sun and moon, removed section number badges, and tightened card spacing.",
+            "Restyled the What's new update log pop-up with a clearer release banner, grouped change cards, and an easier version picker, and brought back the full 4-tab Settings window.",
+            "Sped up repeat visits and cut background battery use on web and Android through smarter caching and pausing idle rendering."
+          ],
+          "zh": [
+            "将日程周视图统一为对齐的七日总览卡片，支持即时勾选待办与撤销，并带回了弹窗式晚间打卡流程。",
+            "简报里的待办现在按「今天」「已逾期」「明天」清晰分组（今天排在最前），晚报回顾改名为「今日回顾」，放大了顶部太阳与月亮图标、移除了编号圆标，并收紧了卡片间距。",
+            "重新设计了「更新日志」弹窗，带有更醒目的版本头图、分类更新卡片和更顺手的版本切换菜单，同时完整保留了四标签页的「设置」窗口。",
+            "优化了网页与 Android 端的缓存与空闲耗电表现，再次打开更快，静止时几乎不消耗电量。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Fixed recurring calendar events, explicit event durations, and hourly weather forecasts across daylight saving transitions, and refreshed public holidays.",
+            "Fixed Android back-button handling on overlays, chat switching races, photo attachment uploads, widget refresh scheduling, and Evening check-in double-tap glitches."
+          ],
+          "zh": [
+            "修复了跨夏令时场景下的重复日程、固定时长日程与逐小时天气预报偏差，并更新了公共节假日数据。",
+            "修复了 Android 端返回键关闭弹窗、切换对话竞态、图片附件上传、桌面小组件刷新调度，以及晚间打卡误双击的问题。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.89.0",
       "date": "2026-12-21",
       "author": "GoodMorning agent",

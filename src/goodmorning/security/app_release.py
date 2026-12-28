@@ -13,7 +13,7 @@ from urllib.request import Request, build_opener
 
 RELEASES = "https://api.github.com/repos/S-Sebb/GoodMorning/releases?per_page=10"
 FRESH_SECONDS = 600
-APK_LIMIT = 20 << 20
+APK_LIMIT = 64 << 20
 _cache = {"at": 0.0, "release": {}}
 _lock = threading.Lock()
 _apk = {"name": "", "code": 0, "data": b""}
@@ -72,7 +72,7 @@ def latest():
 def download(url):
     """Separate so tests can replace the network."""
     with build_opener().open(
-        Request(url, headers={"User-Agent": "GoodMorning"}), timeout=30
+        Request(url, headers={"User-Agent": "GoodMorning"}), timeout=90
     ) as response:
         data = response.read(APK_LIMIT + 1)
     if len(data) > APK_LIMIT or not data.startswith(b"PK"):
