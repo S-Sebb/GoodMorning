@@ -240,10 +240,10 @@ def wants_rune_ui(
     return dist_available()
 
 
-def accepts_encoding(header: str, name: str) -> bool:
-    """RFC 9110 Accept-Encoding check for a specific encoding (`br`, `gzip`) with q-value support."""
+def _parse_accept_encoding(header: str) -> dict[str, float]:
+    """Parses an RFC 9110 Accept-Encoding header into lowercase encoding -> q-value."""
     if not header:
-        return False
+        return {}
     encodings: dict[str, float] = {}
     for part in header.lower().split(","):
         token, *params = part.strip().split(";")
@@ -259,6 +259,31 @@ def accepts_encoding(header: str, name: str) -> bool:
             encodings[token] = q if 0.0 <= q <= 1.0 else 0.0
         except ValueError:
             encodings[token] = 0.0
+    return encodings
+
+
+def preferred_encodings(
+    header: str, supported: tuple[str, ...] = ("br", "gzip")
+) -> list[str]:
+    """Returns acceptable encodings ordered by descending q-value (q=0 excluded; ties keep `supported` order)."""
+    encodings = _parse_accept_encoding(header)
+    if not encodings:
+        return []
+    wildcard = encodings.get("*", 0.0)
+    ranked: list[tuple[float, int, str]] = []
+    for index, enc in enumerate(supported):
+        q = encodings[enc] if enc in encodings else wildcard
+        if q > 0.0:
+            ranked.append((-q, index, enc))
+    ranked.sort()
+    return [enc for _, _, enc in ranked]
+
+
+def accepts_encoding(header: str, name: str) -> bool:
+    """RFC 9110 Accept-Encoding check for a specific encoding (`br`, `gzip`) with q-value support."""
+    encodings = _parse_accept_encoding(header)
+    if not encodings:
+        return False
     if name in encodings:
         return encodings[name] > 0.0
     return encodings.get("*", 0.0) > 0.0
@@ -470,13 +495,19 @@ def _build_precache_urls(
         seen.add(url)
         urls.append(url)
 
-    for url in _read_manifest_data(root)["precache_bundle"]:
+    manifest_data = _read_manifest_data(root)
+    for url in manifest_data["precache_bundle"]:
         _add(url)
-    # Include startup serif WOFF2 fonts (always fetched on first frame) and app icon;
+    # Include only startup WOFF2 fonts actually staged in `manifest.json`/`shared/`
+    # (never dead/unstaged legacy fonts like `fonts/lora-italic.woff2`) and the app icon;
     # optional pixel/CJK fonts and non-active desk APNG variants stay lazy so Visit #1
     # never downloads unused assets.
-    for key in ("fonts/ebgaramond-regular.woff2", "fonts/lora-italic.woff2"):
-        _add(web_assets.get(key))
+    staged_fonts = manifest_data["fonts"]
+    staged_shared = manifest_data["shared"]
+    for key in ("fonts/ebgaramond-regular.woff2",):
+        _add(staged_fonts.get(key) or staged_shared.get(key))
+    for key in sorted(staged_fonts):
+        _add(staged_fonts[key])
     if asset_urls:
         icon_url = asset_urls.get("icons/app-32.png")
         if isinstance(icon_url, str) and icon_url.startswith("/assets/"):
@@ -665,18 +696,18 @@ def read_static_asset(
     if not mime:
         return None
 
-    # Prefer build-time precompressed `.br` or `.gz` sidecar directly from disk.
+    # Prefer build-time precompressed `.br` or `.gz` sidecar honoring Accept-Encoding q-values.
     encoding: str | None = None
     served_path = resolved
-    for enc, ext in (("br", ".br"), ("gzip", ".gz")):
-        if accepts_encoding(accept_encoding, enc):
-            sidecar = _safe_resolved_file(
-                search_root, resolved.with_name(resolved.name + ext)
-            )
-            if sidecar is not None:
-                served_path = sidecar
-                encoding = enc
-                break
+    ext_by_enc = {"br": ".br", "gzip": ".gz"}
+    for enc in preferred_encodings(accept_encoding):
+        sidecar = _safe_resolved_file(
+            search_root, resolved.with_name(resolved.name + ext_by_enc[enc])
+        )
+        if sidecar is not None:
+            served_path = sidecar
+            encoding = enc
+            break
 
     try:
         st = served_path.stat()

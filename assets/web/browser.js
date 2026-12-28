@@ -803,12 +803,21 @@ function nightCheckin(info) {
     if (event.key === 'y') answer(true); else if (event.key === 'n') answer(false);
   };
 
+  let advancing = false;
   function answer(done) {
+    if (advancing || steps[state.step] !== 'due' || !dueItems[state.index]) return;
+    advancing = true;
     state.verdicts[dueItems[state.index].value] = done;
     remember();
     const next = dueItems.findIndex(option => !(option.value in state.verdicts));
     dialog.querySelector('.checkin-card')?.classList.add(done ? 'is-done' : 'is-not-done');
-    setTimeout(() => { if (next < 0) { state.step++; state.index = 0; } else state.index = next; render(); }, 260);
+    dialog.querySelectorAll('.checkin-verdict button').forEach(btn => { btn.disabled = true; });
+    setTimeout(() => {
+      advancing = false;
+      if (steps[state.step] !== 'due') return;
+      if (next < 0) { state.step++; state.index = 0; } else state.index = next;
+      render();
+    }, 260);
   }
   function wins() {
     const done = dueItems.filter(option => state.verdicts[option.value]);

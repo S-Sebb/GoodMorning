@@ -1932,6 +1932,24 @@ class WidgetReportTests(unittest.TestCase):
         with runtime_lock(runtime, ".website-settings.lock"):
             self.assertEqual(applied(chat), 503)
 
+    def test_listing_prunes_stale_title_states(self):
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+            runtime = Path(tmp)
+            chats = Chats(runtime, MockChamber(runtime))
+            active_id = "a" * 32
+            stale_id = "b" * 32
+            chats.items[active_id] = {
+                "id": active_id,
+                "mode": "secretary",
+                "title": "Active",
+                "state": "idle",
+                "created": 1.0,
+                "turns": [],
+            }
+            chats.title_states = {active_id: "idle", stale_id: "running"}
+            chats.listing()
+            self.assertEqual(chats.title_states, {active_id: "idle"})
+
 
 class DroppedRouteTests(HTTPFixture):
     def test_a_local_page_cannot_report_a_dropped_message(self):

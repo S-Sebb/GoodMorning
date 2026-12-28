@@ -111,6 +111,30 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn('<template id="activity-desk-art">', rendered)
         self.assertIn("/icons/gen-activity-desk.png", rendered)
 
+    def test_snapshot_uses_short_3s_timeout_for_engine_polls(self):
+        seen_timeouts = []
+
+        class TimedChamber:
+            def pending(self, session, *, timeout=20):
+                seen_timeouts.append(("pending", timeout))
+                return [], []
+
+            def control(self, action, **params):
+                seen_timeouts.append((action, params.get("timeout")))
+                return {"sessionStatus": {"type": "idle"}}
+
+        item = {
+            "id": "a" * 32,
+            "mode": "secretary",
+            "state": "running",
+            "session": "ses_fixture",
+        }
+        app = SimpleNamespace(
+            chats=SimpleNamespace(get=lambda _: dict(item)), chamber=TimedChamber()
+        )
+        self.assertEqual(snapshot(app, "chat", item["id"])["state"], "idle")
+        self.assertEqual(seen_timeouts, [("pending", 3), ("session.status", 3)])
+
 
 class GatewayActivityTests(unittest.TestCase):
     def setUp(self):

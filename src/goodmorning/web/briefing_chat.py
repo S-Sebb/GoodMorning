@@ -521,6 +521,11 @@ class Chats:
 
     def listing(self):
         with self.lock:
+            self.title_states = {
+                chat: state
+                for chat, state in self.title_states.items()
+                if chat in self.items
+            }
             items = [dict(item) for item in reversed(list(self.items.values()))][:100]
             sessions = {item["session"]: item for item in items if item.get("session")}
             self.title_cache = {

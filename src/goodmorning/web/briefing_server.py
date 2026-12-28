@@ -195,7 +195,7 @@ class Chamber:
             raise ValueError("The engine must be an explicit loopback HTTP origin")
         self.url, self.directory = url.rstrip("/"), str(directory)
 
-    def request(self, path, body=None, method=None):
+    def request(self, path, body=None, method=None, *, timeout=20):
         headers = {"x-opencode-directory": quote(self.directory, safe="")}
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -205,21 +205,22 @@ class Chamber:
             headers=headers,
             method=method,
         )
-        with build_opener(NoRedirect).open(request, timeout=20) as response:
+        with build_opener(NoRedirect).open(request, timeout=timeout) as response:
             return read_json(
                 response,
                 attachment_data=urlsplit(path).path.endswith(("/prompt", "/message")),
                 message_data=urlsplit(path).path.endswith("/message"),
             )
 
-    def status(self, session):
+    def status(self, session, *, timeout=None):
         """Native `/api/session/active` lists only running sessions, parked questions included."""
+        active = (
+            self.request("/api/session/active", timeout=timeout)
+            if timeout is not None
+            else self.request("/api/session/active")
+        )
         return {
-            "sessionStatus": {
-                "type": "busy"
-                if session in self.request("/api/session/active")["data"]
-                else "idle"
-            }
+            "sessionStatus": {"type": "busy" if session in active["data"] else "idle"}
         }
 
     def control(self, action, **parameters):
@@ -248,7 +249,9 @@ class Chamber:
                 and bool(receipt["id"])
             }
         if action == "session.status":
-            return self.status(parameters["sessionId"])
+            return self.status(
+                parameters["sessionId"], timeout=parameters.get("timeout")
+            )
         if action != "session.messages":
             raise ValueError("Unsupported engine action")
         session = parameters["sessionId"]
@@ -324,8 +327,17 @@ class Chamber:
             raise ValueError("Conversation release update was not confirmed")
         return True
 
-    def pending(self, session):
+    def pending(self, session, *, timeout=None):
         try:
+            if timeout is not None:
+                return (
+                    self.request(f"/api/session/{session}/form", timeout=timeout).get(
+                        "data", []
+                    ),
+                    self.request(
+                        f"/api/session/{session}/permission", timeout=timeout
+                    ).get("data", []),
+                )
             return (
                 self.request(f"/api/session/{session}/form").get("data", []),
                 self.request(f"/api/session/{session}/permission").get("data", []),
@@ -1633,7 +1645,16 @@ class BrowserApp:
         if not forms:
             return
         with self.lock:
-            live = next(job for job in self.jobs.values() if job["id"] == identifier)
+            live = next(
+                (job for job in self.jobs.values() if job["id"] == identifier), None
+            )
+            if (
+                live is None
+                or live.get("state") == "superseded"
+                or self.jobs.get(live["date"] + "." + live["kind"]) is not live
+            ):
+                return
+            job_key = live["date"] + "." + live["kind"]
             questions = live.setdefault("questions", [])
             known = {entry["id"] for entry in questions}
             questions.extend(
@@ -1645,8 +1666,13 @@ class BrowserApp:
         for form in forms:
             if close_question(self.chamber, session, form["id"]) is False:
                 with self.lock:
+                    current = self.jobs.get(job_key)
+                    if current is not live or current.get("state") == "superseded":
+                        return
                     questions[:] = [
-                        entry for entry in questions if entry["id"] != form["id"]
+                        entry
+                        for entry in questions
+                        if entry["id"] != form["id"] or "answer" in entry
                     ]
                     self.save_jobs()
 
@@ -2459,7 +2485,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
                 if wants_gzip and resource is not None:
                     compressed = resource.compressed
                 elif wants_gzip and compress:
-                    compressed = gzip.compress(data, compresslevel=6, mtime=0)
+                    compressed = gzip.compress(data, compresslevel=4, mtime=0)
                 else:
                     compressed = data
                 encoded = wants_gzip and len(compressed) < len(data)

@@ -1643,6 +1643,26 @@ class TapToTickTests(unittest.TestCase):
             post({**body, "date": "2026-10-15", "key": "http-key-000000003"})[0], 400
         )
 
+    def test_saved_day_queries_single_day_range_not_full_week(self):
+        from goodmorning.calendar.calendar_store import CalendarStore
+        from goodmorning.web.schedule import saved_day
+
+        CalendarStore(str(self.root / "calendar.sqlite")).close()
+        queried = []
+        orig_query = CalendarStore.query
+
+        def spy_query(store_self, start, end, *args, **kwargs):
+            queried.append((start, end))
+            return orig_query(store_self, start, end, *args, **kwargs)
+
+        with patch.object(CalendarStore, "query", autospec=True, side_effect=spy_query):
+            result = saved_day(self.root, "Europe/London", self.app.now(), 0)
+        self.assertEqual(len(result["days"]), 1)
+        self.assertEqual(len(queried), 1)
+        start, end = queried[0]
+        self.assertEqual((end.date() - start.date()).days, 1)
+        self.assertEqual(start.date().isoformat(), result["days"][0]["date"])
+
 
 if __name__ == "__main__":
     unittest.main()

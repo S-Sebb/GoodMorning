@@ -585,7 +585,6 @@
   "Everything planned for today is already ticked off. Add any extra notes or progress if you’d like.": "今天计划的事项你都已经勾完了，如果有想补充的进展或备注，可以写在这里。",
   "{count} already done today": "今天已勾选完成 {count} 项",
   "ticked earlier": "稍早已勾",
-  "{done} of {total} done": "已勾 {done}/{total}",
   "{count} finished early": "{count} 件提前完成",
   "Nothing finished early. That’s fine.": "没有提前完成的，也没关系。",
   "Extras": "额外完成",

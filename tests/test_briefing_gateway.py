@@ -2497,9 +2497,19 @@ class GatewayTests(GatewayFixture):
         with patch.object(self.gateway, "_dispatch_queued", crash):
             self.gateway.pump_queue()
         self.assertEqual(self.gateway.queue_status(self.other)["queue"], [])
-        # A new process over the same records.
+        # A new process over the same records: while the uncertain ticket still holds the
+        # active generation slot, _recover_dispatching() must not prematurely mark it refused.
         restarted = Gateway(self.store, self.gateway.hosts, testing=True)
         restarted.proxy = proxy
+        restarted.report_dropped()
+        self.assertEqual(reports, [])
+        # Once the uncertain slot expires or is cleared, the interrupted dispatch is reported once.
+        with self.store.db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO metadata VALUES (?,?)",
+                ("generation_since", json.dumps(time.time() - 3600)),
+            )
+        restarted.expire_ticket()
         restarted.report_dropped()
         restarted.report_dropped(now=time.time() + 3600)
         self.assertEqual(reports, [(self.other, "b" * 32)])
@@ -3937,6 +3947,23 @@ class GatewayTests(GatewayFixture):
         )
         self.assertEqual(entry["name"], "简体中文")
         self.assertEqual(self.store.website_language(self.id), "zh-CN")
+
+    def test_prune_account_caches_removes_dead_accounts_and_keeps_active(self):
+        dead = "d" * 32
+        self.gateway.dropped_backoff[self.id] = (100.0, 10)
+        self.gateway.dropped_backoff[dead] = (100.0, 10)
+        self.gateway.reminders[self.id] = (100.0, [])
+        self.gateway.reminders[dead] = (100.0, [])
+        self.gateway.briefing_checks[self.id] = (100.0, {})
+        self.gateway.briefing_checks[dead] = (100.0, {})
+        self.gateway.prune_account_caches()
+        for mapping in (
+            self.gateway.dropped_backoff,
+            self.gateway.reminders,
+            self.gateway.briefing_checks,
+        ):
+            self.assertIn(self.id, mapping)
+            self.assertNotIn(dead, mapping)
 
 
 if __name__ == "__main__":

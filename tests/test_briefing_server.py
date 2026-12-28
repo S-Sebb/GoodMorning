@@ -1223,6 +1223,68 @@ class HTTPTests(HTTPFixture):
         self.assertIn("feedback form changed", reply_error[0])
         self.assertEqual(app.jobs[self.date + ".gm"]["state"], "preflight")
 
+    def test_park_bails_when_superseded_and_preserves_answered_on_close_false(self):
+        app = BrowserApp(self.root, FakeChamber())
+        key = self.date + ".gm"
+        form = {"id": "frm_1", "fields": []}
+
+        # 1. Superseded job is untouched by park().
+        app.jobs[key] = {
+            "id": "a" * 32,
+            "date": self.date,
+            "kind": "gm",
+            "state": "superseded",
+            "session": "ses_old",
+        }
+        app.park("a" * 32, "ses_old", [form])
+        self.assertNotIn("questions", app.jobs[key])
+
+        # 2. Replaced job (different active entry for date.kind) is untouched by park().
+        old_job = {
+            "id": "b" * 32,
+            "date": self.date,
+            "kind": "gm",
+            "state": "running",
+            "session": "ses_b",
+        }
+        new_job = {
+            "id": "c" * 32,
+            "date": self.date,
+            "kind": "gm",
+            "state": "running",
+            "session": "ses_c",
+        }
+        app.jobs[key] = new_job
+        app.jobs["archived"] = old_job
+        app.park("b" * 32, "ses_b", [form])
+        self.assertNotIn("questions", old_job)
+        self.assertNotIn("questions", new_job)
+        app.jobs.pop("archived")
+
+        # 3. When close_question() returns False, preserve an entry that already has "answer".
+        def close_after_answer(chamber, session, form_id):
+            with app.lock:
+                for q in app.jobs[key]["questions"]:
+                    if q["id"] == "frm_answered":
+                        q["answer"] = {"ok": "yes"}
+            return False
+
+        with patch(
+            "goodmorning.web.briefing_server.close_question",
+            side_effect=close_after_answer,
+        ):
+            app.park(
+                "c" * 32,
+                "ses_c",
+                [
+                    {"id": "frm_answered", "fields": []},
+                    {"id": "frm_unanswered", "fields": []},
+                ],
+            )
+        remaining_ids = [q["id"] for q in app.jobs[key]["questions"]]
+        self.assertEqual(remaining_ids, ["frm_answered"])
+        self.assertEqual(app.jobs[key]["questions"][0]["answer"], {"ok": "yes"})
+
 
 if __name__ == "__main__":
     if "--serve-fixture" in sys.argv:

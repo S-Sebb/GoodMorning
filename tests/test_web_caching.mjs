@@ -1496,10 +1496,8 @@ test('SW offline refresh aborts and deletes offline-<owner> cache on forget-offl
     };
     vm.runInNewContext(swCode, sandbox);
 
-    // Trigger real refresh() via activate -> update() -> refresh().
-    const waits = [];
-    listeners.activate({ waitUntil: (p) => waits.push(p) });
-    await Promise.all(waits);
+    // Trigger real refresh() directly via update() (activate now defers legacy offline fetches).
+    await sandbox.update();
 
     return { stores, fetchedUrls, raceHookCount, openOwnerCalls, forgetAck };
   }
@@ -1518,4 +1516,248 @@ test('SW offline refresh aborts and deletes offline-<owner> cache on forget-offl
   assert.equal(duringForget.forgetAck?.ok, true);
   assert.equal(duringForget.openOwnerCalls, 0, 'stale() after forget() must abort before caches.open()');
   assert.ok(!duringForget.stores.has('offline-owner1'));
+});
+
+test('SW refresh() omits If-None-Match when cached offline copy has no ETag', async () => {
+  const stores = new Map();
+  const seenHeaders = [];
+  const listeners = {};
+
+  function makeStore(name) {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const map = stores.get(name);
+    return {
+      async match(req) {
+        const key = typeof req === 'string' ? req : req.url;
+        return map.get(key) || undefined;
+      },
+      async put(req, resp) {
+        const key = typeof req === 'string' ? req : req.url;
+        map.set(key, resp);
+      },
+      async add() {},
+      async keys() { return [...map.keys()].map((url) => ({ url })); },
+      async delete(req) { return map.delete(typeof req === 'string' ? req : req.url); },
+    };
+  }
+
+  // Pre-seed an offline copy without an ETag header.
+  stores.set('offline-owner1', new Map([
+    ['/offline/gm', { headers: { get: () => null }, text: async () => '<html>gm</html>' }],
+    ['/offline/gn', { headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"gn-tag"' : null) }, text: async () => '<html>gn</html>' }],
+  ]));
+
+  const sandbox = {
+    URL, Promise, Set, Map, Array, Object, JSON, String, Number,
+    Headers: globalThis.Headers, Intl,
+    caches: {
+      open: async (name) => makeStore(name),
+      keys: async () => [...stores.keys()],
+      delete: async (name) => stores.delete(name),
+    },
+    location: { origin: 'https://gm.example.test' },
+    self: null,
+    clients: { claim: async () => {}, matchAll: async () => [] },
+    setTimeout, clearTimeout,
+    fetch: async (path, init = {}) => {
+      seenHeaders.push({ path, headers: init.headers || {} });
+      return {
+        status: 304, ok: false, type: 'basic',
+        headers: { get: (k) => (k.toLowerCase() === 'x-goodmorning-owner' ? 'owner1' : null) },
+      };
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.addEventListener = (type, fn) => { listeners[type] = fn; };
+  vm.runInNewContext(swCode, sandbox);
+
+  await sandbox.update();
+  const gmCall = seenHeaders.find((c) => c.path === '/offline/gm');
+  const gnCall = seenHeaders.find((c) => c.path === '/offline/gn');
+  assert.ok(gmCall, 'refresh() fetched /offline/gm');
+  assert.equal('If-None-Match' in gmCall.headers, false, 'Must not send If-None-Match: null');
+  assert.equal(gnCall.headers['If-None-Match'], '"gn-tag"', 'Valid ETag is still sent');
+});
+
+test('SW activate claims clients immediately and defers legacy offline fetches', async () => {
+  const fetched = [];
+  const timers = [];
+  const listeners = {};
+  const sandbox = {
+    URL, Promise, Set, Map, Array, Object, JSON, String, Number,
+    Headers: globalThis.Headers, Intl,
+    caches: {
+      open: async () => ({ match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => false }),
+      keys: async () => [],
+      delete: async () => false,
+    },
+    location: { origin: 'https://gm.example.test' },
+    self: null,
+    clients: { claim: async () => {}, matchAll: async () => [] },
+    setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
+    clearTimeout: () => {},
+    fetch: async (url) => {
+      fetched.push(url);
+      return { status: 200, ok: true, type: 'basic', headers: { get: () => null } };
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.addEventListener = (type, fn) => { listeners[type] = fn; };
+  vm.runInNewContext(swCode, sandbox);
+
+  const waits = [];
+  listeners.activate({ waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+
+  assert.equal(fetched.length, 0, 'activate must not synchronously fetch /offline/* during Visit #1 boot');
+  assert.equal(timers.length, 1, 'activate schedules deferred quiet refresh');
+  assert.ok(timers[0].delay >= 3000);
+});
+
+test('SW syncRuneCache warms with bounded concurrency (<= 4) and caps shared entries at 64 when unknown', async () => {
+  let inflight = 0;
+  let maxInflight = 0;
+  const h1 = '1111111111111111';
+  const h2 = '2222222222222222';
+  const sw = createSwHarness({
+    clientsList: [{ id: 'tab-1' }, { id: 'tab-2' }],
+    customFetch: async (url, makeResp) => {
+      inflight++;
+      if (inflight > maxInflight) maxInflight = inflight;
+      await new Promise((r) => setTimeout(r, 5));
+      inflight--;
+      return makeResp(url, `net:${url}`);
+    },
+  });
+
+  const bundleUrls = Array.from({ length: 10 }, (_, i) => `/rune-app/${h1}/chunk-${i}.js`);
+  await sw.dispatchMessage({ type: 'sync-rune-cache', bundleHash: h1, precacheUrls: bundleUrls }, { id: 'tab-1' });
+  assert.ok(maxInflight > 1, `Expected concurrent warming (>1), got ${maxInflight}`);
+  assert.ok(maxInflight <= 4, `Expected bounded concurrency (<=4), got ${maxInflight}`);
+
+  // Seed 75 /rune-app/shared/<sha16>/... entries while h1 has no recorded sharedByHash,
+  // then sync h2 with 2 tabs so both h1 and h2 are kept and allKeptHaveSharedSets is false.
+  const staticStore = sw.stores.get('static-assets-v1');
+  for (let i = 0; i < 75; i++) {
+    const sha = i.toString(16).padStart(16, '0');
+    const url = `https://gm.example.test/rune-app/shared/${sha}/file-${i}.woff2`;
+    staticStore.set(url, makeMockResponse(url, `shared-${i}`));
+  }
+  await sw.dispatchMessage(
+    {
+      type: 'sync-rune-cache',
+      bundleHash: h2,
+      precacheUrls: [`/rune-app/${h2}/gm_web_bg.wasm`],
+      validSharedUrls: [],
+    },
+    { id: 'tab-2' },
+  );
+  const sharedCount = [...staticStore.keys()].filter((u) => u.includes('/rune-app/shared/')).length;
+  assert.equal(sharedCount, 64, 'STATIC_MAX_SHARED safety cap bounds unpruned shared entries to 64');
+});
+
+test('quick-chat.js guards error.uncertain with dispatching so pre-send upload failure never locks composer', async () => {
+  const quickChatCode = fs.readFileSync(path.join(ROOT, 'assets', 'web', 'quick-chat.js'), 'utf8');
+  assert.match(quickChatCode, /let dispatching = false;/);
+  assert.match(quickChatCode, /dispatching = true;\s*result = await api\(first \? '\/api\/chats' : `\/api\/chats\/\$\{current\}\/messages`, body\);/);
+  assert.match(quickChatCode, /if \(dispatching && error\.uncertain\)/);
+  // Ensure dispatching = true appears strictly AFTER the upload loop and BEFORE the chat POST.
+  const loopIdx = quickChatCode.indexOf('/api/chat-uploads/${entry.id}');
+  const dispatchIdx = quickChatCode.indexOf('dispatching = true;');
+  const postIdx = quickChatCode.indexOf("first ? '/api/chats'");
+  assert.ok(loopIdx > 0 && dispatchIdx > loopIdx && postIdx > dispatchIdx);
+});
+
+test('browser.js nightCheckin guards answer() against double Y/click during 260ms transition', async () => {
+  const browserCode = fs.readFileSync(path.join(ROOT, 'assets', 'web', 'browser.js'), 'utf8');
+  const start = browserCode.indexOf('function nightCheckin(info)');
+  const end = browserCode.indexOf('\nfunction ', start + 1);
+  assert.ok(start > 0 && end > start);
+  const fnSrc = browserCode.slice(start, end);
+
+  const timers = [];
+  const makeNode = (tag, text = '', cls = '') => {
+    const attrs = new Map();
+    const classes = new Set(cls ? cls.split(/\s+/).filter(Boolean) : []);
+    const listeners = {};
+    const node = {
+      tagName: tag.toUpperCase(),
+      textContent: text,
+      innerHTML: '',
+      children: [],
+      disabled: false,
+      className: cls,
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        toggle: (x, on) => (on ? classes.add(x) : classes.delete(x)),
+        contains: (x) => classes.has(x),
+      },
+      append(...items) { this.children.push(...items.filter((x) => typeof x === 'object')); },
+      prepend(...items) { this.children.unshift(...items.filter((x) => typeof x === 'object')); },
+      replaceChildren(...items) { this.children = items.filter((x) => typeof x === 'object'); },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      focus() {},
+      showModal() {},
+      close() {},
+      remove() {},
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (sel === '.checkin-card' && ch.classList.contains('checkin-card')) res.push(ch);
+            else if (sel === '.checkin-verdict button' && ch.tagName === 'BUTTON') res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return res;
+      },
+    };
+    return node;
+  };
+
+  const checkinStates = new Map();
+  const checkinDialogs = new Map();
+  const sandbox = {
+    Map, Set, Array, Object, String, Number, Boolean,
+    checkinStates,
+    checkinDialogs,
+    checkinOpened: new Set(),
+    checkinScope: 'scope:',
+    savedCheckin: () => null,
+    carriedCheckinText: () => '',
+    storeCheckin: () => {},
+    element: makeNode,
+    browserT: (s) => s,
+    document: { body: makeNode('body'), querySelector: () => null },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+  };
+  vm.runInNewContext(`${fnSrc}\nthis.nightCheckin = nightCheckin;`, sandbox);
+
+  const info = {
+    id: 'frm_ci',
+    title: 'Evening check-in',
+    fields: [
+      { key: 'completed', options: [{ value: 't1', label: 'Task 1' }] },
+      { key: 'completed_longterm', options: [{ value: 'e1', label: 'Early 1' }] },
+      { key: 'details', type: 'text' },
+    ],
+  };
+  sandbox.nightCheckin(info);
+  const dialog = checkinDialogs.get('frm_ci');
+  const state = checkinStates.get('frm_ci');
+  assert.equal(state.step, 0);
+
+  // Rapid double 'y' keypress during the 260ms animation window.
+  dialog.onkeydown({ key: 'y', ctrlKey: false, metaKey: false, altKey: false });
+  dialog.onkeydown({ key: 'y', ctrlKey: false, metaKey: false, altKey: false });
+
+  const transitionTimers = timers.filter((t) => t.ms === 260);
+  assert.equal(transitionTimers.length, 1, 'Second keypress during 260ms window must be ignored');
+  transitionTimers[0].fn();
+  assert.equal(state.step, 1, 'Must land on Step 1 (early), never skipping to details');
 });
