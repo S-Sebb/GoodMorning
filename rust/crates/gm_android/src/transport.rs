@@ -92,6 +92,32 @@ impl SessionState {
         }
     }
 
+    /// Applies every `Set-Cookie` header from one HTTP response and returns the resulting
+    /// `SESSION_COOKIE_NAME=<val>` pair once if the session cookie was touched and remains live.
+    fn apply_set_cookie_headers<'a>(
+        &mut self,
+        headers: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let mut session_touched = false;
+        for raw in headers {
+            if self.apply_set_cookie(raw).is_some()
+                || raw
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name.trim() == SESSION_COOKIE_NAME)
+            {
+                session_touched = true;
+            }
+        }
+        if session_touched {
+            self.cookies
+                .get(SESSION_COOKIE_NAME)
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("{SESSION_COOKIE_NAME}={v}"))
+        } else {
+            None
+        }
+    }
+
     fn has_session_cookie(&self) -> bool {
         self.cookies
             .get(SESSION_COOKIE_NAME)
@@ -424,17 +450,15 @@ impl AndroidHttpTransport {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u64>().ok());
 
-        let mut persisted_session = None;
-        {
+        let persisted_session = {
             let mut s = self.session.lock().unwrap_or_else(|p| p.into_inner());
-            for val in resp.headers().get_all("set-cookie") {
-                if let Ok(raw) = val.to_str()
-                    && let Some(pair) = s.apply_set_cookie(raw)
-                {
-                    persisted_session = Some(pair);
-                }
-            }
-        }
+            s.apply_set_cookie_headers(
+                resp.headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok()),
+            )
+        };
         if let Some(pair) = persisted_session {
             persist_hook(&base_url, &pair);
         }
@@ -850,5 +874,41 @@ mod tests {
             None
         );
         assert!(!state.has_session_cookie());
+    }
+
+    #[test]
+    fn set_cookie_headers_set_then_expire_does_not_persist_dead_cookie() {
+        let mut state = SessionState {
+            base_url: "https://gm.love765.me".to_string(),
+            cookies: BTreeMap::new(),
+            app_token: None,
+            user_agent: "UA".to_string(),
+            signed_out: false,
+            token_revoked: false,
+            signin_failures: 0,
+            next_signin_retry_at: None,
+            persist_hook: Arc::new(|_, _| {}),
+        };
+
+        let set_live = format!("{SESSION_COOKIE_NAME}=live_tok; Path=/; HttpOnly");
+        let expire = format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0");
+        let lang = "GoodMorningLanguage=en; Path=/".to_string();
+
+        // Set followed by Max-Age=0 expiry in the same response must NOT persist the dead token.
+        assert_eq!(
+            state.apply_set_cookie_headers([set_live.as_str(), expire.as_str()]),
+            None
+        );
+        assert!(!state.has_session_cookie());
+
+        // Set twice returns only the final live token once.
+        let set_rotated = format!("{SESSION_COOKIE_NAME}=rotated_tok; Path=/; HttpOnly");
+        assert_eq!(
+            state.apply_set_cookie_headers([set_live.as_str(), set_rotated.as_str()]),
+            Some(format!("{SESSION_COOKIE_NAME}=rotated_tok"))
+        );
+
+        // Unrelated cookie header does not re-persist the unchanged session cookie.
+        assert_eq!(state.apply_set_cookie_headers([lang.as_str()]), None);
     }
 }

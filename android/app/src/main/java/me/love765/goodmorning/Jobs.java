@@ -22,6 +22,12 @@ final class Jobs {
     static final int TAP = 7;
     /** The hourly release check ({@link UpdateJob}). */
     static final int UPDATES = 8;
+    /** A coalesced widget-triggered summary refresh ({@link Sync#scheduleRefresh}). */
+    static final int REFRESH = 9;
+    /** Durable widget-triggered morning briefing generation ({@link Sync#scheduleGenerate}). */
+    static final int GENERATE_GM = 10;
+    /** Durable widget-triggered evening briefing generation ({@link Sync#scheduleGenerate}). */
+    static final int GENERATE_GN = 11;
 
     private Jobs() {}
 }

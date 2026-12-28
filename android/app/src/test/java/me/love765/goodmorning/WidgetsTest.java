@@ -223,4 +223,138 @@ public class WidgetsTest {
             assertTrue(name + " should use @drawable/round_card", hasRoundCard);
         }
     }
+
+    @Test
+    public void widgetSliceDiffSkipsUnchangedKindsAndFlagsChangedOnes() {
+        java.util.Map<String, String> previous = new java.util.HashMap<>();
+        String common = "linked|en|morning-sky|false|2026-12-28";
+        String weatherA = Widgets.widgetSliceHash("Weather", common, "temp=12");
+        String weatherB = Widgets.widgetSliceHash("Weather", common, "temp=15");
+        String chatA = Widgets.widgetSliceHash("Chat", common, "msg=hi");
+
+        assertTrue(Widgets.shouldUpdateWidgetKind(previous, "Weather", weatherA));
+        previous.put("Weather", weatherA);
+        previous.put("Chat", chatA);
+
+        assertFalse(Widgets.shouldUpdateWidgetKind(previous, "Weather", weatherA));
+        assertTrue(Widgets.shouldUpdateWidgetKind(previous, "Weather", weatherB));
+        assertFalse(Widgets.shouldUpdateWidgetKind(previous, "Chat", chatA));
+    }
+
+    @Test
+    public void updateActivityRecoversStuckIndeterminateProgressOnlyWhenIdleAndUnconfirmed() {
+        assertTrue(UpdateActivity.shouldRecoverStuckProgress(false, false, true, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(true, false, true, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, true, true, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, false, false, true));
+        assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, false, true, false));
+    }
+
+    @Test
+    public void briefingSliceHashChangesAcrossMorningAndEveningPeriodTransition() throws Exception {
+        JSONObject briefings = new JSONObject().put("date", "2026-12-28");
+        String common = "linked|en|morning-sky|false|2026-12-28";
+        LocalDateTime beforeSwitch = LocalDateTime.parse("2026-12-28T16:59");
+        LocalDateTime afterSwitch = LocalDateTime.parse("2026-12-28T17:00");
+
+        String gmHash = Widgets.widgetSliceHash("Briefing", common, Widgets.briefingSlice(briefings, true, beforeSwitch));
+        String gnHash = Widgets.widgetSliceHash("Briefing", common, Widgets.briefingSlice(briefings, true, afterSwitch));
+        java.util.Map<String, String> previous = new java.util.HashMap<>();
+        previous.put("Briefing", gmHash);
+        assertFalse(Widgets.shouldUpdateWidgetKind(previous, "Briefing", gmHash));
+        assertTrue(Widgets.shouldUpdateWidgetKind(previous, "Briefing", gnHash));
+
+        // News always displays gm, so its hash does not churn at 17:00 when JSON is unchanged.
+        String newsBefore = Widgets.widgetSliceHash("News", common, Widgets.briefingSlice(briefings, false, beforeSwitch));
+        String newsAfter = Widgets.widgetSliceHash("News", common, Widgets.briefingSlice(briefings, false, afterSwitch));
+        assertEquals(newsBefore, newsAfter);
+    }
+
+    @Test
+    public void syncSubmitCoalescesDuplicateRefreshesAndMapsGenerateJobIds() {
+        java.util.concurrent.atomic.AtomicBoolean queued = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.List<Runnable> pending = new java.util.ArrayList<>();
+        java.util.concurrent.ExecutorService capturing = new java.util.concurrent.AbstractExecutorService() {
+            @Override public void shutdown() {}
+            @Override public java.util.List<Runnable> shutdownNow() { return java.util.List.of(); }
+            @Override public boolean isShutdown() { return false; }
+            @Override public boolean isTerminated() { return false; }
+            @Override public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+            @Override public void execute(Runnable command) { pending.add(command); }
+        };
+
+        assertTrue(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertFalse(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertFalse(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertEquals(1, pending.size());
+
+        pending.remove(0).run();
+        assertFalse(queued.get());
+        assertTrue(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertEquals(1, pending.size());
+
+        // Rejected submissions reset the flag so future refreshes are not permanently suppressed.
+        queued.set(false);
+        java.util.concurrent.ExecutorService rejecting = new java.util.concurrent.AbstractExecutorService() {
+            @Override public void shutdown() {}
+            @Override public java.util.List<Runnable> shutdownNow() { return java.util.List.of(); }
+            @Override public boolean isShutdown() { return false; }
+            @Override public boolean isTerminated() { return false; }
+            @Override public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+            @Override public void execute(Runnable command) { throw new java.util.concurrent.RejectedExecutionException(); }
+        };
+        assertFalse(Sync.submitCoalesced(queued, rejecting, () -> {}));
+        assertFalse(queued.get());
+
+        assertEquals(Jobs.GENERATE_GM, Sync.generateJobId("gm"));
+        assertEquals(Jobs.GENERATE_GN, Sync.generateJobId("gn"));
+        assertEquals(0, Sync.generateJobId(null));
+        assertEquals(0, Sync.generateJobId("other"));
+    }
+
+    @Test
+    public void apiBodyStreamSelectsInputForNonErrorAndErrorFor4xx5xx() throws Exception {
+        java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(new byte[] {1});
+        java.io.ByteArrayInputStream error = new java.io.ByteArrayInputStream(new byte[] {2});
+        java.net.HttpURLConnection fake = new java.net.HttpURLConnection(new java.net.URL("https://example.com")) {
+            @Override public void disconnect() {}
+            @Override public boolean usingProxy() { return false; }
+            @Override public void connect() {}
+            @Override public java.io.InputStream getInputStream() { return input; }
+            @Override public java.io.InputStream getErrorStream() { return error; }
+        };
+
+        assertEquals(input, Api.bodyStream(fake, 206));
+        assertEquals(input, Api.bodyStream(fake, 302));
+        assertEquals(error, Api.bodyStream(fake, 404));
+        assertEquals(error, Api.bodyStream(fake, 500));
+    }
+
+    @Test
+    public void syncJobStopCancelsFutureAndSuppressesLateFinish() {
+        java.util.Map<Integer, SyncJob.RunningJob> active = new java.util.concurrent.ConcurrentHashMap<>();
+        SyncJob.RunningJob job = new SyncJob.RunningJob();
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        job.future = new java.util.concurrent.FutureTask<Void>(() -> null) {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                cancelled.set(mayInterruptIfRunning);
+                return super.cancel(mayInterruptIfRunning);
+            }
+        };
+        active.put(Jobs.GENERATE_GM, job);
+
+        assertTrue(job.shouldContinue());
+        assertTrue(SyncJob.cancelActiveJob(active, Jobs.GENERATE_GM));
+        assertTrue(job.stopped.get());
+        assertTrue(cancelled.get());
+        assertFalse(job.shouldContinue());
+        assertFalse(SyncJob.finishActiveJob(active, Jobs.GENERATE_GM, job));
+
+        // Unstopped invocation finishes once and clears its map entry.
+        SyncJob.RunningJob normal = new SyncJob.RunningJob();
+        active.put(Jobs.REFRESH, normal);
+        assertTrue(SyncJob.finishActiveJob(active, Jobs.REFRESH, normal));
+        assertFalse(SyncJob.finishActiveJob(active, Jobs.REFRESH, normal));
+    }
 }

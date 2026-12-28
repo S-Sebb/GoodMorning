@@ -20,9 +20,11 @@ use gm_ui::assets::{self, AssetRegistry};
 use rune::{App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, Tx, Waker, el};
 
 use crate::config::{
-    DeepLinkTarget, app_files_dir, canonical_auth_path, is_loopback_origin, load_temperature_unit,
-    normalize_origin, parse_deep_link, remove_legacy_auth_file,
+    DeepLinkTarget, app_files_dir, canonical_auth_path, load_temperature_unit, parse_deep_link,
+    remove_legacy_auth_file,
 };
+#[cfg(debug_assertions)]
+use crate::config::{is_loopback_origin, normalize_origin};
 use crate::jni_bridge::take_in_memory_launch;
 use crate::worker::{AndroidWorker, WorkerMsg};
 
@@ -102,19 +104,34 @@ pub fn android_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState
 
 /// Handles Android system Back (mapped by `RuneActivity` to `Key::Escape`).
 ///
-/// Consumes Back to dismiss active overlays, Quick Chat, the evening check-in, or inline About Me edits, or to return
-/// from a secondary route back to Morning Briefing. Returns `false` when at the root screen so
-/// `RuneActivity` moves the task to the background while preserving live app state.
+/// Consumes Back to dismiss active overlays, More drawers, Quick Chat, the briefing Sections
+/// picker, the evening check-in, or inline About Me edits, or to return from a secondary route
+/// back to Morning Briefing. Returns `false` when at the root screen so `RuneActivity` moves the
+/// task to the background while preserving live app state.
 pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
-    if state.overlay != ActiveOverlay::None {
+    if state.overlay != ActiveOverlay::None || state.phone_more_open || state.desktop_more_open {
         state.close_overlay();
         return true;
     }
     if state.is_quick_chat_open() {
         state.close_quick_chat();
+        return true;
+    }
+    if state.is_section_picker_open() {
+        match state.route {
+            AppRoute::Morning => state.morning.section_picker_open = false,
+            AppRoute::Evening => state.evening.section_picker_open = false,
+            AppRoute::Offline(gm_core::appearance::EditionKind::Gm) => {
+                state.offline_morning.section_picker_open = false;
+            }
+            AppRoute::Offline(gm_core::appearance::EditionKind::Gn) => {
+                state.offline_evening.section_picker_open = false;
+            }
+            _ => {}
+        }
         return true;
     }
     if state.is_checkin_modal_visible() {
@@ -391,14 +408,19 @@ fn android_on_open_url(_state: &mut GoodMorningAppState, url: &str, _tx: &mut Tx
     let Some(target) = parse_deep_link(url) else {
         return;
     };
-    // Only accept a different origin when running against a loopback test server; production
-    // origins stay pinned to the configured server in `Server.get`.
+    // Only accept a different loopback origin in debug builds; release builds stay pinned to the
+    // configured server in `Server.get`.
+    #[cfg(debug_assertions)]
     let candidate_origin = normalize_origin(url);
     let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(worker) = slot.worker.as_ref() {
-        let current = worker.base_url();
-        let server_override =
-            candidate_origin.filter(|orig| orig != &current && is_loopback_origin(orig));
+        #[cfg(debug_assertions)]
+        let server_override = {
+            let current = worker.base_url();
+            candidate_origin.filter(|orig| orig != &current && is_loopback_origin(orig))
+        };
+        #[cfg(not(debug_assertions))]
+        let server_override: Option<String> = None;
         worker.send(WorkerMsg::DeepLink {
             server_override,
             target,
@@ -876,6 +898,54 @@ mod tests {
         assert!(
             state.chat.sending,
             "attachment error must not clear concurrent sending flag"
+        );
+    }
+
+    #[test]
+    fn back_key_closes_more_drawers_and_section_picker_before_checkin_or_nav() {
+        let mut state =
+            GoodMorningAppState::new(AppRoute::Evening, Appearance::default(), Locale::En);
+        let mut tx = Tx::default();
+        let esc = KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        };
+
+        // Phone More drawer closes before check-in or route navigation.
+        state.evening.checkin_thanks = Some(1);
+        state.phone_more_open = true;
+        assert!(android_on_key(&mut state, &esc, &mut tx));
+        assert!(!state.phone_more_open);
+        assert_eq!(state.route, AppRoute::Evening);
+        assert_eq!(state.evening.checkin_thanks, Some(1));
+
+        // Desktop More drawer closes before check-in or route navigation.
+        state.desktop_more_open = true;
+        assert!(android_on_key(&mut state, &esc, &mut tx));
+        assert!(!state.desktop_more_open);
+        assert_eq!(state.route, AppRoute::Evening);
+        assert_eq!(state.evening.checkin_thanks, Some(1));
+
+        // Briefing Sections picker closes before check-in modal or route navigation.
+        state.evening.section_picker_open = true;
+        assert!(android_on_key(&mut state, &esc, &mut tx));
+        assert!(!state.evening.section_picker_open);
+        assert_eq!(state.route, AppRoute::Evening);
+        assert_eq!(state.evening.checkin_thanks, Some(1));
+
+        // Next Back closes the now-visible check-in modal.
+        assert!(android_on_key(&mut state, &esc, &mut tx));
+        assert!(!state.is_checkin_modal_visible());
+        assert_eq!(state.route, AppRoute::Evening);
+
+        // Offline briefing Sections picker also closes before navigating back to Morning.
+        state.navigate(AppRoute::Offline(gm_core::appearance::EditionKind::Gn));
+        state.offline_evening.section_picker_open = true;
+        assert!(android_on_key(&mut state, &esc, &mut tx));
+        assert!(!state.offline_evening.section_picker_open);
+        assert_eq!(
+            state.route,
+            AppRoute::Offline(gm_core::appearance::EditionKind::Gn)
         );
     }
 }

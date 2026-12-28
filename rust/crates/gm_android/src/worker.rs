@@ -61,6 +61,11 @@ pub enum WorkerMsg {
     RefreshChat {
         chat_id: String,
     },
+    MarkChatSeen {
+        chat_id: String,
+        session_gen: u64,
+        background_refresh: bool,
+    },
     PollBriefing,
     AuthComplete {
         session_cookie: String,
@@ -77,6 +82,7 @@ pub enum WorkerMsg {
         bytes: Vec<u8>,
     },
     PollLinkedPhones,
+    Shutdown,
 }
 
 /// Active briefing generation / queue tracking for incremental preview & queue polling.
@@ -111,12 +117,6 @@ impl ActiveBriefingPoll {
     }
 }
 
-#[derive(Debug, Clone)]
-struct CachedAvatarSlot {
-    url: String,
-    bytes: Arc<[u8]>,
-}
-
 /// Shared worker metadata & in-flight polling gates readable from `android_poll` without blocking.
 #[derive(Debug, Default)]
 pub struct WorkerShared {
@@ -134,16 +134,26 @@ pub struct WorkerShared {
     post_link_poll_remaining: u8,
     post_link_initial_count: usize,
     next_link_poll_at: Option<Instant>,
-    custom_avatar_cache: [Option<CachedAvatarSlot>; 3],
+    /// URL-only cache for `[day, night, profile]` slots; raw encoded bytes are dropped once
+    /// handed to the UI thread for decoding into `rune::Image`.
+    custom_avatar_cache: [Option<String>; 3],
 }
 
 /// Handle to the single background HTTP worker owned by the Android runtime.
 pub struct AndroidWorker {
     tx: Sender<WorkerMsg>,
+    shutdown: Arc<AtomicBool>,
     transport: AndroidHttpTransport,
     shared: Arc<Mutex<WorkerShared>>,
     chat_poll_in_flight: Arc<AtomicBool>,
     briefing_poll_in_flight: Arc<AtomicBool>,
+}
+
+impl Drop for AndroidWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _ = self.tx.send(WorkerMsg::Shutdown);
+    }
 }
 
 impl AndroidWorker {
@@ -160,6 +170,9 @@ impl AndroidWorker {
         let worker_transport = transport.clone();
 
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let worker_tx = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_worker = shutdown.clone();
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let shared_worker = shared.clone();
         let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
@@ -172,16 +185,21 @@ impl AndroidWorker {
             .spawn(move || {
                 run_worker_loop(
                     rx,
+                    worker_tx,
                     worker_transport,
                     handle,
                     shared_worker,
-                    chat_flag,
-                    briefing_flag,
+                    WorkerFlags {
+                        shutdown: shutdown_worker,
+                        chat_poll_in_flight: chat_flag,
+                        briefing_poll_in_flight: briefing_flag,
+                    },
                 );
             });
 
         Self {
             tx,
+            shutdown,
             transport,
             shared,
             chat_poll_in_flight,
@@ -368,17 +386,34 @@ pub fn apply_deep_link_to_state(state: &mut GoodMorningAppState, target: &DeepLi
     }
 }
 
+struct WorkerFlags {
+    shutdown: Arc<AtomicBool>,
+    chat_poll_in_flight: Arc<AtomicBool>,
+    briefing_poll_in_flight: Arc<AtomicBool>,
+}
+
 fn run_worker_loop(
     rx: Receiver<WorkerMsg>,
+    worker_tx: Sender<WorkerMsg>,
     transport: AndroidHttpTransport,
     handle: AppHandle<GoodMorningAppState>,
     shared: Arc<Mutex<WorkerShared>>,
-    chat_poll_in_flight: Arc<AtomicBool>,
-    briefing_poll_in_flight: Arc<AtomicBool>,
+    flags: WorkerFlags,
 ) {
+    let WorkerFlags {
+        shutdown,
+        chat_poll_in_flight,
+        briefing_poll_in_flight,
+    } = flags;
     let mut client = GoodMorningClient::new(transport);
-    while let Ok(msg) = rx.recv() {
+    while !shutdown.load(Ordering::Acquire)
+        && let Ok(msg) = rx.recv()
+    {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
         match msg {
+            WorkerMsg::Shutdown => break,
             WorkerMsg::BootstrapInitial {
                 route,
                 initial_target,
@@ -396,7 +431,7 @@ fn run_worker_loop(
                         fetch_edition(&client, &handle, &shared, date, kind);
                     }
                     Some(DeepLinkTarget::Chat { chat_id }) => {
-                        fetch_chat_list(&client, &handle, &shared, Some(&chat_id));
+                        fetch_chat_list(&client, &handle, &shared, &worker_tx, Some(&chat_id));
                     }
                     Some(DeepLinkTarget::Initialize) => {
                         // Trigger setup conversation immediately on cold-start `/initialize` or
@@ -407,17 +442,17 @@ fn run_worker_loop(
                         });
                     }
                     Some(DeepLinkTarget::LinkPhone { code }) => {
-                        fetch_route_data(&client, &handle, &shared, route);
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                         handle.update_if(move |s, _| {
                             s.open_phone_link_code(&code);
                             true
                         });
                     }
                     Some(DeepLinkTarget::Route(r)) => {
-                        fetch_route_data(&client, &handle, &shared, r);
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, r);
                     }
                     None => {
-                        fetch_route_data(&client, &handle, &shared, route);
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                     }
                 }
             }
@@ -439,8 +474,17 @@ fn run_worker_loop(
                 });
             }
             WorkerMsg::RefreshChat { chat_id } => {
-                fetch_chat_detail(&client, &handle, &shared, &chat_id, None);
+                fetch_chat_detail(&client, &handle, &shared, &worker_tx, &chat_id, None, true);
                 chat_poll_in_flight.store(false, Ordering::Release);
+            }
+            WorkerMsg::MarkChatSeen {
+                chat_id,
+                session_gen,
+                background_refresh,
+            } => {
+                if should_apply_chat_detail(&shared, session_gen, &chat_id, background_refresh) {
+                    let _ = block_on_immediate(client.mark_chat_seen(&chat_id));
+                }
             }
             WorkerMsg::PollBriefing => {
                 poll_active_briefings(&client, &handle, &shared);
@@ -448,15 +492,14 @@ fn run_worker_loop(
             }
             WorkerMsg::AuthComplete { session_cookie } => {
                 client.transport().install_session_cookie(&session_cookie);
-                let route = {
-                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                    s.custom_avatar_cache = Default::default();
-                    s.post_link_poll_remaining = 0;
-                    s.next_link_poll_at = None;
-                    s.last_route.unwrap_or(AppRoute::Morning)
-                };
+                invalidate_worker_session(&shared);
+                let route = shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .last_route
+                    .unwrap_or(AppRoute::Morning);
                 if handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page()) {
-                    fetch_route_data(&client, &handle, &shared, route);
+                    fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                 }
             }
             WorkerMsg::RetryBootstrapIfOffline => {
@@ -470,7 +513,7 @@ fn run_worker_loop(
                 if needs_retry
                     && handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page())
                 {
-                    fetch_route_data(&client, &handle, &shared, route);
+                    fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                 }
             }
             WorkerMsg::UploadAttachment {
@@ -567,7 +610,7 @@ fn run_worker_loop(
                 }
             }
             WorkerMsg::Command(cmd) => {
-                dispatch_command(&mut client, &handle, &shared, cmd);
+                dispatch_command(&mut client, &handle, &shared, &worker_tx, cmd);
             }
         }
     }
@@ -786,27 +829,21 @@ fn sync_custom_avatar_images(
         return;
     }
 
-    let prev_cache = {
+    let prev_urls = {
         let s = shared.lock().unwrap_or_else(|p| p.into_inner());
-        if (0..3).all(|i| {
-            desired[i].as_deref() == s.custom_avatar_cache[i].as_ref().map(|c| c.url.as_str())
-        }) {
+        if (0..3).all(|i| desired[i].as_deref() == s.custom_avatar_cache[i].as_deref()) {
             return;
         }
         s.custom_avatar_cache.clone()
     };
 
-    // Only fetch URLs that are missing or changed compared to the per-slot cache.
+    // Only fetch URLs that are missing or changed compared to each slot's cached URL.
     let mut to_fetch: Vec<String> = Vec::new();
     for (i, want) in desired.iter().enumerate() {
         let Some(url) = want.as_ref() else {
             continue;
         };
-        let already_have = prev_cache[i].as_ref().is_some_and(|c| c.url == *url)
-            || prev_cache
-                .iter()
-                .flatten()
-                .any(|c| c.url == *url);
+        let already_have = prev_urls[i].as_deref() == Some(url.as_str());
         if !already_have && !to_fetch.iter().any(|x| x == url) {
             to_fetch.push(url.clone());
         }
@@ -825,37 +862,30 @@ fn sync_custom_avatar_images(
         }
     }
 
-    let mut next_cache: [Option<CachedAvatarSlot>; 3] = Default::default();
+    let mut next_urls: [Option<String>; 3] = Default::default();
+    let mut next_bytes: [Option<Arc<[u8]>>; 3] = Default::default();
     let mut changed = false;
     for i in 0..3 {
-        next_cache[i] = match desired[i].as_ref() {
+        match desired[i].as_ref() {
             None => {
-                if prev_cache[i].is_some() {
+                if prev_urls[i].is_some() {
                     changed = true;
                 }
-                None
             }
             Some(url) => {
                 if let Some(bytes) = fetched.get(url) {
                     changed = true;
-                    Some(CachedAvatarSlot {
-                        url: url.clone(),
-                        bytes: bytes.clone(),
-                    })
-                } else if let Some(existing) = prev_cache[i].as_ref().filter(|c| c.url == *url) {
-                    Some(existing.clone())
-                } else if let Some(reused) =
-                    prev_cache.iter().flatten().find(|c| c.url == *url)
-                {
-                    changed = true;
-                    Some(reused.clone())
+                    next_urls[i] = Some(url.clone());
+                    next_bytes[i] = Some(bytes.clone());
+                } else if prev_urls[i].as_deref() == Some(url.as_str()) {
+                    next_urls[i] = Some(url.clone());
                 } else {
-                    // Transient failure for this slot: retain any previously loaded slot image
+                    // Transient failure for this slot: retain any previously loaded slot URL/image
                     // so we never blank it, while keeping its old URL so the next sync retries.
-                    prev_cache[i].clone()
+                    next_urls[i] = prev_urls[i].clone();
                 }
             }
-        };
+        }
     }
 
     if !changed {
@@ -864,27 +894,55 @@ fn sync_custom_avatar_images(
 
     {
         let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
-        s.custom_avatar_cache = next_cache.clone();
+        s.custom_avatar_cache = next_urls.clone();
     }
 
     let cached_urls = (
-        next_cache[0].as_ref().map(|c| c.url.clone()),
-        next_cache[1].as_ref().map(|c| c.url.clone()),
-        next_cache[2].as_ref().map(|c| c.url.clone()),
+        next_urls[0].clone(),
+        next_urls[1].clone(),
+        next_urls[2].clone(),
     );
     handle.update_if(move |s, _| {
         let (day_img, night_img, profile_img) = {
             let Some(reg) = s.assets.as_ref() else {
                 return false;
             };
-            let decode = |slot: &Option<CachedAvatarSlot>, pt: f32| -> Option<rune::Image> {
-                let bytes = slot.as_ref()?.bytes.clone();
-                Some(reg.cache.load_scaled(bytes, pt, 2.0))
+            let decode_or_keep = |bytes: Option<Arc<[u8]>>,
+                                  existing: Option<&rune::Image>,
+                                  existing_url: Option<&str>,
+                                  target_url: Option<&str>,
+                                  pt: f32|
+             -> Option<rune::Image> {
+                if let Some(raw) = bytes {
+                    Some(reg.cache.load_scaled(raw, pt, 2.0))
+                } else if target_url.is_some() && existing_url == target_url {
+                    existing.cloned()
+                } else {
+                    None
+                }
             };
             (
-                decode(&next_cache[0], 256.0),
-                decode(&next_cache[1], 256.0),
-                decode(&next_cache[2], 128.0),
+                decode_or_keep(
+                    next_bytes[0].take(),
+                    s.settings.custom_avatar_day.as_ref(),
+                    s.settings.custom_avatar_urls.0.as_deref(),
+                    cached_urls.0.as_deref(),
+                    256.0,
+                ),
+                decode_or_keep(
+                    next_bytes[1].take(),
+                    s.settings.custom_avatar_night.as_ref(),
+                    s.settings.custom_avatar_urls.1.as_deref(),
+                    cached_urls.1.as_deref(),
+                    256.0,
+                ),
+                decode_or_keep(
+                    next_bytes[2].take(),
+                    s.settings.custom_avatar_profile.as_ref(),
+                    s.settings.custom_avatar_urls.2.as_deref(),
+                    cached_urls.2.as_deref(),
+                    128.0,
+                ),
             )
         };
         s.set_custom_avatar_images(day_img, night_img, profile_img, cached_urls);
@@ -896,6 +954,7 @@ fn fetch_route_data(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     route: AppRoute,
 ) {
     match route {
@@ -903,7 +962,7 @@ fn fetch_route_data(
         AppRoute::Evening => fetch_edition(client, handle, shared, None, EditionKind::Gn),
         AppRoute::Offline(kind) => fetch_offline(client, handle, shared, kind),
         AppRoute::Schedule => fetch_schedule(client, handle, shared, ScheduleMode::Week, 0),
-        AppRoute::Chat => fetch_chat_list(client, handle, shared, None),
+        AppRoute::Chat => fetch_chat_list(client, handle, shared, worker_tx, None),
         AppRoute::Letters => fetch_letters(client, handle, shared, None),
         AppRoute::AboutMe => fetch_about_me(client, handle, shared),
         AppRoute::Initialize => {}
@@ -1306,10 +1365,47 @@ fn update_active_chat_with_departure(shared: &Arc<Mutex<WorkerShared>>, next_cha
     }
 }
 
+fn try_update_active_chat_with_departure(
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    next_chat: Option<String>,
+) -> bool {
+    let departed = {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        if s.session_gen != worker_gen {
+            return false;
+        }
+        let prev = s.active_chat_id.clone();
+        s.active_chat_id = next_chat.clone();
+        prev.filter(|p| next_chat.as_deref() != Some(p.as_str()))
+    };
+    if let Some(prev_id) = departed {
+        notify_chat_departed(&prev_id);
+    }
+    true
+}
+
+fn should_apply_chat_detail(
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    cid: &str,
+    background_refresh: bool,
+) -> bool {
+    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+    if s.session_gen != worker_gen {
+        return false;
+    }
+    if background_refresh && s.active_chat_id.as_deref() != Some(cid) {
+        return false;
+    }
+    true
+}
+
 fn fetch_chat_list(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     select_chat_id: Option<&str>,
 ) {
     match block_on_immediate(client.list_chats()) {
@@ -1339,7 +1435,7 @@ fn fetch_chat_list(
             });
 
             if let Some(cid) = preferred_id {
-                fetch_chat_detail(client, handle, shared, &cid, None);
+                fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
             }
         }
         Err(err) => {
@@ -1349,22 +1445,66 @@ fn fetch_chat_list(
     }
 }
 
+/// Applies a fetched chat detail on the UI thread and schedules `MarkChatSeen` ONLY when the UI
+/// actually accepts the detail (preventing stale refreshes from marking unseen chats as read after
+/// the user opened New Chat or switched chats before the worker processed the switch command).
+fn apply_chat_detail_if_accepted(
+    state: &mut GoodMorningAppState,
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    detail: gm_core::chat::ChatDetailResponse,
+    background_refresh: bool,
+    mark_seen_tx: &Sender<WorkerMsg>,
+) -> bool {
+    let cid = detail.chat.clone();
+    if current_session_gen(shared) != worker_gen {
+        return false;
+    }
+    if background_refresh && state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
+        return false;
+    }
+    state.apply_chat_detail(detail);
+    let _ = mark_seen_tx.send(WorkerMsg::MarkChatSeen {
+        chat_id: cid,
+        session_gen: worker_gen,
+        background_refresh,
+    });
+    true
+}
+
 fn fetch_chat_detail(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     chat_id: &str,
     limit: Option<u32>,
+    background_refresh: bool,
 ) {
+    let worker_gen = current_session_gen(shared);
     match block_on_immediate(client.get_chat(chat_id, limit)) {
         Ok(detail) => {
             let cid = detail.chat.clone();
-            update_active_chat_with_departure(shared, Some(cid.clone()));
+            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
+                return;
+            }
+            if !background_refresh
+                && !try_update_active_chat_with_departure(shared, worker_gen, Some(cid.clone()))
+            {
+                return;
+            }
+            let shared_ui = Arc::clone(shared);
+            let mark_seen_tx = worker_tx.clone();
             handle.update_if(move |s, _| {
-                s.apply_chat_detail(detail);
-                true
+                apply_chat_detail_if_accepted(
+                    s,
+                    &shared_ui,
+                    worker_gen,
+                    detail,
+                    background_refresh,
+                    &mark_seen_tx,
+                )
             });
-            let _ = block_on_immediate(client.mark_chat_seen(&cid));
         }
         Err(err) => {
             eprintln!("gm_android: get_chat({chat_id}) failed: {err}");
@@ -1427,6 +1567,7 @@ fn dispatch_command(
     client: &mut GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     cmd: AppCommand,
 ) {
     match cmd {
@@ -1450,7 +1591,7 @@ fn dispatch_command(
                     .unwrap_or_else(|p| p.into_inner())
                     .loaded_chats;
                 if !already_loaded {
-                    fetch_chat_list(client, handle, shared, None);
+                    fetch_chat_list(client, handle, shared, worker_tx, None);
                 }
             }
         }
@@ -1470,14 +1611,14 @@ fn dispatch_command(
                         true
                     });
                     if !chat_id.is_empty() {
-                        fetch_chat_detail(client, handle, shared, &chat_id, None);
+                        fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
                     }
                 }
                 Err(err) => report_global_error(handle, shared, err),
             }
         }
         AppCommand::OpenChat { chat_id } => {
-            fetch_chat_list(client, handle, shared, Some(&chat_id));
+            fetch_chat_list(client, handle, shared, worker_tx, Some(&chat_id));
         }
         AppCommand::FetchBootstrap { page } => {
             let route = shared
@@ -1486,7 +1627,7 @@ fn dispatch_command(
                 .last_route
                 .unwrap_or(AppRoute::Morning);
             if handle_bootstrap(client, handle, shared, page.as_deref()) {
-                fetch_route_data(client, handle, shared, route);
+                fetch_route_data(client, handle, shared, worker_tx, route);
             }
         }
         AppCommand::FetchEdition { date, kind } => {
@@ -2003,7 +2144,7 @@ fn dispatch_command(
             }
         }
         AppCommand::Briefing(action) => dispatch_briefing_action(client, handle, shared, action),
-        AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, action),
+        AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, worker_tx, action),
         AppCommand::OpenExternalUrl(_) | AppCommand::OpenAuthRoute(_) => {}
     }
 }
@@ -2293,11 +2434,12 @@ fn dispatch_chat_action(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     action: ChatAction,
 ) {
     match action {
         ChatAction::SelectChat(chat_id) => {
-            fetch_chat_detail(client, handle, shared, &chat_id, None);
+            fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
         }
         ChatAction::StartNewChat => {
             update_active_chat_with_departure(shared, None);
@@ -2377,7 +2519,7 @@ fn dispatch_chat_action(
                         active == origin_chat_id || active.as_deref() == Some(cid.as_str())
                     };
                     if !cid.is_empty() && still_on_origin {
-                        fetch_chat_detail(client, handle, shared, &cid, None);
+                        fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
                     }
                     refresh_widgets_via_sync();
                 }
@@ -2402,7 +2544,7 @@ fn dispatch_chat_action(
                 page: None,
             };
             match block_on_immediate(client.reply_chat_form(&chat_id, &request_id, &req)) {
-                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
+                Ok(_) => fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -2420,7 +2562,7 @@ fn dispatch_chat_action(
         } => {
             match block_on_immediate(client.reply_chat_permission(&chat_id, &request_id, decision))
             {
-                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None),
+                Ok(_) => fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -2441,7 +2583,7 @@ fn dispatch_chat_action(
             let req = ChatSettingClaimRequest { setting, page, tap };
             match block_on_immediate(client.claim_chat_setting(&chat_id, seq, &req)) {
                 Ok(_) => {
-                    fetch_chat_detail(client, handle, shared, &chat_id, None);
+                    fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
                     refresh_widgets_via_sync();
                 }
                 Err(err) => {
@@ -2686,7 +2828,7 @@ mod tests {
         {
             let s = shared.lock().unwrap();
             assert_eq!(
-                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[0].as_deref(),
                 Some("/api/avatar/image/day.png")
             );
             assert!(s.custom_avatar_cache[1].is_none());
@@ -2697,11 +2839,11 @@ mod tests {
         {
             let s = shared.lock().unwrap();
             assert_eq!(
-                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[0].as_deref(),
                 Some("/api/avatar/image/day.png")
             );
             assert_eq!(
-                s.custom_avatar_cache[1].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[1].as_deref(),
                 Some("/api/avatar/image/night.png")
             );
         }
@@ -2722,11 +2864,11 @@ mod tests {
         {
             let s = shared.lock().unwrap();
             assert_eq!(
-                s.custom_avatar_cache[0].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[0].as_deref(),
                 Some("/api/avatar/image/day.png")
             );
             assert_eq!(
-                s.custom_avatar_cache[1].as_ref().map(|c| c.url.as_str()),
+                s.custom_avatar_cache[1].as_deref(),
                 Some("/api/avatar/image/night.png")
             );
         }
@@ -2759,5 +2901,178 @@ mod tests {
         assert!(shared.lock().unwrap().briefing_polls.is_empty());
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_chat_detail_ignores_stale_session_and_switched_chat_on_refresh() {
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        {
+            let mut s = shared.lock().unwrap();
+            s.session_gen = 3;
+            s.active_chat_id = Some("chat-a".to_string());
+        }
+
+        // Matching generation and active chat are accepted for background refresh.
+        assert!(should_apply_chat_detail(&shared, 3, "chat-a", true));
+        // Background refresh for another chat or when user opened New Chat must be rejected.
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-b", true));
+        shared.lock().unwrap().active_chat_id = None;
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-a", true));
+        // Explicit user selection still works within the current session generation.
+        assert!(should_apply_chat_detail(&shared, 3, "chat-b", false));
+        assert!(try_update_active_chat_with_departure(
+            &shared,
+            3,
+            Some("chat-b".to_string())
+        ));
+        assert_eq!(
+            shared.lock().unwrap().active_chat_id.as_deref(),
+            Some("chat-b")
+        );
+
+        // Session invalidation bumps session_gen and rejects both explicit and refresh responses.
+        invalidate_worker_session(&shared);
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-b", false));
+        assert!(!should_apply_chat_detail(&shared, 3, "chat-b", true));
+        assert!(!try_update_active_chat_with_departure(
+            &shared,
+            3,
+            Some("chat-c".to_string())
+        ));
+        assert!(shared.lock().unwrap().active_chat_id.is_none());
+    }
+
+    #[test]
+    fn stale_refresh_rejected_by_ui_never_emits_mark_chat_seen() {
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        {
+            let mut s = shared.lock().unwrap();
+            s.session_gen = 5;
+            // Worker still thinks chat-a is active (StartNewChat hasn't been processed yet).
+            s.active_chat_id = Some("chat-a".to_string());
+        }
+        let detail: gm_core::chat::ChatDetailResponse = serde_json::from_value(serde_json::json!({
+            "chat": "chat-a",
+            "mode": "secretary",
+            "state": "idle",
+            "unread": true,
+            "messages": []
+        }))
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+
+        // UI already cleared active_chat_id when the user tapped New Chat.
+        let mut ui_state =
+            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        assert!(!apply_chat_detail_if_accepted(
+            &mut ui_state,
+            &shared,
+            5,
+            detail.clone(),
+            true,
+            &tx,
+        ));
+        assert!(
+            ui_state.chat.active_chat_id.is_none(),
+            "stale refresh must not hijack New Chat"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "rejected refresh must not emit MarkChatSeen"
+        );
+
+        // When UI switched to chat-b before the worker caught up, MarkChatSeen is still suppressed.
+        ui_state.chat.select_chat("chat-b");
+        assert!(!apply_chat_detail_if_accepted(
+            &mut ui_state,
+            &shared,
+            5,
+            detail.clone(),
+            true,
+            &tx,
+        ));
+        assert_eq!(ui_state.chat.active_chat_id.as_deref(), Some("chat-b"));
+        assert!(rx.try_recv().is_err());
+
+        // When UI is still viewing chat-a, detail is applied and MarkChatSeen is dispatched.
+        ui_state.chat.select_chat("chat-a");
+        assert!(apply_chat_detail_if_accepted(
+            &mut ui_state,
+            &shared,
+            5,
+            detail,
+            true,
+            &tx,
+        ));
+        match rx.try_recv().expect("accepted refresh must emit MarkChatSeen") {
+            WorkerMsg::MarkChatSeen {
+                chat_id,
+                session_gen,
+                background_refresh,
+            } => {
+                assert_eq!(chat_id, "chat-a");
+                assert_eq!(session_gen, 5);
+                assert!(background_refresh);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dropping_android_worker_exits_worker_loop_promptly() {
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let worker_tx = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_worker = shutdown.clone();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = exited.clone();
+        let app = rune::App::new(crate::build_android_spec());
+        let handle = app.handle();
+        let transport = AndroidHttpTransport::with_persist_hook(
+            "http://127.0.0.1:1",
+            "UA".to_string(),
+            None,
+            None,
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let chat_flag = Arc::new(AtomicBool::new(false));
+        let briefing_flag = Arc::new(AtomicBool::new(false));
+        let jh = std::thread::spawn(move || {
+            run_worker_loop(
+                rx,
+                worker_tx,
+                transport,
+                handle,
+                shared,
+                WorkerFlags {
+                    shutdown: shutdown_worker,
+                    chat_poll_in_flight: chat_flag,
+                    briefing_poll_in_flight: briefing_flag,
+                },
+            );
+            exited_flag.store(true, Ordering::Release);
+        });
+
+        let worker = AndroidWorker {
+            tx,
+            shutdown,
+            transport: AndroidHttpTransport::with_persist_hook(
+                "http://127.0.0.1:1",
+                "UA".to_string(),
+                None,
+                None,
+                false,
+                Arc::new(|_, _| {}),
+            ),
+            shared: Arc::new(Mutex::new(WorkerShared::default())),
+            chat_poll_in_flight: Arc::new(AtomicBool::new(false)),
+            briefing_poll_in_flight: Arc::new(AtomicBool::new(false)),
+        };
+        drop(worker);
+
+        jh.join().expect("worker thread must exit cleanly on drop");
+        assert!(exited.load(Ordering::Acquire));
     }
 }

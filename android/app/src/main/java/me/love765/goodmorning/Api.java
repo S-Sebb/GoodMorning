@@ -150,10 +150,27 @@ final class Api {
         return connection;
     }
 
+    /** Drains and closes an HTTP stream so keep-alive sockets can return cleanly to the pool. */
+    private static boolean drainAndClose(InputStream input, int limit) {
+        if (input == null) return true;
+        try (InputStream in = input) {
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            for (int n; (n = in.read(buffer)) != -1; ) {
+                total += n;
+                if (total > limit) return false;
+            }
+            return true;
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
     /** headers are name/value pairs. */
     private static JSONObject request(Context context, String method, String path, JSONObject body, String... headers)
             throws IOException, JSONException {
         HttpURLConnection connection = connect(context, method, path, 20000, headers);
+        boolean clean = false;
         try {
             if (body != null) {
                 byte[] raw = body.toString().getBytes(StandardCharsets.UTF_8);
@@ -164,15 +181,26 @@ final class Api {
                     out.write(raw);
                 }
             }
-            return answer(connection);
+            JSONObject result = answer(connection);
+            clean = true;
+            return result;
+        } catch (Failure failure) {
+            // answer() already drained and closed the response/error stream before throwing Failure.
+            clean = true;
+            throw failure;
         } finally {
-            connection.disconnect();
+            if (!clean) connection.disconnect();
         }
+    }
+
+    /** Selects the HTTP body stream by status code, matching {@link #answer(HttpURLConnection)}. */
+    static InputStream bodyStream(HttpURLConnection connection, int status) throws IOException {
+        return status < 400 ? connection.getInputStream() : connection.getErrorStream();
     }
 
     private static JSONObject answer(HttpURLConnection connection) throws IOException, JSONException {
         int status = connection.getResponseCode();
-        InputStream stream = status < 400 ? connection.getInputStream() : connection.getErrorStream();
+        InputStream stream = bodyStream(connection, status);
         String text = stream == null ? "" : Server.read(stream, 4 << 20);
         if (status >= 300) {
             String error = "";
@@ -199,13 +227,20 @@ final class Api {
                 "X-GoodMorning-App", token, "Content-Type", "application/octet-stream");
         connection.setDoOutput(true);
         connection.setFixedLengthStreamingMode(file.size);
+        boolean clean = false;
         try (in) {
             try (OutputStream out = connection.getOutputStream()) {
                 file.copy(in, out);
             }
-            return answer(connection);
+            JSONObject result = answer(connection);
+            clean = true;
+            return result;
+        } catch (Failure failure) {
+            // answer() already drained and closed the response/error stream before throwing Failure.
+            clean = true;
+            throw failure;
         } finally {
-            connection.disconnect();
+            if (!clean) connection.disconnect();
         }
     }
 
@@ -234,17 +269,29 @@ final class Api {
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(20000);
         connection.setRequestProperty("X-GoodMorning-App", token);
-        try (InputStream in = connection.getInputStream()) {
-            if (connection.getResponseCode() != 200) throw new Failure(connection.getResponseCode(), "");
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[16384];
-            for (int n; (n = in.read(buffer)) != -1; ) {
-                out.write(buffer, 0, n);
-                if (out.size() > 8 << 20) throw new IOException("Portrait too large");
+        boolean clean = false;
+        try {
+            int status = connection.getResponseCode();
+            if (status != 200) {
+                try {
+                    clean = drainAndClose(bodyStream(connection, status), 65536);
+                } catch (IOException ignored) {
+                    clean = false;
+                }
+                throw new Failure(status, "");
             }
-            return out.toByteArray();
+            try (InputStream in = connection.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[16384];
+                for (int n; (n = in.read(buffer)) != -1; ) {
+                    out.write(buffer, 0, n);
+                    if (out.size() > 8 << 20) throw new IOException("Portrait too large");
+                }
+                clean = true;
+                return out.toByteArray();
+            }
         } finally {
-            connection.disconnect();
+            if (!clean) connection.disconnect();
         }
     }
 

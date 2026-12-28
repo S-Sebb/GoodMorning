@@ -103,6 +103,14 @@ public class UpdateActivity extends Activity {
         return LaunchAction.ABANDON_ORPHAN_AND_OFFER;
     }
 
+    static boolean shouldRecoverStuckProgress(
+            boolean hasDeferred,
+            boolean downloadInProgress,
+            boolean dialogShowing,
+            boolean progressIndeterminate) {
+        return !hasDeferred && !downloadInProgress && dialogShowing && progressIndeterminate;
+    }
+
     static boolean isInstallInProgress() {
         return DOWNLOAD_IN_PROGRESS.get();
     }
@@ -278,6 +286,12 @@ public class UpdateActivity extends Activity {
                 UpdateInstallReceiver.PENDING_CONFIRM.takeForSession(savedSessionId);
         if (deferred != null) {
             launchConfirmFromActivity(deferred.confirmIntent, deferred.sessionId);
+        } else if (shouldRecoverStuckProgress(
+                false,
+                DOWNLOAD_IN_PROGRESS.get(),
+                dialog != null && dialog.isShowing(),
+                progress != null && progress.isIndeterminate())) {
+            recoverStuckProgress(savedSessionId);
         }
     }
 
@@ -310,6 +324,35 @@ public class UpdateActivity extends Activity {
             dialog.dismiss();
             dialog = null;
         }
+        progress = null;
+    }
+
+    private void recoverStuckProgress(int savedSessionId) {
+        if (isFinishing() || isDestroyed()) return;
+        if (release == null) {
+            release = Updates.pending(this, asked);
+        }
+        boolean hasSession = savedSessionId != UpdateInstallReceiver.INVALID_SESSION_ID
+                && getPackageManager().getPackageInstaller().getSessionInfo(savedSessionId) != null;
+        if (!hasSession && release != null) {
+            offer();
+            return;
+        }
+        dismissDialog();
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setPadding(64, 32, 64, 0);
+        progress = bar;
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, R.style.Dialog)
+                .setTitle(R.string.update_downloading)
+                .setView(bar)
+                .setNegativeButton(R.string.update_later, (d, which) -> later())
+                .setCancelable(true)
+                .setOnCancelListener(d -> openSite());
+        if (release != null) {
+            builder.setPositiveButton(R.string.update_install, (d, which) -> offer());
+        }
+        dialog = builder.show();
     }
 
     private void offer() {

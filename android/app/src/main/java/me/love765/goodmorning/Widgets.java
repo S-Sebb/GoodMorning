@@ -38,6 +38,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -46,10 +49,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 
 /** Home screen widgets drawn from the last summary the app received; see {@link Sync}. */
 public abstract class Widgets extends AppWidgetProvider {
@@ -76,6 +82,8 @@ public abstract class Widgets extends AppWidgetProvider {
             return size() > 4;
         }
     };
+    /** Last rendered payload hash per widget kind so unchanged widgets are skipped on sync. */
+    private static final Map<String, String> LAST_HASHES = new ConcurrentHashMap<>();
     /** Before this hour the briefings widget opens on the morning edition, from it on the evening one. */
     private static final int EVENING = 17;
     /** Hours before this still belong to the previous day's evening, as on the website. */
@@ -566,20 +574,34 @@ public abstract class Widgets extends AppWidgetProvider {
                 } finally {
                     pending.finish();
                 }
-                if (recorded) new Thread(() -> Ticks.send(app)).start();
+                if (recorded) {
+                    try {
+                        Sync.WORKER.execute(() -> Ticks.send(app));
+                    } catch (RejectedExecutionException ignored) {
+                        // Ticks.arm already persisted the retry job.
+                    }
+                }
             });
             return;
         }
         if (!REFRESH.equals(action) && !GENERATE.equals(action)) return;
         PendingResult pending = goAsync();
-        new Thread(() -> {
+        boolean generate = GENERATE.equals(action);
+        String edition = intent.getStringExtra("edition");
+        // Hand off promptly via JobScheduler (durable, coalesced) so broadcasts never hold PendingResult
+        // behind slow network calls or silently drop Generate requests when the executor is busy.
+        Background.HANDLER.post(() -> {
             try {
-                if (GENERATE.equals(action)) Sync.generate(context.getApplicationContext(), intent.getStringExtra("edition"));
-                else Sync.run(context.getApplicationContext());
+                if (generate) {
+                    Sync.scheduleGenerate(app, edition);
+                } else {
+                    Sync.scheduleRefresh(app);
+                    Sync.inBackground(app);
+                }
             } finally {
                 pending.finish();
             }
-        }).start();
+        });
     }
 
     /** Redraws only widgets that display tick state (Checklist first, with the tapped instance first, then Today and Week). */
@@ -635,14 +657,132 @@ public abstract class Widgets extends AppWidgetProvider {
         return fitsInlineChecklist(Ticks.checklist(day, state, System.currentTimeMillis()));
     }
 
-    /** Redraws every widget of every kind, for example after a new summary. */
+    /** Redraws every widget of every kind, for example on scheme switch, day turn, or unlink. */
     static void updateAll(Context context) {
+        updateAll(context, false);
+    }
+
+    /** Redraws only widget kinds whose relevant payload slice or display state changed since last update. */
+    static void updateChanged(Context context) {
+        updateAll(context, true);
+    }
+
+    private static void updateAll(Context context, boolean onlyChanged) {
+        if (!onlyChanged) LAST_HASHES.clear();
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
+        Context localized = Language.apply(context);
+        JSONObject data = Sync.cached(localized);
+        JSONObject ticks = Ticks.load(localized);
+        Palette.Schemes schemes = Palette.of(localized);
+        String common = commonWidgetSlice(localized, data, schemes);
         for (Widgets kind : new Widgets[] {new Today(), new Checklist(), new Week(), new Chat(), new Portrait(), new Briefing(), new News(),
                 new Weather(), new WeatherFull(), new Temperature(), new Rain(), new Air(), new QuickNote()}) {
+            String key = kind.getClass().getSimpleName();
             int[] ids = manager.getAppWidgetIds(new ComponentName(context, kind.getClass()));
-            if (ids.length > 0) kind.onUpdate(context, manager, ids);
+            if (ids.length == 0) {
+                LAST_HASHES.remove(key);
+                continue;
+            }
+            String hash = widgetSliceHash(key, common + "|" + Arrays.toString(ids), widgetSlice(localized, kind, data, ticks));
+            if (onlyChanged && !shouldUpdateWidgetKind(LAST_HASHES, key, hash)) continue;
+            LAST_HASHES.put(key, hash);
+            kind.onUpdate(context, manager, ids);
         }
+    }
+
+    static String widgetSliceHash(String kind, String common, String slice) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(kind.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(common.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(slice.getBytes(StandardCharsets.UTF_8));
+            byte[] bytes = digest.digest();
+            char[] hex = new char[bytes.length * 2];
+            final char[] digits = "0123456789abcdef".toCharArray();
+            for (int i = 0; i < bytes.length; i++) {
+                int v = bytes[i] & 0xFF;
+                hex[i * 2] = digits[v >>> 4];
+                hex[i * 2 + 1] = digits[v & 0x0F];
+            }
+            return new String(hex);
+        } catch (NoSuchAlgorithmException impossible) {
+            return kind + ":" + common.hashCode() + ":" + slice.hashCode() + ":" + slice.length();
+        }
+    }
+
+    static boolean shouldUpdateWidgetKind(Map<String, String> previous, String kind, String newHash) {
+        String oldHash = previous.get(kind);
+        return oldHash == null || !oldHash.equals(newHash);
+    }
+
+    private static String commonWidgetSlice(Context context, JSONObject data, Palette.Schemes schemes) {
+        JSONObject appearance = data.optJSONObject("appearance");
+        JSONObject today = Sync.today(data, Sync.clock(context));
+        String dayKey = today == null ? LocalDate.now().toString() : today.optString("date");
+        return Sync.linked(context)
+                + "|" + Language.of(context).toLanguageTag()
+                + "|" + (appearance == null ? "" : appearance.toString())
+                + "|" + schemes.day.surface + "/" + schemes.night.surface + "/" + schemes.dark
+                + "|" + Palette.pixel(context)
+                + "|" + dayKey;
+    }
+
+    private static String widgetSlice(Context context, Widgets kind, JSONObject data, JSONObject ticks) {
+        if (kind instanceof Today || kind instanceof Checklist || kind instanceof Week) {
+            JSONObject schedule = data.optJSONObject("schedule");
+            return (schedule == null ? "" : schedule.toString()) + "|" + (ticks == null ? "" : ticks.toString());
+        }
+        if (kind instanceof Chat) {
+            JSONObject secretary = data.optJSONObject("secretary");
+            JSONObject chat = data.optJSONObject("chat");
+            JSONObject current = Sync.current(context, data);
+            return (secretary == null ? "" : secretary.toString())
+                    + "|" + (chat == null ? "" : chat.toString())
+                    + "|" + (current == null ? "" : current.toString())
+                    + "|" + Sync.freshAt(context, data)
+                    + "|" + portraitStamp(context);
+        }
+        if (kind instanceof Portrait) {
+            JSONObject secretary = data.optJSONObject("secretary");
+            JSONObject current = Sync.current(context, data);
+            return (secretary == null ? "" : secretary.toString())
+                    + "|" + (current == null ? "" : current.toString())
+                    + "|" + Sync.freshAt(context, data)
+                    + "|" + portraitStamp(context);
+        }
+        if (kind instanceof Briefing || kind instanceof News) {
+            JSONObject briefings = data.optJSONObject("briefings");
+            return briefingSlice(briefings, kind instanceof Briefing, LocalDateTime.now());
+        }
+        if (kind instanceof QuickNote) {
+            JSONObject secretary = data.optJSONObject("secretary");
+            StringBuilder sb = new StringBuilder();
+            sb.append(data.optString("device")).append('|')
+                    .append(secretary == null ? "" : secretary.optString("name")).append('|')
+                    .append(Notes.pending(context)).append('|');
+            for (Notes.Note note : Notes.visible(context)) {
+                sb.append(note.id).append('|').append(note.text).append('|')
+                        .append(note.state).append('|').append(note.sent).append('|')
+                        .append(note.link).append('|').append(note.created).append('\n');
+            }
+            return sb.toString();
+        }
+        // Weather, WeatherFull, Temperature, Rain, Air.
+        JSONObject weather = data.optJSONObject("weather");
+        LocalDateTime now = LocalDateTime.now();
+        return (weather == null ? "" : weather.toString()) + "|" + now.toLocalDate() + "T" + now.getHour();
+    }
+
+    static String briefingSlice(JSONObject briefings, boolean includePeriod, LocalDateTime now) {
+        return (briefings == null ? "" : briefings.toString())
+                + (includePeriod ? "|" + period(now) : "");
+    }
+
+    private static String portraitStamp(Context context) {
+        File custom = new File(context.getFilesDir(), "portrait.png");
+        return custom.exists() ? custom.length() + "@" + custom.lastModified() : "none";
     }
 
     /**
