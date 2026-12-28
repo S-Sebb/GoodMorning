@@ -329,4 +329,32 @@ public class WidgetsTest {
         assertEquals(error, Api.bodyStream(fake, 404));
         assertEquals(error, Api.bodyStream(fake, 500));
     }
+
+    @Test
+    public void syncJobStopCancelsFutureAndSuppressesLateFinish() {
+        java.util.Map<Integer, SyncJob.RunningJob> active = new java.util.concurrent.ConcurrentHashMap<>();
+        SyncJob.RunningJob job = new SyncJob.RunningJob();
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        job.future = new java.util.concurrent.FutureTask<Void>(() -> null) {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                cancelled.set(mayInterruptIfRunning);
+                return super.cancel(mayInterruptIfRunning);
+            }
+        };
+        active.put(Jobs.GENERATE_GM, job);
+
+        assertTrue(job.shouldContinue());
+        assertTrue(SyncJob.cancelActiveJob(active, Jobs.GENERATE_GM));
+        assertTrue(job.stopped.get());
+        assertTrue(cancelled.get());
+        assertFalse(job.shouldContinue());
+        assertFalse(SyncJob.finishActiveJob(active, Jobs.GENERATE_GM, job));
+
+        // Unstopped invocation finishes once and clears its map entry.
+        SyncJob.RunningJob normal = new SyncJob.RunningJob();
+        active.put(Jobs.REFRESH, normal);
+        assertTrue(SyncJob.finishActiveJob(active, Jobs.REFRESH, normal));
+        assertFalse(SyncJob.finishActiveJob(active, Jobs.REFRESH, normal));
+    }
 }

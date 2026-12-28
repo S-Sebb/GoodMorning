@@ -82,6 +82,7 @@ pub enum WorkerMsg {
         bytes: Vec<u8>,
     },
     PollLinkedPhones,
+    Shutdown,
 }
 
 /// Active briefing generation / queue tracking for incremental preview & queue polling.
@@ -141,10 +142,18 @@ pub struct WorkerShared {
 /// Handle to the single background HTTP worker owned by the Android runtime.
 pub struct AndroidWorker {
     tx: Sender<WorkerMsg>,
+    shutdown: Arc<AtomicBool>,
     transport: AndroidHttpTransport,
     shared: Arc<Mutex<WorkerShared>>,
     chat_poll_in_flight: Arc<AtomicBool>,
     briefing_poll_in_flight: Arc<AtomicBool>,
+}
+
+impl Drop for AndroidWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _ = self.tx.send(WorkerMsg::Shutdown);
+    }
 }
 
 impl AndroidWorker {
@@ -162,6 +171,8 @@ impl AndroidWorker {
 
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
         let worker_tx = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_worker = shutdown.clone();
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let shared_worker = shared.clone();
         let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
@@ -178,13 +189,17 @@ impl AndroidWorker {
                     worker_transport,
                     handle,
                     shared_worker,
-                    chat_flag,
-                    briefing_flag,
+                    WorkerFlags {
+                        shutdown: shutdown_worker,
+                        chat_poll_in_flight: chat_flag,
+                        briefing_poll_in_flight: briefing_flag,
+                    },
                 );
             });
 
         Self {
             tx,
+            shutdown,
             transport,
             shared,
             chat_poll_in_flight,
@@ -371,18 +386,34 @@ pub fn apply_deep_link_to_state(state: &mut GoodMorningAppState, target: &DeepLi
     }
 }
 
+struct WorkerFlags {
+    shutdown: Arc<AtomicBool>,
+    chat_poll_in_flight: Arc<AtomicBool>,
+    briefing_poll_in_flight: Arc<AtomicBool>,
+}
+
 fn run_worker_loop(
     rx: Receiver<WorkerMsg>,
     worker_tx: Sender<WorkerMsg>,
     transport: AndroidHttpTransport,
     handle: AppHandle<GoodMorningAppState>,
     shared: Arc<Mutex<WorkerShared>>,
-    chat_poll_in_flight: Arc<AtomicBool>,
-    briefing_poll_in_flight: Arc<AtomicBool>,
+    flags: WorkerFlags,
 ) {
+    let WorkerFlags {
+        shutdown,
+        chat_poll_in_flight,
+        briefing_poll_in_flight,
+    } = flags;
     let mut client = GoodMorningClient::new(transport);
-    while let Ok(msg) = rx.recv() {
+    while !shutdown.load(Ordering::Acquire)
+        && let Ok(msg) = rx.recv()
+    {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
         match msg {
+            WorkerMsg::Shutdown => break,
             WorkerMsg::BootstrapInitial {
                 route,
                 initial_target,
@@ -2985,5 +3016,63 @@ mod tests {
             }
             other => panic!("unexpected message: {other:?}"),
         }
+    }
+
+    #[test]
+    fn dropping_android_worker_exits_worker_loop_promptly() {
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let worker_tx = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_worker = shutdown.clone();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = exited.clone();
+        let app = rune::App::new(crate::build_android_spec());
+        let handle = app.handle();
+        let transport = AndroidHttpTransport::with_persist_hook(
+            "http://127.0.0.1:1",
+            "UA".to_string(),
+            None,
+            None,
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let chat_flag = Arc::new(AtomicBool::new(false));
+        let briefing_flag = Arc::new(AtomicBool::new(false));
+        let jh = std::thread::spawn(move || {
+            run_worker_loop(
+                rx,
+                worker_tx,
+                transport,
+                handle,
+                shared,
+                WorkerFlags {
+                    shutdown: shutdown_worker,
+                    chat_poll_in_flight: chat_flag,
+                    briefing_poll_in_flight: briefing_flag,
+                },
+            );
+            exited_flag.store(true, Ordering::Release);
+        });
+
+        let worker = AndroidWorker {
+            tx,
+            shutdown,
+            transport: AndroidHttpTransport::with_persist_hook(
+                "http://127.0.0.1:1",
+                "UA".to_string(),
+                None,
+                None,
+                false,
+                Arc::new(|_, _| {}),
+            ),
+            shared: Arc::new(Mutex::new(WorkerShared::default())),
+            chat_poll_in_flight: Arc::new(AtomicBool::new(false)),
+            briefing_poll_in_flight: Arc::new(AtomicBool::new(false)),
+        };
+        drop(worker);
+
+        jh.join().expect("worker thread must exit cleanly on drop");
+        assert!(exited.load(Ordering::Acquire));
     }
 }
