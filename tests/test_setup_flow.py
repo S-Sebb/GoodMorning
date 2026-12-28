@@ -569,6 +569,65 @@ class SetupFlowTests(unittest.TestCase):
         self.assertEqual(second_result[0]["next"]["action"], "in_progress")
         self.assertTrue(second_result[0]["next"]["busy"])
 
+        # A live slow verify() past 60s (mocked wall clock jump) STILL blocks concurrent receipt(),
+        # while releasing the OS lock (as on crash/SIGKILL) lets the next receipt() recover immediately.
+        state = setup_flow.load(self.root, CHAT)
+        state["phase"] = "steps"
+        state["summarized"] = False
+        setup_flow.store(self.root, CHAT, state)
+
+        entered2 = threading.Event()
+        release2 = threading.Event()
+        verify_calls2 = []
+        racing_after_jump = []
+        fake_now = [1000.0]
+
+        def very_slow_verify(*args, **kwargs):
+            verify_calls2.append(1)
+            entered2.set()
+            release2.wait(timeout=5)
+            return {"weather": {"status": "verified"}}
+
+        def racer_after_clock_jump():
+            entered2.wait(timeout=5)
+            fake_now[0] += 3600.0  # Simulate >60s elapsed while owner is still alive.
+            try:
+                racing_after_jump.append(
+                    setup_flow.receipt(self.root, CHAT, SESSION, "en")
+                )
+            finally:
+                release2.set()
+
+        with (
+            patch.object(setup_flow.time, "time", side_effect=lambda: fake_now[0]),
+            patch.object(setup_flow, "verify", side_effect=very_slow_verify),
+        ):
+            t2 = threading.Thread(target=racer_after_clock_jump)
+            t2.start()
+            res2 = setup_flow.receipt(self.root, CHAT, SESSION, "en")
+            t2.join(timeout=5)
+        self.assertEqual(len(verify_calls2), 1)
+        self.assertEqual(res2["next"]["action"], "finish")
+        self.assertEqual(racing_after_jump[0]["next"]["action"], "in_progress")
+        self.assertTrue(racing_after_jump[0]["next"]["busy"])
+
+        # After an aborted/crashed run releases the OS lock, the next receipt() recovers immediately.
+        state = setup_flow.load(self.root, CHAT)
+        state["phase"] = "steps"
+        state["summarized"] = False
+        setup_flow.store(self.root, CHAT, state)
+        with (
+            patch.object(setup_flow, "verify", side_effect=RuntimeError("boom")),
+            self.assertRaises(RuntimeError),
+        ):
+            setup_flow.receipt(self.root, CHAT, SESSION, "en")
+        with patch.object(
+            setup_flow, "verify", return_value={"weather": {"status": "verified"}}
+        ) as recover_verify:
+            recovered = setup_flow.receipt(self.root, CHAT, SESSION, "en")
+        recover_verify.assert_called_once()
+        self.assertEqual(recovered["next"]["action"], "finish")
+
 
 if __name__ == "__main__":
     unittest.main()

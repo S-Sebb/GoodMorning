@@ -408,11 +408,23 @@ def _should_vacuum(now_ts, *, interval_seconds=VACUUM_INTERVAL_SECONDS, force=Fa
         return True
 
 
-def _is_viewer_active(identifier):
+def _unit_confirmed_inactive(unit):
+    """True only when systemctl explicitly reports the unit as inactive or failed (exit 3)."""
     try:
-        return native.active_unit(f"goodmorning-viewer@{identifier}.service")
+        result = subprocess.run(
+            ["systemctl", "is-active", unit],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
     except (OSError, subprocess.SubprocessError):
-        return True  # Fail safe: assume viewer is running if systemctl check fails.
+        return False
+    return result.returncode == 3 and result.stdout.strip() in {"inactive", "failed"}
+
+
+def _is_viewer_active(identifier):
+    return not _unit_confirmed_inactive(f"goodmorning-viewer@{identifier}.service")
 
 
 def _run_account_gc_in_process(

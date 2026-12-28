@@ -473,6 +473,53 @@ class MaintenanceUnitTests(unittest.TestCase):
                 self.assertIsNone(pause.state, "Website must resume on SIGTERM")
                 gateway.clear_ticket.assert_called_once()
 
+                # 5. systemctl error / empty stdout / unexpected state must fail safe (treat viewer active, skip jobs.json rewrite).
+                from types import SimpleNamespace
+
+                for bad_proc in (
+                    SimpleNamespace(
+                        returncode=1, stdout="", stderr="Failed to connect to bus\n"
+                    ),
+                    SimpleNamespace(returncode=3, stdout="", stderr=""),
+                    SimpleNamespace(returncode=4, stdout="unknown\n", stderr=""),
+                    SimpleNamespace(returncode=0, stdout="active\n", stderr=""),
+                ):
+                    with mock.patch.object(
+                        maintain.subprocess, "run", return_value=bad_proc
+                    ):
+                        self.assertTrue(maintain._is_viewer_active(acct_good), bad_proc)
+                for inactive_state in ("inactive\n", "failed\n"):
+                    with mock.patch.object(
+                        maintain.subprocess,
+                        "run",
+                        return_value=SimpleNamespace(
+                            returncode=3, stdout=inactive_state, stderr=""
+                        ),
+                    ):
+                        self.assertFalse(
+                            maintain._is_viewer_active(acct_good), inactive_state
+                        )
+
+                with mock.patch.object(
+                    maintain.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=1, stdout="", stderr="bus error"
+                    ),
+                ):
+                    err_summary = maintain.run_gc(
+                        [acct_good],
+                        "no-db-store",
+                        base=root / "live",
+                        today="2026-12-28",
+                        now=time.time(),
+                        require_encrypted=False,
+                    )
+                self.assertTrue(
+                    err_summary["accounts"][acct_good]["jobs"]["registry_skipped"]
+                )
+                self.assertEqual(good_jobs.read_text(), good_jobs_before)
+
 
 if __name__ == "__main__":
     unittest.main()

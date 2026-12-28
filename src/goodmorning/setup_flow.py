@@ -7,10 +7,11 @@ the consent question, a step's question when the secretary did not ask it, and t
 note; the secretary uses `setup next|ask|answer` (`setup_check.main`) for everything else.
 """
 
+import fcntl
 import io
 import json
+import os
 import re
-import secrets
 import shlex
 import time
 from contextlib import contextmanager, redirect_stdout
@@ -746,7 +747,34 @@ def commands(runtime, session):
     }
 
 
-FINALIZE_CLAIM_TTL = 60.0
+@contextmanager
+def _try_finalize_lock(runtime, chat):
+    """Acquire a dedicated per-chat non-blocking OS flock across network finalization.
+
+    Yields True when acquired, or False if another live thread/process holds it.
+    Releasing (or crashing/SIGKILL) drops the kernel lock immediately with no wall-clock TTL.
+    """
+    lock_path = directory(runtime) / (".finalize-" + chat_id(chat) + ".lock")
+    if lock_path.is_symlink():
+        raise ValueError("Unsafe setup storage")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    locked_ok = False
+    try:
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked_ok = True
+        except BlockingIOError:
+            locked_ok = False
+        yield locked_ok
+    finally:
+        if locked_ok:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 def _run_finalize_checks(runtime, needs_verify):
@@ -777,9 +805,7 @@ def _run_finalize_checks(runtime, needs_verify):
 def receipt(runtime, chat, session, lang, *, contract=False):
     """The rules and commands for the current step only, in the website language."""
     with speaking(lang):
-        claim_token = None
-        claim_revision = None
-        needs_verify = False
+        needs_finalize = False
         finalizing_busy = False
         finished = False
         with locked(runtime, chat):
@@ -788,29 +814,7 @@ def receipt(runtime, chat, session, lang, *, contract=False):
                 raise SetupError("setup_not_active: this session has no setup")
             step = current(state)
             if step is None and state["phase"] != "done":
-                existing = state.get("finalizing")
-                now_ts = time.time()
-                if (
-                    state["phase"] == "finalizing"
-                    and isinstance(existing, dict)
-                    and isinstance(existing.get("started"), (int, float))
-                    and (now_ts - existing["started"]) < FINALIZE_CLAIM_TTL
-                ):
-                    finalizing_busy = True
-                else:
-                    claim_token = secrets.token_hex(16)
-                    state["revision"] = int(state.get("revision", 0)) + 1
-                    claim_revision = state["revision"]
-                    state["phase"] = "finalizing"
-                    state["finalizing"] = {
-                        "claim": claim_token,
-                        "revision": claim_revision,
-                        "started": now_ts,
-                    }
-                    needs_verify = state["mode"] == "new" or any(
-                        key in state["changed"] for key in CHECK_FIELDS
-                    )
-                    store(runtime, chat, state)
+                needs_finalize = True
             else:
                 if step and not state.get("shown"):
                     state["shown"] = _remaining_fields_snapshot(
@@ -819,45 +823,65 @@ def receipt(runtime, chat, session, lang, *, contract=False):
                 finished = step is None and not state.get("summarized")
                 state["summarized"] = step is None
                 store(runtime, chat, state)
-        if claim_token is not None:
-            try:
-                checks, rebuilt = _run_finalize_checks(runtime, needs_verify)
-            except BaseException:
-                with locked(runtime, chat):
-                    latest = load(runtime, chat)
-                    if (
-                        latest is not None
-                        and latest.get("phase") == "finalizing"
-                        and (latest.get("finalizing") or {}).get("claim") == claim_token
-                        and latest.get("revision") == claim_revision
-                    ):
-                        latest["phase"] = "steps"
-                        latest.pop("finalizing", None)
-                        store(runtime, chat, latest)
-                raise
-            with locked(runtime, chat):
-                state = load(runtime, chat)
-                if state is None:
-                    raise SetupError("setup_not_active: this session has no setup")
-                step = current(state)
-                if (
-                    step is None
-                    and state.get("phase") == "finalizing"
-                    and (state.get("finalizing") or {}).get("claim") == claim_token
-                    and state.get("revision") == claim_revision
-                ):
-                    state.update(phase="done", checks=checks, rebuilt=rebuilt)
-                    state.pop("finalizing", None)
-                    finished = not state.get("summarized")
-                    state["summarized"] = True
-                    store(runtime, chat, state)
-                elif step is None and state.get("phase") == "finalizing":
-                    finalizing_busy = True
+        if needs_finalize:
+            with _try_finalize_lock(runtime, chat) as acquired:
+                if not acquired:
+                    with locked(runtime, chat):
+                        state = load(runtime, chat)
+                        if state is None:
+                            raise SetupError(
+                                "setup_not_active: this session has no setup"
+                            )
+                        step = current(state)
+                        if step is None and state["phase"] != "done":
+                            finalizing_busy = True
+                        else:
+                            finished = step is None and not state.get("summarized")
+                            if finished:
+                                state["summarized"] = True
+                                store(runtime, chat, state)
                 else:
-                    finished = step is None and not state.get("summarized")
-                    if finished:
-                        state["summarized"] = True
-                        store(runtime, chat, state)
+                    needs_verify = False
+                    run_checks = False
+                    with locked(runtime, chat):
+                        state = load(runtime, chat)
+                        if state is None:
+                            raise SetupError(
+                                "setup_not_active: this session has no setup"
+                            )
+                        step = current(state)
+                        if step is None and state["phase"] != "done":
+                            run_checks = True
+                            needs_verify = state["mode"] == "new" or any(
+                                key in state["changed"] for key in CHECK_FIELDS
+                            )
+                        else:
+                            finished = step is None and not state.get("summarized")
+                            if finished:
+                                state["summarized"] = True
+                                store(runtime, chat, state)
+                    if run_checks:
+                        checks, rebuilt = _run_finalize_checks(runtime, needs_verify)
+                        with locked(runtime, chat):
+                            state = load(runtime, chat)
+                            if state is None:
+                                raise SetupError(
+                                    "setup_not_active: this session has no setup"
+                                )
+                            step = current(state)
+                            if step is None and state["phase"] != "done":
+                                state.update(
+                                    phase="done", checks=checks, rebuilt=rebuilt
+                                )
+                                state.pop("finalizing", None)
+                                finished = not state.get("summarized")
+                                state["summarized"] = True
+                                store(runtime, chat, state)
+                            else:
+                                finished = step is None and not state.get("summarized")
+                                if finished:
+                                    state["summarized"] = True
+                                    store(runtime, chat, state)
         fields = profile_fields(runtime)
         words = setup_guides.text(lang)
         reply = {
