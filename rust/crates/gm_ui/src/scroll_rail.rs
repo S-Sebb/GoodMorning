@@ -17,13 +17,13 @@
 //!     .build(|s: &mut Page, index, tx| s.rail.jump_to(index, tx));
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
 use rune::{
-    Align, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Phase, ScrollPos, Shape, Side, Tx,
-    canvas_with, col, el, row, spacer, text,
+    Align, Cursor, El, FocusGroupAxis, Key, LineCap, Live, Path, Phase, ScrollPos, Shape, Side,
+    Tx, canvas, col, el, row, spacer, text,
 };
 
 use crate::assets::{self, AssetRegistry, DeskIcon};
@@ -170,7 +170,7 @@ struct Inner {
     spans: Vec<(f32, f32)>,
     measuring: Vec<Option<(f32, f32)>>,
     measure_gen: u64,
-    content_top: f32,
+    content_top: Option<f32>,
     needs_measure: bool,
     offset: f32,
     max: f32,
@@ -307,6 +307,29 @@ impl Inner {
         self.sync_look();
         was_open
     }
+
+    fn try_commit_spans(&mut self) {
+        let Some(content_top) = self.content_top else {
+            return;
+        };
+        if self.measuring.len() == self.targets.len()
+            && self.measuring.iter().all(Option::is_some)
+        {
+            self.spans = self
+                .measuring
+                .drain(..)
+                .map(|raw| {
+                    let (y, h) = raw.unwrap();
+                    if y.is_finite() {
+                        (y - content_top, h)
+                    } else {
+                        (f32::INFINITY, 0.0)
+                    }
+                })
+                .collect();
+            self.sync_scroll();
+        }
+    }
 }
 
 /// Live-backed handle shared by the page's scroll handler and [`SectionScrollRail`]. Cloning it
@@ -397,14 +420,17 @@ impl SectionRailState {
             };
             (target, s.content_key.clone(), s.measure_gen)
         };
+        let observed_content_top = Rc::new(Cell::new(None));
         let state = self.clone();
         let expected_content = content.clone();
+        let content_top_out = Rc::clone(&observed_content_top);
         tx.read_layout_erased(content, move |_, rect, tx| {
             tx.live_only();
             if let Some([_, y, ..]) = rect {
                 let mut s = state.0.borrow_mut();
                 if s.measure_gen == measure_gen && s.content_key == expected_content {
-                    s.content_top = y;
+                    s.content_top = Some(y);
+                    content_top_out.set(Some(y));
                 }
             }
         });
@@ -413,13 +439,16 @@ impl SectionRailState {
         tx.read_layout_erased(target, move |_, rect, tx| {
             tx.live_only();
             let Some([_, y, ..]) = rect else { return };
+            let Some(content_top) = observed_content_top.get() else {
+                return;
+            };
             let mut s = state.0.borrow_mut();
             if s.measure_gen != measure_gen
                 || s.targets.get(i).map(String::as_str) != Some(expected_target.as_str())
             {
                 return;
             }
-            let y = (y - s.content_top - JUMP_GAP).clamp(0.0, s.max);
+            let y = (y - content_top - JUMP_GAP).clamp(0.0, s.max);
             s.jump = Some(Jump {
                 segment: i,
                 y,
@@ -450,6 +479,7 @@ impl SectionRailState {
             return;
         }
         s.measure_gen = s.measure_gen.wrapping_add(1);
+        s.content_top = None;
         s.scroll_key = scroll_key.to_owned();
         s.content_key = content_key.to_owned();
         s.targets = items.iter().map(|it| it.target_key.clone()).collect();
@@ -468,19 +498,20 @@ impl SectionRailState {
         let (content, targets, measure_gen) = {
             let mut s = self.0.borrow_mut();
             s.measure_gen = s.measure_gen.wrapping_add(1);
+            s.content_top = None;
             let measure_gen = s.measure_gen;
             let n = s.targets.len();
             s.measuring = vec![None; n];
             (s.content_key.clone(), s.targets.clone(), measure_gen)
         };
         let state = self.clone();
+        let expected_content = content.clone();
         tx.read_layout_erased(content, move |_, rect, tx| {
             tx.live_only();
-            if let Some([_, y, ..]) = rect {
-                let mut s = state.0.borrow_mut();
-                if s.measure_gen == measure_gen {
-                    s.content_top = y;
-                }
+            let mut s = state.0.borrow_mut();
+            if s.measure_gen == measure_gen && s.content_key == expected_content {
+                s.content_top = rect.map(|[_, y, ..]| y);
+                s.try_commit_spans();
             }
         });
         for (idx, target) in targets.into_iter().enumerate() {
@@ -496,12 +527,9 @@ impl SectionRailState {
                     return;
                 }
                 // A section that is not mounted never becomes active.
-                let span = rect.map_or((f32::INFINITY, 0.0), |[_, y, _, h]| (y - s.content_top, h));
-                s.measuring[idx] = Some(span);
-                if s.measuring.len() == s.targets.len() && s.measuring.iter().all(Option::is_some) {
-                    s.spans = s.measuring.drain(..).map(Option::unwrap).collect();
-                    s.sync_scroll();
-                }
+                let raw = rect.map_or((f32::INFINITY, 0.0), |[_, y, _, h]| (y, h));
+                s.measuring[idx] = Some(raw);
+                s.try_commit_spans();
             });
         }
     }
@@ -844,14 +872,15 @@ impl<'a> SectionScrollRail<'a> {
                     .max_lines(2),
             );
         }
-        let arrow = canvas_with(move |_, _| {
-            Shape::new().stroke_svg(
-                "M 2 8 L 8 2 M 3.4 2 L 8 2 L 8 6.6",
-                1.5,
-                LineCap::Round,
-                accent,
-            )
-        })
+        let head = Path::new()
+            .move_to([3.4, 2.0])
+            .line_to([8.0, 2.0])
+            .line_to([8.0, 6.6]);
+        let arrow = canvas(
+            Shape::with_capacity(3)
+                .segment([2.0, 8.0], [8.0, 2.0], 1.5, LineCap::Round, accent)
+                .stroke_path(&head, 1.5, LineCap::Round, accent),
+        )
         .size(10.0, 10.0);
         let footer = row()
             .w_full()

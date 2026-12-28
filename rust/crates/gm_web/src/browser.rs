@@ -4,7 +4,9 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gm_core::appearance::{APPEARANCE_COOKIE_NAME, Appearance, EditionKind, Locale};
 use gm_core::bootstrap::BootstrapResponse;
@@ -20,6 +22,51 @@ use wasm_bindgen::{JsCast, JsValue};
 
 const TEMP_UNIT_STORAGE_KEY: &str = "goodmorning:temp_unit";
 const WORKSPACE_STORAGE_PREFIX: &str = "goodmorning:workspace:v1:";
+const BROWSER_FETCH_TIMEOUT_MS: i32 = 30_000;
+
+struct FetchTimeoutGuard {
+    window: web_sys::Window,
+    timeout_id: Option<i32>,
+    _closure: Option<Closure<dyn FnMut()>>,
+}
+
+impl Drop for FetchTimeoutGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.timeout_id.take() {
+            self.window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
+fn attach_fetch_timeout(
+    window: &web_sys::Window,
+    init: &web_sys::RequestInit,
+    timeout_ms: i32,
+) -> (Rc<Cell<bool>>, Option<FetchTimeoutGuard>) {
+    let timed_out = Rc::new(Cell::new(false));
+    let guard = if let Ok(controller) = web_sys::AbortController::new() {
+        init.set_signal(Some(&controller.signal()));
+        let timed_out_cb = Rc::clone(&timed_out);
+        let closure = Closure::once(move || {
+            timed_out_cb.set(true);
+            controller.abort();
+        });
+        let timeout_id = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                closure.as_ref().unchecked_ref(),
+                timeout_ms,
+            )
+            .ok();
+        Some(FetchTimeoutGuard {
+            window: window.clone(),
+            timeout_id,
+            _closure: Some(closure),
+        })
+    } else {
+        None
+    };
+    (timed_out, guard)
+}
 
 /// Persisted per-tab workspace state stored in `sessionStorage` and flushed on `pagehide`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -273,6 +320,42 @@ pub fn set_timeout(delay_ms: i32, callback: impl FnOnce() + 'static) {
     );
 }
 
+/// Cancellable one-shot browser `setTimeout` timer handle. Dropping it cancels the pending timer
+/// and frees its closure without leaking.
+pub struct TimeoutHandle {
+    window: web_sys::Window,
+    id: Option<i32>,
+    _closure: Closure<dyn FnMut()>,
+}
+
+impl Drop for TimeoutHandle {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
+/// Schedules a cancellable one-shot `setTimeout` callback.
+pub fn set_cancellable_timeout(
+    delay_ms: i32,
+    callback: impl FnOnce() + 'static,
+) -> Option<TimeoutHandle> {
+    let window = web_sys::window()?;
+    let closure = Closure::once(callback);
+    let id = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            closure.as_ref().unchecked_ref(),
+            delay_ms.max(0),
+        )
+        .ok()?;
+    Some(TimeoutHandle {
+        window,
+        id: Some(id),
+        _closure: closure,
+    })
+}
+
 /// Validates a same-origin static asset path and fetches its raw bytes (used for pure-Rust
 /// scaled APNG decoding via `ImageCache::load_scaled_with_limits`).
 pub async fn fetch_bytes_same_origin(path: &str) -> Result<Vec<u8>, String> {
@@ -285,10 +368,19 @@ pub async fn fetch_bytes_same_origin(path: &str) -> Result<Vec<u8>, String> {
     init.set_mode(web_sys::RequestMode::SameOrigin);
     init.set_credentials(web_sys::RequestCredentials::Include);
 
+    let (timed_out, _timeout_guard) = attach_fetch_timeout(&window, &init, BROWSER_FETCH_TIMEOUT_MS);
+    let timeout_secs = BROWSER_FETCH_TIMEOUT_MS / 1000;
+
     let promise = window.fetch_with_str_and_init(path, &init);
     let resp: web_sys::Response = JsFuture::from(promise)
         .await
-        .map_err(|e| format!("fetch({path}) failed: {e:?}"))?
+        .map_err(|e| {
+            if timed_out.get() {
+                format!("fetch({path}) timed out after {timeout_secs}s")
+            } else {
+                format!("fetch({path}) failed: {e:?}")
+            }
+        })?
         .dyn_into()
         .map_err(|_| "Unexpected non-Response from fetch".to_string())?;
     if !resp.ok() {
@@ -297,9 +389,13 @@ pub async fn fetch_bytes_same_origin(path: &str) -> Result<Vec<u8>, String> {
     let buf_promise = resp
         .array_buffer()
         .map_err(|e| format!("response.arrayBuffer() failed: {e:?}"))?;
-    let array_buf = JsFuture::from(buf_promise)
-        .await
-        .map_err(|e| format!("reading arrayBuffer failed: {e:?}"))?;
+    let array_buf = JsFuture::from(buf_promise).await.map_err(|e| {
+        if timed_out.get() {
+            format!("reading arrayBuffer for {path} timed out after {timeout_secs}s")
+        } else {
+            format!("reading arrayBuffer failed: {e:?}")
+        }
+    })?;
     Ok(js_sys::Uint8Array::new(&array_buf).to_vec())
 }
 
@@ -338,10 +434,19 @@ pub async fn fetch_offline_with_etag(
     init.set_cache(web_sys::RequestCache::NoStore);
     init.set_headers(&headers);
 
+    let (timed_out, _timeout_guard) = attach_fetch_timeout(&window, &init, BROWSER_FETCH_TIMEOUT_MS);
+    let timeout_secs = BROWSER_FETCH_TIMEOUT_MS / 1000;
+
     let promise = window.fetch_with_str_and_init(&path, &init);
     let resp: web_sys::Response = JsFuture::from(promise)
         .await
-        .map_err(|e| ApiError::Network(format!("fetch({path}) failed: {e:?}")))?
+        .map_err(|e| {
+            if timed_out.get() {
+                ApiError::Network(format!("fetch({path}) timed out after {timeout_secs}s"))
+            } else {
+                ApiError::Network(format!("fetch({path}) failed: {e:?}"))
+            }
+        })?
         .dyn_into()
         .map_err(|_| ApiError::Network("Unexpected non-Response from fetch".to_string()))?;
 
@@ -362,7 +467,15 @@ pub async fn fetch_offline_with_etag(
         .map_err(|e| ApiError::Network(format!("response.text() failed: {e:?}")))?;
     let body = JsFuture::from(text_promise)
         .await
-        .map_err(|e| ApiError::Network(format!("reading response text failed: {e:?}")))?
+        .map_err(|e| {
+            if timed_out.get() {
+                ApiError::Network(format!(
+                    "reading response text for {path} timed out after {timeout_secs}s"
+                ))
+            } else {
+                ApiError::Network(format!("reading response text failed: {e:?}"))
+            }
+        })?
         .as_string()
         .unwrap_or_default();
 

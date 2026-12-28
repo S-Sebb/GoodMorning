@@ -284,6 +284,7 @@ fn state_desktop_soft_warm_en() -> PreviewState {
             }],
             setup: None,
             checkin: true,
+            already_done: vec![],
             metadata: None,
         }],
         permissions: vec![PermissionRequest {

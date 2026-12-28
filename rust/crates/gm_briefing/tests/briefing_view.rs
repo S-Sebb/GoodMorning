@@ -1316,6 +1316,7 @@ fn job_forms_and_permissions_render_and_serialize_with_questions_js_parity() {
             id: "form-1".to_string(),
             title: Some("Trip details".to_string()),
             checkin: false,
+            already_done: vec![],
             setup: None,
             metadata: None,
             fields: vec![

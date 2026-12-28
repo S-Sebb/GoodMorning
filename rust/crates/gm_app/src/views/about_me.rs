@@ -967,8 +967,11 @@ fn render_editable_field_row(
             container = container.child(row_btn);
         } else if is_location {
             container = apply_hover_lift(container, reduced_motion);
+            let loc_btn_key = format!("about-loc-{field_id}");
+            let loc_btn_key_press = loc_btn_key.clone();
+            let loc_btn_key_a11y = loc_btn_key.clone();
             let row_btn = el()
-                .key(format!("about-loc-{field_id}"))
+                .key(loc_btn_key)
                 .role("button")
                 .label(format!("{label}: {display_value}"))
                 .focusable(true)
@@ -980,10 +983,12 @@ fn render_editable_field_row(
                 .hover_brightness(1.03)
                 .press_brightness(0.96)
                 .focus_ring(2.0, 1.0, theme.focus_ring)
-                .on_press(|s: &mut GoodMorningAppState| s.open_location())
-                .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                .on_press(move |s: &mut GoodMorningAppState| {
+                    s.open_location_from(loc_btn_key_press.clone())
+                })
+                .on_a11y_action(move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
                     if action == A11yAction::Click {
-                        s.open_location();
+                        s.open_location_from(loc_btn_key_a11y.clone());
                         true
                     } else {
                         false

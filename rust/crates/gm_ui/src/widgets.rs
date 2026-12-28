@@ -9,12 +9,13 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use rune::a11y::Action as A11yAction;
 use rune::{
     Color, Cursor, Drag, El, FocusGroupAxis, Image, ImageFilter, LineCap, Live, LiveRegion,
-    Orientation, Phase, Pixels, ScrollPos, ScrollSpec, Shape, SurfaceFit, TextEdit, Tx,
-    canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
+    Orientation, Path, Phase, Pixels, ScrollPos, ScrollSpec, Shape, SurfaceFit, TextEdit, Tx,
+    canvas, canvas_with, child_path, col, el, row, runtime_slot, spacer, text, text_input,
 };
 
 use crate::assets::{self, AssetRegistry, SceneArt, SecretaryAvatar};
@@ -211,16 +212,22 @@ pub fn disclosure_chevron(open: bool, t: &Theme) -> El {
         }
         grid
     } else {
-        let path = if open {
-            "M3.5 5.5 L8.0 10.2 L12.5 5.5"
+        let chevron = if open {
+            Path::new()
+                .move_to([3.5, 5.5])
+                .line_to([8.0, 10.2])
+                .line_to([12.5, 5.5])
         } else {
-            "M5.8 3.5 L10.5 8.0 L5.8 12.5"
+            Path::new()
+                .move_to([5.8, 3.5])
+                .line_to([10.5, 8.0])
+                .line_to([5.8, 12.5])
         };
-        canvas_with(move |_, _| {
+        canvas(
             Shape::with_capacity(2)
                 .view_box(16.0, 16.0)
-                .stroke_svg(path, 2.0, LineCap::Round, c)
-        })
+                .stroke_path(&chevron, 2.0, LineCap::Round, c),
+        )
         .key("chev-soft")
         .a11y_hidden()
         .size(14.0, 14.0)
@@ -2050,30 +2057,25 @@ impl<'a> DrawerSheet<'a> {
         let touch_sz = if self.centered { 36.0 } else { 44.0 };
         let close_icon_color = t.muted;
         let is_pixel = t.is_pixel();
-        let close_icon = canvas_with(move |_, _| {
-            if is_pixel {
-                Shape::with_capacity(10)
-                    .view_box(16.0, 16.0)
-                    .rect([3.0, 3.0, 2.0, 2.0], close_icon_color)
-                    .rect([5.0, 5.0, 2.0, 2.0], close_icon_color)
-                    .rect([7.0, 7.0, 2.0, 2.0], close_icon_color)
-                    .rect([9.0, 9.0, 2.0, 2.0], close_icon_color)
-                    .rect([11.0, 11.0, 2.0, 2.0], close_icon_color)
-                    .rect([11.0, 3.0, 2.0, 2.0], close_icon_color)
-                    .rect([9.0, 5.0, 2.0, 2.0], close_icon_color)
-                    .rect([5.0, 9.0, 2.0, 2.0], close_icon_color)
-                    .rect([3.0, 11.0, 2.0, 2.0], close_icon_color)
-            } else {
-                Shape::with_capacity(2).view_box(16.0, 16.0).stroke_svg(
-                    "M4 4 L12 12 M12 4 L4 12",
-                    1.8,
-                    LineCap::Round,
-                    close_icon_color,
-                )
-            }
-        })
-        .a11y_hidden()
-        .size(15.0, 15.0);
+        let close_icon_shape = if is_pixel {
+            Shape::with_capacity(10)
+                .view_box(16.0, 16.0)
+                .rect([3.0, 3.0, 2.0, 2.0], close_icon_color)
+                .rect([5.0, 5.0, 2.0, 2.0], close_icon_color)
+                .rect([7.0, 7.0, 2.0, 2.0], close_icon_color)
+                .rect([9.0, 9.0, 2.0, 2.0], close_icon_color)
+                .rect([11.0, 11.0, 2.0, 2.0], close_icon_color)
+                .rect([11.0, 3.0, 2.0, 2.0], close_icon_color)
+                .rect([9.0, 5.0, 2.0, 2.0], close_icon_color)
+                .rect([5.0, 9.0, 2.0, 2.0], close_icon_color)
+                .rect([3.0, 11.0, 2.0, 2.0], close_icon_color)
+        } else {
+            Shape::with_capacity(2)
+                .view_box(16.0, 16.0)
+                .segment([4.0, 4.0], [12.0, 12.0], 1.8, LineCap::Round, close_icon_color)
+                .segment([12.0, 4.0], [4.0, 12.0], 1.8, LineCap::Round, close_icon_color)
+        };
+        let close_icon = canvas(close_icon_shape).a11y_hidden().size(15.0, 15.0);
 
         let press_close = on_close.clone();
         let a11y_close = on_close;
@@ -2730,9 +2732,6 @@ fn kept_themed_bar(area_path: &str, rest: Color, active: Color) -> Rc<ThemedScro
     }
     if guard.0.len() >= SCROLLBAR_CACHE_CAP {
         guard.0.retain(|_, bar| Rc::strong_count(bar) > 1);
-        if guard.0.len() >= SCROLLBAR_CACHE_CAP {
-            guard.0.clear();
-        }
     }
     let created = Rc::new(ThemedScrollBarState::new(rest, active));
     guard.0.insert(area_path.to_owned(), Rc::clone(&created));
@@ -3035,20 +3034,14 @@ impl<'a> SceneBackdrop<'a> {
                         ] {
                             let x0 = ox + dx;
                             let y0 = oy + dy;
-                            let d = format!(
-                                "M {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1}",
-                                x0 - 15.0 * sc,
-                                y0 + 2.0 * sc,
-                                x0 - 7.0 * sc,
-                                y0 - 6.0 * sc,
-                                x0,
-                                y0 + 1.5 * sc,
-                                x0 + 7.5 * sc,
-                                y0 - 7.5 * sc,
-                                x0 + 16.0 * sc,
-                                y0 - 4.0 * sc
-                            );
-                            s = s.stroke_svg(&d, 2.0 * sc.max(0.65), LineCap::Round, bird_color);
+                            let bird = Path::new()
+                                .move_to([x0 - 15.0 * sc, y0 + 2.0 * sc])
+                                .quad_to([x0 - 7.0 * sc, y0 - 6.0 * sc], [x0, y0 + 1.5 * sc])
+                                .quad_to(
+                                    [x0 + 7.5 * sc, y0 - 7.5 * sc],
+                                    [x0 + 16.0 * sc, y0 - 4.0 * sc],
+                                );
+                            s = s.stroke_path(&bird, 2.0 * sc.max(0.65), LineCap::Round, bird_color);
                         }
                         s
                     })
@@ -3886,21 +3879,28 @@ impl<'a> SpeechBubbleCard<'a> {
                         .child(content);
 
                     let canvas_w = tail_w + bw + 3.5;
-                    let tail = canvas_with(move |_, _| {
-                        let x_line = tail_w + bw * 0.5;
-                        let x_inner = tail_w + bw + 2.0;
-                        let c1x = tail_w * 0.66;
-                        let c2x = tail_w * 0.62;
-                        let stroke_d = format!(
-                            "M {x_line:.2} 2.0 Q {c1x:.2} 5.2 1.20 6.8 Q 0.35 7.35 1.30 8.0 Q {c2x:.2} 10.6 {x_line:.2} 13.5"
-                        );
-                        let fill_d = format!(
-                            "M {x_inner:.2} 2.0 L {x_line:.2} 2.0 Q {c1x:.2} 5.2 1.20 6.8 Q 0.35 7.35 1.30 8.0 Q {c2x:.2} 10.6 {x_line:.2} 13.5 L {x_inner:.2} 13.5 Z"
-                        );
+                    let x_line = tail_w + bw * 0.5;
+                    let x_inner = tail_w + bw + 2.0;
+                    let c1x = tail_w * 0.66;
+                    let c2x = tail_w * 0.62;
+                    let stroke_path = Path::new()
+                        .move_to([x_line, 2.0])
+                        .quad_to([c1x, 5.2], [1.20, 6.8])
+                        .quad_to([0.35, 7.35], [1.30, 8.0])
+                        .quad_to([c2x, 10.6], [x_line, 13.5]);
+                    let fill_path = Path::new()
+                        .move_to([x_inner, 2.0])
+                        .line_to([x_line, 2.0])
+                        .quad_to([c1x, 5.2], [1.20, 6.8])
+                        .quad_to([0.35, 7.35], [1.30, 8.0])
+                        .quad_to([c2x, 10.6], [x_line, 13.5])
+                        .line_to([x_inner, 13.5])
+                        .close();
+                    let tail = canvas(
                         Shape::with_capacity(4)
-                            .fill_svg(&fill_d, fill)
-                            .stroke_svg(&stroke_d, bw, LineCap::Round, line_c)
-                    })
+                            .fill_path(&fill_path, fill)
+                            .stroke_path(&stroke_path, bw, LineCap::Round, line_c),
+                    )
                     .key("speech-pointer")
                     .a11y_hidden()
                     .pin(Some(0.0), Some(tail_top), None, None)
@@ -3930,30 +3930,28 @@ impl<'a> SpeechBubbleCard<'a> {
 
                     let canvas_w = (steps + 3.0) * px;
                     let canvas_h = (steps * 2.0 + 1.0) * px;
-                    let tail = canvas_with(move |_, _| {
-                        let mouth_h = (steps * 2.0 - 1.0) * px;
-                        let mut s = Shape::with_capacity(14)
-                            .rect([steps * px, px, 2.5 * px, mouth_h], fill);
-                        let step_count = steps as i32;
-                        for i in 1..step_count {
-                            let f = i as f32;
-                            let col_x = (steps - f) * px;
-                            let row_y = (f + 1.0) * px;
-                            let col_h = ((step_count - i) * 2 - 1) as f32 * px;
-                            s = s.rect([col_x, row_y, px, col_h], fill);
+                    let mouth_h = (steps * 2.0 - 1.0) * px;
+                    let mut tail_shape = Shape::with_capacity(14)
+                        .rect([steps * px, px, 2.5 * px, mouth_h], fill);
+                    let step_count = steps as i32;
+                    for i in 1..step_count {
+                        let f = i as f32;
+                        let col_x = (steps - f) * px;
+                        let row_y = (f + 1.0) * px;
+                        let col_h = ((step_count - i) * 2 - 1) as f32 * px;
+                        tail_shape = tail_shape.rect([col_x, row_y, px, col_h], fill);
+                    }
+                    for i in 0..step_count {
+                        let f = i as f32;
+                        let col_x = f * px;
+                        let top_y = (steps - f) * px;
+                        let bot_y = (steps + f) * px;
+                        tail_shape = tail_shape.rect([col_x, top_y, px, px], line_c);
+                        if i > 0 {
+                            tail_shape = tail_shape.rect([col_x, bot_y, px, px], line_c);
                         }
-                        for i in 0..step_count {
-                            let f = i as f32;
-                            let col_x = f * px;
-                            let top_y = (steps - f) * px;
-                            let bot_y = (steps + f) * px;
-                            s = s.rect([col_x, top_y, px, px], line_c);
-                            if i > 0 {
-                                s = s.rect([col_x, bot_y, px, px], line_c);
-                            }
-                        }
-                        s
-                    })
+                    }
+                    let tail = canvas(tail_shape)
                     .key("speech-pointer")
                     .a11y_hidden()
                     .pin(Some(0.0), Some(tail_top), None, None)
@@ -3990,34 +3988,32 @@ impl<'a> SpeechBubbleCard<'a> {
             .child(content),
         };
 
-        let pointer = canvas_with(move |_, _| {
-            let mut s = Shape::with_capacity(14);
-            if t.is_pixel() {
-                // Stepped upward pixel pointer fused seamlessly across the top border & bevel
-                // Top border of `body_card` sits at y = 8..10, bevel_high at y = 10..12.
-                s = s
-                    // Erase top outline & bevel under the pointer base so interior flows cleanly
-                    .rect([ptr_x - 2.0 * px, 3.0 * px, 5.0 * px, 3.0 * px], fill)
-                    .rect([ptr_x - px, 2.0 * px, 3.0 * px, px], fill)
-                    // Stepped outline pixels rising to the tip
-                    .rect([ptr_x, px, px, px], line_c)
-                    .rect([ptr_x - px, 2.0 * px, px, px], line_c)
-                    .rect([ptr_x + px, 2.0 * px, px, px], line_c)
-                    .rect([ptr_x - 2.0 * px, 3.0 * px, px, px], line_c)
-                    .rect([ptr_x + 2.0 * px, 3.0 * px, px, px], line_c);
-            } else {
-                // Smooth upward speech-bubble triangle seamlessly covering the 1px top border
-                let tip = [ptr_x, 1.0];
-                let left = [ptr_x - 9.0, 10.5];
-                let right = [ptr_x + 9.0, 10.5];
-                s = s
-                    .fill([tip, right, left], fill)
-                    .rect([ptr_x - 8.0, 9.5, 16.0, 2.5], fill)
-                    .segment(left, tip, 1.2, LineCap::Round, line_c)
-                    .segment(tip, right, 1.2, LineCap::Round, line_c);
-            }
-            s
-        })
+        let mut ptr_shape = Shape::with_capacity(14);
+        if t.is_pixel() {
+            // Stepped upward pixel pointer fused seamlessly across the top border & bevel
+            // Top border of `body_card` sits at y = 8..10, bevel_high at y = 10..12.
+            ptr_shape = ptr_shape
+                // Erase top outline & bevel under the pointer base so interior flows cleanly
+                .rect([ptr_x - 2.0 * px, 3.0 * px, 5.0 * px, 3.0 * px], fill)
+                .rect([ptr_x - px, 2.0 * px, 3.0 * px, px], fill)
+                // Stepped outline pixels rising to the tip
+                .rect([ptr_x, px, px, px], line_c)
+                .rect([ptr_x - px, 2.0 * px, px, px], line_c)
+                .rect([ptr_x + px, 2.0 * px, px, px], line_c)
+                .rect([ptr_x - 2.0 * px, 3.0 * px, px, px], line_c)
+                .rect([ptr_x + 2.0 * px, 3.0 * px, px, px], line_c);
+        } else {
+            // Smooth upward speech-bubble triangle seamlessly covering the 1px top border
+            let tip = [ptr_x, 1.0];
+            let left = [ptr_x - 9.0, 10.5];
+            let right = [ptr_x + 9.0, 10.5];
+            ptr_shape = ptr_shape
+                .fill([tip, right, left], fill)
+                .rect([ptr_x - 8.0, 9.5, 16.0, 2.5], fill)
+                .segment(left, tip, 1.2, LineCap::Round, line_c)
+                .segment(tip, right, 1.2, LineCap::Round, line_c);
+        }
+        let pointer = canvas(ptr_shape)
         .key("speech-pointer")
         .a11y_hidden()
         .pin(Some(0.0), Some(0.0), Some(0.0), None)
@@ -4437,94 +4433,86 @@ impl<'a> TaskCheckMarker<'a> {
     }
 
     pub fn build(self) -> El {
+        static RING_PATH: OnceLock<Path> = OnceLock::new();
+        static HALF_PATH: OnceLock<Path> = OnceLock::new();
+        static CHECK_PATH: OnceLock<Path> = OnceLock::new();
+
         let open_stroke = self.theme.open_marker_stroke();
         let t = *self.theme;
         let status = self.status;
 
-        canvas_with(move |_, _| {
-            let mut s = Shape::with_capacity(14).view_box(24.0, 24.0);
-            if t.is_pixel() {
-                let frame = match status {
-                    TaskMarkerStatus::Blocked => t.warm,
-                    // Some Night outlines are near-black and vanish on the card.
-                    _ if contrast_ratio(t.outline, t.surface_elevated) < 3.0 => open_stroke,
-                    _ => t.outline,
-                };
-                // 2px crisp square pixel box
-                s = s
-                    .rect([2.0, 2.0, 20.0, 2.0], frame)
-                    .rect([2.0, 20.0, 20.0, 2.0], frame)
-                    .rect([2.0, 2.0, 2.0, 20.0], frame)
-                    .rect([20.0, 2.0, 2.0, 20.0], frame);
-                match status {
-                    TaskMarkerStatus::Open => {
-                        s = s.rect([4.0, 4.0, 16.0, 16.0], t.surface);
-                    }
-                    TaskMarkerStatus::Partial => {
-                        s = s
-                            .rect([4.0, 4.0, 16.0, 16.0], t.surface)
-                            .rect([4.0, 4.0, 8.0, 16.0], t.accent);
-                    }
-                    TaskMarkerStatus::Done => {
-                        s = s
-                            .rect([4.0, 4.0, 16.0, 16.0], t.accent)
-                            // Stepped pixel checkmark
-                            .rect([6.0, 12.0, 3.0, 3.0], t.accent_ink)
-                            .rect([9.0, 15.0, 3.0, 3.0], t.accent_ink)
-                            .rect([12.0, 12.0, 3.0, 3.0], t.accent_ink)
-                            .rect([15.0, 9.0, 3.0, 3.0], t.accent_ink);
-                    }
-                    TaskMarkerStatus::Blocked => {
-                        s = s
-                            .rect([4.0, 4.0, 16.0, 16.0], t.surface)
-                            .rect([10.0, 10.0, 4.0, 4.0], t.warm);
-                    }
+        let mut s = Shape::with_capacity(14).view_box(24.0, 24.0);
+        if t.is_pixel() {
+            let frame = match status {
+                TaskMarkerStatus::Blocked => t.warm,
+                // Some Night outlines are near-black and vanish on the card.
+                _ if contrast_ratio(t.outline, t.surface_elevated) < 3.0 => open_stroke,
+                _ => t.outline,
+            };
+            // 2px crisp square pixel box
+            s = s
+                .rect([2.0, 2.0, 20.0, 2.0], frame)
+                .rect([2.0, 20.0, 20.0, 2.0], frame)
+                .rect([2.0, 2.0, 2.0, 20.0], frame)
+                .rect([20.0, 2.0, 2.0, 20.0], frame);
+            match status {
+                TaskMarkerStatus::Open => {
+                    s = s.rect([4.0, 4.0, 16.0, 16.0], t.surface);
                 }
-            } else {
-                match status {
-                    TaskMarkerStatus::Open => {
-                        s = s.stroke_svg(
-                            "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
-                            2.0,
-                            LineCap::Round,
-                            open_stroke,
-                        );
-                    }
-                    TaskMarkerStatus::Partial => {
-                        // Left half filled partial-moon (`◐`) inside crisp circular ring
-                        s = s.fill_svg("M12 3a9 9 0 0 0 0 18Z", t.accent).stroke_svg(
-                            "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
-                            2.0,
-                            LineCap::Round,
-                            t.accent,
-                        );
-                    }
-                    TaskMarkerStatus::Done => {
-                        s = s
-                            .rounded_rect([2.0, 2.0, 20.0, 20.0], 10.0, t.accent)
-                            .stroke_svg(
-                                "M7.2 12.4 10.6 15.8 17.0 8.6",
-                                2.3,
-                                LineCap::Round,
-                                t.accent_ink,
-                            );
-                    }
-                    TaskMarkerStatus::Blocked => {
-                        s = s
-                            .stroke_svg(
-                                "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z",
-                                2.0,
-                                LineCap::Round,
-                                t.warm,
-                            )
-                            .rounded_rect([9.5, 9.5, 5.0, 5.0], 2.5, t.warm);
-                    }
+                TaskMarkerStatus::Partial => {
+                    s = s
+                        .rect([4.0, 4.0, 16.0, 16.0], t.surface)
+                        .rect([4.0, 4.0, 8.0, 16.0], t.accent);
+                }
+                TaskMarkerStatus::Done => {
+                    s = s
+                        .rect([4.0, 4.0, 16.0, 16.0], t.accent)
+                        // Stepped pixel checkmark
+                        .rect([6.0, 12.0, 3.0, 3.0], t.accent_ink)
+                        .rect([9.0, 15.0, 3.0, 3.0], t.accent_ink)
+                        .rect([12.0, 12.0, 3.0, 3.0], t.accent_ink)
+                        .rect([15.0, 9.0, 3.0, 3.0], t.accent_ink);
+                }
+                TaskMarkerStatus::Blocked => {
+                    s = s
+                        .rect([4.0, 4.0, 16.0, 16.0], t.surface)
+                        .rect([10.0, 10.0, 4.0, 4.0], t.warm);
                 }
             }
-            s
-        })
-        .a11y_hidden()
-        .size(self.size, self.size)
+        } else {
+            let ring = RING_PATH
+                .get_or_init(|| Path::from_svg("M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Z"));
+            match status {
+                TaskMarkerStatus::Open => {
+                    s = s.stroke_path(ring, 2.0, LineCap::Round, open_stroke);
+                }
+                TaskMarkerStatus::Partial => {
+                    let half = HALF_PATH.get_or_init(|| Path::from_svg("M12 3a9 9 0 0 0 0 18Z"));
+                    // Left half filled partial-moon (`◐`) inside crisp circular ring
+                    s = s
+                        .fill_path(half, t.accent)
+                        .stroke_path(ring, 2.0, LineCap::Round, t.accent);
+                }
+                TaskMarkerStatus::Done => {
+                    let check = CHECK_PATH.get_or_init(|| {
+                        Path::new()
+                            .move_to([7.2, 12.4])
+                            .line_to([10.6, 15.8])
+                            .line_to([17.0, 8.6])
+                    });
+                    s = s
+                        .rounded_rect([2.0, 2.0, 20.0, 20.0], 10.0, t.accent)
+                        .stroke_path(check, 2.3, LineCap::Round, t.accent_ink);
+                }
+                TaskMarkerStatus::Blocked => {
+                    s = s
+                        .stroke_path(ring, 2.0, LineCap::Round, t.warm)
+                        .rounded_rect([9.5, 9.5, 5.0, 5.0], 2.5, t.warm);
+                }
+            }
+        }
+
+        canvas(s).a11y_hidden().size(self.size, self.size)
     }
 }
 

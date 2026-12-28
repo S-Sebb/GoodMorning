@@ -1229,6 +1229,10 @@ impl BriefingViewState {
             self.pending_ideas.clear();
             self.closed_ideas.clear();
             self.failed_ideas.clear();
+            self.loaded_media.clear();
+            self.pending_permissions.clear();
+            self.resolved_permissions.clear();
+            self.failed_permissions.clear();
             self.section_rail = SectionRailState::new();
             self.reading_progress = 0.0;
             self.desk_hero_visible = true;
@@ -1247,6 +1251,28 @@ impl BriefingViewState {
         }
         self.sync_checkin_draft();
         self.sync_job_forms();
+        let active_form = self.active_checkin().map(|c| c.form_id.clone());
+        self.prune_checkin_history(active_form.as_deref());
+    }
+
+    fn prune_checkin_history(&mut self, active_form_id: Option<&str>) {
+        const MAX_CHECKIN_FORMS: usize = 16;
+        let is_protected = |id: &str| active_form_id == Some(id);
+        for map in [&mut self.checkin_seen_forms, &mut self.checkin_form_open] {
+            if map.len() <= MAX_CHECKIN_FORMS {
+                continue;
+            }
+            let excess = map.len() - MAX_CHECKIN_FORMS;
+            let to_remove: Vec<String> = map
+                .keys()
+                .filter(|k| !is_protected(k))
+                .take(excess)
+                .cloned()
+                .collect();
+            for k in to_remove {
+                map.remove(&k);
+            }
+        }
     }
 
     /// Ensures `checkin_draft` matches the active [`CheckinState`] (if any), preserving the user's
@@ -1317,12 +1343,15 @@ impl BriefingViewState {
                 self.checkin_modal_open = false;
             }
         }
+        let active_form = self.active_checkin().map(|c| c.form_id.clone());
+        self.prune_checkin_history(active_form.as_deref());
     }
 
     pub fn open_checkin_modal(&mut self) {
         if let Some(form_id) = self.active_checkin().map(|c| c.form_id.clone()) {
             self.checkin_modal_open = true;
-            self.checkin_form_open.insert(form_id, true);
+            self.checkin_form_open.insert(form_id.clone(), true);
+            self.prune_checkin_history(Some(&form_id));
         } else {
             self.checkin_modal_open = false;
         }
@@ -1338,7 +1367,8 @@ impl BriefingViewState {
             .or_else(|| self.checkin_draft.as_ref().map(|d| d.form_id.clone()))
         {
             self.checkin_seen_forms.insert(form_id.clone(), true);
-            self.checkin_form_open.insert(form_id, false);
+            self.checkin_form_open.insert(form_id.clone(), false);
+            self.prune_checkin_history(Some(&form_id));
         }
     }
 
@@ -1713,5 +1743,34 @@ impl BriefingViewState {
             map.insert(field_key.to_string(), TextEdit::new(""));
         }
         map.get_mut(field_key).expect("inserted above")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkin_history_cap_bounds_repeated_revisions_of_same_base_id() {
+        let mut st = BriefingViewState::waiting_room(
+            EditionKind::Gn,
+            "2026-10-10".to_string(),
+            None,
+            None,
+            None,
+            false,
+            Appearance::default(),
+            Locale::En,
+        );
+        for rev in 1..=25 {
+            let fid = format!("preflight_abc123_{rev}");
+            st.checkin_seen_forms.insert(fid.clone(), true);
+            st.checkin_form_open.insert(fid.clone(), false);
+            st.prune_checkin_history(Some(&fid));
+        }
+        assert!(st.checkin_seen_forms.len() <= 16);
+        assert!(st.checkin_form_open.len() <= 16);
+        assert!(st.checkin_seen_forms.contains_key("preflight_abc123_25"));
+        assert!(st.checkin_form_open.contains_key("preflight_abc123_25"));
     }
 }

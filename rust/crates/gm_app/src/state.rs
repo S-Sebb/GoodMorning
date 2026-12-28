@@ -629,6 +629,8 @@ pub struct LocationModalState {
     pub saving: bool,
     pub no_matches: bool,
     pub notice: Option<(String, bool)>,
+    /// Key of the button that opened the Location modal, if any, so closing returns focus cleanly.
+    pub return_focus: Option<String>,
 }
 
 impl Default for LocationModalState {
@@ -648,6 +650,7 @@ impl Default for LocationModalState {
             saving: false,
             no_matches: false,
             notice: None,
+            return_focus: None,
         }
     }
 }
@@ -2610,22 +2613,11 @@ impl GoodMorningAppState {
         self.activity = ActivityDrawerState::default();
         self.location = LocationModalState::default();
 
-        self.settings.push_enabled = false;
-        self.settings.confirmed_push_enabled = false;
-        self.settings.push_pending = false;
-        self.settings.push_devices.clear();
-        self.settings.app_links.clear();
-        self.settings.device_id = None;
-        self.settings.current_push_device_id = None;
-        self.settings.phone_code_edit = TextEdit::new("");
-        self.settings.pending_link_code = None;
-        self.settings.custom_avatar_day = None;
-        self.settings.custom_avatar_night = None;
-        self.settings.custom_avatar_profile = None;
-        self.settings.custom_avatar_urls = (None, None, None);
-        self.settings.avatar_pending = false;
-        self.settings.queued_avatar_selection = None;
-        self.settings.avatar_uploading = false;
+        let is_android_host = self.settings.is_android_host;
+        self.settings = SettingsModalState {
+            is_android_host,
+            ..SettingsModalState::default()
+        };
         self.sync_custom_avatar_to_views();
     }
 
@@ -3093,6 +3085,14 @@ impl GoodMorningAppState {
     }
 
     pub fn open_location(&mut self) {
+        self.open_location_inner(None);
+    }
+
+    pub fn open_location_from(&mut self, return_focus: impl Into<String>) {
+        self.open_location_inner(Some(return_focus.into()));
+    }
+
+    fn open_location_inner(&mut self, return_focus: Option<String>) {
         if self.is_offline_route() || self.has_blocking_overlay() {
             return;
         }
@@ -3100,6 +3100,7 @@ impl GoodMorningAppState {
         self.phone_more_open = false;
         self.desktop_more_open = false;
         self.location.notice = None;
+        self.location.return_focus = return_focus;
         self.overlay = ActiveOverlay::Location;
     }
 
@@ -3512,6 +3513,18 @@ impl GoodMorningAppState {
         self.schedule.apply_tick_confirmed(resp);
     }
 
+    /// Applies a confirmed schedule tick response correlated to `retry_key`.
+    pub fn apply_schedule_tick_confirmed_for_key(
+        &mut self,
+        retry_key: &str,
+        resp: &ScheduleTickResponse,
+    ) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.schedule.apply_tick_confirmed_for_key(retry_key, resp);
+    }
+
     /// Applies a schedule tick HTTP 409 conflict rollback.
     pub fn apply_schedule_tick_conflict(&mut self, date: &str, id: &str) {
         if self.is_unauthorized() {
@@ -3520,12 +3533,36 @@ impl GoodMorningAppState {
         self.schedule.apply_tick_conflict(date, id);
     }
 
+    /// Applies a schedule tick HTTP 409 conflict rollback correlated to `retry_key`.
+    pub fn apply_schedule_tick_conflict_for_key(&mut self, retry_key: &str, date: &str, id: &str) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.schedule
+            .apply_tick_conflict_for_key(retry_key, date, id);
+    }
+
     /// Applies a schedule tick failure rollback.
     pub fn apply_schedule_tick_failed(&mut self, date: &str, id: &str, message: Option<String>) {
         if self.is_unauthorized() {
             return;
         }
         self.schedule.apply_tick_failed(date, id, message);
+    }
+
+    /// Applies a schedule tick failure rollback correlated to `retry_key`.
+    pub fn apply_schedule_tick_failed_for_key(
+        &mut self,
+        retry_key: &str,
+        date: &str,
+        id: &str,
+        message: Option<String>,
+    ) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.schedule
+            .apply_tick_failed_for_key(retry_key, date, id, message);
     }
 
     /// Applies `GET /api/chats`.
@@ -3683,6 +3720,9 @@ impl GoodMorningAppState {
 
     /// Applies a failed `POST /api/location` response.
     pub fn apply_location_save_error(&mut self, error: impl Into<String>) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.location.saving = false;
         self.location.notice = Some((error.into(), true));
     }
@@ -3722,6 +3762,9 @@ impl GoodMorningAppState {
 
     /// Applies `GET /api/release/seen` or `POST /api/release/seen`.
     pub fn apply_release_seen(&mut self, resp: ReleaseSeenResponse) {
+        if self.is_unauthorized() {
+            return;
+        }
         self.patch_notes.release_status.seen = resp.version.clone();
         self.patch_notes.release_status.seen_enabled = resp.enabled;
         if let (Some(seen), Some(latest)) =
@@ -4191,5 +4234,52 @@ mod tests {
         assert_eq!(app.activity.activity_error, None);
         assert_eq!(app.activity.queue_error, None);
         assert_eq!(app.activity.error, None);
+    }
+
+    #[test]
+    fn clear_account_session_state_resets_settings_locks_and_unauthorized_guards() {
+        let mut app = GoodMorningAppState::default();
+        app.settings.is_android_host = true;
+        app.settings.loading_overview = true;
+        app.settings.appearance_pending = true;
+        app.settings.language_pending = true;
+        app.settings.widget_theme_pending = true;
+        app.settings.push_settings_pending = true;
+        app.settings.removing_push_id = Some("dev1".into());
+        app.settings.link_phone_pending = true;
+        app.settings.unlinking_phone_id = Some("link1".into());
+        app.settings.avatar_id = "m2".into();
+        app.settings.gm_time_edit = TextEdit::new("09:15");
+        app.settings.gn_time_edit = TextEdit::new("22:30");
+
+        app.apply_api_error(&ApiError::Unauthorized);
+        assert!(app.is_unauthorized());
+        assert!(app.settings.is_android_host);
+        assert!(!app.settings.loading_overview);
+        assert!(!app.settings.appearance_pending);
+        assert!(!app.settings.language_pending);
+        assert!(!app.settings.widget_theme_pending);
+        assert!(!app.settings.push_settings_pending);
+        assert_eq!(app.settings.removing_push_id, None);
+        assert!(!app.settings.link_phone_pending);
+        assert_eq!(app.settings.unlinking_phone_id, None);
+        assert_eq!(app.settings.avatar_id, "f1");
+        assert_eq!(
+            app.settings.gm_time_edit.text,
+            PushNotificationSettings::default().gm_time
+        );
+
+        // Unauthorized guards ignore late location errors and release-seen updates.
+        app.location.saving = true;
+        app.apply_location_save_error("late error");
+        assert!(app.location.saving);
+        assert_eq!(app.location.notice, None);
+
+        app.patch_notes.release_status.seen = None;
+        app.apply_release_seen(ReleaseSeenResponse {
+            version: Some("0.99.0".into()),
+            enabled: true,
+        });
+        assert_eq!(app.patch_notes.release_status.seen, None);
     }
 }

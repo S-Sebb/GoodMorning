@@ -1789,10 +1789,10 @@ fn render_account_tab(
         loc_btn = loc_btn.instant_changes();
     }
     let location_row = loc_btn
-        .on_press(|s: &mut GoodMorningAppState| s.open_location())
+        .on_press(|s: &mut GoodMorningAppState| s.open_location_from("top-settings-btn"))
         .on_a11y_action(|s: &mut GoodMorningAppState, _, action: A11yAction, _| {
             if action == A11yAction::Click {
-                s.open_location();
+                s.open_location_from("top-settings-btn");
                 true
             } else {
                 false

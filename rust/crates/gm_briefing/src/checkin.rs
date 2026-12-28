@@ -739,7 +739,10 @@ impl<L, A> CheckinPages<'_, L, A> {
             };
             // Holding the key must not answer the tasks behind this one.
             if !tx.key_repeat() {
-                ensure_checkin_draft(keys(s), &checkin).answer_due(&checkin.fields, done);
+                let draft = ensure_checkin_draft(keys(s), &checkin);
+                if draft.status != SubmissionStatus::Pending {
+                    draft.answer_due(&checkin.fields, done);
+                }
             }
             true
         });
@@ -1330,7 +1333,17 @@ impl<L, A> CheckinPages<'_, L, A> {
                 .fields
                 .iter()
                 .filter(|f| f.tidy && draft.tidy.get(&f.key).map(String::as_str) == Some("done"))
-                .map(|f| ("✓", f.title.clone().unwrap_or_default(), theme.ink)),
+                .map(|f| {
+                    (
+                        "✓",
+                        f.title
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(&f.key)
+                            .to_string(),
+                        theme.ink,
+                    )
+                }),
         );
         let stays_open = tr(locale, "stays open");
         lines.extend(

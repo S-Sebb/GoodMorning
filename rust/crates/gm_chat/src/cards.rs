@@ -1159,9 +1159,15 @@ where
                 .kind(ButtonKind::Primary)
                 .reduced_motion(props.reduced_motion)
                 .build(move |s: &mut S| {
-                    lens(s)
-                        .setting_claims
-                        .insert((chat_id_o.clone(), seq), SettingClaimStatus::Claiming);
+                    let st = lens(s);
+                    let key = (chat_id_o.clone(), seq);
+                    if matches!(
+                        st.setting_claims.get(&key),
+                        Some(SettingClaimStatus::Claiming | SettingClaimStatus::Claimed(_))
+                    ) {
+                        return;
+                    }
+                    st.setting_claims.insert(key, SettingClaimStatus::Claiming);
                     emit(
                         s,
                         ChatAction::ClaimSetting {

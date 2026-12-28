@@ -53,11 +53,18 @@ pub fn fahrenheit_to_celsius(f: f64) -> f64 {
 }
 
 /// Formats a Celsius temperature into the chosen display unit rounded to the nearest integer.
+/// Returns `"—"` for non-finite values (`NaN`, `±Inf`).
 pub fn format_temperature(temp_c: f64, unit: TemperatureUnit) -> String {
+    if !temp_c.is_finite() {
+        return "—".to_string();
+    }
     let val = match unit {
         TemperatureUnit::Celsius => temp_c,
         TemperatureUnit::Fahrenheit => celsius_to_fahrenheit(temp_c),
     };
+    if !val.is_finite() {
+        return "—".to_string();
+    }
     let rounded = val.round_ties_even() as i32;
     format!("{rounded}{}", unit.symbol())
 }
@@ -268,6 +275,15 @@ mod tests {
         assert_eq!(
             format_temperature(20.0, TemperatureUnit::Fahrenheit),
             "68°F"
+        );
+        assert_eq!(format_temperature(f64::NAN, TemperatureUnit::Celsius), "—");
+        assert_eq!(
+            format_temperature(f64::INFINITY, TemperatureUnit::Celsius),
+            "—"
+        );
+        assert_eq!(
+            format_temperature(f64::NEG_INFINITY, TemperatureUnit::Fahrenheit),
+            "—"
         );
     }
 

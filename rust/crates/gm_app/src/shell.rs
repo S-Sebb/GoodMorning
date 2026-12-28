@@ -1753,7 +1753,7 @@ fn render_phone_more_drawer(
             tr_or(locale, "Location", "位置与时区"),
             loc_sub,
             assets.map(|r| assets::desk_icon_el(r, DeskIcon::Location, 20.0)),
-            |s| s.open_location(),
+            |s| s.open_location_from("nav-more"),
         ));
 
     DrawerSheet::new("phone-more-drawer", &title, theme, ui_locale)
@@ -2041,7 +2041,9 @@ fn render_initialize_view(
                     )
                     .kind(ButtonKind::Secondary)
                     .reduced_motion(reduced_motion)
-                    .build(|s: &mut GoodMorningAppState| s.open_location()),
+                    .build(|s: &mut GoodMorningAppState| {
+                        s.open_location_from("init-location-btn")
+                    }),
                 ),
         );
 

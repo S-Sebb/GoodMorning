@@ -54,8 +54,17 @@ fn contains_bounded_token(haystack: &str, needle: &str) -> bool {
     }
     let hay_lc = haystack.to_ascii_lowercase();
     let ndl_lc = needle.to_ascii_lowercase();
+    contains_bounded_token_lc(&hay_lc, &ndl_lc)
+}
+
+/// Whole-token substring search over already-lowercased strings ensuring neither boundary joins
+/// another ASCII alphanumeric character (so `"oct 1"` does NOT match `"oct 12"`).
+fn contains_bounded_token_lc(hay_lc: &str, ndl_lc: &str) -> bool {
+    if ndl_lc.is_empty() || hay_lc.len() < ndl_lc.len() {
+        return false;
+    }
     let mut start = 0;
-    while let Some(rel) = hay_lc[start..].find(&ndl_lc) {
+    while let Some(rel) = hay_lc[start..].find(ndl_lc) {
         let idx = start + rel;
         let end = idx + ndl_lc.len();
         let before_ok = hay_lc[..idx]
@@ -77,65 +86,77 @@ fn contains_bounded_token(haystack: &str, needle: &str) -> bool {
 /// Returns true if `haystack` (e.g. `shared_due` or `item.detail`) already displays `due_date`
 /// (`"2026-10-12"` in ISO, `"Oct 12"`, or `"10月12日"` form).
 pub(crate) fn text_already_mentions_date(haystack: &str, due_date: &str) -> bool {
+    use std::fmt::Write;
+
     let text = haystack.trim();
     let due = due_date.trim();
     if text.is_empty() || due.is_empty() {
         return false;
     }
-    if contains_bounded_token(text, due) {
+    let hay_lc = text.to_ascii_lowercase();
+    let mut buf = String::with_capacity(24);
+    buf.push_str(due);
+    buf.make_ascii_lowercase();
+    if contains_bounded_token_lc(&hay_lc, &buf) {
         return true;
     }
-    let parts: Vec<&str> = due.split('-').collect();
-    if parts.len() == 3 {
-        let month_padded = parts[1];
-        let day_padded = parts[2];
+    let mut parts = due.split('-');
+    if let (Some(_year), Some(month_padded), Some(day_padded), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    {
         let month_num = month_padded.trim_start_matches('0');
         let day_num = day_padded.trim_start_matches('0');
         let (month_abbr, month_full) = match month_padded {
-            "01" => ("Jan", "January"),
-            "02" => ("Feb", "February"),
-            "03" => ("Mar", "March"),
-            "04" => ("Apr", "April"),
-            "05" => ("May", "May"),
-            "06" => ("Jun", "June"),
-            "07" => ("Jul", "July"),
-            "08" => ("Aug", "August"),
-            "09" => ("Sep", "September"),
-            "10" => ("Oct", "October"),
-            "11" => ("Nov", "November"),
-            "12" => ("Dec", "December"),
+            "01" => ("jan", "january"),
+            "02" => ("feb", "february"),
+            "03" => ("mar", "march"),
+            "04" => ("apr", "april"),
+            "05" => ("may", "may"),
+            "06" => ("jun", "june"),
+            "07" => ("jul", "july"),
+            "08" => ("aug", "august"),
+            "09" => ("sep", "september"),
+            "10" => ("oct", "october"),
+            "11" => ("nov", "november"),
+            "12" => ("dec", "december"),
             _ => ("", ""),
         };
+        let mut check_en = |a: &str, sep: &str, b: &str| -> bool {
+            buf.clear();
+            let _ = write!(buf, "{a}{sep}{b}");
+            contains_bounded_token_lc(&hay_lc, &buf)
+        };
         if !month_abbr.is_empty() && !day_num.is_empty() {
-            let candidates = [
-                format!("{month_abbr} {day_num}"),
-                format!("{month_abbr} {day_padded}"),
-                format!("{month_abbr}. {day_num}"),
-                format!("{month_abbr}. {day_padded}"),
-                format!("{month_full} {day_num}"),
-                format!("{month_full} {day_padded}"),
-                format!("{day_num} {month_abbr}"),
-                format!("{day_padded} {month_abbr}"),
-                format!("{day_num} {month_full}"),
-                format!("{day_padded} {month_full}"),
-                format!("{month_num}/{day_num}"),
-                format!("{month_padded}/{day_padded}"),
-            ];
-            if candidates
-                .iter()
-                .any(|tok| contains_bounded_token(text, tok))
+            let same_day = day_num == day_padded;
+            if check_en(month_abbr, " ", day_num)
+                || (!same_day && check_en(month_abbr, " ", day_padded))
+                || check_en(month_abbr, ". ", day_num)
+                || (!same_day && check_en(month_abbr, ". ", day_padded))
+                || check_en(month_full, " ", day_num)
+                || (!same_day && check_en(month_full, " ", day_padded))
+                || check_en(day_num, " ", month_abbr)
+                || (!same_day && check_en(day_padded, " ", month_abbr))
+                || check_en(day_num, " ", month_full)
+                || (!same_day && check_en(day_padded, " ", month_full))
+                || check_en(month_num, "/", day_num)
+                || ((month_num != month_padded || !same_day)
+                    && check_en(month_padded, "/", day_padded))
             {
                 return true;
             }
         }
         if !month_num.is_empty() && !day_num.is_empty() {
-            let zh_tokens = [
-                format!("{month_num}月{day_num}日"),
-                format!("{month_padded}月{day_padded}日"),
-                format!("{month_num}月{day_num}号"),
-                format!("{month_padded}月{day_padded}号"),
-            ];
-            if zh_tokens.iter().any(|tok| text.contains(tok)) {
+            let mut check_zh = |m: &str, d: &str, suffix: &str| -> bool {
+                buf.clear();
+                let _ = write!(buf, "{m}月{d}{suffix}");
+                text.contains(buf.as_str())
+            };
+            let padded_diff = month_num != month_padded || day_num != day_padded;
+            if check_zh(month_num, day_num, "日")
+                || (padded_diff && check_zh(month_padded, day_padded, "日"))
+                || check_zh(month_num, day_num, "号")
+                || (padded_diff && check_zh(month_padded, day_padded, "号"))
+            {
                 return true;
             }
         }
