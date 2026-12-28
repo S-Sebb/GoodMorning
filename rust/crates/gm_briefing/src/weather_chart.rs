@@ -155,82 +155,6 @@ fn render_weather_stale_warning(
     )
 }
 
-/// Renders ONE quiet, linked attribution line beneath the Weather section
-/// (`Weather: Open-Meteo · Air: WAQI`), replacing the 3 loud source pills inside weather cards.
-fn render_weather_attribution<S: 'static>(
-    key_prefix: &str,
-    forecast_src: Option<(&str, &str)>,
-    air_src: Option<(&str, &str)>,
-    theme: &Theme,
-    locale: Locale,
-    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
-) -> Option<El> {
-    if forecast_src.is_none() && air_src.is_none() {
-        return None;
-    }
-    let make_link = |key: String, prefix_lbl: String, name: &str, url: &str| -> El {
-        let label = format!("{prefix_lbl}: {name}");
-        let txt = text(&label).font(theme.font_caption()).color(theme.muted);
-        if is_safe_external_url(url) {
-            let url_p = url.to_string();
-            let url_a = url.to_string();
-            let cb_p = on_action.clone();
-            let cb_a = on_action.clone();
-            el().key(key)
-                .role("button")
-                .label(label)
-                .focusable(true)
-                .hit()
-                .cursor(Cursor::Pointer)
-                .hover_brightness(1.08)
-                .focus_ring(1.5, 1.0, theme.focus_ring)
-                .on_press(move |s: &mut S| {
-                    cb_p(s, BriefingAction::OpenExternalUrl(url_p.clone()));
-                })
-                .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
-                    if action == A11yAction::Click {
-                        cb_a(s, BriefingAction::OpenExternalUrl(url_a.clone()));
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .child(txt)
-        } else {
-            el().key(key).child(txt)
-        }
-    };
-
-    let mut line = row()
-        .key(format!("{key_prefix}-attribution"))
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(6.0);
-    let mut added = false;
-    if let Some((name, url)) = forecast_src {
-        line = line.child(make_link(
-            format!("{key_prefix}-attr-forecast"),
-            tr_or(locale, "Weather", "天气"),
-            name,
-            url,
-        ));
-        added = true;
-    }
-    if let Some((name, url)) = air_src {
-        if added {
-            line = line.child(text("·").font(theme.font_caption()).color(theme.muted));
-        }
-        line = line.child(make_link(
-            format!("{key_prefix}-attr-air"),
-            tr_or(locale, "Air", "空气"),
-            name,
-            url,
-        ));
-    }
-    Some(line)
-}
-
 /// Renders a nested weather warning/alert callout on `wash` (level 2c) with a 3.5pt warning bar
 /// so it never repeats its parent `SurfaceCard`'s `surface` fill.
 fn render_weather_alert_callout(
@@ -423,27 +347,10 @@ pub fn render_weather_block<S: 'static>(
                 ui_locale,
                 wide_grid,
                 reduced_motion,
+                on_action.clone(),
             ));
         }
         stack = stack.child(grid);
-
-        let forecast_src = visible_cards
-            .iter()
-            .find(|c| c.kind == "temperature" || c.kind == "precipitation")
-            .and_then(|c| c.source.as_ref())
-            .filter(|s| !s.name.trim().is_empty())
-            .map(|s| (s.name.as_str(), s.url.as_str()));
-        let air_src = visible_cards
-            .iter()
-            .find(|c| c.kind == "air")
-            .and_then(|c| c.source.as_ref())
-            .filter(|s| !s.name.trim().is_empty())
-            .map(|s| (s.name.as_str(), s.url.as_str()));
-        if let Some(attr) =
-            render_weather_attribution(key_prefix, forecast_src, air_src, theme, locale, on_action)
-        {
-            stack = stack.child(attr);
-        }
     }
 
     stack
@@ -614,29 +521,11 @@ pub fn render_outlook_block<S: 'static>(
             ui_locale,
             wide_grid,
             reduced_motion,
+            on_action.clone(),
         ));
     }
 
     stack = stack.child(grid);
-    let forecast_attr = cards
-        .first()
-        .and_then(|(c, _, _)| c.source.as_ref())
-        .map(|s| (s.name.as_str(), s.url.as_str()));
-    let air_attr = cards
-        .iter()
-        .find(|(c, _, _)| c.kind == "air")
-        .and_then(|(c, _, _)| c.source.as_ref())
-        .map(|s| (s.name.as_str(), s.url.as_str()));
-    if let Some(attr) = render_weather_attribution(
-        key_prefix,
-        forecast_attr,
-        air_attr,
-        theme,
-        locale,
-        on_action,
-    ) {
-        stack = stack.child(attr);
-    }
     stack
 }
 
@@ -842,7 +731,7 @@ fn high_low_range(value: &str, sub: &str, unit: TemperatureUnit) -> Option<Strin
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_pastel_weather_card(
+fn render_pastel_weather_card<S: 'static>(
     key: &str,
     card: &WeatherCard,
     tile_kind: WeatherTileKind,
@@ -855,9 +744,14 @@ fn render_pastel_weather_card(
     ui_locale: UiLocale,
     wide_grid: bool,
     reduced_motion: bool,
+    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let (tile_bg, accent) = theme.weather_tiles.pair(tile_kind);
     let is_temp = card.kind == "temperature";
+    let safe_source = card
+        .source
+        .as_ref()
+        .filter(|s| is_safe_external_url(&s.url));
 
     let mut body = col()
         .w_full()
@@ -865,14 +759,14 @@ fn render_pastel_weather_card(
         .grow(1.0)
         .gap(if wide_grid { 10.0 } else { 8.0 });
 
-    // 1. Quiet top row: drawn vector icon + localized label (no loud source pill!)
+    // 1. Quiet top row: drawn vector icon + localized label (+ subtle ↗ when card links to source)
     let canonical_label = match card.kind.as_str() {
         "temperature" => tr_or(locale, "Temperature", "气温"),
         "precipitation" => tr_or(locale, "Precipitation", "降水"),
         "air" => tr_or(locale, "Air quality", "空气质量"),
         _ => tr(locale, &card.label),
     };
-    let top = row()
+    let mut top = row()
         .w_full()
         .items_center()
         .gap(8.0)
@@ -885,6 +779,15 @@ fn render_pastel_weather_card(
                 .min_w(0.0)
                 .wrap(),
         );
+    if safe_source.is_some() {
+        top = top.child(
+            text("↗")
+                .key(format!("{key}-ext"))
+                .font(theme.font_caption())
+                .color(accent.alpha(0.75))
+                .a11y_hidden(),
+        );
+    }
     body = body.child(top);
 
     // 2. Hero metric on its own prominent line (`18°`, `Dry until 15:00`, `Good`), with the
@@ -896,36 +799,41 @@ fn render_pastel_weather_card(
         .w_full()
         .min_w(0.0)
         .gap(if wide_grid { 3.0 } else { 4.0 });
-    if let Some(val) = &card.value {
-        let display_val = if let Some(range) = &temp_range {
+    let display_val = card.value.as_ref().map(|val| {
+        if let Some(range) = &temp_range {
             range.clone()
         } else if is_temp {
             convert_degree_copy(val, unit)
         } else {
             localize_weather_ui_token(val, locale)
-        };
+        }
+    });
+    if let Some(val_txt) = &display_val {
         // One size across all three cards keeps their headlines, copy and charts on shared lines.
         let display_sz = if wide_grid { 32.0 } else { 29.0 };
         headline_col = headline_col.child(
-            text(&display_val)
+            text(val_txt)
                 .key(format!("{key}-val"))
                 .font(theme.font_display(ui_locale, display_sz))
                 .color(theme.ink)
                 .wrap(),
         );
     }
-    if let Some(sub) = &card.sub
-        && !sub.trim().is_empty()
-    {
-        let display_sub = if temp_range.is_some() {
-            tr_or(locale, "High / low", "最高 / 最低")
-        } else {
-            format_weather_sub(&card.kind, sub, unit, locale)
-        };
+    let display_sub = card
+        .sub
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|sub| {
+            if temp_range.is_some() {
+                tr_or(locale, "High / low", "最高 / 最低")
+            } else {
+                format_weather_sub(&card.kind, sub, unit, locale)
+            }
+        });
+    if let Some(sub_txt) = &display_sub {
         let sub_font =
             TextStyle::new(if wide_grid { 15.0 } else { 14.5 }, 500.0).family(FAMILY_SANS);
-        headline_col =
-            headline_col.child(text(&display_sub).font(sub_font).color(theme.muted).wrap());
+        headline_col = headline_col.child(text(sub_txt).font(sub_font).color(theme.muted).wrap());
     }
     body = body.child(headline_col);
 
@@ -1005,16 +913,63 @@ fn render_pastel_weather_card(
                     .child(body),
             ),
     };
-    if !reduced_motion {
+    if let Some(src) = safe_source {
+        let src_name = src.name.trim();
+        let mut a11y_parts: Vec<&str> = vec![canonical_label.as_str()];
+        if let Some(v) = display_val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            a11y_parts.push(v);
+        }
+        if let Some(s) = display_sub.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            a11y_parts.push(s);
+        }
+        let detail_trimmed = card.detail.trim();
+        if !detail_trimmed.is_empty() {
+            a11y_parts.push(detail_trimmed);
+        }
+        let summary = a11y_parts.join(", ");
+        let a11y_label = if !src_name.is_empty() {
+            format!("{summary} ({src_name})")
+        } else {
+            format!(
+                "{summary} — {}",
+                tr_or(locale, "Open source", "打开来源")
+            )
+        };
+        let url_p = src.url.clone();
+        let url_a = src.url.clone();
+        let cb_p = on_action.clone();
+        let cb_a = on_action;
         tile = tile
-            .hover_scale(1.012)
-            .hover_brightness(1.015)
-            .hover_border(accent.alpha(0.55))
-            .hover_motion(motion::SNAP, motion::SNAP);
-    } else {
-        tile = tile
-            .instant_changes()
-            .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+            .role("button")
+            .label(a11y_label)
+            .focusable(true)
+            .hit()
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, theme.focus_ring)
+            .on_press(move |s: &mut S| {
+                cb_p(s, BriefingAction::OpenExternalUrl(url_p.clone()));
+            })
+            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    cb_a(s, BriefingAction::OpenExternalUrl(url_a.clone()));
+                    true
+                } else {
+                    false
+                }
+            });
+        if !reduced_motion {
+            tile = tile
+                .hover_scale(1.012)
+                .hover_brightness(1.015)
+                .hover_border(accent.alpha(0.55))
+                .hover_motion(motion::SNAP, motion::SNAP);
+        } else {
+            tile = tile
+                .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN);
+        }
+    } else if reduced_motion {
+        tile = tile.instant_changes();
     }
     tile
 }

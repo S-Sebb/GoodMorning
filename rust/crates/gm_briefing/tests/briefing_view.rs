@@ -1767,7 +1767,7 @@ fn opacity_of(h: &UiTestHarness<TestHost>, key: &str) -> f32 {
 }
 
 #[test]
-fn desktop_bento_paired_columns_end_flush_in_soft_and_pixel_and_pin_commentary() {
+fn desktop_bento_paired_cards_hug_content_with_commentary_padding() {
     let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
     // Give both bottom cards of the paired day row closing commentary notes so we also verify
     // bottom pinning inside stretched cards.
@@ -1793,25 +1793,46 @@ fn desktop_bento_paired_columns_end_flush_in_soft_and_pixel_and_pin_commentary()
             h.presented("briefing-bento-day-row").is_some(),
             "{style:?}: paired day row must render at 1280pt"
         );
-        // Left column ends with Today (index 10); right column ends with Reminders (index 4).
+        // Paired columns render side-by-side at equal width, hugging their own content height.
         let left_r = rect_of(&h, "briefing-section-10");
         let right_r = rect_of(&h, "briefing-section-4");
-        let left_bottom = left_r[1] + left_r[3];
-        let right_bottom = right_r[1] + right_r[3];
         assert!(
-            (left_bottom - right_bottom).abs() < 0.5,
-            "{style:?}: left column bottom ({left_bottom}) must equal right column bottom ({right_bottom})"
+            (left_r[2] - right_r[2]).abs() < 0.5,
+            "{style:?}: paired column widths must match ({} vs {})",
+            left_r[2],
+            right_r[2]
+        );
+        assert!(
+            right_r[0] > left_r[0] + left_r[2],
+            "{style:?}: right column ({}) must sit to the right of left column ({}..{})",
+            right_r[0],
+            left_r[0],
+            left_r[0] + left_r[2]
         );
 
-        // Both closing commentary notes sit flush on the same bottom padding line.
-        let left_note = rect_of(&h, "sec-section-11-note");
-        let right_note = rect_of(&h, "sec-section-5-note");
-        let left_note_bottom = left_note[1] + left_note[3];
-        let right_note_bottom = right_note[1] + right_note[3];
-        assert!(
-            (left_note_bottom - right_note_bottom).abs() < 0.5,
-            "{style:?}: commentary notes must sit flush on the bottom edge ({left_note_bottom} vs {right_note_bottom})"
-        );
+        // No hollow gap above CommentaryNote, and clean bottom padding inside each card.
+        for (card_key, body_key, note_key) in [
+            ("briefing-section-10", "sec-section-11-blocks", "sec-section-11-note"),
+            ("briefing-section-4", "sec-section-5-blocks", "sec-section-5-note"),
+        ] {
+            let card_r = rect_of(&h, card_key);
+            let body_r = rect_of(&h, body_key);
+            let note_r = rect_of(&h, note_key);
+            let body_bottom = body_r[1] + body_r[3];
+            let note_top = note_r[1];
+            let note_bottom = note_r[1] + note_r[3];
+            let card_bottom = card_r[1] + card_r[3];
+            let gap_above = note_top - body_bottom;
+            let pad_below = card_bottom - note_bottom;
+            assert!(
+                gap_above <= 24.0,
+                "{style:?} {card_key}: hollow gap above commentary note ({gap_above:.1}pt > 24.0pt)"
+            );
+            assert!(
+                pad_below >= 20.0,
+                "{style:?} {card_key}: commentary note bottom padding too tight ({pad_below:.1}pt < 20.0pt)"
+            );
+        }
         h.assert_a11y_no_horizontal_overflow();
     }
 }
@@ -1820,7 +1841,7 @@ fn desktop_bento_paired_columns_end_flush_in_soft_and_pixel_and_pin_commentary()
 fn hero_anchor_bar_to_first_card_gap_is_tight_on_desktop_and_phone() {
     let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
 
-    // Desktop: 16–24pt between bottom of briefing-anchor-bar and top of first section card.
+    // Desktop: 8–13pt between bottom of briefing-anchor-bar and top of first section card.
     let mut h_desktop = build_harness(
         BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::En),
         (1280.0, 720.0),
@@ -1830,11 +1851,11 @@ fn hero_anchor_bar_to_first_card_gap_is_tight_on_desktop_and_phone() {
     let first_card_r = rect_of(&h_desktop, "briefing-section-0");
     let desktop_gap = first_card_r[1] - (pills_r[1] + pills_r[3]);
     assert!(
-        (16.0..=24.0).contains(&desktop_gap),
-        "desktop gap from briefing-anchor-bar to first card must be 16–24pt (got {desktop_gap:.1}pt)"
+        (8.0..=13.0).contains(&desktop_gap),
+        "desktop gap from briefing-anchor-bar to first card must be 8–13pt (got {desktop_gap:.1}pt)"
     );
 
-    // Phone: 12–16pt between bottom of briefing-anchor-bar and top of first section card.
+    // Phone: 6–10pt between bottom of briefing-anchor-bar and top of first section card.
     let mut h_phone = build_harness(
         BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
         (390.0, 844.0),
@@ -1844,8 +1865,8 @@ fn hero_anchor_bar_to_first_card_gap_is_tight_on_desktop_and_phone() {
     let phone_first_r = rect_of(&h_phone, "briefing-section-0");
     let phone_gap = phone_first_r[1] - (phone_pills_r[1] + phone_pills_r[3]);
     assert!(
-        (10.0..=18.0).contains(&phone_gap),
-        "phone gap from briefing-anchor-bar to first card must be ~12–16pt (got {phone_gap:.1}pt)"
+        (6.0..=10.0).contains(&phone_gap),
+        "phone gap from briefing-anchor-bar to first card must be 6–10pt (got {phone_gap:.1}pt)"
     );
 }
 
@@ -2281,4 +2302,326 @@ fn short_phone_greetings_fit_on_two_lines() {
         let height = rect_of(&h, "briefing-greeting")[3];
         assert!(height < 76.0, "{style:?} {greeting}: {height}pt tall");
     }
+}
+
+#[test]
+fn weather_cards_drop_attribution_line_and_open_safe_sources() {
+    use gm_core::briefing::{WeatherBlock, WeatherCard, WeatherSource};
+
+    let make_card = |kind: &str, label: &str, name: &str, url: &str| WeatherCard {
+        kind: kind.to_string(),
+        label: label.to_string(),
+        icon: String::new(),
+        style: String::new(),
+        value: Some("20°".to_string()),
+        sub: None,
+        raw_value: None,
+        detail: "Clear".to_string(),
+        aqi_level: None,
+        aqi_label: None,
+        aqi_now: None,
+        source: Some(WeatherSource {
+            name: name.to_string(),
+            url: url.to_string(),
+            as_of: None,
+            stale: false,
+        }),
+    };
+
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let wx = WeatherBlock {
+        has_frame: true,
+        tone: Some("warm".to_string()),
+        warning: None,
+        wear: String::new(),
+        cards: vec![
+            make_card(
+                "temperature",
+                "Temperature",
+                "Open-Meteo",
+                "https://open-meteo.com/en/docs",
+            ),
+            make_card(
+                "precipitation",
+                "Precipitation",
+                "Open-Meteo",
+                "https://open-meteo.com/precip",
+            ),
+            make_card("air", "AQI", "WAQI", "https://aqicn.org/city/tokyo/"),
+            make_card("temperature", "Unsafe", "Bad", "javascript:alert(1)"),
+        ],
+        hourly: None,
+    };
+    let sec = BriefingSection {
+        index: 0,
+        number: 1,
+        id: "section-wx".to_string(),
+        title: "Weather".to_string(),
+        title_base: "Weather".to_string(),
+        title_date: None,
+        title_date_human: None,
+        section_type: "weather".to_string(),
+        icon: String::new(),
+        rank: 0,
+        layout_hint: SectionLayoutHint::Band,
+        calm: false,
+        open_count: 0,
+        open_count_label: String::new(),
+        note: String::new(),
+        blocks: vec![BriefingBlock::Weather(Box::new(wx))],
+    };
+    morning.sections = vec![sec.clone()];
+    if let Some(doc) = morning.document.as_mut() {
+        doc.sections = vec![sec];
+    }
+
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 900.0),
+    );
+    h.settle(20);
+
+    // Attribution footnote is completely gone.
+    assert!(h.presented("sec-section-wx-blk-0-attribution").is_none());
+
+    // Safe cards show ↗ and emit OpenExternalUrl on press.
+    for (idx, expected_url) in [
+        (0, "https://open-meteo.com/en/docs"),
+        (1, "https://open-meteo.com/precip"),
+        (2, "https://aqicn.org/city/tokyo/"),
+    ] {
+        let key = format!("sec-section-wx-blk-0-card-{idx}");
+        assert!(
+            h.presented(&format!("{key}-ext")).is_some(),
+            "card {idx} should render subtle ↗ indicator"
+        );
+        let a11y_name = h
+            .runtime()
+            .elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .and_then(|e| e.accessible_name.as_deref().or(e.label.as_deref()))
+            .map(str::to_string)
+            .unwrap_or_default();
+        assert!(
+            a11y_name.contains("20°"),
+            "card {idx} accessible name should preserve displayed value (got `{a11y_name}`)"
+        );
+        assert!(
+            a11y_name.contains("Clear"),
+            "card {idx} accessible name should preserve detail text (got `{a11y_name}`)"
+        );
+        h.click_by_key(&key);
+        h.settle(5);
+        assert_eq!(
+            h.state().actions.last(),
+            Some(&BriefingAction::OpenExternalUrl(expected_url.to_string())),
+            "clicking weather card {idx} must emit OpenExternalUrl"
+        );
+    }
+
+    // Unsafe URL card has no ↗ indicator and does not emit OpenExternalUrl.
+    assert!(
+        h.presented("sec-section-wx-blk-0-card-3-ext").is_none(),
+        "unsafe source URL must not show ↗"
+    );
+    let count_before = h.state().actions.len();
+    h.click_by_key("sec-section-wx-blk-0-card-3");
+    h.settle(5);
+    assert_eq!(
+        h.state().actions.len(),
+        count_before,
+        "unsafe source URL card must not emit OpenExternalUrl"
+    );
+}
+
+#[test]
+fn evening_tasks_orders_today_before_tomorrow_and_labels_both() {
+    use gm_core::briefing::{ActionDayGroup, ActionItem, ActionProjectGroup, ActionsBlock};
+
+    let make_day = |date: &str, label: &str, title: &str| ActionDayGroup {
+        date: date.to_string(),
+        label: label.to_string(),
+        collapsible: false,
+        projects: vec![ActionProjectGroup {
+            project: "general".to_string(),
+            label: "General".to_string(),
+            default_open: true,
+            shared_due: String::new(),
+            items: vec![ActionItem {
+                id: format!("item-{date}"),
+                revision: 1,
+                occurrence_id: None,
+                date: date.to_string(),
+                status: "open".to_string(),
+                done: false,
+                title: title.to_string(),
+                detail: String::new(),
+                raw_detail: String::new(),
+                project: "general".to_string(),
+                due_date: None,
+                due_soft: false,
+                optional: false,
+                flexible: false,
+                heads_up: false,
+            }],
+        }],
+    };
+
+    // Deliberately scramble input order: Undated, Later, Tomorrow, Overdue, Today.
+    let block = ActionsBlock {
+        days: vec![
+            make_day("", "To be scheduled", "Organize bookmarks"),
+            make_day("2026-10-15", "Thursday, Oct 15", "Prep demo"),
+            make_day("2026-10-11", "Tomorrow", "Pack bags"),
+            make_day("2026-10-08", "Still open from Oct 8", "Submit expense form"),
+            make_day("2026-10-10", "Today", "Reply to advisor"),
+        ],
+    };
+    let tasks_sec = BriefingSection {
+        index: 0,
+        number: 1,
+        id: "section-tasks".to_string(),
+        title: "Tasks".to_string(),
+        title_base: "Tasks".to_string(),
+        title_date: None,
+        title_date_human: None,
+        section_type: "tasks".to_string(),
+        icon: String::new(),
+        rank: 0,
+        layout_hint: SectionLayoutHint::Column,
+        calm: false,
+        open_count: 5,
+        open_count_label: String::new(),
+        note: String::new(),
+        blocks: vec![BriefingBlock::Actions(block)],
+    };
+
+    let mut evening: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+    evening.kind = EditionKind::Gn;
+    evening.date = "2026-10-10".to_string();
+    evening.sections = vec![tasks_sec.clone()];
+    if let Some(doc) = evening.document.as_mut() {
+        doc.kind = EditionKind::Gn;
+        doc.date = "2026-10-10".to_string();
+        doc.sections = vec![tasks_sec];
+    }
+
+    for (locale, expected_today_pill, expected_tomorrow_pill) in [
+        (Locale::En, "Still open", "Up next"),
+        (Locale::ZhCn, "今日未完", "明日计划"),
+    ] {
+        let mut h = build_harness(
+            BriefingViewState::from_edition(evening.clone(), Appearance::default(), locale),
+            (1280.0, 900.0),
+        );
+        h.settle(20);
+
+        // Original indices: 0=Undated, 1=Later, 2=Tomorrow, 3=Overdue, 4=Today.
+        // Rendered order MUST be Today -> Overdue -> Tomorrow -> Later -> Undated.
+        let today_r = rect_of(&h, "sec-section-tasks-blk-0-day-4");
+        let overdue_r = rect_of(&h, "sec-section-tasks-blk-0-day-3");
+        let tomorrow_r = rect_of(&h, "sec-section-tasks-blk-0-day-2");
+        let later_r = rect_of(&h, "sec-section-tasks-blk-0-day-1");
+        let undated_r = rect_of(&h, "sec-section-tasks-blk-0-day-0");
+        assert!(
+            today_r[1] < overdue_r[1]
+                && overdue_r[1] < tomorrow_r[1]
+                && tomorrow_r[1] < later_r[1]
+                && later_r[1] < undated_r[1],
+            "{locale:?}: expected Today ({}) < Overdue ({}) < Tomorrow ({}) < Later ({}) < Undated ({})",
+            today_r[1],
+            overdue_r[1],
+            tomorrow_r[1],
+            later_r[1],
+            undated_r[1]
+        );
+        assert!(has_visible_text(&h, expected_today_pill));
+        assert!(has_visible_text(&h, expected_tomorrow_pill));
+        assert!(h.presented("sec-section-tasks-blk-0-day-4-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-3-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-2-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-4-count").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-2-count").is_some());
+    }
+}
+
+#[test]
+fn evening_today_section_uses_recap_title_and_chip() {
+    let make_sec = |idx: usize, stype: &str, title: &str| BriefingSection {
+        index: idx,
+        number: idx + 1,
+        id: format!("sec-{stype}"),
+        title: title.to_string(),
+        title_base: title.to_string(),
+        title_date: None,
+        title_date_human: None,
+        section_type: stype.to_string(),
+        icon: String::new(),
+        rank: idx as i32,
+        layout_hint: SectionLayoutHint::Column,
+        calm: false,
+        open_count: 0,
+        open_count_label: String::new(),
+        note: String::new(),
+        blocks: vec![BriefingBlock::Paragraph(ParagraphBlock {
+            text: "Summary line.".to_string(),
+            sources: Vec::new(),
+        })],
+    };
+
+    for (kind, locale, expected_title, expected_chip) in [
+        (EditionKind::Gn, Locale::En, "Today's recap", "Recap"),
+        (EditionKind::Gn, Locale::ZhCn, "今日回顾", "回顾"),
+        (EditionKind::Gm, Locale::En, "Today", "Today"),
+        (EditionKind::Gm, Locale::ZhCn, "今日", "今日"),
+    ] {
+        let mut ed: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+        ed.kind = kind;
+        let secs = vec![make_sec(0, "today", "Today"), make_sec(1, "news", "News")];
+        ed.sections = secs.clone();
+        if let Some(doc) = ed.document.as_mut() {
+            doc.kind = kind;
+            doc.sections = secs;
+        }
+        let mut h = build_harness(
+            BriefingViewState::from_edition(ed, Appearance::default(), locale),
+            (1280.0, 900.0),
+        );
+        h.settle(20);
+        assert!(
+            has_visible_text(&h, expected_title),
+            "{kind:?} {locale:?}: expected section heading `{expected_title}`"
+        );
+        assert!(
+            has_visible_text(&h, expected_chip),
+            "{kind:?} {locale:?}: expected anchor chip `{expected_chip}`"
+        );
+    }
+}
+
+#[test]
+fn desktop_bento_and_weather_have_no_numbered_section_badges() {
+    let morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 900.0),
+    );
+    h.settle(20);
+    assert!(
+        h.presented("sec-number").is_none(),
+        "numbered section badges (`01`, `02`, ...) must not be rendered"
+    );
+    let rail_number_chips: Vec<String> = h
+        .runtime()
+        .elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .filter(|k| k.starts_with("briefing-section-rail-seg-") && k.ends_with("-number"))
+        .map(str::to_string)
+        .collect();
+    assert!(
+        rail_number_chips.is_empty(),
+        "scroll rail must not render numbered chips on briefing pages (found {rail_number_chips:?})"
+    );
 }

@@ -383,9 +383,23 @@ fn localize_section_title(
             Locale::En => "Reminders",
             Locale::ZhCn => "提醒",
         }),
-        "today" => Some(match locale {
-            Locale::En => "Today",
-            Locale::ZhCn => "今日",
+        "today" => Some(if edition_kind.is_night() {
+            if for_chip {
+                match locale {
+                    Locale::En => "Recap",
+                    Locale::ZhCn => "回顾",
+                }
+            } else {
+                match locale {
+                    Locale::En => "Today's recap",
+                    Locale::ZhCn => "今日回顾",
+                }
+            }
+        } else {
+            match locale {
+                Locale::En => "Today",
+                Locale::ZhCn => "今日",
+            }
         }),
         _ => None,
     };
@@ -421,7 +435,10 @@ fn bind_headline_tail(raw: &str) -> String {
     out
 }
 
-const PHONE_EMBLEM_W: f32 = 42.0;
+const PHONE_EMBLEM_W: f32 = 62.0;
+const PHONE_EMBLEM_SMALL_W: f32 = 54.0;
+const PHONE_EMBLEM_H: f32 = 58.0;
+const PHONE_EMBLEM_SMALL_H: f32 = 52.0;
 const PHONE_HERO_GAP: f32 = 6.0;
 
 /// Shrinks a phone headline by up to 6pt when that saves its third line.
@@ -563,7 +580,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .px(page_pad)
         .pt(if is_desktop { 16.0 } else { 6.0 })
         .pb(if is_desktop { 24.0 } else { 14.0 })
-        .gap(if is_desktop { 20.0 } else { 12.0 });
+        .gap(if is_desktop { 10.0 } else { 8.0 });
 
     // 1. Offline Snapshot Read-Only Banner (zero mutating controls anywhere when offline!)
     if let BriefingSource::Offline(snap) = &state.source {
@@ -1320,6 +1337,7 @@ fn render_floating_day_tiles<S: 'static>(
         .key("briefing-week-days")
         .w_full()
         .min_w(0.0)
+        .pb(if is_desktop { 6.0 } else { 2.0 })
         .equal_columns(cols)
         .gap(if is_desktop { 10.0 } else { 3.0 });
 
@@ -1705,11 +1723,21 @@ fn render_open_air_hero<S: 'static>(
         (false, false) => 92.0,
         (false, true) => 78.0,
     };
+    let phone_emblem_w = if small_phone {
+        PHONE_EMBLEM_SMALL_W
+    } else {
+        PHONE_EMBLEM_W
+    };
+    let phone_emblem_h = if small_phone {
+        PHONE_EMBLEM_SMALL_H
+    } else {
+        PHONE_EMBLEM_H
+    };
     let headline = bind_headline_tail(&greeting_text);
     let greeting_size = if is_desktop {
         greeting_size
     } else {
-        let headline_w = viewport_w - 32.0 - desk_size - PHONE_EMBLEM_W - 2.0 * PHONE_HERO_GAP;
+        let headline_w = viewport_w - 32.0 - desk_size - phone_emblem_w - 2.0 * PHONE_HERO_GAP;
         phone_headline_size(&headline, greeting_size, headline_w, theme, ui_locale)
     };
     let greeting_el = text(headline)
@@ -1743,7 +1771,7 @@ fn render_open_air_hero<S: 'static>(
     });
 
     // Open-air scenic hero arrangement: zero bottom padding so the gap from `briefing-anchor-bar`
-    // to the first section card stays tight (20pt desktop, 12pt phone).
+    // to the first section card stays tight (10pt desktop, 8pt phone).
     let mut hero_stack = col()
         .key("briefing-hero-card")
         .w_full()
@@ -1776,8 +1804,13 @@ fn render_open_air_hero<S: 'static>(
         if let Some(bubble) = speech_bubble_opt {
             center_col = center_col.child(el().w_full().max_w(780.0).child(bubble));
         }
+        let (emblem_w, emblem_h) = if viewport_w >= 1000.0 {
+            (196.0, 162.0)
+        } else {
+            (148.0, 124.0)
+        };
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(146.0, 106.0)
+            .size(emblem_w, emblem_h)
             .build();
 
         hero_stack = hero_stack.child(
@@ -1808,7 +1841,7 @@ fn render_open_air_hero<S: 'static>(
             lens.clone(),
         );
         let emblem = HeroSkyEmblem::new(theme, is_night)
-            .size(PHONE_EMBLEM_W, 46.0)
+            .size(phone_emblem_w, phone_emblem_h)
             .build()
             .shrink_by(0.0);
         let headline = col().grow(1.0).min_w(0.0).child(scenic_header_panel(
@@ -2919,13 +2952,12 @@ fn build_section_rail_items(
         .iter()
         .enumerate()
         .map(|(pos, sec)| {
-            let num = pos + 1;
             let title = localize_section_title(sec, kind, locale, true);
             let eyebrow = match (locale, kind.is_night()) {
-                (Locale::En, false) => format!("SECTION {num:02} / MORNING EDITION"),
-                (Locale::En, true) => format!("SECTION {num:02} / EVENING EDITION"),
-                (Locale::ZhCn, false) => format!("栏目 {num:02} / 早间版"),
-                (Locale::ZhCn, true) => format!("栏目 {num:02} / 晚间版"),
+                (Locale::En, false) => "MORNING EDITION",
+                (Locale::En, true) => "EVENING EDITION",
+                (Locale::ZhCn, false) => "早间版",
+                (Locale::ZhCn, true) => "晚间版",
             };
             let (desk_icon, _) = section_icon_spec(sec, theme);
             let excerpt = section_rail_excerpt(sec);
@@ -2934,6 +2966,7 @@ fn build_section_rail_items(
                     .eyebrow(eyebrow)
                     .icon(desk_icon)
                     .weight(estimate_section_height(sec, Some(state)));
+            item.number_label = String::new();
             if !excerpt.is_empty() {
                 item = item.excerpt(excerpt);
             }
@@ -3120,13 +3153,11 @@ fn plan_bento_sections<'a>(
 #[allow(clippy::too_many_arguments)]
 fn render_single_section_card<S: 'static>(
     section: &BriefingSection,
-    display_number: usize,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
     theme: &Theme,
     is_desktop: bool,
     paired: bool,
-    stretch: bool,
     wide_weather: bool,
     doc_inner_w: f32,
     reduced_motion: bool,
@@ -3138,10 +3169,7 @@ fn render_single_section_card<S: 'static>(
     let ui_locale = state.ui_locale();
     let sec_key = format!("briefing-section-{}", section.index);
     let scope = section_scope_key(section);
-    // Keep progressive streaming cards unstretched until the edition is complete (§2.4).
-    let effective_stretch = stretch && !progressive;
 
-    let num_str = format!("{:02}", display_number.max(1));
     let (header_icon, tint) = resolve_section_header_icon(section, assets, theme);
 
     let mut sub_parts: Vec<String> = Vec::new();
@@ -3164,7 +3192,7 @@ fn render_single_section_card<S: 'static>(
 
     let display_title = localize_section_title(section, state.edition_kind(), locale, false);
     let mut header_builder =
-        EditorialSectionHeader::new(&num_str, &display_title, header_icon, theme, ui_locale)
+        EditorialSectionHeader::new("", &display_title, header_icon, theme, ui_locale)
             .tint(tint)
             .compact(!is_desktop);
     if !sub_joined.is_empty() {
@@ -3203,10 +3231,7 @@ fn render_single_section_card<S: 'static>(
         on_action,
     );
 
-    let mut body_wrap = col().key("bento-body").w_full().min_w(0.0).child(body);
-    if effective_stretch {
-        body_wrap = body_wrap.grow(1.0).child(spacer());
-    }
+    let body_wrap = col().key("bento-body").w_full().min_w(0.0).child(body);
 
     let mut content = col()
         .w_full()
@@ -3215,9 +3240,6 @@ fn render_single_section_card<S: 'static>(
         .child(header_builder.build())
         .children(recap.map(|tally| tally.progress_strip(theme)))
         .child(body_wrap);
-    if effective_stretch {
-        content = content.grow(1.0);
-    }
     if let Some(note) = section_commentary_note(section) {
         let note_key = format!("sec-{scope}-note");
         content = content.child(
@@ -3231,7 +3253,6 @@ fn render_single_section_card<S: 'static>(
         .key(&sec_key)
         .padding(card_pad)
         .gap(12.0)
-        .stretch(effective_stretch)
         .build_with(content)
         .w_full();
 
@@ -3265,19 +3286,14 @@ fn render_bento_sections<S: 'static>(
         .min_w(0.0)
         .gap(gap);
 
-    let mut next_display_number = 1_usize;
-    let mut render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
-        let display_number = next_display_number;
-        next_display_number += 1;
+    let render_card = |section: &BriefingSection, paired: bool| {
         render_single_section_card(
             section,
-            display_number,
             state,
             assets,
             theme,
             is_desktop,
             paired,
-            stretch,
             wide_weather,
             doc_inner_w,
             reduced_motion,
@@ -3289,18 +3305,18 @@ fn render_bento_sections<S: 'static>(
 
     // Band 1: Full-width weather, celebrations, and explicit Band sections (or all sections on 1-col).
     for section in &plan.top_bands {
-        grid = grid.child(render_card(section, false, false));
+        grid = grid.child(render_card(section, false));
     }
 
-    // Band 2: Paired 2-column Day Row (equal-height stretched columns; full-width if unpaired).
+    // Band 2: Paired 2-column Day Row (content-hugging cards so shorter cards avoid hollow gaps).
     if plan.paired_day_row {
         let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
         for section in &plan.day_left {
-            left_col = left_col.child(render_card(section, true, true));
+            left_col = left_col.child(render_card(section, true));
         }
         let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
         for section in &plan.day_right {
-            right_col = right_col.child(render_card(section, true, true));
+            right_col = right_col.child(render_card(section, true));
         }
         grid = grid.child(
             row()
@@ -3313,18 +3329,18 @@ fn render_bento_sections<S: 'static>(
         );
     } else {
         for section in plan.day_left.iter().chain(plan.day_right.iter()) {
-            grid = grid.child(render_card(section, false, false));
+            grid = grid.child(render_card(section, false));
         }
     }
 
     // Band 3 & 4: Stocks and News each get their own full-width band.
     for section in plan.stocks_bands.iter().chain(plan.news_bands.iter()) {
-        grid = grid.child(render_card(section, false, false));
+        grid = grid.child(render_card(section, false));
     }
 
     // Band 5: Extras (episodes/anime, deals/games, letter/letters, custom) full-width.
     for section in &plan.extras {
-        grid = grid.child(render_card(section, false, false));
+        grid = grid.child(render_card(section, false));
     }
 
     grid

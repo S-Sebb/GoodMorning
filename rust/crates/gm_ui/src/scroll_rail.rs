@@ -749,43 +749,50 @@ impl<'a> SectionScrollRail<'a> {
         let base = bar("bar").fill(t.control_idle());
         let glow = bar("active").fill(accent.alpha(0.38));
         let read = bar("read").fill(accent).live_h_frac(&live.progress);
-        // The chip brings its own card surface, so the number reads on any backdrop.
-        let chip = el().size(CHIP_W, CHIP_H).center();
-        let chip = if pixel {
-            attach_flat_notched_frame(chip, t.surface, t.rail_edge(), t.pixel_unit)
+        let has_number = !item.number_label.trim().is_empty();
+        let seg_label = if has_number {
+            format!("{} {}", item.number_label, item.title)
         } else {
-            chip.fill(t.surface)
-                .border(1.5, t.rail_edge())
-                .radius(CHIP_H * 0.5)
+            item.title.clone()
         };
-        let number = el()
-            .key(format!("{seg_key}-number"))
-            .a11y_hidden()
-            .pin(
-                None,
-                Some(0.0),
-                Some(BAR_RIGHT + (BAR_W - CHIP_W) * 0.5),
-                Some(0.0),
-            )
-            .items_center()
-            .child(
-                chip.child(
-                    text(item.number_label.as_str())
-                        .font(t.font_badge(self.locale))
-                        .color(t.ink),
-                ),
-            );
-        let (glow, number) = if self.reduced_motion {
-            (
-                glow.live_opacity(&live.active),
-                number.live_opacity(&live.number),
-            )
+        let glow = if self.reduced_motion {
+            glow.live_opacity(&live.active)
         } else {
-            (
-                glow.live_opacity(live.active.smooth(motion::RAIL_WIDEN)),
-                number.live_opacity(live.number.smooth(motion::RAIL_WIDEN)),
-            )
+            glow.live_opacity(live.active.smooth(motion::RAIL_WIDEN))
         };
+        let number = has_number.then(|| {
+            // The chip brings its own card surface, so the number reads on any backdrop.
+            let chip = el().size(CHIP_W, CHIP_H).center();
+            let chip = if pixel {
+                attach_flat_notched_frame(chip, t.surface, t.rail_edge(), t.pixel_unit)
+            } else {
+                chip.fill(t.surface)
+                    .border(1.5, t.rail_edge())
+                    .radius(CHIP_H * 0.5)
+            };
+            let number = el()
+                .key(format!("{seg_key}-number"))
+                .a11y_hidden()
+                .pin(
+                    None,
+                    Some(0.0),
+                    Some(BAR_RIGHT + (BAR_W - CHIP_W) * 0.5),
+                    Some(0.0),
+                )
+                .items_center()
+                .child(
+                    chip.child(
+                        text(item.number_label.as_str())
+                            .font(t.font_badge(self.locale))
+                            .color(t.ink),
+                    ),
+                );
+            if self.reduced_motion {
+                number.live_opacity(&live.number)
+            } else {
+                number.live_opacity(live.number.smooth(motion::RAIL_WIDEN))
+            }
+        });
 
         let (hover, focus, keys, press) = (
             self.state.clone(),
@@ -794,9 +801,10 @@ impl<'a> SectionScrollRail<'a> {
             self.state.clone(),
         );
         let on_jump = on_jump.clone();
-        el().key(seg_key)
+        let mut seg = el()
+            .key(seg_key)
             .role("button")
-            .label(format!("{} {}", item.number_label, item.title))
+            .label(seg_label)
             .w_full()
             .h(h)
             .radius(if pixel { 0.0 } else { 8.0 })
@@ -823,8 +831,11 @@ impl<'a> SectionScrollRail<'a> {
             })
             .child(base)
             .child(glow)
-            .child(read)
-            .child(number)
+            .child(read);
+        if let Some(number) = number {
+            seg = seg.child(number);
+        }
+        seg
     }
 
     /// Floating card left of its segment. Always mounted (hidden at zero opacity, where it takes no
