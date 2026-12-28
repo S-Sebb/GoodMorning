@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gm_core::appearance::Locale;
 use gm_core::briefing::CheckinState;
 use gm_core::chat::{
     PermissionDecision, PermissionRequest, QuestionField, QuestionForm, QuestionOption,
@@ -187,6 +188,15 @@ pub fn render_checkin_launcher<S: 'static>(
 }
 
 /// The evening check-in pop-up over a dimmed page, or `None` when there is nothing to show.
+fn checkin_modal_title(locale: Locale, checkin: Option<&CheckinState>) -> String {
+    let raw = checkin.map(|c| c.title.trim()).unwrap_or("");
+    if raw.is_empty() || raw.eq_ignore_ascii_case("Evening check-in") {
+        tr_or(locale, "Evening check-in", "晚间回顾")
+    } else {
+        tr(locale, raw)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_checkin_modal<S: 'static>(
     state: &BriefingViewState,
@@ -204,13 +214,7 @@ pub fn render_checkin_modal<S: 'static>(
     let ui_locale = state.ui_locale();
     let is_desktop = viewport_w >= DESKTOP_BREAKPOINT;
     let checkin = state.active_checkin();
-    let title = checkin
-        .map(|c| c.title.trim())
-        .filter(|title| !title.is_empty())
-        .map_or_else(
-            || tr_or(locale, "Evening check-in", "晚间回顾"),
-            str::to_string,
-        );
+    let title = checkin_modal_title(locale, checkin);
 
     let page = match (state.checkin_thanks, checkin) {
         (None, Some(checkin)) => {
@@ -883,7 +887,7 @@ impl<L, A> CheckinPages<'_, L, A> {
             .checkin
             .fields
             .iter()
-            .filter(|f| f.tidy)
+            .filter(|f| f.tidy && f.options.as_deref().is_some_and(|opts| !opts.is_empty()))
             .enumerate()
             .map(|(t_idx, field)| {
                 let heading = text(field.title.as_deref().unwrap_or(&field.key))

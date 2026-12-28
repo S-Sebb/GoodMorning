@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use gm_app::state::{AuthPromptKind, MaintenanceOverlay};
 use gm_app::{ActiveOverlay, GoodMorningAppState, SettingsTab, build_app_spec};
-use gm_briefing::BriefingSource;
+use gm_briefing::{BriefingSource, SubmissionStatus};
 use gm_core::appearance::{
     AppRoute, Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind,
 };
@@ -874,8 +874,13 @@ fn render_checkin_suite(out_dir: &Path) {
             DESKTOP,
             Box::new(move |s| {
                 details(s);
-                s.evening.checkin_draft.as_mut().unwrap().sent_total = 3;
-                s.evening.on_checkin_succeeded();
+                let form_id = {
+                    let draft = s.evening.checkin_draft.as_mut().unwrap();
+                    draft.sent_total = 3;
+                    draft.status = SubmissionStatus::Pending;
+                    draft.form_id.clone()
+                };
+                s.evening.on_checkin_succeeded(&form_id);
             }),
         ),
         (

@@ -317,10 +317,16 @@ pub fn checkin_steps(fields: &[QuestionField]) -> Vec<CheckinStep> {
     if !due_options_from_fields(fields).is_empty() {
         steps.push(CheckinStep::Due);
     }
-    if fields.iter().any(|f| f.key == "completed_longterm") {
+    if fields.iter().any(|f| {
+        f.key == "completed_longterm"
+            && f.options.as_deref().is_some_and(|opts| !opts.is_empty())
+    }) {
         steps.push(CheckinStep::Early);
     }
-    if fields.iter().any(|f| f.tidy) {
+    if fields
+        .iter()
+        .any(|f| f.tidy && f.options.as_deref().is_some_and(|opts| !opts.is_empty()))
+    {
         steps.push(CheckinStep::Tidy);
     }
     steps.push(CheckinStep::Details);
@@ -1022,6 +1028,11 @@ pub struct BriefingViewState {
     pub checkin_modal_open: bool,
     /// Check-ins that have popped up, and whether each has been closed since (`form_id -> closed`).
     pub checkin_seen_forms: BTreeMap<String, bool>,
+    /// Per-form open/closed state so switching directly between forms never leaks visibility.
+    pub(crate) checkin_form_open: BTreeMap<String, bool>,
+    /// `preflight_<32-hex>` base ID that `checkin_details_edit` belongs to, retained across
+    /// transient `None` polls so `preflight_A -> None -> preflight_A_1` keeps the typed note.
+    pub(crate) checkin_note_base: Option<String>,
     /// Thank-you page after a check-in was saved (`done today` count). It outlives the check-in
     /// itself, which the server withdraws as soon as it starts writing.
     pub checkin_thanks: Option<usize>,
@@ -1095,6 +1106,8 @@ impl BriefingViewState {
             section_picker_open: false,
             checkin_modal_open: false,
             checkin_seen_forms: BTreeMap::new(),
+            checkin_form_open: BTreeMap::new(),
+            checkin_note_base: None,
             checkin_thanks: None,
             checkin_draft: None,
             checkin_details_edit: TextEdit::new(""),
@@ -1219,6 +1232,8 @@ impl BriefingViewState {
             self.current_section = 0;
             self.section_picker_open = false;
             self.checkin_thanks = None;
+            self.checkin_note_base = None;
+            self.checkin_details_edit = TextEdit::new("");
         } else {
             self.section_rail.invalidate_measurements();
         }
@@ -1227,7 +1242,8 @@ impl BriefingViewState {
     }
 
     /// Ensures `checkin_draft` matches the active [`CheckinState`] (if any), preserving the user's
-    /// typed details note when a task-list refresh increments `preflight_<id>` -> `preflight_<id>_N`.
+    /// typed details note when a task-list refresh increments `preflight_<id>` -> `preflight_<id>_N`
+    /// (even across a transient `None` poll), and restoring each form's own modal visibility.
     pub fn sync_checkin_draft(&mut self) {
         let checkin_opt = self.active_checkin().cloned();
         match checkin_opt {
@@ -1235,28 +1251,52 @@ impl BriefingViewState {
                 let prev_form_id = self.checkin_draft.as_ref().map(|d| d.form_id.clone());
                 let same_form = prev_form_id.as_deref() == Some(checkin.form_id.as_str());
                 if !same_form {
-                    let same_base = prev_form_id
+                    let incoming_base = checkin_base_id(&checkin.form_id).map(str::to_string);
+                    let prev_base = prev_form_id
                         .as_deref()
                         .and_then(checkin_base_id)
-                        .zip(checkin_base_id(&checkin.form_id))
+                        .or(self.checkin_note_base.as_deref());
+                    let same_base = prev_base
+                        .zip(incoming_base.as_deref())
                         .is_some_and(|(a, b)| a == b);
 
                     self.checkin_draft = Some(CheckinDraft::from_checkin(&checkin));
                     if !same_base {
                         self.checkin_details_edit = TextEdit::new("");
                     }
+                    self.checkin_note_base = incoming_base;
                     self.checkin_field_edits.clear();
                     CheckinDraft::seed_text_defaults(
                         &checkin.fields,
                         &mut self.checkin_field_edits,
                     );
-                } else if let Some(draft) = self.checkin_draft.as_mut() {
-                    draft.clamp_position(&checkin.fields);
-                }
-                if let Entry::Vacant(unseen) = self.checkin_seen_forms.entry(checkin.form_id) {
-                    unseen.insert(false);
                     self.checkin_thanks = None;
-                    self.checkin_modal_open = true;
+                    match self.checkin_seen_forms.entry(checkin.form_id.clone()) {
+                        Entry::Vacant(unseen) => {
+                            unseen.insert(false);
+                            self.checkin_form_open.insert(checkin.form_id.clone(), true);
+                            self.checkin_modal_open = true;
+                        }
+                        Entry::Occupied(_) => {
+                            self.checkin_modal_open = self
+                                .checkin_form_open
+                                .get(&checkin.form_id)
+                                .copied()
+                                .unwrap_or(false);
+                        }
+                    }
+                } else {
+                    if let Some(draft) = self.checkin_draft.as_mut() {
+                        draft.clamp_position(&checkin.fields);
+                    }
+                    if let Entry::Vacant(unseen) =
+                        self.checkin_seen_forms.entry(checkin.form_id.clone())
+                    {
+                        unseen.insert(false);
+                        self.checkin_form_open.insert(checkin.form_id, true);
+                        self.checkin_thanks = None;
+                        self.checkin_modal_open = true;
+                    }
                 }
             }
             // A poll can withdraw the form just before the reply that saved it comes back.
@@ -1272,15 +1312,25 @@ impl BriefingViewState {
     }
 
     pub fn open_checkin_modal(&mut self) {
-        self.checkin_modal_open = self.active_checkin().is_some();
+        if let Some(form_id) = self.active_checkin().map(|c| c.form_id.clone()) {
+            self.checkin_modal_open = true;
+            self.checkin_form_open.insert(form_id, true);
+        } else {
+            self.checkin_modal_open = false;
+        }
     }
 
     /// Closes the check-in pop-up, keeping every answer for later.
     pub fn close_checkin_modal(&mut self) {
         self.checkin_thanks = None;
         self.checkin_modal_open = false;
-        if let Some(form_id) = self.active_checkin().map(|c| c.form_id.clone()) {
-            self.checkin_seen_forms.insert(form_id, true);
+        if let Some(form_id) = self
+            .active_checkin()
+            .map(|c| c.form_id.clone())
+            .or_else(|| self.checkin_draft.as_ref().map(|d| d.form_id.clone()))
+        {
+            self.checkin_seen_forms.insert(form_id.clone(), true);
+            self.checkin_form_open.insert(form_id, false);
         }
     }
 
@@ -1307,23 +1357,36 @@ impl BriefingViewState {
         }
     }
 
-    /// Marks the active evening check-in submission as confirmed by the server.
-    pub fn on_checkin_succeeded(&mut self) {
-        if let Some(d) = self.checkin_draft.as_mut() {
-            d.validation_error = None;
-            d.status = SubmissionStatus::Succeeded;
-            if self.checkin_modal_open {
-                self.checkin_thanks = Some(d.sent_total);
-                self.checkin_modal_open = false;
-            }
+    /// Marks the active evening check-in submission as confirmed by the server, ignoring late
+    /// callbacks that no longer match the pending draft.
+    pub fn on_checkin_succeeded(&mut self, form_id: &str) {
+        let Some(d) = self.checkin_draft.as_mut() else {
+            return;
+        };
+        if d.form_id != form_id || d.status != SubmissionStatus::Pending {
+            return;
+        }
+        d.validation_error = None;
+        d.status = SubmissionStatus::Succeeded;
+        self.checkin_form_open.insert(form_id.to_string(), false);
+        self.checkin_details_edit = TextEdit::new("");
+        self.checkin_note_base = None;
+        if self.checkin_modal_open {
+            self.checkin_thanks = Some(d.sent_total);
+            self.checkin_modal_open = false;
         }
     }
 
-    /// Records a check-in submission failure, re-enabling editing without losing answers.
-    pub fn on_checkin_failed(&mut self, error: impl Into<String>) {
-        if let Some(d) = self.checkin_draft.as_mut() {
-            d.status = SubmissionStatus::Failed(error.into());
+    /// Records a check-in submission failure, re-enabling editing without losing answers and
+    /// ignoring late callbacks that no longer match the pending draft.
+    pub fn on_checkin_failed(&mut self, form_id: &str, error: impl Into<String>) {
+        let Some(d) = self.checkin_draft.as_mut() else {
+            return;
+        };
+        if d.form_id != form_id || d.status != SubmissionStatus::Pending {
+            return;
         }
+        d.status = SubmissionStatus::Failed(error.into());
     }
 
     /// Marks a generic job form submission as confirmed by the server.

@@ -6,7 +6,9 @@ use std::cell::Cell;
 use gm_briefing::{
     BriefingAction, BriefingSource, BriefingViewState, SubmissionStatus, briefing_view,
     checkin_base_id, from_ui_day_scheme, from_ui_locale, from_ui_night_scheme, from_ui_style,
-    is_safe_external_url, to_ui_day_scheme, to_ui_locale, to_ui_night_scheme, to_ui_style,
+    is_safe_external_url,
+    state::{CheckinStep, checkin_steps},
+    to_ui_day_scheme, to_ui_locale, to_ui_night_scheme, to_ui_style,
 };
 use gm_core::appearance::{Appearance, DayScheme, EditionKind, Locale, NightScheme, StyleKind};
 use gm_core::briefing::{
@@ -915,7 +917,7 @@ fn evening_checkin_wizard_walks_every_step_and_submits_the_browser_payload() {
         );
 
         // A failure keeps the answers and offers the refresh the server's message asks for.
-        h.update(|s, _| s.briefing.on_checkin_failed("Server busy"));
+        h.update(|s, _| s.briefing.on_checkin_failed(CHECKIN_ID, "Server busy"));
         h.step_frames(2);
         assert!(has_visible_text(&h, "Server busy"));
         assert!(h.presented("checkin-modal-recover").is_some());
@@ -928,7 +930,7 @@ fn evening_checkin_wizard_walks_every_step_and_submits_the_browser_payload() {
             writing.checkin = None;
             s.briefing
                 .set_source(BriefingSource::Edition(Box::new(writing)));
-            s.briefing.on_checkin_succeeded();
+            s.briefing.on_checkin_succeeded(CHECKIN_ID);
         });
         h.step_frames(2);
         assert!(h.presented("checkin-thanks").is_some());
@@ -1044,9 +1046,186 @@ fn evening_checkin_with_plain_questions_uses_the_same_pop_up() {
         submitted_checkins(&h)[0].1["mood"],
         serde_json::json!("Calm")
     );
-    h.update(|s, _| s.briefing.on_checkin_succeeded());
+    h.update(|s, _| s.briefing.on_checkin_succeeded(CHECKIN_ID));
     h.step_frames(2);
     assert!(has_visible_text(&h, "Thanks for checking in"));
+}
+
+#[test]
+fn evening_checkin_ignores_stale_callbacks_from_previous_form() {
+    const FORM_B: &str = "preflight_fedcba9876543210fedcba9876543210";
+    let mut h = checkin_harness((1280.0, 900.0));
+    h.update(|s, _| {
+        s.briefing.checkin_draft.as_mut().unwrap().status = SubmissionStatus::Pending;
+        s.briefing.close_checkin_modal();
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(FORM_B),
+            ))));
+    });
+    h.step_frames(2);
+    assert!(h.presented("checkin-modal").is_some());
+    assert_eq!(checkin_draft(&h).form_id, FORM_B);
+    assert_eq!(checkin_draft(&h).status, SubmissionStatus::Idle);
+
+    // Late success and failure responses for form A must not touch form B.
+    h.update(|s, _| {
+        s.briefing.on_checkin_succeeded(CHECKIN_ID);
+        s.briefing.on_checkin_failed(CHECKIN_ID, "stale error");
+    });
+    h.step_frames(2);
+    assert_eq!(checkin_draft(&h).status, SubmissionStatus::Idle);
+    assert!(h.state().briefing.checkin_thanks.is_none());
+    assert!(h.presented("checkin-thanks").is_none());
+    assert!(!has_visible_text(&h, "stale error"));
+    assert!(h.presented("checkin-modal").is_some());
+    assert!(h.presented("checkin-open-modal").is_some());
+}
+
+#[test]
+fn evening_checkin_switching_forms_restores_each_forms_modal_visibility() {
+    const FORM_B: &str = "preflight_fedcba9876543210fedcba9876543210";
+    let mut h = checkin_harness((1280.0, 900.0));
+    assert!(h.presented("checkin-modal").is_some());
+
+    // Dismiss A, switch to unseen B (auto-opens), then return to A (stays dismissed).
+    tap(&mut h, "checkin-close-modal");
+    assert!(h.presented("checkin-modal").is_none());
+    h.update(|s, _| {
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(FORM_B),
+            ))));
+    });
+    h.step_frames(2);
+    assert!(h.presented("checkin-modal").is_some());
+    assert_eq!(checkin_draft(&h).form_id, FORM_B);
+
+    h.update(|s, _| {
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(CHECKIN_ID),
+            ))));
+    });
+    h.step_frames(2);
+    assert_eq!(checkin_draft(&h).form_id, CHECKIN_ID);
+    assert!(
+        h.presented("checkin-modal").is_none(),
+        "dismissed form A must not inherit B's open modal state"
+    );
+
+    // Same-form polling keeps A closed; reopening A keeps B open when switching back.
+    h.update(|s, _| {
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(CHECKIN_ID),
+            ))));
+    });
+    h.step_frames(2);
+    assert!(h.presented("checkin-modal").is_none());
+
+    h.update(|s, _| {
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(FORM_B),
+            ))));
+    });
+    h.step_frames(2);
+    assert!(
+        h.presented("checkin-modal").is_some(),
+        "unclosed form B stays open when returning to it"
+    );
+}
+
+#[test]
+fn evening_checkin_refresh_after_transient_absence_keeps_same_base_note_only() {
+    const FORM_B: &str = "preflight_fedcba9876543210fedcba9876543210";
+    let mut h = checkin_harness((1280.0, 900.0));
+    h.update(|s, _| {
+        let draft = s.briefing.checkin_draft.as_mut().unwrap();
+        draft.step = 3;
+    });
+    h.step_frames(2);
+    tap(&mut h, "checkin-details-input");
+    h.ime(Ime::Commit("Keep me across polls".to_string()));
+    assert_eq!(
+        h.state().briefing.checkin_details_edit.text,
+        "Keep me across polls"
+    );
+
+    // Transient poll withdraws the form before preflight_A_1 arrives.
+    h.update(|s, _| {
+        let mut empty = edition_with_checkin(sample_evening_checkin(CHECKIN_ID));
+        empty.checkin = None;
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(empty)));
+    });
+    h.step_frames(2);
+    assert!(h.state().briefing.checkin_draft.is_none());
+
+    h.update(|s, _| {
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(CHECKIN_REFRESHED_ID),
+            ))));
+    });
+    h.step_frames(2);
+    assert_eq!(
+        h.state().briefing.checkin_details_edit.text,
+        "Keep me across polls"
+    );
+
+    // Another transient absence followed by a different base ID clears the note.
+    h.update(|s, _| {
+        let mut empty = edition_with_checkin(sample_evening_checkin(CHECKIN_REFRESHED_ID));
+        empty.checkin = None;
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(empty)));
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                sample_evening_checkin(FORM_B),
+            ))));
+    });
+    h.step_frames(2);
+    assert_eq!(h.state().briefing.checkin_details_edit.text, "");
+}
+
+#[test]
+fn evening_checkin_localizes_standard_titles_and_preserves_custom_titles() {
+    for (raw_title, expected) in [
+        ("Evening check-in", "晚间回顾"),
+        ("Let’s look back on today", "一起回顾一下今天"),
+        ("Custom review", "Custom review"),
+    ] {
+        let mut checkin = sample_evening_checkin(CHECKIN_ID);
+        checkin.title = raw_title.to_string();
+        let h = build_harness(
+            BriefingViewState::from_edition(
+                edition_with_checkin(checkin),
+                Appearance::default(),
+                Locale::ZhCn,
+            ),
+            (390.0, 844.0),
+        );
+        assert!(
+            has_visible_text(&h, expected),
+            "expected modal title {expected:?} for raw title {raw_title:?}"
+        );
+    }
+}
+
+#[test]
+fn checkin_steps_omits_optionless_early_and_tidy_fields() {
+    let mut checkin = sample_evening_checkin(CHECKIN_ID);
+    for field in &mut checkin.fields {
+        if field.key == "completed_longterm" || field.tidy {
+            field.options = Some(Vec::new());
+        }
+    }
+    assert_eq!(
+        checkin_steps(&checkin.fields),
+        vec![CheckinStep::Due, CheckinStep::Details]
+    );
 }
 
 #[test]
