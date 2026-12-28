@@ -249,4 +249,84 @@ public class WidgetsTest {
         assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, false, false, true));
         assertFalse(UpdateActivity.shouldRecoverStuckProgress(false, false, true, false));
     }
+
+    @Test
+    public void briefingSliceHashChangesAcrossMorningAndEveningPeriodTransition() throws Exception {
+        JSONObject briefings = new JSONObject().put("date", "2026-12-28");
+        String common = "linked|en|morning-sky|false|2026-12-28";
+        LocalDateTime beforeSwitch = LocalDateTime.parse("2026-12-28T16:59");
+        LocalDateTime afterSwitch = LocalDateTime.parse("2026-12-28T17:00");
+
+        String gmHash = Widgets.widgetSliceHash("Briefing", common, Widgets.briefingSlice(briefings, true, beforeSwitch));
+        String gnHash = Widgets.widgetSliceHash("Briefing", common, Widgets.briefingSlice(briefings, true, afterSwitch));
+        java.util.Map<String, String> previous = new java.util.HashMap<>();
+        previous.put("Briefing", gmHash);
+        assertFalse(Widgets.shouldUpdateWidgetKind(previous, "Briefing", gmHash));
+        assertTrue(Widgets.shouldUpdateWidgetKind(previous, "Briefing", gnHash));
+
+        // News always displays gm, so its hash does not churn at 17:00 when JSON is unchanged.
+        String newsBefore = Widgets.widgetSliceHash("News", common, Widgets.briefingSlice(briefings, false, beforeSwitch));
+        String newsAfter = Widgets.widgetSliceHash("News", common, Widgets.briefingSlice(briefings, false, afterSwitch));
+        assertEquals(newsBefore, newsAfter);
+    }
+
+    @Test
+    public void syncSubmitCoalescesDuplicateRefreshesAndMapsGenerateJobIds() {
+        java.util.concurrent.atomic.AtomicBoolean queued = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.List<Runnable> pending = new java.util.ArrayList<>();
+        java.util.concurrent.ExecutorService capturing = new java.util.concurrent.AbstractExecutorService() {
+            @Override public void shutdown() {}
+            @Override public java.util.List<Runnable> shutdownNow() { return java.util.List.of(); }
+            @Override public boolean isShutdown() { return false; }
+            @Override public boolean isTerminated() { return false; }
+            @Override public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+            @Override public void execute(Runnable command) { pending.add(command); }
+        };
+
+        assertTrue(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertFalse(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertFalse(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertEquals(1, pending.size());
+
+        pending.remove(0).run();
+        assertFalse(queued.get());
+        assertTrue(Sync.submitCoalesced(queued, capturing, () -> {}));
+        assertEquals(1, pending.size());
+
+        // Rejected submissions reset the flag so future refreshes are not permanently suppressed.
+        queued.set(false);
+        java.util.concurrent.ExecutorService rejecting = new java.util.concurrent.AbstractExecutorService() {
+            @Override public void shutdown() {}
+            @Override public java.util.List<Runnable> shutdownNow() { return java.util.List.of(); }
+            @Override public boolean isShutdown() { return false; }
+            @Override public boolean isTerminated() { return false; }
+            @Override public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+            @Override public void execute(Runnable command) { throw new java.util.concurrent.RejectedExecutionException(); }
+        };
+        assertFalse(Sync.submitCoalesced(queued, rejecting, () -> {}));
+        assertFalse(queued.get());
+
+        assertEquals(Jobs.GENERATE_GM, Sync.generateJobId("gm"));
+        assertEquals(Jobs.GENERATE_GN, Sync.generateJobId("gn"));
+        assertEquals(0, Sync.generateJobId(null));
+        assertEquals(0, Sync.generateJobId("other"));
+    }
+
+    @Test
+    public void apiBodyStreamSelectsInputForNonErrorAndErrorFor4xx5xx() throws Exception {
+        java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(new byte[] {1});
+        java.io.ByteArrayInputStream error = new java.io.ByteArrayInputStream(new byte[] {2});
+        java.net.HttpURLConnection fake = new java.net.HttpURLConnection(new java.net.URL("https://example.com")) {
+            @Override public void disconnect() {}
+            @Override public boolean usingProxy() { return false; }
+            @Override public void connect() {}
+            @Override public java.io.InputStream getInputStream() { return input; }
+            @Override public java.io.InputStream getErrorStream() { return error; }
+        };
+
+        assertEquals(input, Api.bodyStream(fake, 206));
+        assertEquals(input, Api.bodyStream(fake, 302));
+        assertEquals(error, Api.bodyStream(fake, 404));
+        assertEquals(error, Api.bodyStream(fake, 500));
+    }
 }

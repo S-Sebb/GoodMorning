@@ -193,9 +193,14 @@ final class Api {
         }
     }
 
+    /** Selects the HTTP body stream by status code, matching {@link #answer(HttpURLConnection)}. */
+    static InputStream bodyStream(HttpURLConnection connection, int status) throws IOException {
+        return status < 400 ? connection.getInputStream() : connection.getErrorStream();
+    }
+
     private static JSONObject answer(HttpURLConnection connection) throws IOException, JSONException {
         int status = connection.getResponseCode();
-        InputStream stream = status < 400 ? connection.getInputStream() : connection.getErrorStream();
+        InputStream stream = bodyStream(connection, status);
         String text = stream == null ? "" : Server.read(stream, 4 << 20);
         if (status >= 300) {
             String error = "";
@@ -268,7 +273,11 @@ final class Api {
         try {
             int status = connection.getResponseCode();
             if (status != 200) {
-                clean = drainAndClose(connection.getErrorStream(), 65536);
+                try {
+                    clean = drainAndClose(bodyStream(connection, status), 65536);
+                } catch (IOException ignored) {
+                    clean = false;
+                }
                 throw new Failure(status, "");
             }
             try (InputStream in = connection.getInputStream()) {

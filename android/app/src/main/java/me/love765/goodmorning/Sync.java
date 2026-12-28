@@ -40,6 +40,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Reads the app summary from the server and keeps the widgets, status notifications and event reminders up to date. */
 final class Sync {
@@ -52,6 +53,8 @@ final class Sync {
     static final Object CACHE = new Object();
     /** Shared bounded executor for background sync, refresh, generate, and tick network calls. */
     static final ExecutorService WORKER = createWorker();
+    /** Coalesces bursty background refresh triggers so at most one refresh waits in {@link #WORKER}. */
+    private static final AtomicBoolean REFRESH_QUEUED = new AtomicBoolean(false);
     /** The account's day turns at 04:00, as on the website. */
     static final LocalTime ROLLOVER = LocalTime.of(4, 0);
 
@@ -139,13 +142,56 @@ final class Sync {
         return Api.token(context) != null;
     }
 
+    /** Returns true if a new refresh task was queued, or false if one was already coalesced. */
+    static boolean submitCoalesced(AtomicBoolean queuedFlag, ExecutorService executor, Runnable task) {
+        if (!queuedFlag.compareAndSet(false, true)) return false;
+        try {
+            executor.execute(() -> {
+                queuedFlag.set(false);
+                task.run();
+            });
+            return true;
+        } catch (RejectedExecutionException rejected) {
+            queuedFlag.set(false);
+            return false;
+        }
+    }
+
     static void inBackground(Context context) {
         Context app = context.getApplicationContext();
-        try {
-            WORKER.execute(() -> run(app));
-        } catch (RejectedExecutionException ignored) {
-            // Queue is saturated; an in-flight or scheduled sync will cover it.
+        if (!submitCoalesced(REFRESH_QUEUED, WORKER, () -> run(app))) {
+            // If already coalesced nothing to do; if rejected, fall back to JobScheduler durability.
+            if (!REFRESH_QUEUED.get()) scheduleRefresh(app);
         }
+    }
+
+    /** Schedules one coalesced, network-aware widget refresh job without blocking a broadcast receiver. */
+    static void scheduleRefresh(Context context) {
+        if (!linked(context)) return;
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler.getPendingJob(Jobs.REFRESH) != null) return;
+        scheduler.schedule(new JobInfo.Builder(Jobs.REFRESH, new ComponentName(context, SyncJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build());
+    }
+
+    /** Maps a briefing edition code to its durable JobScheduler job ID, or 0 if invalid. */
+    static int generateJobId(String edition) {
+        if ("gm".equals(edition)) return Jobs.GENERATE_GM;
+        if ("gn".equals(edition)) return Jobs.GENERATE_GN;
+        return 0;
+    }
+
+    /** Schedules durable briefing generation for the requested edition without holding a broadcast deadline. */
+    static boolean scheduleGenerate(Context context, String edition) {
+        int jobId = generateJobId(edition);
+        if (jobId == 0 || !linked(context)) return false;
+        briefingState(context, edition, "working");
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        scheduler.schedule(new JobInfo.Builder(jobId, new ComponentName(context, SyncJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build());
+        return true;
     }
 
     /** Runs every fifteen minutes while the phone is linked; Android batches it with other work. */
@@ -265,6 +311,9 @@ final class Sync {
         context.getSystemService(JobScheduler.class).cancel(Jobs.SOON);
         context.getSystemService(JobScheduler.class).cancel(Jobs.NOTES);
         context.getSystemService(JobScheduler.class).cancel(Jobs.DAY);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.REFRESH);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.GENERATE_GM);
+        context.getSystemService(JobScheduler.class).cancel(Jobs.GENERATE_GN);
         Notes.forgetSent(context);
         Reminders.cancelAll(context);
         Widgets.updateAll(context);

@@ -61,6 +61,11 @@ pub enum WorkerMsg {
     RefreshChat {
         chat_id: String,
     },
+    MarkChatSeen {
+        chat_id: String,
+        session_gen: u64,
+        background_refresh: bool,
+    },
     PollBriefing,
     AuthComplete {
         session_cookie: String,
@@ -156,6 +161,7 @@ impl AndroidWorker {
         let worker_transport = transport.clone();
 
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let worker_tx = tx.clone();
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let shared_worker = shared.clone();
         let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
@@ -168,6 +174,7 @@ impl AndroidWorker {
             .spawn(move || {
                 run_worker_loop(
                     rx,
+                    worker_tx,
                     worker_transport,
                     handle,
                     shared_worker,
@@ -366,6 +373,7 @@ pub fn apply_deep_link_to_state(state: &mut GoodMorningAppState, target: &DeepLi
 
 fn run_worker_loop(
     rx: Receiver<WorkerMsg>,
+    worker_tx: Sender<WorkerMsg>,
     transport: AndroidHttpTransport,
     handle: AppHandle<GoodMorningAppState>,
     shared: Arc<Mutex<WorkerShared>>,
@@ -392,7 +400,7 @@ fn run_worker_loop(
                         fetch_edition(&client, &handle, &shared, date, kind);
                     }
                     Some(DeepLinkTarget::Chat { chat_id }) => {
-                        fetch_chat_list(&client, &handle, &shared, Some(&chat_id));
+                        fetch_chat_list(&client, &handle, &shared, &worker_tx, Some(&chat_id));
                     }
                     Some(DeepLinkTarget::Initialize) => {
                         // Trigger setup conversation immediately on cold-start `/initialize` or
@@ -403,17 +411,17 @@ fn run_worker_loop(
                         });
                     }
                     Some(DeepLinkTarget::LinkPhone { code }) => {
-                        fetch_route_data(&client, &handle, &shared, route);
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                         handle.update_if(move |s, _| {
                             s.open_phone_link_code(&code);
                             true
                         });
                     }
                     Some(DeepLinkTarget::Route(r)) => {
-                        fetch_route_data(&client, &handle, &shared, r);
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, r);
                     }
                     None => {
-                        fetch_route_data(&client, &handle, &shared, route);
+                        fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                     }
                 }
             }
@@ -435,8 +443,17 @@ fn run_worker_loop(
                 });
             }
             WorkerMsg::RefreshChat { chat_id } => {
-                fetch_chat_detail(&client, &handle, &shared, &chat_id, None, true);
+                fetch_chat_detail(&client, &handle, &shared, &worker_tx, &chat_id, None, true);
                 chat_poll_in_flight.store(false, Ordering::Release);
+            }
+            WorkerMsg::MarkChatSeen {
+                chat_id,
+                session_gen,
+                background_refresh,
+            } => {
+                if should_apply_chat_detail(&shared, session_gen, &chat_id, background_refresh) {
+                    let _ = block_on_immediate(client.mark_chat_seen(&chat_id));
+                }
             }
             WorkerMsg::PollBriefing => {
                 poll_active_briefings(&client, &handle, &shared);
@@ -451,7 +468,7 @@ fn run_worker_loop(
                     .last_route
                     .unwrap_or(AppRoute::Morning);
                 if handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page()) {
-                    fetch_route_data(&client, &handle, &shared, route);
+                    fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                 }
             }
             WorkerMsg::RetryBootstrapIfOffline => {
@@ -465,7 +482,7 @@ fn run_worker_loop(
                 if needs_retry
                     && handle_bootstrap(&mut client, &handle, &shared, route.bootstrap_page())
                 {
-                    fetch_route_data(&client, &handle, &shared, route);
+                    fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                 }
             }
             WorkerMsg::UploadAttachment {
@@ -562,7 +579,7 @@ fn run_worker_loop(
                 }
             }
             WorkerMsg::Command(cmd) => {
-                dispatch_command(&mut client, &handle, &shared, cmd);
+                dispatch_command(&mut client, &handle, &shared, &worker_tx, cmd);
             }
         }
     }
@@ -906,6 +923,7 @@ fn fetch_route_data(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     route: AppRoute,
 ) {
     match route {
@@ -913,7 +931,7 @@ fn fetch_route_data(
         AppRoute::Evening => fetch_edition(client, handle, shared, None, EditionKind::Gn),
         AppRoute::Offline(kind) => fetch_offline(client, handle, shared, kind),
         AppRoute::Schedule => fetch_schedule(client, handle, shared, ScheduleMode::Week, 0),
-        AppRoute::Chat => fetch_chat_list(client, handle, shared, None),
+        AppRoute::Chat => fetch_chat_list(client, handle, shared, worker_tx, None),
         AppRoute::Letters => fetch_letters(client, handle, shared, None),
         AppRoute::AboutMe => fetch_about_me(client, handle, shared),
         AppRoute::Initialize => {}
@@ -1356,6 +1374,7 @@ fn fetch_chat_list(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     select_chat_id: Option<&str>,
 ) {
     match block_on_immediate(client.list_chats()) {
@@ -1385,7 +1404,7 @@ fn fetch_chat_list(
             });
 
             if let Some(cid) = preferred_id {
-                fetch_chat_detail(client, handle, shared, &cid, None, false);
+                fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
             }
         }
         Err(err) => {
@@ -1395,10 +1414,38 @@ fn fetch_chat_list(
     }
 }
 
+/// Applies a fetched chat detail on the UI thread and schedules `MarkChatSeen` ONLY when the UI
+/// actually accepts the detail (preventing stale refreshes from marking unseen chats as read after
+/// the user opened New Chat or switched chats before the worker processed the switch command).
+fn apply_chat_detail_if_accepted(
+    state: &mut GoodMorningAppState,
+    shared: &Arc<Mutex<WorkerShared>>,
+    worker_gen: u64,
+    detail: gm_core::chat::ChatDetailResponse,
+    background_refresh: bool,
+    mark_seen_tx: &Sender<WorkerMsg>,
+) -> bool {
+    let cid = detail.chat.clone();
+    if current_session_gen(shared) != worker_gen {
+        return false;
+    }
+    if background_refresh && state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
+        return false;
+    }
+    state.apply_chat_detail(detail);
+    let _ = mark_seen_tx.send(WorkerMsg::MarkChatSeen {
+        chat_id: cid,
+        session_gen: worker_gen,
+        background_refresh,
+    });
+    true
+}
+
 fn fetch_chat_detail(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     chat_id: &str,
     limit: Option<u32>,
     background_refresh: bool,
@@ -1416,22 +1463,17 @@ fn fetch_chat_detail(
                 return;
             }
             let shared_ui = Arc::clone(shared);
-            let cid_ui = cid.clone();
+            let mark_seen_tx = worker_tx.clone();
             handle.update_if(move |s, _| {
-                if current_session_gen(&shared_ui) != worker_gen {
-                    return false;
-                }
-                if background_refresh && s.chat.active_chat_id.as_deref() != Some(cid_ui.as_str())
-                {
-                    return false;
-                }
-                s.apply_chat_detail(detail);
-                true
+                apply_chat_detail_if_accepted(
+                    s,
+                    &shared_ui,
+                    worker_gen,
+                    detail,
+                    background_refresh,
+                    &mark_seen_tx,
+                )
             });
-            if !should_apply_chat_detail(shared, worker_gen, &cid, background_refresh) {
-                return;
-            }
-            let _ = block_on_immediate(client.mark_chat_seen(&cid));
         }
         Err(err) => {
             eprintln!("gm_android: get_chat({chat_id}) failed: {err}");
@@ -1494,6 +1536,7 @@ fn dispatch_command(
     client: &mut GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     cmd: AppCommand,
 ) {
     match cmd {
@@ -1517,7 +1560,7 @@ fn dispatch_command(
                     .unwrap_or_else(|p| p.into_inner())
                     .loaded_chats;
                 if !already_loaded {
-                    fetch_chat_list(client, handle, shared, None);
+                    fetch_chat_list(client, handle, shared, worker_tx, None);
                 }
             }
         }
@@ -1537,14 +1580,14 @@ fn dispatch_command(
                         true
                     });
                     if !chat_id.is_empty() {
-                        fetch_chat_detail(client, handle, shared, &chat_id, None, false);
+                        fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
                     }
                 }
                 Err(err) => report_global_error(handle, shared, err),
             }
         }
         AppCommand::OpenChat { chat_id } => {
-            fetch_chat_list(client, handle, shared, Some(&chat_id));
+            fetch_chat_list(client, handle, shared, worker_tx, Some(&chat_id));
         }
         AppCommand::FetchBootstrap { page } => {
             let route = shared
@@ -1553,7 +1596,7 @@ fn dispatch_command(
                 .last_route
                 .unwrap_or(AppRoute::Morning);
             if handle_bootstrap(client, handle, shared, page.as_deref()) {
-                fetch_route_data(client, handle, shared, route);
+                fetch_route_data(client, handle, shared, worker_tx, route);
             }
         }
         AppCommand::FetchEdition { date, kind } => {
@@ -2070,7 +2113,7 @@ fn dispatch_command(
             }
         }
         AppCommand::Briefing(action) => dispatch_briefing_action(client, handle, shared, action),
-        AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, action),
+        AppCommand::Chat(action) => dispatch_chat_action(client, handle, shared, worker_tx, action),
         AppCommand::OpenExternalUrl(_) | AppCommand::OpenAuthRoute(_) => {}
     }
 }
@@ -2360,11 +2403,12 @@ fn dispatch_chat_action(
     client: &GoodMorningClient<AndroidHttpTransport>,
     handle: &AppHandle<GoodMorningAppState>,
     shared: &Arc<Mutex<WorkerShared>>,
+    worker_tx: &Sender<WorkerMsg>,
     action: ChatAction,
 ) {
     match action {
         ChatAction::SelectChat(chat_id) => {
-            fetch_chat_detail(client, handle, shared, &chat_id, None, false);
+            fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
         }
         ChatAction::StartNewChat => {
             update_active_chat_with_departure(shared, None);
@@ -2444,7 +2488,7 @@ fn dispatch_chat_action(
                         active == origin_chat_id || active.as_deref() == Some(cid.as_str())
                     };
                     if !cid.is_empty() && still_on_origin {
-                        fetch_chat_detail(client, handle, shared, &cid, None, false);
+                        fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
                     }
                     refresh_widgets_via_sync();
                 }
@@ -2469,7 +2513,7 @@ fn dispatch_chat_action(
                 page: None,
             };
             match block_on_immediate(client.reply_chat_form(&chat_id, &request_id, &req)) {
-                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None, false),
+                Ok(_) => fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -2487,7 +2531,7 @@ fn dispatch_chat_action(
         } => {
             match block_on_immediate(client.reply_chat_permission(&chat_id, &request_id, decision))
             {
-                Ok(_) => fetch_chat_detail(client, handle, shared, &chat_id, None, false),
+                Ok(_) => fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false),
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
@@ -2508,7 +2552,7 @@ fn dispatch_chat_action(
             let req = ChatSettingClaimRequest { setting, page, tap };
             match block_on_immediate(client.claim_chat_setting(&chat_id, seq, &req)) {
                 Ok(_) => {
-                    fetch_chat_detail(client, handle, shared, &chat_id, None, false);
+                    fetch_chat_detail(client, handle, shared, worker_tx, &chat_id, None, false);
                     refresh_widgets_via_sync();
                 }
                 Err(err) => {
@@ -2865,5 +2909,81 @@ mod tests {
             Some("chat-c".to_string())
         ));
         assert!(shared.lock().unwrap().active_chat_id.is_none());
+    }
+
+    #[test]
+    fn stale_refresh_rejected_by_ui_never_emits_mark_chat_seen() {
+        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        {
+            let mut s = shared.lock().unwrap();
+            s.session_gen = 5;
+            // Worker still thinks chat-a is active (StartNewChat hasn't been processed yet).
+            s.active_chat_id = Some("chat-a".to_string());
+        }
+        let detail: gm_core::chat::ChatDetailResponse = serde_json::from_value(serde_json::json!({
+            "chat": "chat-a",
+            "mode": "secretary",
+            "state": "idle",
+            "unread": true,
+            "messages": []
+        }))
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+
+        // UI already cleared active_chat_id when the user tapped New Chat.
+        let mut ui_state =
+            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        assert!(!apply_chat_detail_if_accepted(
+            &mut ui_state,
+            &shared,
+            5,
+            detail.clone(),
+            true,
+            &tx,
+        ));
+        assert!(
+            ui_state.chat.active_chat_id.is_none(),
+            "stale refresh must not hijack New Chat"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "rejected refresh must not emit MarkChatSeen"
+        );
+
+        // When UI switched to chat-b before the worker caught up, MarkChatSeen is still suppressed.
+        ui_state.chat.select_chat("chat-b");
+        assert!(!apply_chat_detail_if_accepted(
+            &mut ui_state,
+            &shared,
+            5,
+            detail.clone(),
+            true,
+            &tx,
+        ));
+        assert_eq!(ui_state.chat.active_chat_id.as_deref(), Some("chat-b"));
+        assert!(rx.try_recv().is_err());
+
+        // When UI is still viewing chat-a, detail is applied and MarkChatSeen is dispatched.
+        ui_state.chat.select_chat("chat-a");
+        assert!(apply_chat_detail_if_accepted(
+            &mut ui_state,
+            &shared,
+            5,
+            detail,
+            true,
+            &tx,
+        ));
+        match rx.try_recv().expect("accepted refresh must emit MarkChatSeen") {
+            WorkerMsg::MarkChatSeen {
+                chat_id,
+                session_gen,
+                background_refresh,
+            } => {
+                assert_eq!(chat_id, "chat-a");
+                assert_eq!(session_gen, 5);
+                assert!(background_refresh);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
     }
 }

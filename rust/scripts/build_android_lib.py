@@ -99,8 +99,33 @@ def verify_load_alignment(phdrs_text: str, min_align: int = 0x4000) -> list[int]
     return aligns
 
 
+def verify_exported_symbol(dynsyms_text: str, symbol: str) -> None:
+    """Verify `symbol` is an exact, defined, non-LOCAL exported function in `readelf --dyn-syms`."""
+    for line in dynsyms_text.splitlines():
+        parts = line.split()
+        if len(parts) < 8:
+            continue
+        sym_type, bind, vis, ndx, name = (
+            parts[3],
+            parts[4],
+            parts[5],
+            parts[6],
+            parts[7],
+        )
+        base_name = name.split("@", 1)[0]
+        if (
+            base_name == symbol
+            and ndx != "UND"
+            and bind in {"GLOBAL", "WEAK"}
+            and vis == "DEFAULT"
+            and sym_type in {"FUNC", "IFUNC"}
+        ):
+            return
+    raise ValueError(f"Symbol {symbol!r} is not exported as a defined global function")
+
+
 def verify_shared_library(so_path: Path, readelf_bin: Path) -> None:
-    """Verify ELF PT_LOAD 16 KiB alignment and exported JNI_OnLoad symbol."""
+    """Verify ELF PT_LOAD 16 KiB alignment and exact exported JNI_OnLoad symbol."""
     phdrs = subprocess.check_output(
         [str(readelf_bin), "-l", "-W", str(so_path)], text=True
     )
@@ -111,8 +136,10 @@ def verify_shared_library(so_path: Path, readelf_bin: Path) -> None:
     dynsyms = subprocess.check_output(
         [str(readelf_bin), "--dyn-syms", str(so_path)], text=True
     )
-    if "JNI_OnLoad" not in dynsyms:
-        raise SystemExit(f"ERROR: {so_path} does not export JNI_OnLoad")
+    try:
+        verify_exported_symbol(dynsyms, "JNI_OnLoad")
+    except ValueError as exc:
+        raise SystemExit(f"ERROR: {so_path}: {exc}") from exc
 
 
 def build_abi(
@@ -129,6 +156,8 @@ def build_abi(
 
     if not linker.is_file():
         raise SystemExit(f"NDK clang linker missing at {linker}")
+    if not readelf_bin.is_file():
+        raise SystemExit(f"NDK llvm-readelf missing at {readelf_bin}")
 
     rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
     if profile == "android-release":
@@ -169,12 +198,11 @@ def build_abi(
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_so = dst_dir / "libgoodmorning_android.so"
     tmp_so = dst_dir / f".{dst_so.name}.{os.getpid()}.tmp"
-    shutil.copy2(raw_so, tmp_so)
     try:
+        shutil.copy2(raw_so, tmp_so)
         if profile == "dev" and strip_bin.is_file():
             subprocess.run([str(strip_bin), "--strip-debug", str(tmp_so)], check=True)
-        if readelf_bin.is_file():
-            verify_shared_library(tmp_so, readelf_bin)
+        verify_shared_library(tmp_so, readelf_bin)
         os.replace(tmp_so, dst_so)
     except BaseException:
         tmp_so.unlink(missing_ok=True)

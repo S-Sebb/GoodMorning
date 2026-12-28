@@ -588,18 +588,20 @@ public abstract class Widgets extends AppWidgetProvider {
         PendingResult pending = goAsync();
         boolean generate = GENERATE.equals(action);
         String edition = intent.getStringExtra("edition");
-        try {
-            Sync.WORKER.execute(() -> {
-                try {
-                    if (generate) Sync.generate(app, edition);
-                    else Sync.run(app);
-                } finally {
-                    pending.finish();
+        // Hand off promptly via JobScheduler (durable, coalesced) so broadcasts never hold PendingResult
+        // behind slow network calls or silently drop Generate requests when the executor is busy.
+        Background.HANDLER.post(() -> {
+            try {
+                if (generate) {
+                    Sync.scheduleGenerate(app, edition);
+                } else {
+                    Sync.scheduleRefresh(app);
+                    Sync.inBackground(app);
                 }
-            });
-        } catch (RejectedExecutionException ignored) {
-            pending.finish();
-        }
+            } finally {
+                pending.finish();
+            }
+        });
     }
 
     /** Redraws only widgets that display tick state (Checklist first, with the tapped instance first, then Today and Week). */
@@ -752,7 +754,7 @@ public abstract class Widgets extends AppWidgetProvider {
         }
         if (kind instanceof Briefing || kind instanceof News) {
             JSONObject briefings = data.optJSONObject("briefings");
-            return briefings == null ? "" : briefings.toString();
+            return briefingSlice(briefings, kind instanceof Briefing, LocalDateTime.now());
         }
         if (kind instanceof QuickNote) {
             JSONObject secretary = data.optJSONObject("secretary");
@@ -771,6 +773,11 @@ public abstract class Widgets extends AppWidgetProvider {
         JSONObject weather = data.optJSONObject("weather");
         LocalDateTime now = LocalDateTime.now();
         return (weather == null ? "" : weather.toString()) + "|" + now.toLocalDate() + "T" + now.getHour();
+    }
+
+    static String briefingSlice(JSONObject briefings, boolean includePeriod, LocalDateTime now) {
+        return (briefings == null ? "" : briefings.toString())
+                + (includePeriod ? "|" + period(now) : "");
     }
 
     private static String portraitStamp(Context context) {

@@ -166,7 +166,7 @@ public class SyncTest {
         for (Field field : Jobs.class.getDeclaredFields()) {
             if (field.getType() == int.class) assertTrue(field.getName(), ids.add(field.getInt(null)));
         }
-        assertEquals(8, ids.size());
+        assertEquals(11, ids.size());
     }
 
     @Test
