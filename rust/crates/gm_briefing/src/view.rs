@@ -2952,13 +2952,12 @@ fn build_section_rail_items(
         .iter()
         .enumerate()
         .map(|(pos, sec)| {
-            let num = pos + 1;
             let title = localize_section_title(sec, kind, locale, true);
             let eyebrow = match (locale, kind.is_night()) {
-                (Locale::En, false) => format!("SECTION {num:02} / MORNING EDITION"),
-                (Locale::En, true) => format!("SECTION {num:02} / EVENING EDITION"),
-                (Locale::ZhCn, false) => format!("栏目 {num:02} / 早间版"),
-                (Locale::ZhCn, true) => format!("栏目 {num:02} / 晚间版"),
+                (Locale::En, false) => "MORNING EDITION",
+                (Locale::En, true) => "EVENING EDITION",
+                (Locale::ZhCn, false) => "早间版",
+                (Locale::ZhCn, true) => "晚间版",
             };
             let (desk_icon, _) = section_icon_spec(sec, theme);
             let excerpt = section_rail_excerpt(sec);
@@ -2967,6 +2966,7 @@ fn build_section_rail_items(
                     .eyebrow(eyebrow)
                     .icon(desk_icon)
                     .weight(estimate_section_height(sec, Some(state)));
+            item.number_label = String::new();
             if !excerpt.is_empty() {
                 item = item.excerpt(excerpt);
             }
@@ -3158,7 +3158,6 @@ fn render_single_section_card<S: 'static>(
     theme: &Theme,
     is_desktop: bool,
     paired: bool,
-    stretch: bool,
     wide_weather: bool,
     doc_inner_w: f32,
     reduced_motion: bool,
@@ -3170,8 +3169,6 @@ fn render_single_section_card<S: 'static>(
     let ui_locale = state.ui_locale();
     let sec_key = format!("briefing-section-{}", section.index);
     let scope = section_scope_key(section);
-    // Keep progressive streaming cards unstretched until the edition is complete (§2.4).
-    let effective_stretch = stretch && !progressive;
 
     let (header_icon, tint) = resolve_section_header_icon(section, assets, theme);
 
@@ -3234,10 +3231,7 @@ fn render_single_section_card<S: 'static>(
         on_action,
     );
 
-    let mut body_wrap = col().key("bento-body").w_full().min_w(0.0).child(body);
-    if effective_stretch {
-        body_wrap = body_wrap.grow(1.0).child(spacer());
-    }
+    let body_wrap = col().key("bento-body").w_full().min_w(0.0).child(body);
 
     let mut content = col()
         .w_full()
@@ -3246,9 +3240,6 @@ fn render_single_section_card<S: 'static>(
         .child(header_builder.build())
         .children(recap.map(|tally| tally.progress_strip(theme)))
         .child(body_wrap);
-    if effective_stretch {
-        content = content.grow(1.0);
-    }
     if let Some(note) = section_commentary_note(section) {
         let note_key = format!("sec-{scope}-note");
         content = content.child(
@@ -3262,7 +3253,6 @@ fn render_single_section_card<S: 'static>(
         .key(&sec_key)
         .padding(card_pad)
         .gap(12.0)
-        .stretch(effective_stretch)
         .build_with(content)
         .w_full();
 
@@ -3296,7 +3286,7 @@ fn render_bento_sections<S: 'static>(
         .min_w(0.0)
         .gap(gap);
 
-    let render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
+    let render_card = |section: &BriefingSection, paired: bool| {
         render_single_section_card(
             section,
             state,
@@ -3304,7 +3294,6 @@ fn render_bento_sections<S: 'static>(
             theme,
             is_desktop,
             paired,
-            stretch,
             wide_weather,
             doc_inner_w,
             reduced_motion,
@@ -3316,18 +3305,18 @@ fn render_bento_sections<S: 'static>(
 
     // Band 1: Full-width weather, celebrations, and explicit Band sections (or all sections on 1-col).
     for section in &plan.top_bands {
-        grid = grid.child(render_card(section, false, false));
+        grid = grid.child(render_card(section, false));
     }
 
     // Band 2: Paired 2-column Day Row (content-hugging cards so shorter cards avoid hollow gaps).
     if plan.paired_day_row {
         let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
         for section in &plan.day_left {
-            left_col = left_col.child(render_card(section, true, false));
+            left_col = left_col.child(render_card(section, true));
         }
         let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
         for section in &plan.day_right {
-            right_col = right_col.child(render_card(section, true, false));
+            right_col = right_col.child(render_card(section, true));
         }
         grid = grid.child(
             row()
@@ -3340,18 +3329,18 @@ fn render_bento_sections<S: 'static>(
         );
     } else {
         for section in plan.day_left.iter().chain(plan.day_right.iter()) {
-            grid = grid.child(render_card(section, false, false));
+            grid = grid.child(render_card(section, false));
         }
     }
 
     // Band 3 & 4: Stocks and News each get their own full-width band.
     for section in plan.stocks_bands.iter().chain(plan.news_bands.iter()) {
-        grid = grid.child(render_card(section, false, false));
+        grid = grid.child(render_card(section, false));
     }
 
     // Band 5: Extras (episodes/anime, deals/games, letter/letters, custom) full-width.
     for section in &plan.extras {
-        grid = grid.child(render_card(section, false, false));
+        grid = grid.child(render_card(section, false));
     }
 
     grid

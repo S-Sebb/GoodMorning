@@ -1767,7 +1767,7 @@ fn opacity_of(h: &UiTestHarness<TestHost>, key: &str) -> f32 {
 }
 
 #[test]
-fn desktop_bento_paired_columns_end_flush_in_soft_and_pixel_and_pin_commentary() {
+fn desktop_bento_paired_cards_hug_content_with_commentary_padding() {
     let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
     // Give both bottom cards of the paired day row closing commentary notes so we also verify
     // bottom pinning inside stretched cards.
@@ -2395,6 +2395,22 @@ fn weather_cards_drop_attribution_line_and_open_safe_sources() {
             h.presented(&format!("{key}-ext")).is_some(),
             "card {idx} should render subtle ↗ indicator"
         );
+        let a11y_name = h
+            .runtime()
+            .elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .and_then(|e| e.accessible_name.as_deref().or(e.label.as_deref()))
+            .map(str::to_string)
+            .unwrap_or_default();
+        assert!(
+            a11y_name.contains("20°"),
+            "card {idx} accessible name should preserve displayed value (got `{a11y_name}`)"
+        );
+        assert!(
+            a11y_name.contains("Clear"),
+            "card {idx} accessible name should preserve detail text (got `{a11y_name}`)"
+        );
         h.click_by_key(&key);
         h.settle(5);
         assert_eq!(
@@ -2452,10 +2468,13 @@ fn evening_tasks_orders_today_before_tomorrow_and_labels_both() {
         }],
     };
 
-    // Deliberately put Tomorrow FIRST in the input JSON.
+    // Deliberately scramble input order: Undated, Later, Tomorrow, Overdue, Today.
     let block = ActionsBlock {
         days: vec![
+            make_day("", "To be scheduled", "Organize bookmarks"),
+            make_day("2026-10-15", "Thursday, Oct 15", "Prep demo"),
             make_day("2026-10-11", "Tomorrow", "Pack bags"),
+            make_day("2026-10-08", "Still open from Oct 8", "Submit expense form"),
             make_day("2026-10-10", "Today", "Reply to advisor"),
         ],
     };
@@ -2472,7 +2491,7 @@ fn evening_tasks_orders_today_before_tomorrow_and_labels_both() {
         rank: 0,
         layout_hint: SectionLayoutHint::Column,
         calm: false,
-        open_count: 2,
+        open_count: 5,
         open_count_label: String::new(),
         note: String::new(),
         blocks: vec![BriefingBlock::Actions(block)],
@@ -2498,21 +2517,32 @@ fn evening_tasks_orders_today_before_tomorrow_and_labels_both() {
         );
         h.settle(20);
 
-        // Original index 0 = Tomorrow, original index 1 = Today; Today MUST render above Tomorrow.
-        let tomorrow_r = rect_of(&h, "sec-section-tasks-blk-0-day-0");
-        let today_r = rect_of(&h, "sec-section-tasks-blk-0-day-1");
+        // Original indices: 0=Undated, 1=Later, 2=Tomorrow, 3=Overdue, 4=Today.
+        // Rendered order MUST be Today -> Overdue -> Tomorrow -> Later -> Undated.
+        let today_r = rect_of(&h, "sec-section-tasks-blk-0-day-4");
+        let overdue_r = rect_of(&h, "sec-section-tasks-blk-0-day-3");
+        let tomorrow_r = rect_of(&h, "sec-section-tasks-blk-0-day-2");
+        let later_r = rect_of(&h, "sec-section-tasks-blk-0-day-1");
+        let undated_r = rect_of(&h, "sec-section-tasks-blk-0-day-0");
         assert!(
-            today_r[1] < tomorrow_r[1],
-            "{locale:?}: Today ({}) must render above Tomorrow ({})",
+            today_r[1] < overdue_r[1]
+                && overdue_r[1] < tomorrow_r[1]
+                && tomorrow_r[1] < later_r[1]
+                && later_r[1] < undated_r[1],
+            "{locale:?}: expected Today ({}) < Overdue ({}) < Tomorrow ({}) < Later ({}) < Undated ({})",
             today_r[1],
-            tomorrow_r[1]
+            overdue_r[1],
+            tomorrow_r[1],
+            later_r[1],
+            undated_r[1]
         );
         assert!(has_visible_text(&h, expected_today_pill));
         assert!(has_visible_text(&h, expected_tomorrow_pill));
-        assert!(h.presented("sec-section-tasks-blk-0-day-1-header").is_some());
-        assert!(h.presented("sec-section-tasks-blk-0-day-0-header").is_some());
-        assert!(h.presented("sec-section-tasks-blk-0-day-1-count").is_some());
-        assert!(h.presented("sec-section-tasks-blk-0-day-0-count").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-4-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-3-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-2-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-4-count").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-2-count").is_some());
     }
 }
 
@@ -2581,5 +2611,17 @@ fn desktop_bento_and_weather_have_no_numbered_section_badges() {
     assert!(
         h.presented("sec-number").is_none(),
         "numbered section badges (`01`, `02`, ...) must not be rendered"
+    );
+    let rail_number_chips: Vec<String> = h
+        .runtime()
+        .elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .filter(|k| k.starts_with("briefing-section-rail-seg-") && k.ends_with("-number"))
+        .map(str::to_string)
+        .collect();
+    assert!(
+        rail_number_chips.is_empty(),
+        "scroll rail must not render numbered chips on briefing pages (found {rail_number_chips:?})"
     );
 }

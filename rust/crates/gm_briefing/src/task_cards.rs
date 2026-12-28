@@ -171,8 +171,7 @@ fn day_banner_duplicates_section(day_label: &str, section: &BriefingSection) -> 
     if day_norm.is_empty() {
         return false;
     }
-    let is_today_day =
-        day_norm.eq_ignore_ascii_case("today") || day_norm == "今天" || day_norm == "今日";
+    let is_today_day = is_today_label(day_norm);
     let is_today_sec = section.section_type == "today"
         || section.title_base.trim().eq_ignore_ascii_case("today")
         || section.title.trim().eq_ignore_ascii_case("today")
@@ -327,18 +326,27 @@ fn next_iso_date(raw: &str) -> Option<String> {
     Some(format!("{ny:04}-{nm:02}-{nd:02}"))
 }
 
+fn is_overdue_label(label: &str) -> bool {
+    let norm = label.trim();
+    norm.len() >= 10 && norm[..10].eq_ignore_ascii_case("still open") || norm.starts_with("尚未完成")
+}
+
 fn day_priority(day: &ActionDayGroup, state_date: &str, tomorrow_date: Option<&str>) -> u8 {
     let d = day.date.trim();
     if is_today_label(&day.label) || (!state_date.is_empty() && !d.is_empty() && d == state_date) {
         0
+    } else if (!state_date.is_empty() && !d.is_empty() && d < state_date)
+        || is_overdue_label(&day.label)
+    {
+        1
     } else if is_tomorrow_label(&day.label)
         || tomorrow_date.is_some_and(|t| !d.is_empty() && d == t)
     {
-        1
-    } else if !d.is_empty() {
         2
-    } else {
+    } else if !d.is_empty() {
         3
+    } else {
+        4
     }
 }
 
@@ -524,7 +532,8 @@ fn render_action_day<S: 'static>(
         let (rail_color, header_bg, body_bg, border_color, pill_ink, semantic_pill) = match priority
         {
             0 => {
-                let accent = if is_night { theme.warm } else { theme.accent };
+                // Today uses warm amber on both Morning and Evening for strong cream contrast.
+                let accent = theme.warm;
                 let pill = is_night.then(|| {
                     match locale {
                         Locale::En => "Still open",
@@ -542,6 +551,18 @@ fn render_action_day<S: 'static>(
                 )
             }
             1 => {
+                // Overdue items stand out cleanly with a warm/warning tint below Today.
+                let accent = theme.warning;
+                (
+                    accent,
+                    theme.tint_fill(accent),
+                    theme.tint_wash(theme.surface, accent),
+                    theme.tint_line(accent),
+                    theme.tint_ink(accent),
+                    None,
+                )
+            }
+            2 => {
                 let accent = theme.weather_tiles.cool_accent;
                 let pill = is_night.then(|| {
                     match locale {

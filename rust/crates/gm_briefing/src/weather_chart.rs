@@ -799,36 +799,41 @@ fn render_pastel_weather_card<S: 'static>(
         .w_full()
         .min_w(0.0)
         .gap(if wide_grid { 3.0 } else { 4.0 });
-    if let Some(val) = &card.value {
-        let display_val = if let Some(range) = &temp_range {
+    let display_val = card.value.as_ref().map(|val| {
+        if let Some(range) = &temp_range {
             range.clone()
         } else if is_temp {
             convert_degree_copy(val, unit)
         } else {
             localize_weather_ui_token(val, locale)
-        };
+        }
+    });
+    if let Some(val_txt) = &display_val {
         // One size across all three cards keeps their headlines, copy and charts on shared lines.
         let display_sz = if wide_grid { 32.0 } else { 29.0 };
         headline_col = headline_col.child(
-            text(&display_val)
+            text(val_txt)
                 .key(format!("{key}-val"))
                 .font(theme.font_display(ui_locale, display_sz))
                 .color(theme.ink)
                 .wrap(),
         );
     }
-    if let Some(sub) = &card.sub
-        && !sub.trim().is_empty()
-    {
-        let display_sub = if temp_range.is_some() {
-            tr_or(locale, "High / low", "最高 / 最低")
-        } else {
-            format_weather_sub(&card.kind, sub, unit, locale)
-        };
+    let display_sub = card
+        .sub
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|sub| {
+            if temp_range.is_some() {
+                tr_or(locale, "High / low", "最高 / 最低")
+            } else {
+                format_weather_sub(&card.kind, sub, unit, locale)
+            }
+        });
+    if let Some(sub_txt) = &display_sub {
         let sub_font =
             TextStyle::new(if wide_grid { 15.0 } else { 14.5 }, 500.0).family(FAMILY_SANS);
-        headline_col =
-            headline_col.child(text(&display_sub).font(sub_font).color(theme.muted).wrap());
+        headline_col = headline_col.child(text(sub_txt).font(sub_font).color(theme.muted).wrap());
     }
     body = body.child(headline_col);
 
@@ -910,11 +915,23 @@ fn render_pastel_weather_card<S: 'static>(
     };
     if let Some(src) = safe_source {
         let src_name = src.name.trim();
+        let mut a11y_parts: Vec<&str> = vec![canonical_label.as_str()];
+        if let Some(v) = display_val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            a11y_parts.push(v);
+        }
+        if let Some(s) = display_sub.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            a11y_parts.push(s);
+        }
+        let detail_trimmed = card.detail.trim();
+        if !detail_trimmed.is_empty() {
+            a11y_parts.push(detail_trimmed);
+        }
+        let summary = a11y_parts.join(", ");
         let a11y_label = if !src_name.is_empty() {
-            format!("{canonical_label} ({src_name})")
+            format!("{summary} ({src_name})")
         } else {
             format!(
-                "{canonical_label} — {}",
+                "{summary} — {}",
                 tr_or(locale, "Open source", "打开来源")
             )
         };
