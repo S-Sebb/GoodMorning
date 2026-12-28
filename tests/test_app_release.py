@@ -109,6 +109,33 @@ class AppReleaseTests(unittest.TestCase):
         with patch.object(app_release, "latest", dict):
             self.assertIsNone(app_release.apk())
 
+    def test_download_allows_native_apks_and_rejects_oversized_payloads(self):
+        self.assertGreaterEqual(app_release.APK_LIMIT, 64 << 20)
+
+        class _FakeResponse:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def read(self, size=-1):
+                return self._payload if size < 0 else self._payload[:size]
+
+        class _FakeOpener:
+            def open(self, *_args, **_kwargs):
+                return _FakeResponse(b"PK" + b"0" * 16)
+
+        with (
+            patch.object(app_release, "APK_LIMIT", 8),
+            patch.object(app_release, "build_opener", return_value=_FakeOpener()),
+        ):
+            with self.assertRaisesRegex(ValueError, "Not an APK"):
+                app_release.download("https://github.com/x/too-big.apk")
+
 
 if __name__ == "__main__":
     unittest.main()
