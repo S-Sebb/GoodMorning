@@ -67,6 +67,8 @@ pub struct CheckinState {
     #[serde(default)]
     pub fields: Vec<QuestionField>,
     #[serde(default)]
+    pub already_done: Vec<String>,
+    #[serde(default)]
     pub recovery: Option<String>,
     #[serde(default)]
     pub recovery_action: Option<String>,

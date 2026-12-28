@@ -534,9 +534,9 @@ pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool 
     }
 
     // 2. Auto-load chats when Quick Chat drawer opens for the first time, and note smooth close
-    // across both Quick Chat and the Briefing Sections picker drawer.
+    // across Quick Chat, the Briefing Sections picker drawer and the evening check-in.
     let qc_open = state.is_quick_chat_open();
-    let sp_open = state.is_section_picker_open();
+    let sp_open = state.is_section_picker_open() || state.is_checkin_modal_visible();
     let (opened_qc, closed_qc, closed_sp) = with_host(|h| {
         let opened = qc_open && !h.quick_chat_was_open;
         let closed_q = !qc_open && h.quick_chat_was_open;
@@ -939,7 +939,8 @@ fn spawn_sync_custom_avatar_images(state: &mut GoodMorningAppState) {
     let same_profile_url = state.settings.custom_avatar_urls.2 == profile_url;
 
     let need_day = want_day && !(same_day_url && state.settings.custom_avatar_day.is_some());
-    let need_night = want_night && !(same_night_url && state.settings.custom_avatar_night.is_some());
+    let need_night =
+        want_night && !(same_night_url && state.settings.custom_avatar_night.is_some());
     let need_profile =
         want_profile && !(same_profile_url && state.settings.custom_avatar_profile.is_some());
 
@@ -1178,7 +1179,8 @@ fn execute_command_inner(
                 .bootstrap
                 .as_ref()
                 .and_then(|b| b.gateway.push.public_key.clone());
-            let (csrf, session_gen) = with_host(|h| (h.csrf.clone().unwrap_or_default(), h.session_gen));
+            let (csrf, session_gen) =
+                with_host(|h| (h.csrf.clone().unwrap_or_default(), h.session_gen));
             let hosted = state.is_hosted();
             spawn_local(async move {
                 match browser::toggle_push_notifications(enable, public_key.as_deref(), &csrf).await
@@ -2775,13 +2777,16 @@ fn spawn_reply_job_form(
                         EditionKind::Gm => &mut state.morning,
                         EditionKind::Gn => &mut state.evening,
                     };
-                    if is_checkin {
-                        target.on_checkin_succeeded();
+                    let accepted = if is_checkin {
+                        target.on_checkin_succeeded(&request_id)
                     } else {
                         target.on_job_form_succeeded(&request_id);
+                        true
+                    };
+                    if accepted {
+                        start_preview_polling(job_id, kind, date, -1);
                     }
-                    start_preview_polling(job_id, kind, date, -1);
-                    true
+                    accepted
                 });
             }
             Err(err) => {
@@ -2795,7 +2800,7 @@ fn spawn_reply_job_form(
                         EditionKind::Gn => &mut state.evening,
                     };
                     if is_checkin {
-                        target.on_checkin_failed(err.to_string());
+                        target.on_checkin_failed(&request_id, err.to_string());
                     } else {
                         target.on_job_form_failed(&request_id, err.to_string());
                     }

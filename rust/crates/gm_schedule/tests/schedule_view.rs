@@ -1027,3 +1027,72 @@ fn phone_week_strip_reports_unavailable_instead_of_plans_on_calendar_error() {
         );
     }
 }
+
+#[test]
+fn week_sheet_columns_are_equal_and_end_level_even_on_a_sparse_week() {
+    for style in [StyleKind::Soft, StyleKind::Pixel] {
+        for sparse in [false, true] {
+            let mut week = parse_week_fixture();
+            if sparse {
+                for day in week.days.iter_mut().filter(|d| !d.is_today) {
+                    day.events.clear();
+                    day.tasks.clear();
+                }
+            }
+            let rects_at = |size: (f32, f32)| -> Vec<[f32; 4]> {
+                let state = ScheduleViewState::new(
+                    Some(week.clone()),
+                    Locale::En,
+                    Appearance::new(style, DayScheme::Warm, NightScheme::Starry),
+                );
+                let h = make_harness(state, size, false, true);
+                week.days
+                    .iter()
+                    .map(|d| h.presented(&format!("week-day-{}", d.date)).unwrap().0)
+                    .collect()
+            };
+            let same = |a: f32, b: f32| (a - b).abs() <= 0.5;
+
+            let days = rects_at((1280.0, 900.0));
+            for day in &days {
+                assert!(
+                    same(day[1], days[0][1])
+                        && same(day[2], days[0][2])
+                        && same(day[3], days[0][3]),
+                    "desktop days must share top, width and height ({style:?}): {days:?}"
+                );
+            }
+
+            let days = rects_at((840.0, 1100.0));
+            for pair in days.chunks(2) {
+                assert!(
+                    same(pair[0][2], days[0][2]),
+                    "tablet days must share a width ({style:?}): {days:?}"
+                );
+                if let [left, right] = pair {
+                    assert!(
+                        same(left[1], right[1])
+                            && same(left[2], right[2])
+                            && same(left[3], right[3]),
+                        "tablet pairs must end level ({style:?}): {days:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn phone_week_jump_button_says_this_week() {
+    let state = ScheduleViewState::new(
+        Some(parse_week_fixture()),
+        Locale::En,
+        Appearance::default(),
+    );
+    let harness = make_harness(state, (390.0, 844.0), false, true);
+    assert!(
+        harness
+            .find_by_role_and_name(Role::Button, "This week")
+            .is_some()
+    );
+}

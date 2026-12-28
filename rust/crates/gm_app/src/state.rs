@@ -1461,6 +1461,37 @@ impl GoodMorningAppState {
         }
     }
 
+    /// The Morning or Evening page on screen, if that is the current route.
+    fn routed_briefing(&self) -> Option<&BriefingViewState> {
+        match self.route {
+            AppRoute::Morning => Some(&self.morning),
+            AppRoute::Evening => Some(&self.evening),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the evening check-in pop-up is on screen. Drawers, Quick Chat and blocking
+    /// overlays take its place while they are open; it returns once they close.
+    pub fn is_checkin_modal_visible(&self) -> bool {
+        self.overlay == ActiveOverlay::None
+            && !self.phone_more_open
+            && !self.desktop_more_open
+            && !self.has_blocking_overlay()
+            && !self.is_quick_chat_open()
+            && self
+                .routed_briefing()
+                .is_some_and(|b| b.is_checkin_modal_visible() && !b.section_picker_open)
+    }
+
+    /// Closes the evening check-in pop-up on the current page, keeping its answers.
+    pub fn close_checkin_modal(&mut self) {
+        match self.route {
+            AppRoute::Morning => self.morning.close_checkin_modal(),
+            AppRoute::Evening => self.evening.close_checkin_modal(),
+            _ => {}
+        }
+    }
+
     /// Pushes a typed [`AppCommand`] onto the outbound host queue.
     pub fn push_command(&mut self, cmd: AppCommand) {
         self.pending_commands.push(cmd);
@@ -2156,6 +2187,7 @@ impl GoodMorningAppState {
             || self.phone_more_open
             || self.desktop_more_open
             || self.has_blocking_overlay()
+            || self.is_checkin_modal_visible()
         {
             return false;
         }

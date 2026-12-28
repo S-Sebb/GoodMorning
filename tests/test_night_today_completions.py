@@ -221,6 +221,20 @@ class NightTodayCompletionChannelTests(unittest.TestCase):
         job = self.make_gn_job("1" * 32)
         context = initialize(self.root, job)
         self.assertTrue(context["awaiting"])
+        self.assertEqual(len(context["form"]["already_done"]), 8)
+        self.assertEqual(
+            set(context["form"]["already_done"]),
+            {
+                "Reply to reviewer",
+                "Submit expense form",
+                "Stretch 10 minutes",
+                "Buy groceries",
+                "Renew library book",
+                "Go gym",
+                "Water plants",
+                "Evening walk",
+            },
+        )
         answered = answer(
             self.root,
             job,
@@ -361,6 +375,13 @@ class NightTodayCompletionChannelTests(unittest.TestCase):
         context = initialize(self.root, job)
         # No "completed" field since everything is already ticked
         self.assertEqual([f["key"] for f in context["form"]["fields"]], ["details"])
+        self.assertEqual(
+            set(context["form"]["already_done"]), {"Finish slides", "Morning run"}
+        )
+        self.assertEqual(
+            context["form"]["fields"][0]["description"],
+            "Everything planned for today is already ticked off. Add any extra notes or progress if you’d like.",
+        )
         answered = answer(self.root, job, {"details": "No updates today"})
         self.assertEqual(
             set(answered["feedback"]["completed"]), {"Finish slides", "Morning run"}
@@ -1149,6 +1170,63 @@ class NightTodayCompletionChannelTests(unittest.TestCase):
                 "sections": [section],
             }
         )
+
+    def test_legacy_daily_markdown_keeps_pre_ticked_items_on_save_without_duplication(
+        self,
+    ):
+        for mark_remaining_done in (False, True):
+            with self.subTest(mark_remaining_done=mark_remaining_done):
+                with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as tmp:
+                    root = Path(tmp)
+                    complete_profile(root)
+                    (root / "daily").mkdir()
+                    daily_path = root / "daily" / f"{self.DAY}.md"
+                    daily_path.write_text(
+                        f"# {self.DAY}\n\n## must-do\n- [x] Morning stretch\n- [ ] Write summary\n",
+                        encoding="utf-8",
+                    )
+                    job = {
+                        "id": ("b" if mark_remaining_done else "c") * 32,
+                        "date": self.DAY,
+                        "kind": "gn",
+                        "state": "preflight",
+                        "created": self.NOW_DT.timestamp(),
+                        "language": "en",
+                    }
+                    context = initialize(root, job)
+                    self.assertNotIn("feedback_tasks", context)
+                    self.assertEqual(
+                        context["form"]["already_done"], ["Morning stretch"]
+                    )
+                    remaining = [
+                        opt["value"]
+                        for f in context["form"]["fields"]
+                        if f["key"] == "completed"
+                        for opt in f["options"]
+                        if opt["value"] != "none"
+                    ]
+                    self.assertEqual(len(remaining), 1)
+                    answered = answer(
+                        root,
+                        job,
+                        {
+                            "completed": remaining if mark_remaining_done else ["none"],
+                            "details": "No other updates",
+                        },
+                    )
+                    expected = (
+                        ["Write summary", "Morning stretch"]
+                        if mark_remaining_done
+                        else ["Morning stretch"]
+                    )
+                    self.assertEqual(answered["feedback"]["completed"], expected)
+                    daily_md = daily_path.read_text(encoding="utf-8")
+                    self.assertEqual(
+                        daily_md.count("Completed earlier today: Morning stretch"), 1
+                    )
+                    self.assertNotIn("No listed tasks were fully completed.", daily_md)
+                    if mark_remaining_done:
+                        self.assertEqual(daily_md.count("Completed: Write summary"), 1)
 
 
 if __name__ == "__main__":

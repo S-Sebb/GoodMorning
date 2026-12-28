@@ -2191,18 +2191,12 @@ fn dispatch_briefing_action(
             };
             match block_on_immediate(client.reply_job_form(&job_id, &request_id, &req)) {
                 Ok(_) => {
-                    handle.update_if(|s, _| {
-                        s.evening.on_checkin_succeeded();
-                        true
-                    });
+                    handle.update_if(move |s, _| s.evening.on_checkin_succeeded(&request_id));
                 }
                 Err(err) => {
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
-                    handle.update_if(move |s, _| {
-                        s.evening.on_checkin_failed(msg);
-                        true
-                    });
+                    handle.update_if(move |s, _| s.evening.on_checkin_failed(&request_id, msg));
                 }
             }
         }

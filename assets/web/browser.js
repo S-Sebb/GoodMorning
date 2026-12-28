@@ -772,6 +772,7 @@ function nightCheckin(info) {
   const due = field('completed'), early = field('completed_longterm'), details = field('details');
   const dueItems = due ? due.options.filter(option => option.value !== 'none') : [];
   const tidyItems = info.fields.filter(item => item.tidy);
+  const alreadyDone = Array.isArray(info.already_done) ? info.already_done : [];
   const steps = [dueItems.length && 'due', early && 'early', tidyItems.length && 'tidy', 'details'].filter(Boolean);
   // Custom schedules on a rest day join the optional list, which then covers more than early finishes.
   const extras = early?.options.some(option => option.rest);
@@ -779,9 +780,10 @@ function nightCheckin(info) {
     const saved = savedCheckin(checkinScope + info.id);
     const base = saved || {};
     const text = typeof base.text === 'string' ? base.text : (saved ? '' : carriedCheckinText(info.id));
-    checkinStates.set(info.id, { step: base.step || 0, index: base.index || 0, verdicts: base.verdicts || {}, early: new Set(base.early), tidy: base.tidy || {}, text });
+    checkinStates.set(info.id, { step: base.step || 0, index: base.index || 0, verdicts: base.verdicts || {}, early: new Set(base.early), openEarly: new Set(), tidy: base.tidy || {}, text });
   }
   const state = checkinStates.get(info.id);
+  if (!state.openEarly) state.openEarly = new Set();
   const remember = () => storeCheckin(info.id, state);
 
   const launcher = make('section', '', 'agent-form checkin-launcher');
@@ -845,8 +847,17 @@ function nightCheckin(info) {
     const { done, notDone, earlyDone, tidyDone } = wins();
     if (step === 'due') {
       const option = dueItems[state.index];
-      body.push(make('p', dueItems.length === 1 ? t('One thing was planned for today. Did you get it done?')
-        : t('{count} things were planned for today. Did you get each one done?', { count: dueItems.length }), 'checkin-lead'));
+      const leadText = alreadyDone.length
+        ? (dueItems.length === 1
+          ? t('One thing left to check for today. Did you get it done?')
+          : t('{count} things left to check for today. Did you get each one done?', { count: dueItems.length }))
+        : (dueItems.length === 1
+          ? t('One thing was planned for today. Did you get it done?')
+          : t('{count} things were planned for today. Did you get each one done?', { count: dueItems.length }));
+      body.push(make('p', leadText, 'checkin-lead'));
+      if (alreadyDone.length) {
+        body.push(make('p', '✓ ' + t('{count} already done today', { count: alreadyDone.length }), 'checkin-already-done'));
+      }
       const card = make('div', '', 'checkin-card');
       card.append(make('p', t('{index} of {total}', { index: state.index + 1, total: dueItems.length }), 'checkin-eyebrow'), make('h3', option.label));
       if (option.description) card.append(make('p', option.description, 'checkin-meta'));
@@ -868,24 +879,57 @@ function nightCheckin(info) {
       setTimeout(() => dialog.querySelector('.checkin-verdict .checkin-primary')?.focus(), 0);
     } else if (step === 'early') {
       body.push(make('h3', extras ? t('Anything extra today?') : t('Anything finished early?'), 'checkin-title'),
-        make('p', extras ? t('Nothing here was needed today. Tick only what you did anyway. Everything else stays as it is.')
-          : t('None of these are due yet. Tick only what is completely done. Everything else simply stays open.'), 'checkin-lead'));
-      const board = make('div', '', 'checkin-board');
-      const groups = new Map();
+        make('p', extras ? t('Tap a group if you did something extra—otherwise skip.')
+          : t('Tap a group if you got ahead—otherwise skip straight past.'), 'checkin-lead'));
+      const board = make('div', '', 'checkin-early-list');
+      const grouped = new Map();
       for (const option of early.options) {
         const name = option.group || t('Other tasks');
-        if (!groups.has(name)) { const group = make('section', '', 'checkin-group'); group.append(make('h4', name)); groups.set(name, group); board.append(group); }
-        const item = make('label', '', 'checkin-item');
-        const box = make('input'); box.type = 'checkbox'; box.checked = state.early.has(option.value);
-        box.addEventListener('change', () => { box.checked ? state.early.add(option.value) : state.early.delete(option.value); remember(); count.textContent = earlyCount(); });
-        const text = make('span', option.label); if (option.description) text.append(make('small', option.description));
-        item.append(box, text); groups.get(name).append(item);
+        if (!grouped.has(name)) grouped.set(name, []);
+        grouped.get(name).push(option);
       }
-      const earlyCount = () => extras
-        ? (state.early.size ? t('{count} extra today', { count: state.early.size }) : t('Nothing extra today. That’s fine.'))
-        : (state.early.size ? t('{count} finished early', { count: state.early.size }) : t('Nothing finished early. That’s fine.'));
+      const earlyCount = () => !state.early.size ? ''
+        : extras ? t('{count} extra today', { count: state.early.size })
+          : t('{count} finished early', { count: state.early.size });
       const count = make('span', earlyCount(), 'checkin-count');
-      body.push(board, footer(back(), count, button(t('Next'), () => { state.step++; render(); }, true)));
+      const nextBtn = button(state.early.size ? t('Next') : t('Skip'), () => { state.step++; render(); }, true);
+      for (const [name, options] of grouped) {
+        const group = make('details', '', 'checkin-group checkin-early-group');
+        group.open = state.openEarly.has(name);
+        const summary = make('summary');
+        const label = make('span', name, 'checkin-group-title');
+        const badge = make('span', '', 'checkin-group-count');
+        const updateBadge = () => {
+          const picked = options.filter(option => state.early.has(option.value)).length;
+          group.classList.toggle('has-picked', picked > 0);
+          badge.classList.toggle('is-picked', picked > 0);
+          badge.textContent = picked > 0
+            ? '✓ ' + t('{done} of {total} done', { done: picked, total: options.length })
+            : String(options.length);
+        };
+        updateBadge();
+        summary.append(label, badge);
+        const itemsWrap = make('div', '', 'checkin-early-items');
+        for (const option of options) {
+          const item = make('label', '', 'checkin-item');
+          const box = make('input'); box.type = 'checkbox'; box.checked = state.early.has(option.value);
+          box.addEventListener('change', () => {
+            box.checked ? state.early.add(option.value) : state.early.delete(option.value);
+            remember();
+            updateBadge();
+            count.textContent = earlyCount();
+            nextBtn.textContent = state.early.size ? t('Next') : t('Skip');
+          });
+          const text = make('span', option.label); if (option.description) text.append(make('small', option.description));
+          item.append(box, text); itemsWrap.append(item);
+        }
+        group.addEventListener('toggle', () => {
+          group.open ? state.openEarly.add(name) : state.openEarly.delete(name);
+        });
+        group.append(summary, itemsWrap);
+        board.append(group);
+      }
+      body.push(board, footer(back(), count, nextBtn));
     } else if (step === 'tidy') {
       body.push(make('h3', t('A quick tidy-up (optional)'), 'checkin-title'),
         make('p', t('These have been open a while. Choose what to do with each, or skip—nothing changes unless you pick.'), 'checkin-lead'));
@@ -911,11 +955,12 @@ function nightCheckin(info) {
       text.setAttribute('aria-label', details.title);
       text.addEventListener('input', () => { state.text = text.value; remember(); });
       body.push(text);
-      const total = done.length + earlyDone.length + tidyDone.length;
-      if (steps.length > 1) {
+      const total = alreadyDone.length + done.length + earlyDone.length + tidyDone.length;
+      if (steps.length > 1 || alreadyDone.length > 0) {
         const summary = make('div', '', 'checkin-summary');
         summary.append(make('p', total ? t('{count} done today', { count: total }) : t('A quiet day. Thanks for checking in.'), 'checkin-total'));
         const list = make('ul');
+        for (const title of alreadyDone) list.append(make('li', '✓ ' + title + ' · ' + t('ticked earlier'), 'is-done'));
         for (const option of done) list.append(make('li', '✓ ' + option.label, 'is-done'));
         for (const option of earlyDone) list.append(make('li', '★ ' + option.label, 'is-early'));
         for (const item of tidyDone) list.append(make('li', '✓ ' + item.title, 'is-done'));

@@ -58,6 +58,18 @@ def _completed_for_day(runtime, day):
         inbox.close()
 
 
+def _legacy_done_pairs(context, *, exclude_ids=()):
+    """Checked tasks from a legacy daily Markdown record when no SQLite task store exists."""
+    if "feedback_tasks" in context:
+        return []
+    excluded = set(exclude_ids)
+    return [
+        ("", task["text"])
+        for task in (context.get("daily") or {}).get("tasks") or ()
+        if task.get("done") and task.get("id") not in excluded
+    ]
+
+
 def has_committed_feedback(runtime, job, context, *, daily_text=None, daily_sha=None):
     """True when a prior answer() attempt already amended daily/<date>.md or wrote a store receipt."""
     runtime = Path(runtime)
@@ -229,6 +241,17 @@ def initialize(runtime, job, previous=None):
     context.update(missed=[], missed_total=0, past_missing_choice="continue_today")
     if previous and previous.get("feedback", {}).get("saved") is True:
         context["feedback"] = dict(previous["feedback"])
+    reported_pairs = (
+        _completed_for_day(runtime, job["date"]) if job["kind"] == "gn" else []
+    )
+    already_done = [
+        title
+        for _, title in (
+            reported_pairs
+            if reported_pairs or "feedback_tasks" in context
+            else _legacy_done_pairs(context)
+        )
+    ]
     if job["kind"] == "gn" and not context.get("feedback"):
         # A stale task is asked about once, in the tidy-up, whose "I already did it" also completes it.
         tidied = {t["id"] for t in context.get("tidy", [])}
@@ -439,12 +462,15 @@ def initialize(runtime, job, previous=None):
                             "label": "Nothing extra to add today.",
                         }
                     ],
-                    "description": "There aren’t any saved tasks to tick off for this review. You can still share what you worked on or any progress you made.",
+                    "description": (
+                        "Everything planned for today is already ticked off. Add any extra notes or progress if you’d like."
+                        if already_done
+                        else "There aren’t any saved tasks to tick off for this review. You can still share what you worked on or any progress you made."
+                    ),
                 }
             )
     context["awaiting"] = bool(fields)
     if job["kind"] == "gn" and not context["awaiting"]:
-        reported_pairs = _completed_for_day(runtime, job["date"])
         if context.get("feedback"):
             existing_titles = list(context["feedback"].get("completed") or [])
             existing_ids = list((previous or {}).get("feedback_completed_ids") or [])
@@ -540,7 +566,14 @@ def initialize(runtime, job, previous=None):
                 lang=selected,
             ),
             "fields": fields,
-            **({"checkin": True} if job["kind"] == "gn" else {}),
+            **(
+                {
+                    "checkin": True,
+                    **({"already_done": already_done} if already_done else {}),
+                }
+                if job["kind"] == "gn"
+                else {}
+            ),
         }
         if fields
         else None
@@ -774,11 +807,12 @@ def answer(runtime, job, value):
         ]
         finished = [title for _, title in finished_pairs]
         finished_ids = {tid for tid, _ in finished_pairs if tid}
-        earlier_completed = [
-            (tid, title)
-            for tid, title in _completed_for_day(runtime, job["date"])
-            if tid not in finished_ids
-        ]
+        reported_pairs = _completed_for_day(runtime, job["date"])
+        earlier_completed = (
+            [(tid, title) for tid, title in reported_pairs if tid not in finished_ids]
+            if reported_pairs or "feedback_tasks" in context
+            else _legacy_done_pairs(context, exclude_ids=complete)
+        )
         feedback = ["Completed: " + title for title in finished] + [
             "Completed earlier today: " + title for _, title in earlier_completed
         ]

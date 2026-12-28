@@ -15,7 +15,8 @@
 //! - Global HTTP 503 Maintenance and HTTP 401/403 Auth overlays, plus a cozy desk-secretary
 //!   Initialize welcome screen.
 
-use gm_briefing::briefing_view_with_chrome;
+use gm_briefing::checkin::render_checkin_modal;
+use gm_briefing::{BriefingAction, BriefingViewState, briefing_view_with_chrome};
 use gm_chat::{
     FullChatView, QuickChatView, quick_chat_dot_color, quick_chat_drawer, quick_chat_label,
     quick_chat_launcher,
@@ -171,6 +172,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
                     || phone_more_active
                     || desktop_more_active
                     || state.has_blocking_overlay()
+                    || state.is_checkin_modal_visible()
                     || state.is_overlay_closing(),
             )
             .avatar_ready(state.is_desk_avatar_ready(theme.is_night))
@@ -209,6 +211,25 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
                 |s: &mut GoodMorningAppState, act| s.handle_chat_action(act),
             ));
         }
+    }
+
+    // Evening check-in pop-up, above the header so its backdrop dims the whole window.
+    if state.is_checkin_modal_visible() {
+        let (briefing, lens): (_, fn(&mut GoodMorningAppState) -> &mut BriefingViewState) =
+            if state.route == AppRoute::Morning {
+                (&state.morning, |s| &mut s.morning)
+            } else {
+                (&state.evening, |s| &mut s.evening)
+            };
+        root = root.children(render_checkin_modal(
+            briefing,
+            assets,
+            &theme,
+            viewport.0,
+            reduced_motion,
+            lens,
+            |s: &mut GoodMorningAppState, act: BriefingAction| s.handle_briefing_action(act),
+        ));
     }
 
     // 4. Active Modal DrawerSheet (`Settings`, `Activity`, `Location`, `PatchNotes`, Phone/Desktop `More`)
@@ -336,6 +357,7 @@ fn render_active_route(
         || phone_more_active
         || desktop_more_active
         || state.has_blocking_overlay()
+        || state.is_checkin_modal_visible()
         || state.is_overlay_closing();
     let show_floating_controls = !overlay_covering;
 

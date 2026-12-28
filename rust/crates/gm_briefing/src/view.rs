@@ -39,7 +39,9 @@ use rune::{
 };
 
 use crate::blocks::{render_section_blocks_inner, section_commentary_note};
-use crate::checkin::{render_checkin_card, render_job_form_card, render_permission_card};
+use crate::checkin::{
+    render_checkin_launcher, render_checkin_modal, render_job_form_card, render_permission_card,
+};
 use crate::state::{
     BriefingAction, BriefingSource, BriefingViewState, section_scope_key, tr, tr_args, tr_or,
 };
@@ -505,6 +507,9 @@ pub fn briefing_view_with_chrome<S: 'static>(
     let show_rail = is_desktop && ordered_sections.len() >= 2;
     let is_offline = state.is_offline();
     let picker_open = !is_desktop && state.section_picker_open && show_section_picker;
+    // Inside `gm_app` the app draws the check-in pop-up itself, above its header.
+    let checkin_open = state.render_backdrop && !picker_open && state.is_checkin_modal_visible();
+    let show_floating_controls = show_floating_controls && !checkin_open;
 
     // Build and sync rail items for BOTH desktop and phone whenever `>= 2` sections exist so phone
     // anchor pills, mobile section drawer, and `section_rail.jump_to` track active sections live
@@ -713,12 +718,14 @@ pub fn briefing_view_with_chrome<S: 'static>(
         _ => {}
     }
 
-    // 6. Active Evening Check-in Form (when online & active)
+    // 6. Evening check-in: a card on the page that opens the pop-up.
     if let Some(checkin) = state.active_checkin() {
-        // A comfortable reading width keeps each task title beside its answer buttons.
         doc = doc.child(
-            col().w_full().min_w(0.0).items_center().child(
-                render_checkin_card(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .child(render_checkin_launcher(
                     checkin,
                     state,
                     assets,
@@ -727,9 +734,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
                     reduced_motion,
                     lens.clone(),
                     on_action.clone(),
-                )
-                .max_w(800.0),
-            ),
+                )),
         );
     }
 
@@ -1211,6 +1216,18 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 .transition(rune::Transition::none())
                 .child(qc_widget),
         );
+    }
+
+    if checkin_open {
+        root = root.children(render_checkin_modal(
+            state,
+            assets,
+            &theme,
+            vw,
+            reduced_motion,
+            lens.clone(),
+            on_action.clone(),
+        ));
     }
 
     // Mobile-only Section Picker DrawerSheet (`modal(true, ...)` + `drawer_rise` + `Escape` dismiss!)

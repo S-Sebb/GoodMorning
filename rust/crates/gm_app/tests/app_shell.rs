@@ -2048,3 +2048,55 @@ fn wave_2c_masthead_height_nav_alignment_and_zero_phantom_scrollbars() {
         );
     }
 }
+
+#[test]
+fn evening_checkin_pop_up_covers_the_whole_window_and_yields_to_other_overlays() {
+    for size in [(1280.0, 900.0), (390.0, 844.0)] {
+        let mut h = make_harness(size);
+        h.update(|s, _| {
+            let mut evening: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
+            evening.checkin = Some(
+                serde_json::from_value(serde_json::json!({
+                    "active": true,
+                    "job_id": "job_1",
+                    "form_id": "preflight_0123456789abcdef0123456789abcdef",
+                    "title": "Evening check-in",
+                    "fields": [
+                        { "key": "completed", "type": "multiselect", "options": [
+                            { "value": "t1", "label": "Draft the methods" }
+                        ] },
+                        { "key": "details", "title": "Anything else?", "type": "string" }
+                    ]
+                }))
+                .unwrap(),
+            );
+            s.apply_edition(evening);
+            s.navigate(AppRoute::Morning);
+        });
+        h.step_frames(3);
+        assert!(
+            h.presented("checkin-modal").is_none(),
+            "stays on its own page"
+        );
+
+        h.update(|s, _| s.navigate(AppRoute::Evening));
+        h.step_frames(3);
+        assert!(h.presented("checkin-modal").is_some());
+        let backdrop = h.presented("checkin-modal-scrim").expect("backdrop").0;
+        assert_eq!(backdrop, [0.0, 0.0, size.0, size.1]);
+
+        // Another overlay takes its place instead of stacking, then it comes back.
+        h.update(|s, _| s.open_settings());
+        h.step_frames(3);
+        assert!(h.presented("checkin-modal").is_none());
+        h.press_key(Key::Escape);
+        h.step_frames(3);
+        assert!(h.presented("checkin-modal").is_some());
+
+        h.press_key(Key::Escape);
+        h.step_frames(3);
+        assert!(h.presented("checkin-modal").is_none());
+        assert!(h.presented("checkin-open-modal").is_some());
+        assert_eq!(h.state().route, AppRoute::Evening);
+    }
+}

@@ -713,6 +713,24 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertTrue(
             any(f["key"] == "completed" for f in preview["checkin"]["fields"])
         )
+        self.assertEqual(preview["checkin"]["already_done"], [])
+        from goodmorning.web.ui_json import extract_checkin
+
+        extracted = extract_checkin(
+            job_id,
+            {
+                "forms": [
+                    {
+                        "id": form_id,
+                        "checkin": True,
+                        "title": "Evening check-in",
+                        "fields": [],
+                        "already_done": ["Morning run", "Water plants"],
+                    }
+                ]
+            },
+        )
+        self.assertEqual(extracted["already_done"], ["Morning run", "Water plants"])
 
         # Write a synthetic preview checkpoint and test both legacy HTML & new JSON preview modes
         checkpoint = {

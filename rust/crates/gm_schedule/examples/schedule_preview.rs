@@ -1,7 +1,7 @@
 //! GoodMorning Schedule 2× HiDPI cute visual preview generator (`gm_schedule`).
 //!
-//! Renders 4 crisp 2× HiDPI showcase PNGs covering Week unified cream sheet & Day editorial views,
-//! Soft & Pixel themes, EN & `zh-CN` localization, desktop & phone viewports, cute `DeskIcon` /
+//! Renders 5 crisp 2× HiDPI showcase PNGs covering Week unified cream sheet & Day editorial views,
+//! Soft & Pixel themes, EN & `zh-CN` localization, desktop, tablet & phone viewports, cute `DeskIcon` /
 //! `TodoIcon` artwork, `TaskCheckMarker` rings (`○` / `◐` / `✓`), floating portrait
 //! `QuickChatPill`, and active Undo toasts:
 //!
@@ -9,6 +9,7 @@
 //! 2. `schedule-cute-day-pixel-picnic-zh.png` (`1280×900`, Day view + Undo toast, Pixel Picnic Day, `zh-CN`)
 //! 3. `schedule-cute-phone-starry-en.png` (`390×844`, Day view, Soft Starry Night Phone, EN)
 //! 4. `schedule-cute-phone-pixel-night-en.png` (`390×844`, Day view + Undo toast, Pixel Grass Block Night Phone, EN)
+//! 5. `schedule-cute-week-tablet-warm-en.png` (`820×1180`, Week view, Soft Warm Day, EN)
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_schedule \
@@ -605,6 +606,13 @@ fn main() {
         &out_dir,
         "schedule-cute-week-soft-warm-en.png",
         (1280.0, 950.0),
+        false,
+        build_cute_week_soft_warm_en(),
+    );
+    render_preview(
+        &out_dir,
+        "schedule-cute-week-tablet-warm-en.png",
+        (820.0, 1180.0),
         false,
         build_cute_week_soft_warm_en(),
     );
