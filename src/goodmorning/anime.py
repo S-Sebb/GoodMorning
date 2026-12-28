@@ -452,11 +452,19 @@ def episodes(runtime, today, zone_name, language, cache=None, now=None):
     else:
         subjects = bangumi_watching(chosen["account"]) if chosen["account"] else []
         known = {subject["id"] for subject in subjects}
-        subjects += [
-            bangumi_subject(identifier, cache)
-            for identifier in chosen["titles"]
-            if identifier not in known
-        ]
+        remaining = max(0, MAX_TITLES - len(subjects))
+        extra_ids = [
+            identifier for identifier in chosen["titles"] if identifier not in known
+        ][:remaining]
+        if len(extra_ids) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(extra_ids))) as pool:
+                subjects += list(
+                    pool.map(
+                        lambda identifier: bangumi_subject(identifier, cache), extra_ids
+                    )
+                )
+        elif extra_ids:
+            subjects.append(bangumi_subject(extra_ids[0], cache))
         subjects = subjects[:MAX_TITLES]
         ids = [subject["id"] for subject in subjects]
         # Broadcast days include the previous briefing's own day; drop what that briefing already listed.

@@ -1116,6 +1116,237 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].subject, "Padded component")
 
+    def test_recurring_utc_duration_across_dst_and_duplicate_non_recurring_uids(self):
+        # Master starts on UK fall-back night 2026-10-25 00:30 BST (+01:00) to 02:30 GMT (+00:00) = 3h real UTC duration.
+        feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:overnight-dst",
+                "SUMMARY:Overnight shift",
+                "DTSTART;TZID=Europe/London:20261025T003000",
+                "DTEND;TZID=Europe/London:20261025T023000",
+                "RRULE:FREQ=WEEKLY;COUNT=2",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-uid",
+                "SEQUENCE:2",
+                "SUMMARY:Higher sequence wins",
+                "DTSTART:20261026T100000Z",
+                "DTEND:20261026T110000Z",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-uid",
+                "SEQUENCE:1",
+                "SUMMARY:Stale lower sequence",
+                "DTSTART:20261026T120000Z",
+                "DTEND:20261026T130000Z",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-tie",
+                "SUMMARY:First tie",
+                "DTSTART:20261027T100000Z",
+                "DTEND:20261027T110000Z",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:dup-tie",
+                "SUMMARY:Last write wins on tie",
+                "DTSTART:20261027T140000Z",
+                "DTEND:20261027T150000Z",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        start = datetime(2026, 10, 24, tzinfo=LONDON)
+        end = datetime(2026, 11, 5, tzinfo=LONDON)
+        found = calendar_ics.events(feed, start, end, LONDON)
+        shifts = [e for e in found if e.external_id == "overnight-dst"]
+        self.assertEqual(len(shifts), 2)
+        # Second occurrence on 2026-11-01 (GMT) must keep the 3h UTC duration (00:30..03:30 GMT).
+        self.assertEqual(
+            shifts[1].end.astimezone(UTC) - shifts[1].start.astimezone(UTC),
+            timedelta(hours=3),
+        )
+        # Duplicate non-recurring UIDs deduplicate cleanly without aborting sync.
+        res = calendar_ics.sync(
+            self.store, "outlook", feed, start, end, LONDON, "Europe/London", "test"
+        )
+        self.assertEqual(res["new"], 4)
+        by_uid = {
+            e.external_id: e.subject for e in found if e.external_id.startswith("dup-")
+        }
+        self.assertEqual(
+            by_uid,
+            {"dup-uid": "Higher sequence wins", "dup-tie": "Last write wins on tie"},
+        )
+
+    def test_spring_forward_overnight_duration_and_nonexistent_local_times(self):
+        ny = ZoneInfo("America/New_York")
+        # 1) Overnight recurring event starting Sat 22:30 EST with 25h elapsed duration ends Mon 00:30 EDT.
+        # Querying from Mon 2026-03-09 00:00 EDT must keep this overlapping occurrence and not cancel it on resync.
+        overnight_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:ny-overnight",
+                "SUMMARY:Weekend on-call",
+                "DTSTART;TZID=America/New_York:20260228T223000",
+                "DTEND;TZID=America/New_York:20260301T233000",
+                "RRULE:FREQ=WEEKLY",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        s1 = datetime(2026, 3, 7, 0, 0, tzinfo=ny)
+        res1 = calendar_ics.sync(
+            self.store,
+            "nycal",
+            overnight_feed,
+            s1,
+            s1 + timedelta(days=7),
+            ny,
+            "America/New_York",
+            "test",
+        )
+        self.assertGreaterEqual(res1["new"], 1)
+        s2 = datetime(2026, 3, 9, 0, 0, tzinfo=ny)
+        found = calendar_ics.events(overnight_feed, s2, s2 + timedelta(days=2), ny)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].start.isoformat(), "2026-03-07T22:30:00-05:00")
+        self.assertEqual(found[0].end.isoformat(), "2026-03-09T00:30:00-04:00")
+        res2 = calendar_ics.sync(
+            self.store,
+            "nycal",
+            overnight_feed,
+            s2,
+            s2 + timedelta(days=2),
+            ny,
+            "America/New_York",
+            "test",
+        )
+        self.assertEqual(res2["removed"], 0)
+
+        # 2) Explicit DURATION:PT2H across spring-forward preserves 2 elapsed hours on both Mar 8 and Mar 9,
+        # and a nonexistent 02:30-03:15 event on Mar 8 does not abort valid events in the same feed.
+        dst_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:pt2h-series",
+                "SUMMARY:Night maintenance",
+                "DTSTART;TZID=America/New_York:20260308T013000",
+                "DURATION:PT2H",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:p1d-series",
+                "SUMMARY:Day pass",
+                "DTSTART;TZID=America/New_York:20260307T100000",
+                "DURATION:P1D",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:gap-event",
+                "SUMMARY:Spring gap meeting",
+                "DTSTART;TZID=America/New_York:20260308T023000",
+                "DTEND;TZID=America/New_York:20260308T031500",
+                "END:VEVENT",
+                "BEGIN:VEVENT",
+                "UID:valid-neighbor",
+                "SUMMARY:Monday standup",
+                "DTSTART;TZID=America/New_York:20260309T090000",
+                "DTEND;TZID=America/New_York:20260309T093000",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        evs = calendar_ics.events(
+            dst_feed,
+            datetime(2026, 3, 7, 0, 0, tzinfo=ny),
+            datetime(2026, 3, 10, 0, 0, tzinfo=ny),
+            ny,
+        )
+        pt2h = [e for e in evs if e.external_id == "pt2h-series"]
+        self.assertEqual(len(pt2h), 2)
+        self.assertEqual(
+            [e.end.astimezone(UTC) - e.start.astimezone(UTC) for e in pt2h],
+            [timedelta(hours=2), timedelta(hours=2)],
+        )
+        self.assertEqual(pt2h[0].end.isoformat(), "2026-03-08T04:30:00-04:00")
+        self.assertEqual(pt2h[1].end.isoformat(), "2026-03-09T03:30:00-04:00")
+        p1d = [e for e in evs if e.external_id == "p1d-series"]
+        self.assertEqual(p1d[0].end.isoformat(), "2026-03-08T10:00:00-04:00")
+        self.assertEqual(p1d[1].end.isoformat(), "2026-03-09T10:00:00-04:00")
+        gap = [e for e in evs if e.external_id == "gap-event"]
+        self.assertEqual(len(gap), 1)
+        self.assertGreater(gap[0].end.astimezone(UTC), gap[0].start.astimezone(UTC))
+        self.assertTrue(any(e.external_id == "valid-neighbor" for e in evs))
+
+        # 3) Recurring DAILY event whose DTSTART falls in the spring-forward gap (02:30)
+        # must keep later valid days (Mar 9, Mar 10) at 02:30 rather than shifting them to 03:30.
+        gap_recurring_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:gap-daily",
+                "SUMMARY:Early batch job",
+                "DTSTART;TZID=America/New_York:20260308T023000",
+                "DURATION:PT30M",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        gap_evs = calendar_ics.events(
+            gap_recurring_feed,
+            datetime(2026, 3, 8, 0, 0, tzinfo=ny),
+            datetime(2026, 3, 12, 0, 0, tzinfo=ny),
+            ny,
+        )
+        later = [
+            e
+            for e in gap_evs
+            if e.start.date().isoformat() in ("2026-03-09", "2026-03-10")
+        ]
+        self.assertEqual(
+            [e.start.isoformat() for e in later],
+            ["2026-03-09T02:30:00-04:00", "2026-03-10T02:30:00-04:00"],
+        )
+        self.assertEqual(
+            [e.end.isoformat() for e in later],
+            ["2026-03-09T03:00:00-04:00", "2026-03-10T03:00:00-04:00"],
+        )
+
+        # 4) Narrow query overlapping the normalized spring-forward occurrence (03:00-03:15)
+        # must still include it even though the raw 02:30 seed maps past 03:10 before normalization.
+        gap_overlap_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:gap-overlap",
+                "SUMMARY:Gap overlap check",
+                "DTSTART;TZID=America/New_York:20260308T023000",
+                "DTEND;TZID=America/New_York:20260308T031500",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        overlap_evs = calendar_ics.events(
+            gap_overlap_feed,
+            datetime(2026, 3, 8, 3, 0, tzinfo=ny),
+            datetime(2026, 3, 8, 3, 10, tzinfo=ny),
+            ny,
+        )
+        self.assertEqual(len(overlap_evs), 1)
+        self.assertEqual(overlap_evs[0].start.isoformat(), "2026-03-08T03:00:00-04:00")
+        self.assertEqual(overlap_evs[0].end.isoformat(), "2026-03-08T03:15:00-04:00")
+
 
 if __name__ == "__main__":
     unittest.main()

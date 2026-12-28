@@ -1205,13 +1205,24 @@ def forecast_frame(out, aqi, now=None, day=None):
         start = now.replace(
             hour=18 if now.hour >= 18 else 6, minute=0, second=0, microsecond=0
         )
-    # Exactly the 18 provider-local hours: a gap would shift every later hour onto the wrong label.
-    stamps = [
-        (start + timedelta(hours=index)).strftime("%Y-%m-%dT%H:%M")
-        for index in range(FRAME_HOURS)
-    ]
+    # Keep all 18 continuous wall-clock slots (start + index) so frame_ahead() and UI
+    # hour labels stay exact. If a local-offset provider omits a genuine spring-forward
+    # nonexistent hour (e.g. 02:00), fill only that nonexistent slot from its adjacent
+    # real hour (e.g. 03:00) while keeping every real hour at its true clock index.
+    slot_dts = [start + timedelta(hours=index) for index in range(FRAME_HOURS)]
     rows = dict(zip(hourly["time"], zip(hourly["temp"], hourly["prob"])))
-    if not all(stamp in rows for stamp in stamps):
+    stamps = []
+    for slot_dt in slot_dts:
+        stamp = slot_dt.strftime("%Y-%m-%dT%H:%M")
+        if stamp in rows:
+            stamps.append(stamp)
+            continue
+        roundtrip = slot_dt.astimezone(UTC).astimezone(zone)
+        if roundtrip.replace(tzinfo=None) != slot_dt.replace(tzinfo=None):
+            fallback = roundtrip.strftime("%Y-%m-%dT%H:%M")
+            if fallback in rows:
+                stamps.append(fallback)
+                continue
         return None
     temps, probs = zip(*(rows[stamp] for stamp in stamps))
     if None in temps or None in probs:

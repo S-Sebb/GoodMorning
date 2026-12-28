@@ -1649,6 +1649,71 @@ class WeatherTests(unittest.TestCase):
                 [h[0] for h in frame["hours"]], [float(i) for i in range(18)]
             )
 
+    def test_forecast_frame_handles_spring_forward_dst_without_nonexistent_hour(self):
+        from datetime import UTC, datetime, timedelta
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        utc_start = datetime(2026, 3, 7, 18, 0, tzinfo=ny).astimezone(UTC)
+        # Local-offset provider omits nonexistent 2026-03-08T02:00 on US spring-forward night.
+        times = [
+            (utc_start + timedelta(hours=i)).astimezone(ny).strftime("%Y-%m-%dT%H:%M")
+            for i in range(24)
+        ]
+        self.assertNotIn("2026-03-08T02:00", times)
+        self.assertIn("2026-03-08T03:00", times)
+        # Rain starts at real 07:00 EDT; 03:00 EDT has temp 30.0.
+        temps = [
+            30.0 if t == "2026-03-08T03:00" else float(idx)
+            for idx, t in enumerate(times)
+        ]
+        probs = [80 if t >= "2026-03-08T07:00" else 10 for t in times]
+        out = {
+            "timezone": "America/New_York",
+            "latitude": 40.71,
+            "longitude": -74.0,
+            "hourly": {
+                "time": times,
+                "temp": temps,
+                "prob": probs,
+            },
+            "sun": [["2026-03-08T07:20", "2026-03-08T18:55"]],
+        }
+        now = datetime(2026, 3, 7, 19, 0, tzinfo=ny).timestamp()
+        frame = w.forecast_frame(out, None, now=now)
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["start"], "2026-03-07T18:00")
+        self.assertEqual(len(frame["hours"]), w.FRAME_HOURS)
+        # Nonexistent 02:00 (index 8) is filled from 03:00 (index 9), while every real hour keeps its true wall-clock slot.
+        self.assertEqual(frame["hours"][8][0], 30.0)
+        self.assertEqual(frame["hours"][9][0], 30.0)
+        self.assertEqual(frame["hours"][12][1], 10)  # 06:00 dry
+        self.assertEqual(frame["hours"][13][1], 80)  # 07:00 wet
+        ahead = w.frame_ahead(frame)
+        self.assertEqual(ahead["rain_from"], "07:00")
+        self.assertEqual(frame["sun"], [["sunrise", 13.33]])
+
+        # A truncated 17-hour fall-back feed (missing 11:00, even with repeated 01:00) must return None.
+        fb_utc = datetime(2026, 10, 31, 18, 0, tzinfo=ny).astimezone(UTC)
+        fb_times = [
+            (fb_utc + timedelta(hours=i)).astimezone(ny).strftime("%Y-%m-%dT%H:%M")
+            for i in range(18)
+        ]
+        self.assertNotIn("2026-11-01T11:00", fb_times)
+        fb_out = {
+            "timezone": "America/New_York",
+            "latitude": 40.71,
+            "longitude": -74.0,
+            "hourly": {
+                "time": fb_times,
+                "temp": [10.0] * len(fb_times),
+                "prob": [10] * len(fb_times),
+            },
+            "sun": [],
+        }
+        fb_now = datetime(2026, 10, 31, 19, 0, tzinfo=ny).timestamp()
+        self.assertIsNone(w.forecast_frame(fb_out, None, now=fb_now))
+
 
 if __name__ == "__main__":
     unittest.main()

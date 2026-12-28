@@ -18,20 +18,111 @@ def terms(english, chinese=""):
     return pattern + ("|" + chinese if chinese else "")
 
 
-AI_PATTERN = re.compile(terms(
-    r"AI|artificial intelligence|machine learning|deep learning|LLMs?|"
-    r"large language models?|OpenAI|ChatGPT|Anthropic|Claude|DeepSeek|"
-    r"GPT[-\s]?\d|generative|neural networks?|Gemini|Llama|Qwen|Mistral|Kimi|"
-    r"AlphaFold|reasoning models?|speech recognition|open (?:weights? |source )?models?",
-    r"人工智能|机器学习|深度学习|大模型|大语言模型|语言模型|生成式|神经网络|智能体|"
-    r"推理模型|语音识别|开源模型|通义千问|文心一言|豆包|智谱|月之暗面"), re.IGNORECASE)
+AI_PATTERN = re.compile(
+    terms(
+        r"AI|artificial intelligence|machine learning|deep learning|LLMs?|"
+        r"large language models?|OpenAI|ChatGPT|Anthropic|Claude|DeepSeek|"
+        r"GPT[-\s]?\d|generative|neural networks?|Gemini|Llama|Qwen|Mistral|Kimi|"
+        r"AlphaFold|reasoning models?|speech recognition|open (?:weights? |source )?models?",
+        r"人工智能|机器学习|深度学习|大模型|大语言模型|语言模型|生成式|神经网络|智能体|"
+        r"推理模型|语音识别|开源模型|通义千问|文心一言|豆包|智谱|月之暗面",
+    ),
+    re.IGNORECASE,
+)
+
+_AI_RELEASED_RE = re.compile(
+    terms(
+        r"launch\w*|releas\w*|introduc\w*|unveil\w*|announc\w*|open[- ]sourc\w*",
+        r"发布|推出|上线|开源|亮相",
+    ),
+    re.IGNORECASE,
+)
+_AI_TECHNICAL_RE = re.compile(
+    terms(
+        r"models?|agents?|APIs?|weights|reasoning|security|scans?|chips?|GPUs?|inference|ASR|speech|robot\w*",
+        r"模型|智能体|芯片|算力|推理|语音|机器人",
+    ),
+    re.IGNORECASE,
+)
+_AI_RESEARCH_RE = re.compile(
+    terms(
+        r"research|benchmark\w*|reasoning|scientific|open weights|multimodal|clinical|drug discovery|protein|foundation model",
+        r"研究|基准|多模态|科研|蛋白质|药物研发|基础模型",
+    ),
+    re.IGNORECASE,
+)
+_AI_SAFETY_RE = re.compile(
+    terms(
+        r"safety|security|vulnerabilit\w*|cyberattack\w*|data breach|alignment|misconduct|copyright|lawsuit|antitrust|regulat\w*|export controls?",
+        r"安全|漏洞|网络攻击|数据泄露|对齐|版权|诉讼|反垄断|监管|出口管制",
+    ),
+    re.IGNORECASE,
+)
+_AI_INDUSTRY_RE = re.compile(
+    terms(
+        r"acquisition|merger|funding|investment|valuation|data centres?|data centers?|chip ban|compute infrastructure",
+        r"收购|并购|融资|投资|估值|数据中心|芯片禁令",
+    ),
+    re.IGNORECASE,
+)
+_AI_ROUNDUP_RE = re.compile(
+    terms(r"newsletter|round[- ]?up|the download|weekly digest", r"周报|速览|一周回顾"),
+    re.IGNORECASE,
+)
+_AI_PROMO_RE = re.compile(
+    terms(
+        r"disrupt \d{4}|buy tickets|pass savings|prices rise|discount|sponsored|campaigns with|creative ideas into campaigns",
+        r"优惠|折扣|限时|购票|赞助",
+    ),
+    re.IGNORECASE,
+)
+_AI_MARKETING_RE = re.compile(
+    terms(r"turns? (?:days|creative ideas)|customer stor\w*|case stud\w*", r"客户案例"),
+    re.IGNORECASE,
+)
+_AI_SHOW_HN_RE = re.compile(r"^show hn\b", re.IGNORECASE)
+_MAJOR_CONFLICT_RE = re.compile(
+    terms(
+        r"(?<!trade )(?<!trade-)war|invasion|ceasefire|peace deal|missile\w*|airstrikes?|nuclear|hurricane|earthquake|wildfires?|Ebola|pandemic|epidemic|outbreak|famine|mass casualties",
+        r"(?<!贸易)战争|入侵|停火|和平协议|导弹|空袭|核武|核电|飓风|台风|地震|山火|埃博拉|疫情|饥荒|伤亡",
+    ),
+    re.IGNORECASE,
+)
+_MAJOR_PUBLIC_AFFAIRS_RE = re.compile(
+    terms(
+        r"elections?|by[- ]elections?|government|parliament|prime minister|president|supreme court|international law|sanctions|tariffs?|trade war|budget|tax break|interest rates?|central bank|NHS|healthcare|mental health review|legislation|national security",
+        r"选举|大选|政府|国务院|议会|国会|人大|总理|总统|国家主席|最高法院|国际法|制裁|关税|贸易战|预算|减税|利率|央行|医保|医疗|立法|国家安全",
+    ),
+    re.IGNORECASE,
+)
+_MAJOR_ENTERTAINMENT_RE = re.compile(
+    terms(
+        r"actor|singer|celebrity|prince harry|duke of sussex|memoir|last dancer|punk turns|football|premier league",
+        r"明星|演员|歌手|网红|综艺|足球|英超",
+    ),
+    re.IGNORECASE,
+)
+_MAJOR_ISOLATED_RE = re.compile(
+    terms(r"trespass|shoplift\w*|parking dispute|mother of.*worker|know the truth"),
+    re.IGNORECASE,
+)
+_OPINION_RE = re.compile(
+    r"^(?:opinion|comment|why\b)|\b(?:opinion:|editorial:)\b|^(?:评论|社评|社论|观点)[:：]",
+    re.IGNORECASE,
+)
 
 
 def ai_relevance(story):
     """Conservative text signal, not factual verification or a feed-label shortcut."""
-    text = story.get('title', '') + ' ' + story.get('summary', '') + ' ' + ' '.join(
-        source.get('summary', '') for source in story.get('sources', []))
-    return bool(AI_PATTERN.search(text))
+    if AI_PATTERN.search(story.get("title", "")):
+        return True
+    summary = story.get("summary", "")
+    if summary and AI_PATTERN.search(summary):
+        return True
+    return any(
+        (text := source.get("summary", "")) and AI_PATTERN.search(text)
+        for source in story.get("sources", ())
+    )
 
 
 def source_genre(source):
@@ -40,52 +131,66 @@ def source_genre(source):
         return "opinion"
     if "/sport/" in path or "/sports/" in path:
         return "sport"
-    if any(part in path for part in ("/books/", "/music/", "/film/", "/lifeandstyle/", "/fashion/")):
+    if any(
+        part in path
+        for part in ("/books/", "/music/", "/film/", "/lifeandstyle/", "/fashion/")
+    ):
         return "entertainment"
     return "news"
 
 
 def importance(story):
     title = story["title"].casefold()
-    relevant = story['section'] != 'ai' or ai_relevance(story)
-    context = title + " " + " ".join(source.get("summary", "") for source in story["sources"])
+    relevant = story["section"] != "ai" or ai_relevance(story)
+    summary = " ".join(
+        s for source in story["sources"] if (s := source.get("summary", ""))
+    )
     reasons, score = [], 0
-    def signal(pattern, weight, reason, text=context):
+
+    def signal(pattern, weight, reason, title_only=False):
         nonlocal score
-        if re.search(pattern, text, re.I):
-            headline = bool(re.search(pattern, title, re.I))
-            score += weight if weight < 0 or headline else min(weight, 2)
-            reasons.append(reason if weight < 0 or headline else "context_" + reason)
+        if pattern.search(title):
+            score += weight
+            reasons.append(reason)
+            return True
+        if not title_only and summary and pattern.search(summary):
+            score += weight if weight < 0 else min(weight, 2)
+            reasons.append(reason if weight < 0 else "context_" + reason)
             return True
         return False
+
     if story["section"] == "ai":
-        released = re.search(terms(r"launch\w*|releas\w*|introduc\w*|unveil\w*|announc\w*|open[- ]sourc\w*",
-                                   r"发布|推出|上线|开源|亮相"), title)
-        technical = re.search(terms(r"models?|agents?|APIs?|weights|reasoning|security|scans?|chips?|GPUs?|inference|ASR|speech|robot\w*",
-                                    r"模型|智能体|芯片|算力|推理|语音|机器人"), context, re.I)
-        if released and technical:
+        if _AI_RELEASED_RE.search(title) and (
+            _AI_TECHNICAL_RE.search(title)
+            or (summary and _AI_TECHNICAL_RE.search(summary))
+        ):
             score += 6
             reasons.append("model_or_tool_release")
-        signal(terms(r"research|benchmark\w*|reasoning|scientific|open weights|multimodal|clinical|drug discovery|protein|foundation model",
-                     r"研究|基准|多模态|科研|蛋白质|药物研发|基础模型"), 5, "research_or_capability")
-        signal(terms(r"safety|security|vulnerabilit\w*|cyberattack\w*|data breach|alignment|misconduct|copyright|lawsuit|antitrust|regulat\w*|export controls?",
-                     r"安全|漏洞|网络攻击|数据泄露|对齐|版权|诉讼|反垄断|监管|出口管制"), 7, "safety_security_or_governance")
-        signal(terms(r"acquisition|merger|funding|investment|valuation|data centres?|data centers?|chip ban|compute infrastructure",
-                     r"收购|并购|融资|投资|估值|数据中心|芯片禁令"), 4, "industry_or_infrastructure")
-        signal(terms(r"newsletter|round[- ]?up|the download|weekly digest", r"周报|速览|一周回顾"), -8, "roundup_not_a_specific_development", title)
-        signal(terms(r"disrupt \d{4}|buy tickets|pass savings|prices rise|discount|sponsored|campaigns with|creative ideas into campaigns",
-                     r"优惠|折扣|限时|购票|赞助"), -12, "promotion", title)
-        signal(terms(r"turns? (?:days|creative ideas)|customer stor\w*|case stud\w*", r"客户案例"), -10, "customer_marketing", title)
-        signal(r"^show hn\b", -3, "self_promoted_project", title)
+        signal(_AI_RESEARCH_RE, 5, "research_or_capability")
+        signal(_AI_SAFETY_RE, 7, "safety_security_or_governance")
+        signal(_AI_INDUSTRY_RE, 4, "industry_or_infrastructure")
+        signal(
+            _AI_ROUNDUP_RE, -8, "roundup_not_a_specific_development", title_only=True
+        )
+        signal(_AI_PROMO_RE, -12, "promotion", title_only=True)
+        signal(_AI_MARKETING_RE, -10, "customer_marketing", title_only=True)
+        signal(_AI_SHOW_HN_RE, -3, "self_promoted_project", title_only=True)
     else:
-        signal(terms(r"(?<!trade )(?<!trade-)war|invasion|ceasefire|peace deal|missile\w*|airstrikes?|nuclear|hurricane|earthquake|wildfires?|Ebola|pandemic|epidemic|outbreak|famine|mass casualties",
-                     r"(?<!贸易)战争|入侵|停火|和平协议|导弹|空袭|核武|核电|飓风|台风|地震|山火|埃博拉|疫情|饥荒|伤亡"), 8, "conflict_disaster_or_public_health")
-        signal(terms(r"elections?|by[- ]elections?|government|parliament|prime minister|president|supreme court|international law|sanctions|tariffs?|trade war|budget|tax break|interest rates?|central bank|NHS|healthcare|mental health review|legislation|national security",
-                     r"选举|大选|政府|国务院|议会|国会|人大|总理|总统|国家主席|最高法院|国际法|制裁|关税|贸易战|预算|减税|利率|央行|医保|医疗|立法|国家安全"), 7, "public_affairs_or_economic_consequence")
-        signal(terms(r"actor|singer|celebrity|prince harry|duke of sussex|memoir|last dancer|punk turns|football|premier league",
-                     r"明星|演员|歌手|网红|综艺|足球|英超"), -10, "entertainment_or_personal_story", title)
-        signal(terms(r"trespass|shoplift\w*|parking dispute|mother of.*worker|know the truth"), -6, "isolated_incident_or_human_interest", title)
-    signal(r"^(?:opinion|comment|why\b)|\b(?:opinion:|editorial:)\b|^(?:评论|社评|社论|观点)[:：]", -2, "background_or_opinion", title)
+        signal(_MAJOR_CONFLICT_RE, 8, "conflict_disaster_or_public_health")
+        signal(_MAJOR_PUBLIC_AFFAIRS_RE, 7, "public_affairs_or_economic_consequence")
+        signal(
+            _MAJOR_ENTERTAINMENT_RE,
+            -10,
+            "entertainment_or_personal_story",
+            title_only=True,
+        )
+        signal(
+            _MAJOR_ISOLATED_RE,
+            -6,
+            "isolated_incident_or_human_interest",
+            title_only=True,
+        )
+    signal(_OPINION_RE, -2, "background_or_opinion", title_only=True)
     genres = {source_genre(source) for source in story["sources"]}
     genre = "news" if "news" in genres else sorted(genres)[0]
     if genre != "news":
@@ -95,7 +200,9 @@ def importance(story):
     if coverage:
         score += coverage
         reasons.append("multiple_publisher_domains")
-    priority = max((source.get("priority", 0) for source in story["sources"]), default=0)
+    priority = max(
+        (source.get("priority", 0) for source in story["sources"]), default=0
+    )
     score += priority
     if priority:
         reasons.append("configured_editorial_priority")
@@ -107,20 +214,42 @@ def importance(story):
         score -= 2
         reasons.append("discovery_or_update_date_not_publication")
     if all(source.get("role") == "primary" for source in story["sources"]):
-        if not any(reason in reasons for reason in ("model_or_tool_release", "research_or_capability", "safety_security_or_governance", "industry_or_infrastructure")):
+        if not any(
+            reason in reasons
+            for reason in (
+                "model_or_tool_release",
+                "research_or_capability",
+                "safety_security_or_governance",
+                "industry_or_infrastructure",
+            )
+        ):
             score -= 4
             reasons.append("first_party_without_substantive_signal")
         reasons.append("first_party_claims")
     if not relevant:
-        reasons.append('no_explicit_ai_relevance_in_collected_text')
-    return {"policy": POLICY, "score": score, "reasons": reasons or ["no_identified_impact_signal"],
-            "eligible": relevant and score >= 5 and genre == "news", "genre": genre,
-            **({'ai_relevant':relevant} if story['section'] == 'ai' else {})}
+        reasons.append("no_explicit_ai_relevance_in_collected_text")
+    return {
+        "policy": POLICY,
+        "score": score,
+        "reasons": reasons or ["no_identified_impact_signal"],
+        "eligible": relevant and score >= 5 and genre == "news",
+        "genre": genre,
+        **({"ai_relevant": relevant} if story["section"] == "ai" else {}),
+    }
 
 
 def rank_stories(stories):
     ranked = [{**story, "ranking": importance(story)} for story in stories]
-    ranked.sort(key=lambda story: (story.get("period", story["date"]), story["section"], -story["ranking"]["score"],
-                -max(datetime.fromisoformat(source["published"]).timestamp()
-                     for source in story["sources"]), story["title"].casefold()))
+    ranked.sort(
+        key=lambda story: (
+            story.get("period", story["date"]),
+            story["section"],
+            -story["ranking"]["score"],
+            -max(
+                datetime.fromisoformat(source["published"]).timestamp()
+                for source in story["sources"]
+            ),
+            story["title"].casefold(),
+        )
+    )
     return ranked
