@@ -536,8 +536,23 @@ def events(feed, start, end, tz):
                 else (start_utc - span).astimezone(start.tzinfo)
             )
         )
+        expand_end = end
+        if not master.all_day:
+            if window_start is not None:
+                try:
+                    window_start = (
+                        window_start.astimezone(UTC) - timedelta(hours=2)
+                    ).astimezone(start.tzinfo)
+                except OverflowError:
+                    window_start = None
+            try:
+                expand_end = (end.astimezone(UTC) + timedelta(hours=2)).astimezone(
+                    end.tzinfo
+                )
+            except OverflowError:
+                expand_end = end
         for begin, excluded in expand(
-            rules, seed_start, end, master.all_day, start=window_start
+            rules, seed_start, expand_end, master.all_day, start=window_start
         ):
             identity = occurrence_id(begin, master.all_day)
             if not master.all_day and _is_nonexistent(begin):

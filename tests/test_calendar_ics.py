@@ -1321,6 +1321,32 @@ class FeedTests(unittest.TestCase):
             ["2026-03-09T03:00:00-04:00", "2026-03-10T03:00:00-04:00"],
         )
 
+        # 4) Narrow query overlapping the normalized spring-forward occurrence (03:00-03:15)
+        # must still include it even though the raw 02:30 seed maps past 03:10 before normalization.
+        gap_overlap_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:gap-overlap",
+                "SUMMARY:Gap overlap check",
+                "DTSTART;TZID=America/New_York:20260308T023000",
+                "DTEND;TZID=America/New_York:20260308T031500",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        overlap_evs = calendar_ics.events(
+            gap_overlap_feed,
+            datetime(2026, 3, 8, 3, 0, tzinfo=ny),
+            datetime(2026, 3, 8, 3, 10, tzinfo=ny),
+            ny,
+        )
+        self.assertEqual(len(overlap_evs), 1)
+        self.assertEqual(overlap_evs[0].start.isoformat(), "2026-03-08T03:00:00-04:00")
+        self.assertEqual(overlap_evs[0].end.isoformat(), "2026-03-08T03:15:00-04:00")
+
 
 if __name__ == "__main__":
     unittest.main()
