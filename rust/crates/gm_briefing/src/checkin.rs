@@ -2,6 +2,7 @@
 //! (`gm_briefing::checkin`).
 //!
 //! Full parity with `assets/web/browser.js::nightCheckin` and `assets/web/questions.js`:
+//! - A launcher card on the page opens a step-by-step pop-up (it also opens itself once per form),
 //! - Requires explicit Done/Not done verdicts for every planned due item before saving,
 //! - Preserves user-typed details notes across `preflight_<id>_N` refreshes,
 //! - Labels the recovery action with `checkin.recovery` (never internal `"refresh"`),
@@ -12,27 +13,37 @@
 //!   text sharing one effective-value helper with `when` conditional visibility.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gm_core::briefing::CheckinState;
-use gm_core::chat::{PermissionDecision, PermissionRequest, QuestionField, QuestionForm};
+use gm_core::chat::{
+    PermissionDecision, PermissionRequest, QuestionField, QuestionForm, QuestionOption,
+};
 use gm_ui::assets::AssetRegistry;
 use gm_ui::theme::{StyleKind, Theme};
 use gm_ui::widgets::{
-    Badge, BadgeTone, BentoCard, ButtonKind, FilterPill, PortraitAvatar, ProgressBar,
-    SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton, TactileSwitch, TextInputBox,
-    attach_flat_notched_frame, attach_notched_frame, disclosure_chevron,
+    Badge, BadgeTone, BentoCard, ButtonKind, DrawerSheet, FilterPill, PortraitAvatar,
+    TactileButton, TactileSwitch, TaskCheckMarker, TaskMarkerStatus, TextInputBox,
+    attach_flat_notched_frame, attach_notched_frame,
 };
 use rune::a11y::Action as A11yAction;
-use rune::{Cursor, El, col, el, row, text, text_input};
-
-use crate::state::{
-    BriefingAction, BriefingViewState, CheckinDraft, SubmissionStatus, due_options,
-    field_is_visible, is_supported_question_field, tr, tr_args, tr_or,
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, Shape, TextStyle, Tx, canvas_with, col, el, row, text,
 };
 
-/// Renders the interactive Evening Check-in card (structured or generic).
+use crate::state::{
+    BriefingAction, BriefingViewState, CheckinDraft, CheckinStep, SubmissionStatus, checkin_steps,
+    due_options, field_is_visible, is_supported_question_field, tr, tr_args, tr_or,
+};
+use crate::view::DESKTOP_BREAKPOINT;
+
+/// Reading width of the launcher card and the pop-up.
+const CHECKIN_MAX_W: f32 = 640.0;
+const CHECKIN_MODAL_MAX_H: f32 = 820.0;
+
+/// Page card that says the secretary is waiting and (re)opens the check-in pop-up.
 #[allow(clippy::too_many_arguments)]
-pub fn render_checkin_card<S: 'static>(
+pub fn render_checkin_launcher<S: 'static>(
     checkin: &CheckinState,
     state: &BriefingViewState,
     assets: Option<&AssetRegistry>,
@@ -44,236 +55,1420 @@ pub fn render_checkin_card<S: 'static>(
 ) -> El {
     let locale = state.locale;
     let ui_locale = state.ui_locale();
-
-    let default_draft;
-    let draft = match &state.checkin_draft {
-        Some(d) if d.form_id == checkin.form_id => d,
-        _ => {
-            default_draft = CheckinDraft::from_checkin(checkin);
-            &default_draft
-        }
-    };
-
-    let title = if checkin.title.trim().is_empty() {
-        tr_or(locale, "Evening check-in", "晚间回顾")
+    let status = state.checkin_draft.as_ref().map(|d| &d.status);
+    let saved = status == Some(&SubmissionStatus::Succeeded);
+    let (heading, lead) = if saved {
+        (
+            tr_or(locale, "Thanks for checking in", "谢谢你的回顾"),
+            tr(locale, "Your secretary is writing tonight’s briefing now."),
+        )
     } else {
-        checkin.title.clone()
+        (
+            tr_or(locale, "Your secretary is waiting for you", "秘书正在等你"),
+            tr(
+                locale,
+                "Answer a few quick questions about today, then your secretary writes your briefing.",
+            ),
+        )
     };
 
-    let mut stack = col()
-        .key("briefing-checkin-card-body")
+    let words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(
+            text(heading)
+                .font(theme.font_display(ui_locale, if is_desktop { 23.0 } else { 20.0 }))
+                .color(theme.ink)
+                .wrap(),
+        )
+        .child(text(lead).font(theme.font_body()).color(theme.muted).wrap());
+    let mut intro = row().w_full().min_w(0.0).items_center().gap(14.0);
+    if let Some(reg) = assets {
+        intro = intro.child(checkin_portrait(state, reg, 52.0, theme));
+    }
+    let mut body = col()
         .w_full()
         .min_w(0.0)
-        .gap(11.0);
+        .gap(14.0)
+        .child(intro.child(words));
 
-    // Cozy opening speech bubble paired with the smiling secretary avatar
-    if !matches!(draft.status, SubmissionStatus::Succeeded) {
-        let prompt_copy = tr_or(
-            locale,
-            "How did today feel? Tick off what you finished and I’ll weave it into tonight’s note.",
-            "今天过得怎么样？勾一下完成的事项，我来帮你写进今晚的晚报里。",
-        );
-        let prompt = text(prompt_copy)
-            .font(theme.font_commentary(ui_locale))
+    if !saved {
+        if let Some(SubmissionStatus::Failed(message)) = status {
+            body = body.child(checkin_error(message, theme));
+        }
+        let closed_before = state
+            .checkin_seen_forms
+            .get(&checkin.form_id)
+            .copied()
+            .unwrap_or(false);
+        let label = if closed_before {
+            tr(locale, "Continue check-in")
+        } else {
+            tr(locale, "Start check-in")
+        };
+        let l_open = lens;
+        let open = TactileButton::new("checkin-open-modal", &label, theme, ui_locale)
+            .kind(ButtonKind::Primary)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| l_open(s).open_checkin_modal())
+            .min_h(46.0);
+        body = body.child(if is_desktop {
+            row().w_full().child(open)
+        } else {
+            row().w_full().child(open.grow(1.0))
+        });
+        if let Some(refresh) = checkin_refresh_button(
+            "checkin-recover",
+            checkin,
+            state,
+            theme,
+            reduced_motion,
+            on_action,
+        ) {
+            let words = text(tr_or(
+                locale,
+                "Changed your tasks since this opened? Refresh the list first.",
+                "之后又改过任务？先刷新一下列表。",
+            ))
+            .font(theme.font_caption())
             .color(theme.ink)
             .wrap();
-        if let Some(reg) = assets {
-            let bubble = SpeechBubbleCard::new(theme)
-                .key("checkin-secretary-bubble")
-                .tail_side(SpeechTailSide::Left)
-                .pointer_y(14.0)
-                .padding(10.0)
-                .hug(true)
-                .build(prompt);
-            let avatar = PortraitAvatar::new(
-                reg,
-                state.secretary_avatar,
-                if is_desktop { 44.0 } else { 38.0 },
-                theme,
-            )
-            .custom_image(state.custom_avatar_profile.as_ref())
-            .ring(theme.line)
-            .build()
-            .a11y_hidden();
-            stack = stack.child(
+            let notice = if is_desktop {
                 row()
-                    .key("checkin-secretary-intro")
-                    .w_full()
-                    .min_w(0.0)
                     .items_center()
-                    .gap(10.0)
-                    .child(avatar)
-                    .child(col().grow(1.0).min_w(0.0).child(bubble)),
-            );
-        } else {
-            stack = stack.child(prompt.w_full().min_w(0.0));
-        }
-    }
-
-    // Show the task-changed notice only when the server explicitly supplies `checkin.recovery`.
-    if let Some(rec_label) = checkin
-        .recovery
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let job_id = checkin.job_id.clone();
-        let cb = on_action.clone();
-        let translated_btn = tr(locale, rec_label);
-        let words = text(tr_or(
-            locale,
-            "Your task list changed since this check-in started.",
-            "你的任务列表已更新，可以刷新后再继续。",
-        ))
-        .font(theme.font_caption())
-        .color(theme.ink)
-        .wrap();
-        let refresh = TactileButton::new("checkin-recover", &translated_btn, theme, ui_locale)
-            .kind(ButtonKind::Compact)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| {
-                cb(
-                    s,
-                    BriefingAction::Recover {
-                        job_id: job_id.clone(),
-                    },
-                );
-            });
-        // A lighter wash than `tint_fill`: this is a hint, not a warning.
-        let wash = if theme.is_night { 0.05 } else { 0.12 };
-        let (fill, line) = (
-            theme.surface.mix(theme.warm, wash),
-            theme.surface.mix(theme.warm, wash * 3.0),
-        );
-        let notice = if is_desktop {
-            row().items_center().gap(12.0)
-        } else {
-            col().gap(9.0)
-        }
-        .key("checkin-recover-notice")
-        .w_full()
-        .min_w(0.0);
-        let notice = match theme.style {
-            StyleKind::Soft => notice
-                .px(13.0)
-                .py(10.0)
-                .fill(fill)
-                .border(1.0, line)
-                .radius(12.0),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                notice
-                    .px(13.0 + theme.pixel_unit)
-                    .py(10.0 + theme.pixel_unit),
-                fill,
-                line,
-                theme.pixel_unit,
-            ),
-        };
-        stack = stack.child(if is_desktop {
-            notice
-                .child(words.grow(1.0).min_w(0.0))
-                .child(refresh.shrink_by(0.0))
-        } else {
-            // A row keeps the button at its own width, lined up with the words.
-            notice
-                .child(words.w_full().min_w(0.0))
-                .child(row().w_full().child(refresh.min_h(44.0)))
-        });
-    }
-
-    match &draft.status {
-        SubmissionStatus::Succeeded => {
-            stack = stack.child(
+                    .gap(12.0)
+                    .child(words.grow(1.0).min_w(0.0))
+                    .child(refresh.shrink_by(0.0))
+            } else {
+                // A row keeps the button at its own width, lined up with the words.
                 col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        text(tr_or(locale, "Thanks for checking in", "感谢完成今日回顾"))
-                            .font(theme.font_heading(ui_locale, 16.0))
-                            .color(theme.ink),
-                    )
-                    .child(
-                        text(tr_or(
-                            locale,
-                            "Your secretary is writing tonight’s briefing now.",
-                            "秘书正在为你撰写今晚的简报。",
-                        ))
-                        .font(theme.font_body())
-                        .color(theme.muted)
-                        .wrap(),
-                    ),
+                    .gap(9.0)
+                    .child(words.w_full().min_w(0.0))
+                    .child(row().w_full().child(refresh.min_h(44.0)))
+            };
+            body = body.child(
+                checkin_panel(notice, theme.wash, theme.wash, 13.0, 10.0, theme)
+                    .key("checkin-recover-notice"),
             );
         }
-        _ => {
+    }
+
+    // Under the open pop-up the bright edge would read as a second outline around it.
+    let edge = if state.is_checkin_modal_visible() {
+        theme.line
+    } else {
+        theme.accent
+    };
+    let pad = if is_desktop { 22.0 } else { 16.0 };
+    let card = match theme.style {
+        StyleKind::Soft => col()
+            .padding(pad)
+            .fill(theme.surface_elevated)
+            .border(1.5, edge)
+            .radius(theme.card_radius)
+            .box_shadow(theme.card_shadow()),
+        StyleKind::Pixel => attach_notched_frame(
+            col().padding(pad + theme.pixel_unit),
+            theme.surface_elevated,
+            edge,
+            edge,
+            theme.outline,
+            theme.drop_shadow,
+            theme.pixel_unit,
+            true,
+        ),
+    };
+    card.key("checkin-launcher")
+        .w_full()
+        .min_w(0.0)
+        .max_w(CHECKIN_MAX_W)
+        .child(body)
+}
+
+/// The evening check-in pop-up over a dimmed page, or `None` when there is nothing to show.
+#[allow(clippy::too_many_arguments)]
+pub fn render_checkin_modal<S: 'static>(
+    state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
+    theme: &Theme,
+    viewport_w: f32,
+    reduced_motion: bool,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
+    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
+) -> Option<El> {
+    if !state.is_checkin_modal_visible() {
+        return None;
+    }
+    let locale = state.locale;
+    let ui_locale = state.ui_locale();
+    let is_desktop = viewport_w >= DESKTOP_BREAKPOINT;
+    let checkin = state.active_checkin();
+    let title = checkin
+        .map(|c| c.title.trim())
+        .filter(|title| !title.is_empty())
+        .map_or_else(
+            || tr_or(locale, "Evening check-in", "晚间回顾"),
+            str::to_string,
+        );
+
+    let page = match (state.checkin_thanks, checkin) {
+        (None, Some(checkin)) => {
+            let default_draft;
+            let draft = match &state.checkin_draft {
+                Some(d) if d.form_id == checkin.form_id => d,
+                _ => {
+                    default_draft = CheckinDraft::from_checkin(checkin);
+                    &default_draft
+                }
+            };
             if CheckinDraft::is_structured_evening_checkin(&checkin.fields) {
-                stack = render_structured_evening_body(
-                    stack,
-                    checkin,
+                CheckinPages {
+                    checkin: Rc::new(checkin.clone()),
                     draft,
                     state,
                     theme,
                     is_desktop,
                     reduced_motion,
-                    lens.clone(),
-                    on_action.clone(),
-                );
+                    lens: lens.clone(),
+                    on_action,
+                }
+                .build()
             } else {
-                stack = render_generic_form_body(
-                    stack,
-                    "checkin",
-                    &checkin.job_id,
-                    &checkin.form_id,
-                    &checkin.fields,
-                    draft,
-                    &state.checkin_field_edits,
-                    true,
+                CheckinPage {
+                    key: "checkin-page-form",
+                    body: render_generic_form_body(
+                        col().w_full().min_w(0.0).gap(14.0),
+                        "checkin",
+                        &checkin.job_id,
+                        &checkin.form_id,
+                        &checkin.fields,
+                        draft,
+                        &state.checkin_field_edits,
+                        true,
+                        state,
+                        theme,
+                        reduced_motion,
+                        lens.clone(),
+                        on_action,
+                    ),
+                    footer: None,
+                }
+            }
+        }
+        (total, _) => {
+            let l_done = lens.clone();
+            CheckinPage {
+                key: "checkin-page-thanks",
+                body: render_checkin_thanks(
+                    total.unwrap_or(0),
                     state,
                     theme,
                     reduced_motion,
-                    lens.clone(),
-                    on_action.clone(),
-                );
+                    move |s: &mut S| l_done(s).close_checkin_modal(),
+                ),
+                footer: None,
+            }
+        }
+    };
+
+    // Room for focus rings, which the scrolling body would otherwise clip.
+    let body = el().w_full().min_w(0.0).padding(3.0).child(page.body);
+    let mut sheet = DrawerSheet::new("checkin-modal", &title, theme, ui_locale)
+        .max_w(CHECKIN_MAX_W)
+        .max_h(CHECKIN_MODAL_MAX_H)
+        .centered(is_desktop)
+        .close_key("checkin-close-modal")
+        .body_key(page.key)
+        .edge_fade(18.0)
+        .focus_return("checkin-open-modal")
+        .reduced_motion(reduced_motion);
+    if let Some(reg) = assets {
+        sheet = sheet.leading(checkin_portrait(state, reg, 44.0, theme));
+    }
+    if let Some(footer) = page.footer {
+        sheet = sheet.footer(footer);
+    }
+    Some(sheet.build(move |s: &mut S| lens(s).close_checkin_modal(), body))
+}
+
+/// One page of the pop-up; the footer stays in view while the body scrolls.
+struct CheckinPage {
+    key: &'static str,
+    body: El,
+    footer: Option<El>,
+}
+
+/// Builds the pages of the structured check-in (`browser.js::nightCheckin`).
+struct CheckinPages<'a, L, A> {
+    checkin: Rc<CheckinState>,
+    draft: &'a CheckinDraft,
+    state: &'a BriefingViewState,
+    theme: &'a Theme,
+    is_desktop: bool,
+    reduced_motion: bool,
+    lens: L,
+    on_action: A,
+}
+
+impl<L, A> CheckinPages<'_, L, A> {
+    fn build<S: 'static>(self) -> CheckinPage
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+        A: Fn(&mut S, BriefingAction) + Clone + 'static,
+    {
+        let step = self.draft.current_step(&self.checkin.fields);
+        let (key, content, footer) = match step {
+            CheckinStep::Due => {
+                let (content, footer) = self.due_page::<S>();
+                ("checkin-page-due", content, footer)
+            }
+            CheckinStep::Early => {
+                let (content, footer) = self.early_page::<S>();
+                ("checkin-page-early", content, Some(footer))
+            }
+            CheckinStep::Tidy => {
+                let (content, footer) = self.tidy_page::<S>();
+                ("checkin-page-tidy", content, Some(footer))
+            }
+            CheckinStep::Details => {
+                let (content, footer) = self.details_page::<S>();
+                ("checkin-page-details", content, Some(footer))
+            }
+        };
+        CheckinPage {
+            key,
+            body: col()
+                .w_full()
+                .min_w(0.0)
+                .gap(16.0)
+                .children(self.step_tabs(step))
+                .child(content.w_full().min_w(0.0)),
+            footer,
+        }
+    }
+
+    fn field(&self, key: &str) -> Option<&QuestionField> {
+        self.checkin.fields.iter().find(|f| f.key == key)
+    }
+
+    fn early_options(&self) -> &[QuestionOption] {
+        self.field("completed_longterm")
+            .and_then(|f| f.options.as_deref())
+            .unwrap_or(&[])
+    }
+
+    /// Custom schedules on a rest day join the optional list, which then covers more than early
+    /// finishes.
+    fn has_extras(&self) -> bool {
+        self.early_options().iter().any(|o| o.rest)
+    }
+
+    fn is_pending(&self) -> bool {
+        self.draft.status == SubmissionStatus::Pending
+    }
+
+    /// Click handler that edits the draft, unless its answers are already on their way.
+    fn edit<S: 'static>(
+        &self,
+        change: impl Fn(&mut CheckinDraft, &CheckinState) + Clone + 'static,
+    ) -> impl Fn(&mut S) + Clone + 'static
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        let lens = self.lens.clone();
+        let checkin = self.checkin.clone();
+        move |s: &mut S| {
+            let draft = ensure_checkin_draft(lens(s), &checkin);
+            if draft.status != SubmissionStatus::Pending {
+                change(draft, &checkin);
             }
         }
     }
 
-    // Cut "Waiting for you" badge and left accent bar! Only show active status badges.
-    let status_badge: Option<(String, BadgeTone)> = match &draft.status {
-        SubmissionStatus::Succeeded => Some((tr_or(locale, "Saved", "已保存"), BadgeTone::Success)),
-        SubmissionStatus::Pending => {
-            Some((tr_or(locale, "Saving...", "保存中..."), BadgeTone::Accent))
-        }
-        SubmissionStatus::Failed(_) => {
-            Some((tr_or(locale, "Retry needed", "请重试"), BadgeTone::Danger))
-        }
-        SubmissionStatus::Idle => None,
-    };
-
-    let mut head_row = row().w_full().items_center().gap(8.0).child(
-        text(&title)
-            .font(theme.font_display(ui_locale, 21.0))
-            .color(theme.ink)
-            .grow(1.0)
-            .min_w(0.0)
-            .wrap(),
-    );
-    if let Some((b_txt, b_tone)) = status_badge {
-        head_row = head_row.child(Badge::new(&b_txt, theme, ui_locale).tone(b_tone).build());
+    fn lead(&self, words: String) -> El {
+        text(words)
+            .font(self.theme.font_body())
+            .color(self.theme.muted)
+            .wrap()
     }
 
-    let card_body = col()
+    fn title_and_lead(&self, title: String, lead: Option<String>) -> El {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                text(title)
+                    .font(self.theme.font_heading(self.state.ui_locale(), 18.0))
+                    .color(self.theme.ink)
+                    .wrap(),
+            )
+            .children(lead.map(|l| self.lead(l)))
+    }
+
+    /// `1 · Due today`, `2 · Extras`, ... with a colored edge on the pages reached so far.
+    fn step_tabs(&self, current: CheckinStep) -> Option<El> {
+        let theme = self.theme;
+        let locale = self.state.locale;
+        let steps = checkin_steps(&self.checkin.fields);
+        if steps.len() < 2 {
+            return None;
+        }
+        let at = steps.iter().position(|s| *s == current).unwrap_or(0);
+        let mut tabs = el()
+            .key("checkin-steps")
+            .role("list")
+            .label(tr_or(locale, "Check-in progress", "回顾进度"))
+            .w_full()
+            .min_w(0.0)
+            .equal_columns(steps.len())
+            .gap(6.0);
+        let mut current_name = None;
+        for (idx, step) in steps.into_iter().enumerate() {
+            let name = tr(
+                locale,
+                match step {
+                    CheckinStep::Due => "Due today",
+                    CheckinStep::Early if self.has_extras() => "Extras",
+                    CheckinStep::Early => "Finished early?",
+                    CheckinStep::Tidy => "Tidy-up",
+                    CheckinStep::Details => "Anything else",
+                },
+            );
+            let (bar, ink, font) = match idx.cmp(&at) {
+                std::cmp::Ordering::Less => (
+                    theme.line.mix(theme.accent, 0.55),
+                    theme.muted,
+                    theme.font_caption(),
+                ),
+                std::cmp::Ordering::Equal => (
+                    theme.accent,
+                    theme.ink,
+                    TextStyle {
+                        weight: 650.0,
+                        ..theme.font_caption()
+                    },
+                ),
+                std::cmp::Ordering::Greater => (theme.line, theme.muted, theme.font_caption()),
+            };
+            let mut tab = col()
+                .key(format!("checkin-step-{idx}"))
+                .role("listitem")
+                .min_w(0.0)
+                .gap(7.0)
+                .child(
+                    el().a11y_hidden()
+                        .w_full()
+                        .h(3.0)
+                        .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                        .fill(bar),
+                );
+            let name = format!("{} · {name}", idx + 1);
+            if self.is_desktop {
+                tab = tab.child(text(name).font(font).color(ink).wrap());
+            } else {
+                // Four names side by side would break into three lines each on a phone, so only
+                // the current one is written out, below the bars.
+                tab = tab.label(name.clone());
+                if idx == at {
+                    current_name = Some(text(name).font(font).color(ink).wrap());
+                }
+            }
+            if idx == at {
+                tab = tab.a11y_selected(true);
+            }
+            tabs = tabs.child(tab);
+        }
+        Some(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(7.0)
+                .child(tabs)
+                .children(current_name.map(El::a11y_hidden)),
+        )
+    }
+
+    fn back_button<S: 'static>(&self) -> El
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        if self.draft.step == 0 {
+            return el().a11y_hidden();
+        }
+        TactileButton::new(
+            "checkin-back",
+            &tr(self.state.locale, "Back"),
+            self.theme,
+            self.state.ui_locale(),
+        )
+        .kind(ButtonKind::Secondary)
+        .enabled(!self.is_pending())
+        .reduced_motion(self.reduced_motion)
+        .build(self.edit::<S>(|d, _| d.previous_step()))
+        .min_h(44.0)
+    }
+
+    fn next_button<S: 'static>(&self) -> El
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        TactileButton::new(
+            "checkin-next",
+            &tr(self.state.locale, "Next"),
+            self.theme,
+            self.state.ui_locale(),
+        )
+        .kind(ButtonKind::Primary)
+        .reduced_motion(self.reduced_motion)
+        .build(self.edit::<S>(|d, c| d.next_step(&c.fields)))
+        .min_h(44.0)
+        .min_w(96.0)
+    }
+
+    fn footer(&self, back: El, middle: Option<String>, forward: El) -> El {
+        let middle = middle.map(|words| {
+            el().center().child(
+                text(words)
+                    .key("checkin-count")
+                    .font(self.theme.font_caption())
+                    .color(self.theme.muted)
+                    .wrap(),
+            )
+        });
+        // A phone has no room for the words between the buttons, so they go above.
+        let (above, between) = if self.is_desktop {
+            (None, middle)
+        } else {
+            (middle, None)
+        };
+        let buttons = row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(12.0)
+            .child(back.shrink_by(0.0))
+            .child(
+                between
+                    .unwrap_or_else(|| el().a11y_hidden())
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(forward);
+        col()
+            .key("checkin-footer")
+            .w_full()
+            .min_w(0.0)
+            .gap(10.0)
+            .pt(2.0)
+            .children(above.map(|words| words.w_full().min_w(0.0)))
+            .child(buttons)
+    }
+
+    // -- Due today: one task at a time ------------------------------------------------------
+
+    fn due_page<S: 'static>(&self) -> (El, Option<El>)
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        let theme = self.theme;
+        let locale = self.state.locale;
+        let ui_locale = self.state.ui_locale();
+        let items = due_options(&self.checkin);
+        let index = self.draft.index.min(items.len().saturating_sub(1));
+        let item = items[index];
+        let verdict = self.draft.verdicts.get(&item.value).copied();
+        let total = items.len().to_string();
+
+        let lead = if items.len() == 1 {
+            tr(
+                locale,
+                "One thing was planned for today. Did you get it done?",
+            )
+        } else {
+            tr_args(
+                locale,
+                "{count} things were planned for today. Did you get each one done?",
+                &[("count", &total)],
+            )
+        };
+
+        let mut card = col().w_full().min_w(0.0).gap(4.0).child(
+            text(tr_args(
+                locale,
+                "{index} of {total}",
+                &[("index", &(index + 1).to_string()), ("total", &total)],
+            ))
+            .font(theme.font_eyebrow(ui_locale))
+            .color(theme.muted),
+        );
+        card = card.child(
+            text(&item.label)
+                .key("checkin-due-title")
+                .font(theme.font_heading(ui_locale, if self.is_desktop { 22.0 } else { 19.0 }))
+                .color(theme.ink)
+                .wrap(),
+        );
+        if let Some(desc) = item.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            card = card.child(self.lead(desc.to_string()));
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .pt(12.0)
+                .gap(10.0)
+                .child(self.verdict_button::<S>(index, verdict, false))
+                .child(self.verdict_button::<S>(index, verdict, true)),
+        );
+
+        let mut page = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(self.lead(lead))
+            .child(
+                checkin_panel(
+                    card,
+                    theme.wash,
+                    theme.wash.mix(theme.accent, 0.35),
+                    20.0,
+                    18.0,
+                    theme,
+                )
+                .key("checkin-due-card"),
+            );
+        if let Some(message) = self.draft.validation_error.as_deref() {
+            page = page.child(checkin_error(message, theme));
+        }
+
+        let mut answered = col().w_full().min_w(0.0).gap(6.0);
+        for (idx, other) in items.iter().enumerate() {
+            let Some(done) = self.draft.verdicts.get(&other.value).copied() else {
+                continue;
+            };
+            if idx == index {
+                continue;
+            }
+            let state_words = tr(locale, if done { "Done" } else { "Not done" });
+            let chip = row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(10.0)
+                .child(
+                    el().w(16.0).center().child(
+                        text(if done { "✓" } else { "–" })
+                            .font(theme.font_body_strong())
+                            .color(if done { theme.accent } else { theme.muted }),
+                    ),
+                )
+                .child(
+                    text(&other.label)
+                        .font(theme.font_body())
+                        .color(if done { theme.ink } else { theme.muted })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                );
+            answered = answered.child(pressable(
+                checkin_panel(chip, theme.wash, theme.wash, 12.0, 8.0, theme)
+                    .key(format!("checkin-answered-{idx}"))
+                    .role("button")
+                    .label(format!("{} · {state_words}", other.label)),
+                theme,
+                self.edit::<S>(move |d, _| d.index = idx),
+            ));
+        }
+        page = page.child(answered);
+
+        // Y / N answer from anywhere on this page (there is no text field on it).
+        let keys = self.lens.clone();
+        let checkin = self.checkin.clone();
+        let page = page.key_layer(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+            let Key::Text(typed) = &ev.key else {
+                return false;
+            };
+            if ev.mods.ctrl || ev.mods.alt || ev.mods.cmd {
+                return false;
+            }
+            let done = match typed.as_str() {
+                "y" | "Y" => true,
+                "n" | "N" => false,
+                _ => return false,
+            };
+            // Holding the key must not answer the tasks behind this one.
+            if !tx.key_repeat() {
+                ensure_checkin_draft(keys(s), &checkin).answer_due(&checkin.fields, done);
+            }
+            true
+        });
+
+        // Answers move the page along; Next only helps when coming back to look again.
+        let all_answered = self.draft.first_unanswered(&self.checkin.fields).is_none();
+        let footer = all_answered
+            .then(|| self.footer(self.back_button::<S>(), None, self.next_button::<S>()));
+        (page, footer)
+    }
+
+    fn verdict_button<S: 'static>(&self, index: usize, verdict: Option<bool>, done: bool) -> El
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        let theme = self.theme;
+        let chosen = verdict == Some(done);
+        let label = tr(self.state.locale, if done { "Done" } else { "Not done" });
+        let shown = match (chosen, done) {
+            (true, true) => format!("✓ {label}"),
+            (true, false) => format!("– {label}"),
+            _ => label.clone(),
+        };
+        let prominent = if verdict.is_some() { chosen } else { done };
+        let answer = self.edit::<S>(move |d, c| d.answer_due(&c.fields, done));
+        let press = answer.clone();
+        let button = TactileButton::new(
+            if done {
+                "checkin-due-done"
+            } else {
+                "checkin-due-not-done"
+            },
+            &shown,
+            theme,
+            self.state.ui_locale(),
+        )
+        .a11y_label(&label)
+        .kind(if prominent {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        })
+        .reduced_motion(self.reduced_motion)
+        .build(answer)
+        // The next task takes this one's place at once, so the second half of a double-click
+        // must not answer it too.
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            if index == 0 || tx.press_clicks() <= 1 {
+                press(s);
+            }
+        })
+        .w(0.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(50.0);
+        let button = if done { button.autofocus() } else { button };
+        if !self.is_desktop {
+            return button;
+        }
+        let ink = if prominent {
+            theme.key_ink
+        } else {
+            theme.button_ink
+        };
+        button.child(
+            row()
+                .a11y_hidden()
+                .pin(None, Some(0.0), Some(12.0), Some(0.0))
+                .items_center()
+                .child(
+                    el().px(6.0)
+                        .py(1.0)
+                        .border(1.0, ink.alpha(0.45))
+                        .radius(if theme.is_pixel() { 0.0 } else { 5.0 })
+                        .child(
+                            text(if done { "Y" } else { "N" })
+                                .font(theme.font_mono(11.0))
+                                .color(ink.alpha(0.8)),
+                        ),
+                ),
+        )
+    }
+
+    // -- Finished early / extras ------------------------------------------------------------
+
+    fn early_page<S: 'static>(&self) -> (El, El)
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        let locale = self.state.locale;
+        let extras = self.has_extras();
+        let (title, lead) = if extras {
+            (
+                "Anything extra today?",
+                "Nothing here was needed today. Tick only what you did anyway. Everything else stays as it is.",
+            )
+        } else {
+            (
+                "Anything finished early?",
+                "None of these are due yet. Tick only what is completely done. Everything else simply stays open.",
+            )
+        };
+
+        let options = self.early_options();
+        let mut groups: Vec<(&str, Vec<(usize, &QuestionOption)>)> = Vec::new();
+        for (idx, opt) in options.iter().enumerate() {
+            let name = opt.group.as_deref().map(str::trim).unwrap_or("");
+            match groups.iter_mut().find(|(g, _)| *g == name) {
+                Some((_, members)) => members.push((idx, opt)),
+                None => groups.push((name, vec![(idx, opt)])),
+            }
+        }
+        let cards = groups
+            .into_iter()
+            .map(|(name, members)| {
+                let name = if name.is_empty() {
+                    tr(locale, "Other tasks")
+                } else {
+                    tr(locale, name)
+                };
+                let heading = text(name)
+                    .font(self.theme.font_eyebrow(self.state.ui_locale()))
+                    .color(self.theme.muted)
+                    .wrap();
+                let rows = members.into_iter().map(|(idx, opt)| {
+                    let value = opt.value.clone();
+                    self.choice_row::<S>(
+                        format!("checkin-early-{idx}"),
+                        "checkbox",
+                        self.draft.early.contains(&opt.value),
+                        opt,
+                        self.edit::<S>(move |d, _| {
+                            if !d.early.remove(&value) {
+                                d.early.insert(value.clone());
+                            }
+                        }),
+                    )
+                });
+                self.group_card(heading, None, rows)
+            })
+            .collect();
+
+        let count = options
+            .iter()
+            .filter(|o| self.draft.early.contains(&o.value))
+            .count();
+        let count_words = match (count, extras) {
+            (0, true) => tr(locale, "Nothing extra today. That’s fine."),
+            (0, false) => tr(locale, "Nothing finished early. That’s fine."),
+            (n, true) => tr_args(locale, "{count} extra today", &[("count", &n.to_string())]),
+            (n, false) => tr_args(
+                locale,
+                "{count} finished early",
+                &[("count", &n.to_string())],
+            ),
+        };
+        (
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(14.0)
+                .child(self.title_and_lead(tr(locale, title), Some(tr(locale, lead))))
+                .child(self.board(cards)),
+            self.footer(
+                self.back_button::<S>(),
+                Some(count_words),
+                self.next_button::<S>(),
+            ),
+        )
+    }
+
+    // -- Tidy-up ----------------------------------------------------------------------------
+
+    fn tidy_page<S: 'static>(&self) -> (El, El)
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+    {
+        let locale = self.state.locale;
+        let cards = self
+            .checkin
+            .fields
+            .iter()
+            .filter(|f| f.tidy)
+            .enumerate()
+            .map(|(t_idx, field)| {
+                let heading = text(field.title.as_deref().unwrap_or(&field.key))
+                    .font(self.theme.font_body_strong())
+                    .color(self.theme.ink)
+                    .wrap();
+                let rows = field
+                    .options
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                    .map(|(o_idx, opt)| {
+                        let picked = self.draft.tidy.get(&field.key) == Some(&opt.value);
+                        let key = field.key.clone();
+                        let value = opt.value.clone();
+                        self.choice_row::<S>(
+                            format!("checkin-tidy-{t_idx}-{o_idx}"),
+                            "radio",
+                            picked,
+                            opt,
+                            // Choosing the same answer again clears it: this page is optional.
+                            self.edit::<S>(move |d, _| {
+                                if d.tidy.get(&key) == Some(&value) {
+                                    d.tidy.remove(&key);
+                                } else {
+                                    d.tidy.insert(key.clone(), value.clone());
+                                }
+                            }),
+                        )
+                    });
+                self.group_card(heading, field.description.as_deref(), rows)
+            })
+            .collect();
+        (
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(14.0)
+                .child(self.title_and_lead(
+                    tr(locale, "A quick tidy-up (optional)"),
+                    Some(tr(
+                        locale,
+                        "These have been open a while. Choose what to do with each, or skip—nothing changes unless you pick.",
+                    )),
+                ))
+                .child(self.board(cards)),
+            self.footer(self.back_button::<S>(), None, self.next_button::<S>()),
+        )
+    }
+
+    /// Cards in two level columns on desktop, one on phones.
+    fn board(&self, cards: Vec<El>) -> El {
+        let columns = if self.is_desktop {
+            cards.len().clamp(1, 2)
+        } else {
+            1
+        };
+        el().w_full()
+            .min_w(0.0)
+            .equal_columns(columns)
+            .gap(10.0)
+            .children(cards)
+    }
+
+    fn group_card(
+        &self,
+        heading: El,
+        description: Option<&str>,
+        rows: impl Iterator<Item = El>,
+    ) -> El {
+        let mut head = col().w_full().min_w(0.0).px(6.0).gap(2.0).child(heading);
+        if let Some(desc) = description.filter(|d| !d.trim().is_empty()) {
+            head = head.child(
+                text(desc)
+                    .font(self.theme.font_caption())
+                    .color(self.theme.muted)
+                    .wrap(),
+            );
+        }
+        let content = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(head)
+            .children(rows);
+        checkin_panel(
+            content,
+            self.theme.wash,
+            self.theme.wash,
+            10.0,
+            11.0,
+            self.theme,
+        )
+    }
+
+    fn choice_row<S: 'static>(
+        &self,
+        key: String,
+        role: &'static str,
+        checked: bool,
+        option: &QuestionOption,
+        on_press: impl Fn(&mut S) + Clone + 'static,
+    ) -> El {
+        let theme = self.theme;
+        let marker = if role == "radio" {
+            radio_marker(checked, theme)
+        } else {
+            TaskCheckMarker::new(
+                if checked {
+                    TaskMarkerStatus::Done
+                } else {
+                    TaskMarkerStatus::Open
+                },
+                theme,
+            )
+            .size(18.0)
+            .build()
+        };
+        let mut words = col().grow(1.0).min_w(0.0).gap(1.0).child(
+            text(&option.label)
+                .font(theme.font_body())
+                .color(theme.ink)
+                .wrap(),
+        );
+        if let Some(desc) = option
+            .description
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+        {
+            words = words.child(
+                text(desc)
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+            );
+        }
+        pressable(
+            row()
+                .key(key)
+                .role(role)
+                .label(option.label.clone())
+                .checked(checked)
+                .w_full()
+                .min_w(0.0)
+                .min_h(if self.is_desktop { 36.0 } else { 44.0 })
+                .gap(10.0)
+                .px(6.0)
+                .py(7.0)
+                .radius(if theme.is_pixel() { 0.0 } else { 10.0 })
+                .fill(if checked {
+                    theme.wash.mix(theme.accent, 0.16)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .child(el().pt(3.0).shrink_by(0.0).child(marker))
+                .child(words),
+            theme,
+            on_press,
+        )
+    }
+
+    // -- Anything else: note, summary and save ----------------------------------------------
+
+    fn details_page<S: 'static>(&self) -> (El, El)
+    where
+        L: for<'b> Fn(&'b mut S) -> &'b mut BriefingViewState + Clone + 'static,
+        A: Fn(&mut S, BriefingAction) + Clone + 'static,
+    {
+        let theme = self.theme;
+        let locale = self.state.locale;
+        let ui_locale = self.state.ui_locale();
+        let field = self.field("details");
+        let words = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| tr(locale, s))
+        };
+        let title = words(field.and_then(|f| f.title.as_deref()))
+            .unwrap_or_else(|| tr(locale, "Anything else"));
+        let placeholder =
+            words(field.and_then(|f| f.placeholder.as_deref())).unwrap_or_else(|| {
+                tr_or(
+                    locale,
+                    "Add a quick note for tonight’s briefing...",
+                    "给今晚的简报留一句补充说明...",
+                )
+            });
+        let l_note = self.lens.clone();
+        let note = TextInputBox::new(
+            "checkin-details-input",
+            &title,
+            &placeholder,
+            &self.state.checkin_details_edit,
+            theme,
+        )
+        .multiline()
+        .build(move |s: &mut S| &mut l_note(s).checkin_details_edit);
+
+        let mut page = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(14.0)
+            .child(self.title_and_lead(
+                title.clone(),
+                words(field.and_then(|f| f.description.as_deref())),
+            ))
+            .child(note);
+        if checkin_steps(&self.checkin.fields).len() > 1 {
+            page = page.child(self.summary());
+        }
+        if let Some(message) = self
+            .draft
+            .validation_error
+            .as_deref()
+            .or(match &self.draft.status {
+                SubmissionStatus::Failed(message) => Some(message.as_str()),
+                _ => None,
+            })
+        {
+            page = page.child(checkin_error(message, theme));
+            // The server refuses answers to an outdated list, so offer the way out right here.
+            if let Some(refresh) = checkin_refresh_button(
+                "checkin-modal-recover",
+                &self.checkin,
+                self.state,
+                theme,
+                self.reduced_motion,
+                self.on_action.clone(),
+            ) {
+                page = page.child(row().w_full().child(refresh));
+            }
+        }
+
+        let checkin = self.checkin.clone();
+        let lens = self.lens.clone();
+        let on_action = self.on_action.clone();
+        let save_label = if self.is_pending() {
+            tr_or(locale, "Saving...", "保存中...")
+        } else {
+            tr(locale, "Save and write my briefing")
+        };
+        let save = TactileButton::new("checkin-submit", &save_label, theme, ui_locale)
+            .kind(ButtonKind::Primary)
+            .enabled(!self.is_pending())
+            .reduced_motion(self.reduced_motion)
+            .build(move |s: &mut S| {
+                let st = lens(s);
+                let locale = st.locale;
+                let note = st.checkin_details_edit.text.clone();
+                let edits = st.checkin_field_edits.clone();
+                let draft = ensure_checkin_draft(st, &checkin);
+                match draft.build_answers(&checkin.fields, &note, &edits, locale) {
+                    Ok(answers) => {
+                        draft.validation_error = None;
+                        draft.sent_total = draft.done_total(&checkin.fields);
+                        draft.status = SubmissionStatus::Pending;
+                        on_action(
+                            s,
+                            BriefingAction::SubmitCheckin {
+                                job_id: checkin.job_id.clone(),
+                                request_id: checkin.form_id.clone(),
+                                answers,
+                            },
+                        );
+                    }
+                    Err(message) => {
+                        draft.validation_error = Some(message);
+                        // Go to the task that still needs an answer.
+                        if let Some(index) = draft.first_unanswered(&checkin.fields) {
+                            draft.step = 0;
+                            draft.index = index;
+                        }
+                    }
+                }
+            })
+            .min_h(44.0);
+        (page, self.footer(self.back_button::<S>(), None, save))
+    }
+
+    /// What will be saved: done, extra and still-open tasks.
+    fn summary(&self) -> El {
+        let theme = self.theme;
+        let locale = self.state.locale;
+        let draft = self.draft;
+        let due = due_options(&self.checkin);
+        let verdict = |done: bool| {
+            due.iter()
+                .filter(move |o| draft.verdicts.get(&o.value) == Some(&done))
+        };
+        let mut lines: Vec<(&str, String, Color)> = Vec::new();
+        lines.extend(verdict(true).map(|o| ("✓", o.label.clone(), theme.ink)));
+        lines.extend(
+            self.early_options()
+                .iter()
+                .filter(|o| draft.early.contains(&o.value))
+                .map(|o| ("★", o.label.clone(), theme.ink)),
+        );
+        lines.extend(
+            self.checkin
+                .fields
+                .iter()
+                .filter(|f| f.tidy && draft.tidy.get(&f.key).map(String::as_str) == Some("done"))
+                .map(|f| ("✓", f.title.clone().unwrap_or_default(), theme.ink)),
+        );
+        let stays_open = tr(locale, "stays open");
+        lines.extend(
+            verdict(false).map(|o| ("–", format!("{} · {stays_open}", o.label), theme.muted)),
+        );
+
+        let total = draft.done_total(&self.checkin.fields);
+        let headline = if total > 0 {
+            tr_args(
+                locale,
+                "{count} done today",
+                &[("count", &total.to_string())],
+            )
+        } else {
+            tr(locale, "A quiet day. Thanks for checking in.")
+        };
+        let mut content = col().w_full().min_w(0.0).gap(5.0).child(
+            text(headline)
+                .font(theme.font_heading(self.state.ui_locale(), 17.0))
+                .color(theme.ink)
+                .wrap(),
+        );
+        for (mark, words, ink) in lines {
+            let mark_ink = if mark == "–" {
+                theme.muted
+            } else {
+                theme.accent
+            };
+            content = content.child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_start()
+                    .gap(8.0)
+                    .child(
+                        el().w(16.0)
+                            .center()
+                            .child(text(mark).font(theme.font_body_strong()).color(mark_ink)),
+                    )
+                    .child(
+                        text(words)
+                            .font(theme.font_body())
+                            .color(ink)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            );
+        }
+        checkin_panel(content, theme.wash, theme.wash, 16.0, 13.0, theme).key("checkin-summary")
+    }
+}
+
+/// Thank-you page once the answers are saved.
+fn render_checkin_thanks<S: 'static>(
+    total: usize,
+    state: &BriefingViewState,
+    theme: &Theme,
+    reduced_motion: bool,
+    on_close: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    let locale = state.locale;
+    let ui_locale = state.ui_locale();
+    let headline = if total > 0 {
+        tr_args(
+            locale,
+            "{count} done today",
+            &[("count", &total.to_string())],
+        )
+    } else {
+        tr_or(locale, "Thanks for checking in", "谢谢你的回顾")
+    };
+    col()
+        .key("checkin-thanks")
+        .role("status")
         .w_full()
         .min_w(0.0)
-        .gap(12.0)
-        .child(head_row)
-        .child(stack);
+        .items_center()
+        .gap(8.0)
+        .pt(10.0)
+        .pb(12.0)
+        .child(celebration_icon(total > 0, theme))
+        .child(
+            text(headline)
+                .font(theme.font_display(ui_locale, 25.0))
+                .color(theme.ink)
+                .wrap(),
+        )
+        .child(
+            text(tr(
+                locale,
+                "Your secretary is writing tonight’s briefing now.",
+            ))
+            .font(theme.font_body())
+            .color(theme.muted)
+            .wrap(),
+        )
+        .child(
+            el().pt(10.0).child(
+                TactileButton::new(
+                    "checkin-thanks-close",
+                    &tr(locale, "Close"),
+                    theme,
+                    ui_locale,
+                )
+                .kind(ButtonKind::Primary)
+                .reduced_motion(reduced_motion)
+                .build(on_close)
+                .min_h(44.0)
+                .min_w(120.0),
+            ),
+        )
+}
 
-    SurfaceCard::new(theme)
-        .key("briefing-checkin-card")
-        .padding(if is_desktop { 20.0 } else { 14.0 })
-        .gap(12.0)
-        .build_with(card_body)
-        .w_full()
+/// Sparkles for a day with something done, a moon for a quiet one.
+fn celebration_icon(sparkles: bool, theme: &Theme) -> El {
+    let color = theme.warm;
+    let is_pixel = theme.is_pixel();
+    canvas_with(move |_, _| {
+        let shape = Shape::with_capacity(10).view_box(24.0, 24.0);
+        match (is_pixel, sparkles) {
+            (true, true) => shape
+                .rect([9.0, 3.0, 2.0, 16.0], color)
+                .rect([2.0, 10.0, 16.0, 2.0], color)
+                .rect([7.0, 8.0, 6.0, 6.0], color)
+                .rect([19.0, 2.0, 2.0, 6.0], color)
+                .rect([17.0, 4.0, 6.0, 2.0], color)
+                .rect([19.0, 17.0, 2.0, 2.0], color),
+            (true, false) => shape
+                .rect([8.0, 2.0, 6.0, 2.0], color)
+                .rect([6.0, 4.0, 6.0, 2.0], color)
+                .rect([4.0, 6.0, 6.0, 10.0], color)
+                .rect([6.0, 16.0, 8.0, 2.0], color)
+                .rect([8.0, 18.0, 10.0, 2.0], color)
+                .rect([14.0, 16.0, 6.0, 2.0], color)
+                .rect([10.0, 14.0, 2.0, 2.0], color),
+            (false, true) => shape
+                .fill_svg(
+                    "M10 3 Q11.4 10.6 18.5 12 Q11.4 13.4 10 21 Q8.6 13.4 1.5 12 Q8.6 10.6 10 3 Z",
+                    color,
+                )
+                .fill_svg(
+                    "M19 1.5 Q19.5 5 22.5 5.5 Q19.5 6 19 9.5 Q18.5 6 15.5 5.5 Q18.5 5 19 1.5 Z",
+                    color,
+                )
+                .fill_svg(
+                    "M19.5 16 Q19.8 18.2 22 18.5 Q19.8 18.8 19.5 21 Q19.2 18.8 17 18.5 Q19.2 18.2 19.5 16 Z",
+                    color,
+                ),
+            (false, false) => shape.fill_svg(
+                "M20.5 14.5 A9 9 0 1 1 10 3 A7.2 7.2 0 0 0 20.5 14.5 Z",
+                color,
+            ),
+        }
+    })
+    .a11y_hidden()
+    .size(48.0, 48.0)
+}
+
+/// Secretary portrait beside the launcher and the pop-up's title.
+fn checkin_portrait(
+    state: &BriefingViewState,
+    assets: &AssetRegistry,
+    size: f32,
+    theme: &Theme,
+) -> El {
+    PortraitAvatar::new(assets, state.secretary_avatar, size, theme)
+        .custom_image(state.custom_avatar_profile.as_ref())
+        .ring(theme.line)
+        .build()
+        .shrink_by(0.0)
+        .a11y_hidden()
+}
+
+fn checkin_error(message: &str, theme: &Theme) -> El {
+    text(message)
+        .key("checkin-error")
+        .role("alert")
+        .font(theme.font_body())
+        .color(theme.danger)
+        .wrap()
+}
+
+/// `Refresh task list`, when the server offers it.
+fn checkin_refresh_button<S: 'static>(
+    key: &str,
+    checkin: &CheckinState,
+    state: &BriefingViewState,
+    theme: &Theme,
+    reduced_motion: bool,
+    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
+) -> Option<El> {
+    let label = checkin
+        .recovery
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let job_id = checkin.job_id.clone();
+    Some(
+        TactileButton::new(key, &tr(state.locale, label), theme, state.ui_locale())
+            .kind(ButtonKind::Compact)
+            .reduced_motion(reduced_motion)
+            .build(move |s: &mut S| {
+                on_action(
+                    s,
+                    BriefingAction::Recover {
+                        job_id: job_id.clone(),
+                    },
+                );
+            }),
+    )
+}
+
+/// Softly tinted box inside the check-in, rounded (Soft) or notched (Pixel).
+fn checkin_panel(content: El, fill: Color, line: Color, px: f32, py: f32, theme: &Theme) -> El {
+    let base = el().w_full().min_w(0.0);
+    match theme.style {
+        StyleKind::Soft => base
+            .px(px)
+            .py(py)
+            .fill(fill)
+            .border(1.0, line)
+            .radius(14.0)
+            .child(content.w_full().min_w(0.0)),
+        StyleKind::Pixel => attach_flat_notched_frame(
+            base.px(px + theme.pixel_unit).py(py + theme.pixel_unit),
+            fill,
+            line,
+            theme.pixel_unit,
+        )
+        .child(content.w_full().min_w(0.0)),
+    }
+}
+
+fn radio_marker(checked: bool, theme: &Theme) -> El {
+    let round = if theme.is_pixel() { 0.0 } else { 999.0 };
+    let ring = el()
+        .a11y_hidden()
+        .size(18.0, 18.0)
+        .center()
+        .radius(round)
+        .border(
+            2.0,
+            if checked {
+                theme.accent
+            } else {
+                theme.open_marker_stroke()
+            },
+        );
+    if checked {
+        ring.child(el().size(8.0, 8.0).radius(round).fill(theme.accent))
+    } else {
+        ring
+    }
+}
+
+/// Makes a whole row or chip act as one control.
+fn pressable<S: 'static>(
+    control: El,
+    theme: &Theme,
+    on_press: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    let press = on_press.clone();
+    control
+        .focusable(true)
+        .hit()
+        .cursor(Cursor::Pointer)
+        .hover_brightness(1.04)
+        .press_brightness(0.95)
+        .focus_ring(2.0, 1.0, theme.focus_ring)
+        .instant_changes()
+        .on_press(move |s: &mut S| press(s))
+        .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
+            if action == A11yAction::Click {
+                on_press(s);
+                true
+            } else {
+                false
+            }
+        })
 }
 
 /// Renders a pending generation-time non-checkin [`QuestionForm`] from `job.forms`.
@@ -539,602 +1734,6 @@ fn ensure_job_form_draft<'a>(
         .job_form_drafts
         .get_mut(form_id)
         .expect("inserted above")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_structured_evening_body<S: 'static>(
-    mut stack: El,
-    checkin: &CheckinState,
-    draft: &CheckinDraft,
-    state: &BriefingViewState,
-    theme: &Theme,
-    is_desktop: bool,
-    reduced_motion: bool,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
-    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
-) -> El {
-    let locale = state.locale;
-    let ui_locale = state.ui_locale();
-    let is_pending = matches!(draft.status, SubmissionStatus::Pending);
-    let due_items = due_options(checkin);
-    let early_field = checkin
-        .fields
-        .iter()
-        .find(|f| f.key == "completed_longterm");
-    let tidy_fields: Vec<&QuestionField> = checkin.fields.iter().filter(|f| f.tidy).collect();
-    let details_field = checkin.fields.iter().find(|f| f.key == "details");
-
-    // 1. Due today verdicts: heading with a gentle progress strip, then one card per task.
-    let due_field = checkin.fields.iter().find(|f| f.key == "completed");
-    if !due_items.is_empty() {
-        let answered_due = due_items
-            .iter()
-            .filter(|o| draft.verdicts.contains_key(&o.value))
-            .count();
-        let due_title = due_field
-            .and_then(|f| f.title.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|t| tr(locale, t))
-            .unwrap_or_else(|| tr_or(locale, "Due today", "今日到期"));
-        let total = due_items.len();
-        let count_txt = match locale {
-            gm_core::appearance::Locale::En => format!("{answered_due} of {total} reviewed"),
-            gm_core::appearance::Locale::ZhCn => format!("已回顾 {answered_due} / {total}"),
-        };
-        let progress_lbl = tr_or(locale, "Check-in progress", "回顾进度");
-        let mut due_col = col().w_full().min_w(0.0).gap(9.0).child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(10.0)
-                .child(
-                    text(&due_title)
-                        .font(theme.font_body_strong())
-                        .color(theme.ink),
-                )
-                .child(
-                    ProgressBar::fixed(answered_due as f32 / total as f32, 72.0, theme)
-                        .key("checkin-due-progress")
-                        .label(&progress_lbl)
-                        .height(6.0)
-                        .build(),
-                )
-                .child(
-                    text(&count_txt)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .shrink()
-                        .min_w(0.0)
-                        .wrap(),
-                ),
-        );
-        if let Some(desc) = due_field
-            .and_then(|f| f.description.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            due_col = due_col.child(
-                text(tr(locale, desc))
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-            );
-        }
-
-        for (idx, opt) in due_items.iter().enumerate() {
-            let verdict = draft.verdicts.get(&opt.value).copied();
-            let val_yes = opt.value.clone();
-            let val_no = opt.value.clone();
-            let ci_yes = checkin.clone();
-            let ci_no = checkin.clone();
-            let l_yes = lens.clone();
-            let l_no = lens.clone();
-
-            let mut item_info = col().grow(1.0).min_w(0.0).gap(2.0).child(
-                text(&opt.label)
-                    .font(theme.font_body_strong())
-                    .color(theme.ink)
-                    .wrap(),
-            );
-            if let Some(desc) = opt.description.as_deref().filter(|d| !d.trim().is_empty()) {
-                item_info = item_info.child(
-                    text(desc)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .wrap(),
-                );
-            }
-
-            let done_lbl = tr_or(locale, "Done", "已完成");
-            let done_btn = TactileButton::new(
-                &format!("checkin-due-{idx}-done"),
-                &if verdict == Some(true) {
-                    format!("✓ {done_lbl}")
-                } else {
-                    done_lbl.clone()
-                },
-                theme,
-                ui_locale,
-            )
-            .a11y_label(&done_lbl)
-            .kind(ButtonKind::Compact)
-            .active(verdict == Some(true))
-            .enabled(!is_pending)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| {
-                let d = ensure_checkin_draft(l_yes(s), &ci_yes);
-                d.verdicts.insert(val_yes.clone(), true);
-                d.validation_error = None;
-            });
-
-            let not_done_btn = TactileButton::new(
-                &format!("checkin-due-{idx}-not-done"),
-                &tr_or(locale, "Not done", "未完成"),
-                theme,
-                ui_locale,
-            )
-            .kind(ButtonKind::Compact)
-            .active(verdict == Some(false))
-            .enabled(!is_pending)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| {
-                let d = ensure_checkin_draft(l_no(s), &ci_no);
-                d.verdicts.insert(val_no.clone(), false);
-                d.validation_error = None;
-            });
-
-            // Identical until answered; the choice then fills solid and tints its card.
-            let (card_fill, card_line) = match verdict {
-                Some(true) => (theme.tint_fill(theme.accent), theme.tint_line(theme.accent)),
-                Some(false) => (theme.wash, theme.line),
-                None => (theme.surface_elevated, theme.line),
-            };
-            let card = if is_desktop { row() } else { col().min_w(0.0) }
-                .key(format!("checkin-due-row-{idx}"))
-                .w_full();
-            let card = match theme.style {
-                StyleKind::Soft => card
-                    .px(14.0)
-                    .py(11.0)
-                    .fill(card_fill)
-                    .border(1.0, card_line)
-                    .radius(12.0),
-                StyleKind::Pixel => attach_flat_notched_frame(
-                    card.px(14.0 + theme.pixel_unit).py(11.0 + theme.pixel_unit),
-                    card_fill,
-                    card_line,
-                    theme.pixel_unit,
-                ),
-            };
-            let due_row = if is_desktop {
-                card.items_center().gap(12.0).child(item_info).child(
-                    row()
-                        .items_center()
-                        .gap(8.0)
-                        .child(done_btn.min_w(86.0))
-                        .child(not_done_btn.min_w(86.0)),
-                )
-            } else {
-                card.gap(10.0).child(item_info).child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(8.0)
-                        .child(done_btn.w(0.0).grow(1.0).min_h(44.0))
-                        .child(not_done_btn.w(0.0).grow(1.0).min_h(44.0)),
-                )
-            };
-            due_col = due_col.child(due_row);
-        }
-        stack = stack.child(due_col);
-    }
-
-    // 2. Compact tappable extras chips/rows preserving server field title/description, project
-    //    grouping, and option descriptions.
-    if let Some(early) = early_field
-        && let Some(opts) = early.options.as_deref()
-        && !opts.is_empty()
-    {
-        let heading = early
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|t| tr(locale, t))
-            .unwrap_or_else(|| tr_or(locale, "Anything extra?", "有额外完成的内容吗？"));
-        let mut early_col = col().w_full().min_w(0.0).gap(6.0).child(
-            text(&heading)
-                .font(theme.font_eyebrow(ui_locale))
-                .color(theme.muted),
-        );
-        if let Some(desc) = early
-            .description
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            early_col = early_col.child(
-                text(tr(locale, desc))
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .wrap(),
-            );
-        }
-
-        // Partition by optional project `group`, preserving server order.
-        let mut group_order: Vec<Option<&str>> = Vec::new();
-        for opt in opts {
-            let g = opt
-                .group
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if !group_order.contains(&g) {
-                group_order.push(g);
-            }
-        }
-        let has_groups = group_order.iter().any(Option::is_some);
-
-        for grp in group_order {
-            if has_groups && let Some(g_name) = grp {
-                early_col = early_col.child(
-                    text(tr(locale, g_name))
-                        .font(theme.font_caption())
-                        .color(theme.muted),
-                );
-            }
-            let mut chips = row().w_full().min_w(0.0).flex_wrap().gap(6.0);
-            let mut extra_descs: Vec<String> = Vec::new();
-            for (idx, opt) in opts.iter().enumerate() {
-                let opt_grp = opt
-                    .group
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if opt_grp != grp {
-                    continue;
-                }
-                let checked = draft.early.contains(&opt.value);
-                let val = opt.value.clone();
-                let ci = checkin.clone();
-                let l = lens.clone();
-                let chip_lbl = if opt.rest {
-                    format!("{} · {}", opt.label, tr_or(locale, "Rest day", "休息日"))
-                } else {
-                    opt.label.clone()
-                };
-                if let Some(d) = opt
-                    .description
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    extra_descs.push(format!("{} — {d}", opt.label));
-                }
-                chips = chips.child(
-                    FilterPill::new(
-                        &format!("checkin-early-{idx}"),
-                        &chip_lbl,
-                        checked,
-                        theme,
-                        ui_locale,
-                    )
-                    .reduced_motion(reduced_motion)
-                    .build(move |s: &mut S| {
-                        let d = ensure_checkin_draft(l(s), &ci);
-                        if !matches!(d.status, SubmissionStatus::Pending) && !d.early.remove(&val) {
-                            d.early.insert(val.clone());
-                        }
-                    }),
-                );
-            }
-            early_col = early_col.child(chips);
-            for d in extra_descs {
-                early_col =
-                    early_col.child(text(d).font(theme.font_caption()).color(theme.muted).wrap());
-            }
-        }
-        stack = stack.child(early_col);
-    }
-
-    // 3. Stale-task Tidy-up collapsed behind `"N older task(s) to tidy up ›"` by default!
-    if !tidy_fields.is_empty() {
-        let count = tidy_fields.len();
-        let toggle_lbl = match locale {
-            gm_core::appearance::Locale::En => {
-                if count == 1 {
-                    "1 older task to tidy up".to_string()
-                } else {
-                    format!("{count} older tasks to tidy up")
-                }
-            }
-            gm_core::appearance::Locale::ZhCn => {
-                format!("{count} 项较早任务待整理")
-            }
-        };
-        let open = state.checkin_tidy_open;
-        let l_p = lens.clone();
-        let l_a = lens.clone();
-        let tidy_toggle = row()
-            .key("checkin-tidy-toggle")
-            .role("button")
-            .label(toggle_lbl.clone())
-            .expanded(open)
-            .focusable(true)
-            .w_full()
-            .min_h(if is_desktop { 34.0 } else { 44.0 })
-            .items_center()
-            .gap(6.0)
-            .py(4.0)
-            .fill(rune::Color::TRANSPARENT)
-            .hit()
-            .cursor(Cursor::Pointer)
-            .hover_brightness(1.04)
-            .focus_ring(2.0, 1.0, theme.focus_ring)
-            .on_press(move |s: &mut S| {
-                let st = l_p(s);
-                st.checkin_tidy_open = !st.checkin_tidy_open;
-            })
-            .on_a11y_action(move |s: &mut S, _k: &str, action: A11yAction, _| {
-                if action == A11yAction::Click {
-                    let st = l_a(s);
-                    st.checkin_tidy_open = !st.checkin_tidy_open;
-                    true
-                } else {
-                    false
-                }
-            })
-            .child(
-                text(&toggle_lbl)
-                    .font(theme.font_caption())
-                    .color(theme.muted)
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .child(disclosure_chevron(open, theme));
-
-        let mut tidy_col = col().w_full().min_w(0.0).gap(6.0).child(tidy_toggle);
-
-        if open {
-            for (t_idx, field) in tidy_fields.iter().enumerate() {
-                let current = draft.tidy.get(&field.key).map(String::as_str);
-                let mut choices_row = row().w_full().flex_wrap().items_center().gap(6.0);
-                for (o_idx, opt) in field.options.as_deref().unwrap_or(&[]).iter().enumerate() {
-                    let selected = current == Some(opt.value.as_str());
-                    let fkey = field.key.clone();
-                    let oval = opt.value.clone();
-                    let ci = checkin.clone();
-                    let l = lens.clone();
-                    choices_row = choices_row.child(
-                        FilterPill::new(
-                            &format!("checkin-tidy-{t_idx}-{o_idx}"),
-                            &opt.label,
-                            selected,
-                            theme,
-                            ui_locale,
-                        )
-                        .reduced_motion(reduced_motion)
-                        .build(move |s: &mut S| {
-                            let d = ensure_checkin_draft(l(s), &ci);
-                            if matches!(d.status, SubmissionStatus::Pending) {
-                                return;
-                            }
-                            if d.tidy.get(&fkey).map(String::as_str) == Some(oval.as_str()) {
-                                d.tidy.remove(&fkey);
-                            } else {
-                                d.tidy.insert(fkey.clone(), oval.clone());
-                            }
-                        }),
-                    );
-                }
-
-                let mut item_box = col()
-                    .key(format!("checkin-tidy-card-{t_idx}"))
-                    .w_full()
-                    .min_w(0.0)
-                    .py(8.0)
-                    .gap(5.0)
-                    .child(
-                        text(field.title.as_deref().unwrap_or(&field.key))
-                            .font(theme.font_body_strong())
-                            .color(theme.ink)
-                            .wrap(),
-                    );
-                if let Some(desc) = field
-                    .description
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    item_box = item_box.child(
-                        text(desc)
-                            .font(theme.font_caption())
-                            .color(theme.muted)
-                            .wrap(),
-                    );
-                }
-                item_box = item_box.child(choices_row);
-                for opt in field.options.as_deref().unwrap_or(&[]) {
-                    if let Some(opt_desc) = opt
-                        .description
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        item_box = item_box.child(
-                            text(opt_desc)
-                                .font(theme.font_caption())
-                                .color(theme.muted)
-                                .wrap(),
-                        );
-                    }
-                }
-                tidy_col = tidy_col.child(item_box);
-            }
-        }
-        stack = stack.child(tidy_col);
-    }
-
-    // 4. Compact 2-line note field (preserving server title & description when present)
-    let details_label = details_field
-        .and_then(|f| f.title.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|t| tr(locale, t))
-        .unwrap_or_else(|| {
-            tr_or(
-                locale,
-                "Note for tonight (optional)",
-                "给今晚晚报的补充说明（可选）",
-            )
-        });
-    let details_desc = details_field
-        .and_then(|f| f.description.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|d| tr(locale, d));
-    let details_placeholder = details_field
-        .and_then(|f| f.placeholder.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            tr_or(
-                locale,
-                "Add a quick note for tonight’s briefing...",
-                "给今晚的简报留一句补充说明...",
-            )
-        });
-
-    let l_details = lens.clone();
-    let note_input = text_input(&state.checkin_details_edit, theme.font_body())
-        .key("checkin-details-input")
-        .label(details_label.clone())
-        .placeholder(details_placeholder, theme.placeholder)
-        .color(theme.ink)
-        .no_focus_ring()
-        .w_full()
-        .min_h(44.0)
-        .on_edit(move |s: &mut S| &mut l_details(s).checkin_details_edit);
-    let note_frame = match theme.style {
-        StyleKind::Soft => row()
-            .w_full()
-            .min_h(56.0)
-            .px(12.0)
-            .py(8.0)
-            .fill(theme.field)
-            .border(1.0, theme.line)
-            .radius(theme.control_radius)
-            .focus_within_ring(2.0, 1.0, theme.focus_ring)
-            .child(note_input),
-        StyleKind::Pixel => attach_notched_frame(
-            row()
-                .w_full()
-                .min_h(56.0)
-                .px(12.0 + theme.pixel_unit)
-                .py(7.0 + theme.pixel_unit),
-            theme.field,
-            theme.bevel_low,
-            theme.field,
-            theme.outline,
-            theme.drop_shadow,
-            theme.pixel_unit,
-            false,
-        )
-        .focus_within_ring(2.0, 1.0, theme.focus_ring)
-        .child(note_input),
-    };
-    let mut details_block = col().w_full().min_w(0.0).gap(4.0).child(
-        text(&details_label)
-            .font(theme.font_caption())
-            .color(theme.muted),
-    );
-    if let Some(desc) = details_desc {
-        details_block = details_block.child(
-            text(desc)
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .wrap(),
-        );
-    }
-    stack = stack.child(details_block.child(note_frame));
-
-    // Live completion summary — omit premature "A quiet day. Thanks for checking in."!
-    let done_count = due_items
-        .iter()
-        .filter(|o| draft.verdicts.get(&o.value) == Some(&true))
-        .count()
-        + draft.early.len()
-        + tidy_fields
-            .iter()
-            .filter(|f| draft.tidy.get(&f.key).map(String::as_str) == Some("done"))
-            .count();
-
-    if let Some(err) = draft.validation_error.as_deref().or(match &draft.status {
-        SubmissionStatus::Failed(msg) => Some(msg.as_str()),
-        _ => None,
-    }) {
-        stack = stack.child(
-            text(err)
-                .font(theme.font_caption())
-                .color(theme.danger)
-                .wrap(),
-        );
-    }
-
-    let ci_submit = checkin.clone();
-    let l_submit = lens;
-    let cb_submit = on_action;
-    let submit_label = if is_pending {
-        tr_or(locale, "Saving...", "保存中...")
-    } else {
-        tr(locale, "Save and write my briefing")
-    };
-    let mut submit_row = row().w_full().flex_wrap().items_center().gap(10.0);
-    if done_count > 0 {
-        let count_str = done_count.to_string();
-        let summary_lbl = tr_args(locale, "{count} done today", &[("count", &count_str)]);
-        submit_row = submit_row.child(
-            text(&summary_lbl)
-                .font(theme.font_caption())
-                .color(theme.muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        );
-    }
-    submit_row = submit_row.child(
-        TactileButton::new("checkin-submit", &submit_label, theme, ui_locale)
-            .kind(ButtonKind::Primary)
-            .enabled(!is_pending)
-            .reduced_motion(reduced_motion)
-            .build(move |s: &mut S| {
-                let st = l_submit(s);
-                let loc = st.locale;
-                let details_txt = st.checkin_details_edit.text.clone();
-                let field_edits = st.checkin_field_edits.clone();
-                let d = ensure_checkin_draft(st, &ci_submit);
-                match d.build_answers(&ci_submit.fields, &details_txt, &field_edits, loc) {
-                    Ok(answers) => {
-                        d.validation_error = None;
-                        d.status = SubmissionStatus::Pending;
-                        cb_submit(
-                            s,
-                            BriefingAction::SubmitCheckin {
-                                job_id: ci_submit.job_id.clone(),
-                                request_id: ci_submit.form_id.clone(),
-                                answers,
-                            },
-                        );
-                    }
-                    Err(msg) => {
-                        d.validation_error = Some(msg);
-                    }
-                }
-            }),
-    );
-
-    stack.child(submit_row)
 }
 
 #[allow(clippy::too_many_arguments)]

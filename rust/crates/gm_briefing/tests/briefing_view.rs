@@ -631,6 +631,13 @@ fn sample_evening_checkin(form_id: &str) -> CheckinState {
                         rest: false,
                     },
                     QuestionOption {
+                        value: "task_2".to_string(),
+                        label: "Water the plants".to_string(),
+                        description: None,
+                        group: None,
+                        rest: false,
+                    },
+                    QuestionOption {
                         value: "none".to_string(),
                         label: "None".to_string(),
                         description: None,
@@ -741,108 +748,304 @@ fn sample_evening_checkin(form_id: &str) -> CheckinState {
     }
 }
 
-#[test]
-fn evening_checkin_blocks_unanswered_due_items_preserves_note_across_refresh_and_handles_failure() {
-    let base_form_id = "preflight_0123456789abcdef0123456789abcdef";
-    let refreshed_form_id = "preflight_0123456789abcdef0123456789abcdef_1";
-    assert_eq!(checkin_base_id(base_form_id), Some(base_form_id));
-    assert_eq!(checkin_base_id(refreshed_form_id), Some(base_form_id));
+const CHECKIN_ID: &str = "preflight_0123456789abcdef0123456789abcdef";
+const CHECKIN_REFRESHED_ID: &str = "preflight_0123456789abcdef0123456789abcdef_1";
 
+fn edition_with_checkin(checkin: CheckinState) -> EditionResponse {
     let mut evening: EditionResponse = serde_json::from_str(EVENING_ZH_JSON).unwrap();
-    evening.checkin = Some(sample_evening_checkin(base_form_id));
+    evening.checkin = Some(checkin);
+    evening
+}
 
-    let state = BriefingViewState::from_edition(evening.clone(), Appearance::default(), Locale::En);
-    let mut h = build_harness(state, (1024.0, 1200.0));
-
-    // Verify recovery button uses `checkin.recovery` ("Refresh task list"), NOT "refresh"
-    assert!(has_visible_text(&h, "Refresh task list"));
-    assert!(!has_visible_text(&h, "refresh"));
-    // Verify Rest day extra chip renders and older tidy-up items start collapsed by default
-    assert!(has_visible_text(&h, "Easy 5km jog · Rest day"));
-    assert!(h.presented("checkin-tidy-toggle").is_some());
-    assert!(h.presented("checkin-tidy-0-1").is_none());
-    scroll_and_click(&mut h, "checkin-tidy-toggle");
-    assert!(has_visible_text(
-        &h,
-        "Removed from your list, but kept in your history"
-    ));
-
-    // Clicking submit BEFORE answering due item must block submission!
-    scroll_and_click(&mut h, "checkin-submit");
-    assert!(
-        h.state().actions.is_empty(),
-        "must block submission while due items have no verdict"
+fn checkin_harness(size: (f32, f32)) -> UiTestHarness<TestHost> {
+    let edition = edition_with_checkin(sample_evening_checkin(CHECKIN_ID));
+    let mut h = build_harness(
+        BriefingViewState::from_edition(edition, Appearance::default(), Locale::En),
+        size,
     );
+    h.step_frames(2);
+    h
+}
+
+/// Clicks a pop-up control, far enough from the last click not to count as a double-click.
+fn tap(h: &mut UiTestHarness<TestHost>, key: &str) {
+    h.step_ms(700.0);
+    h.click_by_key(key);
+    h.step_frames(2);
+}
+
+fn type_key(h: &mut UiTestHarness<TestHost>, key: &str) {
+    h.press_key(Key::Text(key.to_string()));
+    h.step_frames(2);
+}
+
+fn checkin_draft(h: &UiTestHarness<TestHost>) -> &gm_briefing::CheckinDraft {
+    h.state().briefing.checkin_draft.as_ref().expect("draft")
+}
+
+fn submitted_checkins(
+    h: &UiTestHarness<TestHost>,
+) -> Vec<(
+    String,
+    std::collections::BTreeMap<String, serde_json::Value>,
+)> {
+    h.state()
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            BriefingAction::SubmitCheckin {
+                request_id,
+                answers,
+                ..
+            } => Some((request_id.clone(), answers.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn evening_checkin_pops_up_once_per_form_and_reopens_from_the_launcher() {
+    assert_eq!(checkin_base_id(CHECKIN_ID), Some(CHECKIN_ID));
+    assert_eq!(checkin_base_id(CHECKIN_REFRESHED_ID), Some(CHECKIN_ID));
+
+    let mut h = checkin_harness((1280.0, 900.0));
+    assert!(h.presented("checkin-modal").is_some(), "opens by itself");
+    assert!(has_visible_text(&h, "Start check-in"));
+    assert!(!has_visible_text(&h, "Continue check-in"));
+
+    // Escape closes it, and another poll of the same check-in leaves it closed.
+    h.press_key(Key::Escape);
+    h.step_frames(2);
+    assert!(h.presented("checkin-modal").is_none());
+    assert!(has_visible_text(&h, "Continue check-in"));
+    h.update(|s, _| {
+        let same = edition_with_checkin(sample_evening_checkin(CHECKIN_ID));
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(same)));
+    });
+    h.step_frames(2);
+    assert!(h.presented("checkin-modal").is_none());
+
+    // The launcher brings it back, the close button puts it away, and `Refresh task list` works.
+    scroll_and_click(&mut h, "checkin-open-modal");
+    h.step_frames(2);
+    assert!(h.presented("checkin-modal").is_some());
+    tap(&mut h, "checkin-close-modal");
+    assert!(h.presented("checkin-modal").is_none());
+    assert!(has_visible_text(&h, "Refresh task list"));
+    scroll_and_click(&mut h, "checkin-recover");
     assert!(
         h.state()
-            .briefing
-            .checkin_draft
-            .as_ref()
-            .and_then(|d| d.validation_error.as_ref())
-            .is_some()
+            .actions
+            .iter()
+            .any(|a| matches!(a, BriefingAction::Recover { .. }))
     );
+}
 
-    // Type a details note, then simulate a server task-list refresh incrementing form_id to `_1`
-    scroll_and_click(&mut h, "checkin-details-input");
+#[test]
+fn evening_checkin_wizard_walks_every_step_and_submits_the_browser_payload() {
+    for size in [(1280.0, 900.0), (390.0, 844.0)] {
+        let mut h = checkin_harness(size);
+
+        // Due today: one task at a time, by button or key.
+        assert!(has_visible_text(
+            &h,
+            "2 things were planned for today. Did you get each one done?"
+        ));
+        assert!(has_visible_text(&h, "Finish Phase 3A"));
+        tap(&mut h, "checkin-due-done");
+        assert_eq!(checkin_draft(&h).index, 1);
+        assert!(h.presented("checkin-answered-0").is_some());
+
+        // An answered task can be revised, then the next open one comes back.
+        tap(&mut h, "checkin-answered-0");
+        assert_eq!(checkin_draft(&h).index, 0);
+        type_key(&mut h, "n");
+        assert_eq!(checkin_draft(&h).verdicts.get("task_1"), Some(&false));
+        assert_eq!(checkin_draft(&h).index, 1);
+        tap(&mut h, "checkin-answered-0");
+        tap(&mut h, "checkin-due-done");
+        type_key(&mut h, "n");
+
+        // Both answered: straight on to the extras.
+        assert!(has_visible_text(&h, "Anything extra today?"));
+        assert!(has_visible_text(&h, "Nothing extra today. That’s fine."));
+        tap(&mut h, "checkin-early-0");
+        assert!(has_visible_text(&h, "1 extra today"));
+        h.assert_a11y_no_horizontal_overflow();
+
+        // Back and forth without losing answers.
+        tap(&mut h, "checkin-back");
+        assert!(h.presented("checkin-due-card").is_some());
+        tap(&mut h, "checkin-next");
+        assert!(has_visible_text(&h, "1 extra today"));
+        tap(&mut h, "checkin-next");
+
+        assert!(has_visible_text(&h, "A quick tidy-up (optional)"));
+        assert!(has_visible_text(
+            &h,
+            "Removed from your list, but kept in your history"
+        ));
+        tap(&mut h, "checkin-tidy-0-1");
+        h.assert_a11y_no_horizontal_overflow();
+        tap(&mut h, "checkin-next");
+
+        // Last step: note, summary, save. `y` and `n` are ordinary letters here.
+        tap(&mut h, "checkin-details-input");
+        h.ime(Ime::Commit("Good energy today".to_string()));
+        h.step_frames(2);
+        assert!(has_visible_text(&h, "2 done today"));
+        assert!(has_visible_text(&h, "Water the plants · stays open"));
+        h.assert_a11y_no_horizontal_overflow();
+        tap(&mut h, "checkin-submit");
+
+        assert_eq!(checkin_draft(&h).status, SubmissionStatus::Pending);
+        tap(&mut h, "checkin-submit");
+        let sent = submitted_checkins(&h);
+        assert_eq!(sent.len(), 1, "saving twice must not send twice");
+        assert_eq!(sent[0].0, CHECKIN_ID);
+        assert_eq!(
+            serde_json::to_value(&sent[0].1).unwrap(),
+            serde_json::json!({
+                "completed": ["task_1"],
+                "completed_longterm": ["rest_run"],
+                "tidy_old_1": "drop",
+                "details": "Good energy today",
+            })
+        );
+
+        // A failure keeps the answers and offers the refresh the server's message asks for.
+        h.update(|s, _| s.briefing.on_checkin_failed("Server busy"));
+        h.step_frames(2);
+        assert!(has_visible_text(&h, "Server busy"));
+        assert!(h.presented("checkin-modal-recover").is_some());
+        tap(&mut h, "checkin-submit");
+        assert_eq!(submitted_checkins(&h).len(), 2);
+
+        // The server withdraws the form before the reply arrives; the thank-you still shows.
+        h.update(|s, _| {
+            let mut writing = edition_with_checkin(sample_evening_checkin(CHECKIN_ID));
+            writing.checkin = None;
+            s.briefing
+                .set_source(BriefingSource::Edition(Box::new(writing)));
+            s.briefing.on_checkin_succeeded();
+        });
+        h.step_frames(2);
+        assert!(h.presented("checkin-thanks").is_some());
+        assert!(has_visible_text(&h, "2 done today"));
+        tap(&mut h, "checkin-thanks-close");
+        assert!(h.presented("checkin-modal").is_none());
+    }
+}
+
+#[test]
+fn evening_checkin_refresh_keeps_the_note_and_never_saves_unanswered_tasks() {
+    let mut h = checkin_harness((1280.0, 900.0));
+    h.update(|s, _| {
+        let draft = s.briefing.checkin_draft.as_mut().unwrap();
+        draft.answer_due(&sample_evening_checkin(CHECKIN_ID).fields, true);
+        draft.step = 3;
+    });
+    h.step_frames(2);
+    tap(&mut h, "checkin-details-input");
     h.ime(Ime::Commit("Good energy today".to_string()));
+
+    // Saving with an open task sends nothing and goes to that task.
+    tap(&mut h, "checkin-submit");
+    assert!(submitted_checkins(&h).is_empty());
+    assert!(checkin_draft(&h).validation_error.is_some());
+    assert!(h.presented("checkin-error").is_some());
+    assert!(has_visible_text(&h, "Water the plants"));
+    assert_eq!((checkin_draft(&h).step, checkin_draft(&h).index), (0, 1));
+
+    // The same form can come back with fewer items than the page being shown.
+    h.update(|s, _| {
+        s.briefing.checkin_draft.as_mut().unwrap().step = 3;
+        let mut shorter = sample_evening_checkin(CHECKIN_ID);
+        shorter.fields.retain(|f| f.key == "details");
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                shorter,
+            ))));
+    });
+    h.step_frames(2);
+    assert_eq!((checkin_draft(&h).step, checkin_draft(&h).index), (0, 0));
+
+    // A refreshed task list pops up again from the start, with the typed note kept.
+    tap(&mut h, "checkin-close-modal");
+    h.update(|s, _| {
+        let refreshed = edition_with_checkin(sample_evening_checkin(CHECKIN_REFRESHED_ID));
+        s.briefing
+            .set_source(BriefingSource::Edition(Box::new(refreshed)));
+    });
+    h.step_frames(2);
+    assert!(h.presented("checkin-due-card").is_some());
+    assert!(checkin_draft(&h).verdicts.is_empty());
     assert_eq!(
         h.state().briefing.checkin_details_edit.text,
         "Good energy today"
     );
+}
 
-    let mut refreshed_ed = evening;
-    refreshed_ed.checkin = Some(sample_evening_checkin(refreshed_form_id));
+#[test]
+fn evening_checkin_double_click_answers_only_one_task() {
+    let mut h = checkin_harness((1280.0, 900.0));
     h.update(|s, _| {
+        let mut three = sample_evening_checkin(CHECKIN_ID);
+        let options = three.fields[0].options.as_mut().unwrap();
+        let mut extra = options[1].clone();
+        extra.value = "task_3".to_string();
+        options.push(extra);
         s.briefing
-            .set_source(BriefingSource::Edition(Box::new(refreshed_ed)));
+            .set_source(BriefingSource::Edition(Box::new(edition_with_checkin(
+                three,
+            ))));
     });
-    h.step_frames(1);
-    assert_eq!(
-        h.state().briefing.checkin_details_edit.text,
-        "Good energy today",
-        "typed details note must survive preflight_<id>_1 refresh"
+    h.step_ms(700.0);
+    tap(&mut h, "checkin-due-done");
+    h.step_ms(700.0);
+    // A real double-click lands twice on one spot, while the next task's button slides under it.
+    let (x, y) = h.runtime().find("checkin-due-done").expect("Done button");
+    h.click_point(x, y);
+    let ([left, top, w, height], _) = h.presented("checkin-due-done").expect("next Done button");
+    assert!(
+        (left..left + w).contains(&x) && (top..top + height).contains(&y),
+        "({x}, {y}) should still be on the button at {left}, {top}, {w}x{height}"
     );
+    h.click_point(x, y);
+    h.step_frames(2);
+    assert_eq!(checkin_draft(&h).verdicts.len(), 2);
+    // A separate, later press still answers the next task.
+    tap(&mut h, "checkin-due-done");
+    assert_eq!(checkin_draft(&h).verdicts.len(), 3);
+}
 
-    // Answer due item, rest-day extra, and tidy choice, then submit
-    scroll_and_click(&mut h, "checkin-due-0-done");
-    scroll_and_click(&mut h, "checkin-early-0");
-    scroll_and_click(&mut h, "checkin-tidy-0-1");
-    scroll_and_click(&mut h, "checkin-submit");
-
-    // Must enter Pending (NOT Succeeded) until host confirms!
-    assert_eq!(
-        h.state().briefing.checkin_draft.as_ref().map(|d| &d.status),
-        Some(&SubmissionStatus::Pending)
+#[test]
+fn evening_checkin_with_plain_questions_uses_the_same_pop_up() {
+    let mut generic = sample_evening_checkin(CHECKIN_ID);
+    generic.fields.retain(|f| f.key == "details");
+    generic.fields[0].key = "mood".to_string();
+    generic.fields[0].options = None;
+    let mut h = build_harness(
+        BriefingViewState::from_edition(
+            edition_with_checkin(generic),
+            Appearance::default(),
+            Locale::En,
+        ),
+        (1280.0, 900.0),
     );
-    let submitted = h.state().actions.iter().find_map(|a| match a {
-        BriefingAction::SubmitCheckin {
-            job_id,
-            request_id,
-            answers,
-        } => Some((job_id.clone(), request_id.clone(), answers.clone())),
-        _ => None,
-    });
-    let (job_id, req_id, answers) =
-        submitted.expect("expected BriefingAction::SubmitCheckin to be emitted");
-    assert_eq!(job_id, "0123456789abcdef0123456789abcdef");
-    assert_eq!(req_id, refreshed_form_id);
-    assert_eq!(answers["completed"], serde_json::json!(["task_1"]));
+    h.step_frames(2);
+    assert!(h.presented("checkin-launcher").is_some());
+    assert!(h.presented("checkin-modal").is_some());
+    tap(&mut h, "checkin-input-0");
+    h.ime(Ime::Commit("Calm".to_string()));
+    tap(&mut h, "checkin-submit");
     assert_eq!(
-        answers["completed_longterm"],
-        serde_json::json!(["rest_run"])
+        submitted_checkins(&h)[0].1["mood"],
+        serde_json::json!("Calm")
     );
-    assert_eq!(answers["tidy_old_1"], serde_json::json!("drop"));
-    assert_eq!(answers["details"], serde_json::json!("Good energy today"));
-
-    // Simulate failure -> answers stay editable and error is shown
-    h.update(|s, _| s.briefing.on_checkin_failed("Server busy"));
-    h.step_frames(1);
-    assert!(has_visible_text(&h, "Server busy"));
-    assert!(h.presented("checkin-submit").is_some());
-
-    // Simulate success -> confirmation state
     h.update(|s, _| s.briefing.on_checkin_succeeded());
-    h.step_frames(1);
+    h.step_frames(2);
     assert!(has_visible_text(&h, "Thanks for checking in"));
 }
 

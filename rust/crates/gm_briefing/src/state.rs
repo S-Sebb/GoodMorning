@@ -2,6 +2,7 @@
 //! validation, and `gm_core` ↔ `gm_ui` appearance conversion helpers for `gm_briefing`.
 
 use std::cell::Cell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -300,6 +301,32 @@ pub enum SubmissionStatus {
     Failed(String),
 }
 
+/// One page of the evening check-in pop-up, in the order they are asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckinStep {
+    Due,
+    Early,
+    Tidy,
+    Details,
+}
+
+/// The pages this check-in needs (matching `browser.js::nightCheckin`); the last is always
+/// [`CheckinStep::Details`].
+pub fn checkin_steps(fields: &[QuestionField]) -> Vec<CheckinStep> {
+    let mut steps = Vec::with_capacity(4);
+    if !due_options_from_fields(fields).is_empty() {
+        steps.push(CheckinStep::Due);
+    }
+    if fields.iter().any(|f| f.key == "completed_longterm") {
+        steps.push(CheckinStep::Early);
+    }
+    if fields.iter().any(|f| f.tidy) {
+        steps.push(CheckinStep::Tidy);
+    }
+    steps.push(CheckinStep::Details);
+    steps
+}
+
 /// Local interactive draft state for an active [`CheckinState`] or [`QuestionForm`].
 #[derive(Debug, Clone)]
 pub struct CheckinDraft {
@@ -320,9 +347,81 @@ pub struct CheckinDraft {
     pub validation_error: Option<String>,
     /// Explicit async lifecycle (`Idle` -> `Pending` -> `Succeeded` / `Failed`).
     pub status: SubmissionStatus,
+    /// Current page of the evening check-in pop-up (index into [`checkin_steps`]).
+    pub step: usize,
+    /// Due item in focus on the `Due today` page.
+    pub index: usize,
+    /// How much was done today when the answers were sent, for the thank-you page.
+    pub sent_total: usize,
 }
 
 impl CheckinDraft {
+    /// The page to show, safe even if the form changed underneath the draft.
+    pub fn current_step(&self, fields: &[QuestionField]) -> CheckinStep {
+        let steps = checkin_steps(fields);
+        steps[self.step.min(steps.len() - 1)]
+    }
+
+    /// Keeps the page and focused item inside a form whose items may have changed.
+    pub fn clamp_position(&mut self, fields: &[QuestionField]) {
+        self.step = self.step.min(checkin_steps(fields).len() - 1);
+        self.index = self
+            .index
+            .min(due_options_from_fields(fields).len().saturating_sub(1));
+    }
+
+    pub fn next_step(&mut self, fields: &[QuestionField]) {
+        self.step += 1;
+        self.index = 0;
+        self.clamp_position(fields);
+    }
+
+    pub fn previous_step(&mut self) {
+        self.step = self.step.saturating_sub(1);
+        self.index = 0;
+    }
+
+    /// Records a verdict for the due item in focus, then moves to the next unanswered one, or to
+    /// the next page once every item has a verdict.
+    pub fn answer_due(&mut self, fields: &[QuestionField], done: bool) {
+        self.clamp_position(fields);
+        let due = due_options_from_fields(fields);
+        let Some(item) = due.get(self.index) else {
+            return;
+        };
+        self.verdicts.insert(item.value.clone(), done);
+        self.validation_error = None;
+        match self.first_unanswered(fields) {
+            Some(next) => self.index = next,
+            None => self.next_step(fields),
+        }
+    }
+
+    pub fn first_unanswered(&self, fields: &[QuestionField]) -> Option<usize> {
+        due_options_from_fields(fields)
+            .iter()
+            .position(|opt| !self.verdicts.contains_key(&opt.value))
+    }
+
+    /// Everything marked done today: due items, extras and tidied tasks.
+    pub fn done_total(&self, fields: &[QuestionField]) -> usize {
+        let due = due_options_from_fields(fields)
+            .iter()
+            .filter(|opt| self.verdicts.get(&opt.value) == Some(&true))
+            .count();
+        let early = fields
+            .iter()
+            .filter(|f| f.key == "completed_longterm")
+            .flat_map(|f| f.options.as_deref().unwrap_or(&[]))
+            .filter(|opt| self.early.contains(&opt.value))
+            .count();
+        let tidied = fields
+            .iter()
+            .filter(|f| f.tidy && self.tidy.get(&f.key).map(String::as_str) == Some("done"))
+            .count();
+        due + early + tidied
+    }
+
     /// Initializes a draft from a [`CheckinState`], populating field defaults cleanly.
     pub fn from_checkin(checkin: &CheckinState) -> Self {
         Self::from_fields(&checkin.form_id, &checkin.fields)
@@ -345,6 +444,9 @@ impl CheckinDraft {
             bool_choices: BTreeMap::new(),
             validation_error: None,
             status: SubmissionStatus::Idle,
+            step: 0,
+            index: 0,
+            sent_total: 0,
         };
         for field in fields {
             if let Some(def) = &field.default {
@@ -916,8 +1018,13 @@ pub struct BriefingViewState {
     pub current_section: usize,
     /// Whether the section jump `DrawerSheet` is open.
     pub section_picker_open: bool,
-    /// Whether the optional older tidy-up items inside Evening Check-in are expanded.
-    pub checkin_tidy_open: bool,
+    /// Whether the evening check-in pop-up is open. It opens by itself once per `form_id`.
+    pub checkin_modal_open: bool,
+    /// Check-ins that have popped up, and whether each has been closed since (`form_id -> closed`).
+    pub checkin_seen_forms: BTreeMap<String, bool>,
+    /// Thank-you page after a check-in was saved (`done today` count). It outlives the check-in
+    /// itself, which the server withdraws as soon as it starts writing.
+    pub checkin_thanks: Option<usize>,
     /// Evening check-in draft state (automatically synced when `active_checkin()` is present).
     pub checkin_draft: Option<CheckinDraft>,
     /// Free-text details editor for evening check-in (preserved across `preflight_<id>_N` refreshes).
@@ -986,7 +1093,9 @@ impl BriefingViewState {
             viewport_height: 0.0,
             current_section: 0,
             section_picker_open: false,
-            checkin_tidy_open: false,
+            checkin_modal_open: false,
+            checkin_seen_forms: BTreeMap::new(),
+            checkin_thanks: None,
             checkin_draft: None,
             checkin_details_edit: TextEdit::new(""),
             checkin_field_edits: BTreeMap::new(),
@@ -1109,6 +1218,7 @@ impl BriefingViewState {
             self.back_to_top_reveal.reset();
             self.current_section = 0;
             self.section_picker_open = false;
+            self.checkin_thanks = None;
         } else {
             self.section_rail.invalidate_measurements();
         }
@@ -1140,12 +1250,44 @@ impl BriefingViewState {
                         &checkin.fields,
                         &mut self.checkin_field_edits,
                     );
+                } else if let Some(draft) = self.checkin_draft.as_mut() {
+                    draft.clamp_position(&checkin.fields);
+                }
+                if let Entry::Vacant(unseen) = self.checkin_seen_forms.entry(checkin.form_id) {
+                    unseen.insert(false);
+                    self.checkin_thanks = None;
+                    self.checkin_modal_open = true;
                 }
             }
+            // A poll can withdraw the form just before the reply that saved it comes back.
+            None if self
+                .checkin_draft
+                .as_ref()
+                .is_some_and(|d| d.status == SubmissionStatus::Pending) => {}
             None => {
                 self.checkin_draft = None;
+                self.checkin_modal_open = false;
             }
         }
+    }
+
+    pub fn open_checkin_modal(&mut self) {
+        self.checkin_modal_open = self.active_checkin().is_some();
+    }
+
+    /// Closes the check-in pop-up, keeping every answer for later.
+    pub fn close_checkin_modal(&mut self) {
+        self.checkin_thanks = None;
+        self.checkin_modal_open = false;
+        if let Some(form_id) = self.active_checkin().map(|c| c.form_id.clone()) {
+            self.checkin_seen_forms.insert(form_id, true);
+        }
+    }
+
+    /// Whether the check-in pop-up has something to show right now.
+    pub fn is_checkin_modal_visible(&self) -> bool {
+        self.checkin_thanks.is_some()
+            || (self.checkin_modal_open && self.active_checkin().is_some())
     }
 
     /// Ensures drafts and text defaults exist for any pending non-checkin `job.forms`.
@@ -1170,6 +1312,10 @@ impl BriefingViewState {
         if let Some(d) = self.checkin_draft.as_mut() {
             d.validation_error = None;
             d.status = SubmissionStatus::Succeeded;
+            if self.checkin_modal_open {
+                self.checkin_thanks = Some(d.sent_total);
+                self.checkin_modal_open = false;
+            }
         }
     }
 

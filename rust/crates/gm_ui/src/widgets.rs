@@ -1931,6 +1931,12 @@ pub struct DrawerSheet<'a> {
     pub centered: bool,
     pub reduced_motion: bool,
     pub body_scrolls: bool,
+    pub close_key: Option<&'a str>,
+    pub body_key: Option<&'a str>,
+    pub leading: Option<El>,
+    pub footer: Option<El>,
+    pub max_h: Option<f32>,
+    pub edge_fade: f32,
     pub locale: Locale,
     pub theme: &'a Theme,
 }
@@ -1946,9 +1952,51 @@ impl<'a> DrawerSheet<'a> {
             centered: false,
             reduced_motion: false,
             body_scrolls: true,
+            close_key: None,
+            body_key: None,
+            leading: None,
+            footer: None,
+            max_h: None,
+            edge_fade: 0.0,
             locale,
             theme,
         }
+    }
+
+    /// Key of the `×` button (default `"{key}-close"`).
+    pub fn close_key(mut self, key: &'a str) -> Self {
+        self.close_key = Some(key);
+        self
+    }
+
+    /// Key of the scrolling body (default `"{key}-body-scroll"`). Change it to start a new page
+    /// of the same sheet from the top.
+    pub fn body_key(mut self, key: &'a str) -> Self {
+        self.body_key = Some(key);
+        self
+    }
+
+    /// Shown before the title, e.g. a portrait.
+    pub fn leading(mut self, leading: El) -> Self {
+        self.leading = Some(leading);
+        self
+    }
+
+    /// Stays visible below the scrolling body, e.g. Back and Next.
+    pub fn footer(mut self, footer: El) -> Self {
+        self.footer = Some(footer);
+        self
+    }
+
+    pub fn max_h(mut self, max_h: f32) -> Self {
+        self.max_h = Some(max_h);
+        self
+    }
+
+    /// Fades the body's edges (in points) while there is more to scroll to.
+    pub fn edge_fade(mut self, width: f32) -> Self {
+        self.edge_fade = width.max(0.0);
+        self
     }
 
     pub fn max_w(mut self, max_w: f32) -> Self {
@@ -1990,7 +2038,12 @@ impl<'a> DrawerSheet<'a> {
         let close_lbl = self
             .close_label
             .unwrap_or_else(|| self.locale.pick("Close", "关闭"));
-        let close_key = format!("{}-close", self.key);
+        let close_key = self
+            .close_key
+            .map_or_else(|| format!("{}-close", self.key), str::to_string);
+        let body_key = self
+            .body_key
+            .map_or_else(|| format!("{}-body-scroll", self.key), str::to_string);
         let scrim_key = format!("{}-scrim", self.key);
         let modal_cb = on_close.clone();
 
@@ -2075,6 +2128,7 @@ impl<'a> DrawerSheet<'a> {
             .w_full()
             .items_center()
             .gap(10.0)
+            .children(self.leading)
             .child(
                 text(self.title)
                     .font(t.font_heading(self.locale, 18.0))
@@ -2085,13 +2139,12 @@ impl<'a> DrawerSheet<'a> {
             )
             .child(close_btn);
 
-        let mut body_scroll = col()
-            .key(format!("{}-body-scroll", self.key))
-            .w_full()
-            .shrink()
-            .min_h(0.0);
+        let mut body_scroll = col().key(body_key).w_full().shrink().min_h(0.0);
         if self.body_scrolls {
             body_scroll = body_scroll.scroll(ScrollSpec::default());
+            if self.edge_fade > 0.0 {
+                body_scroll = body_scroll.scroll_edge_fade(self.edge_fade);
+            }
         }
         let body_scroll = body_scroll.child(body);
 
@@ -2104,7 +2157,8 @@ impl<'a> DrawerSheet<'a> {
             .mount_whole()
             .instant_changes()
             .child(header)
-            .child(body_scroll);
+            .child(body_scroll)
+            .children(self.footer);
 
         let mut panel_base = col()
             .key(self.key)
@@ -2115,6 +2169,9 @@ impl<'a> DrawerSheet<'a> {
             .max_w(self.max_w)
             .shrink()
             .min_h(0.0);
+        if let Some(max_h) = self.max_h {
+            panel_base = panel_base.max_h(max_h);
+        }
         if let Some(trigger) = self.focus_return_key {
             panel_base = panel_base.focus_return(trigger);
         }

@@ -763,10 +763,13 @@ fn state_declutter_evening_checkin() -> GoodMorningAppState {
                 },
                 {
                     "key": "completed_longterm",
-                    "title": "Anything extra?",
+                    "title": "Finished early?",
                     "type": "multiselect",
                     "options": [
-                        { "value": "e1", "label": "Take a short walk", "group": "Personal", "rest": true }
+                        { "value": "e1", "label": "Outline the results section", "description": "Due Mon, Oct 19", "group": "Atlas" },
+                        { "value": "e2", "label": "Reply to the reviewers", "description": "Due Wed, Oct 21", "group": "Atlas" },
+                        { "value": "e3", "label": "Book the dentist", "group": "Personal" },
+                        { "value": "e4", "label": "Order Sam’s birthday present", "description": "Due Fri, Oct 23", "group": "Personal" }
                     ]
                 },
                 {
@@ -793,6 +796,128 @@ fn state_declutter_evening_checkin() -> GoodMorningAppState {
     state.apply_edition(ed);
     let _ = state.drain_commands();
     state
+}
+
+/// The evening check-in pop-up, page by page.
+fn render_checkin_suite(out_dir: &Path) {
+    const DESKTOP: (f32, f32) = (1440.0, 900.0);
+    const PHONE: (f32, f32) = (390.0, 844.0);
+    let answer = |s: &mut GoodMorningAppState, verdicts: &[bool]| {
+        let fields = s.evening.active_checkin().unwrap().fields.clone();
+        let draft = s.evening.checkin_draft.as_mut().unwrap();
+        for done in verdicts {
+            draft.answer_due(&fields, *done);
+        }
+    };
+    let details = move |s: &mut GoodMorningAppState| {
+        answer(s, &[true, false]);
+        let draft = s.evening.checkin_draft.as_mut().unwrap();
+        draft.early.insert("e1".to_string());
+        draft.tidy.insert("tidy_1".to_string(), "done".to_string());
+        draft.step = 3;
+        s.evening.checkin_details_edit =
+            rune::TextEdit::new("A calm day. The methods section finally reads well.");
+    };
+    let style = |s: &mut GoodMorningAppState, style: StyleKind, locale: Locale| {
+        let app = Appearance::new(style, DayScheme::Warm, NightScheme::Starry);
+        s.apply_bootstrap(base_bootstrap(app, locale, true, "Aria"));
+        s.set_is_night(true);
+        let _ = s.drain_commands();
+    };
+    type Shot<'a> = (&'a str, (f32, f32), Box<dyn Fn(&mut GoodMorningAppState)>);
+    let shots: Vec<Shot> = vec![
+        ("step1-due-desktop", DESKTOP, Box::new(|_| {})),
+        ("step1-due-phone", PHONE, Box::new(|_| {})),
+        (
+            "step1-due-answered-desktop",
+            DESKTOP,
+            Box::new(move |s| answer(s, &[true])),
+        ),
+        (
+            "step2-early-desktop",
+            DESKTOP,
+            Box::new(move |s| {
+                answer(s, &[true, false]);
+                let draft = s.evening.checkin_draft.as_mut().unwrap();
+                draft.early.insert("e1".to_string());
+            }),
+        ),
+        (
+            "step2-early-phone",
+            PHONE,
+            Box::new(move |s| answer(s, &[true, false])),
+        ),
+        (
+            "step3-tidy-desktop",
+            DESKTOP,
+            Box::new(move |s| {
+                answer(s, &[true, false]);
+                let draft = s.evening.checkin_draft.as_mut().unwrap();
+                draft.step = 2;
+                draft.tidy.insert("tidy_1".to_string(), "done".to_string());
+            }),
+        ),
+        ("step4-summary-desktop", DESKTOP, Box::new(details)),
+        ("step4-summary-phone", PHONE, Box::new(details)),
+        (
+            "launcher-closed-desktop",
+            DESKTOP,
+            Box::new(|s| s.close_checkin_modal()),
+        ),
+        (
+            "launcher-closed-phone",
+            PHONE,
+            Box::new(|s| s.close_checkin_modal()),
+        ),
+        (
+            "saved-desktop",
+            DESKTOP,
+            Box::new(move |s| {
+                details(s);
+                s.evening.checkin_draft.as_mut().unwrap().sent_total = 3;
+                s.evening.on_checkin_succeeded();
+            }),
+        ),
+        (
+            "pixel-night-step1-desktop",
+            DESKTOP,
+            Box::new(move |s| {
+                style(s, StyleKind::Pixel, Locale::En);
+                answer(s, &[true]);
+            }),
+        ),
+        (
+            "pixel-night-step1-phone-zh",
+            PHONE,
+            Box::new(move |s| style(s, StyleKind::Pixel, Locale::ZhCn)),
+        ),
+        (
+            "pixel-night-step2-desktop",
+            DESKTOP,
+            Box::new(move |s| {
+                style(s, StyleKind::Pixel, Locale::En);
+                answer(s, &[true, false]);
+            }),
+        ),
+        (
+            "pixel-night-launcher-desktop",
+            DESKTOP,
+            Box::new(move |s| {
+                style(s, StyleKind::Pixel, Locale::En);
+                s.close_checkin_modal();
+            }),
+        ),
+    ];
+    for (name, size, setup) in shots {
+        render_preview_with_hook(
+            out_dir,
+            &format!("checkin-{name}.png"),
+            size,
+            true,
+            state_declutter_evening_checkin,
+            setup,
+        );
+    }
 }
 
 fn render_preview_with_hook(
@@ -1459,6 +1584,11 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-app-previews"));
     std::fs::create_dir_all(&out_dir).expect("create preview output dir");
+
+    if args.iter().any(|a| a == "--checkin") {
+        render_checkin_suite(&out_dir);
+        return;
+    }
 
     if args.iter().any(|a| a == "--overlays") {
         let (shard, shards) = args

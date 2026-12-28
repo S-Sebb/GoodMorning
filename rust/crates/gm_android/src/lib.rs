@@ -102,7 +102,7 @@ pub fn android_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState
 
 /// Handles Android system Back (mapped by `RuneActivity` to `Key::Escape`).
 ///
-/// Consumes Back to dismiss active overlays, Quick Chat, or inline About Me edits, or to return
+/// Consumes Back to dismiss active overlays, Quick Chat, the evening check-in, or inline About Me edits, or to return
 /// from a secondary route back to Morning Briefing. Returns `false` when at the root screen so
 /// `RuneActivity` moves the task to the background while preserving live app state.
 pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -115,6 +115,10 @@ pub fn android_on_key(state: &mut GoodMorningAppState, ev: &KeyEvent, tx: &mut T
     }
     if state.is_quick_chat_open() {
         state.close_quick_chat();
+        return true;
+    }
+    if state.is_checkin_modal_visible() {
+        state.close_checkin_modal();
         return true;
     }
     if state.about_me.active_edit.is_some() {
@@ -685,6 +689,20 @@ mod tests {
         assert!(consumed, "Escape must dismiss Settings overlay");
         assert_eq!(rt.state.overlay, ActiveOverlay::None);
 
+        // Back puts the evening check-in away before it leaves the page.
+        rt.state.navigate(AppRoute::Evening);
+        rt.state.evening.checkin_thanks = Some(1);
+        let consumed_checkin = android_on_key(
+            &mut rt.state,
+            &KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            },
+            &mut tx,
+        );
+        assert!(consumed_checkin && !rt.state.is_checkin_modal_visible());
+        assert_eq!(rt.state.route, AppRoute::Evening);
+
         rt.state.navigate(AppRoute::Schedule);
         let consumed_nav = android_on_key(
             &mut rt.state,
@@ -801,8 +819,7 @@ mod tests {
 
     #[test]
     fn stage_attachment_captures_active_chat_id_atomically_for_worker() {
-        let mut state =
-            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let mut state = GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
         let chat_id = "b".repeat(32);
         state.chat.select_chat(&chat_id);
 
@@ -845,8 +862,7 @@ mod tests {
 
     #[test]
     fn attachment_failure_sets_error_banner_without_unlocking_inflight_send() {
-        let mut state =
-            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let mut state = GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
         let chat_id = "c".repeat(32);
         state.chat.select_chat(&chat_id);
         state.chat.sending = true;
