@@ -131,6 +131,7 @@ struct WebHost {
     chat_poll_limit: u32,
     chat_poll_scheduled: bool,
     chat_poll_failures: u8,
+    chat_connection_warned: bool,
     pending_phone_pair_poll: Option<(usize, u8, u64)>,
     edition_seq_gm: u64,
     edition_seq_gn: u64,
@@ -190,6 +191,7 @@ impl Default for WebHost {
             chat_poll_limit: DEFAULT_CHAT_LIMIT,
             chat_poll_scheduled: false,
             chat_poll_failures: 0,
+            chat_connection_warned: false,
             pending_phone_pair_poll: None,
             edition_seq_gm: 0,
             edition_seq_gn: 0,
@@ -273,6 +275,7 @@ fn cancel_chat_polling() {
         h.chat_poll_id = None;
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
+        h.chat_connection_warned = false;
     });
 }
 
@@ -339,6 +342,7 @@ fn invalidate_web_session() {
         h.chat_poll_id = None;
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
+        h.chat_connection_warned = false;
         h.edition_seq_gm = h.edition_seq_gm.wrapping_add(1);
         h.edition_seq_gn = h.edition_seq_gn.wrapping_add(1);
         h.schedule_seq = h.schedule_seq.wrapping_add(1);
@@ -3438,11 +3442,17 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                         return false;
                     }
                     let applied = state.chat.set_detail(detail);
-                    with_host(|h| {
+                    let cleared_warning = with_host(|h| {
                         if h.chat_poll_gen == poll_gen {
                             h.chat_poll_failures = 0;
+                            std::mem::take(&mut h.chat_connection_warned)
+                        } else {
+                            false
                         }
                     });
+                    if cleared_warning {
+                        state.chat.error_banner = None;
+                    }
                     if applied {
                         sync_chat_thumbnails(state);
                         if unread {
@@ -3473,7 +3483,7 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                         maybe_schedule_chat_poll();
                     }
                     browser::record_metric_mark("route_data_ready");
-                    applied
+                    applied || cleared_warning
                 });
             }
             Err(err) => {
@@ -3492,17 +3502,27 @@ fn spawn_fetch_chat_detail(chat_id: String, limit: u32) {
                                 && h.chat_poll_id.as_deref() == Some(chat_id.as_str())
                         })
                     {
-                        let should_retry = with_host(|h| {
+                        let show_warning = with_host(|h| {
                             h.chat_poll_failures = h.chat_poll_failures.saturating_add(1);
-                            h.chat_poll_failures <= MAX_POLL_RETRIES
+                            if h.chat_poll_failures >= MAX_POLL_RETRIES && !h.chat_connection_warned
+                            {
+                                h.chat_connection_warned = true;
+                                true
+                            } else {
+                                false
+                            }
                         });
-                        if should_retry {
-                            maybe_schedule_chat_poll();
-                            return false;
+                        // Keep polling at the 30-second cap so a recovered connection or tab
+                        // return always resumes checking an in-flight turn.
+                        maybe_schedule_chat_poll();
+                        if show_warning {
+                            state.chat.on_load_older_failed(gm_app::tr(
+                                state.locale,
+                                "Connection interrupted — still checking for updates…",
+                            ));
+                            return true;
                         }
-                        cancel_chat_polling();
-                        state.chat.on_load_older_failed(err.to_string());
-                        return true;
+                        return false;
                     }
                     state.chat.on_load_older_failed(err.to_string());
                     if is_terminal_poll_error(&err) {
@@ -4049,9 +4069,8 @@ fn clear_location_debounce_timer() {
 }
 
 fn arm_location_debounce_timer(search_rev: u64, delay_ms: u32) {
-    let already_armed = with_host(|h| {
-        h.location_debounce_timer.is_some() && h.location_debounce_rev == search_rev
-    });
+    let already_armed =
+        with_host(|h| h.location_debounce_timer.is_some() && h.location_debounce_rev == search_rev);
     if already_armed {
         return;
     }
