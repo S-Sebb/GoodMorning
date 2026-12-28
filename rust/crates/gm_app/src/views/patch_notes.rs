@@ -5,6 +5,7 @@
 //! version picker, one card per change category, and an Older / Newer footer.
 
 use gm_core::appearance::Locale;
+use gm_core::format::validate_iso_date;
 use gm_ui::assets::AssetRegistry;
 use gm_ui::theme::Theme;
 use gm_ui::widgets::{
@@ -29,16 +30,23 @@ fn format_release_date(iso: &str, locale: Locale) -> String {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let parse = || {
-        let mut parts = iso.trim().split('-');
-        let year: u16 = parts.next()?.parse().ok()?;
-        let month: usize = parts.next()?.parse().ok()?;
-        let day: u8 = parts.next()?.parse().ok()?;
-        let name = MONTHS.get(month.checked_sub(1)?)?;
-        if parts.next().is_some() || !(1..=31).contains(&day) {
+        let date = validate_iso_date(iso).ok()?;
+        let year: u32 = date[..4].parse().ok()?;
+        let month: usize = date[5..7].parse().ok()?;
+        let day: u32 = date[8..].parse().ok()?;
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let last_day = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if day > last_day {
             return None;
         }
         Some(match locale {
-            Locale::En => format!("{name} {day}, {year}"),
+            Locale::En => format!("{} {day}, {year}", MONTHS[month - 1]),
             Locale::ZhCn => format!("{year}年{month}月{day}日"),
         })
     };
@@ -446,23 +454,28 @@ pub fn patch_notes_modal(
         );
     }
 
-    // Keyed per release, so stepping to another one starts at its top.
-    let page_key = selected.map_or_else(
-        || "patch-notes-page".to_string(),
-        |n| format!("patch-notes-page-{}", n.version),
-    );
-    let mut page = col().key(page_key).w_full().min_w(0.0);
-    if !short {
-        page = page.shrink().min_h(0.0);
+    // Keyed per release, so stepping to another one starts at its top. A short window scrolls the
+    // whole sheet instead of nesting a second scroll area inside it.
+    let version = selected.map_or("none", |n| n.version.as_str());
+    let body_key = format!("patch-notes-modal-body-{version}");
+    if short {
+        content = content.child(reader);
+    } else {
+        content = content.child(
+            col()
+                .key(format!("patch-notes-page-{version}"))
+                .w_full()
+                .min_w(0.0)
+                .shrink()
+                .min_h(0.0)
+                .child(
+                    ThemedScrollPane::new("patch-notes-scroll", theme)
+                        .max_h(body_max_h)
+                        .reduced_motion(reduced_motion)
+                        .build(reader),
+                ),
+        );
     }
-    content = content.child(
-        page.child(
-            ThemedScrollPane::new("patch-notes-scroll", theme)
-                .max_h(body_max_h)
-                .reduced_motion(reduced_motion)
-                .build(reader),
-        ),
-    );
 
     let mut sheet = DrawerSheet::new("patch-notes-modal", &title, theme, ui_locale)
         .max_w(max_w)
@@ -470,6 +483,10 @@ pub fn patch_notes_modal(
         .body_scrolls(short)
         .focus_return("top-whats-new-btn")
         .reduced_motion(reduced_motion);
+
+    if short {
+        sheet = sheet.body_key(&body_key).edge_fade(16.0);
+    }
 
     // `notes` is newest first: older is the next index, newer the previous one.
     if selected.is_some() && notes.len() > 1 {
@@ -538,6 +555,10 @@ mod tests {
             format_release_date("2026-02-05", Locale::ZhCn),
             "2026年2月5日"
         );
+        assert_eq!(
+            format_release_date("2028-02-29", Locale::En),
+            "Feb 29, 2028"
+        );
         for raw in [
             "",
             "soon",
@@ -545,6 +566,13 @@ mod tests {
             "2026-00-10",
             "2026-12",
             "2026-12-21-1",
+            "2026-2-5",
+            "2026-02-31",
+            "2026-02-29",
+            "2100-02-29",
+            "2026-04-31",
+            "2026-12-00",
+            " 2026-12-21",
         ] {
             assert_eq!(format_release_date(raw, Locale::En), raw);
         }
