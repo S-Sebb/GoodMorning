@@ -1285,6 +1285,42 @@ class FeedTests(unittest.TestCase):
         self.assertGreater(gap[0].end.astimezone(UTC), gap[0].start.astimezone(UTC))
         self.assertTrue(any(e.external_id == "valid-neighbor" for e in evs))
 
+        # 3) Recurring DAILY event whose DTSTART falls in the spring-forward gap (02:30)
+        # must keep later valid days (Mar 9, Mar 10) at 02:30 rather than shifting them to 03:30.
+        gap_recurring_feed = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:gap-daily",
+                "SUMMARY:Early batch job",
+                "DTSTART;TZID=America/New_York:20260308T023000",
+                "DURATION:PT30M",
+                "RRULE:FREQ=DAILY;COUNT=2",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+        gap_evs = calendar_ics.events(
+            gap_recurring_feed,
+            datetime(2026, 3, 8, 0, 0, tzinfo=ny),
+            datetime(2026, 3, 12, 0, 0, tzinfo=ny),
+            ny,
+        )
+        later = [
+            e
+            for e in gap_evs
+            if e.start.date().isoformat() in ("2026-03-09", "2026-03-10")
+        ]
+        self.assertEqual(
+            [e.start.isoformat() for e in later],
+            ["2026-03-09T02:30:00-04:00", "2026-03-10T02:30:00-04:00"],
+        )
+        self.assertEqual(
+            [e.end.isoformat() for e in later],
+            ["2026-03-09T03:00:00-04:00", "2026-03-10T03:00:00-04:00"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

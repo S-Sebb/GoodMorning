@@ -499,7 +499,7 @@ def events(feed, start, end, tz):
         if rules:
             existing_master = masters.get(item.external_id)
             if existing_master is None or seq >= existing_master[0]:
-                masters[item.external_id] = (seq, item, rules, dur_parts)
+                masters[item.external_id] = (seq, item, rules, dur_parts, raw_begin)
         else:
             existing_single = singles.get(item.external_id)
             if existing_single is None or seq >= existing_single[0]:
@@ -507,7 +507,7 @@ def events(feed, start, end, tz):
     for _, item in singles.values():
         if overlaps(item.start, item.end, item.all_day):
             items.append(item)
-    for key, (_, master, rules, dur_parts) in masters.items():
+    for key, (_, master, rules, dur_parts, seed_start) in masters.items():
         if dur_parts is not None:
             nominal, elapsed = dur_parts
             span = (
@@ -537,9 +537,15 @@ def events(feed, start, end, tz):
             )
         )
         for begin, excluded in expand(
-            rules, master.start, end, master.all_day, start=window_start
+            rules, seed_start, end, master.all_day, start=window_start
         ):
             identity = occurrence_id(begin, master.all_day)
+            if not master.all_day and _is_nonexistent(begin):
+                begin = (
+                    master.start
+                    if begin == seed_start
+                    else _normalize_nonexistent(begin)
+                )
             if dur_parts is not None:
                 finish = _apply_duration(
                     begin, dur_parts[0], dur_parts[1], master.all_day
