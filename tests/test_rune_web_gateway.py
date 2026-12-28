@@ -1125,14 +1125,17 @@ function runHarness(opts = {}) {
         self,
     ):
         # Copy real index.html template into fake dist to verify progressive loading shell handoff.
-        real_index = (
+        index_path = (
             Path(__file__).resolve().parents[1]
             / "rust"
             / "crates"
             / "gm_web"
             / "web"
             / "index.html"
-        ).read_text(encoding="utf-8")
+        )
+        if not index_path.is_file():
+            self.skipTest("rust/ source tree is not deployed")
+        real_index = index_path.read_text(encoding="utf-8")
         (self.dist_root / "index.html").write_text(real_index, encoding="utf-8")
 
         rendered_gn = rune_app.render_shell(
@@ -1189,14 +1192,17 @@ function runHarness(opts = {}) {
 
         from goodmorning.web import briefing_server
 
-        real_index = (
+        index_path = (
             Path(__file__).resolve().parents[1]
             / "rust"
             / "crates"
             / "gm_web"
             / "web"
             / "index.html"
-        ).read_text(encoding="utf-8")
+        )
+        if not index_path.is_file():
+            self.skipTest("rust/ source tree is not deployed")
+        real_index = index_path.read_text(encoding="utf-8")
         (self.dist_root / "index.html").write_text(real_index, encoding="utf-8")
 
         runtime = self.root / "perf-http-cache-runtime"
@@ -1304,6 +1310,8 @@ function runHarness(opts = {}) {
             / "scripts"
             / "build_web_app.py"
         )
+        if not script.is_file():
+            self.skipTest("rust/scripts/ is not deployed")
         spec = importlib.util.spec_from_file_location("build_web_app_test", script)
         mod = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
@@ -1331,6 +1339,16 @@ function runHarness(opts = {}) {
             / "scripts"
             / "build_web_app.py"
         )
+        index_path = (
+            Path(__file__).resolve().parents[1]
+            / "rust"
+            / "crates"
+            / "gm_web"
+            / "web"
+            / "index.html"
+        )
+        if not script.is_file() or not index_path.is_file():
+            self.skipTest("rust/ source tree is not deployed")
         spec = importlib.util.spec_from_file_location("build_web_app_shared", script)
         mod = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
@@ -1387,14 +1405,7 @@ function runHarness(opts = {}) {
         self.assertTrue(css_path.with_name(css_path.name + ".gz").is_file())
 
         # Write real index.html template and updated manifest.json with `shared` entries.
-        real_index = (
-            Path(__file__).resolve().parents[1]
-            / "rust"
-            / "crates"
-            / "gm_web"
-            / "web"
-            / "index.html"
-        ).read_text(encoding="utf-8")
+        real_index = index_path.read_text(encoding="utf-8")
         rendered_template = (
             real_index.replace("__GM_BUNDLE_HASH__", self.bundle_hash)
             .replace("__GM_WASM_JS__", f"{self.bundle_hash}/gm_web.js")
@@ -1861,6 +1872,8 @@ function runHarness(opts = {}) {
             / "scripts"
             / "build_web_app.py"
         )
+        if not script.is_file():
+            self.skipTest("rust/scripts/ is not deployed")
         spec = importlib.util.spec_from_file_location("build_web_app_r3", script)
         mod = importlib.util.module_from_spec(spec)
         assert spec and spec.loader
@@ -1960,6 +1973,14 @@ function runHarness(opts = {}) {
         import shutil
         import subprocess
 
+        web_dir = (
+            Path(__file__).resolve().parents[1] / "rust" / "crates" / "gm_web" / "web"
+        )
+        if (
+            not (web_dir / "gm_web_bridge.js").is_file()
+            or not (web_dir / "boot_guard.js").is_file()
+        ):
+            self.skipTest("rust/ source tree is not deployed")
         node = shutil.which("node")
         if not node:
             self.skipTest("node is required for test_web_caching.mjs")

@@ -280,16 +280,17 @@ class MaintenanceUnitTests(unittest.TestCase):
                         "INSERT INTO attempts VALUES (?,?,?)", ("fresh", now_ts - 60, 1)
                     )
 
-                summary = maintain.run_gc(
-                    [acct],
-                    store,
-                    base=root / "live",
-                    today="2026-12-28",
-                    now=now_ts,
-                    force_vacuum=True,
-                    require_encrypted=False,
-                    viewer_active_fn=lambda _: False,
-                )
+                with mock.patch.object(maintain.os, "geteuid", return_value=1000):
+                    summary = maintain.run_gc(
+                        [acct],
+                        store,
+                        base=root / "live",
+                        today="2026-12-28",
+                        now=now_ts,
+                        force_vacuum=True,
+                        require_encrypted=False,
+                        viewer_active_fn=lambda _: False,
+                    )
                 self.assertFalse(old_day.exists())
                 self.assertTrue(recent_day.exists())
                 self.assertTrue((objects / f"{keep_sha}.webp").exists())
@@ -378,8 +379,11 @@ class MaintenanceUnitTests(unittest.TestCase):
                         raise sqlite3.OperationalError("database is locked")
                     return orig_vacuum(path, **kwargs)
 
-                with mock.patch.object(
-                    maintain, "_vacuum_sqlite", side_effect=fail_bad_db
+                with (
+                    mock.patch.object(maintain.os, "geteuid", return_value=1000),
+                    mock.patch.object(
+                        maintain, "_vacuum_sqlite", side_effect=fail_bad_db
+                    ),
                 ):
                     summary = maintain.run_gc(
                         [acct_bad, acct_good],
@@ -506,11 +510,14 @@ class MaintenanceUnitTests(unittest.TestCase):
                             maintain._is_viewer_active(acct_good), inactive_state
                         )
 
-                with mock.patch.object(
-                    maintain.subprocess,
-                    "run",
-                    return_value=SimpleNamespace(
-                        returncode=1, stdout="", stderr="bus error"
+                with (
+                    mock.patch.object(maintain.os, "geteuid", return_value=1000),
+                    mock.patch.object(
+                        maintain.subprocess,
+                        "run",
+                        return_value=SimpleNamespace(
+                            returncode=1, stdout="", stderr="bus error"
+                        ),
                     ),
                 ):
                     err_summary = maintain.run_gc(
