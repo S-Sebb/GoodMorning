@@ -197,12 +197,28 @@ fn sanitize_session_id(raw: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InFlightTick {
     request: ScheduleTickRequest,
+    title: String,
+    previous_status: String,
     optimistic_done: bool,
     optimistic_status: String,
     is_undo: bool,
+    undone_banner_revision: Option<i64>,
 }
 
-const MAX_SUPERSEDED_TICK_KEYS: usize = 64;
+/// Tombstone retained for an in-flight tick whose `tick_controller.pending` lock was released
+/// when `set_schedule` received a newer snapshot (or navigated to another week/day).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SupersededTick {
+    key: String,
+    date: String,
+    id: String,
+    title: String,
+    previous_status: String,
+    is_undo: bool,
+    undone_banner_revision: Option<i64>,
+}
+
+const MAX_SUPERSEDED_TICKS: usize = 64;
 
 /// Measured layout geometry used to decide whether `gm_schedule` needs extra bottom padding for
 /// scrolling or the floating Quick Chat pill, without oscillating or triggering extra rebuilds.
@@ -257,8 +273,9 @@ pub struct ScheduleViewState {
     retry_seq: u64,
     in_flight: BTreeMap<String, BTreeMap<String, InFlightTick>>,
     /// Key-correlated tombstones for ticks superseded by a newer `set_schedule` snapshot so late
-    /// responses for the old `retry_key` are ignored cleanly without blocking immediate re-ticking.
-    superseded_tick_keys: VecDeque<String>,
+    /// responses for the old `retry_key` reconcile Undo/notices cleanly without blocking
+    /// immediate re-ticking or overwriting newer server revisions.
+    superseded_ticks: VecDeque<SupersededTick>,
     /// Visual group override (`date -> canonical_id -> original_done`) so a just-ticked row holds
     /// its position while in-flight or while its Undo toast is active ("rows never move under the
     /// finger"), then smoothly spring-settles once Undo ends or is dismissed.
@@ -326,7 +343,7 @@ impl ScheduleViewState {
             session_id: sanitize_session_id(session_id.as_ref()),
             retry_seq: 1,
             in_flight: BTreeMap::new(),
-            superseded_tick_keys: VecDeque::new(),
+            superseded_ticks: VecDeque::new(),
             held_group_done: BTreeMap::new(),
             conflict_scope: None,
             error_scope: None,
@@ -395,20 +412,16 @@ impl ScheduleViewState {
         }
     }
 
-    fn record_superseded_key(&mut self, key: String) {
-        if self.superseded_tick_keys.len() >= MAX_SUPERSEDED_TICK_KEYS {
-            self.superseded_tick_keys.pop_front();
+    fn record_superseded_tick(&mut self, tick: SupersededTick) {
+        if self.superseded_ticks.len() >= MAX_SUPERSEDED_TICKS {
+            self.superseded_ticks.pop_front();
         }
-        self.superseded_tick_keys.push_back(key);
+        self.superseded_ticks.push_back(tick);
     }
 
-    fn take_superseded_key(&mut self, key: &str) -> bool {
-        if let Some(pos) = self.superseded_tick_keys.iter().position(|k| k == key) {
-            self.superseded_tick_keys.remove(pos);
-            true
-        } else {
-            false
-        }
+    fn take_superseded_tick(&mut self, key: &str) -> Option<SupersededTick> {
+        let pos = self.superseded_ticks.iter().position(|t| t.key == key)?;
+        self.superseded_ticks.remove(pos)
     }
 
     /// Returns whether a task should visually sit in the Done group (`true`) or Open group
@@ -453,9 +466,9 @@ impl ScheduleViewState {
         // Reconcile any in-flight optimistic ticks against the newly received snapshot.
         // If a task moved past our originating revision (or disappeared), release the pending
         // lock immediately so the refreshed task stays interactive and keep a key-correlated
-        // tombstone so late responses for the old `req_key` are ignored cleanly.
+        // tombstone so late responses for the old `req_key` reconcile Undo/notices cleanly.
         let mut reapplied_any = false;
-        let mut superseded: Vec<(String, String, String)> = Vec::new();
+        let mut superseded_ids: Vec<(String, String)> = Vec::new();
         for (date, by_id) in &self.in_flight {
             for (id, inflight) in by_id {
                 if let Some(task) = schedule.find_task_mut(date, id) {
@@ -464,17 +477,26 @@ impl ScheduleViewState {
                         task.status = inflight.optimistic_status.clone();
                         reapplied_any = true;
                     } else {
-                        superseded.push((date.clone(), id.clone(), inflight.request.key.clone()));
+                        superseded_ids.push((date.clone(), id.clone()));
                     }
                 } else {
-                    superseded.push((date.clone(), id.clone(), inflight.request.key.clone()));
+                    superseded_ids.push((date.clone(), id.clone()));
                 }
             }
         }
-        for (date, id, key) in superseded {
-            self.remove_in_flight(&date, &id);
-            self.tick_controller.release_pending(&date, &id);
-            self.record_superseded_key(key);
+        for (date, id) in superseded_ids {
+            if let Some(inflight) = self.remove_in_flight(&date, &id) {
+                self.tick_controller.release_pending(&date, &id);
+                self.record_superseded_tick(SupersededTick {
+                    key: inflight.request.key,
+                    date,
+                    id,
+                    title: inflight.title,
+                    previous_status: inflight.previous_status,
+                    is_undo: inflight.is_undo,
+                    undone_banner_revision: inflight.undone_banner_revision,
+                });
+            }
         }
         if reapplied_any {
             schedule.recount_done();
@@ -749,9 +771,9 @@ impl ScheduleViewState {
         let Some(schedule) = self.schedule.as_mut() else {
             return Err(TickActionError::TaskNotFound);
         };
-        let previous_done = schedule
+        let (previous_done, previous_status, title) = schedule
             .find_task_mut(date, id)
-            .map(|t| t.done)
+            .map(|t| (t.done, t.status.clone(), t.title.clone()))
             .ok_or(TickActionError::TaskNotFound)?;
 
         let req = self
@@ -774,9 +796,12 @@ impl ScheduleViewState {
             req.id.clone(),
             InFlightTick {
                 request: req.clone(),
+                title,
+                previous_status,
                 optimistic_done: req.done,
                 optimistic_status,
                 is_undo: false,
+                undone_banner_revision: None,
             },
         );
         self.clear_notices_for(&req.date, &req.id);
@@ -790,6 +815,10 @@ impl ScheduleViewState {
     /// [`ScheduleAction::SubmitTick`].
     pub fn on_undo_clicked(&mut self) -> Result<ScheduleTickRequest, TickActionError> {
         let retry_key = self.next_retry_key("undo");
+        let banner_meta = self
+            .tick_controller
+            .undo_banner()
+            .map(|b| (b.title.clone(), b.original_status.clone(), b.revision));
         let Some(schedule) = self.schedule.as_mut() else {
             return Err(TickActionError::NothingToUndo);
         };
@@ -798,15 +827,22 @@ impl ScheduleViewState {
             .find_task_mut(&req.date, &req.id)
             .map(|t| t.status.clone())
             .unwrap_or_else(|| if req.done { "done" } else { "open" }.to_string());
+        let (title, previous_status, undone_banner_revision) = banner_meta.map_or_else(
+            || (String::new(), "open".to_string(), None),
+            |(t, s, r)| (t, s, Some(r)),
+        );
 
         self.insert_in_flight(
             req.date.clone(),
             req.id.clone(),
             InFlightTick {
                 request: req.clone(),
+                title,
+                previous_status,
                 optimistic_done: req.done,
                 optimistic_status,
                 is_undo: true,
+                undone_banner_revision,
             },
         );
         self.clear_notices_for(&req.date, &req.id);
@@ -843,7 +879,40 @@ impl ScheduleViewState {
         response: &ScheduleTickResponse,
     ) {
         if let Some(req_key) = expected_key {
-            if self.take_superseded_key(req_key) {
+            if let Some(superseded) = self.take_superseded_tick(req_key) {
+                // If the user already started a newer tick for the same task, ignore this stale
+                // confirmation completely.
+                if self
+                    .active_tick_request(&superseded.date, &superseded.id)
+                    .is_some()
+                {
+                    return;
+                }
+                // If the refreshed snapshot already moved strictly past our confirmed revision,
+                // only clear a matching stale undo banner; never install an outdated Undo banner.
+                let server_strictly_newer = self
+                    .schedule
+                    .as_ref()
+                    .and_then(|s| s.days.iter().find(|d| d.date == response.date))
+                    .and_then(|d| {
+                        d.tasks.iter().find(|t| {
+                            t.id == response.id || t.task_id.as_deref() == Some(&response.id)
+                        })
+                    })
+                    .is_some_and(|t| t.revision.is_some_and(|rev| rev > response.revision));
+                if !server_strictly_newer || superseded.is_undo {
+                    self.tick_controller.confirm_superseded_tick(
+                        response,
+                        superseded.title,
+                        superseded.previous_status,
+                        superseded.undone_banner_revision,
+                    );
+                }
+                if superseded.is_undo {
+                    self.remove_held_group(&response.date, &response.id);
+                }
+                self.prune_held_groups();
+                self.clear_notices_for(&response.date, &response.id);
                 return;
             }
             if !self
@@ -911,7 +980,21 @@ impl ScheduleViewState {
         message: Option<String>,
     ) {
         if let Some(req_key) = expected_key {
-            if self.take_superseded_key(req_key) {
+            if let Some(superseded) = self.take_superseded_tick(req_key) {
+                // If a newer tick is already in flight for this task, drop this stale failure
+                // cleanly so it never cancels or overwrites the newer operation.
+                if self
+                    .active_tick_request(&superseded.date, &superseded.id)
+                    .is_some()
+                {
+                    return;
+                }
+                // Otherwise surface the failure/conflict notice cleanly without rolling back the
+                // newer refreshed schedule state.
+                self.tick_controller.fail_superseded_tick(date, id, failure);
+                self.remove_held_group(date, id);
+                self.prune_held_groups();
+                self.set_tick_failure_notice(date, id, failure, message);
                 return;
             }
             if !self
@@ -929,7 +1012,16 @@ impl ScheduleViewState {
 
         self.remove_held_group(date, id);
         self.prune_held_groups();
+        self.set_tick_failure_notice(date, id, failure, message);
+    }
 
+    fn set_tick_failure_notice(
+        &mut self,
+        date: &str,
+        id: &str,
+        failure: TickFailureKind,
+        message: Option<String>,
+    ) {
         let map_key = (date.to_string(), id.to_string());
         let tr = Translator::embedded();
         match failure {
@@ -1432,5 +1524,119 @@ mod tests {
         st.set_schedule(empty_sched);
         assert!(!st.layout_metrics.has_corner);
         assert_eq!(st.layout_metrics.corner_screen_bottom, 0.0);
+    }
+
+    #[test]
+    fn two_tick_race_late_failure_does_not_cancel_newer_tick() {
+        let mut st = ScheduleViewState::from_schedule(sample_day_schedule());
+
+        // 1. Tick 1 starts at rev 2.
+        let req1 = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
+        assert_eq!(req1.revision, 2);
+
+        // 2. Refresh arrives with rev 4 -> supersedes Tick 1 and releases pending lock.
+        let mut refreshed = sample_day_schedule();
+        refreshed.days[0].tasks[0].revision = Some(4);
+        refreshed.days[0].tasks[0].done = false;
+        refreshed.days[0].tasks[0].status = "open".to_string();
+        st.set_schedule(refreshed);
+        assert!(!st.tick_controller.is_pending("2026-10-10", "task_1"));
+
+        // 3. User starts Tick 2 at rev 4.
+        let req2 = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
+        assert_eq!(req2.revision, 4);
+        assert_ne!(req1.key, req2.key);
+        assert!(st.tick_controller.is_pending("2026-10-10", "task_1"));
+
+        // 4. Late transient failure arrives for Tick 1 -> must NOT cancel Tick 2 or set error!
+        st.apply_tick_failed_for_key(&req1.key, "2026-10-10", "task_1", Some("timeout".into()));
+        assert!(st.error.is_none());
+        assert!(st.tick_controller.is_pending("2026-10-10", "task_1"));
+        assert!(st.schedule.as_ref().unwrap().days[0].tasks[0].done);
+
+        // 5. Tick 2 confirms cleanly at rev 5 with Undo banner.
+        st.apply_tick_confirmed_for_key(
+            &req2.key,
+            &ScheduleTickResponse {
+                saved: true,
+                id: "task_1".to_string(),
+                date: "2026-10-10".to_string(),
+                done: true,
+                revision: 5,
+            },
+        );
+        let task = &st.schedule.as_ref().unwrap().days[0].tasks[0];
+        assert!(task.done);
+        assert_eq!(task.revision, Some(5));
+        assert_eq!(st.undo_banner().unwrap().revision, 5);
+    }
+
+    #[test]
+    fn superseded_tick_reconciles_undo_banner_and_surfaces_conflict_after_navigation() {
+        // (a) Refresh already includes our own tick (rev 3) -> confirm still creates Undo banner.
+        let mut st = ScheduleViewState::from_schedule(sample_day_schedule());
+        let req = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
+        let mut refreshed = sample_day_schedule();
+        refreshed.days[0].tasks[0].revision = Some(3);
+        refreshed.days[0].tasks[0].done = true;
+        refreshed.days[0].tasks[0].status = "done".to_string();
+        st.set_schedule(refreshed);
+
+        st.apply_tick_confirmed_for_key(
+            &req.key,
+            &ScheduleTickResponse {
+                saved: true,
+                id: "task_1".to_string(),
+                date: "2026-10-10".to_string(),
+                done: true,
+                revision: 3,
+            },
+        );
+        let undo = st
+            .undo_banner()
+            .expect("Undo banner must appear when refresh already included own tick");
+        assert_eq!(undo.revision, 3);
+        assert_eq!(undo.original_status, "partial");
+
+        // (b) Refresh already includes our own undo (rev 4) -> confirm still clears stale Undo banner.
+        let undo_req = st.on_undo_clicked().unwrap();
+        let mut refreshed_undo = sample_day_schedule();
+        refreshed_undo.days[0].tasks[0].revision = Some(4);
+        refreshed_undo.days[0].tasks[0].done = false;
+        refreshed_undo.days[0].tasks[0].status = "partial".to_string();
+        st.set_schedule(refreshed_undo);
+        assert!(st.undo_banner().is_some());
+
+        st.apply_tick_confirmed_for_key(
+            &undo_req.key,
+            &ScheduleTickResponse {
+                saved: true,
+                id: "task_1".to_string(),
+                date: "2026-10-10".to_string(),
+                done: false,
+                revision: 4,
+            },
+        );
+        assert!(
+            st.undo_banner().is_none(),
+            "stale Undo banner must clear when refresh already included own undo"
+        );
+        assert!(st.needs_refresh());
+
+        // (c) Conflict after navigating to another day surfaces notice without rolling back.
+        let req_nav = st.on_tick_clicked("2026-10-10", "task_1").unwrap();
+        let mut other_day = sample_day_schedule();
+        other_day.days[0].date = "2026-10-11".to_string();
+        other_day.days[0].tasks[0].revision = Some(9);
+        st.set_schedule(other_day);
+        assert!(st.conflict_notice.is_none());
+
+        st.apply_tick_conflict_for_key(&req_nav.key, "2026-10-10", "task_1");
+        assert!(
+            st.conflict_notice.is_some(),
+            "conflict after navigating away must still surface a notice"
+        );
+        assert_eq!(st.schedule.as_ref().unwrap().days[0].date, "2026-10-11");
+        assert_eq!(st.schedule.as_ref().unwrap().days[0].tasks[0].revision, Some(9));
     }
 }

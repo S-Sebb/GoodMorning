@@ -3513,6 +3513,18 @@ impl GoodMorningAppState {
         self.schedule.apply_tick_confirmed(resp);
     }
 
+    /// Applies a confirmed schedule tick response correlated to `retry_key`.
+    pub fn apply_schedule_tick_confirmed_for_key(
+        &mut self,
+        retry_key: &str,
+        resp: &ScheduleTickResponse,
+    ) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.schedule.apply_tick_confirmed_for_key(retry_key, resp);
+    }
+
     /// Applies a schedule tick HTTP 409 conflict rollback.
     pub fn apply_schedule_tick_conflict(&mut self, date: &str, id: &str) {
         if self.is_unauthorized() {
@@ -3521,12 +3533,36 @@ impl GoodMorningAppState {
         self.schedule.apply_tick_conflict(date, id);
     }
 
+    /// Applies a schedule tick HTTP 409 conflict rollback correlated to `retry_key`.
+    pub fn apply_schedule_tick_conflict_for_key(&mut self, retry_key: &str, date: &str, id: &str) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.schedule
+            .apply_tick_conflict_for_key(retry_key, date, id);
+    }
+
     /// Applies a schedule tick failure rollback.
     pub fn apply_schedule_tick_failed(&mut self, date: &str, id: &str, message: Option<String>) {
         if self.is_unauthorized() {
             return;
         }
         self.schedule.apply_tick_failed(date, id, message);
+    }
+
+    /// Applies a schedule tick failure rollback correlated to `retry_key`.
+    pub fn apply_schedule_tick_failed_for_key(
+        &mut self,
+        retry_key: &str,
+        date: &str,
+        id: &str,
+        message: Option<String>,
+    ) {
+        if self.is_unauthorized() {
+            return;
+        }
+        self.schedule
+            .apply_tick_failed_for_key(retry_key, date, id, message);
     }
 
     /// Applies `GET /api/chats`.

@@ -421,6 +421,58 @@ impl ScheduleTickController {
         self.remove_pending(date, id).is_some()
     }
 
+    /// Reconciles the Undo banner and `needs_refresh` flag when a superseded tick confirmation
+    /// arrives after a newer schedule refresh, without mutating the refreshed schedule or any
+    /// unrelated pending lock.
+    pub fn confirm_superseded_tick(
+        &mut self,
+        response: &ScheduleTickResponse,
+        title: String,
+        previous_status: String,
+        undone_banner_revision: Option<i64>,
+    ) {
+        self.last_failure = None;
+        if let Some(undone_rev) = undone_banner_revision {
+            let matches_active = self.undo.as_ref().is_some_and(|active| {
+                active.id == response.id
+                    && active.date == response.date
+                    && active.revision == undone_rev
+            });
+            if matches_active {
+                self.undo = None;
+                self.needs_refresh = true;
+            }
+        } else {
+            self.undo = Some(UndoBanner {
+                id: response.id.clone(),
+                date: response.date.clone(),
+                title,
+                done: response.done,
+                revision: response.revision,
+                original_status: previous_status,
+            });
+        }
+    }
+
+    /// Records a superseded tick failure without rolling back the refreshed schedule or touching
+    /// any newer pending lock, clearing the Undo banner only if it matches `(date, id)`.
+    pub fn fail_superseded_tick(&mut self, date: &str, id: &str, failure: TickFailureKind) {
+        let cleared_undo = if self
+            .undo
+            .as_ref()
+            .is_some_and(|active| active.date == date && active.id == id)
+        {
+            self.undo = None;
+            true
+        } else {
+            false
+        };
+        self.last_failure = Some(failure);
+        if failure == TickFailureKind::Conflict || cleared_undo {
+            self.needs_refresh = true;
+        }
+    }
+
     /// Active undo banner, if any.
     pub fn undo_banner(&self) -> Option<&UndoBanner> {
         self.undo.as_ref()

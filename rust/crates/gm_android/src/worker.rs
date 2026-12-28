@@ -1679,17 +1679,18 @@ fn dispatch_command(
         AppCommand::SubmitScheduleTick(req) => {
             let date = req.date.clone();
             let id = req.id.clone();
+            let key = req.key.clone();
             match block_on_immediate(client.tick_schedule(&req)) {
                 Ok(resp) => {
                     handle.update_if(move |s, _| {
-                        s.apply_schedule_tick_confirmed(&resp);
+                        s.apply_schedule_tick_confirmed_for_key(&key, &resp);
                         true
                     });
                     refresh_widgets_via_sync();
                 }
                 Err(ApiError::Conflict { .. }) => {
                     handle.update_if(move |s, _| {
-                        s.apply_schedule_tick_conflict(&date, &id);
+                        s.apply_schedule_tick_conflict_for_key(&key, &date, &id);
                         true
                     });
                 }
@@ -1697,7 +1698,7 @@ fn dispatch_command(
                     let msg = err.to_string();
                     report_global_error(handle, shared, err);
                     handle.update_if(move |s, _| {
-                        s.apply_schedule_tick_failed(&date, &id, Some(msg));
+                        s.apply_schedule_tick_failed_for_key(&key, &date, &id, Some(msg));
                         true
                     });
                 }

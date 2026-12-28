@@ -681,7 +681,7 @@ pub struct ChatViewState {
     pub(crate) empty_edit: TextEdit,
     owned_turns_order: VecDeque<String>,
     draft_order: VecDeque<Option<String>>,
-    thumbnail_order: VecDeque<String>,
+    form_draft_chats: BTreeMap<String, String>,
 }
 
 impl Default for ChatViewState {
@@ -756,7 +756,7 @@ impl ChatViewState {
             empty_edit: TextEdit::new(""),
             owned_turns_order: VecDeque::new(),
             draft_order: VecDeque::new(),
-            thumbnail_order: VecDeque::new(),
+            form_draft_chats: BTreeMap::new(),
         }
     }
 
@@ -820,9 +820,32 @@ impl ChatViewState {
         }
     }
 
+    fn cap_form_drafts(&mut self) {
+        const MAX_FORM_DRAFTS: usize = 64;
+        if self.form_drafts.len() <= MAX_FORM_DRAFTS {
+            return;
+        }
+        let excess = self.form_drafts.len() - MAX_FORM_DRAFTS;
+        let active = self.active_chat_id.as_deref();
+        let to_remove: Vec<String> = self
+            .form_drafts
+            .keys()
+            .filter(|fid| {
+                let owner = self.form_draft_chats.get(*fid).map(String::as_str);
+                owner != active
+            })
+            .take(excess)
+            .cloned()
+            .collect();
+        for fid in to_remove {
+            self.form_drafts.remove(&fid);
+            self.form_draft_chats.remove(&fid);
+        }
+    }
+
     /// Saves the current conversation's draft text and staged attachments keyed by conversation ID.
     pub fn save_current_draft(&mut self) {
-        const MAX_DRAFTS: usize = 20;
+        const MAX_DRAFTS: usize = 100;
         let key = self.active_chat_id.clone();
         if self.composer.text.is_empty() && self.pending_attachments.is_empty() {
             self.drafts.remove(&key);
@@ -837,6 +860,19 @@ impl ChatViewState {
             );
             self.draft_order.retain(|k| k != &key);
             self.draft_order.push_back(key.clone());
+            if self.drafts.len() > MAX_DRAFTS {
+                // Drop any empty drafts first before evicting active unsent text/attachments.
+                let empty_keys: Vec<Option<String>> = self
+                    .drafts
+                    .iter()
+                    .filter(|(k, d)| *k != &key && d.text.is_empty() && d.attachments.is_empty())
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for ek in empty_keys {
+                    self.drafts.remove(&ek);
+                    self.draft_order.retain(|k| k != &ek);
+                }
+            }
             while self.drafts.len() > MAX_DRAFTS {
                 if let Some(oldest) = self.draft_order.pop_front() {
                     if oldest != key {
@@ -887,7 +923,6 @@ impl ChatViewState {
         self.activities.clear();
         self.expanded_activities.clear();
         self.attachment_thumbnails.clear();
-        self.thumbnail_order.clear();
         self.transcript_scrolled_up = false;
         self.error_banner = None;
         let key = self.active_chat_id.clone();
@@ -914,7 +949,6 @@ impl ChatViewState {
         self.activities.clear();
         self.expanded_activities.clear();
         self.attachment_thumbnails.clear();
-        self.thumbnail_order.clear();
         self.transcript_scrolled_up = false;
         self.error_banner = None;
         self.restore_draft(&None);
@@ -924,12 +958,27 @@ impl ChatViewState {
     pub fn apply_list(&mut self, mut list: ChatListResponse) {
         list.chats.sort_by(|a, b| b.active.total_cmp(&a.active));
         self.custom_avatar_is_photo = list.avatar == "custom";
-        if !self.setting_claims.is_empty() {
+        if !self.setting_claims.is_empty() || !self.form_draft_chats.is_empty() {
             let known_ids: BTreeSet<&str> = list.chats.iter().map(|c| c.id.as_str()).collect();
-            let active = self.active_chat_id.as_deref();
-            self.setting_claims
-                .retain(|(cid, _), _| known_ids.contains(cid.as_str()) || active == Some(cid.as_str()));
-            self.cap_setting_claims();
+            if !self.setting_claims.is_empty() {
+                let active = self.active_chat_id.as_deref();
+                self.setting_claims.retain(|(cid, _), _| {
+                    known_ids.contains(cid.as_str()) || active == Some(cid.as_str())
+                });
+                self.cap_setting_claims();
+            }
+            if !self.form_draft_chats.is_empty() {
+                let active = self.active_chat_id.as_deref();
+                let form_drafts = &mut self.form_drafts;
+                self.form_draft_chats.retain(|fid, cid| {
+                    let keep = known_ids.contains(cid.as_str()) || active == Some(cid.as_str());
+                    if !keep {
+                        form_drafts.remove(fid);
+                    }
+                    keep
+                });
+                self.cap_form_drafts();
+            }
         }
         self.list = list;
         self.list_loaded = true;
@@ -992,15 +1041,48 @@ impl ChatViewState {
             self.turn_status = ChatTurnStatus::from_detail(&detail);
         }
 
+        // Prune form drafts ONLY for forms belonging to `detail.chat` that are no longer pending
+        // on the server, preserving unfinished form answers in other chats across chat switches.
         let active_form_ids: BTreeSet<&str> =
             detail.forms.iter().map(|f| f.id.as_str()).collect();
-        self.form_drafts
-            .retain(|id, _| active_form_ids.contains(id.as_str()));
+        let form_draft_chats = &mut self.form_draft_chats;
+        self.form_drafts.retain(|id, _| {
+            let belongs_to_this_chat = form_draft_chats
+                .get(id)
+                .is_some_and(|cid| cid == &detail.chat);
+            if belongs_to_this_chat && !active_form_ids.contains(id.as_str()) {
+                form_draft_chats.remove(id);
+                false
+            } else {
+                true
+            }
+        });
         for form in &detail.forms {
+            self.form_draft_chats
+                .insert(form.id.clone(), detail.chat.clone());
             self.form_drafts
                 .entry(form.id.clone())
                 .or_default()
                 .seed_defaults(form);
+        }
+        self.cap_form_drafts();
+
+        // Prune cached attachment thumbnails to only attachments referenced by the active chat's
+        // messages (plus pending uploads) so large chats never rotate/evict active thumbnails.
+        if !self.attachment_thumbnails.is_empty() {
+            let mut active_att_ids: BTreeSet<&str> = BTreeSet::new();
+            for msg in &detail.messages {
+                for att in &msg.attachments {
+                    if att.is_image() {
+                        active_att_ids.insert(att.id.as_str());
+                    }
+                }
+            }
+            for att in &self.pending_attachments {
+                active_att_ids.insert(att.id.as_str());
+            }
+            self.attachment_thumbnails
+                .retain(|id, _| active_att_ids.contains(id.as_str()));
         }
         // Clear stale permission locks for requests no longer pending on the server.
         let active_perm_ids: BTreeSet<&str> =
@@ -1163,6 +1245,7 @@ impl ChatViewState {
             clear_submitted_attachments(&mut saved.attachments, snapshot.as_ref());
             if saved.text.is_empty() && saved.attachments.is_empty() {
                 self.drafts.remove(&origin_key);
+                self.draft_order.retain(|k| k != &origin_key);
             }
         }
     }
@@ -1216,6 +1299,7 @@ impl ChatViewState {
     /// Handles a succeeded `SubmitFormReply` request.
     pub fn on_form_reply_succeeded(&mut self, request_id: &str) {
         self.form_drafts.remove(request_id);
+        self.form_draft_chats.remove(request_id);
         if let Some(detail) = self.detail.as_mut() {
             detail.forms.retain(|f| f.id != request_id);
         }
@@ -1587,30 +1671,7 @@ impl ChatViewState {
 
     /// Helper to attach an optional thumbnail preview image for a transcript [`ChatAttachment`].
     pub fn register_attachment_thumbnail(&mut self, attachment_id: impl Into<String>, img: Image) {
-        const MAX_ATTACHMENT_THUMBNAILS: usize = 32;
-        let id = attachment_id.into();
-        self.attachment_thumbnails.insert(id.clone(), img);
-        self.thumbnail_order.retain(|k| k != &id);
-        self.thumbnail_order.push_back(id.clone());
-        while self.attachment_thumbnails.len() > MAX_ATTACHMENT_THUMBNAILS {
-            if let Some(oldest) = self.thumbnail_order.pop_front() {
-                if oldest != id {
-                    self.attachment_thumbnails.remove(&oldest);
-                } else {
-                    self.thumbnail_order.push_back(oldest);
-                    break;
-                }
-            } else if let Some(evict) = self
-                .attachment_thumbnails
-                .keys()
-                .find(|k| **k != id)
-                .cloned()
-            {
-                self.attachment_thumbnails.remove(&evict);
-            } else {
-                break;
-            }
-        }
+        self.attachment_thumbnails.insert(attachment_id.into(), img);
     }
 
     /// Returns the thumbnail [`Image`] for a transcript attachment, if loaded.
@@ -2247,6 +2308,97 @@ mod tests {
         assert_eq!(
             st.pending_attachments[0].state,
             AttachmentUploadState::Uploaded
+        );
+    }
+
+    #[test]
+    fn unfinished_form_draft_survives_switching_chats_and_back() {
+        let mut st = ChatViewState::default();
+        st.select_chat("chat_a");
+        let form_a = QuestionForm {
+            id: "frm_a".into(),
+            title: Some("Check-in".into()),
+            fields: vec![QuestionField {
+                key: "note".into(),
+                field_type: Some("string".into()),
+                title: Some("Note".into()),
+                description: None,
+                placeholder: None,
+                format: None,
+                required: false,
+                hidden: false,
+                custom: false,
+                custom_first: false,
+                tidy: false,
+                default: None,
+                min_items: None,
+                max_items: None,
+                min_length: None,
+                max_length: None,
+                minimum: None,
+                maximum: None,
+                options: None,
+                when: Vec::new(),
+            }],
+            setup: None,
+            checkin: false,
+            already_done: vec![],
+            metadata: None,
+        };
+        let detail_a = ChatDetailResponse {
+            chat: "chat_a".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Waiting,
+            label: String::new(),
+            forms: vec![form_a],
+            permissions: vec![],
+            language: None,
+            secretary_name: None,
+            unread: false,
+            reservation_required: None,
+            messages: vec![],
+            action_history_unavailable: false,
+            history_limited: false,
+        };
+        assert!(st.set_detail(detail_a.clone()));
+        st.form_drafts
+            .get_mut("frm_a")
+            .unwrap()
+            .custom_text
+            .insert("note".into(), TextEdit::new("WIP answer"));
+
+        // Switch to chat B with no forms -> must NOT delete chat A's unfinished form draft!
+        st.select_chat("chat_b");
+        let detail_b = ChatDetailResponse {
+            chat: "chat_b".into(),
+            mode: ChatMode::Secretary,
+            state: ChatRunState::Idle,
+            label: String::new(),
+            forms: vec![],
+            permissions: vec![],
+            language: None,
+            secretary_name: None,
+            unread: false,
+            reservation_required: None,
+            messages: vec![],
+            action_history_unavailable: false,
+            history_limited: false,
+        };
+        assert!(st.set_detail(detail_b));
+        assert!(
+            st.form_drafts.contains_key("frm_a"),
+            "switching to chat_b must preserve chat_a's unfinished form draft"
+        );
+
+        // Switch back to chat A -> draft answer is still intact.
+        st.select_chat("chat_a");
+        assert!(st.set_detail(detail_a));
+        assert_eq!(
+            st.form_drafts
+                .get("frm_a")
+                .and_then(|d| d.custom_text.get("note"))
+                .map(|e| e.text.as_str()),
+            Some("WIP answer")
         );
     }
 }

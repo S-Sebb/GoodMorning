@@ -71,12 +71,15 @@ struct PreviewPollState {
     epoch: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct PreviewPollSlot {
     gen_id: u64,
+    timer_gen: u64,
+    timer: Option<browser::TimeoutHandle>,
     job: Option<PreviewPollState>,
     scheduled: bool,
     consecutive_failures: u8,
+    connection_warned: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -115,10 +118,15 @@ struct WebHost {
     preview_poll_gm: PreviewPollSlot,
     preview_poll_gn: PreviewPollSlot,
     queue_poll_gen: u64,
+    queue_poll_timer_gen: u64,
+    queue_poll_timer: Option<browser::TimeoutHandle>,
     queued_briefing: Option<QueuedBriefingPoll>,
     queue_poll_scheduled: bool,
     queue_poll_failures: u8,
+    queue_connection_warned: bool,
     chat_poll_gen: u64,
+    chat_poll_timer_gen: u64,
+    chat_poll_timer: Option<browser::TimeoutHandle>,
     chat_poll_id: Option<String>,
     chat_poll_limit: u32,
     chat_poll_scheduled: bool,
@@ -169,10 +177,15 @@ impl Default for WebHost {
             preview_poll_gm: PreviewPollSlot::default(),
             preview_poll_gn: PreviewPollSlot::default(),
             queue_poll_gen: 0,
+            queue_poll_timer_gen: 0,
+            queue_poll_timer: None,
             queued_briefing: None,
             queue_poll_scheduled: false,
             queue_poll_failures: 0,
+            queue_connection_warned: false,
             chat_poll_gen: 0,
+            chat_poll_timer_gen: 0,
+            chat_poll_timer: None,
             chat_poll_id: None,
             chat_poll_limit: DEFAULT_CHAT_LIMIT,
             chat_poll_scheduled: false,
@@ -255,6 +268,8 @@ fn cancel_chat_polling() {
     with_host(|h| {
         h.chat_detail_seq = h.chat_detail_seq.wrapping_add(1);
         h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+        h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
+        h.chat_poll_timer = None;
         h.chat_poll_id = None;
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
@@ -265,9 +280,12 @@ fn cancel_preview_polling_for(kind: EditionKind) {
     with_host(|h| {
         let slot = h.preview_slot_mut(kind);
         slot.gen_id = slot.gen_id.wrapping_add(1);
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        slot.timer = None;
         slot.job = None;
         slot.scheduled = false;
         slot.consecutive_failures = 0;
+        slot.connection_warned = false;
     });
 }
 
@@ -275,9 +293,12 @@ fn cancel_queue_polling_for(kind: EditionKind) {
     with_host(|h| {
         if h.queued_briefing.as_ref().is_some_and(|q| q.kind == kind) {
             h.queue_poll_gen = h.queue_poll_gen.wrapping_add(1);
+            h.queue_poll_timer_gen = h.queue_poll_timer_gen.wrapping_add(1);
+            h.queue_poll_timer = None;
             h.queued_briefing = None;
             h.queue_poll_scheduled = false;
             h.queue_poll_failures = 0;
+            h.queue_connection_warned = false;
         }
     });
 }
@@ -297,16 +318,24 @@ fn invalidate_web_session() {
         for kind in [EditionKind::Gm, EditionKind::Gn] {
             let slot = h.preview_slot_mut(kind);
             slot.gen_id = slot.gen_id.wrapping_add(1);
+            slot.timer_gen = slot.timer_gen.wrapping_add(1);
+            slot.timer = None;
             slot.job = None;
             slot.scheduled = false;
             slot.consecutive_failures = 0;
+            slot.connection_warned = false;
         }
         h.queue_poll_gen = h.queue_poll_gen.wrapping_add(1);
+        h.queue_poll_timer_gen = h.queue_poll_timer_gen.wrapping_add(1);
+        h.queue_poll_timer = None;
         h.queued_briefing = None;
         h.queue_poll_scheduled = false;
         h.queue_poll_failures = 0;
+        h.queue_connection_warned = false;
         h.chat_detail_seq = h.chat_detail_seq.wrapping_add(1);
         h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+        h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
+        h.chat_poll_timer = None;
         h.chat_poll_id = None;
         h.chat_poll_scheduled = false;
         h.chat_poll_failures = 0;
@@ -414,6 +443,11 @@ fn edition_needs_fetch(
         view.source,
         BriefingSource::WaitingRoom { .. } | BriefingSource::Error { .. }
     ) {
+        return true;
+    }
+    if matches!(view.source, BriefingSource::LivePreview(_))
+        && with_host(|h| h.preview_slot(kind).job.is_none())
+    {
         return true;
     }
     let expected = target_date
@@ -536,6 +570,31 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
     state.sync_desk_animation(state.effective_reduced_motion());
 
     if became_visible {
+        // Reset backoff counters and cancel any long backoff timers so returning to a tab retries
+        // promptly instead of waiting up to 30 seconds.
+        with_host(|h| {
+            for kind in [EditionKind::Gm, EditionKind::Gn] {
+                let slot = h.preview_slot_mut(kind);
+                if slot.consecutive_failures > 0 {
+                    slot.consecutive_failures = 0;
+                    slot.timer_gen = slot.timer_gen.wrapping_add(1);
+                    slot.timer = None;
+                    slot.scheduled = false;
+                }
+            }
+            if h.queue_poll_failures > 0 {
+                h.queue_poll_failures = 0;
+                h.queue_poll_timer_gen = h.queue_poll_timer_gen.wrapping_add(1);
+                h.queue_poll_timer = None;
+                h.queue_poll_scheduled = false;
+            }
+            if h.chat_poll_failures > 0 {
+                h.chat_poll_failures = 0;
+                h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
+                h.chat_poll_timer = None;
+                h.chat_poll_scheduled = false;
+            }
+        });
         maybe_schedule_preview_poll(EditionKind::Gm);
         maybe_schedule_preview_poll(EditionKind::Gn);
         maybe_schedule_queue_poll();
@@ -2283,6 +2342,8 @@ fn start_preview_polling(job_id: String, kind: EditionKind, date: String, after:
     let epoch = with_host(|h| {
         let slot = h.preview_slot_mut(kind);
         slot.gen_id = slot.gen_id.wrapping_add(1);
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        slot.timer = None;
         let epoch = slot.gen_id;
         slot.job = Some(PreviewPollState {
             job_id: job_id.clone(),
@@ -2293,6 +2354,7 @@ fn start_preview_polling(job_id: String, kind: EditionKind, date: String, after:
         });
         slot.scheduled = false;
         slot.consecutive_failures = 0;
+        slot.connection_warned = false;
         epoch
     });
     spawn_fetch_preview(job_id, kind, date, after, epoch);
@@ -2350,7 +2412,11 @@ fn spawn_fetch_preview(
             let mut ui_changed = true;
 
             if let Ok(preview) = preview_res {
-                with_host(|h| h.preview_slot_mut(kind).consecutive_failures = 0);
+                let cleared_warning = with_host(|h| {
+                    let slot = h.preview_slot_mut(kind);
+                    slot.consecutive_failures = 0;
+                    std::mem::take(&mut slot.connection_warned)
+                });
                 next_after = preview.resolved;
                 let st = preview.job.state.as_str();
                 still_active = matches!(st, "starting" | "running" | "preflight" | "waiting");
@@ -2360,28 +2426,32 @@ fn spawn_fetch_preview(
                     EditionKind::Gm => &mut state.morning,
                     EditionKind::Gn => &mut state.evening,
                 };
+                if cleared_warning {
+                    target.toast = None;
+                }
                 // Skip full view rebuilds when a poll returns an identical live-preview snapshot
                 // (for instance while an evening check-in sits in `"waiting"` for user input).
-                let unchanged = matches!(
-                    &target.source,
-                    BriefingSource::LivePreview(existing)
-                        if existing.job.id.as_deref() == Some(job_id.as_str())
-                            && preview.changes.is_empty()
-                            && existing.revision == preview.revision
-                            && existing.image_revision == preview.image_revision
-                            && existing.lang == preview.lang
-                            && existing.date == preview.date
-                            && existing.kind == preview.kind
-                            && (preview.sections.is_none() || existing.sections == preview.sections)
-                            && existing.resolved == preview.resolved
-                            && existing.planned == preview.planned
-                            && existing.greeting == preview.greeting
-                            && existing.opening == preview.opening
-                            && existing.closing == preview.closing
-                            && existing.plan == preview.plan
-                            && existing.checkin == preview.checkin
-                            && crate::jobs_visually_equal(&existing.job, &preview.job)
-                );
+                let unchanged = !cleared_warning
+                    && matches!(
+                        &target.source,
+                        BriefingSource::LivePreview(existing)
+                            if existing.job.id.as_deref() == Some(job_id.as_str())
+                                && preview.changes.is_empty()
+                                && existing.revision == preview.revision
+                                && existing.image_revision == preview.image_revision
+                                && existing.lang == preview.lang
+                                && existing.date == preview.date
+                                && existing.kind == preview.kind
+                                && (preview.sections.is_none() || existing.sections == preview.sections)
+                                && existing.resolved == preview.resolved
+                                && existing.planned == preview.planned
+                                && existing.greeting == preview.greeting
+                                && existing.opening == preview.opening
+                                && existing.closing == preview.closing
+                                && existing.plan == preview.plan
+                                && existing.checkin == preview.checkin
+                                && crate::jobs_visually_equal(&existing.job, &preview.job)
+                    );
                 if unchanged {
                     ui_changed = false;
                 } else if after >= 0
@@ -2398,7 +2468,11 @@ fn spawn_fetch_preview(
                     sync_briefing_media(state, kind);
                 }
             } else if let Some(Ok(job)) = status_res {
-                with_host(|h| h.preview_slot_mut(kind).consecutive_failures = 0);
+                let cleared_warning = with_host(|h| {
+                    let slot = h.preview_slot_mut(kind);
+                    slot.consecutive_failures = 0;
+                    std::mem::take(&mut slot.connection_warned)
+                });
                 let st = job.state.as_str();
                 still_active = matches!(st, "starting" | "running" | "preflight" | "waiting");
                 finished_ready = st == "ready" || st == "complete";
@@ -2407,8 +2481,11 @@ fn spawn_fetch_preview(
                     EditionKind::Gm => &mut state.morning,
                     EditionKind::Gn => &mut state.evening,
                 };
+                if cleared_warning {
+                    target.toast = None;
+                }
                 if let BriefingSource::LivePreview(existing) = &mut target.source {
-                    if crate::jobs_visually_equal(&existing.job, &job) {
+                    if !cleared_warning && crate::jobs_visually_equal(&existing.job, &job) {
                         ui_changed = false;
                     } else {
                         existing.job = job;
@@ -2417,13 +2494,14 @@ fn spawn_fetch_preview(
                         ui_changed = true;
                     }
                 } else {
-                    let same_waiting = matches!(
-                        &target.source,
-                        BriefingSource::WaitingRoom {
-                            job: Some(existing),
-                            ..
-                        } if crate::jobs_visually_equal(existing, &job)
-                    );
+                    let same_waiting = !cleared_warning
+                        && matches!(
+                            &target.source,
+                            BriefingSource::WaitingRoom {
+                                job: Some(existing),
+                                ..
+                            } if crate::jobs_visually_equal(existing, &job)
+                        );
                     if same_waiting {
                         ui_changed = false;
                     } else {
@@ -2446,18 +2524,38 @@ fn spawn_fetch_preview(
             } else if let Err(err) = preview_res {
                 handle_api_error(state, &err);
                 if !is_terminal_poll_error(&err) {
-                    let should_retry = with_host(|h| {
+                    let show_warning = with_host(|h| {
                         let slot = h.preview_slot_mut(kind);
                         slot.consecutive_failures = slot.consecutive_failures.saturating_add(1);
-                        slot.consecutive_failures <= MAX_POLL_RETRIES
+                        if slot.consecutive_failures >= MAX_POLL_RETRIES && !slot.connection_warned
+                        {
+                            slot.connection_warned = true;
+                            true
+                        } else {
+                            false
+                        }
                     });
-                    if should_retry {
-                        maybe_schedule_preview_poll(kind);
-                        return false;
+                    // Keep polling at the 30-second cap so the user is never stranded on a frozen
+                    // waiting room, while surfacing a connection warning once retries persist.
+                    maybe_schedule_preview_poll(kind);
+                    if show_warning {
+                        let target = match kind {
+                            EditionKind::Gm => &mut state.morning,
+                            EditionKind::Gn => &mut state.evening,
+                        };
+                        target.toast = Some((
+                            gm_app::tr(
+                                state.locale,
+                                "Connection interrupted — still checking for updates…",
+                            ),
+                            gm_ui::widgets::BadgeTone::Warning,
+                        ));
+                        return true;
                     }
+                    return false;
                 }
                 cancel_preview_polling_for(kind);
-                return is_terminal_poll_error(&err);
+                return true;
             }
 
             if finished_ready {
@@ -2483,7 +2581,7 @@ fn spawn_fetch_preview(
 }
 
 fn maybe_schedule_preview_poll(kind: EditionKind) {
-    let delay_ms = with_host(|h| {
+    let scheduled = with_host(|h| {
         if !h.visible {
             return None;
         }
@@ -2492,19 +2590,25 @@ fn maybe_schedule_preview_poll(kind: EditionKind) {
             return None;
         }
         slot.scheduled = true;
-        Some(next_poll_delay_ms(
-            PREVIEW_POLL_MS,
-            slot.consecutive_failures,
+        slot.timer_gen = slot.timer_gen.wrapping_add(1);
+        Some((
+            slot.gen_id,
+            slot.timer_gen,
+            next_poll_delay_ms(PREVIEW_POLL_MS, slot.consecutive_failures),
         ))
     });
-    let Some(delay_ms) = delay_ms else {
+    let Some((expected_epoch, expected_timer_gen, delay_ms)) = scheduled else {
         return;
     };
-    browser::set_timeout(delay_ms, move || {
+    let timer = browser::set_cancellable_timeout(delay_ms, move || {
         let next = with_host(|h| {
             let visible = h.visible;
             let slot = h.preview_slot_mut(kind);
+            if slot.gen_id != expected_epoch || slot.timer_gen != expected_timer_gen {
+                return None;
+            }
             slot.scheduled = false;
+            slot.timer = None;
             if !visible {
                 return None;
             }
@@ -2520,11 +2624,22 @@ fn maybe_schedule_preview_poll(kind: EditionKind) {
             );
         }
     });
+    with_host(|h| {
+        let slot = h.preview_slot_mut(kind);
+        if slot.gen_id == expected_epoch && slot.timer_gen == expected_timer_gen {
+            slot.timer = timer;
+            if slot.timer.is_none() {
+                slot.scheduled = false;
+            }
+        }
+    });
 }
 
 fn start_queued_briefing_polling(date: String, kind: EditionKind) {
     with_host(|h| {
         h.queue_poll_gen = h.queue_poll_gen.wrapping_add(1);
+        h.queue_poll_timer_gen = h.queue_poll_timer_gen.wrapping_add(1);
+        h.queue_poll_timer = None;
         let epoch = h.queue_poll_gen;
         h.queued_briefing = Some(QueuedBriefingPoll {
             date: date.clone(),
@@ -2533,24 +2648,34 @@ fn start_queued_briefing_polling(date: String, kind: EditionKind) {
         });
         h.queue_poll_scheduled = false;
         h.queue_poll_failures = 0;
+        h.queue_connection_warned = false;
     });
     maybe_schedule_queue_poll();
 }
 
 fn maybe_schedule_queue_poll() {
-    let delay_ms = with_host(|h| {
+    let scheduled = with_host(|h| {
         if !h.visible || h.queue_poll_scheduled || h.queued_briefing.is_none() {
             return None;
         }
         h.queue_poll_scheduled = true;
-        Some(next_poll_delay_ms(QUEUE_POLL_MS, h.queue_poll_failures))
+        h.queue_poll_timer_gen = h.queue_poll_timer_gen.wrapping_add(1);
+        Some((
+            h.queue_poll_gen,
+            h.queue_poll_timer_gen,
+            next_poll_delay_ms(QUEUE_POLL_MS, h.queue_poll_failures),
+        ))
     });
-    let Some(delay_ms) = delay_ms else {
+    let Some((expected_epoch, expected_timer_gen, delay_ms)) = scheduled else {
         return;
     };
-    browser::set_timeout(delay_ms, || {
+    let timer = browser::set_cancellable_timeout(delay_ms, move || {
         let next = with_host(|h| {
+            if h.queue_poll_gen != expected_epoch || h.queue_poll_timer_gen != expected_timer_gen {
+                return None;
+            }
             h.queue_poll_scheduled = false;
+            h.queue_poll_timer = None;
             if !h.visible {
                 return None;
             }
@@ -2558,6 +2683,14 @@ fn maybe_schedule_queue_poll() {
         });
         if let Some(poll) = next {
             spawn_poll_queued_briefing(poll);
+        }
+    });
+    with_host(|h| {
+        if h.queue_poll_gen == expected_epoch && h.queue_poll_timer_gen == expected_timer_gen {
+            h.queue_poll_timer = timer;
+            if h.queue_poll_timer.is_none() {
+                h.queue_poll_scheduled = false;
+            }
         }
     });
 }
@@ -2634,7 +2767,10 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
 
             match queue_res {
                 Ok(queue_resp) => {
-                    with_host(|h| h.queue_poll_failures = 0);
+                    let cleared_warning = with_host(|h| {
+                        h.queue_poll_failures = 0;
+                        std::mem::take(&mut h.queue_connection_warned)
+                    });
                     let mine = queue_resp.queue.iter().find(|item| {
                         item.work == "generate"
                             && item.date.as_deref() == Some(poll.date.as_str())
@@ -2645,20 +2781,24 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
                             EditionKind::Gm => &mut state.morning,
                             EditionKind::Gn => &mut state.evening,
                         };
-                        let unchanged = matches!(
-                            &target.source,
-                            BriefingSource::WaitingRoom {
-                                kind,
-                                date,
-                                job: None,
-                                queued_position,
-                                queued_depth,
-                                can_generate: false,
-                            } if *kind == poll.kind
-                                && date == &poll.date
-                                && *queued_position == Some(entry.position)
-                                && *queued_depth == Some(queue_resp.depth)
-                        );
+                        if cleared_warning {
+                            target.toast = None;
+                        }
+                        let unchanged = !cleared_warning
+                            && matches!(
+                                &target.source,
+                                BriefingSource::WaitingRoom {
+                                    kind,
+                                    date,
+                                    job: None,
+                                    queued_position,
+                                    queued_depth,
+                                    can_generate: false,
+                                } if *kind == poll.kind
+                                    && date == &poll.date
+                                    && *queued_position == Some(entry.position)
+                                    && *queued_depth == Some(queue_resp.depth)
+                            );
                         maybe_schedule_queue_poll();
                         if unchanged {
                             return false;
@@ -2695,17 +2835,36 @@ fn spawn_poll_queued_briefing(poll: QueuedBriefingPoll) {
                 Err(err) => {
                     handle_api_error(state, &err);
                     if !is_terminal_poll_error(&err) {
-                        let should_retry = with_host(|h| {
+                        let show_warning = with_host(|h| {
                             h.queue_poll_failures = h.queue_poll_failures.saturating_add(1);
-                            h.queue_poll_failures <= MAX_POLL_RETRIES
+                            if h.queue_poll_failures >= MAX_POLL_RETRIES
+                                && !h.queue_connection_warned
+                            {
+                                h.queue_connection_warned = true;
+                                true
+                            } else {
+                                false
+                            }
                         });
-                        if should_retry {
-                            maybe_schedule_queue_poll();
-                            return false;
+                        maybe_schedule_queue_poll();
+                        if show_warning {
+                            let target = match poll.kind {
+                                EditionKind::Gm => &mut state.morning,
+                                EditionKind::Gn => &mut state.evening,
+                            };
+                            target.toast = Some((
+                                gm_app::tr(
+                                    state.locale,
+                                    "Connection interrupted — still checking for updates…",
+                                ),
+                                gm_ui::widgets::BadgeTone::Warning,
+                            ));
+                            return true;
                         }
+                        return false;
                     }
                     cancel_queue_polling_for(poll.kind);
-                    is_terminal_poll_error(&err)
+                    true
                 }
             }
         });
@@ -3172,9 +3331,12 @@ fn spawn_submit_schedule_tick(req: gm_core::schedule::ScheduleTickRequest) {
                         return false;
                     }
                     handle_api_error(state, &err);
-                    state
-                        .schedule
-                        .apply_tick_failed(&req.date, &req.id, Some(err.to_string()));
+                    state.schedule.apply_tick_failed_for_key(
+                        &req.key,
+                        &req.date,
+                        &req.id,
+                        Some(err.to_string()),
+                    );
                     true
                 });
             }
@@ -3359,24 +3521,38 @@ fn maybe_schedule_chat_poll() {
             return None;
         }
         h.chat_poll_scheduled = true;
+        h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
         Some((
             h.chat_poll_gen,
+            h.chat_poll_timer_gen,
             next_poll_delay_ms(CHAT_POLL_MS, h.chat_poll_failures),
         ))
     });
-    let Some((epoch, delay_ms)) = scheduled else {
+    let Some((expected_epoch, expected_timer_gen, delay_ms)) = scheduled else {
         return;
     };
-    browser::set_timeout(delay_ms, move || {
+    let timer = browser::set_cancellable_timeout(delay_ms, move || {
         let next = with_host(|h| {
+            if h.chat_poll_gen != expected_epoch || h.chat_poll_timer_gen != expected_timer_gen {
+                return None;
+            }
             h.chat_poll_scheduled = false;
-            if !h.visible || h.chat_poll_gen != epoch {
+            h.chat_poll_timer = None;
+            if !h.visible {
                 return None;
             }
             h.chat_poll_id.clone().map(|cid| (cid, h.chat_poll_limit))
         });
         if let Some((cid, limit)) = next {
             spawn_fetch_chat_detail(cid, limit);
+        }
+    });
+    with_host(|h| {
+        if h.chat_poll_gen == expected_epoch && h.chat_poll_timer_gen == expected_timer_gen {
+            h.chat_poll_timer = timer;
+            if h.chat_poll_timer.is_none() {
+                h.chat_poll_scheduled = false;
+            }
         }
     });
 }
@@ -3462,6 +3638,8 @@ fn spawn_send_chat_message(
                         if let Some(cid) = target_chat {
                             with_host(|h| {
                                 h.chat_poll_gen = h.chat_poll_gen.wrapping_add(1);
+                                h.chat_poll_timer_gen = h.chat_poll_timer_gen.wrapping_add(1);
+                                h.chat_poll_timer = None;
                                 h.chat_poll_id = Some(cid);
                                 h.chat_poll_limit = limit;
                                 h.chat_poll_scheduled = false;

@@ -1257,16 +1257,7 @@ impl BriefingViewState {
 
     fn prune_checkin_history(&mut self, active_form_id: Option<&str>) {
         const MAX_CHECKIN_FORMS: usize = 16;
-        let active_base = active_form_id
-            .and_then(checkin_base_id)
-            .or(self.checkin_note_base.as_deref())
-            .map(str::to_string);
-        let is_protected = |id: &str| {
-            active_form_id == Some(id)
-                || active_base
-                    .as_deref()
-                    .is_some_and(|b| checkin_base_id(id) == Some(b))
-        };
+        let is_protected = |id: &str| active_form_id == Some(id);
         for map in [&mut self.checkin_seen_forms, &mut self.checkin_form_open] {
             if map.len() <= MAX_CHECKIN_FORMS {
                 continue;
@@ -1752,5 +1743,34 @@ impl BriefingViewState {
             map.insert(field_key.to_string(), TextEdit::new(""));
         }
         map.get_mut(field_key).expect("inserted above")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkin_history_cap_bounds_repeated_revisions_of_same_base_id() {
+        let mut st = BriefingViewState::waiting_room(
+            EditionKind::Gn,
+            "2026-10-10".to_string(),
+            None,
+            None,
+            None,
+            false,
+            Appearance::default(),
+            Locale::En,
+        );
+        for rev in 1..=25 {
+            let fid = format!("preflight_abc123_{rev}");
+            st.checkin_seen_forms.insert(fid.clone(), true);
+            st.checkin_form_open.insert(fid.clone(), false);
+            st.prune_checkin_history(Some(&fid));
+        }
+        assert!(st.checkin_seen_forms.len() <= 16);
+        assert!(st.checkin_form_open.len() <= 16);
+        assert!(st.checkin_seen_forms.contains_key("preflight_abc123_25"));
+        assert!(st.checkin_form_open.contains_key("preflight_abc123_25"));
     }
 }
