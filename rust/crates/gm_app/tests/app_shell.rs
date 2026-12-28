@@ -2425,6 +2425,74 @@ fn floating_activity_window_responsive_behavior_visibility_and_commands() {
     assert!(chat_phone.presented("floating-activity-window").is_none());
     assert!(chat_phone.presented("floating-activity-restore").is_none());
 
+    // 4d. Reduced-height Chat phone viewports (e.g. soft keyboard open + 6-line draft):
+    //     390x480 forces the compact pill (even if expanded was requested) and opens item 0;
+    //     390x390 hides the floating Activity widget completely so the composer stays clear.
+    let multiline_draft = "Line 1: Please check my calendar for tomorrow morning.\n\
+        Line 2: Also remind me to pack the charger and passport.\n\
+        Line 3: Move the dentist appointment to Thursday afternoon.\n\
+        Line 4: Add groceries: oat milk, blueberries, sourdough.\n\
+        Line 5: Summarize any rain alerts for the weekend trip.\n\
+        Line 6: Thanks Aria!";
+    let mut chat_short = make_harness((390.0, 480.0));
+    chat_short.update(|s, _| {
+        s.navigate(AppRoute::Chat);
+        s.activity.set_collapsed(false);
+        s.apply_activity(ActivityResponse {
+            activity: vec![ActivityItem {
+                mode: "gn".to_string(),
+                state: "working".to_string(),
+                url: "/d/2026-10-12/gn".to_string(),
+            }],
+        });
+        s.chat.composer = TextEdit::new(multiline_draft);
+    });
+    chat_short.step_frames(3);
+    assert!(
+        chat_short.presented("floating-activity-window").is_none(),
+        "390x480 Chat viewport must not render expanded floating-activity-window"
+    );
+    let (short_pill, _) = chat_short
+        .presented("floating-activity-restore")
+        .expect("390x480 Chat viewport should keep compact pill");
+    let (short_hdr, _) = chat_short
+        .presented("chat-phone-header-wrap")
+        .expect("390x480 chat header");
+    let (short_comp, _) = chat_short
+        .presented("chat-composer")
+        .expect("390x480 chat composer");
+    assert!(
+        !rects_overlap(short_pill, short_hdr),
+        "390x480 pill {short_pill:?} must not overlap header {short_hdr:?}"
+    );
+    assert!(
+        !rects_overlap(short_pill, short_comp),
+        "390x480 pill {short_pill:?} must not overlap 6-line composer {short_comp:?}"
+    );
+    chat_short.click_by_key("floating-activity-restore");
+    chat_short.step_frames(2);
+    assert_eq!(
+        chat_short.state().route,
+        AppRoute::Evening,
+        "tapping unexpandable compact pill should open the first active item in-app"
+    );
+
+    let mut chat_tiny = make_harness((390.0, 390.0));
+    chat_tiny.update(|s, _| {
+        s.navigate(AppRoute::Chat);
+        s.activity.set_collapsed(false);
+        s.chat.composer = TextEdit::new(multiline_draft);
+    });
+    chat_tiny.step_frames(3);
+    assert!(
+        chat_tiny.presented("floating-activity-window").is_none(),
+        "390x390 Chat viewport must hide expanded floating Activity"
+    );
+    assert!(
+        chat_tiny.presented("floating-activity-restore").is_none(),
+        "390x390 Chat viewport must hide compact floating Activity pill"
+    );
+
     // 5. Sending chat messages and generating/regenerating briefings emit FetchActivity;
     //    sign_out resets collapsed state.
     let mut state = populated_state();

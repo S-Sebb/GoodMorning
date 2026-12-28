@@ -54,7 +54,23 @@ pub fn floating_activity_window(
     let ui_locale = state.ui_locale();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
     let is_chat = state.route == AppRoute::Chat;
-    let collapsed = state.activity.is_collapsed(is_desktop);
+    let chat_pin_top = if viewport.0 >= DESKTOP_SIDEBAR_BREAKPOINT {
+        200.0
+    } else {
+        184.0
+    };
+    const CHAT_COMPOSER_RESERVE: f32 = 224.0;
+    const CHAT_CARD_CHROME: f32 = 76.0;
+    const MIN_CHAT_LIST_H: f32 = 96.0;
+    const MIN_CHAT_PILL_SPACE: f32 = 52.0;
+
+    let chat_pill_space = viewport.1 - chat_pin_top - CHAT_COMPOSER_RESERVE;
+    let chat_avail_list_h = chat_pill_space - CHAT_CARD_CHROME;
+    if is_chat && chat_pill_space < MIN_CHAT_PILL_SPACE {
+        return el().key("floating-activity-hidden").a11y_hidden();
+    }
+    let can_expand = !is_chat || chat_avail_list_h >= MIN_CHAT_LIST_H;
+    let collapsed = state.activity.is_collapsed(is_desktop) || !can_expand;
 
     // Collision-free pinning per route & breakpoint:
     // - Chat: pinned top-right cleanly below the top chrome + chat header so it never collides
@@ -68,9 +84,9 @@ pub fn floating_activity_window(
     // - Phone (< 760pt, non-Chat): right: 16pt, bottom: 72pt (clear of mobile floating FAB).
     let (pin_left, pin_top, pin_right, pin_bottom) = if is_chat {
         if viewport.0 >= DESKTOP_SIDEBAR_BREAKPOINT {
-            (None, Some(200.0), Some(36.0), None)
+            (None, Some(chat_pin_top), Some(36.0), None)
         } else {
-            (None, Some(184.0), Some(16.0), None)
+            (None, Some(chat_pin_top), Some(16.0), None)
         }
     } else if viewport.0 >= QUICK_CHAT_FLOAT_MIN_W {
         (None, None, Some(76.0), Some(24.0))
@@ -86,7 +102,15 @@ pub fn floating_activity_window(
     };
 
     let content = if collapsed {
-        render_minimized_pill(state, theme, locale, ui_locale, viewport, reduced_motion)
+        render_minimized_pill(
+            state,
+            theme,
+            locale,
+            ui_locale,
+            viewport,
+            can_expand,
+            reduced_motion,
+        )
     } else {
         render_expanded_card(
             state,
@@ -96,7 +120,7 @@ pub fn floating_activity_window(
             assets,
             viewport,
             is_desktop,
-            is_chat,
+            is_chat.then_some(chat_avail_list_h),
             reduced_motion,
         )
     };
@@ -113,6 +137,7 @@ fn render_minimized_pill(
     locale: Locale,
     ui_locale: UiLocale,
     viewport: (f32, f32),
+    can_expand: bool,
     reduced_motion: bool,
 ) -> El {
     let total = state.activity.total_active();
@@ -150,10 +175,12 @@ fn render_minimized_pill(
         base_summary
     };
 
-    let a11y_label = format!(
-        "{}: {summary}",
+    let action_prefix = if can_expand {
         tr_or(locale, "Expand ongoing activity", "展开进行中的动态")
-    );
+    } else {
+        tr_or(locale, "Open ongoing activity", "查看进行中的动态")
+    };
+    let a11y_label = format!("{action_prefix}: {summary}");
     let max_w = (viewport.0 - 32.0).clamp(200.0, 316.0);
 
     let dot = el()
@@ -164,24 +191,18 @@ fn render_minimized_pill(
         .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
         .shrink_by(0.0);
 
-    let inner = row()
-        .items_center()
-        .gap(10.0)
-        .min_w(0.0)
-        .child(dot)
-        .child(
-            text(summary)
-                .font(theme.font_button(ui_locale, true))
-                .color(theme.ink)
-                .min_w(0.0)
-                .wrap(),
-        );
+    let inner = row().items_center().gap(10.0).min_w(0.0).child(dot).child(
+        text(summary)
+            .font(theme.font_button(ui_locale, true))
+            .color(theme.ink)
+            .min_w(0.0)
+            .wrap(),
+    );
 
     let mut base = el()
         .key("floating-activity-restore")
         .role("button")
         .label(a11y_label)
-        .expanded(false)
         .focusable(true)
         .min_h(44.0)
         .max_w(max_w)
@@ -191,6 +212,9 @@ fn render_minimized_pill(
         .hover_brightness(1.04)
         .press_brightness(0.95)
         .focus_ring(2.0, 2.0, theme.focus_ring);
+    if can_expand {
+        base = base.expanded(false);
+    }
 
     if reduced_motion {
         base = base
@@ -226,15 +250,23 @@ fn render_minimized_pill(
         ),
     };
 
-    pill.on_press(|s: &mut GoodMorningAppState, tx: &mut Tx| {
-        s.activity.set_collapsed(false);
-        tx.focus("activity-minimize-btn", tx.by_keys());
+    pill.on_press(move |s: &mut GoodMorningAppState, tx: &mut Tx| {
+        if can_expand {
+            s.activity.set_collapsed(false);
+            tx.focus("activity-minimize-btn", tx.by_keys());
+        } else if let Some(url) = s.activity.items.first().map(|i| i.url.clone()) {
+            s.open_activity_url(&url);
+        }
     })
     .on_a11y_action(
-        |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut Tx| {
+        move |s: &mut GoodMorningAppState, _, action: A11yAction, tx: &mut Tx| {
             if action == A11yAction::Click {
-                s.activity.set_collapsed(false);
-                tx.focus("activity-minimize-btn", true);
+                if can_expand {
+                    s.activity.set_collapsed(false);
+                    tx.focus("activity-minimize-btn", true);
+                } else if let Some(url) = s.activity.items.first().map(|i| i.url.clone()) {
+                    s.open_activity_url(&url);
+                }
                 true
             } else {
                 false
@@ -253,14 +285,14 @@ fn render_expanded_card(
     assets: Option<&AssetRegistry>,
     viewport: (f32, f32),
     is_desktop: bool,
-    is_chat: bool,
+    chat_avail_list_h: Option<f32>,
     reduced_motion: bool,
 ) -> El {
     let card_w = (viewport.0 - 32.0).clamp(260.0, 316.0);
-    // On Chat routes, keep a shorter scroll cap so even a 6-line draft in the bottom composer
-    // always stays well below the top-right floating card.
-    let list_max_h = if is_chat {
-        (viewport.1 - 440.0).clamp(110.0, 260.0)
+    // On Chat routes, size the list strictly from the room left above the multiline composer
+    // reserve (`can_expand` already guarantees `avail >= 96.0`).
+    let list_max_h = if let Some(avail) = chat_avail_list_h {
+        avail.clamp(96.0, 260.0)
     } else {
         (viewport.1 - 240.0).clamp(110.0, 340.0)
     };
@@ -322,7 +354,9 @@ fn render_expanded_card(
 
     // Reserve a scrollbar gutter whenever 3+ items may scroll inside the floating card so the
     // vertical scrollbar never overlaps item text or the right-aligned "Open →" button.
-    let list_pr = if state.activity.items.len() > 2 && (is_chat || state.activity.items.len() > 3) {
+    let list_pr = if state.activity.items.len() > 2
+        && (chat_avail_list_h.is_some() || state.activity.items.len() > 3)
+    {
         12.0
     } else {
         0.0
@@ -332,13 +366,7 @@ fn render_expanded_card(
 
     for (idx, item) in state.activity.items.iter().enumerate() {
         if idx > 0 {
-            list_col = list_col.child(
-                el().a11y_hidden()
-                    .w_full()
-                    .h(1.0)
-                    .my(10.0)
-                    .fill(theme.line),
-            );
+            list_col = list_col.child(el().a11y_hidden().w_full().h(1.0).my(10.0).fill(theme.line));
         }
 
         let is_waiting = item.state == "waiting";
@@ -563,14 +591,16 @@ fn render_open_button(
 
     styled
         .on_press(on_press_fn)
-        .on_a11y_action(move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
-            if action == A11yAction::Click {
-                on_a11y_fn(s);
-                true
-            } else {
-                false
-            }
-        })
+        .on_a11y_action(
+            move |s: &mut GoodMorningAppState, _, action: A11yAction, _| {
+                if action == A11yAction::Click {
+                    on_a11y_fn(s);
+                    true
+                } else {
+                    false
+                }
+            },
+        )
         .child(content)
 }
 
