@@ -49,6 +49,7 @@ class PublicAssetTests(unittest.TestCase):
 
     def test_nginx_buffers_responses_in_ram_only_and_covers_rune_app(self):
         source = (ROOT / "deploy/nginx-goodmorning.conf").read_text()
+        self.assertIn("listen [::]:80;", source)
         self.assertIn("proxy_buffering on;", source)
         self.assertIn("proxy_max_temp_file_size 0;", source)
         self.assertIn("proxy_request_buffering off;", source)
@@ -59,6 +60,12 @@ class PublicAssetTests(unittest.TestCase):
         )
         self.assertIn("proxy_buffers 64 128k;", rune_block[1])
         self.assertIn("proxy_max_temp_file_size 0;", rune_block[1])
+        apk_block = re.search(r"location = /app/download \{(.*?)\}", source, re.DOTALL)
+        self.assertIsNotNone(apk_block)
+        self.assertIn(
+            "proxy_pass http://unix:/run/goodmorning/gateway.sock:;", apk_block[1]
+        )
+        self.assertIn("proxy_max_temp_file_size 0;", apk_block[1])
 
     # Deployed releases omit android/; the check runs in checkouts and CI.
     @unittest.skipUnless((ROOT / "android").is_dir(), "android/ is not deployed")

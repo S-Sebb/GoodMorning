@@ -3018,6 +3018,27 @@ def account_page(session, title, kind="gm"):
     ).encode()
 
 
+def _parse_byte_range(header, total):
+    """Parses one RFC 9110 byte range header into (start, end), 'unsatisfiable', or None."""
+    if not header:
+        return None
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip(), re.IGNORECASE)
+    if not match or (match[1] == "" and match[2] == ""):
+        return None
+    if total <= 0:
+        return "unsatisfiable"
+    if match[1] == "":
+        suffix = int(match[2])
+        if suffix <= 0:
+            return "unsatisfiable"
+        return max(0, total - suffix), total - 1
+    start = int(match[1])
+    end = int(match[2]) if match[2] != "" else total - 1
+    if start >= total or end < start:
+        return "unsatisfiable"
+    return start, min(end, total - 1)
+
+
 def handler_for(gateway):
     class Handler(BaseHTTPRequestHandler):
         server_version = "GoodMorning"
@@ -3053,6 +3074,7 @@ def handler_for(gateway):
             csp=None,
             content_encoding=None,
             clear_cache=False,
+            extra_headers=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict) and isinstance(data.get("error"), str):
@@ -3191,6 +3213,9 @@ def handler_for(gateway):
                     + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000"
                     + domain,
                 )
+            if extra_headers:
+                for header_name, header_value in extra_headers.items():
+                    self.send_header(header_name, str(header_value))
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
@@ -3540,13 +3565,64 @@ def handler_for(gateway):
                             },
                             503,
                         )
+                    payload = copy[1]
+                    total = len(payload)
+                    etag, code = app_release.apk_meta(copy[0], payload)
+                    filename = (
+                        "GoodMorning-" + re.sub(r"[^0-9A-Za-z.]", "", copy[0]) + ".apk"
+                    )
+                    extra = {"Accept-Ranges": "bytes"}
+                    if code is not None:
+                        extra["X-GoodMorning-App-Code"] = str(code)
+                    range_header = self.headers.get("Range")
+                    if_range = self.headers.get("If-Range")
+                    if range_header and (not if_range or if_range.strip() == etag):
+                        parsed_range = _parse_byte_range(range_header, total)
+                        if parsed_range == "unsatisfiable":
+                            return self.respond(
+                                b"",
+                                416,
+                                mime="application/vnd.android.package-archive",
+                                cache="public, max-age=300",
+                                etag=etag,
+                                extra_headers={
+                                    **extra,
+                                    "Content-Range": f"bytes */{total}",
+                                },
+                            )
+                        if parsed_range is not None:
+                            start, end = parsed_range
+                            return self.respond(
+                                payload[start : end + 1],
+                                206,
+                                mime="application/vnd.android.package-archive",
+                                cache="public, max-age=300",
+                                etag=etag,
+                                attachment=filename,
+                                extra_headers={
+                                    **extra,
+                                    "Content-Range": f"bytes {start}-{end}/{total}",
+                                },
+                            )
+                    if not range_header and any(
+                        value.strip().removeprefix("W/") in (etag, "*")
+                        for value in self.headers.get("If-None-Match", "").split(",")
+                    ):
+                        return self.respond(
+                            b"",
+                            304,
+                            mime="application/vnd.android.package-archive",
+                            cache="public, max-age=300",
+                            etag=etag,
+                            extra_headers=extra,
+                        )
                     return self.respond(
-                        copy[1],
+                        payload,
                         mime="application/vnd.android.package-archive",
                         cache="public, max-age=300",
-                        attachment="GoodMorning-"
-                        + re.sub(r"[^0-9A-Za-z.]", "", copy[0])
-                        + ".apk",
+                        etag=etag,
+                        attachment=filename,
+                        extra_headers=extra,
                     )
                 if path == "/api/release":
                     tag = 'W/"' + VERSION + '"'

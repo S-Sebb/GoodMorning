@@ -14,6 +14,8 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Finds newer APKs through the GoodMorning server, which reads the GitHub releases tagged
@@ -97,13 +99,28 @@ final class Updates {
                 .build());
     }
 
+    static String serverDownloadUrl(String server) {
+        if (server == null || server.trim().isEmpty()) return null;
+        String base = server.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        return base.isEmpty() ? null : base + "/app/download";
+    }
+
+    static List<String> downloadCandidates(String server, String githubApk) {
+        List<String> urls = new ArrayList<>(2);
+        String serverUrl = serverDownloadUrl(server);
+        if (serverUrl != null) urls.add(serverUrl);
+        if (githubApk != null && !githubApk.trim().isEmpty()) urls.add(githubApk.trim());
+        return urls;
+    }
+
     /** Asks the GoodMorning server, which reads this repository's releases, so phones need no GitHub API access. */
     private static Release latest(Context context) throws IOException, JSONException {
         String server = Server.get(context);
         if (server == null) return null;
         HttpURLConnection connection = (HttpURLConnection) new URL(server + "/api/app/release").openConnection();
-        connection.setConnectTimeout(10000);
-        connection.setReadTimeout(10000);
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(15000);
         try {
             if (connection.getResponseCode() != 200) throw new IOException("Release check failed");
             return newer(new JSONObject(Server.read(connection.getInputStream(), 1 << 16)), BuildConfig.VERSION_CODE);

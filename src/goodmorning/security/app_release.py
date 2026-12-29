@@ -5,6 +5,7 @@ GitHub's API to learn about updates. Installed apps download the APK from the re
 installing it, as in mainland China where GitHub is often unreachable, get the server's own copy.
 """
 
+import hashlib
 import json
 import re
 import threading
@@ -16,7 +17,7 @@ FRESH_SECONDS = 600
 APK_LIMIT = 64 << 20
 _cache = {"at": 0.0, "release": {}}
 _lock = threading.Lock()
-_apk = {"name": "", "code": 0, "data": b""}
+_apk = {"name": "", "code": 0, "data": b"", "etag": ""}
 _apk_lock = threading.Lock()
 
 
@@ -86,11 +87,21 @@ def apk():
     with _apk_lock:
         if release and release["code"] != _apk["code"]:
             try:
+                data = download(release["apk"])
                 _apk.update(
                     name=release["name"],
                     code=release["code"],
-                    data=download(release["apk"]),
+                    data=data,
+                    etag='"apk-' + hashlib.sha256(data).hexdigest()[:16] + '"',
                 )
             except (OSError, ValueError):
                 pass
         return (_apk["name"], _apk["data"]) if _apk["data"] else None
+
+
+def apk_meta(name, data):
+    """Returns (etag, version_code_or_none) for an APK returned by apk(), avoiding repeat hashes."""
+    with _apk_lock:
+        if _apk["name"] == name and _apk["data"] is data and _apk.get("etag"):
+            return _apk["etag"], (_apk["code"] or None)
+    return '"apk-' + hashlib.sha256(data).hexdigest()[:16] + '"', None
