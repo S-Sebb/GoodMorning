@@ -657,7 +657,7 @@ class BriefingTrialTests(unittest.TestCase):
                 "opening": "Good evening!",
                 "closing": "Sleep well.",
             },
-            {"greeting": "Draft started", "opening": "Good evening! " + "x" * 80},
+            {"greeting": "Draft started", "opening": "Good evening! " + "x" * 280},
         ):
             with self.assertRaises(ValueError):
                 act(self.runtime, job["id"], "ses_trial", "finish", payload)
