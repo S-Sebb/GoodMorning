@@ -4176,6 +4176,217 @@ class AutoPublishAndParallelReadsTests(unittest.TestCase):
         )
         self.assertIn("Run each command in `read` first", prep["next"]["guide"])
 
+    def test_finish_optional_notes_and_validation(self):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.briefings.briefing_stream import load
+
+        gn_id = "8" * 32
+        self.make_job(gn_id, "gn")
+        plan = [
+            ["weather", "Tomorrow's weather"],
+            ["schedule", "Tomorrow"],
+            ["tasks", "Tasks"],
+        ]
+        briefing_job.publish(
+            self.root,
+            gn_id,
+            {"v": 2, "greeting": "", "opening": "", "sections": [], "lang": "en"},
+            plan,
+        )
+        target = self.app.job_dir / (gn_id + ".preview.json")
+        # Finish pointer sits at len(plan) == 3.
+        saved = load(target)
+        saved["document"]["sections"] = [
+            [
+                "weather",
+                [["p", "Tomorrow's weather could not be obtained."]],
+                "",
+                "Tomorrow's weather",
+            ],
+            [
+                "schedule",
+                [["p", "No saved appointments for tomorrow."]],
+                "",
+                "Tomorrow",
+            ],
+            ["tasks", [["p", "Buy cat food is open on the list."]], "", "Tasks"],
+        ]
+        saved["outcomes"] = ["ready", "ready", "ready"]
+        briefing_job.atomic_text(target, json.dumps(saved))
+
+        for bad in (
+            {
+                "greeting": "Cat food tomorrow",
+                "opening": "Evening!",
+                "closing": "Sleep well.",
+            },
+            {"greeting": "Cat food tomorrow", "opening": "Evening!", "notes": ["bad"]},
+            {
+                "greeting": "Cat food tomorrow",
+                "opening": "Evening!",
+                "notes": {"tasks": 123},
+            },
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                act(self.root, gn_id, "ses_auto", "finish", bad)
+
+        res = act(
+            self.root,
+            gn_id,
+            "ses_auto",
+            "finish",
+            {
+                "greeting": "Buy cat food tomorrow",
+                "opening": "Good evening! Take tonight gently.",
+                "notes": {
+                    "weather": "Should be ignored because read failed.",
+                    "tasks": "Cat food is waiting on the list.",
+                    "schedule": "",
+                },
+            },
+        )
+        self.assertTrue(res["saved"])
+        doc = json.loads((self.root / "daily" / f"{self.DAY}.gn.json").read_text())
+        by_tag = {sec[0]: sec[2] for sec in doc["sections"]}
+        self.assertEqual(by_tag["weather"], "")
+        self.assertEqual(by_tag["schedule"], "")
+        self.assertEqual(by_tag["tasks"], "Cat food is waiting on the list.")
+
+        # Omitting `notes` remains accepted (in a fresh runtime without an existing edition).
+
+    def test_finish_without_notes_remains_accepted(self):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.briefings.briefing_stream import load
+
+        gn_id_2 = "9" * 32
+        self.make_job(gn_id_2, "gn")
+        briefing_job.publish(
+            self.root,
+            gn_id_2,
+            {"v": 2, "greeting": "", "opening": "", "sections": [], "lang": "en"},
+            [["schedule", "Tomorrow"]],
+        )
+        target2 = self.app.job_dir / (gn_id_2 + ".preview.json")
+        saved2 = load(target2)
+        saved2["document"]["sections"] = [
+            ["schedule", [["p", "No saved appointments for tomorrow."]], "", "Tomorrow"]
+        ]
+        saved2["outcomes"] = ["ready"]
+        briefing_job.atomic_text(target2, json.dumps(saved2))
+        res2 = act(
+            self.root,
+            gn_id_2,
+            "ses_auto",
+            "finish",
+            {"greeting": "Quiet tomorrow", "opening": "Good evening!"},
+        )
+        self.assertTrue(res2["saved"])
+
+    def test_stream_publish_rejects_mutating_notes_or_bodies(self):
+        from goodmorning.briefings import briefing_job
+        from goodmorning.briefings.briefing_stream import load
+
+        gn_id = "a" * 32
+        self.make_job(gn_id, "gn")
+        plan = [["schedule", "Tomorrow"], ["tasks", "Tasks"]]
+        briefing_job.publish(
+            self.root,
+            gn_id,
+            {"v": 2, "greeting": "", "opening": "", "sections": [], "lang": "en"},
+            plan,
+        )
+        # Non-finalizing publish with 1 section still remaining cannot alter a published note.
+        briefing_job.publish(
+            self.root,
+            gn_id,
+            {
+                "v": 2,
+                "greeting": "",
+                "opening": "",
+                "sections": [
+                    [
+                        "schedule",
+                        [["p", "No saved appointments for tomorrow."]],
+                        "",
+                        "Tomorrow",
+                    ]
+                ],
+                "lang": "en",
+            },
+        )
+        with self.assertRaises(ValueError):
+            briefing_job.publish(
+                self.root,
+                gn_id,
+                {
+                    "v": 2,
+                    "greeting": "",
+                    "opening": "",
+                    "sections": [
+                        [
+                            "schedule",
+                            [["p", "No saved appointments for tomorrow."]],
+                            "Late note.",
+                            "Tomorrow",
+                        ],
+                        ["tasks", [["p", "No saved tasks."]], "", "Tasks"],
+                    ],
+                    "lang": "en",
+                },
+            )
+
+        # Finalizing publish cannot overwrite an existing non-empty note or alter section body/title.
+        target = self.app.job_dir / (gn_id + ".preview.json")
+        saved = load(target)
+        saved["document"]["sections"] = [
+            [
+                "schedule",
+                [["p", "No saved appointments for tomorrow."]],
+                "Existing note.",
+                "Tomorrow",
+            ],
+            ["tasks", [["p", "No saved tasks."]], "", "Tasks"],
+        ]
+        saved["outcomes"] = ["ready", "ready"]
+        briefing_job.atomic_text(target, json.dumps(saved))
+
+        for bad_sections in (
+            [
+                [
+                    "schedule",
+                    [["p", "No saved appointments for tomorrow."]],
+                    "Changed note.",
+                    "Tomorrow",
+                ],
+                ["tasks", [["p", "No saved tasks."]], "", "Tasks"],
+            ],
+            [
+                ["schedule", [["p", "Modified body."]], "Existing note.", "Tomorrow"],
+                ["tasks", [["p", "No saved tasks."]], "", "Tasks"],
+            ],
+            [
+                [
+                    "schedule",
+                    [["p", "No saved appointments for tomorrow."]],
+                    "Existing note.",
+                    "Other title",
+                ],
+                ["tasks", [["p", "No saved tasks."]], "", "Tasks"],
+            ],
+        ):
+            with self.subTest(bad_sections=bad_sections), self.assertRaises(ValueError):
+                briefing_job.publish(
+                    self.root,
+                    gn_id,
+                    {
+                        "v": 2,
+                        "greeting": "Quiet tomorrow",
+                        "opening": "Good evening!",
+                        "sections": bad_sections,
+                        "lang": "en",
+                    },
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

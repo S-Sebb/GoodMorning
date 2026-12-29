@@ -15,12 +15,18 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io::{self, Read};
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 
-use gm_core::client::{ApiError, HttpBody, HttpMethod, HttpRequest, HttpResponse, HttpTransport};
+use gm_core::chat::ChatUploadResponse;
+use gm_core::client::{
+    ApiError, HttpBody, HttpMethod, HttpRequest, HttpResponse, HttpTransport, chat_upload_path,
+    parse_chat_upload_response,
+};
 use gm_core::format::validate_same_origin_api_path;
 use serde::Deserialize;
 
@@ -142,6 +148,7 @@ impl SessionState {
 #[derive(Clone)]
 pub struct AndroidHttpTransport {
     agent: ureq::Agent,
+    upload_agent: ureq::Agent,
     session: Arc<Mutex<SessionState>>,
 }
 
@@ -190,6 +197,16 @@ impl AndroidHttpTransport {
             .timeout_global(Some(Duration::from_secs(30)))
             .build();
         let agent = ureq::Agent::new_with_config(cfg);
+        let upload_cfg = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_per_write(Some(Duration::from_secs(45)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(30)))
+            .timeout_global(Some(Duration::from_secs(600)))
+            .build();
+        let upload_agent = ureq::Agent::new_with_config(upload_cfg);
 
         let mut state = SessionState {
             base_url: normalize_origin(base_url)
@@ -209,6 +226,7 @@ impl AndroidHttpTransport {
 
         Self {
             agent,
+            upload_agent,
             session: Arc::new(Mutex::new(state)),
         }
     }
@@ -476,9 +494,178 @@ impl AndroidHttpTransport {
         })
     }
 
+    fn fetch_csrf_once(&self) -> Result<String, ApiError> {
+        let resp = self.send_once(&HttpRequest {
+            method: HttpMethod::Get,
+            path: "/api/ui/bootstrap?page=chat".to_string(),
+            csrf: None,
+            accept_json: true,
+            body: HttpBody::Empty,
+        })?;
+        parse_csrf_from_bootstrap(resp)
+    }
+
+    /// Fetches a fresh CSRF token from `GET /api/ui/bootstrap?page=chat` using normal 401 recovery.
+    pub fn fetch_csrf(&self) -> Result<String, ApiError> {
+        let resp = self.execute_blocking(HttpRequest {
+            method: HttpMethod::Get,
+            path: "/api/ui/bootstrap?page=chat".to_string(),
+            csrf: None,
+            accept_json: true,
+            body: HttpBody::Empty,
+        })?;
+        parse_csrf_from_bootstrap(resp)
+    }
+
+    fn send_upload_once<F>(
+        &self,
+        path: &str,
+        csrf: &str,
+        bytes: &[u8],
+        shutdown: &Option<Arc<AtomicBool>>,
+        on_progress: &mut F,
+    ) -> Result<HttpResponse, ApiError>
+    where
+        F: FnMut(f32),
+    {
+        let (base_url, cookie_hdr, user_agent, persist_hook) = {
+            let s = self.session.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                s.base_url.clone(),
+                s.cookie_header(),
+                s.user_agent.clone(),
+                s.persist_hook.clone(),
+            )
+        };
+        let url = format!("{base_url}{path}");
+        let mut reader = ProgressReader {
+            data: bytes,
+            pos: 0,
+            chunk_cap: UPLOAD_CHUNK_BYTES,
+            last_reported: 0.02,
+            last_emit: Instant::now(),
+            shutdown: shutdown.as_ref().map(Arc::clone),
+            on_progress,
+        };
+        let mut req = self
+            .upload_agent
+            .post(&url)
+            .header("User-Agent", &user_agent)
+            .header("Origin", &base_url)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/octet-stream")
+            // Explicitly setting Content-Length prevents ureq from switching to chunked encoding,
+            // which briefing_gateway.py rejects for uploads.
+            .header("Content-Length", &bytes.len().to_string())
+            .header("X-Briefing-CSRF", csrf);
+        if let Some(c) = cookie_hdr.as_deref() {
+            req = req.header("Cookie", c);
+        }
+        let resp = req
+            .send(ureq::SendBody::from_reader(&mut reader))
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+
+        let persisted_session = {
+            let mut s = self.session.lock().unwrap_or_else(|p| p.into_inner());
+            s.apply_set_cookie_headers(
+                resp.headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok()),
+            )
+        };
+        if let Some(pair) = persisted_session {
+            persist_hook(&base_url, &pair);
+        }
+
+        let body = resp
+            .into_body()
+            .read_to_string()
+            .map_err(|err| ApiError::Network(err.to_string()))?;
+
+        Ok(HttpResponse {
+            status,
+            content_type,
+            retry_after,
+            body,
+        })
+    }
+
+    /// Streams a raw binary chat attachment with live progress updates, a generous upload timeout,
+    /// explicit `Content-Length` (no chunked transfer encoding), and 401 recovery that refreshes
+    /// `X-Briefing-CSRF` before retrying once.
+    ///
+    /// Returns `(upload_response, refreshed_csrf)` where `refreshed_csrf` is `Some` whenever a
+    /// fresh CSRF token was fetched during this call.
+    pub fn upload_chat_attachment_with_progress<F>(
+        &self,
+        upload_id: &str,
+        filename: &str,
+        csrf: Option<&str>,
+        bytes: &[u8],
+        shutdown: Option<Arc<AtomicBool>>,
+        mut on_progress: F,
+    ) -> Result<(ChatUploadResponse, Option<String>), ApiError>
+    where
+        F: FnMut(f32),
+    {
+        let path = chat_upload_path(upload_id, filename)?;
+        let _ = self.try_linked_signin(false);
+
+        let mut refreshed_csrf = None;
+        let mut active_csrf = match csrf.filter(|s| !s.trim().is_empty()) {
+            Some(tok) => tok.to_string(),
+            None => {
+                let fresh = self.fetch_csrf()?;
+                refreshed_csrf = Some(fresh.clone());
+                fresh
+            }
+        };
+
+        on_progress(0.02);
+        let mut resp = self.send_upload_once(&path, &active_csrf, bytes, &shutdown, &mut on_progress)?;
+        if resp.status == 401 {
+            let can_recover = {
+                let mut s = self.session.lock().unwrap_or_else(|p| p.into_inner());
+                if !s.signed_out && !s.token_revoked && s.app_token.is_some() {
+                    s.cookies.remove(SESSION_COOKIE_NAME);
+                    true
+                } else {
+                    false
+                }
+            };
+            if can_recover && self.try_linked_signin(true) {
+                active_csrf = self.fetch_csrf_once()?;
+                refreshed_csrf = Some(active_csrf.clone());
+                on_progress(0.02);
+                resp = self.send_upload_once(
+                    &path,
+                    &active_csrf,
+                    bytes,
+                    &shutdown,
+                    &mut on_progress,
+                )?;
+            }
+        }
+        let uploaded = parse_chat_upload_response(resp)?;
+        Ok((uploaded, refreshed_csrf))
+    }
+
     /// Executes one blocking HTTP request against the active server origin, performing automatic
     /// linked-phone sign-in when needed and retrying once after HTTP 401 on stale session cookies.
-    pub fn execute_blocking(&self, request: HttpRequest) -> Result<HttpResponse, ApiError> {
+    pub fn execute_blocking(&self, mut request: HttpRequest) -> Result<HttpResponse, ApiError> {
         validate_same_origin_api_path(&request.path).map_err(|e| ApiError::InvalidInput(e.0))?;
         let _ = self.try_linked_signin(false);
 
@@ -494,6 +681,12 @@ impl AndroidHttpTransport {
                 }
             };
             if can_recover && self.try_linked_signin(true) {
+                if request.method == HttpMethod::Post
+                    && request.csrf.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    && let Ok(fresh_csrf) = self.fetch_csrf_once()
+                {
+                    request.csrf = Some(fresh_csrf);
+                }
                 return self.send_once(&request);
             }
         }
@@ -560,6 +753,78 @@ impl AndroidHttpTransport {
             })
         }
     }
+}
+
+const UPLOAD_CHUNK_BYTES: usize = 16 * 1024;
+
+struct ProgressReader<'a, F> {
+    data: &'a [u8],
+    pos: usize,
+    chunk_cap: usize,
+    last_reported: f32,
+    last_emit: Instant,
+    shutdown: Option<Arc<AtomicBool>>,
+    on_progress: &'a mut F,
+}
+
+impl<F: FnMut(f32)> Read for ProgressReader<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self
+            .shutdown
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Upload cancelled",
+            ));
+        }
+        let remaining = self.data.len().saturating_sub(self.pos);
+        if remaining == 0 {
+            return Ok(0);
+        }
+        let take = buf.len().min(self.chunk_cap).min(remaining);
+        buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+        self.pos += take;
+
+        let total = self.data.len();
+        let frac = if total == 0 {
+            0.95
+        } else {
+            (0.02 + 0.93 * (self.pos as f32 / total as f32)).min(0.95)
+        };
+        if frac - self.last_reported >= 0.02
+            || self.last_emit.elapsed() >= Duration::from_millis(120)
+            || self.pos == total
+        {
+            self.last_reported = frac;
+            self.last_emit = Instant::now();
+            (self.on_progress)(frac);
+        }
+        Ok(take)
+    }
+}
+
+fn parse_csrf_from_bootstrap(resp: HttpResponse) -> Result<String, ApiError> {
+    if resp.status == 401 {
+        return Err(ApiError::Unauthorized);
+    }
+    if !(200..=299).contains(&resp.status) {
+        return Err(ApiError::HttpStatus {
+            status: resp.status,
+            message: "Could not refresh session security token".to_string(),
+        });
+    }
+    #[derive(Deserialize)]
+    struct CsrfOnly {
+        csrf: Option<String>,
+    }
+    let parsed: CsrfOnly = serde_json::from_str(&resp.body)
+        .map_err(|err| ApiError::Decode(format!("Invalid bootstrap JSON: {err}")))?;
+    parsed
+        .csrf
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::Decode("Bootstrap response missing csrf token".to_string()))
 }
 
 impl HttpTransport for AndroidHttpTransport {
@@ -910,5 +1175,189 @@ mod tests {
 
         // Unrelated cookie header does not re-persist the unchanged session cookie.
         assert_eq!(state.apply_set_cookie_headers([lang.as_str()]), None);
+    }
+
+    fn read_http_req_full(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        let header_end = loop {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP headers");
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let content_len = headers
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    v.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        while raw.len() < header_end + content_len {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP body");
+            raw.extend_from_slice(&buf[..n]);
+        }
+        (headers, raw[header_end..header_end + content_len].to_vec())
+    }
+
+    #[test]
+    fn upload_with_progress_sends_content_length_and_emits_monotonic_updates() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let payload = vec![0x42u8; 64 * 1024];
+        let expected_len = payload.len();
+        let upload_id = "1".repeat(32);
+        let resp_body = format!(
+            r#"{{"id":"{upload_id}","name":"shot.png","size":{expected_len},"mime":"image/png"}}"#
+        );
+
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let (headers, body) = read_http_req_full(&mut s);
+            let lower = headers.to_ascii_lowercase();
+            assert!(
+                headers.starts_with(&format!("POST /api/chat-uploads/{}?", "1".repeat(32))),
+                "unexpected request line: {headers}"
+            );
+            assert!(
+                lower.contains(&format!("content-length: {expected_len}\r\n")),
+                "upload must send explicit Content-Length: {headers}"
+            );
+            assert!(
+                !lower.contains("transfer-encoding: chunked"),
+                "upload must not use chunked encoding: {headers}"
+            );
+            assert!(
+                lower.contains("content-type: application/octet-stream\r\n"),
+                "upload must send octet-stream Content-Type: {headers}"
+            );
+            assert!(
+                lower.contains("x-briefing-csrf: csrf-upload\r\n"),
+                "upload must send X-Briefing-CSRF: {headers}"
+            );
+            assert_eq!(body.len(), expected_len);
+            write_http_resp(&mut s, "201 Created", "", &resp_body);
+        });
+
+        let transport = AndroidHttpTransport::with_persist_hook(
+            &origin,
+            "GoodMorningAndroidTest/1.0".to_string(),
+            None,
+            Some(format!("{SESSION_COOKIE_NAME}=tok")),
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let mut updates = Vec::new();
+        let (uploaded, refreshed) = transport
+            .upload_chat_attachment_with_progress(
+                &upload_id,
+                "shot.png",
+                Some("csrf-upload"),
+                &payload,
+                None,
+                |p| updates.push(p),
+            )
+            .expect("upload should succeed");
+        server.join().unwrap();
+
+        assert_eq!(uploaded.id, upload_id);
+        assert_eq!(uploaded.size, expected_len as u64);
+        assert!(refreshed.is_none());
+        assert!(
+            updates.len() >= 2,
+            "expected multiple progress updates, got {updates:?}"
+        );
+        assert!((updates[0] - 0.02).abs() < 1e-6);
+        assert!(updates.windows(2).all(|w| w[1] >= w[0]));
+        assert!(updates.last().copied().unwrap() <= 0.95);
+    }
+
+    #[test]
+    fn upload_401_recovery_refreshes_csrf_before_retrying() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let upload_id = "2".repeat(32);
+        let upload_id_resp = upload_id.clone();
+
+        let server = std::thread::spawn(move || {
+            // 1. Stale session upload returns 401
+            let (mut s1, _) = listener.accept().unwrap();
+            let (h1, _) = read_http_req_full(&mut s1);
+            assert!(h1.to_ascii_lowercase().contains("x-briefing-csrf: old-csrf"));
+            write_http_resp(&mut s1, "401 Unauthorized", "", r#"{"error":"expired"}"#);
+
+            // 2. Linked-phone signin mints fresh cookie
+            let (mut s2, _) = listener.accept().unwrap();
+            let (h2, _) = read_http_req_full(&mut s2);
+            assert!(h2.starts_with("POST /api/app/signin HTTP/1.1"), "{h2}");
+            write_http_resp(
+                &mut s2,
+                "200 OK",
+                "",
+                &format!(r#"{{"cookie":"{SESSION_COOKIE_NAME}=fresh_tok; Path=/; HttpOnly"}}"#),
+            );
+
+            // 3. Transport fetches fresh CSRF from /api/ui/bootstrap?page=chat
+            let (mut s3, _) = listener.accept().unwrap();
+            let (h3, _) = read_http_req_full(&mut s3);
+            assert!(
+                h3.starts_with("GET /api/ui/bootstrap?page=chat HTTP/1.1"),
+                "{h3}"
+            );
+            assert!(h3.contains(&format!("{SESSION_COOKIE_NAME}=fresh_tok")), "{h3}");
+            write_http_resp(&mut s3, "200 OK", "", r#"{"csrf":"fresh-csrf"}"#);
+
+            // 4. Retried upload uses both fresh cookie and fresh CSRF
+            let (mut s4, _) = listener.accept().unwrap();
+            let (h4, b4) = read_http_req_full(&mut s4);
+            let h4_low = h4.to_ascii_lowercase();
+            assert!(h4.contains(&format!("{SESSION_COOKIE_NAME}=fresh_tok")), "{h4}");
+            assert!(h4_low.contains("x-briefing-csrf: fresh-csrf\r\n"), "{h4}");
+            assert_eq!(b4, b"pngdata");
+            write_http_resp(
+                &mut s4,
+                "201 Created",
+                "",
+                &format!(
+                    r#"{{"id":"{upload_id_resp}","name":"a.png","size":7,"mime":"image/png"}}"#
+                ),
+            );
+        });
+
+        let transport = AndroidHttpTransport::with_persist_hook(
+            &origin,
+            "GoodMorningAndroidTest/1.0".to_string(),
+            Some("phone-tok".to_string()),
+            Some(format!("{SESSION_COOKIE_NAME}=stale_tok")),
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let (uploaded, refreshed) = transport
+            .upload_chat_attachment_with_progress(
+                &upload_id,
+                "a.png",
+                Some("old-csrf"),
+                b"pngdata",
+                None,
+                |_| {},
+            )
+            .expect("upload should recover on 401 with refreshed CSRF");
+        server.join().unwrap();
+
+        assert_eq!(uploaded.id, upload_id);
+        assert_eq!(refreshed.as_deref(), Some("fresh-csrf"));
     }
 }

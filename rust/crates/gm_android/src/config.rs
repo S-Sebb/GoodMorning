@@ -203,20 +203,9 @@ fn parse_path_and_query(raw: &str) -> Option<DeepLinkTarget> {
     };
     let clean = path.strip_suffix(".html").unwrap_or(path);
 
-    // `?link=CODE` (from LinkActivity / "Link in GoodMorning") opens Settings → Phones prefilled.
-    if let Some(q) = query {
-        for pair in q.split('&') {
-            if let Some(raw_code) = pair.strip_prefix("link=") {
-                let decoded = percent_decode(raw_code);
-                let formatted = gm_core::secondary::format_phone_link_code(&decoded);
-                if !formatted.is_empty() {
-                    return Some(DeepLinkTarget::LinkPhone { code: formatted });
-                }
-            }
-        }
-    }
-
-    // `/app?next=/schedule` or `/app?next=%2Fchat%3Fid%3D...` (emitted by `Launcher.java`).
+    // `/app?next=/schedule` or `/app?app=25&link=<16-hex-device-id>` (emitted by `Launcher.java`).
+    // Handle `/app` and `/` BEFORE `?link=` so an already-linked phone's device ID query param
+    // never opens Settings -> Phones on launch.
     if clean == "/app" || clean == "/" || clean.is_empty() {
         if let Some(q) = query {
             for pair in q.split('&') {
@@ -229,6 +218,24 @@ fn parse_path_and_query(raw: &str) -> Option<DeepLinkTarget> {
             }
         }
         return Some(DeepLinkTarget::Route(AppRoute::Morning));
+    }
+
+    // `?link=CODE` (from LinkActivity / "Link in GoodMorning") opens Settings -> Phones prefilled.
+    // Ignore 16-hex linked device IDs (only 8-char pairing codes open the pairing flow).
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            if let Some(raw_code) = pair.strip_prefix("link=") {
+                let decoded = percent_decode(raw_code);
+                let is_device_id = decoded.len() == 16
+                    && decoded.bytes().all(|b| b.is_ascii_hexdigit());
+                if !is_device_id {
+                    let formatted = gm_core::secondary::format_phone_link_code(&decoded);
+                    if !formatted.is_empty() {
+                        return Some(DeepLinkTarget::LinkPhone { code: formatted });
+                    }
+                }
+            }
+        }
     }
 
     if clean == "/chat" {
@@ -439,6 +446,28 @@ mod tests {
             Some(DeepLinkTarget::LinkPhone {
                 code: "ABCD-2345".to_string()
             })
+        );
+        // Launcher.java always appends `?app=25&link=<16-hex-device-id>` on `/app` for linked
+        // phones — must open Morning (or `next=`), NEVER Settings -> Phones.
+        assert_eq!(
+            parse_deep_link("https://gm.love765.me/app?app=25&link=0123456789abcdef"),
+            Some(DeepLinkTarget::Route(AppRoute::Morning))
+        );
+        assert_eq!(
+            parse_deep_link(
+                "https://gm.love765.me/app?app=25&link=0123456789abcdef&next=%2Fschedule"
+            ),
+            Some(DeepLinkTarget::Route(AppRoute::Schedule))
+        );
+        assert_eq!(
+            parse_deep_link("https://gm.love765.me/chat?link=abcd2345"),
+            Some(DeepLinkTarget::LinkPhone {
+                code: "ABCD-2345".to_string()
+            })
+        );
+        assert_eq!(
+            parse_deep_link("https://gm.love765.me/chat?link=0123456789abcdef"),
+            Some(DeepLinkTarget::Route(AppRoute::Chat))
         );
     }
 

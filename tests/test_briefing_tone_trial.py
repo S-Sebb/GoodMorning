@@ -634,7 +634,9 @@ class BriefingTrialTests(unittest.TestCase):
         )
         self.assertEqual(checkpoint["outcomes"][3:], ["skipped", "skipped"])
         # The evening greeting and opening are written last, about tonight (#256); until then a placeholder shows.
-        self.assertEqual(finish["input"], {"greeting": "…", "opening": "…"})
+        self.assertEqual(
+            finish["input"], {"greeting": "…", "opening": "…", "notes": {}}
+        )
         app = BrowserApp(
             self.runtime,
             None,
@@ -657,7 +659,7 @@ class BriefingTrialTests(unittest.TestCase):
                 "opening": "Good evening!",
                 "closing": "Sleep well.",
             },
-            {"greeting": "Draft started", "opening": "Good evening! " + "x" * 80},
+            {"greeting": "Draft started", "opening": "Good evening! " + "x" * 280},
         ):
             with self.assertRaises(ValueError):
                 act(self.runtime, job["id"], "ses_trial", "finish", payload)

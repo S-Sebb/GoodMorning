@@ -2625,3 +2625,296 @@ fn desktop_bento_and_weather_have_no_numbered_section_badges() {
         "scroll rail must not render numbered chips on briefing pages (found {rail_number_chips:?})"
     );
 }
+
+#[test]
+fn phone_combined_weather_chart_and_desktop_three_cards() {
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let wx_sec = morning
+        .sections
+        .iter()
+        .find(|s| s.section_type == "weather")
+        .cloned()
+        .expect("weather section in fixture");
+    let wx_id = wx_sec.id.clone();
+    morning.sections = vec![wx_sec.clone()];
+    if let Some(doc) = morning.document.as_mut() {
+        doc.sections = vec![wx_sec];
+    }
+
+    // Phone (< 920pt): combined Temp+Precip chart + Air quality card below.
+    let mut phone = build_harness(
+        BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::En),
+        (390.0, 844.0),
+    );
+    phone.settle(20);
+    let combined_key = format!("sec-{wx_id}-blk-0-combined");
+    let combined_chart_key = format!("{combined_key}-chart");
+    assert!(
+        phone.presented(&combined_key).is_some(),
+        "phone weather must render combined Temp+Precip card ({combined_key})"
+    );
+    assert!(
+        phone.presented(&combined_chart_key).is_some(),
+        "phone weather must render combined Temp+Precip chart ({combined_chart_key})"
+    );
+    assert!(
+        phone.presented(&format!("sec-{wx_id}-blk-0-card-0")).is_none()
+            && phone.presented(&format!("sec-{wx_id}-blk-0-card-1")).is_none(),
+        "phone weather must not render separate temperature/precipitation cards alongside combined chart"
+    );
+    let a11y_name = phone
+        .runtime()
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(combined_key.as_str()))
+        .and_then(|e| e.accessible_name.as_deref().or(e.label.as_deref()))
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(
+        !a11y_name.is_empty(),
+        "combined weather card should expose an accessible label"
+    );
+    phone.assert_a11y_no_horizontal_overflow();
+
+    // Desktop (>= 920pt): 3 separate weather cards, no combined card.
+    let mut desktop = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 900.0),
+    );
+    desktop.settle(20);
+    assert!(
+        desktop.presented(&combined_key).is_none(),
+        "desktop weather must keep separate cards instead of combined phone chart"
+    );
+    for idx in 0..3 {
+        let key = format!("sec-{wx_id}-blk-0-card-{idx}");
+        assert!(
+            desktop.presented(&key).is_some(),
+            "desktop weather must render card {idx} ({key})"
+        );
+    }
+    desktop.assert_a11y_no_horizontal_overflow();
+}
+
+#[test]
+fn china_waqi_air_now_renders_live_gauge_without_hourly_aqi() {
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let patch_wx = |sections: &mut [BriefingSection]| {
+        for sec in sections.iter_mut() {
+            for blk in &mut sec.blocks {
+                if let BriefingBlock::Weather(wx) = blk {
+                    if let Some(hourly) = wx.hourly.as_mut() {
+                        for pt in &mut hourly.points {
+                            pt.aqi = None;
+                        }
+                        hourly.air_now = Some(serde_json::json!({ "us": 154, "cn": 101 }));
+                    }
+                    for card in &mut wx.cards {
+                        if card.kind == "air" {
+                            card.value = Some("154".to_string());
+                            card.aqi_label = Some("Unhealthy".to_string());
+                            card.aqi_level = Some(4);
+                            card.aqi_now = Some(serde_json::json!({ "us": 154, "cn": 101 }));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    patch_wx(&mut morning.sections);
+    if let Some(doc) = morning.document.as_mut() {
+        patch_wx(&mut doc.sections);
+    }
+
+    for size in [(1280.0, 900.0), (390.0, 844.0)] {
+        let mut h = build_harness(
+            BriefingViewState::from_edition(morning.clone(), Appearance::default(), Locale::En),
+            size,
+        );
+        h.settle(20);
+        let has_gauge = h
+            .runtime()
+            .elements()
+            .iter()
+            .filter_map(|e| e.key.as_deref())
+            .any(|k| k.ends_with("-gauge"));
+        assert!(
+            has_gauge,
+            "viewport {size:?}: WAQI air_now with empty hourly AQI must render live 6-band gauge"
+        );
+        let has_unavailable = h
+            .runtime()
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .any(|t| t.contains("Hourly AQI trend unavailable"));
+        assert!(
+            !has_unavailable,
+            "viewport {size:?}: live WAQI air_now must not fall back to 'Hourly AQI trend unavailable'"
+        );
+    }
+}
+
+#[test]
+fn all_news_stories_render_summaries_expanded_by_default() {
+    use gm_core::briefing::{NewsBlock, NewsStory};
+
+    let stories: Vec<NewsStory> = (0..5)
+        .map(|i| NewsStory {
+            headline: format!("Headline {i}"),
+            summary: format!("Full multi-line summary for story {i}."),
+            sources: vec![],
+            image: None,
+        })
+        .collect();
+    let sec = BriefingSection {
+        index: 0,
+        number: 1,
+        id: "section-news".to_string(),
+        title: "News".to_string(),
+        title_base: "News".to_string(),
+        title_date: None,
+        title_date_human: None,
+        section_type: "news".to_string(),
+        icon: String::new(),
+        rank: 0,
+        layout_hint: SectionLayoutHint::Band,
+        calm: false,
+        open_count: 0,
+        open_count_label: String::new(),
+        note: String::new(),
+        blocks: vec![BriefingBlock::News(NewsBlock {
+            category: "world".to_string(),
+            country_code: None,
+            story_count: stories.len(),
+            stories,
+        })],
+    };
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    morning.sections = vec![sec.clone()];
+    if let Some(doc) = morning.document.as_mut() {
+        doc.sections = vec![sec];
+    }
+
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1280.0, 1200.0),
+    );
+    h.settle(20);
+    for idx in 0..5 {
+        let body_key = format!("news-story-section-news-0-{idx}-body");
+        assert!(
+            h.presented(&body_key).is_some(),
+            "news story {idx} summary must be expanded by default ({body_key})"
+        );
+    }
+}
+
+#[test]
+fn desktop_bento_paired_columns_align_flush_with_snug_commentary_note() {
+    let mut morning: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    let add_notes = |sections: &mut [BriefingSection]| {
+        for sec in sections.iter_mut() {
+            if sec.section_type == "today" || sec.section_type == "attention" {
+                sec.note = "Commentary note stays snug beneath content.".to_string();
+            }
+        }
+    };
+    add_notes(&mut morning.sections);
+    if let Some(doc) = morning.document.as_mut() {
+        add_notes(&mut doc.sections);
+    }
+
+    let mut h = build_harness(
+        BriefingViewState::from_edition(morning, Appearance::default(), Locale::En),
+        (1440.0, 900.0),
+    );
+    h.settle(20);
+
+    let left_r = rect_of(&h, "briefing-section-10");
+    let right_r = rect_of(&h, "briefing-section-4");
+    let left_bottom = left_r[1] + left_r[3];
+    let right_bottom = right_r[1] + right_r[3];
+    assert!(
+        (left_bottom - right_bottom).abs() <= 1.5,
+        "paired bento columns must finish flush at the bottom ({left_bottom:.1} vs {right_bottom:.1})"
+    );
+
+    for (body_key, note_key) in [
+        ("sec-section-11-blocks", "sec-section-11-note"),
+        ("sec-section-5-blocks", "sec-section-5-note"),
+    ] {
+        let body_r = rect_of(&h, body_key);
+        let note_r = rect_of(&h, note_key);
+        let gap_above = note_r[1] - (body_r[1] + body_r[3]);
+        assert!(
+            gap_above <= 24.0,
+            "{note_key}: hollow gap stretched above CommentaryNote ({gap_above:.1}pt > 24.0pt)"
+        );
+    }
+}
+
+#[test]
+fn waiting_room_running_and_stopped_cards() {
+    let preview: PreviewResponse = serde_json::from_str(PREVIEW_INITIAL_JSON).unwrap();
+    let mut running = build_harness(
+        BriefingViewState::from_preview(preview, Appearance::default(), Locale::En),
+        (1280.0, 900.0),
+    );
+    running.settle(15);
+    assert!(
+        running.presented("briefing-gen-progress").is_some(),
+        "active generating preview must show briefing-gen-progress"
+    );
+    let has_skeleton = running
+        .runtime()
+        .elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .any(|k| k.contains("waiting-skeleton"));
+    assert!(
+        !has_skeleton,
+        "active generating card must not show bare waiting-skeleton bars"
+    );
+
+    let stopped_job = gm_core::briefing::BriefingJob {
+        id: Some("job-stopped-123".to_string()),
+        state: "stopped".to_string(),
+        label: Some("The saved edition is not readable.".to_string()),
+        date: Some("2026-12-29".to_string()),
+        kind: Some(EditionKind::Gm),
+        recovery: Some("Resume briefing".to_string()),
+        regeneratable: Some(true),
+        ..Default::default()
+    };
+    let mut stopped = build_harness(
+        BriefingViewState::waiting_room(
+            EditionKind::Gm,
+            "2026-12-29",
+            Some(stopped_job),
+            None,
+            None,
+            true,
+            Appearance::default(),
+            Locale::En,
+        ),
+        (1280.0, 900.0),
+    );
+    stopped.settle(15);
+    assert!(
+        stopped.presented("briefing-gen-progress").is_none(),
+        "stopped briefing must hide briefing-gen-progress"
+    );
+    assert!(
+        stopped.presented("waiting-error-message").is_some(),
+        "stopped briefing must render waiting-error-message"
+    );
+    assert!(
+        stopped.presented("waiting-recover-btn").is_some(),
+        "stopped briefing with recovery label must render waiting-recover-btn"
+    );
+    assert!(
+        stopped.presented("waiting-regenerate-btn").is_some(),
+        "regeneratable stopped briefing must render waiting-regenerate-btn"
+    );
+}

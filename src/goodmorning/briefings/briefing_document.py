@@ -556,7 +556,7 @@ def headline(value, lang, name=None):
         )
 
 
-HELLO_LIMIT = {"en": 80, "zh-CN": 40}
+HELLO_LIMIT = {"en": 280, "zh-CN": 140}
 
 
 def hello(value, lang):
@@ -565,6 +565,19 @@ def hello(value, lang):
     text(value, "opening", limit)
     if "\n" in value:
         fail("opening", f"the hello is one line of at most {limit} characters")
+
+
+SECTION_NOTE_LIMIT = {"en": 200, "zh-CN": 100}
+
+
+def section_note(value, lang, tag):
+    """One short single-line secretary comment tucked under a briefing section."""
+    limit = SECTION_NOTE_LIMIT.get(lang, SECTION_NOTE_LIMIT["en"])
+    text(value, f"notes.{tag}", limit, empty=True)
+    if "\n" in value:
+        fail(
+            f"notes.{tag}", f"a section note is one line of at most {limit} characters"
+        )
 
 
 # Every weather word a headline or hello can use, by the claim it makes; one list serves every check. Only rain,
@@ -576,8 +589,14 @@ WEATHER_CLAIMS = {
     "storm": r"\b(?:storm\w*|thunder\w*)\b|雷",
     "dry": r"\bdry\b|干爽",
     "sunny": r"\b(?:sunny|sunshine)\b|晴|阳光",
-    # "Keep warm", "stay warm", "wrap up warm" and 保暖 are cold-weather advice, not a claim that it is warm.
-    "warm": r"(?<!\bkeep )(?<!\bstay )(?<!\bwrap up )\bwarm\b|(?<!保)暖",
+    # "Keep warm", "stay warm", "wrap up warm", "warm coat/tea/wish", and "保暖/暖心" are advice or sentiment, not weather warmth.
+    "warm": (
+        r"(?<!\bkeep )(?<!\bstay )(?<!\bwrap up )\bwarm\b"
+        r"(?!\s+(?:up|indoors|inside|coat|jacket|sweater|hoodie|cardigan|layer\w*|clothes|clothing|scarf|gloves|hat|boots|socks"
+        r"|drink|tea|coffee|cocoa|soup|water|bath|shower|blanket|bed|hello|wish\w*|welcome|start|note"
+        r"|smile|heart|hug|rest|sleep|evening|morning|night|vibe\w*|tone)\b)"
+        r"|(?<!保)(?<!穿)(?<!捂)(?<!暖)暖(?!心|意|茶|饮|汤|水|衣|外套|毛衣|被|窝|呼呼|色|调|风格|风|暖|身|手|胃|一点|点|和点|和一点|和的(?:衣|外套|毛衣|被|鞋|袜))"
+    ),
     "cool": r"\bcool\b|凉",
     "ice": r"\b(?:frost\w*|icy|freezing)\b|霜|结冰",
     "other": r"\b(?:aqi|air quality|heat|hot|cold|chilly|mild|temperatures?|(?:keep|stay|wrap up) warm)\b"
@@ -774,6 +793,12 @@ def headline_facts(document):
     wet = set().union(*filter(None, known))
     temps = [fact["temps"] for fact in facts if fact["temps"]]
     sky = set().union(*(fact["sky"] for fact in facts))
+    has_outlook = any(
+        block[0] == "outlook"
+        for section in document["sections"]
+        if section[0] == "weather"
+        for block in section[1]
+    )
     if "sunny" in partly and "partly" in sky:
         claims.discard("sunny")
     wrong = [
@@ -795,7 +820,7 @@ def headline_facts(document):
         *(
             f"{kind} (not in the outlook)"
             for kind in ("sunny", "storm")
-            if kind in claims and kind not in sky
+            if kind in claims and kind not in sky and (kind != "sunny" or has_outlook)
         ),
         *(
             ["warm (no published high reaches 20°)"]

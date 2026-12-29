@@ -12,6 +12,8 @@
   --gm-line: #d6e4eb;
   --gm-ink: #1f3340;
   --gm-muted: #4b6575;
+  --gm-accent: #27465e;
+  --gm-accent-soft: #e2edf3;
   --gm-skeleton: #dce8ee;
   --gm-radius: 16px;
 }
@@ -23,6 +25,8 @@ html[data-day-scheme="classic"] {
   --gm-line: #d8dfd4;
   --gm-ink: #233c36;
   --gm-muted: #4e6058;
+  --gm-accent: #2c5c4f;
+  --gm-accent-soft: #e4ede8;
   --gm-skeleton: #dde4d8;
 }
 html[data-day-scheme="warm"] {
@@ -31,6 +35,8 @@ html[data-day-scheme="warm"] {
   --gm-line: #e4d5c3;
   --gm-ink: #554032;
   --gm-muted: #6b5646;
+  --gm-accent: #8a6247;
+  --gm-accent-soft: #f0e2d2;
   --gm-skeleton: #e4d3be;
 }
 html[data-day-scheme="morning-sky"] {
@@ -39,6 +45,8 @@ html[data-day-scheme="morning-sky"] {
   --gm-line: #d6e4eb;
   --gm-ink: #1f3340;
   --gm-muted: #4b6575;
+  --gm-accent: #27465e;
+  --gm-accent-soft: #e2edf3;
   --gm-skeleton: #dce8ee;
 }
 html[data-day-scheme="first-light"] {
@@ -47,6 +55,8 @@ html[data-day-scheme="first-light"] {
   --gm-line: #e4d7c4;
   --gm-ink: #3c2e24;
   --gm-muted: #685546;
+  --gm-accent: #784a30;
+  --gm-accent-soft: #f2e4d3;
   --gm-skeleton: #e5d8c6;
 }
 html[data-day-scheme="grass-block"] {
@@ -55,6 +65,8 @@ html[data-day-scheme="grass-block"] {
   --gm-line: #b8c9b4;
   --gm-ink: #273223;
   --gm-muted: #4b5946;
+  --gm-accent: #3f7f26;
+  --gm-accent-soft: #e3f0d9;
   --gm-skeleton: #c3d6c8;
 }
 html[data-day-scheme="picnic"] {
@@ -63,6 +75,8 @@ html[data-day-scheme="picnic"] {
   --gm-line: #e4cbb0;
   --gm-ink: #4a3123;
   --gm-muted: #70503e;
+  --gm-accent: #b8445f;
+  --gm-accent-soft: #f8e2e6;
   --gm-skeleton: #ebd4bc;
 }
 
@@ -73,42 +87,56 @@ html[data-edition="gn"] {
   --gm-line: #233354;
   --gm-ink: #edf2fb;
   --gm-muted: #9eb0cf;
+  --gm-accent: #b8c9f4;
+  --gm-accent-soft: #1b2a44;
   --gm-skeleton: #1b2a47;
 }
 html[data-edition="gn"][data-night-scheme="classic"] {
   --gm-canvas: #111c2a;
   --gm-surface: #182638;
   --gm-line: #293c52;
+  --gm-accent: #d8bd8b;
+  --gm-accent-soft: #22344a;
   --gm-skeleton: #22344a;
 }
 html[data-edition="gn"][data-night-scheme="starry"] {
   --gm-canvas: #080f20;
   --gm-surface: #121c33;
   --gm-line: #233354;
+  --gm-accent: #b8c9f4;
+  --gm-accent-soft: #1b2a44;
   --gm-skeleton: #1b2a47;
 }
 html[data-edition="gn"][data-night-scheme="city-lights"] {
   --gm-canvas: #0b1020;
   --gm-surface: #141c33;
   --gm-line: #273457;
+  --gm-accent: #f2c27b;
+  --gm-accent-soft: #1e2845;
   --gm-skeleton: #1e2845;
 }
 html[data-edition="gn"][data-night-scheme="midnight-violet"] {
   --gm-canvas: #1f2029;
   --gm-surface: #292a36;
   --gm-line: #3d3e4f;
+  --gm-accent: #ff79c6;
+  --gm-accent-soft: #3a2e45;
   --gm-skeleton: #333445;
 }
 html[data-edition="gn"][data-night-scheme="grass-block"] {
   --gm-canvas: #141a38;
   --gm-surface: #1e274d;
   --gm-line: #334073;
+  --gm-accent: #ffd166;
+  --gm-accent-soft: #30365a;
   --gm-skeleton: #283360;
 }
 html[data-edition="gn"][data-night-scheme="picnic"] {
   --gm-canvas: #271d3a;
   --gm-surface: #33274a;
   --gm-line: #4b3a69;
+  --gm-accent: #ffb3c7;
+  --gm-accent-soft: #403257;
   --gm-skeleton: #3e3059;
 }
 
@@ -128,17 +156,20 @@ body {
   font-family: var(--rune-sans);
 }
 
-/* Instant progressive HTML loading shell: fades out smoothly on `first_frame`. */
+/* Instant centered desk loading shell with real WASM download progress bar. */
 .gm-boot-shell {
   position: fixed;
   inset: 0;
   z-index: 9000;
   display: flex;
+  align-items: center;
   justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
   background: var(--gm-canvas);
   color: var(--gm-ink);
   opacity: 1;
-  transition: opacity 180ms ease-out;
+  transition: opacity 200ms ease-out;
   pointer-events: none;
 }
 
@@ -146,33 +177,26 @@ body {
   opacity: 0;
 }
 
-.gm-boot-inner {
+.gm-boot-center {
   width: 100%;
-  max-width: 1180px;
-  padding: 20px 28px;
-  box-sizing: border-box;
+  max-width: 420px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
-}
-
-.gm-boot-header {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
+  gap: 20px;
 }
 
 .gm-boot-brand {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
 }
 
 .gm-boot-wordmark {
   font-family: var(--rune-serif);
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--gm-ink);
@@ -181,93 +205,92 @@ body {
 .gm-boot-subtitle {
   font-family: var(--rune-serif);
   font-style: italic;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--gm-muted);
 }
 
-.gm-boot-pills {
-  display: flex;
-  gap: 10px;
-}
-
-.gm-boot-pill {
-  width: 82px;
-  height: 32px;
-  border-radius: var(--gm-radius);
-  background: var(--gm-skeleton);
-}
-
-.gm-boot-hero {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  padding: 8px 0;
-}
-
-.gm-boot-avatar {
-  width: 112px;
-  height: 112px;
-  flex: 0 0 auto;
-  border-radius: var(--gm-radius);
-  background: var(--gm-skeleton);
-}
-
-.gm-boot-hero-lines {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 520px;
-}
-
-.gm-boot-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 18px;
-}
-
-.gm-boot-card {
-  padding: 18px;
+.gm-boot-panel {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 20px 22px;
   border-radius: var(--gm-radius);
   background: var(--gm-surface);
   border: 1px solid var(--gm-line);
+  box-shadow: 0 12px 32px rgba(24, 34, 48, 0.08);
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.gm-boot-line {
-  height: 14px;
-  border-radius: 6px;
-  background: var(--gm-skeleton);
+html[data-edition="gn"] .gm-boot-panel {
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
 }
 
-.gm-boot-line-lg {
-  height: 24px;
-  width: 68%;
-}
-
-.gm-boot-line-md {
-  width: 78%;
-}
-
-.gm-boot-line-sm {
-  width: 36%;
-}
-
-.gm-boot-line-full {
-  width: 100%;
+.gm-boot-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .gm-boot-status {
-  margin: 4px 0 0;
-  font-size: 13px;
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--gm-ink);
+}
+
+.gm-boot-pct {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--gm-accent);
+  white-space: nowrap;
+}
+
+.gm-boot-track {
+  position: relative;
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--gm-accent-soft);
+  overflow: hidden;
+}
+
+html[data-style="pixel"] .gm-boot-track,
+html[data-style="pixel"] .gm-boot-fill {
+  border-radius: 0px;
+}
+
+.gm-boot-fill {
+  position: relative;
+  width: 6%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--gm-accent);
+  transition: width 160ms ease-out;
+  overflow: hidden;
+}
+
+.gm-boot-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+  transform: translateX(-100%);
+  animation: gm-boot-sheen 1.4s ease-in-out infinite;
+}
+
+.gm-boot-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--gm-muted);
 }
 
 .gm-boot-recovery {
-  margin: 2px 0 0;
-  font-size: 13px;
+  margin: 0;
+  font-size: 12.5px;
   color: var(--gm-muted);
   opacity: 0;
   pointer-events: none;
@@ -286,40 +309,32 @@ body {
   }
 }
 
-@keyframes gm-boot-pulse {
-  0%, 100% {
-    opacity: 0.62;
+@keyframes gm-boot-sheen {
+  to {
+    transform: translateX(100%);
   }
-  50% {
-    opacity: 0.96;
-  }
-}
-
-.gm-boot-shimmer {
-  animation: gm-boot-pulse 1.6s ease-in-out infinite;
 }
 
 @media (max-width: 759px) {
-  .gm-boot-inner {
-    padding: 14px;
-    gap: 14px;
+  .gm-boot-shell {
+    padding: 16px;
   }
-  .gm-boot-avatar {
-    width: 72px;
-    height: 72px;
+  .gm-boot-wordmark {
+    font-size: 26px;
   }
-  .gm-boot-pills {
-    display: none;
+  .gm-boot-panel {
+    padding: 16px 18px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gm-boot-shell {
+  .gm-boot-shell,
+  .gm-boot-fill {
     transition: none;
   }
-  .gm-boot-shimmer {
+  .gm-boot-fill::after {
     animation: none;
-    opacity: 0.8;
+    display: none;
   }
   .gm-boot-recovery {
     animation: gm-boot-recovery-show 0ms linear 7s forwards;

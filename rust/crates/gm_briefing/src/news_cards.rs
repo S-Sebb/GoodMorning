@@ -137,7 +137,6 @@ pub(crate) fn render_news_blocks<S: 'static>(
         stack = stack.child(pills);
     }
 
-    let mut global_story_idx: usize = 0;
     let mut visible_total: usize = 0;
 
     for (c_idx, block) in news_blocks.iter().enumerate() {
@@ -167,9 +166,8 @@ pub(crate) fn render_news_blocks<S: 'static>(
         let story_count = block.stories.len();
         for (s_idx, story) in block.stories.iter().enumerate() {
             let story_key = format!("news-story-{section_scope}-{c_idx}-{s_idx}");
-            let default_open = global_story_idx < 3;
+            let default_open = true;
             let open = state.is_news_story_expanded(&story_key, default_open);
-            global_story_idx += 1;
             visible_total += 1;
             // Stretch cards in paired 2-col rows so they end level with source chips at the bottom.
             let stretch = use_two_col && (s_idx + 1 < story_count || story_count.is_multiple_of(2));

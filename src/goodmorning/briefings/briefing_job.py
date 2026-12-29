@@ -206,7 +206,9 @@ def next_step(runtime, identifier, session, context, checkpoint):
         return {
             "action": "finish",
             "command": shlex.join(command + ["finish"]),
-            "input": {"greeting": "…", "opening": "…"} if late_intro(context) else {},
+            "input": {"greeting": "…", "opening": "…", "notes": {}}
+            if late_intro(context)
+            else {},
         }
     tag, title = checkpoint["plan"][position]
     reads = []
@@ -715,10 +717,41 @@ SUMMARY_SECTIONS = (
     "schedule",
     "tasks",
     "attention",
+    "news",
     "anime",
     "games",
     "stocks",
 )
+
+NOTE_SECTIONS = (
+    "weather",
+    "schedule",
+    "tasks",
+    "attention",
+    "news",
+    "stocks",
+    "anime",
+    "games",
+    "today",
+)
+
+_FAILED_SECTION_MARKERS = (
+    "could not be",
+    "couldn't",
+    "couldn’t",
+    "unavailable",
+    "无法获取",
+    "没能查到",
+    "没能获取",
+)
+
+
+def _is_failed_section(section):
+    blocks = section[1] if len(section) > 1 and isinstance(section[1], list) else []
+    if len(blocks) == 1 and isinstance(blocks[0], list) and blocks[0][:1] == ["p"]:
+        body = str(blocks[0][1] if len(blocks[0]) > 1 else "").lower()
+        return any(marker in body for marker in _FAILED_SECTION_MARKERS)
+    return False
 
 
 def compact_block(block, lang):
@@ -759,6 +792,12 @@ def compact_block(block, lang):
         return [
             "deals",
             [row[:6] if isinstance(row, list) else row for row in block[1]],
+        ]
+    if kind == "news" and len(block) >= 3 and isinstance(block[2], list):
+        return [
+            "news",
+            block[1],
+            [row[0] for row in block[2][:5] if isinstance(row, list) and row],
         ]
     return block
 
@@ -1186,9 +1225,9 @@ def writing_rule(context, next_action):
                 + " and opening state only facts from the published sections; a deadline needs an explicit due date. "
             )
         return intro + (
-            "空日程只能说明没有已保存的约定，不能说“日程清空”、日子清闲、可以随意安排或时间充裕。不要承诺来源恢复后自动更新，不推断空闲、就绪或未来完成。"
+            "空日程只能说明没有已保存的约定，不能说“日程清空”、日子清闲、可以随意安排或时间充裕；其他章节有值得说的事时，标题不必提空日程。不要承诺来源恢复后自动更新，不推断空闲、就绪或未来完成。"
             if chinese
-            else "An empty calendar means no saved appointments, not a clear schedule, quiet/free day or time to spare. Do not promise automatic updates after recovery, readiness or future completion."
+            else "An empty calendar means no saved appointments, not a clear schedule, quiet/free day or time to spare; when other published sections give something useful to highlight, the headline does not need to mention an empty calendar. Do not promise automatic updates after recovery, readiness or future completion."
         )
     if tag == "tasks":
         return (
@@ -1864,12 +1903,13 @@ def act(runtime, identifier, session, action, payload=None):
             return receipt(result)
         if action == "finish":
             if late_intro(context):
-                if not isinstance(payload, dict) or set(payload) != {
-                    "greeting",
-                    "opening",
-                }:
+                if (
+                    not isinstance(payload, dict)
+                    or not {"greeting", "opening"} <= set(payload)
+                    or set(payload) - {"greeting", "opening", "notes"}
+                ):
                     raise ValueError(
-                        'Finish with only {"greeting":"…","opening":"…"}; the page has no closing line'
+                        'Finish with {"greeting":"…","opening":"…","notes":{}} (notes is optional); the page has no closing line'
                     )
                 native.headline(
                     payload["greeting"],
@@ -1877,8 +1917,43 @@ def act(runtime, identifier, session, action, payload=None):
                     context.get("profile", {}).get("user_name"),
                 )
                 native.hello(payload["opening"], document["lang"])
+                applied_notes = {}
+                if "notes" in payload:
+                    raw_notes = payload["notes"]
+                    if not isinstance(raw_notes, dict):
+                        raise ValueError(
+                            "notes must be a JSON object mapping section tag to one short line"
+                        )
+                    for tag, note_text in raw_notes.items():
+                        if not isinstance(tag, str) or not isinstance(note_text, str):
+                            raise ValueError(
+                                "notes entries must map string section tags to string comments"
+                            )
+                        cleaned = note_text.strip()
+                        if cleaned:
+                            native.section_note(cleaned, document["lang"], tag)
+                            applied_notes[tag] = cleaned
+                sections = document["sections"]
+                if applied_notes:
+                    updated = []
+                    for section in sections:
+                        if (
+                            isinstance(section, list)
+                            and len(section) >= 3
+                            and section[0] in NOTE_SECTIONS
+                            and section[0] in applied_notes
+                            and not _is_failed_section(section)
+                        ):
+                            updated.append(
+                                [*section[:2], applied_notes[section[0]], *section[3:]]
+                            )
+                        else:
+                            updated.append(section)
+                    sections = updated
                 document.update(
-                    greeting=payload["greeting"], opening=payload["opening"]
+                    greeting=payload["greeting"],
+                    opening=payload["opening"],
+                    sections=sections,
                 )
                 native.headline_facts(document)
             elif payload not in (None, {}):

@@ -1347,6 +1347,67 @@ impl ChatViewState {
         });
     }
 
+    /// Updates in-flight upload progress for `upload_id` in the active conversation or a saved
+    /// background draft. Returns `true` when the displayed progress changed meaningfully.
+    pub fn on_upload_progress(
+        &mut self,
+        origin_chat_id: Option<&str>,
+        upload_id: &str,
+        progress: f32,
+    ) -> bool {
+        let clamped = if progress.is_finite() {
+            progress.clamp(0.0, 1.0)
+        } else {
+            return false;
+        };
+        let apply = |existing: &mut PendingAttachment| -> bool {
+            if let AttachmentUploadState::Uploading { progress: prev } = existing.state
+                && ((clamped - prev).abs() >= 0.005 || (prev == 0.0 && clamped > 0.0))
+            {
+                existing.state = AttachmentUploadState::Uploading { progress: clamped };
+                return true;
+            }
+            false
+        };
+
+        if (self.active_chat_id.as_deref() == origin_chat_id || origin_chat_id.is_none())
+            && let Some(existing) = self
+                .pending_attachments
+                .iter_mut()
+                .find(|a| a.id == upload_id && a.is_uploading())
+        {
+            return apply(existing);
+        }
+        if let Some(saved) = self.drafts.get_mut(&origin_chat_id.map(str::to_owned))
+            && let Some(existing) = saved
+                .attachments
+                .iter_mut()
+                .find(|a| a.id == upload_id && a.is_uploading())
+        {
+            return apply(existing);
+        }
+        for (chat_key, saved) in &mut self.drafts {
+            if chat_key == &self.active_chat_id {
+                continue;
+            }
+            if let Some(existing) = saved
+                .attachments
+                .iter_mut()
+                .find(|a| a.id == upload_id && a.is_uploading())
+            {
+                return apply(existing);
+            }
+        }
+        if let Some(existing) = self
+            .pending_attachments
+            .iter_mut()
+            .find(|a| a.id == upload_id && a.is_uploading())
+        {
+            return apply(existing);
+        }
+        false
+    }
+
     /// Completes an in-flight upload ONLY if `upload.id` is still present and uploading in the
     /// originating conversation's draft (never re-adding a removed upload!).
     ///
@@ -1396,6 +1457,14 @@ impl ChatViewState {
                 apply(existing);
                 return true;
             }
+        }
+        if let Some(existing) = self
+            .pending_attachments
+            .iter_mut()
+            .find(|a| a.id == upload.id && a.is_uploading())
+        {
+            apply(existing);
+            return true;
         }
         false
     }
@@ -1450,6 +1519,16 @@ impl ChatViewState {
             if matched {
                 return;
             }
+        }
+        let mut matched = false;
+        for att in &mut self.pending_attachments {
+            if att.id == upload_id && att.is_uploading() {
+                att.state = AttachmentUploadState::Failed(msg.clone());
+                matched = true;
+            }
+        }
+        if matched {
+            self.error_banner = Some(msg);
         }
     }
 
@@ -2400,5 +2479,52 @@ mod tests {
                 .map(|e| e.text.as_str()),
             Some("WIP answer")
         );
+    }
+
+    #[test]
+    fn on_upload_progress_updates_active_and_background_drafts_safely() {
+        let mut st = ChatViewState::default();
+        st.select_chat("chat_a");
+        st.stage_upload("up_prog", "photo.png", 1024, Some("image/png".into()), None);
+
+        assert!(st.on_upload_progress(Some("chat_a"), "up_prog", 0.25));
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploading { progress: 0.25 }
+        );
+        // Tiny jitter is ignored.
+        assert!(!st.on_upload_progress(Some("chat_a"), "up_prog", 0.252));
+        // Values are clamped to 0.0..=1.0 and non-finite inputs are ignored.
+        assert!(!st.on_upload_progress(Some("chat_a"), "up_prog", f32::NAN));
+        assert!(st.on_upload_progress(Some("chat_a"), "up_prog", 1.5));
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploading { progress: 1.0 }
+        );
+
+        // Switching chats moves the attachment into drafts[Some("chat_a")]; progress still updates it.
+        st.select_chat("chat_b");
+        assert!(st.on_upload_progress(Some("chat_a"), "up_prog", 0.5));
+        // Fallback by unique upload_id updates even when origin_chat_id drifted.
+        st.select_chat("chat_a");
+        assert!(st.on_upload_progress(Some("stale_chat"), "up_prog", 0.75));
+        assert_eq!(
+            st.pending_attachments[0].state,
+            AttachmentUploadState::Uploading { progress: 0.75 }
+        );
+
+        // Already-uploaded or removed attachments ignore late progress updates.
+        assert!(st.on_upload_completed(
+            Some("chat_a"),
+            &ChatUploadResponse {
+                id: "up_prog".into(),
+                name: "photo.png".into(),
+                size: 1024,
+                mime: Some("image/png".into()),
+                removed: false,
+            },
+        ));
+        assert!(!st.on_upload_progress(Some("chat_a"), "up_prog", 0.9));
+        assert!(!st.on_upload_progress(Some("chat_a"), "missing", 0.5));
     }
 }

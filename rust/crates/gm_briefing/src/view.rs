@@ -26,7 +26,7 @@ use gm_ui::motion;
 use gm_ui::theme::{StyleKind, Theme, rgb_hex};
 use gm_ui::widgets::{
     BadgeTone, ButtonKind, CommentaryNote, DrawerSheet, EditorialSectionHeader, EmptyState,
-    HeroSkyEmblem, LoadingSkeleton, PortraitAvatar, ProgressBar, QUICK_CHAT_FLOAT_INSET,
+    HeroSkyEmblem, PortraitAvatar, ProgressBar, QUICK_CHAT_FLOAT_INSET,
     QUICK_CHAT_FLOAT_MIN_W, QuickChatPill, SectionHeaderIcon, SectionRailItem, SectionScrollRail,
     SpeechBubbleCard, SpeechTailSide, SurfaceCard, TactileButton, ThemedScrollPane, ToastBanner,
     attach_flat_notched_frame, attach_notched_frame, disclosure_chevron, scene_backdrop,
@@ -1699,9 +1699,23 @@ fn render_open_air_hero<S: 'static>(
     let is_night = kind.is_night();
     let is_offline = state.is_offline();
 
+    let is_stopped = state
+        .active_job()
+        .is_some_and(|j| matches!(j.state.as_str(), "stopped" | "uncertain"));
     let greeting_text = {
         let g = state.greeting().trim();
-        if g.is_empty() {
+        let is_preparing_placeholder =
+            g.starts_with("Preparing ") || g.starts_with("正在准备");
+        if is_stopped && (g.is_empty() || is_preparing_placeholder) {
+            if state
+                .active_job()
+                .is_some_and(|j| j.state.as_str() == "uncertain")
+            {
+                tr_or(locale, "Connection interrupted", "连接中断")
+            } else {
+                tr_or(locale, "Briefing couldn't finish", "这份简报暂时没能完成")
+            }
+        } else if g.is_empty() {
             match kind {
                 EditionKind::Gm => tr(locale, "Morning briefing"),
                 EditionKind::Gn => tr(locale, "Evening briefing"),
@@ -2323,7 +2337,163 @@ fn render_waiting_room<S: 'static>(
         }
     }
 
-    let mut body = col().w_full().min_w(0.0).gap(10.0);
+    let is_uncertain = job.is_some_and(|j| j.state == "uncertain");
+    let is_stopped = job.is_some_and(|j| matches!(j.state.as_str(), "stopped" | "uncertain"));
+
+    if is_stopped {
+        let accent_col = if is_uncertain {
+            theme.warning
+        } else {
+            theme.danger
+        };
+        let eyebrow_txt = if is_uncertain {
+            tr_or(locale, "Connection interrupted", "连接中断")
+        } else {
+            tr_or(locale, "Couldn't finish", "未能完成")
+        };
+        let detail_txt = job
+            .and_then(|j| j.label.as_deref().or(j.step_label.as_deref()))
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if is_uncertain {
+                    tr_or(
+                        locale,
+                        "The connection was interrupted while preparing your briefing.",
+                        "准备简报时连接中断，请稍后再检查。",
+                    )
+                } else {
+                    tr_or(
+                        locale,
+                        "Preparation stopped before this edition could be saved. Your records are unchanged.",
+                        "这份简报在保存前停止了，你的记录没有变化。",
+                    )
+                }
+            });
+
+        let icon_tile = {
+            let inner = if let Some(reg) = assets {
+                assets::gen_icon_el(reg, GenIcon::Attention, 28.0).a11y_hidden()
+            } else {
+                text("!")
+                    .font(theme.font_body_strong())
+                    .color(accent_col)
+                    .a11y_hidden()
+            };
+            let base = el()
+                .size(44.0, 44.0)
+                .shrink_by(0.0)
+                .center()
+                .fill(accent_col.alpha(if theme.is_night { 0.22 } else { 0.14 }));
+            match theme.style {
+                StyleKind::Soft => base.radius(12.0).child(inner),
+                StyleKind::Pixel => attach_flat_notched_frame(
+                    base,
+                    accent_col.alpha(if theme.is_night { 0.22 } else { 0.14 }),
+                    accent_col.alpha(0.55),
+                    theme.pixel_unit,
+                )
+                .child(inner),
+            }
+        };
+
+        let mut actions_row = row().w_full().flex_wrap().items_center().gap(10.0);
+        let mut has_actions = false;
+        if let Some(j) = job {
+            if let Some(rec) = j.recovery.as_deref().filter(|s| !s.trim().is_empty())
+                && let Some(job_id) = j.id.clone()
+            {
+                has_actions = true;
+                let cb = on_action.clone();
+                actions_row = actions_row.child(
+                    TactileButton::new("waiting-recover-btn", &tr(locale, rec), theme, ui_locale)
+                        .kind(ButtonKind::Primary)
+                        .reduced_motion(reduced_motion)
+                        .build(move |s: &mut S| {
+                            cb(
+                                s,
+                                BriefingAction::Recover {
+                                    job_id: job_id.clone(),
+                                },
+                            );
+                        }),
+                );
+            }
+            if j.regeneratable == Some(true)
+                && let Some(regen_date) = j.date.as_deref().filter(|s| !s.is_empty()).map(str::to_string)
+            {
+                has_actions = true;
+                let regen_kind = kind;
+                let cb_regen = on_action;
+                actions_row = actions_row.child(
+                    TactileButton::new(
+                        "waiting-regenerate-btn",
+                        &tr_or(locale, "Regenerate briefing", "重新生成简报"),
+                        theme,
+                        ui_locale,
+                    )
+                    .kind(if j.recovery.is_some() {
+                        ButtonKind::Secondary
+                    } else {
+                        ButtonKind::Primary
+                    })
+                    .reduced_motion(reduced_motion)
+                    .build(move |s: &mut S| {
+                        cb_regen(
+                            s,
+                            BriefingAction::Regenerate {
+                                date: regen_date.clone(),
+                                kind: regen_kind,
+                            },
+                        );
+                    }),
+                );
+            }
+        }
+
+        let mut err_body = col().w_full().min_w(0.0).gap(14.0).child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(14.0)
+                .child(icon_tile)
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(
+                            text(eyebrow_txt)
+                                .font(theme.font_eyebrow(ui_locale))
+                                .color(accent_col),
+                        )
+                        .child(
+                            text(detail_txt)
+                                .key("waiting-error-message")
+                                .font(theme.font_body())
+                                .color(theme.ink)
+                                .w_full()
+                                .min_w(0.0)
+                                .wrap(),
+                        ),
+                ),
+        );
+        if has_actions {
+            err_body = err_body.child(actions_row);
+        }
+
+        return SurfaceCard::new(theme)
+            .key("briefing-waiting-card")
+            .padding(20.0)
+            .gap(12.0)
+            .accent_bar(accent_col)
+            .build_with(err_body)
+            .w_full();
+    }
+
+    let mut body = col().w_full().min_w(0.0).gap(14.0);
 
     let status_text = job
         .and_then(|j| j.step_label.as_deref().or(j.label.as_deref()))
@@ -2337,27 +2507,8 @@ fn render_waiting_room<S: 'static>(
             }
         });
 
-    // Single quiet speech bubble with slim progress bar (cuts 4x repeated progress copy!)
-    let mut head = row().w_full().flex_wrap().items_center().gap(10.0);
-    if let Some(reg) = assets
-        && (job.is_some() || planned > 0)
-    {
-        let gen_ic = waiting_room_gen_icon(kind, job, plan);
-        head = head.child(assets::gen_icon_el(reg, gen_ic, 34.0).a11y_hidden());
-    } else if let Some(portrait) = portrait {
-        head = head.child(portrait);
-    }
-    head = head.child(
-        text(&status_text)
-            .font(theme.font_commentary(ui_locale))
-            .color(theme.ink)
-            .grow(1.0)
-            .min_w(0.0)
-            .wrap(),
-    );
-
-    if let Some(pos) = queued_position {
-        let queue_lbl = match queued_depth {
+    let eyebrow_lbl = if let Some(pos) = queued_position {
+        match queued_depth {
             Some(depth) if depth > 1 => {
                 let d_str = depth.to_string();
                 format!(
@@ -2367,100 +2518,187 @@ fn render_waiting_room<S: 'static>(
                 )
             }
             _ => format!("{} · #{pos}", tr(locale, "In queue")),
+        }
+    } else {
+        tr_or(locale, "Preparing briefing", "正在准备简报")
+    };
+
+    let icon_badge = {
+        let visual = if let Some(reg) = assets
+            && (job.is_some() || planned > 0)
+        {
+            let gen_ic = waiting_room_gen_icon(kind, job, plan);
+            assets::gen_icon_el(reg, gen_ic, 28.0).a11y_hidden()
+        } else if let Some(p) = portrait {
+            p
+        } else {
+            el().size(18.0, 18.0)
+                .fill(theme.accent)
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                .a11y_hidden()
         };
-        head = head.child(
-            text(queue_lbl)
-                .font(theme.font_caption())
-                .color(theme.muted),
+        let box_el = el()
+            .size(44.0, 44.0)
+            .shrink_by(0.0)
+            .center()
+            .fill(theme.wash);
+        match theme.style {
+            StyleKind::Soft => box_el.radius(12.0).child(visual),
+            StyleKind::Pixel => attach_flat_notched_frame(
+                box_el,
+                theme.wash,
+                theme.line,
+                theme.pixel_unit,
+            )
+            .child(visual),
+        }
+    };
+
+    let mut head = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(12.0)
+        .child(icon_badge)
+        .child(
+            col()
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(eyebrow_lbl)
+                        .font(theme.font_eyebrow(ui_locale))
+                        .color(theme.muted),
+                )
+                .child(
+                    text(&status_text)
+                        .font(theme.font_body_strong())
+                        .color(theme.ink)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap(),
+                ),
         );
-    }
 
     if planned > 0 {
+        let mut count_pill = el()
+            .shrink_by(0.0)
+            .px(10.0)
+            .py(4.0)
+            .fill(theme.accent_wash)
+            .radius(if theme.is_pixel() { 0.0 } else { 999.0 });
+        if theme.is_pixel() {
+            count_pill = count_pill.border(1.0, theme.accent.alpha(0.45));
+        }
         head = head.child(
-            text(format!("{resolved}/{planned}"))
-                .font(theme.font_caption())
-                .color(theme.muted),
+            count_pill.child(
+                text(format!("{resolved} / {planned}"))
+                    .font(theme.font_caption())
+                    .color(theme.accent),
+            ),
         );
     }
     body = body.child(head);
 
-    // Live slim progress bar wrapped in a recessed `field` container (`1pt line`, radius 12)
+    // Sleek integrated progress bar directly below header (no nested double-bordered box).
     let frac = if planned > 0 {
-        (resolved as f32 / planned as f32).clamp(0.05, 1.0)
+        (resolved as f32 / planned as f32).clamp(0.06, 1.0)
     } else if let Some(p) = job.and_then(|j| j.progress) {
-        ((p as f32) / 100.0).clamp(0.0, 1.0)
+        ((p as f32) / 100.0).clamp(0.04, 1.0)
     } else if queued_position.is_some() {
         0.12
     } else {
         0.0
     };
     if frac > 0.0 || planned > 0 || queued_position.is_some() {
-        let bar = ProgressBar::flex(frac, theme)
-            .key("briefing-gen-progress")
-            .label(&tr_or(
-                locale,
-                "Briefing generation progress",
-                "简报生成进度",
-            ))
-            .height(6.0)
-            .build();
-        let progress_box = match theme.style {
-            StyleKind::Soft => col()
-                .w_full()
-                .min_w(0.0)
-                .padding(10.0)
-                .fill(theme.field)
-                .border(1.0, theme.line)
-                .radius(12.0)
-                .child(bar),
-            StyleKind::Pixel => attach_flat_notched_frame(
-                col().w_full().min_w(0.0).padding(10.0 + theme.pixel_unit),
-                theme.field,
-                theme.line,
-                theme.pixel_unit,
-            )
-            .child(bar),
-        };
-        body = body.child(progress_box);
+        body = body.child(
+            ProgressBar::flex(frac, theme)
+                .key("briefing-gen-progress")
+                .label(&tr_or(
+                    locale,
+                    "Briefing generation progress",
+                    "简报生成进度",
+                ))
+                .height(8.0)
+                .build(),
+        );
     }
 
-    // Planned section status chips on `wash` — hide single-item chip until `>= 2` sections exist!
+    // Polished section checklist pills with real drawn status indicators (no `· ` text bullets).
     if plan.len() >= 2 {
         let mut plan_row = row().w_full().flex_wrap().items_center().gap(8.0);
-        for item in plan {
-            let sym = match item.state.as_str() {
-                "ready" => {
-                    if theme.is_pixel() {
-                        "OK"
-                    } else {
-                        "✓"
-                    }
-                }
-                "failed" | "error" => "!",
-                "skipped" => "–",
-                _ => "·",
+        for (idx, item) in plan.iter().enumerate() {
+            let is_ready = item.state == "ready";
+            let is_failed = matches!(item.state.as_str(), "failed" | "error");
+            let is_skipped = item.state == "skipped";
+            let is_active = !is_ready && !is_failed && !is_skipped && idx == resolved;
+            let (bg, border_opt, fg, indicator) = if is_ready {
+                let c = theme.success;
+                let check = canvas_with(move |_, _| {
+                    Shape::with_capacity(2)
+                        .view_box(12.0, 12.0)
+                        .stroke_svg("M2.5 6.2 L5 8.8 L9.6 3.5", 1.8, rune::LineCap::Round, c)
+                })
+                .size(11.0, 11.0)
+                .a11y_hidden();
+                (
+                    c.alpha(if theme.is_night { 0.18 } else { 0.12 }),
+                    None,
+                    theme.ink,
+                    check,
+                )
+            } else if is_failed {
+                let c = theme.danger;
+                (
+                    c.alpha(if theme.is_night { 0.20 } else { 0.12 }),
+                    None,
+                    c,
+                    text("!").font(theme.font_caption()).color(c).a11y_hidden(),
+                )
+            } else if is_active {
+                let dot = el()
+                    .size(7.0, 7.0)
+                    .fill(theme.accent)
+                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                    .a11y_hidden();
+                (
+                    theme.accent_wash,
+                    Some(theme.accent.alpha(0.45)),
+                    theme.ink,
+                    dot,
+                )
+            } else {
+                let ring = el()
+                    .size(7.0, 7.0)
+                    .border(1.2, theme.muted.alpha(0.55))
+                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                    .a11y_hidden();
+                (theme.wash, None, theme.muted, ring)
             };
-            let color = match item.state.as_str() {
-                "ready" => theme.success,
-                "failed" | "error" => theme.danger,
-                _ => theme.muted,
-            };
-            let lbl = format!("{sym} {}", item.title);
-            let mut chip = el()
+            let mut chip = row()
+                .items_center()
+                .gap(6.0)
                 .px(10.0)
-                .py(4.0)
-                .fill(theme.wash)
+                .py(5.0)
+                .fill(bg)
                 .radius(if theme.is_pixel() { 0.0 } else { 999.0 });
-            if theme.is_pixel() {
+            if let Some(bc) = border_opt {
+                chip = chip.border(1.0, bc);
+            } else if theme.is_pixel() {
                 chip = chip.border(1.0, theme.line);
             }
-            plan_row =
-                plan_row.child(chip.child(text(lbl).font(theme.font_caption()).color(color)));
+            plan_row = plan_row.child(
+                chip.child(indicator).child(
+                    text(&item.title)
+                        .font(theme.font_caption())
+                        .color(fg),
+                ),
+            );
         }
         body = body.child(plan_row);
     }
 
-    // Single Recover CTA or calm skeleton
     if let Some(j) = job
         && let Some(rec) = j.recovery.as_deref().filter(|s| !s.trim().is_empty())
         && let Some(job_id) = j.id.clone()
@@ -2481,17 +2719,16 @@ fn render_waiting_room<S: 'static>(
                     }),
             ),
         );
-    } else if resolved == 0 && planned > 0 {
-        body = body.child(LoadingSkeleton::new("waiting-skeleton", 3, theme).build());
     }
 
-    SurfaceCard::new(theme)
+    let mut card = SurfaceCard::new(theme)
         .key("briefing-waiting-card")
-        .padding(16.0)
-        .gap(10.0)
-        .accent_bar(theme.accent)
-        .build_with(body)
-        .w_full()
+        .padding(20.0)
+        .gap(12.0);
+    if theme.is_pixel() {
+        card = card.accent_bar(theme.accent);
+    }
+    card.build_with(body).w_full()
 }
 
 /// Narrow centered card shared by the queue and "nothing here yet" states.
@@ -2797,7 +3034,7 @@ fn estimate_section_height(section: &BriefingSection, state: Option<&BriefingVie
                 .iter()
                 .map(|d| 28.0 + d.items.len() as f32 * 72.0)
                 .sum(),
-            BriefingBlock::Decisions(dec) => dec.items.len().max(1) as f32 * 96.0,
+            BriefingBlock::Decisions(dec) => dec.items.len().max(1) as f32 * 116.0,
             BriefingBlock::Errands(err) => err.items.len().max(1) as f32 * 96.0,
             BriefingBlock::Holdings(h) => h
                 .markets
@@ -3158,6 +3395,7 @@ fn render_single_section_card<S: 'static>(
     theme: &Theme,
     is_desktop: bool,
     paired: bool,
+    stretch: bool,
     wide_weather: bool,
     doc_inner_w: f32,
     reduced_motion: bool,
@@ -3253,8 +3491,12 @@ fn render_single_section_card<S: 'static>(
         .key(&sec_key)
         .padding(card_pad)
         .gap(12.0)
+        .stretch(stretch)
         .build_with(content)
         .w_full();
+    if stretch {
+        card = card.grow(1.0);
+    }
 
     if progressive && !theme.cpu_painter {
         card = card.transition(motion::inline_reveal(reduced_motion));
@@ -3286,7 +3528,7 @@ fn render_bento_sections<S: 'static>(
         .min_w(0.0)
         .gap(gap);
 
-    let render_card = |section: &BriefingSection, paired: bool| {
+    let render_card = |section: &BriefingSection, paired: bool, stretch: bool| {
         render_single_section_card(
             section,
             state,
@@ -3294,6 +3536,7 @@ fn render_bento_sections<S: 'static>(
             theme,
             is_desktop,
             paired,
+            stretch,
             wide_weather,
             doc_inner_w,
             reduced_motion,
@@ -3305,18 +3548,21 @@ fn render_bento_sections<S: 'static>(
 
     // Band 1: Full-width weather, celebrations, and explicit Band sections (or all sections on 1-col).
     for section in &plan.top_bands {
-        grid = grid.child(render_card(section, false));
+        grid = grid.child(render_card(section, false, false));
     }
 
-    // Band 2: Paired 2-column Day Row (content-hugging cards so shorter cards avoid hollow gaps).
+    // Band 2: Paired 2-column Day Row — stretch the final card of each column so both columns
+    // finish flush at the bottom while keeping CommentaryNote snug below body_wrap (zero void).
     if plan.paired_day_row {
+        let left_len = plan.day_left.len();
         let mut left_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
-        for section in &plan.day_left {
-            left_col = left_col.child(render_card(section, true));
+        for (idx, section) in plan.day_left.iter().enumerate() {
+            left_col = left_col.child(render_card(section, true, idx + 1 == left_len));
         }
+        let right_len = plan.day_right.len();
         let mut right_col = col().w(0.0).grow(1.0).min_w(0.0).gap(gap);
-        for section in &plan.day_right {
-            right_col = right_col.child(render_card(section, true));
+        for (idx, section) in plan.day_right.iter().enumerate() {
+            right_col = right_col.child(render_card(section, true, idx + 1 == right_len));
         }
         grid = grid.child(
             row()
@@ -3329,18 +3575,18 @@ fn render_bento_sections<S: 'static>(
         );
     } else {
         for section in plan.day_left.iter().chain(plan.day_right.iter()) {
-            grid = grid.child(render_card(section, false));
+            grid = grid.child(render_card(section, false, false));
         }
     }
 
     // Band 3 & 4: Stocks and News each get their own full-width band.
     for section in plan.stocks_bands.iter().chain(plan.news_bands.iter()) {
-        grid = grid.child(render_card(section, false));
+        grid = grid.child(render_card(section, false, false));
     }
 
     // Band 5: Extras (episodes/anime, deals/games, letter/letters, custom) full-width.
     for section in &plan.extras {
-        grid = grid.child(render_card(section, false));
+        grid = grid.child(render_card(section, false, false));
     }
 
     grid

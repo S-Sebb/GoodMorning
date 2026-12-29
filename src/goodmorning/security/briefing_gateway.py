@@ -2259,10 +2259,66 @@ class Gateway:
             REQUESTED_AT.reset(clock_token)
             ui.CURRENT.reset(token)
 
+    def prune_waiting(self):
+        """Removes suspended waiting entries that the owning backend now reports idle or missing."""
+        with self.accounts.db() as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?", (WAITING_KEY,)
+            ).fetchone()
+            waiting = json.loads(row[0]) if row else []
+        if not waiting:
+            return
+        for entry in waiting:
+            if not isinstance(entry, dict) or "user" not in entry:
+                with self.accounts.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    cur_row = db.execute(
+                        "SELECT value FROM metadata WHERE key=?", (WAITING_KEY,)
+                    ).fetchone()
+                    cur = json.loads(cur_row[0]) if cur_row else []
+                    kept = [item for item in cur if item != entry]
+                    if kept:
+                        db.execute(
+                            "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (WAITING_KEY, json.dumps(kept, separators=(",", ":"))),
+                        )
+                    else:
+                        db.execute("DELETE FROM metadata WHERE key=?", (WAITING_KEY,))
+                continue
+            if entry.get("host") not in self.hosts:
+                continue
+            key = "chat" if entry.get("chat") else "job"
+            target = entry.get(key)
+            if not isinstance(target, str) or not re.fullmatch("[a-f0-9]{32}", target):
+                remove = True
+            else:
+                try:
+                    status, _, raw = self.proxy(
+                        entry["user"],
+                        entry["host"],
+                        f"/api/activity/{key}/{target}",
+                        "GET",
+                        None,
+                        {},
+                    )
+                    if status == 404:
+                        remove = True
+                    elif status == 200:
+                        remove = json.loads(raw).get("state") == "idle"
+                    else:
+                        remove = False
+                except Exception:  # noqa: BLE001
+                    remove = False
+            if remove:
+                with self.accounts.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self.remember_waiting(db, entry, remove=True)
+
     def pump_queue(self):
         self.reconcile_ticket()
         self.expire_ticket()
         self.check_overdue()
+        self.prune_waiting()
         if self.paused():
             return
         for _ in range(MAX_QUEUE + 1):
@@ -2962,6 +3018,27 @@ def account_page(session, title, kind="gm"):
     ).encode()
 
 
+def _parse_byte_range(header, total):
+    """Parses one RFC 9110 byte range header into (start, end), 'unsatisfiable', or None."""
+    if not header:
+        return None
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip(), re.IGNORECASE)
+    if not match or (match[1] == "" and match[2] == ""):
+        return None
+    if total <= 0:
+        return "unsatisfiable"
+    if match[1] == "":
+        suffix = int(match[2])
+        if suffix <= 0:
+            return "unsatisfiable"
+        return max(0, total - suffix), total - 1
+    start = int(match[1])
+    end = int(match[2]) if match[2] != "" else total - 1
+    if start >= total or end < start:
+        return "unsatisfiable"
+    return start, min(end, total - 1)
+
+
 def handler_for(gateway):
     class Handler(BaseHTTPRequestHandler):
         server_version = "GoodMorning"
@@ -2971,7 +3048,7 @@ def handler_for(gateway):
 
         def setup(self):
             super().setup()
-            self.connection.settimeout(25)
+            self.connection.settimeout(60)
 
         def respond(
             self,
@@ -2997,6 +3074,7 @@ def handler_for(gateway):
             csp=None,
             content_encoding=None,
             clear_cache=False,
+            extra_headers=None,
         ):
             if not isinstance(data, bytes):
                 if isinstance(data, dict) and isinstance(data.get("error"), str):
@@ -3135,6 +3213,9 @@ def handler_for(gateway):
                     + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000"
                     + domain,
                 )
+            if extra_headers:
+                for header_name, header_value in extra_headers.items():
+                    self.send_header(header_name, str(header_value))
             self.end_headers()
             if self.command != "HEAD" and status != 304:
                 self.wfile.write(data)
@@ -3302,7 +3383,13 @@ def handler_for(gateway):
             if not avatar:
                 upload_name(urlsplit(path).query)
             status, headers, data = gateway.proxy(
-                user, host, path, "POST", UploadReader(self.rfile, size), self.headers
+                user,
+                host,
+                path,
+                "POST",
+                UploadReader(self.rfile, size),
+                self.headers,
+                timeout=60,
             )
             return self.respond(
                 data, status, headers.get("Content-Type", "application/json")
@@ -3478,13 +3565,64 @@ def handler_for(gateway):
                             },
                             503,
                         )
+                    payload = copy[1]
+                    total = len(payload)
+                    etag, code = app_release.apk_meta(copy[0], payload)
+                    filename = (
+                        "GoodMorning-" + re.sub(r"[^0-9A-Za-z.]", "", copy[0]) + ".apk"
+                    )
+                    extra = {"Accept-Ranges": "bytes"}
+                    if code is not None:
+                        extra["X-GoodMorning-App-Code"] = str(code)
+                    range_header = self.headers.get("Range")
+                    if_range = self.headers.get("If-Range")
+                    if range_header and (not if_range or if_range.strip() == etag):
+                        parsed_range = _parse_byte_range(range_header, total)
+                        if parsed_range == "unsatisfiable":
+                            return self.respond(
+                                b"",
+                                416,
+                                mime="application/vnd.android.package-archive",
+                                cache="public, max-age=300",
+                                etag=etag,
+                                extra_headers={
+                                    **extra,
+                                    "Content-Range": f"bytes */{total}",
+                                },
+                            )
+                        if parsed_range is not None:
+                            start, end = parsed_range
+                            return self.respond(
+                                payload[start : end + 1],
+                                206,
+                                mime="application/vnd.android.package-archive",
+                                cache="public, max-age=300",
+                                etag=etag,
+                                attachment=filename,
+                                extra_headers={
+                                    **extra,
+                                    "Content-Range": f"bytes {start}-{end}/{total}",
+                                },
+                            )
+                    if not range_header and any(
+                        value.strip().removeprefix("W/") in (etag, "*")
+                        for value in self.headers.get("If-None-Match", "").split(",")
+                    ):
+                        return self.respond(
+                            b"",
+                            304,
+                            mime="application/vnd.android.package-archive",
+                            cache="public, max-age=300",
+                            etag=etag,
+                            extra_headers=extra,
+                        )
                     return self.respond(
-                        copy[1],
+                        payload,
                         mime="application/vnd.android.package-archive",
                         cache="public, max-age=300",
-                        attachment="GoodMorning-"
-                        + re.sub(r"[^0-9A-Za-z.]", "", copy[0])
-                        + ".apk",
+                        etag=etag,
+                        attachment=filename,
+                        extra_headers=extra,
                     )
                 if path == "/api/release":
                     tag = 'W/"' + VERSION + '"'
@@ -4397,11 +4535,12 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     # NGINX opens one upstream connection per concurrent browser asset request.
     # Keep a bounded backlog without creating more account-processing workers.
-    request_queue_size = 64
+    request_queue_size = 128
     request_wait_seconds = 20
+    max_workers = 48
 
     def __init__(self, *args):
-        self.slots = threading.BoundedSemaphore(16)
+        self.slots = threading.BoundedSemaphore(self.max_workers)
         super().__init__(*args)
 
     def process_request(self, request, address):

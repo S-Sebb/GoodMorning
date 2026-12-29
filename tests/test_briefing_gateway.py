@@ -772,6 +772,52 @@ class GatewayTests(GatewayFixture):
                 'attachment; filename="GoodMorning-0.3.apk"',
             ),
         )
+        self.assertEqual(headers["Accept-Ranges"], "bytes")
+        etag = headers["ETag"]
+        self.assertTrue(etag.startswith('"apk-'))
+        # Resumable byte-range requests return 206 with exact slices, If-Range mismatch returns 200,
+        # and out-of-range offsets return 416.
+        with patch.object(app_release, "apk", lambda: ("0.3", b"PK apk")):
+            st_r1, h_r1, b_r1 = self.request(
+                "/app/download",
+                headers={"Cookie": "", "Range": "bytes=2-4", "If-Range": etag},
+            )
+            st_r2, h_r2, b_r2 = self.request(
+                "/app/download", headers={"Cookie": "", "Range": "bytes=2-"}
+            )
+            st_mm, h_mm, b_mm = self.request(
+                "/app/download",
+                headers={"Cookie": "", "Range": "bytes=2-", "If-Range": '"stale"'},
+            )
+            st_416, h_416, _ = self.request(
+                "/app/download", headers={"Cookie": "", "Range": "bytes=99-"}
+            )
+            st_304, _, b_304 = self.request(
+                "/app/download", headers={"Cookie": "", "If-None-Match": etag}
+            )
+        self.assertEqual(
+            (st_r1, b_r1, h_r1["Content-Range"]), (206, b" ap", "bytes 2-4/6")
+        )
+        self.assertEqual(
+            (st_r2, b_r2, h_r2["Content-Range"]), (206, b" apk", "bytes 2-5/6")
+        )
+        self.assertEqual((st_mm, b_mm), (200, b"PK apk"))
+        self.assertEqual((st_416, h_416["Content-Range"]), (416, "bytes */6"))
+        self.assertEqual((st_304, b_304), (304, b""))
+        saved_apk = dict(app_release._apk)
+        try:
+            payload = b"PK cached"
+            app_release._apk.update(
+                name="0.9", code=9, data=payload, etag='"apk-cached"'
+            )
+            with patch.object(app_release, "apk", lambda: ("0.9", payload)):
+                st_c, h_c, b_c = self.request("/app/download", headers={"Cookie": ""})
+            self.assertEqual(
+                (st_c, b_c, h_c["X-GoodMorning-App-Code"], h_c["ETag"]),
+                (200, payload, "9", '"apk-cached"'),
+            )
+        finally:
+            app_release._apk.update(saved_apk)
         with patch.object(app_release, "apk", lambda: None):
             self.assertEqual(
                 self.request("/app/download", headers={"Cookie": ""})[0], 503
