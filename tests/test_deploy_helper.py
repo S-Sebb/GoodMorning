@@ -368,8 +368,8 @@ class DeployHelperTests(unittest.TestCase):
             ):
                 helper.validate_nginx(b"# broken candidate\n")
             self.assertEqual(live.read_bytes(), b"# live config\n")
-            self.assertEqual(tested_cmds[0][:3], ["nginx", "-t", "-p"])
-            self.assertEqual(tested_cmds[0][4], "-c")
+            self.assertEqual(tested_cmds[0][:3], ["nginx", "-t", "-c"])
+            self.assertNotIn("-p", tested_cmds[0])
 
             # best_effort logs non-zero exit code and stderr instead of silently ignoring failures.
             import io

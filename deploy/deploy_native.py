@@ -547,9 +547,16 @@ def validate_nginx(data):
                 (tmp_conf_d / existing.name).symlink_to(existing)
         main_conf = Path("/etc/nginx/nginx.conf")
         test_conf = tmp_root / "nginx.conf"
-        prefix = (
-            str(main_conf.parent) if main_conf.parent.is_dir() else str(NGINX.parent)
-        )
+        # Mirror sibling entries (snippets, modules-enabled, sites-enabled, ...) so relative
+        # includes resolve under `-c <tmp_root>/nginx.conf` without passing `-p /etc/nginx`,
+        # which would break nginx's compiled-in module prefix.
+        if main_conf.parent.is_dir():
+            for entry in main_conf.parent.iterdir():
+                if entry.name in (main_conf.name, NGINX.parent.name):
+                    continue
+                target = tmp_root / entry.name
+                if not target.exists() and not target.is_symlink():
+                    target.symlink_to(entry)
         abs_glob = str(NGINX.parent / "*.conf")
         rel_glob = (
             str(NGINX.parent.relative_to(main_conf.parent) / "*.conf")
@@ -570,7 +577,7 @@ def validate_nginx(data):
                     patched,
                 )
                 test_conf.write_text(patched, encoding="utf-8")
-                command(["nginx", "-t", "-p", prefix, "-c", str(test_conf)])
+                command(["nginx", "-t", "-c", str(test_conf)])
                 return
         mime_line = (
             "    include /etc/nginx/mime.types;\n"
@@ -586,7 +593,7 @@ def validate_nginx(data):
             "}\n",
             encoding="utf-8",
         )
-        command(["nginx", "-t", "-p", prefix, "-c", str(test_conf)])
+        command(["nginx", "-t", "-c", str(test_conf)])
 
 
 def write_nginx(data):
