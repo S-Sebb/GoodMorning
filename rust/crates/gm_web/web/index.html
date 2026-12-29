@@ -11,6 +11,7 @@
   <meta name="gm-precache-urls" content="__GM_PRECACHE_URLS__" />
   <meta name="gm-wasm-js" content="/rune-app/__GM_WASM_JS__" />
   <meta name="gm-wasm-bin" content="/rune-app/__GM_WASM_BIN__" />
+  <meta name="gm-wasm-bytes" content="__GM_WASM_BYTES__" />
   <title>GoodMorning</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/app-32.png" />
@@ -21,38 +22,29 @@
 </head>
 <body>
   <div id="gm-boot-shell" class="gm-boot-shell" aria-busy="true" aria-live="polite">
-    <div class="gm-boot-inner">
-      <header class="gm-boot-header">
-        <div class="gm-boot-brand">
-          <span class="gm-boot-wordmark">GoodMorning</span>
-          <span class="gm-boot-subtitle">__GM_BOOT_SUBTITLE__</span>
-        </div>
-        <div class="gm-boot-pills" aria-hidden="true">
-          <span class="gm-boot-pill gm-boot-shimmer"></span>
-          <span class="gm-boot-pill gm-boot-shimmer"></span>
-          <span class="gm-boot-pill gm-boot-shimmer"></span>
-        </div>
-      </header>
-      <section class="gm-boot-hero" aria-hidden="true">
-        <div class="gm-boot-avatar gm-boot-shimmer"></div>
-        <div class="gm-boot-hero-lines">
-          <div class="gm-boot-line gm-boot-line-lg gm-boot-shimmer"></div>
-          <div class="gm-boot-line gm-boot-line-md gm-boot-shimmer"></div>
-        </div>
-      </section>
-      <div class="gm-boot-grid" aria-hidden="true">
-        <div class="gm-boot-card">
-          <div class="gm-boot-line gm-boot-line-sm gm-boot-shimmer"></div>
-          <div class="gm-boot-line gm-boot-line-full gm-boot-shimmer"></div>
-          <div class="gm-boot-line gm-boot-line-md gm-boot-shimmer"></div>
-        </div>
-        <div class="gm-boot-card">
-          <div class="gm-boot-line gm-boot-line-sm gm-boot-shimmer"></div>
-          <div class="gm-boot-line gm-boot-line-full gm-boot-shimmer"></div>
-          <div class="gm-boot-line gm-boot-line-md gm-boot-shimmer"></div>
-        </div>
+    <div class="gm-boot-center">
+      <div class="gm-boot-brand">
+        <span class="gm-boot-wordmark">GoodMorning</span>
+        <span class="gm-boot-subtitle">__GM_BOOT_SUBTITLE__</span>
       </div>
-      <p class="gm-boot-status">__GM_BOOT_STATUS__</p>
+      <div class="gm-boot-panel">
+        <div class="gm-boot-row">
+          <span id="gm-boot-stage" class="gm-boot-status">__GM_BOOT_STATUS__</span>
+          <span id="gm-boot-pct" class="gm-boot-pct" aria-hidden="true">6%</span>
+        </div>
+        <div
+          id="gm-boot-bar"
+          class="gm-boot-track"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="6"
+          aria-labelledby="gm-boot-stage"
+        >
+          <div id="gm-boot-bar-fill" class="gm-boot-fill"></div>
+        </div>
+        <p id="gm-boot-hint" class="gm-boot-hint">__GM_BOOT_HINT__</p>
+      </div>
       <p class="gm-boot-recovery">
         __GM_BOOT_RECOVERY_PREFIX__ <a href="?ui=legacy">__GM_BOOT_RECOVERY_LINK__</a>
       </p>

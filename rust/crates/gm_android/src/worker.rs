@@ -84,6 +84,11 @@ pub enum WorkerMsg {
         bytes: Vec<u8>,
     },
     PollLinkedPhones,
+    PrefetchSiblingRoutes {
+        session_gen: u64,
+        step: u8,
+        force: bool,
+    },
     Shutdown,
 }
 
@@ -127,6 +132,7 @@ pub struct WorkerShared {
     chat_page_token: String,
     active_chat_id: Option<String>,
     loaded_chats: bool,
+    prefetched_gen: u64,
     briefing_polls: HashMap<EditionKind, ActiveBriefingPoll>,
     offline_failures: u32,
     next_offline_retry_at: Option<Instant>,
@@ -505,6 +511,26 @@ fn run_worker_loop(
                         fetch_route_data(&client, &handle, &shared, &worker_tx, route);
                     }
                 }
+                let (prefetch_gen, should_prefetch) = {
+                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (
+                        s.session_gen,
+                        s.bootstrap_succeeded
+                            && !matches!(route, AppRoute::Offline(_))
+                            && s.prefetched_gen != s.session_gen,
+                    )
+                };
+                if should_prefetch {
+                    shared
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .prefetched_gen = prefetch_gen;
+                    let _ = worker_tx.send(WorkerMsg::PrefetchSiblingRoutes {
+                        session_gen: prefetch_gen,
+                        step: 0,
+                        force: false,
+                    });
+                }
             }
             WorkerMsg::DeepLink {
                 server_override,
@@ -638,6 +664,171 @@ fn run_worker_loop(
                     }
                 }
             }
+            WorkerMsg::PrefetchSiblingRoutes {
+                session_gen,
+                step,
+                force,
+            } => {
+                let (still_valid, today_opt, last_route) = {
+                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (
+                        s.session_gen == session_gen && s.bootstrap_succeeded,
+                        s.today.clone(),
+                        s.last_route,
+                    )
+                };
+                if still_valid {
+                    match step {
+                        0 => {
+                            if let Some(day) = today_opt.as_deref()
+                                && !matches!(last_route, Some(AppRoute::Morning))
+                                && let Ok(resp) =
+                                    block_on_immediate(client.edition(day, EditionKind::Gm))
+                            {
+                                handle.update_if(move |s, _| {
+                                    if force
+                                        || matches!(
+                                            s.morning.source,
+                                            BriefingSource::WaitingRoom { .. }
+                                        )
+                                    {
+                                        s.apply_edition(resp);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            }
+                        }
+                        1 => {
+                            if let Some(day) = today_opt.as_deref()
+                                && !matches!(last_route, Some(AppRoute::Evening))
+                                && let Ok(resp) =
+                                    block_on_immediate(client.edition(day, EditionKind::Gn))
+                            {
+                                handle.update_if(move |s, _| {
+                                    if force
+                                        || matches!(
+                                            s.evening.source,
+                                            BriefingSource::WaitingRoom { .. }
+                                        )
+                                    {
+                                        s.apply_edition(resp);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            }
+                        }
+                        2 => {
+                            if !matches!(last_route, Some(AppRoute::Schedule))
+                                && let Ok(resp) = block_on_immediate(client.schedule_week(0))
+                            {
+                                handle.update_if(move |s, _| {
+                                    if force || s.schedule.schedule.is_none() {
+                                        s.apply_schedule(resp);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            }
+                        }
+                        3 => {
+                            if !matches!(last_route, Some(AppRoute::Chat)) {
+                                let (already, existing_active) = {
+                                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                                    (s.loaded_chats, s.active_chat_id.clone())
+                                };
+                                if !already
+                                    && let Ok(list) = block_on_immediate(client.list_chats())
+                                {
+                                    let first_id = list.chats.first().map(|c| c.id.clone());
+                                    shared.lock().unwrap_or_else(|p| p.into_inner()).loaded_chats =
+                                        true;
+                                    // List-only + read-only detail prefetch: never call mark_chat_seen.
+                                    handle.update_if(move |s, _| {
+                                        s.apply_chat_list(list);
+                                        true
+                                    });
+                                    let target = existing_active.or(first_id);
+                                    if !force
+                                        && let Some(cid) = target
+                                        && let Ok(detail) =
+                                            block_on_immediate(client.get_chat(&cid, Some(100)))
+                                    {
+                                        let shared_ui = Arc::clone(&shared);
+                                        let cid_ui = cid.clone();
+                                        handle.update_if(move |s, _| {
+                                            if s.route == AppRoute::Chat
+                                                || s.chat.detail.is_some()
+                                            {
+                                                return false;
+                                            }
+                                            if s.chat.active_chat_id.is_none() {
+                                                s.chat.select_chat(&cid_ui);
+                                            }
+                                            s.chat.set_detail(detail);
+                                            let mut sh = shared_ui
+                                                .lock()
+                                                .unwrap_or_else(|p| p.into_inner());
+                                            if sh.active_chat_id.is_none() {
+                                                sh.active_chat_id = Some(cid_ui);
+                                            }
+                                            true
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        4 => {
+                            if !matches!(last_route, Some(AppRoute::Letters))
+                                && let Ok(resp) = block_on_immediate(client.letters(None))
+                            {
+                                handle.update_if(move |s, _| {
+                                    if force || s.letters.data.is_none() {
+                                        s.apply_letters(resp);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            }
+                        }
+                        5 => {
+                            if !matches!(last_route, Some(AppRoute::AboutMe))
+                                && let Ok(resp) = block_on_immediate(client.about_me())
+                            {
+                                handle.update_if(move |s, _| {
+                                    if force || s.about_me.data.is_none() {
+                                        s.apply_about_me(resp);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            }
+                        }
+                        6 => {
+                            if let Ok(resp) = block_on_immediate(client.release_info()) {
+                                handle.update_if(move |s, _| {
+                                    s.apply_release_info(resp);
+                                    true
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                    if step < 6 {
+                        let _ = worker_tx.send(WorkerMsg::PrefetchSiblingRoutes {
+                            session_gen,
+                            step: step + 1,
+                            force,
+                        });
+                    }
+                }
+            }
             WorkerMsg::PollLinkedPhones => {
                 let (remaining, initial_count) = {
                     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
@@ -697,6 +888,7 @@ fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
     s.session_gen = s.session_gen.wrapping_add(1);
     s.briefing_polls.clear();
     s.loaded_chats = false;
+    s.prefetched_gen = 0;
     s.active_chat_id = None;
     s.bootstrap_succeeded = false;
     s.activity_poll_failures = 0;
@@ -1726,11 +1918,17 @@ fn dispatch_command(
                 notify_chat_departed(&chat_id);
             }
             if route == AppRoute::Chat {
-                let already_loaded = shared
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .loaded_chats;
+                let (already_loaded, active_chat_id) = {
+                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (s.loaded_chats, s.active_chat_id.clone())
+                };
                 if !already_loaded {
+                    fetch_chat_list(client, handle, shared, worker_tx, None);
+                } else if let Some(cid) = active_chat_id {
+                    // Refresh silently without clearing any prefetched detail so unread gets
+                    // marked seen and active turns resume polling.
+                    fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
+                } else {
                     fetch_chat_list(client, handle, shared, worker_tx, None);
                 }
             }
@@ -1890,13 +2088,25 @@ fn dispatch_command(
         }
         AppCommand::SaveLocation(req) => match block_on_immediate(client.set_location(&req)) {
             Ok(resp) => {
-                {
+                let (session_gen, active_route) = {
                     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                     s.today = Some(resp.date.clone());
-                }
+                    (s.session_gen, s.last_route.unwrap_or(AppRoute::Morning))
+                };
                 handle.update_if(move |s, _| {
                     s.apply_location_saved(resp);
                     true
+                });
+                if matches!(
+                    active_route,
+                    AppRoute::Morning | AppRoute::Evening | AppRoute::Schedule
+                ) {
+                    fetch_route_data(client, handle, shared, worker_tx, active_route);
+                }
+                let _ = worker_tx.send(WorkerMsg::PrefetchSiblingRoutes {
+                    session_gen,
+                    step: 0,
+                    force: true,
                 });
                 refresh_widgets_via_sync();
             }
@@ -1930,9 +2140,19 @@ fn dispatch_command(
         }
         AppCommand::SaveLanguage(locale) => match block_on_immediate(client.set_language(locale)) {
             Ok(saved) => {
+                let (session_gen, active_route) = {
+                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (s.session_gen, s.last_route.unwrap_or(AppRoute::Morning))
+                };
                 handle.update_if(move |s, _| {
                     s.apply_language_saved(saved.language);
                     true
+                });
+                fetch_route_data(client, handle, shared, worker_tx, active_route);
+                let _ = worker_tx.send(WorkerMsg::PrefetchSiblingRoutes {
+                    session_gen,
+                    step: 0,
+                    force: true,
                 });
                 refresh_widgets_via_sync();
             }

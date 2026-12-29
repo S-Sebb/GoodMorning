@@ -116,6 +116,10 @@ struct WebHost {
     bootstrap_loaded: bool,
     startup_bootstrap_started: bool,
     chats_loaded: bool,
+    release_loaded: bool,
+    prefetch_started_gen: u64,
+    loaded_edition_gm: Option<String>,
+    loaded_edition_gn: Option<String>,
     quick_chat_was_open: bool,
     section_picker_was_open: bool,
     last_confirm_leave: bool,
@@ -176,6 +180,10 @@ impl Default for WebHost {
             bootstrap_loaded: false,
             startup_bootstrap_started: false,
             chats_loaded: false,
+            release_loaded: false,
+            prefetch_started_gen: 0,
+            loaded_edition_gm: None,
+            loaded_edition_gn: None,
             quick_chat_was_open: false,
             section_picker_was_open: false,
             last_confirm_leave: false,
@@ -350,6 +358,9 @@ fn invalidate_web_session() {
         h.session_gen = h.session_gen.wrapping_add(1);
         h.bootstrap_loaded = false;
         h.chats_loaded = false;
+        h.release_loaded = false;
+        h.loaded_edition_gm = None;
+        h.loaded_edition_gn = None;
         h.in_flight_edition_gm = None;
         h.in_flight_edition_gn = None;
         h.location_debounce_timer = None;
@@ -488,10 +499,7 @@ fn edition_needs_fetch(
         EditionKind::Gm => &state.morning,
         EditionKind::Gn => &state.evening,
     };
-    if matches!(
-        view.source,
-        BriefingSource::WaitingRoom { .. } | BriefingSource::Error { .. }
-    ) {
+    if matches!(view.source, BriefingSource::Error { .. }) {
         return true;
     }
     if matches!(view.source, BriefingSource::LivePreview(_))
@@ -502,10 +510,17 @@ fn edition_needs_fetch(
     let expected = target_date
         .filter(|d| !d.is_empty())
         .or_else(|| state.bootstrap.as_ref().and_then(|b| b.today.as_deref()));
-    match expected {
-        Some(exp) => view.date() != exp,
-        None => true,
+    if let Some(exp) = expected {
+        let already_loaded = with_host(|h| match kind {
+            EditionKind::Gm => h.loaded_edition_gm.as_deref() == Some(exp),
+            EditionKind::Gn => h.loaded_edition_gn.as_deref() == Some(exp),
+        });
+        if already_loaded {
+            return false;
+        }
+        return view.date() != exp;
     }
+    matches!(view.source, BriefingSource::WaitingRoom { .. })
 }
 
 /// Called on browser `popstate` / `hashchange` via `App::on_url_change`.
@@ -575,10 +590,39 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
                 cancel_chat_polling();
                 state.chat.select_chat(&cid);
                 spawn_fetch_chat_detail(cid, state.chat.history_limit);
-            } else {
+            } else if !with_host(|h| h.chats_loaded) {
                 cancel_chat_polling();
-                if !with_host(|h| h.chats_loaded) {
-                    spawn_fetch_chats(None);
+                spawn_fetch_chats(state.chat.active_chat_id.clone());
+            } else {
+                let target = state
+                    .chat
+                    .active_chat_id
+                    .clone()
+                    .or_else(|| state.chat.list.chats.first().map(|c| c.id.clone()));
+                if let Some(cid) = target {
+                    if state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
+                        state.chat.select_chat(&cid);
+                    }
+                    if state.chat.detail.as_ref().map(|d| d.chat.as_str()) == Some(cid.as_str()) {
+                        if state.chat.detail.as_ref().is_some_and(|d| d.unread) {
+                            spawn_mark_chat_seen(cid.clone());
+                        }
+                        if state
+                            .chat
+                            .detail
+                            .as_ref()
+                            .is_some_and(|d| d.state != gm_core::chat::ChatRunState::Idle)
+                        {
+                            spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                        } else {
+                            cancel_chat_polling();
+                        }
+                    } else {
+                        cancel_chat_polling();
+                        spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                    }
+                } else {
+                    cancel_chat_polling();
                 }
             }
         }
@@ -1216,22 +1260,66 @@ fn execute_command_inner(
                     if !skip_nav_edition_fetch && edition_needs_fetch(state, EditionKind::Gm, None)
                     {
                         spawn_fetch_edition(None, EditionKind::Gm, state);
+                    } else if with_host(|h| h.preview_slot(EditionKind::Gm).job.is_none())
+                        && let Some(job) = state.morning.active_job()
+                        && matches!(
+                            job.state.as_str(),
+                            "starting" | "running" | "preflight" | "waiting"
+                        )
+                        && let Some(job_id) = job.id.clone()
+                    {
+                        let date = state.morning.date().to_string();
+                        start_preview_polling(job_id, EditionKind::Gm, date, -1);
                     }
                 }
                 AppRoute::Evening => {
                     if !skip_nav_edition_fetch && edition_needs_fetch(state, EditionKind::Gn, None)
                     {
                         spawn_fetch_edition(None, EditionKind::Gn, state);
+                    } else if with_host(|h| h.preview_slot(EditionKind::Gn).job.is_none())
+                        && let Some(job) = state.evening.active_job()
+                        && matches!(
+                            job.state.as_str(),
+                            "starting" | "running" | "preflight" | "waiting"
+                        )
+                        && let Some(job_id) = job.id.clone()
+                    {
+                        let date = state.evening.date().to_string();
+                        start_preview_polling(job_id, EditionKind::Gn, date, -1);
                     }
                 }
                 AppRoute::Chat => {
                     if !with_host(|h| h.chats_loaded) {
                         spawn_fetch_chats(state.chat.active_chat_id.clone());
-                    } else if let Some(cid) = state.chat.active_chat_id.clone()
-                        && state.chat.detail.as_ref().map(|d| d.chat.as_str()) != Some(cid.as_str())
-                    {
-                        cancel_chat_polling();
-                        spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                    } else {
+                        let target = state
+                            .chat
+                            .active_chat_id
+                            .clone()
+                            .or_else(|| state.chat.list.chats.first().map(|c| c.id.clone()));
+                        if let Some(cid) = target {
+                            if state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
+                                state.chat.select_chat(&cid);
+                            }
+                            if state.chat.detail.as_ref().map(|d| d.chat.as_str())
+                                == Some(cid.as_str())
+                            {
+                                if state.chat.detail.as_ref().is_some_and(|d| d.unread) {
+                                    spawn_mark_chat_seen(cid.clone());
+                                }
+                                if state
+                                    .chat
+                                    .detail
+                                    .as_ref()
+                                    .is_some_and(|d| d.state != gm_core::chat::ChatRunState::Idle)
+                                {
+                                    spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                                }
+                            } else {
+                                cancel_chat_polling();
+                                spawn_fetch_chat_detail(cid, state.chat.history_limit);
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -2181,6 +2269,20 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
                     }
                     if !state.is_offline_route() && !state.is_unauthorized() {
                         start_activity_polling(state.activity.total_active() > 0);
+                        if state.bootstrap.as_ref().is_some_and(|b| b.initialized) {
+                            let today_opt = state
+                                .bootstrap
+                                .as_ref()
+                                .and_then(|b| b.today.clone())
+                                .filter(|d| !d.trim().is_empty());
+                            let sched_mode = state.schedule.requested_mode();
+                            spawn_prefetch_all_routes(
+                                session_gen,
+                                state.route,
+                                today_opt,
+                                sched_mode,
+                            );
+                        }
                     }
                     spawn_sync_custom_avatar_images(state);
                     if hosted_push_capable {
@@ -2294,6 +2396,262 @@ fn load_route_data_after_bootstrap(state: &mut GoodMorningAppState, live_loc: &P
     }
 }
 
+fn spawn_prefetch_all_routes(
+    session_gen: u64,
+    active_route: AppRoute,
+    today_opt: Option<String>,
+    sched_mode: gm_core::schedule::ScheduleMode,
+) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    let should_start = with_host(|h| {
+        if h.session_gen != session_gen || h.prefetch_started_gen == session_gen {
+            return false;
+        }
+        h.prefetch_started_gen = session_gen;
+        true
+    });
+    if !should_start {
+        return;
+    }
+    let client = build_client();
+    let (
+        init_gm_seq,
+        init_gn_seq,
+        init_sched_seq,
+        init_chat_seq,
+        init_chat_sel_gen,
+        init_chat_detail_seq,
+        init_letters_seq,
+        init_about_seq,
+    ) = with_host(|h| {
+        (
+            h.edition_seq_gm,
+            h.edition_seq_gn,
+            h.schedule_seq,
+            h.chat_list_seq,
+            h.chat_selection_gen,
+            h.chat_detail_seq,
+            h.letters_seq,
+            h.about_me_seq,
+        )
+    });
+    spawn_local(async move {
+        // 1. Morning & Evening today editions (skip active route; no background preview polls).
+        if let Some(today) = today_opt.as_deref() {
+            for (kind, init_seq) in [
+                (EditionKind::Gm, init_gm_seq),
+                (EditionKind::Gn, init_gn_seq),
+            ] {
+                if (kind == EditionKind::Gm && active_route == AppRoute::Morning)
+                    || (kind == EditionKind::Gn && active_route == AppRoute::Evening)
+                {
+                    continue;
+                }
+                let skip = with_host(|h| {
+                    if h.session_gen != session_gen {
+                        return true;
+                    }
+                    match kind {
+                        EditionKind::Gm => {
+                            h.loaded_edition_gm.is_some()
+                                || h.in_flight_edition_gm.is_some()
+                                || h.edition_seq_gm != init_seq
+                        }
+                        EditionKind::Gn => {
+                            h.loaded_edition_gn.is_some()
+                                || h.in_flight_edition_gn.is_some()
+                                || h.edition_seq_gn != init_seq
+                        }
+                    }
+                });
+                if !skip
+                    && let Ok(resp) = client.edition(today, kind).await
+                {
+                    let resp_date = resp.date.clone();
+                    handle.update_if(move |state, _tx| {
+                        let apply = with_host(|h| {
+                            if h.session_gen != session_gen {
+                                return false;
+                            }
+                            match kind {
+                                EditionKind::Gm => {
+                                    if h.loaded_edition_gm.is_some()
+                                        || h.in_flight_edition_gm.is_some()
+                                        || h.edition_seq_gm != init_seq
+                                    {
+                                        return false;
+                                    }
+                                    h.loaded_edition_gm = Some(resp_date.clone());
+                                    true
+                                }
+                                EditionKind::Gn => {
+                                    if h.loaded_edition_gn.is_some()
+                                        || h.in_flight_edition_gn.is_some()
+                                        || h.edition_seq_gn != init_seq
+                                    {
+                                        return false;
+                                    }
+                                    h.loaded_edition_gn = Some(resp_date.clone());
+                                    true
+                                }
+                            }
+                        });
+                        if !apply {
+                            return false;
+                        }
+                        state.apply_edition(resp);
+                        sync_briefing_media(state, kind);
+                        true
+                    });
+                }
+            }
+        }
+
+        // 2. Default Schedule (week or day offset 0), skipped if Schedule is the active route.
+        if active_route != AppRoute::Schedule
+            && with_host(|h| h.session_gen == session_gen && h.schedule_seq == init_sched_seq)
+        {
+            let sched_res = match sched_mode {
+                gm_core::schedule::ScheduleMode::Week => client.schedule_week(0).await,
+                gm_core::schedule::ScheduleMode::Day => client.schedule_day(0).await,
+            };
+            if let Ok(resp) = sched_res {
+                handle.update_if(move |state, _tx| {
+                    if with_host(|h| h.session_gen != session_gen || h.schedule_seq != init_sched_seq)
+                        || state.schedule.schedule.is_some()
+                    {
+                        return false;
+                    }
+                    state.apply_schedule(resp);
+                    true
+                });
+            }
+        }
+
+        // 3. Conversations list + read-only detail prefetch (NEVER mark chats seen or start polling).
+        if active_route != AppRoute::Chat
+            && with_host(|h| {
+                h.session_gen == session_gen && !h.chats_loaded && h.chat_list_seq == init_chat_seq
+            })
+            && let Ok(list) = client.list_chats().await
+        {
+            let first_id = list.chats.first().map(|c| c.id.clone());
+            let target_slot: std::sync::Arc<std::sync::Mutex<Option<String>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(None));
+            let target_slot_cb = std::sync::Arc::clone(&target_slot);
+            handle.update_if(move |state, _tx| {
+                let ok = with_host(|h| {
+                    if h.session_gen != session_gen || h.chats_loaded || h.chat_list_seq != init_chat_seq
+                    {
+                        return false;
+                    }
+                    h.chats_loaded = true;
+                    true
+                });
+                if !ok {
+                    return false;
+                }
+                state.apply_chat_list(list);
+                *target_slot_cb
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) =
+                    state.chat.active_chat_id.clone().or(first_id);
+                true
+            });
+            let target_chat_id = target_slot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(cid) = target_chat_id
+                && with_host(|h| {
+                    h.session_gen == session_gen
+                        && h.chat_selection_gen == init_chat_sel_gen
+                        && h.chat_detail_seq == init_chat_detail_seq
+                })
+                && let Ok(detail) = client.get_chat(&cid, Some(100)).await
+            {
+                handle.update_if(move |state, _tx| {
+                    if with_host(|h| {
+                        h.session_gen != session_gen
+                            || h.chat_selection_gen != init_chat_sel_gen
+                            || h.chat_detail_seq != init_chat_detail_seq
+                    }) || state.chat.detail.is_some()
+                    {
+                        return false;
+                    }
+                    if state.chat.active_chat_id.is_some()
+                        && state.chat.active_chat_id.as_deref() != Some(cid.as_str())
+                    {
+                        return false;
+                    }
+                    if state.chat.active_chat_id.is_none() {
+                        state.chat.select_chat(&cid);
+                    }
+                    let applied = state.chat.set_detail(detail);
+                    if applied {
+                        sync_chat_thumbnails(state);
+                    }
+                    applied
+                });
+            }
+        }
+
+        // 4. Letters (default week), skipped if Letters is the active route.
+        if active_route != AppRoute::Letters
+            && with_host(|h| h.session_gen == session_gen && h.letters_seq == init_letters_seq)
+            && let Ok(resp) = client.letters(None).await
+        {
+            handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen || h.letters_seq != init_letters_seq)
+                    || state.letters.data.is_some()
+                {
+                    return false;
+                }
+                state.apply_letters(resp);
+                true
+            });
+        }
+
+        // 5. About me, skipped if AboutMe is the active route.
+        if active_route != AppRoute::AboutMe
+            && with_host(|h| h.session_gen == session_gen && h.about_me_seq == init_about_seq)
+            && let Ok(resp) = client.about_me().await
+        {
+            handle.update_if(move |state, _tx| {
+                if with_host(|h| h.session_gen != session_gen || h.about_me_seq != init_about_seq)
+                    || state.about_me.data.is_some()
+                {
+                    return false;
+                }
+                state.apply_about_me(resp);
+                true
+            });
+        }
+
+        // 6. Release status (What's new badge / patch notes).
+        if with_host(|h| h.session_gen == session_gen && !h.release_loaded)
+            && let Ok(resp) = client.release_info().await
+        {
+            handle.update_if(move |state, _tx| {
+                let ok = with_host(|h| {
+                    if h.session_gen != session_gen || h.release_loaded {
+                        return false;
+                    }
+                    h.release_loaded = true;
+                    true
+                });
+                if !ok {
+                    return false;
+                }
+                state.apply_release_info(resp);
+                true
+            });
+        }
+    });
+}
+
 fn resolve_edition_date(date: Option<String>, state: &GoodMorningAppState) -> Option<String> {
     date.filter(|d| !d.trim().is_empty()).or_else(|| {
         state
@@ -2375,6 +2733,10 @@ fn spawn_fetch_edition(date: Option<String>, kind: EditionKind, state: &mut Good
                         return false;
                     }
                     state.apply_edition(resp);
+                    with_host(|h| match kind {
+                        EditionKind::Gm => h.loaded_edition_gm = Some(resp_date.clone()),
+                        EditionKind::Gn => h.loaded_edition_gn = Some(resp_date.clone()),
+                    });
                     sync_briefing_media(state, kind);
                     if let Some(job_id) = active_job_id {
                         cancel_queue_polling_for(kind);
@@ -4416,7 +4778,47 @@ fn spawn_save_location(req: gm_core::secondary::LocationSaveRequest) {
                     if with_host(|h| h.session_gen != session_gen) {
                         return false;
                     }
+                    let prev_today = state.bootstrap.as_ref().and_then(|b| b.today.clone());
+                    let new_today = resp.date.clone();
                     state.apply_location_saved(resp);
+                    with_host(|h| {
+                        h.loaded_edition_gm = None;
+                        h.loaded_edition_gn = None;
+                        h.prefetch_started_gen = 0;
+                    });
+                    if state.route != AppRoute::Schedule {
+                        state.schedule.schedule = None;
+                    }
+                    match state.route {
+                        AppRoute::Morning => {
+                            let cur = state.morning.date().trim().to_string();
+                            let target_date = (!cur.is_empty()
+                                && prev_today.as_deref() != Some(cur.as_str()))
+                            .then_some(cur);
+                            spawn_fetch_edition(target_date, EditionKind::Gm, state);
+                        }
+                        AppRoute::Evening => {
+                            let cur = state.evening.date().trim().to_string();
+                            let target_date = (!cur.is_empty()
+                                && prev_today.as_deref() != Some(cur.as_str()))
+                            .then_some(cur);
+                            spawn_fetch_edition(target_date, EditionKind::Gn, state);
+                        }
+                        AppRoute::Schedule => {
+                            let mode = state.schedule.requested_mode();
+                            let offset = state.schedule.schedule.as_ref().map_or(0, |s| s.offset);
+                            spawn_fetch_schedule(mode, offset, state);
+                        }
+                        _ => {}
+                    }
+                    if !state.is_offline_route() && !state.is_unauthorized() {
+                        spawn_prefetch_all_routes(
+                            session_gen,
+                            state.route,
+                            Some(new_today).filter(|d| !d.trim().is_empty()),
+                            state.schedule.requested_mode(),
+                        );
+                    }
                     true
                 });
             }
@@ -4480,6 +4882,21 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
                         return false;
                     }
                     state.apply_language_saved(saved.language);
+                    with_host(|h| {
+                        h.loaded_edition_gm = None;
+                        h.loaded_edition_gn = None;
+                        h.release_loaded = false;
+                        h.prefetch_started_gen = 0;
+                    });
+                    if state.route != AppRoute::Schedule {
+                        state.schedule.schedule = None;
+                    }
+                    if state.route != AppRoute::Letters {
+                        state.letters.data = None;
+                    }
+                    if state.route != AppRoute::AboutMe {
+                        state.about_me.data = None;
+                    }
                     ensure_active_style_fonts(state);
                     // Refresh current route content in the newly selected language while
                     // preserving any currently viewed dated archive edition!
@@ -4502,6 +4919,19 @@ fn spawn_save_language(locale: gm_core::appearance::Locale) {
                         }
                         AppRoute::AboutMe => spawn_fetch_about_me(),
                         _ => {}
+                    }
+                    if !state.is_offline_route() && !state.is_unauthorized() {
+                        let today_opt = state
+                            .bootstrap
+                            .as_ref()
+                            .and_then(|b| b.today.clone())
+                            .filter(|d| !d.trim().is_empty());
+                        spawn_prefetch_all_routes(
+                            session_gen,
+                            state.route,
+                            today_opt,
+                            state.schedule.requested_mode(),
+                        );
                     }
                     true
                 });
@@ -4533,6 +4963,7 @@ fn spawn_fetch_release_info() {
                     if with_host(|h| h.session_gen != session_gen) {
                         return false;
                     }
+                    with_host(|h| h.release_loaded = true);
                     state.apply_release_info(resp);
                     true
                 });

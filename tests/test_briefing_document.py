@@ -1306,6 +1306,18 @@ class DocumentTests(unittest.TestCase):
         doc["opening"] = "x" * 351
         with self.assertRaises(ValueError):
             native.parse(json.dumps(doc))
+        # Warm, richer single-line openings up to 280 EN / 140 ZH pass native.hello().
+        warm_en = (
+            "Morning, Seb! Cool air outside and no saved appointments today — "
+            "grab a warm jacket if you head out and take it easy on outdoor runs."
+        )
+        warm_zh = "早呀，Seb！今天没有排满的约定，不过外面凉又有点雾霾，出门记得添件外套、戴好口罩哦。"
+        native.hello(warm_en, "en")
+        native.hello(warm_zh, "zh-CN")
+        with self.assertRaises(ValueError):
+            native.hello("x" * 281, "en")
+        with self.assertRaises(ValueError):
+            native.hello("字" * 141, "zh-CN")
         with self.assertRaises(ValueError):
             native.parse(" " * 150001)
         doc = document()

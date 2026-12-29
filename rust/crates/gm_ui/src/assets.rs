@@ -1536,7 +1536,7 @@ impl AssetRegistry {
                 SceneArt::MorningCloudsContinuationWebp => {
                     self.cache.load(bundled::WEBP_MORNING_CLOUDS_CONT)
                 }
-                SceneArt::FirstLightSvg => self.cache.svg(bundled::SVG_FIRST_LIGHT, 640.0, 2.0),
+                SceneArt::FirstLightSvg => self.cache.svg(bundled::SVG_FIRST_LIGHT, 800.0, 2.0),
                 SceneArt::StarrySkySvg => self.cache.svg(bundled::SVG_STARRY_SKY, 640.0, 2.0),
                 SceneArt::CityLightsSvg => self.cache.svg(bundled::SVG_CITY_LIGHTS, 640.0, 2.0),
                 SceneArt::GrassBlockDaySvg => {
@@ -1566,7 +1566,7 @@ impl AssetRegistry {
                 SceneArt::MorningCloudsContinuationWebp => {
                     (&self.morning_clouds_continuation, 480.0)
                 }
-                SceneArt::FirstLightSvg => (&self.scene_first_light, 640.0),
+                SceneArt::FirstLightSvg => (&self.scene_first_light, 800.0),
                 SceneArt::StarrySkySvg => (&self.scene_starry, 640.0),
                 SceneArt::CityLightsSvg => (&self.scene_city_lights, 640.0),
                 SceneArt::GrassBlockDaySvg => (&self.scene_grass_block_day, 480.0),

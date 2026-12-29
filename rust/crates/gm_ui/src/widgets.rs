@@ -2950,6 +2950,7 @@ pub struct SceneBackdrop<'a> {
     pub theme: &'a Theme,
     pub assets: Option<&'a AssetRegistry>,
     pub briefing_sky: bool,
+    pub viewport: (f32, f32),
 }
 
 impl<'a> SceneBackdrop<'a> {
@@ -2958,6 +2959,7 @@ impl<'a> SceneBackdrop<'a> {
             theme,
             assets,
             briefing_sky: true,
+            viewport: (1440.0, 900.0),
         }
     }
 
@@ -2968,8 +2970,30 @@ impl<'a> SceneBackdrop<'a> {
         self
     }
 
+    /// Provides the current viewport `(width, height)` in logical points so scenic artwork keeps
+    /// its true aspect ratio and seamless bottom/top gradient dissolves on every screen size.
+    pub fn viewport(mut self, viewport: (f32, f32)) -> Self {
+        self.viewport = viewport;
+        self
+    }
+
     pub fn build(self) -> El {
         let t = self.theme;
+        let vw = if self.viewport.0.is_finite() && self.viewport.0 > 0.0 {
+            self.viewport.0
+        } else {
+            1440.0
+        };
+        let vh = if self.viewport.1.is_finite() && self.viewport.1 > 0.0 {
+            self.viewport.1
+        } else {
+            900.0
+        };
+        let h_anchor = if vw < 700.0 {
+            rune::Align::End
+        } else {
+            rune::Align::Center
+        };
         let mut layer = el()
             .key("gm-scene-backdrop")
             .instant_changes()
@@ -2990,26 +3014,28 @@ impl<'a> SceneBackdrop<'a> {
                         .gradient(rgb_hex(0xCFE4F3).alpha(0.62), rgb_hex(0xCFE4F3).alpha(0.0)),
                 );
                 if let Some(reg) = self.assets {
-                    // Paint the upper Morning Sky cloud artwork directly (avoiding an isolated
-                    // full-viewport opacity layer allocation in CpuPainter) and dissolve its lower
-                    // 260pt smoothly into `t.canvas` with a real linear gradient scrim.
+                    // Preserve `morning-clouds.webp`'s natural 1600x1000 aspect ratio (0.625)
+                    // and dissolve its lower 260pt seamlessly into `t.canvas`.
+                    let clouds_h = (vw * 0.625).clamp(520.0, 1100.0);
+                    let fade_h = 260.0_f32.min(clouds_h * 0.55);
                     layer = layer
                         .child(
                             el().key("scene-clouds-top")
                                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                                 .w_full()
-                                .h(480.0)
+                                .h(clouds_h)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::MorningCloudsWebp).pixels(),
                                     SurfaceFit::Fill,
                                 )
+                                .surface_anchor(h_anchor, rune::Align::Start)
                                 .image_filter(ImageFilter::Linear),
                         )
                         .child(
                             el().key("scene-clouds-fade")
-                                .pin(Some(0.0), Some(220.0), Some(0.0), None)
+                                .pin(Some(0.0), Some(clouds_h - fade_h), Some(0.0), None)
                                 .w_full()
-                                .h(262.0)
+                                .h(fade_h + 4.0)
                                 .gradient(t.canvas.alpha(0.0), t.canvas),
                         );
                 }
@@ -3052,27 +3078,39 @@ impl<'a> SceneBackdrop<'a> {
                 );
             }
             SceneKind::FirstLight => {
+                // Use real linear gradients instead of `.mask_fade_y` so WebGL2 and CpuPainter
+                // both dissolve seamlessly with zero horizontal cut. Preserve `first-light.svg`'s
+                // natural 1600x1800 aspect ratio (1.125) anchored at the top.
                 layer = layer.child(
                     el().key("scene-first-light-glow")
                         .pin(Some(0.0), Some(0.0), Some(0.0), None)
                         .w_full()
                         .h(320.0)
-                        .fill(rgba_hex(0xF6D3A2, 0x4C))
-                        .mask_fade_y(0.0, 220.0),
+                        .gradient(rgba_hex(0xF6D3A2, 0x42), rgba_hex(0xF6D3A2, 0x00)),
                 );
                 if let Some(reg) = self.assets {
-                    layer = layer.child(
-                        el().key("scene-first-light-svg")
-                            .pin(Some(0.0), Some(0.0), Some(0.0), None)
-                            .w_full()
-                            .h(480.0)
-                            .mask_fade_y(0.0, 140.0)
-                            .pixels_fit(
-                                reg.scene_art(SceneArt::FirstLightSvg).pixels(),
-                                SurfaceFit::Fill,
-                            )
-                            .image_filter(ImageFilter::Linear),
-                    );
+                    let art_h = (vw * 1.125).clamp(760.0, 1800.0);
+                    let fade_h = 320.0_f32.min(art_h * 0.4);
+                    layer = layer
+                        .child(
+                            el().key("scene-first-light-svg")
+                                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                                .w_full()
+                                .h(art_h)
+                                .pixels_fit(
+                                    reg.scene_art(SceneArt::FirstLightSvg).pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .surface_anchor(h_anchor, rune::Align::Start)
+                                .image_filter(ImageFilter::Linear),
+                        )
+                        .child(
+                            el().key("scene-first-light-fade")
+                                .pin(Some(0.0), Some(art_h - fade_h), Some(0.0), None)
+                                .w_full()
+                                .h(fade_h + 4.0)
+                                .gradient(t.canvas.alpha(0.0), t.canvas),
+                        );
                 }
             }
             SceneKind::WarmDay => {
@@ -3107,16 +3145,17 @@ impl<'a> SceneBackdrop<'a> {
                         .pin(Some(0.0), Some(0.0), Some(0.0), None)
                         .w_full()
                         .h(260.0)
-                        .fill(rgba_hex(0xDCE7D8, 0x55))
-                        .mask_fade_y(0.0, 180.0),
+                        .gradient(rgba_hex(0xDCE7D8, 0x55), rgba_hex(0xDCE7D8, 0x00)),
                 );
             }
             SceneKind::GrassBlockDay => {
                 if let Some(reg) = self.assets {
+                    let grass_h = (vw * 0.9375).clamp(520.0, vh.max(600.0) * 1.15);
+                    let stone_top = (grass_h * 0.45).max(220.0);
                     layer = layer
                         .child(
                             el().key("scene-grass-stone-day")
-                                .pin(Some(0.0), Some(240.0), Some(0.0), Some(0.0))
+                                .pin(Some(0.0), Some(stone_top), Some(0.0), Some(0.0))
                                 .pixels_tile(
                                     reg.scene_art(SceneArt::GrassBlockStoneDaySvg).pixels(),
                                     [128.0, 128.0],
@@ -3127,21 +3166,24 @@ impl<'a> SceneBackdrop<'a> {
                             el().key("scene-grass-top-day")
                                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                                 .w_full()
-                                .h(520.0)
+                                .h(grass_h)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::GrassBlockDaySvg).pixels(),
                                     SurfaceFit::Fill,
                                 )
+                                .surface_anchor(h_anchor, rune::Align::Start)
                                 .image_filter(ImageFilter::Nearest),
                         );
                 }
             }
             SceneKind::GrassBlockNight => {
                 if let Some(reg) = self.assets {
+                    let grass_h = (vw * 0.9375).clamp(520.0, vh.max(600.0) * 1.15);
+                    let stone_top = (grass_h * 0.45).max(220.0);
                     layer = layer
                         .child(
                             el().key("scene-grass-stone-night")
-                                .pin(Some(0.0), Some(240.0), Some(0.0), Some(0.0))
+                                .pin(Some(0.0), Some(stone_top), Some(0.0), Some(0.0))
                                 .pixels_tile(
                                     reg.scene_art(SceneArt::GrassBlockStoneNightSvg).pixels(),
                                     [128.0, 128.0],
@@ -3152,11 +3194,12 @@ impl<'a> SceneBackdrop<'a> {
                             el().key("scene-grass-top-night")
                                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                                 .w_full()
-                                .h(520.0)
+                                .h(grass_h)
                                 .pixels_fit(
                                     reg.scene_art(SceneArt::GrassBlockNightSvg).pixels(),
                                     SurfaceFit::Fill,
                                 )
+                                .surface_anchor(h_anchor, rune::Align::Start)
                                 .image_filter(ImageFilter::Nearest),
                         );
                 }
@@ -3221,6 +3264,7 @@ impl<'a> SceneBackdrop<'a> {
                                 reg.scene_art(SceneArt::StarrySkySvg).pixels(),
                                 SurfaceFit::Fill,
                             )
+                            .surface_anchor(rune::Align::Center, rune::Align::Start)
                             .image_filter(ImageFilter::Linear),
                     );
                 }
@@ -3231,21 +3275,33 @@ impl<'a> SceneBackdrop<'a> {
                         .pin(Some(0.0), None, Some(0.0), Some(0.0))
                         .w_full()
                         .h(260.0)
-                        .fill(rgba_hex(0xF2C27B, 0x16))
-                        .mask_fade_y(160.0, 0.0),
+                        .gradient(rgba_hex(0xF2C27B, 0x00), rgba_hex(0xF2C27B, 0x16)),
                 );
                 if let Some(reg) = self.assets {
-                    layer = layer.child(
-                        el().key("scene-city-lights-svg")
-                            .pin(Some(0.0), None, Some(0.0), Some(0.0))
-                            .w_full()
-                            .h(340.0)
-                            .pixels_fit(
-                                reg.scene_art(SceneArt::CityLightsSvg).pixels(),
-                                SurfaceFit::Fill,
-                            )
-                            .image_filter(ImageFilter::Linear),
-                    );
+                    // Preserve `city-lights.svg`'s 1600x1000 aspect ratio anchored at the bottom
+                    // with a soft upper fade scrim into `t.canvas`.
+                    let city_h = (vw * 0.625).clamp(320.0, 960.0);
+                    let fade_h = 140.0_f32.min(city_h * 0.45);
+                    layer = layer
+                        .child(
+                            el().key("scene-city-lights-svg")
+                                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                                .w_full()
+                                .h(city_h)
+                                .pixels_fit(
+                                    reg.scene_art(SceneArt::CityLightsSvg).pixels(),
+                                    SurfaceFit::Fill,
+                                )
+                                .surface_anchor(rune::Align::Center, rune::Align::End)
+                                .image_filter(ImageFilter::Linear),
+                        )
+                        .child(
+                            el().key("scene-city-lights-fade")
+                                .pin(Some(0.0), None, Some(0.0), Some(city_h - fade_h))
+                                .w_full()
+                                .h(fade_h + 4.0)
+                                .gradient(t.canvas, t.canvas.alpha(0.0)),
+                        );
                 }
             }
             SceneKind::MidnightViolet => {

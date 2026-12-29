@@ -3,6 +3,7 @@
 import html
 import inspect
 import json
+import time
 
 from goodmorning.briefings.briefing_job import context_path
 from goodmorning.briefings.briefing_stream import bounded_json
@@ -37,9 +38,21 @@ def snapshot(app, kind, identifier):
             **({"date": item["date"]} if kind == "job" else {}),
         }
 
-    if item["state"] in ("complete", "superseded"):
+    if item["state"] in ("complete", "superseded", "stopped"):
         return summary("idle")
+    if kind == "job":
+        valid_dates = app.dates() if callable(getattr(app, "dates", None)) else None
+        if valid_dates is not None and item.get("date") not in valid_dates:
+            return summary("idle")
     if kind == "job" and not item.get("session"):
+        today = app.today() if callable(getattr(app, "today", None)) else None
+        if today is not None and item.get("date") != today:
+            created = item.get("created")
+            if (
+                not isinstance(created, (int, float))
+                or time.time() - float(created) > 14_400
+            ):
+                return summary("idle")
         path = context_path(app.runtime, identifier)
         context = bounded_json(path, 300_000) if path.exists() else {}
         state = (

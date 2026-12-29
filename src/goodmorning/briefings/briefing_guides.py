@@ -31,9 +31,8 @@ TEXT = {
         ),
         "init": "Submit {} now; do not send greeting, opening, plan or lang. You write the greeting and opening at finish, after every section is verified.",
         "memory_finish": (
-            " `memory` is the note you keep about the user. It never goes in the headline. The one exception to the hello's "
-            '"adds no other facts" rule: it may lightly mention '
-            "one item from it only when the note dates it today or tomorrow (today is DATE), saying which; otherwise "
+            " `memory` is the note you keep about the user. It never goes in the headline. In `opening`, you may lightly "
+            "mention one item from it only when the note dates it today or tomorrow (today is DATE), saying which; otherwise "
             "leave it out. Never recite it or add feelings it does not state."
         ),
         "memory_letter": (
@@ -228,16 +227,18 @@ TEXT = {
             "appointment or a deadline due tomorrow, then a weather warning or extreme tomorrow (storm, heavy rain or snow, "
             'heat, frost), then what the user finished or reported today; at most two items, joined by a comma (e.g. "Design '
             'review clashes with the planning workshop" or "Lab meeting at 9:00, rain from noon"). With none of these, state '
-            "plainly what tomorrow holds. No greeting, name, feelings or filler in the headline. opening is the one-line "
-            'evening hello above it in the saved tone, at most 80 characters (e.g. "Good evening, Alex."); it repeats nothing '
-            "from the headline and adds no other facts. If `reply_context.user_name` is set, the hello may call the user by "
-            "exactly that name, or by none; it is the only place in the briefing for the name. Never list or preview the "
-            "sections. "
+            'plainly what tomorrow holds in natural wording (e.g. "Open calendar tomorrow, pack the umbrella"). No greeting, name, feelings or filler in the headline. opening is your warm, personal speech bubble above it in '
+            "the saved tone (warm, cheerful, gently cute, and attentive by default when no custom tone is saved), one line "
+            "of 1–2 short natural sentences and at most 280 characters. Greet the user warmly (if `reply_context.user_name` is set, "
+            "you may call them once by exactly that name, or by none — it is the only place in the briefing for the name) and weave in one "
+            "or two genuine grounded details from the published sections — e.g. what they wrapped up today, weather care for "
+            "tomorrow, an upcoming highlight, or a new episode to unwind with (direction only, not a script: "
+            '"Evening, Alex — nice work wrapping up the slides today! Rain is rolling in by noon tomorrow, so maybe tuck an umbrella by the door."). '
+            "Never list or preview the sections, repeat the headline verbatim, or invent facts, moods, or promises. "
             "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
             "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
             'and time, or only its time when the title won\'t fit the headline limit (e.g. "First appointment at 09:30"); with none, '
-            '"No appointments saved". Pair it with a hello that is only a greeting in the saved tone, with the '
-            "name if set. "
+            '"No appointments saved". Pair it with a warm greeting in the saved tone, with the name if set. '
             "After a verified save, reply only with one short delivery line in the saved tone plus the returned "
             "relative url as a Markdown link."
         ),
@@ -247,16 +248,18 @@ TEXT = {
             "things. Choose in this order: a deadline due today or a timed appointment today (earliest first), then a "
             "weather warning or extreme (storm, heavy rain or snow, heat, frost), then whatever else matters most today; at "
             'most two items, joined by a comma (e.g. "Dentist at 10:30, rain from noon"). With none of these, state plainly '
-            'what today holds (e.g. "No appointments saved, dry and mild"). No greeting, name, feelings or filler in the '
-            'headline. opening is the one-line morning hello above it in the saved tone, at most 80 characters (e.g. "Good '
-            'morning, Alex."); it repeats nothing from the headline and adds no other facts. If `reply_context.user_name` '
-            "is set, the hello may call the user by exactly that name, or by none; it is the only place in the briefing for "
-            "the name. "
+            'what today holds in natural wording (e.g. "Open calendar today, watch the unhealthy air"). No greeting, name, feelings or filler in the '
+            "headline. opening is your warm, personal speech bubble above it in the saved tone (warm, cheerful, gently cute, "
+            "and attentive by default when no custom tone is saved), one line of 1–2 short natural sentences and at most 280 characters. "
+            "Greet the user warmly (if `reply_context.user_name` is set, you may call them once by exactly that name, or by none — it is "
+            "the only place in the briefing for the name) and weave in one or two genuine grounded details from the published "
+            "sections — e.g. thoughtful weather care, a gentle nudge for what matters today, or something worth noticing "
+            '(direction only, not a script: "Morning, Alex! Cool air outside and a quiet calendar today — take it easy on outdoor runs and grab a warm jacket if you head out."). '
+            "Never list or preview the sections, repeat the headline verbatim, or invent facts, moods, or promises. "
             "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
             "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
             'and time, or only its time when the title won\'t fit the headline limit (e.g. "First appointment at 09:30"); with none, '
-            '"No appointments saved". Pair it with a hello that is only a greeting in the saved tone, with the '
-            "name if set. "
+            '"No appointments saved". Pair it with a warm greeting in the saved tone, with the name if set. '
             "After a verified save, reply only with one short delivery line in the saved tone plus the returned "
             "relative url as a Markdown link."
         ),
@@ -281,7 +284,7 @@ TEXT = {
             "提交前逐句对照 `writing` 检查。"
         ),
         "init": "现在提交 {}，不要传 greeting、opening、plan 或 lang。问候和开场等所有章节都核实之后，在 finish 时再写。",
-        "memory_finish": " `memory` 是你记下的关于用户的笔记。标题里不要用它。问候语“不添加其他事实”这条只有一个例外：只有笔记里写明日期是今天或明天（今天是 DATE）的事，问候语才可以轻轻带到其中一件，并说清是今天还是明天；其他的都不要提。不要罗列，也不要添加笔记里没有的感受。",
+        "memory_finish": " `memory` 是你记下的关于用户的笔记。标题里不要用它。在 opening 里，只有笔记写明日期是今天或明天（今天是 DATE）的事，才可以像朋友一样轻轻带到其中一件，并说清是今天还是明天；其他的都不要提。不要罗列，也不要添加笔记里没有的感受。",
         "memory_letter": " `memory` 是你记下的关于用户的笔记。结尾的祝福可以像朋友那样轻轻带到其中一件事，但不要提下周的事；开头和这一周的小结仍然只用 `letter` 里的事实，清单为空的那一周，结尾仍然不点名任何事。不要罗列，也不要添加笔记里没有的感受。",
         "memory_tidy": (
             "交付链接之前，先整理你对用户的记忆。`memory.note` 是你的笔记（life：用户的生活、身边的人和兴趣；likes：用户喜欢的方式；"
@@ -383,23 +386,25 @@ TEXT = {
         "finish": (
             '提交 {"greeting":"…","opening":"…"}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写明天最要紧的一两件事。'
             "按这个顺序挑：明天的约定之间有冲突、明天最早的有具体时间的约定或明天到期的期限，其次是明天的天气预警或极端天气（暴风雨、大雨大雪、高温、霜冻），再其次是用户今天完成或报告的事；"
-            "最多两件，用逗号连起来（例如“设计评审和规划研讨会撞时间了”或“9:00 组会，午后有雨”）。都没有时，就直接说明天的情况。"
-            "标题里不要放问候、称呼、感受或客套话。opening 是标题上方的一行晚间问候，用保存的语气，不超过 40 个字（例如“晚上好，小林。"
-            "”）；不重复标题里的内容，也不添加其他事实。若 `reply_context.user_name` 有值，问候里可以原样用这个称呼，也可以不称呼；"
-            "整份简报只有这里可以出现这个称呼。不要罗列或预告章节。"
+            "最多两件，用逗号连起来（例如“设计评审和规划研讨会撞时间了”或“9:00 组会，午后有雨”）。都没有时，就自然地说明天的情况（例如“明天暂无约定，记得带上雨伞”）。"
+            "标题里不要放问候、称呼、感受或客套话。opening 是标题上方你的小气泡，用保存的语气（没有自定义语气时，默认温暖、轻快、带一点可爱和贴心），一行，1–2 句自然的短话，不超过 140 个字。"
+            "先亲切地打招呼（若 `reply_context.user_name` 有值，可以原样称呼一次，也可以不称呼；整份简报只有这里可以出现这个称呼），再自然融入一两个来自已发布章节的真实细节——比如今天完成的小成果、明天的天气叮嘱、或可以放松看的新剧集"
+            "（只是语气方向，不要照抄：“晚上好呀，小林！今天把汇报幻灯片搞定真棒，明天中午起要下雨，睡前顺手把伞放在门边吧。”）。"
+            "不要逐字重复标题，不要罗列或预告章节，也不要编造事实、心情或承诺。"
             "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
-            "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候只写一句保存语气的问候，有称呼时可以带上。"
+            "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候用保存的语气写一句温暖的问候，有称呼时可以带上。"
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
         "finish_gm": (
             '提交 {"greeting":"…","opening":"…"}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写今天最要紧的一两件事。'
             "按这个顺序挑：今天到期的期限或今天有具体时间的约定（时间早的优先），其次是天气预警或极端天气（暴风雨、大雨大雪、高温、霜冻），再其次是今天其他最要紧的事；"
-            "最多两件，用逗号连起来（例如“10:30 看牙，午后有雨”）。都没有时，就直接说今天的情况（例如“今天没有已保存的约定，干爽温和”）。"
-            "标题里不要放问候、称呼、感受或客套话。opening 是标题上方的一行早安问候，用保存的语气，不超过 40 个字（例如“早上好，小林。"
-            "”）；不重复标题里的内容，也不添加其他事实。若 `reply_context.user_name` 有值，问候里可以原样用这个称呼，也可以不称呼；"
-            "整份简报只有这里可以出现这个称呼。"
+            "最多两件，用逗号连起来（例如“10:30 看牙，午后有雨”）。都没有时，就自然地说今天的情况（例如“今天暂无约定，空气较差多留意”）。"
+            "标题里不要放问候、称呼、感受或客套话。opening 是标题上方你的小气泡，用保存的语气（没有自定义语气时，默认温暖、轻快、带一点可爱和贴心），一行，1–2 句自然的短话，不超过 140 个字。"
+            "先亲切地打招呼（若 `reply_context.user_name` 有值，可以原样称呼一次，也可以不称呼；整份简报只有这里可以出现这个称呼），再自然融入一两个来自已发布章节的真实细节——比如贴心的穿衣或防护提醒、今天最值得留意的事、或轻松的小提示"
+            "（只是语气方向，不要照抄：“早呀，小林！今天没有排满的约定，不过外面凉又有点雾霾，出门记得添件外套、戴好口罩哦。”）。"
+            "不要逐字重复标题，不要罗列或预告章节，也不要编造事实、心情或承诺。"
             "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
-            "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候只写一句保存语气的问候，有称呼时可以带上。"
+            "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候用保存的语气写一句温暖的问候，有称呼时可以带上。"
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
     },

@@ -2259,10 +2259,66 @@ class Gateway:
             REQUESTED_AT.reset(clock_token)
             ui.CURRENT.reset(token)
 
+    def prune_waiting(self):
+        """Removes suspended waiting entries that the owning backend now reports idle or missing."""
+        with self.accounts.db() as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?", (WAITING_KEY,)
+            ).fetchone()
+            waiting = json.loads(row[0]) if row else []
+        if not waiting:
+            return
+        for entry in waiting:
+            if not isinstance(entry, dict) or "user" not in entry:
+                with self.accounts.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    cur_row = db.execute(
+                        "SELECT value FROM metadata WHERE key=?", (WAITING_KEY,)
+                    ).fetchone()
+                    cur = json.loads(cur_row[0]) if cur_row else []
+                    kept = [item for item in cur if item != entry]
+                    if kept:
+                        db.execute(
+                            "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (WAITING_KEY, json.dumps(kept, separators=(",", ":"))),
+                        )
+                    else:
+                        db.execute("DELETE FROM metadata WHERE key=?", (WAITING_KEY,))
+                continue
+            if entry.get("host") not in self.hosts:
+                continue
+            key = "chat" if entry.get("chat") else "job"
+            target = entry.get(key)
+            if not isinstance(target, str) or not re.fullmatch("[a-f0-9]{32}", target):
+                remove = True
+            else:
+                try:
+                    status, _, raw = self.proxy(
+                        entry["user"],
+                        entry["host"],
+                        f"/api/activity/{key}/{target}",
+                        "GET",
+                        None,
+                        {},
+                    )
+                    if status == 404:
+                        remove = True
+                    elif status == 200:
+                        remove = json.loads(raw).get("state") == "idle"
+                    else:
+                        remove = False
+                except Exception:  # noqa: BLE001
+                    remove = False
+            if remove:
+                with self.accounts.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self.remember_waiting(db, entry, remove=True)
+
     def pump_queue(self):
         self.reconcile_ticket()
         self.expire_ticket()
         self.check_overdue()
+        self.prune_waiting()
         if self.paused():
             return
         for _ in range(MAX_QUEUE + 1):

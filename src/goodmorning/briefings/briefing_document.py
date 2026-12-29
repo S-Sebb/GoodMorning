@@ -556,7 +556,7 @@ def headline(value, lang, name=None):
         )
 
 
-HELLO_LIMIT = {"en": 80, "zh-CN": 40}
+HELLO_LIMIT = {"en": 280, "zh-CN": 140}
 
 
 def hello(value, lang):

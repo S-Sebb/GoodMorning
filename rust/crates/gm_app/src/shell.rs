@@ -148,6 +148,7 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
         .child(
             SceneBackdrop::new(&theme, assets)
                 .briefing_sky(is_briefing_route)
+                .viewport(viewport)
                 .build(),
         )
         .child(main_shell);
@@ -913,21 +914,40 @@ fn render_whats_new_pill(
 ) -> El {
     let label = tr_or(locale, "What's new", "更新日志");
     let has_unseen = state.patch_notes.release_status.has_unseen;
+    let size = if is_phone { 44.0 } else { 32.0 };
     let icon_color = if has_unseen { theme.accent } else { theme.ink };
-    let mut content = el().child(sparkle_icon(icon_color, theme.is_pixel()));
-    if has_unseen {
-        content = content.child(corner_dot("top-whats-new-dot", theme.accent, theme));
-    }
-    let pill = utility_pill_frame(
+    let content = sparkle_icon(icon_color, theme.is_pixel());
+    let mut pill = utility_pill_frame(
         "top-whats-new-btn",
         label,
         theme,
-        if is_phone { 44.0 } else { 32.0 },
+        size,
         reduced_motion,
         content,
         |s| s.open_patch_notes(),
-    );
-    if is_phone { pill.min_w(44.0) } else { pill }
+    )
+    .px(0.0)
+    .py(0.0)
+    .w(size)
+    .shrink_by(0.0);
+    if has_unseen {
+        if theme.style == StyleKind::Soft {
+            pill = pill.border(1.0, theme.accent.alpha(0.45));
+        }
+        // Pin the refined unread dot onto the outer circular button rim so it never collides with
+        // the centered 15x15 sparkle icon.
+        let (dot_sz, inset) = if is_phone { (8.0, 5.0) } else { (7.0, 1.0) };
+        pill = pill.child(
+            el().key("top-whats-new-dot")
+                .a11y_hidden()
+                .size(dot_sz, dot_sz)
+                .fill(theme.accent)
+                .border(1.5, theme.canvas)
+                .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                .pin(None, Some(inset), Some(inset), None),
+        );
+    }
+    pill
 }
 
 fn nav_item_icon(

@@ -96,6 +96,48 @@ class SnapshotTests(unittest.TestCase):
             target.write_text(json.dumps({"awaiting": False, "cancelled": True}))
             self.assertEqual(snapshot(app, "job", item["id"])["state"], "idle")
 
+    def test_stopped_and_stale_preflight_jobs_report_idle(self):
+        import time
+
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
+            root = Path(directory)
+            (root / "browser-jobs").mkdir()
+            valid_window = [
+                "2026-12-29",
+                "2026-12-28",
+                "2026-12-27",
+                "2026-12-26",
+                "2026-12-25",
+                "2026-12-24",
+                "2026-12-23",
+            ]
+            item = {
+                "id": "b" * 32,
+                "date": "2026-10-28",
+                "kind": "gn",
+                "state": "preflight",
+                "created": time.time(),
+            }
+            target = root / "browser-jobs" / ("b" * 32 + ".context.json")
+            target.write_text(json.dumps({"awaiting": True}))
+            app = SimpleNamespace(
+                runtime=root,
+                job=lambda _: dict(item),
+                dates=lambda: valid_window,
+                today=lambda: "2026-12-29",
+            )
+            # Outside the 7-day window -> idle.
+            self.assertEqual(snapshot(app, "job", item["id"])["state"], "idle")
+            # Yesterday's unanswered preflight older than 4h -> idle.
+            item.update(date="2026-12-28", created=time.time() - 20_000)
+            self.assertEqual(snapshot(app, "job", item["id"])["state"], "idle")
+            # Recent cross-boundary preflight (<= 4h) -> still waiting.
+            item.update(date="2026-12-28", created=time.time() - 300)
+            self.assertEqual(snapshot(app, "job", item["id"])["state"], "waiting")
+            # Stopped preflight -> idle even for today.
+            item.update(date="2026-12-29", state="stopped", created=time.time())
+            self.assertEqual(snapshot(app, "job", item["id"])["state"], "idle")
+
     def test_panel_injects_activity_controls_once(self):
         source = "<html><head></head><body><header>Desk</header></body></html>"
         rendered = panel(
@@ -193,6 +235,39 @@ class GatewayActivityTests(unittest.TestCase):
             self.assertEqual(
                 self.gateway.activity(self.fixture.other), {"activity": []}
             )
+
+    def test_prune_waiting_removes_idle_and_keeps_active_entries(self):
+        stale = {
+            "user": self.fixture.id,
+            "host": "gm.example.test",
+            "job": "a" * 32,
+            "kind": "gn",
+            "date": "2026-10-28",
+        }
+        active = {
+            "user": self.fixture.id,
+            "host": "gm.example.test",
+            "job": "b" * 32,
+            "kind": "gn",
+            "date": "2026-12-29",
+        }
+        with self.fixture.store.db() as db:
+            db.execute("DELETE FROM metadata WHERE key='generation'")
+            self.gateway.remember_waiting(db, stale)
+            self.gateway.remember_waiting(db, active)
+
+        def proxy(user, host, path, method, body, headers):
+            if path.endswith("a" * 32):
+                return 200, {}, b'{"mode":"gn","state":"idle","date":"2026-10-28"}'
+            return 200, {}, b'{"mode":"gn","state":"waiting","date":"2026-12-29"}'
+
+        with patch.object(self.gateway, "proxy", side_effect=proxy):
+            self.gateway.prune_waiting()
+        with self.fixture.store.db() as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key='generation_waiting'"
+            ).fetchone()
+            self.assertEqual(json.loads(row[0]), [active])
             proxy.assert_called_once()
             self.assertEqual(self.gateway.ticket(), self.ticket)
             self.assertNotIn(self.fixture.id.encode(), raw)
@@ -322,3 +397,36 @@ class GatewayActivityTests(unittest.TestCase):
             self.assertEqual(
                 self.gateway.activity(self.fixture.other), {"activity": []}
             )
+
+    def test_prune_waiting_removes_idle_and_keeps_active_entries(self):
+        stale = {
+            "user": self.fixture.id,
+            "host": "gm.example.test",
+            "job": "a" * 32,
+            "kind": "gn",
+            "date": "2026-10-28",
+        }
+        active = {
+            "user": self.fixture.id,
+            "host": "gm.example.test",
+            "job": "b" * 32,
+            "kind": "gn",
+            "date": "2026-12-29",
+        }
+        with self.fixture.store.db() as db:
+            db.execute("DELETE FROM metadata WHERE key='generation'")
+            self.gateway.remember_waiting(db, stale)
+            self.gateway.remember_waiting(db, active)
+
+        def proxy(user, host, path, method, body, headers):
+            if path.endswith("a" * 32):
+                return 200, {}, b'{"mode":"gn","state":"idle","date":"2026-10-28"}'
+            return 200, {}, b'{"mode":"gn","state":"waiting","date":"2026-12-29"}'
+
+        with patch.object(self.gateway, "proxy", side_effect=proxy):
+            self.gateway.prune_waiting()
+        with self.fixture.store.db() as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key='generation_waiting'"
+            ).fetchone()
+            self.assertEqual(json.loads(row[0]), [active])

@@ -299,6 +299,7 @@ def _read_manifest_data(root: Path) -> dict[str, object]:
         "fonts": {},
         "shared": {},
         "precache_bundle": [],
+        "wasm_bytes": 0,
     }
     if manifest.is_symlink() or not manifest.is_file():
         return empty
@@ -316,6 +317,7 @@ def _read_manifest_data(root: Path) -> dict[str, object]:
                 "fonts": dict(cached["fonts"]),
                 "shared": dict(cached["shared"]),
                 "precache_bundle": list(cached["precache_bundle"]),
+                "wasm_bytes": cached["wasm_bytes"],
             }
     try:
         payload = json.loads(manifest.read_text(encoding="utf-8"))
@@ -422,12 +424,33 @@ def _read_manifest_data(root: Path) -> dict[str, object]:
                 if path.is_file() and not path.is_symlink():
                     _add_bundle_rel(path.relative_to(root).as_posix())
 
+    wasm_bytes = 0
+    raw_sizes = payload.get("sizes")
+    if isinstance(raw_sizes, dict):
+        wasm_meta = raw_sizes.get("gm_web_bg.wasm")
+        if isinstance(wasm_meta, dict) and isinstance(wasm_meta.get("raw"), int):
+            wasm_bytes = max(0, wasm_meta["raw"])
+    if wasm_bytes == 0:
+        wasm_rel = (
+            raw_assets.get("gm_web_bg.wasm")
+            if isinstance(raw_assets, dict)
+            else (f"{bundle_hash}/gm_web_bg.wasm" if bundle_hash else None)
+        )
+        if isinstance(wasm_rel, str) and IMMUTABLE_BUNDLE_RE.match(wasm_rel):
+            wasm_file = _safe_resolved_file(root, root / wasm_rel)
+            if wasm_file is not None:
+                try:
+                    wasm_bytes = wasm_file.stat().st_size
+                except OSError:
+                    wasm_bytes = 0
+
     parsed = {
         "bundle_hash": bundle_hash,
         "media": media_urls,
         "fonts": font_urls,
         "shared": shared_urls,
         "precache_bundle": precache_bundle,
+        "wasm_bytes": wasm_bytes,
     }
     with _STATIC_CACHE_LOCK:
         _MANIFEST_CACHE = (sig, parsed)
@@ -437,6 +460,7 @@ def _read_manifest_data(root: Path) -> dict[str, object]:
         "fonts": dict(font_urls),
         "shared": dict(shared_urls),
         "precache_bundle": list(precache_bundle),
+        "wasm_bytes": wasm_bytes,
     }
 
 
@@ -508,6 +532,15 @@ def _build_precache_urls(
         _add(staged_fonts.get(key) or staged_shared.get(key))
     for key in sorted(staged_fonts):
         _add(staged_fonts[key])
+    # Warm core sibling navigation icons so switching pages never pops in missing icons.
+    for key in (
+        "icons/desk-morning.svg",
+        "icons/desk-evening.svg",
+        "icons/desk-schedule.svg",
+        "icons/desk-secretary.svg",
+        "icons/desk-letters.svg",
+    ):
+        _add(web_assets.get(key))
     if asset_urls:
         icon_url = asset_urls.get("icons/app-32.png")
         if isinstance(icon_url, str) and icon_url.startswith("/assets/"):
@@ -548,7 +581,17 @@ def render_shell(
         json.dumps(web_assets, separators=(",", ":"), sort_keys=True), quote=True
     )
     text = text.replace("__GM_ASSET_URLS__", asset_map_json)
-    bundle_hash = html.escape(str(_read_manifest_data(root)["bundle_hash"]), quote=True)
+    manifest_data = _read_manifest_data(root)
+    bundle_hash = html.escape(str(manifest_data["bundle_hash"]), quote=True)
+    wasm_bytes = str(int(manifest_data["wasm_bytes"]))
+    if "__GM_WASM_BYTES__" in text:
+        text = text.replace("__GM_WASM_BYTES__", wasm_bytes)
+    elif 'name="gm-wasm-bytes"' not in text:
+        text = text.replace(
+            "</head>",
+            f'<meta name="gm-wasm-bytes" content="{wasm_bytes}" /></head>',
+            1,
+        )
     if "__GM_BUNDLE_HASH__" in text:
         text = text.replace("__GM_BUNDLE_HASH__", bundle_hash)
     elif 'name="gm-bundle-hash"' not in text:
@@ -600,11 +643,17 @@ def render_shell(
     boot_subtitle = (
         "专属你的温暖私人秘书" if is_zh else "A personal secretary just for you"
     )
-    boot_status = "正在打开你的书桌…" if is_zh else "Opening your desk…"
+    boot_status = "正在加载 GoodMorning…" if is_zh else "Loading GoodMorning…"
+    boot_hint = (
+        "首次打开会缓存应用，之后打开与切换页面都会瞬间完成。"
+        if is_zh
+        else "First visit caches the app so every page opens instantly next time."
+    )
     recovery_prefix = "加载时间较长？" if is_zh else "Still loading?"
     recovery_link = "打开经典 HTML 视图" if is_zh else "Open classic HTML view"
     text = text.replace("__GM_BOOT_SUBTITLE__", boot_subtitle)
     text = text.replace("__GM_BOOT_STATUS__", boot_status)
+    text = text.replace("__GM_BOOT_HINT__", boot_hint)
     text = text.replace("__GM_BOOT_RECOVERY_PREFIX__", recovery_prefix)
     text = text.replace("__GM_BOOT_RECOVERY_LINK__", recovery_link)
     return text.encode("utf-8")

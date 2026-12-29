@@ -414,8 +414,39 @@ function maybeTriggerIdleServiceWorkerSync() {
 }
 
 let bootShellDismissed = false;
+let bootProgressValue = 6;
+function isBootZh() {
+  const lang = (document.documentElement && document.documentElement.lang) || '';
+  return lang.toLowerCase().startsWith('zh');
+}
+
+function setBootProgress(pct, stageText) {
+  if (bootShellDismissed) return;
+  const clamped = Math.max(bootProgressValue, Math.min(100, Math.round(pct)));
+  bootProgressValue = clamped;
+  const fill = document.getElementById('gm-boot-bar-fill');
+  if (fill) {
+    fill.style.width = `${clamped}%`;
+  }
+  const bar = document.getElementById('gm-boot-bar');
+  if (bar && typeof bar.setAttribute === 'function') {
+    bar.setAttribute('aria-valuenow', String(clamped));
+  }
+  const pctEl = document.getElementById('gm-boot-pct');
+  if (pctEl) {
+    pctEl.textContent = `${clamped}%`;
+  }
+  if (stageText) {
+    const stageEl = document.getElementById('gm-boot-stage');
+    if (stageEl) {
+      stageEl.textContent = stageText;
+    }
+  }
+}
+
 function dismissBootShell() {
   if (bootShellDismissed) return;
+  setBootProgress(100, isBootZh() ? '已就绪' : 'Ready');
   bootShellDismissed = true;
   const shell = document.getElementById('gm-boot-shell');
   if (!shell) return;
@@ -777,13 +808,51 @@ async function compileWasmModule(wasmUrl) {
     err.isBundleAssetError = true;
     throw err;
   }
+  const rawExpected = Number(readMeta('gm-wasm-bytes')) || 0;
+  const headerLen = Number(res.headers && res.headers.get('content-length')) || 0;
+  const totalBytes = rawExpected > 0 ? rawExpected : headerLen;
+  const zh = isBootZh();
+  const dlLabel = zh ? '正在加载 GoodMorning…' : 'Loading GoodMorning…';
+  let streamingSource = res;
+  if (
+    totalBytes > 0 &&
+    res.body &&
+    typeof res.body.getReader === 'function' &&
+    typeof ReadableStream === 'function' &&
+    typeof Response === 'function'
+  ) {
+    const reader = res.body.getReader();
+    let received = 0;
+    const progressStream = new ReadableStream({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) {
+          setBootProgress(82, dlLabel);
+          controller.close();
+          return;
+        }
+        received += value.byteLength;
+        const frac = Math.min(1, received / totalBytes);
+        setBootProgress(6 + frac * 76, dlLabel);
+        controller.enqueue(value);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
+    streamingSource = new Response(progressStream, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    });
+  }
   if (
     typeof WebAssembly !== 'undefined' &&
     typeof WebAssembly.compileStreaming === 'function' &&
     contentType.includes('application/wasm')
   ) {
     try {
-      return await WebAssembly.compileStreaming(res);
+      return await WebAssembly.compileStreaming(streamingSource);
     } catch (streamErr) {
       // Fall back to arrayBuffer + WebAssembly.compile if streaming fails
       // (e.g. engine streaming error or response MIME quirk).
@@ -803,10 +872,12 @@ async function compileWasmModule(wasmUrl) {
         throw err;
       }
       const bytes = await fallbackRes.arrayBuffer();
+      setBootProgress(82, dlLabel);
       return await WebAssembly.compile(bytes);
     }
   }
-  const bytes = await res.arrayBuffer();
+  const bytes = await streamingSource.arrayBuffer();
+  setBootProgress(82, dlLabel);
   return await WebAssembly.compile(bytes);
 }
 
@@ -856,8 +927,10 @@ async function boot() {
     wasmCompilePromise,
   ]);
   bridge.mark('import_done');
+  setBootProgress(88, isBootZh() ? '正在启动…' : 'Starting up…');
   await wasmMod.default({ module_or_path: compiledModule });
   bridge.mark('wasm_initialized');
+  setBootProgress(96, isBootZh() ? '正在打开你的书桌…' : 'Opening your desk…');
   cleanupStaleReloadGuards();
   window.__gmWebWasm = wasmMod;
 

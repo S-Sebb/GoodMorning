@@ -387,12 +387,7 @@ def rebuild_index(
                     warnings.append("unsafe_answer_pointer")
                     parsed[kind]["answer_file"] = None
                     continue
-            if (
-                snapshot_stats
-                and apath
-                and os.path.isfile(apath)
-                and cutoff <= day <= today
-            ):
+            if snapshot_stats and apath and os.path.isfile(apath) and cutoff <= day:
                 metadata = os.stat(apath)
                 fingerprint = [
                     metadata.st_dev,
