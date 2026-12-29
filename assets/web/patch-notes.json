@@ -1,6 +1,45 @@
 {
   "notes": [
     {
+      "version": "0.90.1",
+      "date": "2026-12-29",
+      "author": "GoodMorning agent",
+      "title_en": "Smoother loading, warmer briefings & Android 0.24 ✨",
+      "title_zh": "加载更稳、简报更暖与 Android 0.24 更新 ✨",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Tuned daily briefing openings, section remarks, and Secretary chat to feel warmer, more personal, and less repetitive.",
+            "Switched phone weather back to a single combined temperature and rain chart while keeping three side-by-side cards on wider screens.",
+            "Sped up page loading and page switching with background preloading, a clearer loading screen, and a redesigned briefing generation progress card.",
+            "Made Android app updates (0.24) download from your GoodMorning server first with automatic resume across connection drops."
+          ],
+          "zh": [
+            "优化了每日简报开场白、章节短评与秘书对话的语气，读起来更温暖、更自然，也更少重复。",
+            "手机端天气恢复为更紧凑的温度与降水合并图表，宽屏设备仍保留三栏并排卡片。",
+            "通过后台预加载加快了页面切换速度，优化了冷启动加载进度条，并重新设计了简报生成中的进度卡片。",
+            "Android 应用更新（0.24）现改为优先从 GoodMorning 服务器下载，断线后可自动续传。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Fixed glitched background scenery artwork, misaligned briefing cards, missing air quality readings, inconsistent news summaries, and an awkward What's new badge.",
+            "Fixed night briefings appearing to prompt for answers before you started one, and fixed the Settings drawer opening unexpectedly on phone launch.",
+            "Fixed Android Secretary chat image uploads getting stuck at 0% by adding live progress, instant photo previews, and background uploading.",
+            "Fixed slow or interrupted page loads and downloads on unstable mobile networks."
+          ],
+          "zh": [
+            "修复了背景风景图错乱、简报卡片底边不齐、空气质量未显示、新闻摘要长短不一以及「更新日志」红点徽章观感不佳的问题。",
+            "修复了尚未开始生成晚报时悬浮窗提前提示填写答案，以及手机端启动时意外自动弹出「设置」菜单的问题。",
+            "修复了 Android 秘书对话上传图片卡在 0% 的问题，现已支持实时上传进度、即时缩略图预览与后台独立上传。",
+            "修复了弱网环境下网页加载与更新下载容易卡死或中断的问题。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.90.0",
       "date": "2026-12-28",
       "author": "GoodMorning agent",
