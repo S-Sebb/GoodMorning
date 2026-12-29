@@ -526,8 +526,61 @@ pub fn on_activity_resumed(notifications_enabled: bool, device_id: Option<String
     }
 }
 
+const MAX_THUMBNAIL_DECODE_BYTES: usize = 12 * 1024 * 1024;
+
+fn is_image_attachment(mime: Option<&str>, bytes: &[u8]) -> bool {
+    if mime.is_some_and(|m| {
+        m.trim()
+            .to_ascii_lowercase()
+            .starts_with("image/")
+    }) {
+        return true;
+    }
+    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF8")
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+/// Stages a picked attachment (with optional decoded thumbnail) onto `state.chat` and dispatches
+/// `WorkerMsg::UploadAttachment` using the exact `active_chat_id` observed at staging time.
+fn stage_attachment_with_preview_and_dispatch(
+    state: &mut GoodMorningAppState,
+    upload_id: String,
+    filename: String,
+    mime: Option<String>,
+    bytes: Vec<u8>,
+    preview: Option<rune::Image>,
+    worker_tx: &std::sync::mpsc::Sender<WorkerMsg>,
+) {
+    let size = bytes.len() as u64;
+    let origin_chat_id = state.chat.active_chat_id.clone();
+    state
+        .chat
+        .stage_upload(upload_id.clone(), filename.clone(), size, mime, preview);
+    if worker_tx
+        .send(WorkerMsg::UploadAttachment {
+            origin_chat_id: origin_chat_id.clone(),
+            upload_id: upload_id.clone(),
+            filename,
+            bytes,
+        })
+        .is_err()
+    {
+        let msg = gm_app::tr_or(
+            state.locale,
+            "Could not start the upload. Try again.",
+            "无法开始上传，请再试一次。",
+        );
+        state
+            .chat
+            .on_upload_failed(origin_chat_id.as_deref(), &upload_id, msg);
+    }
+}
+
 /// Stages a picked attachment onto `state.chat` and dispatches `WorkerMsg::UploadAttachment`
 /// using the exact `active_chat_id` observed on the UI thread at staging time.
+#[cfg(test)]
 fn stage_attachment_and_dispatch(
     state: &mut GoodMorningAppState,
     upload_id: String,
@@ -536,24 +589,22 @@ fn stage_attachment_and_dispatch(
     bytes: Vec<u8>,
     worker_tx: &std::sync::mpsc::Sender<WorkerMsg>,
 ) {
-    let size = bytes.len() as u64;
-    let origin_chat_id = state.chat.active_chat_id.clone();
-    state
-        .chat
-        .stage_upload(upload_id.clone(), filename.clone(), size, mime, None);
-    let _ = worker_tx.send(WorkerMsg::UploadAttachment {
-        origin_chat_id,
+    stage_attachment_with_preview_and_dispatch(
+        state,
         upload_id,
         filename,
+        mime,
         bytes,
-    });
+        None,
+        worker_tx,
+    );
 }
 
 /// Called via JNI (`GmBridge.nativeOnAttachmentPicked`) after the user picks a file in Android's
 /// `ACTION_OPEN_DOCUMENT` picker.
 pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u8>) {
     let upload_id = gm_chat::state::generate_page_token();
-    let (handle, worker_tx) = {
+    let (handle, upload_tx) = {
         let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
         let Some(handle) = slot.handle.clone() else {
             return;
@@ -561,7 +612,7 @@ pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u
         let Some(worker) = slot.worker.as_ref() else {
             return;
         };
-        (handle, worker.sender())
+        (handle, worker.upload_sender())
     };
     let mut pending = Some((upload_id, filename, mime, bytes));
 
@@ -569,7 +620,25 @@ pub fn on_attachment_picked(filename: String, mime: Option<String>, bytes: Vec<u
         let Some((upload_id, filename, mime, bytes)) = pending.take() else {
             return false;
         };
-        stage_attachment_and_dispatch(s, upload_id, filename, mime, bytes, &worker_tx);
+        let preview = if is_image_attachment(mime.as_deref(), &bytes)
+            && bytes.len() <= MAX_THUMBNAIL_DECODE_BYTES
+        {
+            s.assets.as_ref().map(|reg| {
+                reg.cache
+                    .load_scaled(std::sync::Arc::<[u8]>::from(bytes.as_slice()), 64.0, 2.0)
+            })
+        } else {
+            None
+        };
+        stage_attachment_with_preview_and_dispatch(
+            s,
+            upload_id,
+            filename,
+            mime,
+            bytes,
+            preview,
+            &upload_tx,
+        );
         true
     });
 }
@@ -992,6 +1061,36 @@ mod tests {
                 .any(|a| a.id == "upload-1"),
             "attachment must be staged on chat state"
         );
+    }
+
+    #[test]
+    fn stage_attachment_marks_failed_when_upload_channel_closed() {
+        let mut state = GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        let chat_id = "d".repeat(32);
+        state.chat.select_chat(&chat_id);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        stage_attachment_and_dispatch(
+            &mut state,
+            "upload-closed".to_string(),
+            "photo.png".to_string(),
+            Some("image/png".to_string()),
+            vec![1, 2, 3, 4],
+            &tx,
+        );
+
+        let att = state
+            .chat
+            .pending_attachments
+            .iter()
+            .find(|a| a.id == "upload-closed")
+            .expect("attachment stays visible in Failed state");
+        assert!(matches!(
+            att.state,
+            gm_chat::state::AttachmentUploadState::Failed(_)
+        ));
+        assert!(state.chat.error_banner.is_some());
     }
 
     #[test]

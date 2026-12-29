@@ -175,6 +175,23 @@ pub fn validate_browser_csrf(method: HttpMethod, csrf: Option<&str>) -> Result<(
     Ok(())
 }
 
+/// Builds and validates the same-origin chat upload endpoint path for `upload_id` and `filename`.
+pub fn chat_upload_path(upload_id: &str, filename: &str) -> Result<String, ApiError> {
+    validate_upload_id(upload_id).map_err(|e| ApiError::InvalidInput(e.0))?;
+    validate_upload_filename(filename).map_err(|e| ApiError::InvalidInput(e.0))?;
+    let path = format!(
+        "/api/chat-uploads/{upload_id}?name={}",
+        percent_encode_component(filename)
+    );
+    validate_same_origin_api_path(&path).map_err(|e| ApiError::InvalidInput(e.0))?;
+    Ok(path)
+}
+
+/// Decodes a chat attachment upload response using the standard API error classifier.
+pub fn parse_chat_upload_response(resp: HttpResponse) -> Result<ChatUploadResponse, ApiError> {
+    parse_json_response(resp)
+}
+
 /// Classifies an [`HttpResponse`] and decodes its JSON body into `R`.
 pub fn parse_json_response<R: DeserializeOwned>(resp: HttpResponse) -> Result<R, ApiError> {
     match resp.status {
@@ -618,11 +635,7 @@ impl<T: HttpTransport> GoodMorningClient<T> {
             .ok_or_else(|| {
                 ApiError::InvalidInput("X-Briefing-CSRF token is required for uploads".to_string())
             })?;
-        let path = format!(
-            "/api/chat-uploads/{upload_id}?name={}",
-            percent_encode_component(filename)
-        );
-        validate_same_origin_api_path(&path).map_err(|e| ApiError::InvalidInput(e.0))?;
+        let path = chat_upload_path(upload_id, filename)?;
         let resp = self
             .transport
             .execute(HttpRequest {
@@ -633,7 +646,7 @@ impl<T: HttpTransport> GoodMorningClient<T> {
                 body: HttpBody::OctetStream(bytes),
             })
             .await?;
-        parse_json_response(resp)
+        parse_chat_upload_response(resp)
     }
 
     pub async fn check_chat_uploads(

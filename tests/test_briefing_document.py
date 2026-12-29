@@ -1318,6 +1318,81 @@ class DocumentTests(unittest.TestCase):
             native.hello("x" * 281, "en")
         with self.assertRaises(ValueError):
             native.hello("字" * 141, "zh-CN")
+        native.section_note("Short grounded comment.", "en", "tasks")
+        native.section_note("一句贴心的短评。", "zh-CN", "weather")
+        with self.assertRaises(ValueError):
+            native.section_note("x" * 201, "en", "tasks")
+        with self.assertRaises(ValueError):
+            native.section_note("字" * 101, "zh-CN", "tasks")
+        with self.assertRaises(ValueError):
+            native.section_note("Line one\nLine two", "en", "tasks")
+        cold_wx = [
+            "weather",
+            [
+                [
+                    "weather",
+                    [
+                        [
+                            "temperature",
+                            "3–11°C",
+                            "Wear a coat",
+                            "Open-Meteo",
+                            "https://open-meteo.com",
+                            "07:00",
+                            False,
+                        ],
+                        [
+                            "precipitation",
+                            "Dry",
+                            "No rain",
+                            "Open-Meteo",
+                            "https://open-meteo.com",
+                            "07:00",
+                            False,
+                        ],
+                    ],
+                ]
+            ],
+            "",
+            "Weather",
+        ]
+        for safe_opening in (
+            "Morning! Grab a warm coat and warm jacket today.",
+            "Warm wishes for a calm Tuesday; stay warm indoors.",
+            "早呀，今天穿暖和点、搭件暖和的外套，喝杯热水暖暖。",
+            "暖心的提醒：出门注意保暖，也记得戴口罩。",
+        ):
+            cold_doc = {
+                "v": 2,
+                "greeting": "Cold dry morning",
+                "opening": safe_opening,
+                "sections": [cold_wx],
+                "lang": "zh-CN"
+                if any("\u4e00" <= c <= "\u9fff" for c in safe_opening)
+                else "en",
+            }
+            native.headline_facts(cold_doc)
+        # Actual outdoor warmth claims on a 3–11°C day still reject.
+        for bad_opening in ("Enjoy a warm afternoon outside.", "今天下午暖和。"):
+            bad_doc = {
+                "v": 2,
+                "greeting": "Cold dry morning",
+                "opening": bad_opening,
+                "sections": [cold_wx],
+                "lang": "zh-CN" if "暖和" in bad_opening else "en",
+            }
+            with self.subTest(bad_opening=bad_opening), self.assertRaises(ValueError):
+                native.headline_facts(bad_doc)
+        # Morning weather cards (no outlook block) allow "sunny" / "晴朗".
+        native.headline_facts(
+            {
+                "v": 2,
+                "greeting": "全天晴朗3–11°C",
+                "opening": "早上好！",
+                "sections": [cold_wx],
+                "lang": "zh-CN",
+            }
+        )
         with self.assertRaises(ValueError):
             native.parse(" " * 150001)
         doc = document()

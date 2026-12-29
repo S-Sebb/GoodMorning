@@ -115,6 +115,27 @@ def load(target):
     return validate(bounded_json(target)) if target.exists() else None
 
 
+def _sections_match_except_new_notes(previous_sections, new_sections):
+    """True if every section matches verbatim except empty `section[2]` notes populated once."""
+    if len(previous_sections) != len(new_sections):
+        return False
+    for old_s, new_s in zip(previous_sections, new_sections):
+        if old_s == new_s:
+            continue
+        if (
+            not isinstance(old_s, list)
+            or not isinstance(new_s, list)
+            or len(old_s) != len(new_s)
+            or len(old_s) < 3
+            or old_s[:2] != new_s[:2]
+            or old_s[3:] != new_s[3:]
+            or old_s[2] != ""
+            or not isinstance(new_s[2], str)
+        ):
+            return False
+    return True
+
+
 def publish(
     runtime, identifier, document=None, plan=None, skip=False, *, position=None
 ):
@@ -155,11 +176,11 @@ def publish(
             if document is None:
                 raise ValueError("Supply the cumulative draft")
             # A v2 greeting and opening are filled in once, after the last section.
+            finalizing = previous["greeting"] == previous["opening"] == "" and len(
+                old["outcomes"]
+            ) == len(old["plan"])
             fixed = ("sections", "closing") + (
-                ("greeting", "opening")
-                if previous["greeting"] == previous["opening"] == ""
-                and len(old["outcomes"]) == len(old["plan"])
-                else ()
+                ("greeting", "opening") if finalizing else ()
             )
             if {k: v for k, v in document.items() if k not in fixed} != {
                 k: v for k, v in previous.items() if k not in fixed
@@ -168,7 +189,13 @@ def publish(
                     "Published greeting, opening and language cannot change"
                 )
             prefix = previous["sections"]
-            if document["sections"][: len(prefix)] != prefix:
+            sections_ok = (
+                len(document["sections"]) == len(prefix)
+                and _sections_match_except_new_notes(prefix, document["sections"])
+                if finalizing
+                else document["sections"][: len(prefix)] == prefix
+            )
+            if not sections_ok:
                 raise ValueError("Published sections cannot change")
             if "closing" in previous and document.get("closing") != previous["closing"]:
                 raise ValueError("Published closing cannot change")
@@ -180,7 +207,18 @@ def publish(
                 outcomes.append("skipped")
             elif len(document["sections"]) == len(prefix) + 1 and remaining:
                 outcomes.append("ready")
-            elif document != previous and (remaining or document["sections"] != prefix):
+            elif document != previous and (
+                remaining
+                or (
+                    document["sections"] != prefix
+                    and not (
+                        finalizing
+                        and _sections_match_except_new_notes(
+                            prefix, document["sections"]
+                        )
+                    )
+                )
+            ):
                 raise ValueError("Publish exactly one next section at a time")
             checkpoint = {
                 "plan": old["plan"],

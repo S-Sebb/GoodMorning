@@ -73,6 +73,7 @@ pub enum WorkerMsg {
         session_cookie: String,
     },
     RetryBootstrapIfOffline,
+    SyncCsrf(String),
     UploadAttachment {
         origin_chat_id: Option<String>,
         upload_id: String,
@@ -128,6 +129,7 @@ impl ActiveBriefingPoll {
 #[derive(Debug, Default)]
 pub struct WorkerShared {
     session_gen: u64,
+    csrf: Option<String>,
     today: Option<String>,
     chat_page_token: String,
     active_chat_id: Option<String>,
@@ -149,9 +151,10 @@ pub struct WorkerShared {
     custom_avatar_cache: [Option<String>; 3],
 }
 
-/// Handle to the single background HTTP worker owned by the Android runtime.
+/// Handle to the background HTTP and upload workers owned by the Android runtime.
 pub struct AndroidWorker {
     tx: Sender<WorkerMsg>,
+    upload_tx: Sender<WorkerMsg>,
     shutdown: Arc<AtomicBool>,
     transport: AndroidHttpTransport,
     shared: Arc<Mutex<WorkerShared>>,
@@ -164,6 +167,7 @@ impl Drop for AndroidWorker {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
         let _ = self.tx.send(WorkerMsg::Shutdown);
+        let _ = self.upload_tx.send(WorkerMsg::Shutdown);
     }
 }
 
@@ -179,13 +183,20 @@ impl AndroidWorker {
         let transport =
             AndroidHttpTransport::new(&base_url, ua, auth.app_token, auth.cookie, auth.signed_out);
         let worker_transport = transport.clone();
+        let upload_transport = transport.clone();
 
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let (upload_tx, upload_rx) = mpsc::channel::<WorkerMsg>();
         let worker_tx = tx.clone();
+        let worker_tx_upload = tx.clone();
+        let worker_upload_tx = upload_tx.clone();
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_worker = shutdown.clone();
+        let shutdown_upload = shutdown.clone();
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let shared_worker = shared.clone();
+        let shared_upload = shared.clone();
+        let handle_upload = handle.clone();
         let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
         let briefing_poll_in_flight = Arc::new(AtomicBool::new(false));
         let activity_poll_in_flight = Arc::new(AtomicBool::new(false));
@@ -199,6 +210,7 @@ impl AndroidWorker {
                 run_worker_loop(
                     rx,
                     worker_tx,
+                    worker_upload_tx,
                     worker_transport,
                     handle,
                     shared_worker,
@@ -211,8 +223,22 @@ impl AndroidWorker {
                 );
             });
 
+        let _ = std::thread::Builder::new()
+            .name("gm-android-upload".to_string())
+            .spawn(move || {
+                run_upload_loop(
+                    upload_rx,
+                    worker_tx_upload,
+                    upload_transport,
+                    handle_upload,
+                    shared_upload,
+                    shutdown_upload,
+                );
+            });
+
         Self {
             tx,
+            upload_tx,
             shutdown,
             transport,
             shared,
@@ -228,6 +254,10 @@ impl AndroidWorker {
 
     pub fn sender(&self) -> Sender<WorkerMsg> {
         self.tx.clone()
+    }
+
+    pub fn upload_sender(&self) -> Sender<WorkerMsg> {
+        self.upload_tx.clone()
     }
 
     pub fn base_url(&self) -> String {
@@ -450,6 +480,7 @@ struct WorkerFlags {
 fn run_worker_loop(
     rx: Receiver<WorkerMsg>,
     worker_tx: Sender<WorkerMsg>,
+    upload_tx: Sender<WorkerMsg>,
     transport: AndroidHttpTransport,
     handle: AppHandle<GoodMorningAppState>,
     shared: Arc<Mutex<WorkerShared>>,
@@ -604,31 +635,38 @@ fn run_worker_loop(
                     fetch_activity(&client, &handle, &shared, true);
                 }
             }
+            WorkerMsg::SyncCsrf(csrf) => {
+                if !csrf.trim().is_empty() {
+                    client.set_csrf(Some(csrf.clone()));
+                    shared.lock().unwrap_or_else(|p| p.into_inner()).csrf = Some(csrf);
+                }
+            }
             WorkerMsg::UploadAttachment {
                 origin_chat_id,
                 upload_id,
                 filename,
                 bytes,
             } => {
-                match block_on_immediate(
-                    client.upload_chat_attachment(&upload_id, &filename, bytes),
-                ) {
-                    Ok(uploaded) => {
-                        handle.update_if(move |s, _| {
-                            s.chat
-                                .on_upload_completed(origin_chat_id.as_deref(), &uploaded);
-                            true
-                        });
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        report_global_error(&handle, &shared, err);
-                        handle.update_if(move |s, _| {
-                            s.chat
-                                .on_upload_failed(origin_chat_id.as_deref(), &upload_id, msg);
-                            true
-                        });
-                    }
+                let err_uid = upload_id.clone();
+                let err_origin = origin_chat_id.clone();
+                if upload_tx
+                    .send(WorkerMsg::UploadAttachment {
+                        origin_chat_id,
+                        upload_id,
+                        filename,
+                        bytes,
+                    })
+                    .is_err()
+                {
+                    handle.update_if(move |s, _| {
+                        let msg = gm_app::tr_or(
+                            s.locale,
+                            "Could not start the upload. Try again.",
+                            "无法开始上传，请再试一次。",
+                        );
+                        s.chat.on_upload_failed(err_origin.as_deref(), &err_uid, msg);
+                        true
+                    });
                 }
             }
             WorkerMsg::UploadAvatar { variant, bytes } => {
@@ -869,6 +907,104 @@ fn run_worker_loop(
     }
 }
 
+fn run_upload_loop(
+    rx: Receiver<WorkerMsg>,
+    worker_tx: Sender<WorkerMsg>,
+    transport: AndroidHttpTransport,
+    handle: AppHandle<GoodMorningAppState>,
+    shared: Arc<Mutex<WorkerShared>>,
+    shutdown: Arc<AtomicBool>,
+) {
+    while !shutdown.load(Ordering::Acquire)
+        && let Ok(msg) = rx.recv()
+    {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        match msg {
+            WorkerMsg::Shutdown => break,
+            WorkerMsg::UploadAttachment {
+                origin_chat_id,
+                upload_id,
+                filename,
+                bytes,
+            } => {
+                let (session_gen, csrf) = {
+                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (s.session_gen, s.csrf.clone())
+                };
+                let origin_p = origin_chat_id.clone();
+                let uid_p = upload_id.clone();
+                let handle_p = handle.clone();
+                let shared_p = Arc::clone(&shared);
+                match transport.upload_chat_attachment_with_progress(
+                    &upload_id,
+                    &filename,
+                    csrf.as_deref(),
+                    &bytes,
+                    Some(Arc::clone(&shutdown)),
+                    move |progress| {
+                        if current_session_gen(&shared_p) != session_gen {
+                            return;
+                        }
+                        let origin_cb = origin_p.clone();
+                        let uid_cb = uid_p.clone();
+                        let shared_cb = Arc::clone(&shared_p);
+                        handle_p.update_if(move |s, _| {
+                            if current_session_gen(&shared_cb) != session_gen {
+                                return false;
+                            }
+                            s.chat
+                                .on_upload_progress(origin_cb.as_deref(), &uid_cb, progress)
+                        });
+                    },
+                ) {
+                    Ok((uploaded, refreshed_csrf)) => {
+                        if current_session_gen(&shared) != session_gen {
+                            continue;
+                        }
+                        if let Some(new_csrf) = refreshed_csrf {
+                            {
+                                let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                                if s.session_gen == session_gen {
+                                    s.csrf = Some(new_csrf.clone());
+                                }
+                            }
+                            let _ = worker_tx.send(WorkerMsg::SyncCsrf(new_csrf));
+                        }
+                        let shared_ok = Arc::clone(&shared);
+                        handle.update_if(move |s, _| {
+                            if current_session_gen(&shared_ok) != session_gen {
+                                return false;
+                            }
+                            s.chat
+                                .on_upload_completed(origin_chat_id.as_deref(), &uploaded);
+                            true
+                        });
+                    }
+                    Err(err) => {
+                        if current_session_gen(&shared) != session_gen {
+                            continue;
+                        }
+                        let msg = err.to_string();
+                        let shared_err = Arc::clone(&shared);
+                        handle.update_if(move |s, _| {
+                            if current_session_gen(&shared_err) != session_gen {
+                                return false;
+                            }
+                            s.chat
+                                .on_upload_failed(origin_chat_id.as_deref(), &upload_id, msg);
+                            true
+                        });
+                        report_global_error(&handle, &shared, err);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn is_terminal_job_state(state: &str) -> bool {
     matches!(
         state.trim().to_ascii_lowercase().as_str(),
@@ -886,6 +1022,7 @@ fn current_session_gen(shared: &Arc<Mutex<WorkerShared>>) -> u64 {
 fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
     let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
     s.session_gen = s.session_gen.wrapping_add(1);
+    s.csrf = None;
     s.briefing_polls.clear();
     s.loaded_chats = false;
     s.prefetched_gen = 0;
@@ -965,6 +1102,7 @@ fn handle_bootstrap(
             }
             if !resp.csrf.trim().is_empty() {
                 client.set_csrf(Some(resp.csrf.clone()));
+                shared.lock().unwrap_or_else(|p| p.into_inner()).csrf = Some(resp.csrf.clone());
             }
             let active_jobs: Vec<(EditionKind, String, String)> = resp
                 .briefings
@@ -3367,10 +3505,13 @@ mod tests {
         let chat_flag = Arc::new(AtomicBool::new(false));
         let briefing_flag = Arc::new(AtomicBool::new(false));
         let activity_flag = Arc::new(AtomicBool::new(false));
+        let (upload_tx, _upload_rx) = mpsc::channel();
+        let worker_upload_tx = upload_tx.clone();
         let jh = std::thread::spawn(move || {
             run_worker_loop(
                 rx,
                 worker_tx,
+                worker_upload_tx,
                 transport,
                 handle,
                 shared,
@@ -3386,6 +3527,7 @@ mod tests {
 
         let worker = AndroidWorker {
             tx,
+            upload_tx,
             shutdown,
             transport: AndroidHttpTransport::with_persist_hook(
                 "http://127.0.0.1:1",
@@ -3409,9 +3551,11 @@ mod tests {
     #[test]
     fn activity_poll_respects_single_in_flight_gate_and_backoff_force_override() {
         let (tx, rx) = mpsc::channel();
+        let (upload_tx, _upload_rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let worker = AndroidWorker {
             tx,
+            upload_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
             transport: AndroidHttpTransport::with_persist_hook(
                 "http://127.0.0.1:1",

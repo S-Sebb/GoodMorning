@@ -104,7 +104,13 @@ class LocalTlsSimHandler(real_handler):
 
 server.RequestHandlerClass = LocalTlsSimHandler
 
-print("READY:" + json.dumps({"origin": f"http://{authority}", "app_token": app_token}), flush=True)
+import os
+from PIL import Image
+png_path = root / "upload-test.png"
+img = Image.frombytes("RGB", (160, 160), os.urandom(160 * 160 * 3))
+img.save(png_path, format="PNG")
+
+print("READY:" + json.dumps({"origin": f"http://{authority}", "app_token": app_token, "png_path": str(png_path)}), flush=True)
 try:
     server.serve_forever()
 except KeyboardInterrupt:
@@ -166,6 +172,7 @@ fn real_python_briefing_gateway_signin_origin_mutations_and_logout() {
         serde_json::from_str(&ready_line).expect("parse gateway startup JSON");
     let origin = info["origin"].as_str().expect("origin").to_string();
     let app_token = info["app_token"].as_str().expect("app_token").to_string();
+    let png_path = info["png_path"].as_str().expect("png_path").to_string();
 
     let persisted = Arc::new(Mutex::new(Vec::<String>::new()));
     let persisted_hook = persisted.clone();
@@ -209,6 +216,36 @@ fn real_python_briefing_gateway_signin_origin_mutations_and_logout() {
         .expect("POST /api/color-schemes through real gateway");
     assert_eq!(saved_app.style, StyleKind::Pixel);
     assert_eq!(saved_app.day, DayScheme::Picnic);
+
+    // 2b. Real streaming binary PNG upload succeeds through briefing_gateway.py with progress
+    let png_bytes = std::fs::read(&png_path).expect("read generated PNG fixture");
+    assert!(
+        png_bytes.len() > 20_000,
+        "expected multi-chunk PNG fixture (>20 KB), got {} bytes",
+        png_bytes.len()
+    );
+    let upload_id = "f".repeat(32);
+    let mut progress_updates = Vec::new();
+    let (uploaded, refreshed_csrf) = transport
+        .upload_chat_attachment_with_progress(
+            &upload_id,
+            "photo.png",
+            client.csrf(),
+            &png_bytes,
+            None,
+            |p| progress_updates.push(p),
+        )
+        .expect("streaming PNG upload through real gateway");
+    assert_eq!(uploaded.id, upload_id);
+    assert_eq!(uploaded.size, png_bytes.len() as u64);
+    assert_eq!(uploaded.mime.as_deref(), Some("image/png"));
+    assert!(refreshed_csrf.is_none());
+    assert!(
+        progress_updates.len() >= 2,
+        "expected multiple progress callbacks, got {progress_updates:?}"
+    );
+    assert!(progress_updates.iter().all(|&p| p > 0.0 && p <= 0.95));
+    assert!(progress_updates.windows(2).all(|w| w[1] >= w[0]));
 
     // 3. Real POST /api/auth/logout succeeds and blocks automatic re-signin on subsequent requests
     transport

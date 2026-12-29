@@ -2334,7 +2334,7 @@ def serve_live(app, port, *, gateway_key=None, public_origins=()):
 
         def setup(self):
             super().setup()
-            self.connection.settimeout(25)
+            self.connection.settimeout(60)
 
         def select_language(self):
             if gateway_key:

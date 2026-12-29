@@ -221,20 +221,21 @@ TEXT = {
             "(code places the cards), mentioning every reported outcome."
         ),
         "finish": (
-            'Submit {"greeting":"…","opening":"…"}: plain text built only from the published sections (including any code-published sections in `published_sections`). greeting is the '
-            "page's big headline, not a hello: one line of at most 60 characters naming the one or two things that matter "
-            "most for tomorrow. Choose in this order: a clash between tomorrow's appointments, tomorrow's first timed "
-            "appointment or a deadline due tomorrow, then a weather warning or extreme tomorrow (storm, heavy rain or snow, "
-            'heat, frost), then what the user finished or reported today; at most two items, joined by a comma (e.g. "Design '
-            'review clashes with the planning workshop" or "Lab meeting at 9:00, rain from noon"). With none of these, state '
-            'plainly what tomorrow holds in natural wording (e.g. "Open calendar tomorrow, pack the umbrella"). No greeting, name, feelings or filler in the headline. opening is your warm, personal speech bubble above it in '
-            "the saved tone (warm, cheerful, gently cute, and attentive by default when no custom tone is saved), one line "
-            "of 1–2 short natural sentences and at most 280 characters. Greet the user warmly (if `reply_context.user_name` is set, "
-            "you may call them once by exactly that name, or by none — it is the only place in the briefing for the name) and weave in one "
-            "or two genuine grounded details from the published sections — e.g. what they wrapped up today, weather care for "
-            "tomorrow, an upcoming highlight, or a new episode to unwind with (direction only, not a script: "
-            '"Evening, Alex — nice work wrapping up the slides today! Rain is rolling in by noon tomorrow, so maybe tuck an umbrella by the door."). '
-            "Never list or preview the sections, repeat the headline verbatim, or invent facts, moods, or promises. "
+            'Submit {"greeting":"…","opening":"…","notes":{}}: plain text built only from the published sections (including any code-published sections in `published_sections`). '
+            "Divide the three slots so they complement each other instead of repeating: "
+            "(1) greeting is the page's crisp, human 1-line headline (≤60 chars) naming the 1–2 things that matter most for tomorrow in order: "
+            "a clash between tomorrow's appointments, tomorrow's earliest timed appointment or deadline, notable weather/air (warning, rain/snow, extreme cold/heat, unhealthy air), "
+            "then today's wins or an evening highlight (new episode, game deal, market move). Keep it clean (skip raw temp ranges when a plain cue reads better). "
+            'Do NOT lead with "No saved appointments" when weather, air, tasks, anime, deals, or stocks give a real angle. No greeting, name, feelings or filler in the headline. '
+            "(2) opening is your warm, personal speech bubble above it in the saved tone (warm, cheerful, gently cute, and attentive by default; strictly formal/reserved if a custom formal tone is saved), "
+            "1–2 fresh, natural sentences on one line (≤280 chars). Open with an evening greeting (never 'Morning'; if `reply_context.user_name` is set, you may call them once by exactly that name, or by none — "
+            "it is the only place in the briefing for the name) and pick a DIFFERENT angle or human care note than the headline (e.g. praising something finished today, a cozy evening unwind, or tomorrow's umbrella cue) — "
+            "do not re-recite raw weather numbers, copy stock catchphrases, or repeat the headline verbatim. "
+            "Never list or preview the sections, or invent facts, moods, readiness, or promises. "
+            "(3) notes (optional object mapping section tag to one short, single-line comment, ≤160 chars) adds a specific, grounded remark under sections that actually warrant one "
+            "(weather, schedule, tasks, attention, news, stocks, anime, games, today — skip celebration, letter, empty or failed sections). "
+            "React to real details: call out an actual meeting overlap or prep reminder (say 'bring slides', never assume prep is already ready), note a concrete news headline, highlight a deal/episode/move, "
+            "or offer a fresh weather angle the opening didn't already give — omit weather or any other tag when it would only repeat the opening or sound like generic filler. "
             "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
             "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
             'and time, or only its time when the title won\'t fit the headline limit (e.g. "First appointment at 09:30"); with none, '
@@ -243,19 +244,21 @@ TEXT = {
             "relative url as a Markdown link."
         ),
         "finish_gm": (
-            'Submit {"greeting":"…","opening":"…"}: plain text built only from the published sections (including any code-published sections in `published_sections`). greeting is the '
-            "page's big headline, not a hello: one line of at most 60 characters naming today's one or two most important "
-            "things. Choose in this order: a deadline due today or a timed appointment today (earliest first), then a "
-            "weather warning or extreme (storm, heavy rain or snow, heat, frost), then whatever else matters most today; at "
-            'most two items, joined by a comma (e.g. "Dentist at 10:30, rain from noon"). With none of these, state plainly '
-            'what today holds in natural wording (e.g. "Open calendar today, watch the unhealthy air"). No greeting, name, feelings or filler in the '
-            "headline. opening is your warm, personal speech bubble above it in the saved tone (warm, cheerful, gently cute, "
-            "and attentive by default when no custom tone is saved), one line of 1–2 short natural sentences and at most 280 characters. "
-            "Greet the user warmly (if `reply_context.user_name` is set, you may call them once by exactly that name, or by none — it is "
-            "the only place in the briefing for the name) and weave in one or two genuine grounded details from the published "
-            "sections — e.g. thoughtful weather care, a gentle nudge for what matters today, or something worth noticing "
-            '(direction only, not a script: "Morning, Alex! Cool air outside and a quiet calendar today — take it easy on outdoor runs and grab a warm jacket if you head out."). '
-            "Never list or preview the sections, repeat the headline verbatim, or invent facts, moods, or promises. "
+            'Submit {"greeting":"…","opening":"…","notes":{}}: plain text built only from the published sections (including any code-published sections in `published_sections`). '
+            "Divide the three slots so they complement each other instead of repeating: "
+            "(1) greeting is the page's crisp, human 1-line headline (≤60 chars) naming today's 1–2 most important things in order: "
+            "a deadline due today or earliest timed appointment, notable weather/air (warning, rain/snow, extreme cold/heat, unhealthy air), "
+            "then key open tasks or highlights. Keep it clean (skip raw temp ranges when a plain cue reads better). Only call a task 'due' if its row explicitly includes Due:. "
+            'Do NOT lead with "No saved appointments" when weather, air quality, tasks, reminders, or news give a real angle. No greeting, name, feelings or filler in the headline. '
+            "(2) opening is your warm, personal speech bubble above it in the saved tone (warm, cheerful, gently cute, and attentive by default; strictly formal/reserved if a custom formal tone is saved), "
+            "1–2 fresh, natural sentences on one line (≤280 chars). Greet them naturally (if `reply_context.user_name` is set, you may call them once by exactly that name, or by none — "
+            "it is the only place in the briefing for the name) and pick a DIFFERENT angle or caring nudge than the headline (e.g. layering up, a today memory item, or easing into the main task) — "
+            "do not re-recite raw weather numbers, copy stock catchphrases, or repeat the headline verbatim. "
+            "Never list or preview the sections, or invent facts, moods, readiness, or promises. "
+            "(3) notes (optional object mapping section tag to one short, single-line comment, ≤160 chars) adds a specific, grounded remark under sections that actually warrant one "
+            "(weather, schedule, tasks, attention, news, stocks, anime, games, today — skip celebration, letter, empty or failed sections). "
+            "React to real details: call out a meeting overlap or prep reminder (say 'bring slides', never assume prep is already ready), note a concrete news story, point out which task has a deadline vs optional habits, "
+            "or offer a fresh weather angle the opening didn't already give — omit weather or any other tag when it would only repeat the opening or sound like generic filler. "
             "If finish is rejected, change only what its error names and submit again. If it is rejected a second time, submit the "
             "safest grounded pair: a headline naming only the earliest timed appointment exactly as its section shows the title "
             'and time, or only its time when the title won\'t fit the headline limit (e.g. "First appointment at 09:30"); with none, '
@@ -384,25 +387,33 @@ TEXT = {
         ),
         "today_regenerating": '重新生成：不写入任务、不提问；沿用已保存的反馈。发布一个 ["p","……"] 块（卡片由代码放置），提到用户报告的每项结果。',
         "finish": (
-            '提交 {"greeting":"…","opening":"…"}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写明天最要紧的一两件事。'
-            "按这个顺序挑：明天的约定之间有冲突、明天最早的有具体时间的约定或明天到期的期限，其次是明天的天气预警或极端天气（暴风雨、大雨大雪、高温、霜冻），再其次是用户今天完成或报告的事；"
-            "最多两件，用逗号连起来（例如“设计评审和规划研讨会撞时间了”或“9:00 组会，午后有雨”）。都没有时，就自然地说明天的情况（例如“明天暂无约定，记得带上雨伞”）。"
-            "标题里不要放问候、称呼、感受或客套话。opening 是标题上方你的小气泡，用保存的语气（没有自定义语气时，默认温暖、轻快、带一点可爱和贴心），一行，1–2 句自然的短话，不超过 140 个字。"
-            "先亲切地打招呼（若 `reply_context.user_name` 有值，可以原样称呼一次，也可以不称呼；整份简报只有这里可以出现这个称呼），再自然融入一两个来自已发布章节的真实细节——比如今天完成的小成果、明天的天气叮嘱、或可以放松看的新剧集"
-            "（只是语气方向，不要照抄：“晚上好呀，小林！今天把汇报幻灯片搞定真棒，明天中午起要下雨，睡前顺手把伞放在门边吧。”）。"
-            "不要逐字重复标题，不要罗列或预告章节，也不要编造事实、心情或承诺。"
+            '提交 {"greeting":"…","opening":"…","notes":{}}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。'
+            "把三处内容分工写，避免互相重复："
+            "（1）greeting 是页面的大标题，不是问候：一行，自然顺口，不超过 30 个字，按顺序挑明天最要紧的 1–2 件事——"
+            "明天的约定冲突、最早有具体时间的约定或明天到期的期限，其次是值得留意的天气/空气（预警、雨雪、严寒高温、空气不佳），再其次是今天完成的事或今晚亮点（新番、特惠、股市变化）；"
+            "只要天气、空气、任务、番剧、特惠或股市里有值得说的事，就不要用“没有已保存的约定”开头。标题里不要放问候、称呼、感受或客套话。"
+            "（2）opening 是标题上方你的小气泡，用保存的语气（没有自定义语气时，默认温暖、轻快、带一点可爱和贴心；若是正式自定义语气则克制正式），一行，1–2 句自然新鲜的话，不超过 140 个字。"
+            "先用晚间问候亲切打招呼（不要说“早上好”或“早安”；若 `reply_context.user_name` 有值，可以原样称呼一次，也可以不称呼；整份简报只有这里可以出现这个称呼），再换一个与标题不同的角度或贴心提醒"
+            "（例如肯定今天完成的事、今晚轻松放松的小提示、或明天的穿衣带伞叮嘱），不要逐字重复标题，不要照抄套话，不要罗列或预告章节，也不要编造事实、心情、就绪状态或承诺。"
+            "（3）notes（可选对象，键为章节 tag，值为一句短评，不超过 80 字、不换行）：只给确有具体话可说的章节写（weather、schedule、tasks、attention、news、stocks、anime、games、today；跳过 celebration、letter、空章节和读取失败的章节）。"
+            "评注要回应具体内容——比如指出日程冲突或别忘了带材料（不要假定材料已准备好）、回应某条具体新闻、点出新番/特惠/股市变化、或补充开场白没说过的天气细节；"
+            "如果只是重复开场白或泛泛凑数（如“新闻看看就好”“慢慢来就行”），就直接省略该键。"
             "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
             "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候用保存的语气写一句温暖的问候，有称呼时可以带上。"
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"
         ),
         "finish_gm": (
-            '提交 {"greeting":"…","opening":"…"}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。greeting 是页面的大标题，不是问候：一行，不超过 30 个字，写今天最要紧的一两件事。'
-            "按这个顺序挑：今天到期的期限或今天有具体时间的约定（时间早的优先），其次是天气预警或极端天气（暴风雨、大雨大雪、高温、霜冻），再其次是今天其他最要紧的事；"
-            "最多两件，用逗号连起来（例如“10:30 看牙，午后有雨”）。都没有时，就自然地说今天的情况（例如“今天暂无约定，空气较差多留意”）。"
-            "标题里不要放问候、称呼、感受或客套话。opening 是标题上方你的小气泡，用保存的语气（没有自定义语气时，默认温暖、轻快、带一点可爱和贴心），一行，1–2 句自然的短话，不超过 140 个字。"
-            "先亲切地打招呼（若 `reply_context.user_name` 有值，可以原样称呼一次，也可以不称呼；整份简报只有这里可以出现这个称呼），再自然融入一两个来自已发布章节的真实细节——比如贴心的穿衣或防护提醒、今天最值得留意的事、或轻松的小提示"
-            "（只是语气方向，不要照抄：“早呀，小林！今天没有排满的约定，不过外面凉又有点雾霾，出门记得添件外套、戴好口罩哦。”）。"
-            "不要逐字重复标题，不要罗列或预告章节，也不要编造事实、心情或承诺。"
+            '提交 {"greeting":"…","opening":"…","notes":{}}：纯文本，只用已发布章节里的内容（包括 `published_sections` 中由代码发布的章节）。'
+            "把三处内容分工写，避免互相重复："
+            "（1）greeting 是页面的大标题，不是问候：一行，自然顺口，不超过 30 个字，按顺序挑今天最要紧的 1–2 件事——"
+            "今天到期的期限或最早有具体时间的约定，其次是值得留意的天气/空气（预警、雨雪、严寒高温、空气不佳），再其次是今天重要的待办或其他亮点（只有行里明确写了“截止”才说截止）；"
+            "只要天气、空气、任务、提醒或新闻里有值得说的事，就不要用“没有已保存的约定”开头。标题里不要放问候、称呼、感受或客套话。"
+            "（2）opening 是标题上方你的小气泡，用保存的语气（没有自定义语气时，默认温暖、轻快、带一点可爱和贴心；若是正式自定义语气则克制正式），一行，1–2 句自然新鲜的话，不超过 140 个字。"
+            "先亲切地打招呼（若 `reply_context.user_name` 有值，可以原样称呼一次，也可以不称呼；整份简报只有这里可以出现这个称呼），再换一个与标题不同的角度或贴心提醒"
+            "（例如穿衣防风、防护口罩、当天记下的事或轻松开工的小鼓励），不要逐字重复标题，不要照抄套话，不要罗列或预告章节，也不要编造事实、心情、就绪状态或承诺。"
+            "（3）notes（可选对象，键为章节 tag，值为一句短评，不超过 80 字、不换行）：只给确有具体话可说的章节写（weather、schedule、tasks、attention、news、stocks、anime、games、today；跳过 celebration、letter、空章节和读取失败的章节）。"
+            "评注要回应具体内容——比如指出日程冲突或别忘了带材料（不要假定材料已准备好）、回应某条具体新闻、区分截止待办和可选习惯、或补充开场白没说过的天气细节；"
+            "如果只是重复开场白或泛泛凑数（如“新闻看看就好”“慢慢来就行”），就直接省略该键。"
             "若 finish 被拒，只改错误指出的地方再提交。若再次被拒，改用最稳妥的写法：标题只写已发布章节里最早的一个有具体时间的约定，"
             "名称和时间照章节原样；名称放不进标题字数时只写时间（例如“首个约定 09:30”）；没有时写“没有已保存的约定”。问候用保存的语气写一句温暖的问候，有称呼时可以带上。"
             "保存核实后，只用保存的语气写一句简短的交付语，并附上返回的相对 url 作为 Markdown 链接。"

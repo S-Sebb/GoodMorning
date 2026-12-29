@@ -3027,7 +3027,7 @@ def handler_for(gateway):
 
         def setup(self):
             super().setup()
-            self.connection.settimeout(25)
+            self.connection.settimeout(60)
 
         def respond(
             self,
@@ -3358,7 +3358,13 @@ def handler_for(gateway):
             if not avatar:
                 upload_name(urlsplit(path).query)
             status, headers, data = gateway.proxy(
-                user, host, path, "POST", UploadReader(self.rfile, size), self.headers
+                user,
+                host,
+                path,
+                "POST",
+                UploadReader(self.rfile, size),
+                self.headers,
+                timeout=60,
             )
             return self.respond(
                 data, status, headers.get("Content-Type", "application/json")
@@ -4453,11 +4459,12 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     # NGINX opens one upstream connection per concurrent browser asset request.
     # Keep a bounded backlog without creating more account-processing workers.
-    request_queue_size = 64
+    request_queue_size = 128
     request_wait_seconds = 20
+    max_workers = 48
 
     def __init__(self, *args):
-        self.slots = threading.BoundedSemaphore(16)
+        self.slots = threading.BoundedSemaphore(self.max_workers)
         super().__init__(*args)
 
     def process_request(self, request, address):
