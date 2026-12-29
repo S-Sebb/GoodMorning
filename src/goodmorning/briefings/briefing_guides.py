@@ -223,7 +223,7 @@ TEXT = {
         "finish": (
             'Submit {"greeting":"…","opening":"…","notes":{}}: plain text built only from the published sections (including any code-published sections in `published_sections`). '
             "Divide the three slots so they complement each other instead of repeating: "
-            "(1) greeting is the page's crisp, human 1-line headline (≤60 chars) naming the 1–2 things that matter most for tomorrow in order: "
+            "(1) greeting is the page's crisp, human 1-line headline (at most 60 characters) naming the 1–2 things that matter most for tomorrow in order: "
             "a clash between tomorrow's appointments, tomorrow's earliest timed appointment or deadline, notable weather/air (warning, rain/snow, extreme cold/heat, unhealthy air), "
             "then today's wins or an evening highlight (new episode, game deal, market move). Keep it clean (skip raw temp ranges when a plain cue reads better). "
             'Do NOT lead with "No saved appointments" when weather, air, tasks, anime, deals, or stocks give a real angle. No greeting, name, feelings or filler in the headline. '
@@ -246,7 +246,7 @@ TEXT = {
         "finish_gm": (
             'Submit {"greeting":"…","opening":"…","notes":{}}: plain text built only from the published sections (including any code-published sections in `published_sections`). '
             "Divide the three slots so they complement each other instead of repeating: "
-            "(1) greeting is the page's crisp, human 1-line headline (≤60 chars) naming today's 1–2 most important things in order: "
+            "(1) greeting is the page's crisp, human 1-line headline (at most 60 characters) naming today's 1–2 most important things in order: "
             "a deadline due today or earliest timed appointment, notable weather/air (warning, rain/snow, extreme cold/heat, unhealthy air), "
             "then key open tasks or highlights. Keep it clean (skip raw temp ranges when a plain cue reads better). Only call a task 'due' if its row explicitly includes Due:. "
             'Do NOT lead with "No saved appointments" when weather, air quality, tasks, reminders, or news give a real angle. No greeting, name, feelings or filler in the headline. '
