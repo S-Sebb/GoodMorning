@@ -935,6 +935,7 @@ pub struct FilterPill<'a> {
     pub label: &'a str,
     pub selected: bool,
     pub count: Option<usize>,
+    pub leading: Option<El>,
     pub reduced_motion: bool,
     pub locale: Locale,
     pub theme: &'a Theme,
@@ -953,6 +954,7 @@ impl<'a> FilterPill<'a> {
             label,
             selected,
             count: None,
+            leading: None,
             reduced_motion: false,
             locale,
             theme,
@@ -961,6 +963,11 @@ impl<'a> FilterPill<'a> {
 
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    pub fn leading(mut self, leading: El) -> Self {
+        self.leading = Some(leading);
         self
     }
 
@@ -986,6 +993,9 @@ impl<'a> FilterPill<'a> {
                     .fill(t.key_ink)
                     .radius(if t.is_pixel() { 0.0 } else { 999.0 }),
             );
+        }
+        if let Some(lead) = self.leading {
+            inner = inner.child(lead);
         }
         inner = inner.child(
             text(self.label)
@@ -3370,6 +3380,7 @@ pub fn scene_backdrop(theme: &Theme, assets: Option<&AssetRegistry>) -> El {
 pub struct HeroSkyEmblem<'a> {
     pub theme: &'a Theme,
     pub is_night: bool,
+    pub rainy: bool,
     pub width: f32,
     pub height: f32,
 }
@@ -3379,9 +3390,15 @@ impl<'a> HeroSkyEmblem<'a> {
         Self {
             theme,
             is_night,
+            rainy: false,
             width: 196.0,
             height: 162.0,
         }
+    }
+
+    pub fn rainy(mut self, rainy: bool) -> Self {
+        self.rainy = rainy;
+        self
     }
 
     pub fn size(mut self, width: f32, height: f32) -> Self {
@@ -3392,6 +3409,7 @@ impl<'a> HeroSkyEmblem<'a> {
 
     pub fn build(self) -> El {
         let is_night = self.is_night;
+        let rainy = self.rainy;
         let warm_spark = if is_night {
             rgb_hex(0xD8BD8B)
         } else {
@@ -3401,12 +3419,16 @@ impl<'a> HeroSkyEmblem<'a> {
         canvas_with(move |size, scale| {
             if is_night {
                 pixel_moon(size, scale, warm_spark)
+            } else if rainy {
+                pixel_rain(size, scale, rgb_hex(0x7DA8C8))
             } else {
                 pixel_sun(size, scale, warm_spark)
             }
         })
         .key(if is_night {
             "gm-hero-emblem-night"
+        } else if rainy {
+            "gm-hero-emblem-rain"
         } else {
             "gm-hero-emblem-day"
         })
@@ -3539,6 +3561,39 @@ fn pixel_sun(size: [f32; 2], scale: f32, spark: Color) -> Shape {
     grid.sparkles(s, spark)
 }
 
+/// Cute rainy pixel cloud with soft falling droplets when peak rain probability is high.
+fn pixel_rain(size: [f32; 2], scale: f32, drop: Color) -> Shape {
+    const CLOUD: [&str; 7] = [
+        "     oooo       ",
+        "   oohhhhoo     ",
+        "  ohhhhhhhhooo  ",
+        " ohhhmmmmhhhhho ",
+        "ohhmmmmmmsmmmhho",
+        "ommmsssssssmmsso",
+        " oossssssssssso ",
+    ];
+    const DROPS: [&str; 5] = [
+        "   d    d   d   ",
+        "  d    d   d    ",
+        "                ",
+        "     d    d     ",
+        "    d    d      ",
+    ];
+    let grid = SkyGrid::new(size, scale, 13);
+    let s = grid.halo(Shape::with_capacity(160), rgb_hex(0x9BC1DF).alpha(0.26));
+    let s = grid.sprite(s, &CLOUD, [-8.0, -5.5], |c| match c {
+        b'o' => Some(rgb_hex(0x6C8CA8)),
+        b'h' => Some(rgb_hex(0xF6FAFE)),
+        b'm' => Some(rgb_hex(0xDCE8F2)),
+        b's' => Some(rgb_hex(0xB5CAE0)),
+        _ => None,
+    });
+    grid.sprite(s, &DROPS, [-8.0, 2.5], |c| match c {
+        b'd' => Some(drop),
+        _ => None,
+    })
+}
+
 fn pixel_moon(size: [f32; 2], scale: f32, spark: Color) -> Shape {
     // `o` outline, `h` lit limb, `m` body, `s` terminator shade, `c` crater, `d` crater wall,
     // `.` unlit disc
@@ -3631,6 +3686,8 @@ pub struct EditorialSectionHeader<'a> {
     pub subtitle: Option<&'a str>,
     pub icon: Option<SectionHeaderIcon<'a>>,
     pub icon_tint: Option<Color>,
+    pub icon_fill: Option<Color>,
+    pub icon_border: Option<Color>,
     pub status: Option<&'a str>,
     pub show_rule: bool,
     pub compact: bool,
@@ -3652,6 +3709,8 @@ impl<'a> EditorialSectionHeader<'a> {
             subtitle: None,
             icon,
             icon_tint: None,
+            icon_fill: None,
+            icon_border: None,
             status: None,
             show_rule: false,
             compact: false,
@@ -3676,6 +3735,16 @@ impl<'a> EditorialSectionHeader<'a> {
     /// the rest of the header follows the theme palette.
     pub fn tint(mut self, color: Color) -> Self {
         self.icon_tint = Some(color);
+        self
+    }
+
+    pub fn icon_fill(mut self, color: Color) -> Self {
+        self.icon_fill = Some(color);
+        self
+    }
+
+    pub fn icon_border(mut self, color: Color) -> Self {
+        self.icon_border = Some(color);
         self
     }
 
@@ -3719,7 +3788,10 @@ impl<'a> EditorialSectionHeader<'a> {
             (48.0, 32.0)
         };
         let tint = self.icon_tint.unwrap_or(t.accent);
-        let (fill, line) = (t.tint_wash(t.surface, tint), t.line);
+        let fill = self
+            .icon_fill
+            .unwrap_or_else(|| t.tint_wash(t.surface, tint));
+        let line = self.icon_border.unwrap_or(t.line);
         let base = el().key("sec-icon").a11y_hidden().size(tile, tile).center();
         let base = if t.is_pixel() {
             attach_flat_notched_frame(base, fill, line, t.pixel_unit)
@@ -3752,7 +3824,9 @@ impl<'a> EditorialSectionHeader<'a> {
             title_block = title_block.child(text(sub).font(t.font_caption()).color(t.muted).wrap());
         }
 
-        let pill_below = self.compact || self.status.is_some_and(|s| s.chars().count() > 22);
+        let pill_below = self
+            .status
+            .is_some_and(|s| s.chars().count() > if self.compact { 14 } else { 22 });
         let status = self.status.map(|label| {
             accent_pill_inner(label, t, self.locale, pill_below).key("sec-status-pill")
         });
@@ -4097,6 +4171,7 @@ pub struct CommentaryNote<'a> {
     pub key: Option<&'a str>,
     pub note: &'a str,
     pub accent: Option<Color>,
+    pub avatar: Option<El>,
     pub locale: Locale,
     pub theme: &'a Theme,
 }
@@ -4107,6 +4182,7 @@ impl<'a> CommentaryNote<'a> {
             key: None,
             note,
             accent: None,
+            avatar: None,
             locale,
             theme,
         }
@@ -4122,25 +4198,39 @@ impl<'a> CommentaryNote<'a> {
         self
     }
 
+    pub fn avatar(mut self, avatar: El) -> Self {
+        self.avatar = Some(avatar);
+        self
+    }
+
     pub fn build(self) -> El {
         let t = self.theme;
         let bar_color = self.accent.unwrap_or(t.accent);
-        let txt_col = col().w_full().min_w(0.0).child(
-            text(self.note)
+        let note_text = text(self.note)
+            .w_full()
+            .min_w(0.0)
+            .font(t.font_commentary(self.locale))
+            .color(t.ink)
+            .wrap();
+        let body = if let Some(av) = self.avatar {
+            row()
                 .w_full()
                 .min_w(0.0)
-                .font(t.font_commentary(self.locale))
-                .color(t.ink)
-                .wrap(),
-        );
+                .items_start()
+                .gap(10.0)
+                .child(av.shrink_by(0.0).pt(1.0))
+                .child(col().w(0.0).grow(1.0).min_w(0.0).child(note_text))
+        } else {
+            col().w_full().min_w(0.0).child(note_text)
+        };
 
         let mut card = match t.style {
             StyleKind::Soft => col()
                 .w_full()
                 .min_w(0.0)
-                .pl(18.0)
-                .pr(16.0)
-                .py(13.0)
+                .pl(16.0)
+                .pr(14.0)
+                .py(11.0)
                 .fill(t.wash)
                 .border(1.0, t.line)
                 .radius(12.0)
@@ -4148,18 +4238,18 @@ impl<'a> CommentaryNote<'a> {
                     el().key("note-bar")
                         .a11y_hidden()
                         .pin(Some(0.0), Some(0.0), None, Some(0.0))
-                        .w(3.5)
+                        .w(3.0)
                         .fill(bar_color),
                 )
                 .clip_rounded(12.0)
-                .child(txt_col),
+                .child(body),
             StyleKind::Pixel => attach_flat_notched_frame(
                 col()
                     .w_full()
                     .min_w(0.0)
-                    .pl(18.0 + t.pixel_unit)
+                    .pl(16.0 + t.pixel_unit)
                     .pr(14.0 + t.pixel_unit)
-                    .py(12.0 + t.pixel_unit),
+                    .py(10.0 + t.pixel_unit),
                 t.wash,
                 t.outline,
                 t.pixel_unit,
@@ -4176,7 +4266,7 @@ impl<'a> CommentaryNote<'a> {
                     .w(4.0)
                     .fill(bar_color),
             )
-            .child(txt_col),
+            .child(body),
         };
         if let Some(k) = self.key {
             card = card.key(k);

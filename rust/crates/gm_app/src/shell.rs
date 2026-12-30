@@ -177,6 +177,14 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
                     || state.is_overlay_closing(),
             )
             .avatar_ready(state.is_desk_avatar_ready(theme.is_night))
+            .user_name(
+                state
+                    .about_me
+                    .data
+                    .as_ref()
+                    .map(|d| d.profile.user_name.as_str())
+                    .filter(|s| !s.trim().is_empty()),
+            )
             .launcher_key(if viewport.0 < QUICK_CHAT_FLOAT_MIN_W {
                 "top-quick-chat-btn"
             } else {
@@ -276,6 +284,34 @@ pub fn app_view(state: &GoodMorningAppState, cx: &mut Cx<GoodMorningAppState>) -
                 assets,
                 viewport,
                 reduced_motion,
+            ));
+        }
+        if state.route == AppRoute::Chat
+            && viewport.0 < gm_chat::full_chat::DESKTOP_SIDEBAR_BREAKPOINT
+            && state.chat.mobile_sidebar_open
+        {
+            let today_iso = state
+                .schedule
+                .schedule
+                .as_ref()
+                .and_then(|s| s.today.as_deref())
+                .filter(|d| !d.is_empty())
+                .or_else(|| {
+                    let d = state.morning.date();
+                    (!d.is_empty()).then_some(d)
+                })
+                .or_else(|| {
+                    let d = state.evening.date();
+                    (!d.is_empty()).then_some(d)
+                });
+            root = root.child(gm_chat::full_chat::full_chat_mobile_drawer(
+                &state.chat,
+                FullChatView::new(&theme, ui_locale, viewport)
+                    .assets(assets)
+                    .reduced_motion(reduced_motion)
+                    .today_iso(today_iso),
+                |s: &mut GoodMorningAppState| &mut s.chat,
+                |s: &mut GoodMorningAppState, act| s.handle_chat_action(act),
             ));
         }
         match state.overlay {
@@ -421,14 +457,37 @@ fn render_active_route(
                     let d = state.evening.date();
                     (!d.is_empty()).then_some(d)
                 });
+            let chat_act_bar = if !overlay_covering
+                && !state.is_section_picker_open()
+                && !state.chat.mobile_sidebar_open
+            {
+                crate::views::activity::chat_docked_activity_pill(
+                    state,
+                    theme,
+                    viewport,
+                    reduced_motion,
+                )
+            } else {
+                None
+            };
             FullChatView::new(theme, state.ui_locale(), chat_vp)
                 .assets(assets)
                 .reduced_motion(reduced_motion)
                 .overlay_covering(overlay_covering)
                 .avatar_ready(state.is_desk_avatar_ready(theme.is_night))
                 .today_iso(today_iso)
-                .build(
+                .defer_mobile_drawer(true)
+                .user_name(
+                    state
+                        .about_me
+                        .data
+                        .as_ref()
+                        .map(|d| d.profile.user_name.as_str())
+                        .filter(|s| !s.trim().is_empty()),
+                )
+                .build_with_activity(
                     &state.chat,
+                    chat_act_bar,
                     |s: &mut GoodMorningAppState| &mut s.chat,
                     |s: &mut GoodMorningAppState, act| s.handle_chat_action(act),
                 )
@@ -936,18 +995,49 @@ fn render_whats_new_pill(
         }
         // Pin the refined unread dot onto the outer circular button rim so it never collides with
         // the centered 15x15 sparkle icon.
-        let (dot_sz, inset) = if is_phone { (8.0, 5.0) } else { (7.0, 1.0) };
+        let (dot_sz, inset) = if is_phone { (9.5, 4.0) } else { (8.5, 0.5) };
+        let coral_dot = Color::srgb_u8(224, 96, 74);
         pill = pill.child(
             el().key("top-whats-new-dot")
                 .a11y_hidden()
                 .size(dot_sz, dot_sz)
-                .fill(theme.accent)
-                .border(1.5, theme.canvas)
+                .fill(coral_dot)
+                .border(1.5, theme.surface_elevated)
                 .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
                 .pin(None, Some(inset), Some(inset), None),
         );
     }
     pill
+}
+
+fn active_evening_moon_icon(color: Color, is_pixel: bool, size: f32) -> El {
+    canvas_with(move |_, _| {
+        if is_pixel {
+            Shape::with_capacity(8)
+                .view_box(16.0, 16.0)
+                .rect([5.0, 2.0, 5.0, 2.0], color)
+                .rect([3.0, 4.0, 4.0, 2.0], color)
+                .rect([2.0, 6.0, 4.0, 4.0], color)
+                .rect([3.0, 10.0, 4.0, 2.0], color)
+                .rect([5.0, 12.0, 6.0, 2.0], color)
+                .rect([10.0, 11.0, 3.0, 2.0], color)
+                .rect([11.0, 4.0, 2.0, 2.0], color)
+                .rect([12.0, 3.0, 1.0, 4.0], color)
+        } else {
+            Shape::with_capacity(2)
+                .view_box(24.0, 24.0)
+                .fill_svg(
+                    "M15.4 3.5 A8.8 8.8 0 1 0 20.5 16.4 A7.1 7.1 0 1 1 15.4 3.5 Z",
+                    color,
+                )
+                .fill_svg(
+                    "M17.8 4.4 L18.35 6.05 L20.0 6.6 L18.35 7.15 L17.8 8.8 L17.25 7.15 L15.6 6.6 L17.25 6.05 Z",
+                    color,
+                )
+        }
+    })
+    .a11y_hidden()
+    .size(size, size)
 }
 
 fn nav_item_icon(
@@ -956,7 +1046,11 @@ fn nav_item_icon(
     theme: &Theme,
     assets: Option<&AssetRegistry>,
     size: f32,
+    active: bool,
 ) -> Option<El> {
+    if active && matches!(route, AppRoute::Evening | AppRoute::Offline(EditionKind::Gn)) {
+        return Some(active_evening_moon_icon(theme.key_ink, theme.is_pixel(), size));
+    }
     let reg = assets?;
     Some(match route {
         AppRoute::Morning | AppRoute::Offline(EditionKind::Gm) => {
@@ -1120,7 +1214,7 @@ fn render_desktop_nav_pills(
         let key = nav_key(target);
         // Between the phone layout and 840pt the bar has room for the labels but not the icons.
         let icon = if viewport_w >= 840.0 {
-            nav_item_icon(target, state, theme, assets, 20.0)
+            nav_item_icon(target, state, theme, assets, 20.0, active)
         } else {
             None
         };
@@ -1378,7 +1472,7 @@ fn render_phone_nav_bar(
         let ink = if active { theme.key_ink } else { theme.ink };
 
         let mut stack = col().items_center().gap(2.0);
-        if let Some(ic) = nav_item_icon(target, state, theme, assets, 18.0) {
+        if let Some(ic) = nav_item_icon(target, state, theme, assets, 18.0, active) {
             stack = stack.child(ic);
         }
         stack = stack.child(
@@ -1659,7 +1753,7 @@ fn render_phone_more_drawer(
             "phone-more-letters",
             tr_or(locale, "Weekly letters", "每周来信"),
             tr_or(locale, "Read Sunday recap letters", "阅读往期周记来信"),
-            nav_item_icon(AppRoute::Letters, state, theme, assets, 20.0),
+            nav_item_icon(AppRoute::Letters, state, theme, assets, 20.0, false),
             |s| s.navigate(AppRoute::Letters),
         ))
         .child(make_row(
@@ -1670,7 +1764,7 @@ fn render_phone_more_drawer(
                 "Profile, memory, extras & holidays",
                 "资料、记忆与拓展",
             ),
-            nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0),
+            nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0, false),
             |s| s.navigate(AppRoute::AboutMe),
         ))
         .child(make_row(
@@ -1778,7 +1872,7 @@ fn render_desktop_more_drawer(
             "desktop-more-letters",
             tr_or(locale, "Weekly letters", "每周来信"),
             tr_or(locale, "Read Sunday recap letters", "阅读往期周记来信"),
-            nav_item_icon(AppRoute::Letters, state, theme, assets, 20.0),
+            nav_item_icon(AppRoute::Letters, state, theme, assets, 20.0, false),
             |s| s.navigate(AppRoute::Letters),
         ))
         .child(make_row(
@@ -1789,7 +1883,7 @@ fn render_desktop_more_drawer(
                 "Profile, memory, extras & holidays",
                 "资料、记忆与拓展",
             ),
-            nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0),
+            nav_item_icon(AppRoute::AboutMe, state, theme, assets, 20.0, false),
             |s| s.navigate(AppRoute::AboutMe),
         ));
 
@@ -1834,12 +1928,17 @@ fn render_offline_edition_pills(
             tr_or(locale, "Evening", "晚报"),
         ),
     ] {
-        let icon = assets.map(|reg| assets::desk_icon_el(reg, desk, 18.0));
+        let active = current == route;
+        let icon = if active && route == AppRoute::Offline(EditionKind::Gn) {
+            Some(active_evening_moon_icon(theme.key_ink, theme.is_pixel(), 18.0))
+        } else {
+            assets.map(|reg| assets::desk_icon_el(reg, desk, 18.0))
+        };
         bar = bar.child(render_desktop_nav_pill(
             nav_key(route),
             &label,
             icon,
-            current == route,
+            active,
             false,
             theme,
             ui_locale,
@@ -2053,10 +2152,18 @@ fn render_maintenance_overlay(
 
     let mut content = col()
         .w_full()
+        .min_w(0.0)
         .gap(12.0)
         .child(overlay_title_row(state, assets, title, theme, ui_locale));
 
-    content = content.child(text(body).font(theme.font_body()).color(theme.muted).wrap());
+    content = content.child(
+        text(body)
+            .w_full()
+            .min_w(0.0)
+            .font(theme.font_body())
+            .color(theme.muted)
+            .wrap(),
+    );
 
     if let Some(secs) = maint.retry_after {
         let retry_str = match locale {

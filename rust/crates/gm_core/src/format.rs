@@ -257,6 +257,41 @@ pub fn encode_query_pairs(params: &[(&str, &str)]) -> String {
     out
 }
 
+/// Formats a valid `YYYY-MM-DD` date concisely (`"Dec 30"` / `"12月30日"`).
+pub fn format_human_date(iso: &str, zh: bool) -> Option<String> {
+    let trimmed = iso.trim();
+    if validate_iso_date(trimmed).is_err() {
+        return None;
+    }
+    let month: u32 = trimmed.get(5..7)?.parse().ok()?;
+    let day: u32 = trimmed.get(8..10)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if zh {
+        return Some(format!("{month}月{day}日"));
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    Some(format!("{} {day}", MONTHS[(month - 1) as usize]))
+}
+
+/// Returns `true` when an event's cancellation/preparation note indicates a replacement invite,
+/// new link, or unchanged meeting time (so UI never implies the meeting was simply dropped).
+pub fn has_replacement_invite(note: &str) -> bool {
+    let low = note.to_ascii_lowercase();
+    low.contains("new invitation")
+        || low.contains("replacement invite")
+        || low.contains("replacement invitation")
+        || low.contains("new link")
+        || low.contains("only the link has changed")
+        || low.contains("same time")
+        || note.contains("新邀请")
+        || note.contains("新链接")
+        || note.contains("时间不变")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

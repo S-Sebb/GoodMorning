@@ -256,6 +256,10 @@ def weather_summary(card, frame, say=ui.ui):
         wet = [p >= WET_HOUR_PROB for _, p, _ in rows]
         snow = frame["snow"]
         if not any(wet):
+            if peak <= 0:
+                return say("Dry"), say(
+                    "0% chance of snow" if snow else "0% chance of rain"
+                )
             return say("Dry"), say(
                 "Up to {peak}% chance of snow"
                 if snow
@@ -568,6 +572,13 @@ def hello(value, lang):
 
 
 SECTION_NOTE_LIMIT = {"en": 200, "zh-CN": 100}
+_SCHEDULE_FREE_CLAIM = re.compile(
+    r"\b(?:free|wide open|open evening|clear evening|open day|clear day|evening is clear|tonight is clear|no meetings tonight)\b"
+    r"|doesn['’]t need to work around|don['’]t need to work around|nothing to work around"
+    r"|no meetings to (?:worry about|plan around)"
+    r"|空出来|空闲|彻底空了|不用围绕|不需要围绕|今晚没会|晚上没有会议",
+    re.IGNORECASE,
+)
 
 
 def section_note(value, lang, tag):
@@ -577,6 +588,11 @@ def section_note(value, lang, tag):
     if "\n" in value:
         fail(
             f"notes.{tag}", f"a section note is one line of at most {limit} characters"
+        )
+    if tag == "schedule" and value and _SCHEDULE_FREE_CLAIM.search(value):
+        fail(
+            f"notes.{tag}",
+            "never claim a day or evening is free or open, especially from canceled events (they may have replacement invites)",
         )
 
 

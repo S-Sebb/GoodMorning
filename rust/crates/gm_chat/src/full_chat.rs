@@ -37,6 +37,9 @@ pub struct FullChatView<'a> {
     pub avatar_ready: bool,
     pub viewport: (f32, f32),
     pub today_iso: Option<&'a str>,
+    pub top_clearance: f32,
+    pub user_name: Option<&'a str>,
+    pub defer_mobile_drawer: bool,
 }
 
 impl<'a> FullChatView<'a> {
@@ -50,6 +53,9 @@ impl<'a> FullChatView<'a> {
             avatar_ready: true,
             viewport,
             today_iso: None,
+            top_clearance: 0.0,
+            user_name: None,
+            defer_mobile_drawer: false,
         }
     }
 
@@ -80,13 +86,46 @@ impl<'a> FullChatView<'a> {
         self
     }
 
+    /// Extra top padding inside the transcript scroll feed (e.g. to clear a floating Activity pill).
+    pub fn top_clearance(mut self, clearance: f32) -> Self {
+        self.top_clearance = clearance.max(0.0);
+        self
+    }
+
+    pub fn user_name(mut self, name: Option<&'a str>) -> Self {
+        self.user_name = name;
+        self
+    }
+
+    /// Leaves the mobile conversations drawer to the host shell so its scrim covers the header.
+    pub fn defer_mobile_drawer(mut self, defer: bool) -> Self {
+        self.defer_mobile_drawer = defer;
+        self
+    }
+
     pub fn build<S, L, E>(self, chat: &ChatViewState, lens: L, emit: E) -> El
     where
         S: 'static,
         L: for<'b> Fn(&'b mut S) -> &'b mut ChatViewState + Clone + 'static,
         E: Fn(&mut S, ChatAction) + Clone + 'static,
     {
-        full_chat_view(chat, self, lens, emit)
+        full_chat_view_inner(chat, self, None, lens, emit)
+    }
+
+    /// Renders full chat with a non-overlapping activity pill row docked above the scroll feed.
+    pub fn build_with_activity<S, L, E>(
+        self,
+        chat: &ChatViewState,
+        activity_bar: Option<El>,
+        lens: L,
+        emit: E,
+    ) -> El
+    where
+        S: 'static,
+        L: for<'b> Fn(&'b mut S) -> &'b mut ChatViewState + Clone + 'static,
+        E: Fn(&mut S, ChatAction) + Clone + 'static,
+    {
+        full_chat_view_inner(chat, self, activity_bar, lens, emit)
     }
 }
 
@@ -102,11 +141,25 @@ where
     L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
     E: Fn(&mut S, ChatAction) + Clone + 'static,
 {
+    full_chat_view_inner(chat, props, None, lens, emit)
+}
+
+fn full_chat_view_inner<S, L, E>(
+    chat: &ChatViewState,
+    props: FullChatView<'_>,
+    activity_bar: Option<El>,
+    lens: L,
+    emit: E,
+) -> El
+where
+    S: 'static,
+    L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
+    E: Fn(&mut S, ChatAction) + Clone + 'static,
+{
     let t = props.theme;
-    let l = props.locale;
     let is_desktop = props.viewport.0 >= DESKTOP_SIDEBAR_BREAKPOINT;
 
-    let main_pane = render_main_pane(chat, props, is_desktop, lens.clone(), emit.clone());
+    let main_pane = render_main_pane(chat, props, is_desktop, activity_bar, lens.clone(), emit.clone());
 
     let layout = if is_desktop {
         let sidebar = render_desktop_sidebar(chat, props, lens.clone(), emit.clone());
@@ -141,33 +194,43 @@ where
     }
     root = root.child(layout);
 
-    if !is_desktop && chat.mobile_sidebar_open {
-        let drawer_title = tr(l, "Conversations");
-        let drawer_max_w = (props.viewport.0 - 24.0).clamp(240.0, 360.0);
-        let list_max_h = (props.viewport.1 * 0.55).clamp(180.0, 460.0);
-        let lens_close = lens.clone();
-        let drawer_body = render_sidebar_contents(
-            chat,
-            props,
-            true,
-            Some(list_max_h),
-            lens.clone(),
-            emit.clone(),
-        );
-        let drawer = DrawerSheet::new("chat-mobile-sidebar-drawer", &drawer_title, t, l)
-            .focus_return("chat-mobile-sidebar-btn")
-            .max_w(drawer_max_w)
-            .reduced_motion(props.reduced_motion)
-            .build(
-                move |s: &mut S| {
-                    lens_close(s).mobile_sidebar_open = false;
-                },
-                drawer_body,
-            );
-        root = root.child(drawer);
+    if !is_desktop && chat.mobile_sidebar_open && !props.defer_mobile_drawer {
+        root = root.child(full_chat_mobile_drawer(chat, props, lens, emit));
     }
 
     root
+}
+
+/// Renders the phone Conversations [`DrawerSheet`] separately so the app shell can mount it over
+/// the full viewport (including top chrome) when [`FullChatView::defer_mobile_drawer`] is enabled.
+pub fn full_chat_mobile_drawer<S, L, E>(
+    chat: &ChatViewState,
+    props: FullChatView<'_>,
+    lens: L,
+    emit: E,
+) -> El
+where
+    S: 'static,
+    L: for<'a> Fn(&'a mut S) -> &'a mut ChatViewState + Clone + 'static,
+    E: Fn(&mut S, ChatAction) + Clone + 'static,
+{
+    let t = props.theme;
+    let l = props.locale;
+    let drawer_title = tr(l, "Conversations");
+    let drawer_max_w = (props.viewport.0 - 24.0).clamp(240.0, 360.0);
+    let list_max_h = (props.viewport.1 * 0.55).clamp(180.0, 460.0);
+    let lens_close = lens.clone();
+    let drawer_body = render_sidebar_contents(chat, props, true, Some(list_max_h), lens, emit);
+    DrawerSheet::new("chat-mobile-sidebar-drawer", &drawer_title, t, l)
+        .focus_return("chat-mobile-sidebar-btn")
+        .max_w(drawer_max_w)
+        .reduced_motion(props.reduced_motion)
+        .build(
+            move |s: &mut S| {
+                lens_close(s).mobile_sidebar_open = false;
+            },
+            drawer_body,
+        )
 }
 
 /// Cozy conversation/sidebar card on `fill` with a crisp `1pt theme.line` border (Soft) or
@@ -471,8 +534,10 @@ where
 
     if chat.list.chats.is_empty() {
         list_items = list_items.child(
-            el().w_full().py(14.0).child(
+            el().w_full().min_w(0.0).py(14.0).child(
                 text(tr(l, "Your conversations will appear here."))
+                    .w_full()
+                    .min_w(0.0)
                     .font(t.font_caption())
                     .color(t.muted)
                     .wrap(),
@@ -860,6 +925,7 @@ fn render_main_pane<S, L, E>(
     chat: &ChatViewState,
     props: FullChatView<'_>,
     is_desktop: bool,
+    activity_bar: Option<El>,
     lens: L,
     emit: E,
 ) -> El
@@ -968,6 +1034,8 @@ where
             reduced_motion: props.reduced_motion,
             overlay_covering: props.overlay_covering,
             avatar_ready: props.avatar_ready,
+            top_clearance: props.top_clearance,
+            user_name: props.user_name,
             locale: l,
             theme: t,
             assets: props.assets,
@@ -1009,6 +1077,21 @@ where
                     .child(header),
             );
 
+        if let Some(act_bar) = activity_bar {
+            mobile_body = mobile_body.child(
+                row()
+                    .key("chat-activity-dock")
+                    .w_full()
+                    .min_w(0.0)
+                    .justify_end()
+                    .px(10.0)
+                    .py(6.0)
+                    .fill(t.surface)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                    .child(act_bar),
+            );
+        }
+
         if chat.help_guide_open {
             mobile_body = mobile_body.child(
                 el().w_full()
@@ -1019,16 +1102,16 @@ where
             );
         }
 
+        let mobile_well = col()
+            .key("chat-transcript-well")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(inner_transcript);
+
         return mobile_body
-            .child(
-                col()
-                    .key("chat-transcript-well")
-                    .w_full()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .min_h(0.0)
-                    .child(inner_transcript),
-            )
+            .child(mobile_well)
             .child(
                 el().key("chat-phone-composer-wrap")
                     .w_full()
@@ -1059,6 +1142,19 @@ where
         .min_h(0.0)
         .gap(10.0)
         .child(header);
+
+    if let Some(act_bar) = activity_bar {
+        panel_body = panel_body.child(
+            row()
+                .key("chat-activity-dock")
+                .w_full()
+                .min_w(0.0)
+                .justify_end()
+                .px(4.0)
+                .pb(2.0)
+                .child(act_bar),
+        );
+    }
 
     if !has_messages {
         let help_row = row()

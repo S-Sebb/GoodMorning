@@ -165,6 +165,23 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(clean_preparation(cjk), "请带好实验数据报告")
         self.assertEqual(clean_preparation("———\n。。。"), "")
 
+    def test_teams_pstn_dial_in_boilerplate_is_stripped(self):
+        from goodmorning.calendar.calendar_safety import clean_preparation
+
+        dial_in = (
+            "Microsoft Teams Meeting · Dial in by phone\n"
+            "+44 20 7660 8164,,977110900# tel:+442076608164,,977110900# United Kingdom, City of London\n"
+            "Find a local number https://dialin.teams.cloud.microsoft/f9f35326-5b0f-4124-8774-bbda5b88462e?id=977110900\n"
+            "Phone conference ID: 977 110 900#\n"
+            "Reset dial-in PIN https://dialin.teams.cloud.microsoft/usp/pstnconferencing"
+        )
+        self.assertEqual(clean_preparation(dial_in), "")
+        self.assertEqual(clean_preparation(clean_preparation(dial_in)), "")
+        mixed = "Bring slides.\n" + dial_in
+        self.assertEqual(clean_preparation(mixed), "Bring slides.")
+        normal_phone = "Call reception at 555-0199 on arrival."
+        self.assertEqual(clean_preparation(normal_phone), normal_phone)
+
     def test_schedule_query_filters_boilerplate_but_show_keeps_original(self):
         notes = (
             "Bring slides.\nMicrosoft Teams meeting Join: "
@@ -1149,6 +1166,21 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Mon 2026-12-14", out)
         self.assertIn("all day London Dec 14", out)
+
+    def test_email_greetings_and_signoffs_are_stripped(self):
+        from goodmorning.calendar.calendar_safety import clean_preparation
+
+        raw = (
+            "Hi all,\n"
+            "At Irina's request, I'm cancelling this invite series. A new invitation has been sent through Teams.\n"
+            "Best,\n"
+            "Shenglong"
+        )
+        cleaned = clean_preparation(raw)
+        self.assertNotIn("Hi all", cleaned)
+        self.assertNotIn("Best,", cleaned)
+        self.assertNotIn("Shenglong", cleaned)
+        self.assertIn("A new invitation has been sent through Teams.", cleaned)
 
 
 if __name__ == "__main__":

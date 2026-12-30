@@ -95,6 +95,8 @@ _BOILERPLATE_URL_PARTS = (
     "teams.microsoft.com/meetingoptions",
     "teams.microsoft.com/l/meetup-join",
     "teams.microsoft.com/meet/",
+    "dialin.teams.cloud.microsoft",
+    "dialin.teams.microsoft.com",
 )
 
 _BOILERPLATE_URL_RE = re.compile(r"https?://[^\s<>\]]+", re.IGNORECASE)
@@ -146,6 +148,15 @@ def clean_preparation(text: str | None) -> str:
     )
     cleaned = re.sub(r"\[omitted; use original invitation\]", " ", cleaned)
     cleaned = re.sub(r"(?i)microsoft teams meeting\s*join:\s*", " ", cleaned)
+    cleaned = re.sub(r"(?i)\bdial\s+in\s+by\s+phone\b[^\n]*", " ", cleaned)
+    cleaned = re.sub(
+        r"(?i)\bfind\s+a\s+local\s+number\s*<?https?://[^\s<>\]]*>?", " ", cleaned
+    )
+    cleaned = re.sub(r"(?i)\bphone\s+conference\s+id\s*:?\s*[\d\s\-#*]*", " ", cleaned)
+    cleaned = re.sub(
+        r"(?i)\breset\s+(?:dial-in\s+)?pin\s*<?https?://[^\s<>\]]*>?", " ", cleaned
+    )
+    cleaned = re.sub(r"(?i)\btel:\+?[0-9\-\(\)\s,#*]+", " ", cleaned)
     cleaned = re.sub(r"(?i)\bmeeting\s*id\s*:?\s*[\d\s\-]*", " ", cleaned)
     cleaned = re.sub(r"(?i)\b(passcode|password|pin)\s*:\s*", " ", cleaned)
     # Drop stray angle brackets left by <url> wrapping.
@@ -153,11 +164,13 @@ def clean_preparation(text: str | None) -> str:
     # Split into lines and keep only lines with real preparation content.
     kept: list[str] = []
     for raw_line in cleaned.splitlines():
-        line = re.sub(r"\s+", " ", raw_line).strip(" _-| \t")
+        line = re.sub(r"\s+", " ", raw_line).strip(" _-|·•\t")
         if not line:
             continue
         lowered = line.casefold()
         if not any(ch.isalnum() for ch in lowered):
+            continue
+        if lowered in ("microsoft teams meeting", "microsoft teams"):
             continue
         if "meeting options" in lowered:
             continue
@@ -168,6 +181,19 @@ def clean_preparation(text: str | None) -> str:
         if "company logo" in lowered:
             continue
         if "privacy and security" in lowered:
+            continue
+        if any(
+            marker in lowered
+            for marker in (
+                "dial in by phone",
+                "find a local number",
+                "phone conference id",
+                "reset dial-in pin",
+                "pstnconferencing",
+            )
+        ):
+            continue
+        if re.search(r",,[\d\s]+#", line):
             continue
         if lowered in ("need help?", "need help"):
             continue
@@ -181,8 +207,27 @@ def clean_preparation(text: str | None) -> str:
         # A line that is only punctuation/labels after stripping is not preparation.
         if re.fullmatch(r"[\W_]+", line):
             continue
+        # Drop generic email greetings ("Hi all,", "Hello team,", "Dear everyone,")
+        if re.fullmatch(
+            r"(?:hi|hello|hey|dear)\s+(?:all|everyone|everybody|team|folks|colleagues|dr\.?\s+\w+|[A-Z][a-z]+)[,!.:]?",
+            line,
+            re.IGNORECASE,
+        ):
+            continue
+        # Drop email sign-off lines and any short trailing signature name right after them.
+        if re.fullmatch(
+            r"(?:best|kind\s+regards|best\s+regards|warm\s+regards|regards|thanks|thank\s+you|cheers|sincerely|yours)[,!.:]?(?:\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?",
+            line,
+            re.IGNORECASE,
+        ):
+            break
         kept.append(line.strip(" -|"))
     result = "\n".join(kept)
+    result = re.sub(
+        r"(?i)^(?:hi|hello|hey|dear)\s+(?:all|everyone|everybody|team|folks|colleagues)[,!.:]\s*",
+        "",
+        result,
+    )
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
     result = re.sub(r"[ \t]{2,}", " ", result)
     if result and not any(ch.isalnum() for ch in result):

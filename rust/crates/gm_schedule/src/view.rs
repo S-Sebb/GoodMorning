@@ -801,7 +801,22 @@ fn build_totals_strip(
     let Some(s) = sched else {
         return row().key("schedule-totals");
     };
-    let ev_count = s.totals.events;
+    let (ev_count, canceled_count) = if s.days.is_empty() {
+        (s.totals.events, 0)
+    } else {
+        let mut active = 0usize;
+        let mut canceled = 0usize;
+        for day in &s.days {
+            for ev in &day.events {
+                if strip_canceled_title(&ev.title).is_some() {
+                    canceled += 1;
+                } else {
+                    active += 1;
+                }
+            }
+        }
+        (active, canceled)
+    };
     let ev_str = if ev_count == 1 {
         tr.t(core_locale, "1 event")
     } else {
@@ -811,6 +826,12 @@ fn build_totals_strip(
 
     let prog = TaskProgress::from_days(&s.days);
     let mut parts: Vec<String> = vec![ev_str];
+    if canceled_count > 0 {
+        parts.push(match core_locale {
+            CoreLocale::En => format!("{canceled_count} canceled"),
+            CoreLocale::ZhCn => format!("{canceled_count} 项已取消"),
+        });
+    }
 
     if prog.required_total > 0 {
         let done_s = prog.required_done.to_string();
@@ -831,6 +852,8 @@ fn build_totals_strip(
     // ONE plain muted summary line (no 3 bordered badges!)
     row().key("schedule-totals").w_full().min_w(0.0).child(
         text(parts.join(" · "))
+            .w_full()
+            .min_w(0.0)
             .font(t.font_caption())
             .color(t.muted)
             .wrap(),
@@ -2059,7 +2082,7 @@ fn build_week_event_card<S: 'static>(
     ev: &ScheduleEvent,
     t: &Theme,
     core_locale: CoreLocale,
-    _ui_locale: UiLocale,
+    ui_locale: UiLocale,
     tr: &Translator,
     compact: bool,
     reduced_motion: bool,
@@ -2067,19 +2090,23 @@ fn build_week_event_card<S: 'static>(
 ) -> El {
     let expanded = state.is_event_expanded(date, &ev.id);
     let is_past = ev.state == "past";
+    let canceled_rest = strip_canceled_title(&ev.title);
+    let is_canceled = canceled_rest.is_some();
+    let display_title = canceled_rest.unwrap_or(ev.title.as_str());
+    let has_replacement = is_canceled && gm_core::format::has_replacement_invite(&ev.notes);
     let time_str = format_event_time_compact(ev, core_locale, tr);
-    // Overlaps keep their warning color; everything else stays on the theme's own surfaces.
-    let (card_fill, card_border) = if !ev.overlaps.is_empty() {
-        (t.tint_fill(t.warning), t.tint_line(t.warning))
-    } else if ev.tbc {
-        (t.wash, t.line)
+    // Overlaps keep crisp elevated fill with warning left stripe + badge (never muddy gray-brown).
+    let (card_fill, card_border) = if is_canceled || ev.tbc {
+        (t.wash.mix(t.canvas, 0.35), t.line)
+    } else if !ev.overlaps.is_empty() {
+        (t.surface_elevated, t.tint_line(t.warning))
     } else {
         (t.surface_elevated, t.line)
     };
-    let stripe_color = if !ev.overlaps.is_empty() {
-        t.warning
-    } else if ev.tbc {
+    let stripe_color = if is_canceled || ev.tbc {
         t.muted
+    } else if !ev.overlaps.is_empty() {
+        t.warning
     } else {
         t.accent
     };
@@ -2096,32 +2123,71 @@ fn build_week_event_card<S: 'static>(
         .child(
             text(time_str)
                 .font(t.font_caption())
-                .color(if ev.tbc || is_past { t.muted } else { t.accent })
+                .color(if is_canceled || ev.tbc || is_past {
+                    t.muted
+                } else {
+                    t.accent
+                })
                 .wrap(),
         )
         .child(
-            text(&ev.title)
+            text(display_title)
                 .font(title_style)
-                .color(t.ink)
+                .color(if is_canceled || is_past { t.muted } else { t.ink })
                 .wrap()
-                .max_lines(3),
+                .max_lines(5),
         );
+
+    if is_canceled {
+        let mut badge_row = row().w_full().min_w(0.0).flex_wrap().gap(4.0).child(
+            Badge::new(
+                &tr.t(
+                    core_locale,
+                    if core_locale == CoreLocale::ZhCn {
+                        "已取消"
+                    } else {
+                        "Canceled"
+                    },
+                ),
+                t,
+                ui_locale,
+            )
+            .tone(BadgeTone::Neutral)
+            .build(),
+        );
+        if has_replacement {
+            badge_row = badge_row.child(
+                Badge::new(
+                    &if core_locale == CoreLocale::ZhCn {
+                        "已发新邀请".to_string()
+                    } else {
+                        "New invite sent".to_string()
+                    },
+                    t,
+                    ui_locale,
+                )
+                .tone(BadgeTone::Warning)
+                .build(),
+            );
+        }
+        content = content.child(badge_row);
+    }
 
     if !ev.place.is_empty() {
         content = content.child(text(&ev.place).font(t.font_caption()).color(t.muted).wrap());
     }
 
-    if !ev.overlaps.is_empty() {
-        let prefix = if t.is_pixel() { "! " } else { "⚠ " };
-        let overlap_str = format!(
-            "{prefix}{}",
-            format_overlap_label(&ev.overlaps, core_locale, tr, compact)
-        );
+    if !ev.overlaps.is_empty() && !is_canceled {
         content = content.child(
-            text(overlap_str)
-                .font(t.font_caption())
-                .color(t.warning)
-                .wrap(),
+            row().w_full().min_w(0.0).child(
+                Badge::new(
+                    &format_overlap_label(&ev.overlaps, core_locale, tr, compact),
+                    t,
+                    ui_locale,
+                )
+                .tone(BadgeTone::Warning)
+                .build(),
+            ),
         );
     }
 
@@ -2305,11 +2371,9 @@ fn build_week_task_row<S: 'static>(
     };
 
     let mut title_line = row().w_full().min_w(0.0).gap(5.0);
-    // In narrow desktop 7-col Week columns, keep task titles aligned on one crisp edge without
-    // a second icon beside the checkbox stealing horizontal space.
-    if !compact
-        && task.project.is_empty()
-        && let Some(icon_el) = task_type_icon_el(assets, task, 15.0)
+    // Keep habit sprout icons visible on desktop Week view too (compact so narrow columns fit).
+    if task.project.is_empty()
+        && let Some(icon_el) = task_type_icon_el(assets, task, if compact { 13.5 } else { 15.0 })
     {
         title_line = title_line.child(el().pt(first_line_drop).child(icon_el));
     }
@@ -2594,7 +2658,7 @@ fn build_day_events_panel<S: 'static>(
         .any(|e| matches!(e.state.as_str(), "past" | "now" | "next"));
     let first_next_id = timed_events
         .iter()
-        .find(|e| e.state == "next")
+        .find(|e| e.state == "next" && strip_canceled_title(&e.title).is_none())
         .map(|e| e.id.as_str());
 
     if fold_past_on_phone {
@@ -2622,7 +2686,14 @@ fn build_day_events_panel<S: 'static>(
                 .py(12.0)
                 .fill(t.wash.alpha(0.6))
                 .radius(if t.is_pixel() { 0.0 } else { 12.0 })
-                .child(text(msg).font(t.font_body()).color(t.muted).wrap()),
+                .child(
+                    text(msg)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(t.font_body())
+                        .color(t.muted)
+                        .wrap(),
+                ),
         );
     }
 
@@ -2748,6 +2819,9 @@ fn build_day_event_card(
 ) -> El {
     let is_now = ev.state == "now";
     let is_past = ev.state == "past";
+    let canceled_rest = strip_canceled_title(&ev.title);
+    let is_canceled = canceled_rest.is_some();
+    let display_title = canceled_rest.unwrap_or(ev.title.as_str());
 
     let start_str = if !ev.start_label.is_empty() {
         tr.t(core_locale, &ev.start_label)
@@ -2775,23 +2849,50 @@ fn build_day_event_card(
         .flex_wrap()
         .gap(6.0)
         .child(
-            text(&ev.title)
+            text(display_title)
                 .font(t.font_body_strong())
-                .color(if is_past { t.muted } else { t.ink })
+                .color(if is_past || is_canceled { t.muted } else { t.ink })
                 .min_w(0.0)
                 .shrink()
                 .wrap(),
         );
 
+    let has_replacement = is_canceled && gm_core::format::has_replacement_invite(&ev.notes);
+    if is_canceled {
+        title_row = title_row.child(
+            Badge::new(
+                &tr.t(core_locale, if core_locale == CoreLocale::ZhCn { "已取消" } else { "Canceled" }),
+                t,
+                ui_locale,
+            )
+            .tone(BadgeTone::Neutral)
+            .build(),
+        );
+    }
+    if has_replacement {
+        title_row = title_row.child(
+            Badge::new(
+                &if core_locale == CoreLocale::ZhCn {
+                    "已发新邀请".to_string()
+                } else {
+                    "New invite sent".to_string()
+                },
+                t,
+                ui_locale,
+            )
+            .tone(BadgeTone::Warning)
+            .build(),
+        );
+    }
     // Softly dim past events instead of rendering an `"Ended"` pill!
-    if is_now {
+    if is_now && !is_canceled {
         title_row = title_row.child(
             Badge::new(&tr.t(core_locale, "Now"), t, ui_locale)
                 .tone(BadgeTone::Accent)
                 .build(),
         );
     }
-    if is_next_up {
+    if is_next_up && !is_canceled {
         title_row = title_row.child(
             Badge::new(&tr.t(core_locale, "Next up"), t, ui_locale)
                 .tone(BadgeTone::Warning)
@@ -2815,19 +2916,19 @@ fn build_day_event_card(
 
     let mut body_col = col().grow(1.0).min_w(0.0).gap(3.0).child(title_row);
 
-    // Muted amber overlap text (no heavy badge!)
-    if !ev.overlaps.is_empty() {
-        let prefix = if t.is_pixel() { "! " } else { "⚠ " };
-        let overlap_lbl = format!(
-            "{prefix}{}",
-            format_overlap_label(&ev.overlaps, core_locale, tr, false)
-        );
+    // Crisp warning badge for time overlaps (never raw "! Overlaps" text).
+    if !is_canceled && !ev.overlaps.is_empty() {
         body_col = body_col.child(
-            text(overlap_lbl)
-                .key(format!("day-overlap-{}", ev.id))
-                .font(t.font_caption())
-                .color(t.warning)
-                .wrap(),
+            row().w_full().min_w(0.0).child(
+                Badge::new(
+                    &format_overlap_label(&ev.overlaps, core_locale, tr, true),
+                    t,
+                    ui_locale,
+                )
+                .tone(BadgeTone::Warning)
+                .build()
+                .key(format!("day-overlap-{}", ev.id)),
+            ),
         );
     }
 
@@ -2836,12 +2937,14 @@ fn build_day_event_card(
     }
 
     if !ev.notes.is_empty() {
-        body_col = body_col.child(
-            text(&ev.notes)
-                .font(t.font_caption())
-                .color(if is_past { t.muted } else { t.ink })
-                .wrap(),
-        );
+        let mut notes_el = text(&ev.notes)
+            .font(t.font_caption())
+            .color(if is_past || is_canceled { t.muted } else { t.ink })
+            .wrap();
+        if !has_replacement {
+            notes_el = notes_el.max_lines(2);
+        }
+        body_col = body_col.child(notes_el);
     }
 
     if ev.tbc {
@@ -2857,28 +2960,30 @@ fn build_day_event_card(
         };
         body_col = body_col.child(text(tbc_meta).font(t.font_caption()).color(t.muted).wrap());
     } else if !ev.source.is_empty() && ev.source != "custom" {
-        let src_meta = format!("{} · {}", tr.t(core_locale, "Calendar"), ev.source);
-        body_col = body_col.child(text(src_meta).font(t.font_caption()).color(t.muted).wrap());
+        let mut chars = ev.source.chars();
+        let pretty_src = match chars.next() {
+            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+            None => ev.source.clone(),
+        };
+        body_col = body_col.child(text(pretty_src).font(t.font_caption()).color(t.muted).wrap());
     }
 
-    let stripe_color = if !ev.overlaps.is_empty() {
-        t.warning
-    } else if is_past {
+    let stripe_color = if is_canceled || is_past {
         t.line
+    } else if !ev.overlaps.is_empty() {
+        t.warning
     } else if ev.tbc {
         t.muted
     } else {
         t.accent
     };
 
-    // Overlaps keep their warning color; past and unconfirmed events recede into the wash.
-    let has_overlap = !ev.overlaps.is_empty();
-    let bg = if is_now {
+    // Overlaps keep crisp elevated surface with warning left stripe; canceled/past/tbc recede softly.
+    let has_overlap = !is_canceled && !ev.overlaps.is_empty();
+    let bg = if (is_now && !is_canceled) || has_overlap {
         t.surface_elevated
-    } else if has_overlap {
-        t.tint_fill(t.warning)
-    } else if is_past || ev.tbc {
-        t.wash
+    } else if is_past || is_canceled || ev.tbc {
+        t.wash.mix(t.canvas, 0.35)
     } else {
         t.surface_elevated
     };
@@ -3622,6 +3727,30 @@ fn format_morning_trigger(
             &[("time", time), ("zone", zone)],
         )
     })
+}
+
+fn strip_canceled_title(title: &str) -> Option<&str> {
+    let trimmed = title.trim();
+    for prefix in [
+        "canceled:",
+        "cancelled:",
+        "canceled：",
+        "cancelled：",
+        "已取消:",
+        "已取消：",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+        if trimmed.len() >= prefix.len()
+            && trimmed
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            return trimmed.get(prefix.len()..).map(str::trim);
+        }
+    }
+    None
 }
 
 fn format_overlap_label(

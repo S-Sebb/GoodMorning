@@ -145,11 +145,11 @@ pub fn patch_notes_modal(
     };
     let bullet_font = TextStyle {
         size: 14.5,
-        line_height: 23.0,
+        line_height: if short { 20.5 } else { 23.0 },
         ..theme.font_body()
     };
 
-    let mut content = col().w_full().min_w(0.0).gap(12.0);
+    let mut content = col().w_full().min_w(0.0).gap(if short { 8.0 } else { 12.0 });
     if !short {
         content = content.shrink().min_h(0.0);
     }
@@ -208,10 +208,10 @@ pub fn patch_notes_modal(
                 .key("patch-notes-hero")
                 .w_full()
                 .min_w(0.0)
-                .py(14.0)
-                .pl(20.0)
-                .pr(14.0)
-                .gap(10.0),
+                .py(if short { 8.0 } else { 14.0 })
+                .pl(if short { 16.0 } else { 20.0 })
+                .pr(if short { 12.0 } else { 14.0 })
+                .gap(if short { 4.0 } else { 10.0 }),
             theme,
             theme.accent_wash,
             theme.accent.alpha(0.35),
@@ -220,7 +220,7 @@ pub fn patch_notes_modal(
         let (bar_x, bar_y, bar_r) = if is_pixel {
             (theme.pixel_unit * 2.0, theme.pixel_unit * 2.0, 0.0)
         } else {
-            (6.0, 14.0, 999.0)
+            (6.0, if short { 8.0 } else { 14.0 }, 999.0)
         };
         content = content.child(
             hero.child(
@@ -238,7 +238,16 @@ pub fn patch_notes_modal(
                 } else {
                     headline
                 })
-                .font(theme.font_display(ui_locale, if narrow { 19.0 } else { 22.0 }))
+                .font(theme.font_display(
+                    ui_locale,
+                    if short {
+                        17.0
+                    } else if narrow {
+                        19.0
+                    } else {
+                        22.0
+                    },
+                ))
                 .color(theme.ink)
                 .wrap(),
             ),
@@ -362,7 +371,7 @@ pub fn patch_notes_modal(
         .key("patch-notes-reader")
         .w_full()
         .min_w(0.0)
-        .gap(10.0);
+        .gap(if short { 8.0 } else { 10.0 });
     if let Some(note) = selected {
         for (idx, group) in note.changes.iter().enumerate() {
             let bullets = group.bullets_for(locale);
@@ -376,7 +385,7 @@ pub fn patch_notes_modal(
                 BadgeTone::Warning => theme.warning,
                 _ => theme.muted,
             };
-            let mut list = col().w_full().min_w(0.0).gap(10.0);
+            let mut list = col().w_full().min_w(0.0).gap(if short { 6.0 } else { 10.0 });
             for bullet in bullets {
                 list = list.child(
                     row()
@@ -387,7 +396,7 @@ pub fn patch_notes_modal(
                         .child(
                             el().a11y_hidden()
                                 .size(6.0, 6.0)
-                                .mt(8.5)
+                                .mt(if short { 7.5 } else { 8.5 })
                                 .radius(if is_pixel { 0.0 } else { 3.0 })
                                 .fill(dot),
                         )
@@ -407,8 +416,8 @@ pub fn patch_notes_modal(
                         .key(format!("patch-notes-group-{idx}"))
                         .w_full()
                         .min_w(0.0)
-                        .padding(14.0)
-                        .gap(10.0),
+                        .padding(if short { 10.0 } else { 14.0 })
+                        .gap(if short { 6.0 } else { 10.0 }),
                     theme,
                     theme.field,
                     theme.line,
@@ -462,8 +471,7 @@ pub fn patch_notes_modal(
         content = content.child(reader);
     } else {
         content = content.child(
-            col()
-                .key(format!("patch-notes-page-{version}"))
+            el().key(format!("patch-notes-page-{version}"))
                 .w_full()
                 .min_w(0.0)
                 .shrink()
@@ -472,7 +480,28 @@ pub fn patch_notes_modal(
                     ThemedScrollPane::new("patch-notes-scroll", theme)
                         .max_h(body_max_h)
                         .reduced_motion(reduced_motion)
-                        .build(reader),
+                        .build(reader.pr(14.0)),
+                )
+                .child(
+                    canvas_with({
+                        let bg = theme.surface_elevated;
+                        move |[w, h], _| {
+                            if w <= 0.0 || h <= 0.0 {
+                                return Shape::new();
+                            }
+                            let steps = 6;
+                            let sh = h / steps as f32;
+                            let mut s = Shape::with_capacity(steps);
+                            for i in 0..steps {
+                                let t = (i + 1) as f32 / steps as f32;
+                                s = s.rect([0.0, i as f32 * sh, w, sh + 0.5], bg.alpha(t * 0.92));
+                            }
+                            s
+                        }
+                    })
+                    .a11y_hidden()
+                    .pin(Some(0.0), None, Some(12.0), Some(0.0))
+                    .h(18.0),
                 ),
         );
     }

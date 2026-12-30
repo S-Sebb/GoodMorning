@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gm_core::appearance::EditionKind;
 use gm_core::chat::{
-    ChatAttachment, ChatDetailResponse, ChatListResponse, ChatRefResponse, ChatRunState,
-    ChatUploadResponse, DEFAULT_CHAT_LIMIT, MAX_CHAT_LIMIT, PermissionDecision, QuestionField,
-    QuestionForm,
+    ChatAttachment, ChatDetailResponse, ChatListResponse, ChatMode, ChatRefResponse, ChatRunState,
+    ChatSummary, ChatUploadResponse, DEFAULT_CHAT_LIMIT, MAX_CHAT_LIMIT, PermissionDecision,
+    QuestionField, QuestionForm, RESUME_INACTIVITY_SECONDS,
 };
 use gm_ui::assets::{DeskVariant, SecretaryAvatar};
 use gm_ui::theme::Locale;
@@ -1676,13 +1676,13 @@ impl ChatViewState {
                 "Plan my day".to_owned(),
                 "Add a quick to-do".to_owned(),
                 "Check tomorrow's schedule".to_owned(),
-                "Switch theme style".to_owned(),
+                "Save a quick note".to_owned(),
             ],
             Locale::Zh => vec![
                 "帮我规划今天".to_owned(),
                 "记一条待办".to_owned(),
                 "看看明天的日程".to_owned(),
-                "切换主题样式".to_owned(),
+                "记一条灵感".to_owned(),
             ],
         }
     }
@@ -1760,6 +1760,96 @@ impl ChatViewState {
         }
         self.attachment_thumbnails.get(&att.id)
     }
+
+    /// Returns `true` when the user has unsent input, an in-flight upload/send, an active/waiting
+    /// turn, or open forms/permissions in the active conversation.
+    pub fn has_unsent_or_active_work(&self) -> bool {
+        if self.sending
+            || !self.in_flight_sends.is_empty()
+            || !self.composer.text.trim().is_empty()
+            || !self.pending_attachments.is_empty()
+            || matches!(
+                self.turn_status,
+                ChatTurnStatus::Running { .. }
+                    | ChatTurnStatus::Waiting { .. }
+                    | ChatTurnStatus::Queued { .. }
+            )
+        {
+            return true;
+        }
+        if let Some(detail) = self.detail.as_ref()
+            && (!detail.forms.is_empty() || !detail.permissions.is_empty())
+        {
+            return true;
+        }
+        if let Some(saved) = self.drafts.get(&self.active_chat_id)
+            && (!saved.text.trim().is_empty() || !saved.attachments.is_empty())
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Returns `true` when the currently selected settled, read conversation should give way to a
+    /// fresh empty conversation after at least [`RESUME_INACTIVITY_SECONDS`] away.
+    pub fn should_reset_to_fresh_after_idle(
+        &self,
+        now_epoch_secs: f64,
+        away_since_secs: Option<f64>,
+        is_active_in_activity: bool,
+        setup_incomplete: bool,
+    ) -> bool {
+        let Some(active_id) = self.active_chat_id.as_deref() else {
+            return false;
+        };
+        if self.has_unsent_or_active_work() || is_active_in_activity {
+            return false;
+        }
+        if let Some(summary) = self.list.chats.iter().find(|c| c.id == active_id)
+            && (summary.unread || (setup_incomplete && summary.mode == ChatMode::Initialize))
+        {
+            return false;
+        }
+        away_since_secs.is_some_and(|t| {
+            t > 0.0
+                && now_epoch_secs >= t
+                && (now_epoch_secs - t) >= RESUME_INACTIVITY_SECONDS as f64
+        })
+    }
+}
+
+fn summary_last_activity_secs(summary: &ChatSummary) -> f64 {
+    if summary.active > 0.0 {
+        summary.active
+    } else {
+        summary.created.unwrap_or(0.0)
+    }
+}
+
+/// Returns `true` when opening Secretary Chat without an explicit target conversation should
+/// resume `summary` rather than starting a fresh empty conversation.
+///
+/// Matches GoodMorning's 15-minute idle rule (`RESUME_INACTIVITY_SECONDS`): unread, active,
+/// incomplete-setup Initialize, or recently active (`< 15 min`) conversations resume; older
+/// settled, read conversations open fresh.
+pub fn should_auto_resume_chat(
+    summary: &ChatSummary,
+    now_epoch_secs: f64,
+    is_active_in_activity: bool,
+    setup_incomplete: bool,
+) -> bool {
+    if summary.unread || is_active_in_activity || (setup_incomplete && summary.mode == ChatMode::Initialize) {
+        return true;
+    }
+    let last_ts = summary_last_activity_secs(summary);
+    if last_ts <= 0.0 {
+        return false;
+    }
+    // Treat future timestamps (clock skew) as recent so active threads are never discarded.
+    if last_ts > now_epoch_secs {
+        return true;
+    }
+    (now_epoch_secs - last_ts) < RESUME_INACTIVITY_SECONDS as f64
 }
 
 #[cfg(test)]
@@ -2526,5 +2616,85 @@ mod tests {
         ));
         assert!(!st.on_upload_progress(Some("chat_a"), "up_prog", 0.9));
         assert!(!st.on_upload_progress(Some("chat_a"), "missing", 0.5));
+    }
+
+    #[test]
+    fn auto_resume_and_idle_reset_enforce_fifteen_minute_window() {
+        let now = 1_800_000_000.0;
+        let stale = ChatSummary {
+            id: "c_stale".into(),
+            mode: ChatMode::Secretary,
+            title: "Old chat".into(),
+            title_pending: false,
+            unread: false,
+            created: Some(now - 3.0 * 86_400.0),
+            active: now - 2.0 * 86_400.0,
+        };
+        assert!(!should_auto_resume_chat(&stale, now, false, false));
+        // Exactly at 15 minutes -> fresh.
+        let at_limit = ChatSummary {
+            active: now - RESUME_INACTIVITY_SECONDS as f64,
+            ..stale.clone()
+        };
+        assert!(!should_auto_resume_chat(&at_limit, now, false, false));
+        // Unread, active in /api/activity, incomplete setup Initialize, or <15 min -> resume.
+        let recent = ChatSummary {
+            active: now - (RESUME_INACTIVITY_SECONDS as f64 - 30.0),
+            ..stale.clone()
+        };
+        assert!(should_auto_resume_chat(&recent, now, false, false));
+        let unread = ChatSummary {
+            unread: true,
+            ..stale.clone()
+        };
+        assert!(should_auto_resume_chat(&unread, now, false, false));
+        assert!(should_auto_resume_chat(&stale, now, true, false));
+        let init = ChatSummary {
+            mode: ChatMode::Initialize,
+            ..stale.clone()
+        };
+        assert!(should_auto_resume_chat(&init, now, false, true));
+        assert!(!should_auto_resume_chat(&init, now, false, false));
+        // Future clock skew stays resumed.
+        let future = ChatSummary {
+            active: now + 60.0,
+            ..stale.clone()
+        };
+        assert!(should_auto_resume_chat(&future, now, false, false));
+
+        // Returning after 15 min away resets a settled read chat, unless unsent draft exists.
+        let mut st = ChatViewState::new();
+        st.apply_list(ChatListResponse {
+            default_mode: "secretary".into(),
+            connected: true,
+            timezone: Some("UTC".into()),
+            theme: EditionKind::Gm,
+            secretary_name: None,
+            avatar: "f1".into(),
+            avatars: Vec::new(),
+            chats: vec![stale.clone()],
+        });
+        st.select_chat("c_stale");
+        assert!(!st.should_reset_to_fresh_after_idle(now, Some(now - 300.0), false, false));
+        assert!(!st.should_reset_to_fresh_after_idle(now, None, false, false));
+        assert!(st.should_reset_to_fresh_after_idle(
+            now,
+            Some(now - RESUME_INACTIVITY_SECONDS as f64),
+            false,
+            false
+        ));
+        assert!(!st.should_reset_to_fresh_after_idle(
+            now,
+            Some(now - RESUME_INACTIVITY_SECONDS as f64),
+            true,
+            false
+        ));
+        st.composer = TextEdit::new("unsent draft");
+        assert!(!st.should_reset_to_fresh_after_idle(
+            now,
+            Some(now - RESUME_INACTIVITY_SECONDS as f64),
+            false,
+            false
+        ));
     }
 }

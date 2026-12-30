@@ -33,6 +33,7 @@ pub use quick_chat::{
 pub use state::{
     ActivityKind, ActivityPill, AttachmentUploadState, ChatAction, ChatTurnStatus, ChatViewState,
     ConversationDraft, FormDraft, PendingAttachment, SettingClaimStatus, is_tap_only_setting,
+    should_auto_resume_chat,
 };
 pub use transcript::is_safe_external_url;
 

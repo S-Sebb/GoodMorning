@@ -79,6 +79,8 @@ pub struct TranscriptProps<'a> {
     pub reduced_motion: bool,
     pub overlay_covering: bool,
     pub avatar_ready: bool,
+    pub top_clearance: f32,
+    pub user_name: Option<&'a str>,
     pub locale: Locale,
     pub theme: &'a Theme,
     pub assets: Option<&'a AssetRegistry>,
@@ -491,7 +493,8 @@ where
         .w_full()
         .min_w(0.0)
         .px(pad)
-        .py(pad)
+        .pt(pad + props.top_clearance)
+        .pb(pad)
         .gap(0.0);
     let mut has_prev_item = false;
     let push_spaced = |feed: El, has_prev: &mut bool, gap_pt: f32, child: El| -> El {
@@ -685,6 +688,11 @@ where
     let mut pane = ThemedScrollPane::new(&scroll_key, t)
         .stick_bottom(true)
         .show_scrollbar(!props.compact)
+        .edge_fade(if !t.is_pixel() && !is_empty {
+            18.0
+        } else {
+            0.0
+        })
         .reduced_motion(props.reduced_motion);
     if let Some(mh) = props.max_h {
         pane = pane.max_h(mh);
@@ -779,8 +787,7 @@ where
         StyleKind::Soft => base
             .fill(t.surface_elevated)
             .border(1.25, t.chat.chat_border)
-            .radius(999.0)
-            .box_shadow(t.card_shadow()),
+            .radius(999.0),
         StyleKind::Pixel => attach_notched_frame(
             base,
             t.surface_elevated,
@@ -798,9 +805,12 @@ where
     })
     .child(text(label).font(t.font_button(l, true)).color(t.ink));
 
+    // Dock in its own row below the scroll viewport so it never obscures message text.
     let mut anchor = row()
         .key(format!("{key}-anchor"))
-        .pin(Some(0.0), None, Some(0.0), Some(10.0))
+        .w_full()
+        .min_w(0.0)
+        .py(6.0)
         .items_center()
         .transition(motion::inline_reveal(props.reduced_motion))
         .child(spacer())
@@ -915,17 +925,28 @@ where
     };
 
     let starters = chat.effective_starters(l);
-    let mut chips = row()
-        .key(format!("{prefix}-starters"))
+
+    let welcome = match (props.user_name.map(str::trim).filter(|n| !n.is_empty()), l) {
+        (Some(name), Locale::En) => format!("Hi {name}! What shall we sort out together?"),
+        (Some(name), Locale::Zh) => format!("嗨，{name}！今天想先一起理什么？"),
+        (None, _) => tr(l, "What shall we sort out together?"),
+    };
+    let subtitle = tr(
+        l,
+        "Jot down an idea, plan tomorrow, or tidy your list.",
+    );
+
+    let mut chips_centered = row()
         .w_full()
         .min_w(0.0)
         .flex_wrap()
+        .justify_center()
         .gap(8.0);
     for (idx, prompt) in starters.iter().enumerate() {
         let chip_key = format!("{prefix}-starter-{idx}");
         let prompt_owned = prompt.clone();
         let lens_chip = lens.clone();
-        chips = chips.child(
+        chips_centered = chips_centered.child(
             ActionChip::new(&chip_key, prompt, t, l)
                 .reduced_motion(props.reduced_motion)
                 .build(move |s: &mut S| {
@@ -936,39 +957,43 @@ where
         );
     }
 
-    let welcome = tr(l, "A little space to plan.");
-    let subtitle = tr(
-        l,
-        "Save a to-do, jot down an idea, plan your week or change a preference, all in one place.",
-    );
-
-    col()
-        .key(format!("{prefix}-empty"))
+    el().key(format!("{prefix}-empty"))
         .w_full()
         .min_w(0.0)
-        .items_center()
-        .py(if props.compact { 12.0 } else { 24.0 })
-        .gap(if props.compact { 10.0 } else { 14.0 })
-        .child(desk_art)
+        .center()
         .child(
-            text(welcome)
+            col()
                 .w_full()
+                .max_w(680.0)
                 .min_w(0.0)
-                .font(t.font_display(l, if props.compact { 20.0 } else { 26.0 }))
-                .color(t.ink)
-                .wrap(),
+                .items_center()
+                .py(if props.compact { 12.0 } else { 24.0 })
+                .gap(if props.compact { 10.0 } else { 14.0 })
+                .child(desk_art)
+                .child(
+                    text(welcome)
+                        .w_full()
+                        .align(rune::Align::Center)
+                        .font(t.font_display(l, if props.compact { 20.0 } else { 26.0 }))
+                        .color(t.ink)
+                        .wrap(),
+                )
+                .child(
+                    el().w_full()
+                        .min_w(0.0)
+                        .max_w(if props.compact { 276.0 } else { 440.0 })
+                        .center()
+                        .child(
+                            text(subtitle)
+                                .w_full()
+                                .align(rune::Align::Center)
+                                .font(t.font_subtitle(l))
+                                .color(t.muted)
+                                .wrap(),
+                        ),
+                )
+                .child(el().w_full().max_w(660.0).pt(4.0).child(chips_centered)),
         )
-        .child(
-            el().w_full().min_w(0.0).max_w(420.0).child(
-                text(subtitle)
-                    .w_full()
-                    .min_w(0.0)
-                    .font(t.font_subtitle(l))
-                    .color(t.muted)
-                    .wrap(),
-            ),
-        )
-        .child(el().w_full().max_w(520.0).pt(4.0).child(chips))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1403,6 +1428,8 @@ fn render_attachment_card(chat: &ChatViewState, att: &ChatAttachment, t: &Theme,
             .radius(if t.is_pixel() { 0.0 } else { 10.0 })
             .child(
                 text(removed_msg)
+                    .w_full()
+                    .min_w(0.0)
                     .font(t.font_caption())
                     .color(t.muted)
                     .wrap(),
@@ -1680,6 +1707,9 @@ fn render_turn_status(chat: &ChatViewState, props: TranscriptProps<'_>) -> Optio
                                     )
                                     .child(
                                         text(banner_text)
+                                            .shrink()
+                                            .min_w(0.0)
+                                            .max_w_full()
                                             .font(t.font_body_strong())
                                             .color(t.ink)
                                             .wrap(),

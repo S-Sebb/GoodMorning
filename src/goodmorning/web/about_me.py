@@ -789,9 +789,14 @@ def page(app):
             "Hi! I don’t know much about you yet. Once we finish setting up in chat, what I remember will show up here."
         )
     elif user:
-        greeting = ui.ui("Hi {user}! Change anything here, or just tell me.", user=user)
+        greeting = ui.ui(
+            "Hi {user}! You can edit these details here, or just tell me what’s changed.",
+            user=user,
+        )
     else:
-        greeting = ui.ui("Hi! Change anything here, or just tell me.")
+        greeting = ui.ui(
+            "Hi! You can edit these details here, or just tell me what’s changed."
+        )
     intro = (
         (
             f'<img class="about-portrait" src="{html.escape(picture, quote=True)}" alt="" width="84" height="84">'

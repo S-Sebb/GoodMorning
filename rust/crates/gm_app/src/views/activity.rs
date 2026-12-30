@@ -40,6 +40,90 @@ const WORKING_TITLES: [(&str, &str); 10] = [
     ("Fresh page, pen sprinting.", "翻开新页，奋笔疾书。"),
 ];
 
+fn chat_layout_metrics(viewport: (f32, f32)) -> (f32, f32, f32) {
+    let chat_pin_top = if viewport.0 >= DESKTOP_SIDEBAR_BREAKPOINT {
+        200.0
+    } else {
+        184.0
+    };
+    const CHAT_COMPOSER_RESERVE: f32 = 224.0;
+    const CHAT_CARD_CHROME: f32 = 76.0;
+    let chat_pill_space = viewport.1 - chat_pin_top - CHAT_COMPOSER_RESERVE;
+    let chat_avail_list_h = chat_pill_space - CHAT_CARD_CHROME;
+    (chat_pin_top, chat_pill_space, chat_avail_list_h)
+}
+
+fn visible_activity_items(
+    state: &GoodMorningAppState,
+    is_chat: bool,
+) -> Vec<&gm_core::secondary::ActivityItem> {
+    let active_chat_id = is_chat
+        .then_some(state.chat.active_chat_id.as_deref())
+        .flatten();
+    let open_chat_has_prompt = is_chat
+        && state
+            .chat
+            .detail
+            .as_ref()
+            .is_some_and(|d| !d.forms.is_empty() || !d.permissions.is_empty());
+    state
+        .activity
+        .items
+        .iter()
+        .filter(|item| match (active_chat_id, state.parse_in_app_activity_target(&item.url)) {
+            (
+                Some(open_id),
+                Some(crate::state::InAppActivityTarget::OpenChat { chat_id }),
+            ) => chat_id != open_id,
+            (_, Some(crate::state::InAppActivityTarget::Route(AppRoute::Chat)))
+                if open_chat_has_prompt && item.state == "waiting" =>
+            {
+                false
+            }
+            _ => true,
+        })
+        .collect()
+}
+
+/// Renders the non-overlapping collapsed Activity pill docked cleanly inside `FullChatView`'s
+/// header area when `state.route == AppRoute::Chat` and the Activity window is collapsed.
+pub fn chat_docked_activity_pill(
+    state: &GoodMorningAppState,
+    theme: &Theme,
+    viewport: (f32, f32),
+    reduced_motion: bool,
+) -> Option<El> {
+    if state.route != AppRoute::Chat || state.activity.total_active() == 0 {
+        return None;
+    }
+    const MIN_CHAT_LIST_H: f32 = 96.0;
+    const MIN_CHAT_PILL_SPACE: f32 = 52.0;
+    let (_, chat_pill_space, chat_avail_list_h) = chat_layout_metrics(viewport);
+    if chat_pill_space < MIN_CHAT_PILL_SPACE {
+        return None;
+    }
+    let can_expand = chat_avail_list_h >= MIN_CHAT_LIST_H;
+    let collapsed = state.activity.collapsed.unwrap_or(true) || !can_expand;
+    if !collapsed {
+        return None;
+    }
+    let visible_items = visible_activity_items(state, true);
+    if visible_items.is_empty() {
+        return None;
+    }
+    Some(render_minimized_pill(
+        state,
+        &visible_items,
+        theme,
+        state.locale,
+        state.ui_locale(),
+        viewport,
+        can_expand,
+        true,
+        reduced_motion,
+    ))
+}
+
 /// Renders the floating Activity window (expanded card or minimized restore pill) pinned in a
 /// collision-free screen corner. Callers must only mount this when `state.activity.total_active() > 0`
 /// and no modal/overlay/Quick Chat/sidebar drawer/offline route is covering the screen.
@@ -54,23 +138,26 @@ pub fn floating_activity_window(
     let ui_locale = state.ui_locale();
     let is_desktop = viewport.0 >= DESKTOP_NAV_BREAKPOINT;
     let is_chat = state.route == AppRoute::Chat;
-    let chat_pin_top = if viewport.0 >= DESKTOP_SIDEBAR_BREAKPOINT {
-        200.0
-    } else {
-        184.0
-    };
-    const CHAT_COMPOSER_RESERVE: f32 = 224.0;
-    const CHAT_CARD_CHROME: f32 = 76.0;
     const MIN_CHAT_LIST_H: f32 = 96.0;
     const MIN_CHAT_PILL_SPACE: f32 = 52.0;
 
-    let chat_pill_space = viewport.1 - chat_pin_top - CHAT_COMPOSER_RESERVE;
-    let chat_avail_list_h = chat_pill_space - CHAT_CARD_CHROME;
+    let (chat_pin_top, chat_pill_space, chat_avail_list_h) = chat_layout_metrics(viewport);
     if is_chat && chat_pill_space < MIN_CHAT_PILL_SPACE {
         return el().key("floating-activity-hidden").a11y_hidden();
     }
     let can_expand = !is_chat || chat_avail_list_h >= MIN_CHAT_LIST_H;
-    let collapsed = state.activity.is_collapsed(is_desktop) || !can_expand;
+    // Omit any activity item pointing at the exact chat currently open so we never say
+    // "A little question for you" while that very question is already on screen.
+    let visible_items = visible_activity_items(state, is_chat);
+    if visible_items.is_empty() {
+        return el().key("floating-activity-hidden").a11y_hidden();
+    }
+    // Never cover an active Secretary Chat conversation by default; when collapsed on Chat,
+    // `chat_docked_activity_pill` renders the pill in a dedicated non-overlapping row above scroll.
+    let collapsed = state.activity.collapsed.unwrap_or(!is_desktop || is_chat) || !can_expand;
+    if is_chat && collapsed {
+        return el().key("floating-activity-hidden").a11y_hidden();
+    }
 
     // Collision-free pinning per route & breakpoint:
     // - Chat: pinned top-right cleanly below the top chrome + chat header so it never collides
@@ -98,22 +185,25 @@ pub fn floating_activity_window(
         };
         (None, None, Some(right), Some(24.0))
     } else {
-        (None, None, Some(16.0), Some(72.0))
+        (None, None, Some(14.0), Some(16.0))
     };
 
     let content = if collapsed {
         render_minimized_pill(
             state,
+            &visible_items,
             theme,
             locale,
             ui_locale,
             viewport,
             can_expand,
+            false,
             reduced_motion,
         )
     } else {
         render_expanded_card(
             state,
+            &visible_items,
             theme,
             locale,
             ui_locale,
@@ -131,21 +221,23 @@ pub fn floating_activity_window(
         .child(content)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_minimized_pill(
     state: &GoodMorningAppState,
+    items: &[&gm_core::secondary::ActivityItem],
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
     viewport: (f32, f32),
     can_expand: bool,
+    docked: bool,
     reduced_motion: bool,
 ) -> El {
-    let total = state.activity.total_active();
-    let dot_color = if state.activity.has_waiting() {
+    let total = items.len();
+    let has_waiting = items.iter().any(|i| i.state == "waiting");
+    let dot_color = if has_waiting {
         theme.warning
-    } else if state
-        .activity
-        .items
+    } else if items
         .first()
         .is_some_and(|i| matches!(i.state.as_str(), "uncertain" | "unavailable"))
     {
@@ -154,13 +246,31 @@ fn render_minimized_pill(
         theme.accent
     };
 
-    let base_summary = if state.activity.has_waiting() {
-        tr_or(locale, "Needs your answer", "等待回复")
-    } else if let Some(first) = state.activity.items.first() {
-        match first.state.as_str() {
-            "working" => tr_or(locale, "Your secretary is working", "秘书正在处理"),
-            "waiting" => tr_or(locale, "Needs your answer", "等待回复"),
-            "queued" => tr_or(locale, "Queued", "排队中"),
+    let sec_name = state
+        .bootstrap
+        .as_ref()
+        .and_then(|b| b.secretary.name.as_deref())
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let base_summary = if has_waiting {
+        match (sec_name, locale) {
+            (Some(n), Locale::En) => format!("{n} has a question"),
+            (Some(n), Locale::ZhCn) => format!("{n}在等你回复"),
+            (None, Locale::En) => "Needs your answer".to_string(),
+            (None, Locale::ZhCn) => "等待回复".to_string(),
+        }
+    } else if let Some(first) = items.first() {
+        match (first.state.as_str(), first.mode.as_str()) {
+            ("working", "gm") => tr_or(locale, "Writing morning briefing", "正在写早间简报"),
+            ("working", "gn") => tr_or(locale, "Writing evening briefing", "正在写晚间简报"),
+            ("working", _) => match (sec_name, locale) {
+                (Some(n), Locale::En) => format!("{n} is working"),
+                (Some(n), Locale::ZhCn) => format!("{n}正在处理"),
+                (None, Locale::En) => "Working in background".to_string(),
+                (None, Locale::ZhCn) => "正在处理".to_string(),
+            },
+            ("waiting", _) => tr_or(locale, "Needs your answer", "等待回复"),
+            ("queued", _) => tr_or(locale, "Queued", "排队中"),
             _ => tr_or(locale, "Check status", "请查看状态"),
         }
     } else {
@@ -193,9 +303,10 @@ fn render_minimized_pill(
 
     let inner = row().items_center().gap(10.0).min_w(0.0).child(dot).child(
         text(summary)
+            .shrink()
+            .min_w(0.0)
             .font(theme.font_button(ui_locale, true))
             .color(theme.ink)
-            .min_w(0.0)
             .wrap(),
     );
 
@@ -204,7 +315,7 @@ fn render_minimized_pill(
         .role("button")
         .label(a11y_label)
         .focusable(true)
-        .min_h(44.0)
+        .min_h(if docked { 38.0 } else { 44.0 })
         .max_w(max_w)
         .center()
         .hit()
@@ -231,6 +342,12 @@ fn render_minimized_pill(
     }
 
     let pill = match theme.style {
+        StyleKind::Soft if docked => base
+            .px(14.0)
+            .py(8.0)
+            .fill(theme.surface_elevated)
+            .border(1.0, theme.line)
+            .radius(999.0),
         StyleKind::Soft => base
             .px(16.0)
             .py(10.0)
@@ -279,6 +396,7 @@ fn render_minimized_pill(
 #[allow(clippy::too_many_arguments)]
 fn render_expanded_card(
     state: &GoodMorningAppState,
+    items: &[&gm_core::secondary::ActivityItem],
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
@@ -298,7 +416,17 @@ fn render_expanded_card(
     };
     let min_btn_sz = if is_desktop { 40.0 } else { 44.0 };
 
-    let eyebrow = text(tr_or(locale, "Your secretary", "你的秘书"))
+    let sec_name = state
+        .bootstrap
+        .as_ref()
+        .and_then(|b| b.secretary.name.as_deref())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(match locale {
+            Locale::En => "Your secretary",
+            Locale::ZhCn => "你的秘书",
+        });
+    let eyebrow = text(sec_name)
         .font(theme.font_eyebrow(ui_locale))
         .color(theme.muted);
 
@@ -354,9 +482,7 @@ fn render_expanded_card(
 
     // Reserve a scrollbar gutter whenever 3+ items may scroll inside the floating card so the
     // vertical scrollbar never overlaps item text or the right-aligned "Open →" button.
-    let list_pr = if state.activity.items.len() > 2
-        && (chat_avail_list_h.is_some() || state.activity.items.len() > 3)
-    {
+    let list_pr = if items.len() > 2 && (chat_avail_list_h.is_some() || items.len() > 3) {
         12.0
     } else {
         0.0
@@ -364,7 +490,7 @@ fn render_expanded_card(
     let mut list_col = col().w_full().min_w(0.0).gap(0.0).pr(list_pr);
     let mut working_slot = 0usize;
 
-    for (idx, item) in state.activity.items.iter().enumerate() {
+    for (idx, item) in items.iter().enumerate() {
         if idx > 0 {
             list_col = list_col.child(el().a11y_hidden().w_full().h(1.0).my(10.0).fill(theme.line));
         }
@@ -454,11 +580,16 @@ fn render_expanded_card(
             "{}: {mode_lbl} · {detail}",
             tr_or(locale, "Open activity", "打开动态")
         );
+        let open_label = match item.state.as_str() {
+            "waiting" => tr_or(locale, "Answer", "去回复"),
+            "working" | "queued" => tr_or(locale, "View", "查看"),
+            _ => tr_or(locale, "Open", "打开"),
+        };
         let open_btn = render_open_button(
             format!("activity-open-{idx}"),
             open_a11y,
+            open_label,
             theme,
-            locale,
             ui_locale,
             reduced_motion,
             move |s: &mut GoodMorningAppState| s.open_activity_url(&url),
@@ -534,8 +665,8 @@ fn render_expanded_card(
 fn render_open_button(
     key: String,
     a11y_label: String,
+    label_text: String,
     theme: &Theme,
-    locale: Locale,
     ui_locale: UiLocale,
     reduced_motion: bool,
     on_press_fn: impl Fn(&mut GoodMorningAppState) + 'static,
@@ -583,7 +714,7 @@ fn render_open_button(
         .items_center()
         .gap(5.0)
         .child(
-            text(tr_or(locale, "Open", "打开"))
+            text(label_text)
                 .font(theme.font_button(ui_locale, true))
                 .color(theme.ink),
         )
@@ -663,8 +794,8 @@ fn activity_cozy_title(state: &str, locale: Locale) -> String {
 
 fn activity_detail_label(state: &str, locale: Locale) -> String {
     match state {
-        "working" => tr_or(locale, "Your secretary is working", "秘书正在处理"),
-        "waiting" => tr_or(locale, "Your secretary needs your answer", "秘书正等你回复"),
+        "working" => tr_or(locale, "Putting your briefing together", "正在为你整理简报"),
+        "waiting" => tr_or(locale, "Waiting for your reply", "等你回复中"),
         "queued" => tr_or(locale, "Your request is queued.", "请求正在排队中。"),
         "uncertain" => tr_or(
             locale,

@@ -33,6 +33,7 @@ pub struct QuickChatView<'a> {
     pub avatar_ready: bool,
     pub viewport: (f32, f32),
     pub launcher_key: &'static str,
+    pub user_name: Option<&'a str>,
 }
 
 impl<'a> QuickChatView<'a> {
@@ -46,7 +47,13 @@ impl<'a> QuickChatView<'a> {
             avatar_ready: true,
             viewport,
             launcher_key: "quick-chat-launcher",
+            user_name: None,
         }
+    }
+
+    pub fn user_name(mut self, name: Option<&'a str>) -> Self {
+        self.user_name = name;
+        self
     }
 
     pub fn assets(mut self, assets: Option<&'a AssetRegistry>) -> Self {
@@ -476,6 +483,8 @@ where
             reduced_motion: props.reduced_motion,
             overlay_covering: props.overlay_covering,
             avatar_ready: props.avatar_ready,
+            top_clearance: 0.0,
+            user_name: props.user_name,
             locale: l,
             theme: t,
             assets: props.assets,

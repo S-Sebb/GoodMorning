@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use gm_core::appearance::Locale;
+use gm_core::appearance::{EditionKind, Locale};
 use gm_core::briefing::{
     AgendaBlock, BriefingSection, DealsBlock, DecisionsBlock, EpisodesBlock, ErrandsBlock,
     EventsBlock, SourceLink,
@@ -15,7 +15,7 @@ use gm_ui::widgets::{
     ActionChip, Badge, BadgeTone, ButtonKind, TactileButton, attach_flat_notched_frame,
 };
 use rune::tok::TextStyle;
-use rune::{Color, El, SurfaceFit, col, el, row, text};
+use rune::{Color, El, LineCap, Shape, SurfaceFit, canvas_with, col, el, row, text};
 
 use crate::state::{BriefingAction, BriefingViewState, is_safe_external_url, tr, tr_or};
 
@@ -53,16 +53,6 @@ fn day_banner_duplicates_section(day_label: &str, section: &BriefingSection) -> 
     }
     day_norm.eq_ignore_ascii_case(section.title_base.trim())
         || day_norm.eq_ignore_ascii_case(section.title.trim())
-}
-
-/// Renders a clean borderless day subheading (`Today — Tuesday, October 13`).
-fn render_day_banner(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
-    el().w_full().pt(4.0).pb(2.0).child(
-        text(label)
-            .font(theme.font_eyebrow(ui_locale))
-            .color(theme.tint_ink(theme.accent))
-            .wrap(),
-    )
 }
 
 fn render_source_links<S: 'static>(
@@ -175,8 +165,335 @@ pub(crate) fn bordered_item_row(key: &str, is_desktop: bool, theme: &Theme) -> E
     }
 }
 
+/// Returns the next ISO calendar date (`YYYY-MM-DD`) when valid.
+fn next_iso_day(iso: &str) -> Option<String> {
+    let mut parts = iso.split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || d == 0 {
+        return None;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let dim = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    let (ny, nm, nd) = if d < dim {
+        (y, m, d + 1)
+    } else if m < 12 {
+        (y, m + 1, 1)
+    } else {
+        (y + 1, 1, 1)
+    };
+    Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+}
+
+/// Returns true when a day group header matches the edition's main day (`Today` for Morning,
+/// `Tomorrow` for Evening) and should be hidden in single-day schedules.
+fn is_edition_main_day(
+    day_date: &str,
+    day_label: &str,
+    briefing_date: &str,
+    edition_kind: EditionKind,
+) -> bool {
+    let expected_date = match edition_kind {
+        EditionKind::Gm => (!briefing_date.is_empty()).then(|| briefing_date.to_string()),
+        EditionKind::Gn => next_iso_day(briefing_date),
+    };
+    if let Some(exp) = expected_date
+        && !day_date.trim().is_empty()
+        && day_date.trim() == exp
+    {
+        return true;
+    }
+    let norm = day_label.trim();
+    match edition_kind {
+        EditionKind::Gm => {
+            norm.eq_ignore_ascii_case("today") || norm == "今天" || norm == "今日"
+        }
+        EditionKind::Gn => {
+            norm.eq_ignore_ascii_case("tomorrow") || norm == "明天" || norm == "明日"
+        }
+    }
+}
+
+/// Renders a quiet rounded timeline day pill (`Coming up — Thursday, Oct 15`).
+fn render_timeline_day_pill(label: &str, theme: &Theme, _ui_locale: UiLocale) -> El {
+    let radius = if theme.is_pixel() { 0.0 } else { 999.0 };
+    let mut pill = el()
+        .shrink_by(0.0)
+        .max_w_full()
+        .px(12.0)
+        .py(4.0)
+        .fill(theme.wash)
+        .radius(radius);
+    if theme.is_pixel() {
+        pill = pill.border(1.0, theme.line);
+    }
+    row().w_full().min_w(0.0).pt(4.0).pb(2.0).child(
+        pill.child(
+            text(label)
+                .shrink()
+                .min_w(0.0)
+                .max_w_full()
+                .font(theme.font_caption())
+                .color(theme.tint_ink(theme.accent))
+                .wrap(),
+        ),
+    )
+}
+
+/// Renders a tiny drawn map-pin icon (`13×13pt`) matching `briefing_layout.py`.
+fn render_map_pin_icon(color: Color) -> El {
+    el().a11y_hidden()
+        .shrink_by(0.0)
+        .size(13.0, 13.0)
+        .child(
+            canvas_with(move |[w, h], _| {
+                let s = w.min(h) / 24.0;
+                let mut shape = Shape::with_capacity(8);
+                shape = shape
+                    .rounded_rect([6.5 * s, 3.0 * s, 11.0 * s, 11.0 * s], 5.5 * s, color)
+                    .fill(
+                        vec![
+                            [7.8 * s, 12.2 * s],
+                            [16.2 * s, 12.2 * s],
+                            [12.0 * s, 21.0 * s],
+                        ],
+                        color,
+                    )
+                    .rounded_rect(
+                        [9.5 * s, 6.0 * s, 5.0 * s, 5.0 * s],
+                        2.5 * s,
+                        Color::srgba_u8(255, 255, 255, 225),
+                    );
+                shape
+            })
+            .size(13.0, 13.0),
+        )
+}
+
+fn strip_canceled_prefix(title: &str) -> Option<&str> {
+    let trimmed = title.trim();
+    for prefix in [
+        "canceled:",
+        "cancelled:",
+        "canceled：",
+        "cancelled：",
+        "已取消:",
+        "已取消：",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+        if trimmed.len() >= prefix.len()
+            && trimmed
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            return trimmed.get(prefix.len()..).map(str::trim);
+        }
+    }
+    None
+}
+
+/// Draws the middle vertical timeline track with connecting line segments and a crisp hollow node.
+fn render_timeline_track(
+    node_color: Color,
+    theme: &Theme,
+    connect_top: bool,
+    connect_bottom: bool,
+    dashed_node: bool,
+    is_rain: bool,
+    node_y_offset: f32,
+) -> El {
+    let line_color = theme.accent.alpha(0.28);
+    let surface_fill = theme.surface_elevated;
+    let is_pixel = theme.is_pixel();
+    el().a11y_hidden()
+        .shrink_by(0.0)
+        .w(24.0)
+        .min_h(26.0)
+        .child(
+            canvas_with(move |[w, h], _| {
+                let cx = w * 0.5;
+                let cy = node_y_offset.min((h - 6.0).max(6.0));
+                let mut shape = Shape::with_capacity(8);
+                if connect_top && cy > 1.0 {
+                    shape = shape.segment([cx, 0.0], [cx, cy - 6.0], 2.0, LineCap::Butt, line_color);
+                }
+                if connect_bottom && h > cy + 6.0 {
+                    shape = shape.segment([cx, cy + 6.0], [cx, h], 2.0, LineCap::Butt, line_color);
+                }
+                let sz = if is_rain { 10.0 } else { 12.0 };
+                let r = if is_pixel { 0.0 } else { sz * 0.5 };
+                if is_rain {
+                    shape = shape.rounded_rect(
+                        [cx - sz * 0.5, cy - sz * 0.5, sz, sz],
+                        r,
+                        node_color,
+                    );
+                } else {
+                    shape = shape.rounded_rect(
+                        [cx - sz * 0.5, cy - sz * 0.5, sz, sz],
+                        r,
+                        node_color,
+                    );
+                    let inner = (sz - (if dashed_node { 3.5 } else { 4.8 })).max(4.0);
+                    let ir = if is_pixel { 0.0 } else { inner * 0.5 };
+                    shape = shape.rounded_rect(
+                        [cx - inner * 0.5, cy - inner * 0.5, inner, inner],
+                        ir,
+                        surface_fill,
+                    );
+                }
+                shape
+            })
+            .w_full()
+            .h_full(),
+        )
+}
+
+/// One chronological row on the briefing Schedule / Agenda vertical timeline.
+#[allow(clippy::too_many_arguments)]
+fn render_timeline_row(
+    key: String,
+    start_lbl: &str,
+    end_lbl: &str,
+    time_color: Color,
+    is_word_time: bool,
+    node_color: Color,
+    connect_top: bool,
+    connect_bottom: bool,
+    show_divider: bool,
+    dashed_node: bool,
+    body: El,
+    theme: &Theme,
+) -> El {
+    let time_col = if is_word_time {
+        col()
+            .w(54.0)
+            .shrink_by(0.0)
+            .items_end()
+            .pt(2.0)
+            .child(
+                text(start_lbl)
+                    .max_w_full()
+                    .font(TextStyle::new(12.0, 600.0).family(FAMILY_SANS))
+                    .color(time_color)
+                    .wrap(),
+            )
+    } else {
+        let mut tc = col().w(54.0).shrink_by(0.0).items_end().gap(1.0).pt(1.0);
+        if !start_lbl.is_empty() {
+            tc = tc.child(
+                text(start_lbl)
+                    .font(TextStyle::new(14.5, 650.0).family(FAMILY_SANS))
+                    .color(time_color),
+            );
+        }
+        if !end_lbl.is_empty() {
+            tc = tc.child(
+                text(end_lbl)
+                    .font(TextStyle::new(11.5, 400.0).family(FAMILY_SANS))
+                    .color(theme.muted),
+            );
+        }
+        tc
+    };
+
+    let node_y = if show_divider { 21.0 } else { 11.0 };
+    let track = render_timeline_track(
+        node_color,
+        theme,
+        connect_top,
+        connect_bottom,
+        dashed_node,
+        false,
+        node_y,
+    );
+
+    let mut content = col().w(0.0).grow(1.0).min_w(0.0).pb(10.0);
+    if show_divider {
+        content = content
+            .pt(10.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.line.alpha(0.55));
+    }
+    content = content.child(body);
+
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .items_stretch()
+        .gap(4.0)
+        .child(if show_divider {
+            time_col.pt(10.0)
+        } else {
+            time_col
+        })
+        .child(track)
+        .child(content)
+}
+
+fn render_rain_timeline_row(
+    key: String,
+    rain_time: &str,
+    connect_top: bool,
+    connect_bottom: bool,
+    theme: &Theme,
+    locale: Locale,
+) -> El {
+    let time_col = col().w(54.0).shrink_by(0.0).items_end().pt(5.0).child(
+        text(rain_time)
+            .font(TextStyle::new(12.5, 600.0).family(FAMILY_SANS))
+            .color(theme.rain),
+    );
+    let track = render_timeline_track(
+        theme.rain,
+        theme,
+        connect_top,
+        connect_bottom,
+        false,
+        true,
+        11.0,
+    );
+    let radius = if theme.is_pixel() { 0.0 } else { 10.0 };
+    let pill = row()
+        .shrink_by(0.0)
+        .max_w_full()
+        .items_center()
+        .gap(6.0)
+        .px(10.0)
+        .py(5.0)
+        .fill(theme.rain.alpha(0.10))
+        .border(1.0, theme.rain.alpha(0.38))
+        .radius(radius)
+        .child(
+            text(tr_or(locale, "Rain likely", "预计降雨"))
+                .shrink()
+                .min_w(0.0)
+                .font(TextStyle::new(12.5, 600.0).family(FAMILY_SANS))
+                .color(theme.rain)
+                .wrap(),
+        );
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .items_stretch()
+        .gap(4.0)
+        .child(time_col)
+        .child(track)
+        .child(col().w(0.0).grow(1.0).min_w(0.0).pb(8.0).child(pill))
+}
+
 // ---------------------------------------------------------------------------
-// Events & Agenda (`.agenda-event` rounded bordered cards with 3pt left rail)
+// Events & Agenda (v0.22 vertical timeline with hollow accent nodes)
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
@@ -184,131 +501,249 @@ pub(crate) fn render_events_block(
     key_prefix: &str,
     block: &EventsBlock,
     section: &BriefingSection,
+    briefing_date: &str,
+    edition_kind: EditionKind,
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
-    is_desktop: bool,
-    reduced_motion: bool,
+    _is_desktop: bool,
+    _reduced_motion: bool,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
-    let detail_font = TextStyle::new(14.5, 400.0).family(FAMILY_SANS);
-    let pad_x = if is_desktop { 16.0 } else { 14.0 };
-    let pad_y = if is_desktop { 14.0 } else { 12.0 };
-
-    if let Some(rain) = &block.rain_marker {
-        let lbl = format!(
-            "{} · {}",
-            tr_or(locale, "Rain expected", "预计降雨"),
-            rain.time
-        );
-        stack = stack.child(text(lbl).font(theme.font_caption()).color(theme.rain));
-    }
+    let note_font = TextStyle::new(13.0, 400.0).family(FAMILY_SANS);
+    let place_font = TextStyle::new(13.0, 400.0).family(FAMILY_SANS);
+    let note_radius = if theme.is_pixel() { 0.0 } else { 10.0 };
 
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(10.0);
-        if !day.label.trim().is_empty() && !day_banner_duplicates_section(&day.label, section) {
-            day_col = day_col.child(render_day_banner(
+        let mut day_col = col().w_full().min_w(0.0).gap(4.0);
+        let hide_day_head = day.label.trim().is_empty()
+            || day_banner_duplicates_section(&day.label, section)
+            || (block.days.len() == 1
+                && is_edition_main_day(&day.date, &day.label, briefing_date, edition_kind));
+        if !hide_day_head {
+            day_col = day_col.child(render_timeline_day_pill(
                 &localize_day_label(locale, &day.label),
                 theme,
                 ui_locale,
             ));
         }
-        // Show overlap warning once per conflicting pair instead of repeating on both events!
-        let mut shown_pairs: BTreeSet<(String, String)> = BTreeSet::new();
-        for (e_idx, ev) in day.events.iter().enumerate() {
-            let time_label = if ev.all_day {
-                tr(locale, "All day")
-            } else if ev.unknown_time {
-                tr(locale, "TBC")
-            } else {
-                ev.time.clone()
-            };
 
-            let mut head_line = row().w_full().flex_wrap().items_center().gap(8.0);
-            if !time_label.is_empty() {
-                head_line = head_line.child(text(&time_label).font(theme.font_caption()).color(
-                    if ev.unknown_time {
+        let rain_for_day = block
+            .rain_marker
+            .as_ref()
+            .filter(|r| !day.date.is_empty() && r.date == day.date);
+        let mut rain_placed = rain_for_day.is_none();
+
+        // Build chronological timeline slots (events + optional inline rain marker).
+        enum Slot {
+            Event(usize),
+            Rain,
+        }
+        let mut slots: Vec<Slot> = Vec::with_capacity(day.events.len() + 1);
+        for (e_idx, ev) in day.events.iter().enumerate() {
+            if !rain_placed
+                && let Some(rain) = rain_for_day
+                && ev.timed
+                && ev.start.as_str() >= rain.time.as_str()
+            {
+                slots.push(Slot::Rain);
+                rain_placed = true;
+            }
+            slots.push(Slot::Event(e_idx));
+        }
+        if !rain_placed {
+            slots.push(Slot::Rain);
+        }
+
+        // Show overlap warning once per conflicting pair instead of repeating on both events.
+        let mut shown_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+        let total_slots = slots.len();
+        let mut prev_was_event = false;
+        for (slot_idx, slot) in slots.into_iter().enumerate() {
+            let connect_top = slot_idx > 0;
+            let connect_bottom = slot_idx + 1 < total_slots;
+            match slot {
+                Slot::Rain => {
+                    if let Some(rain) = rain_for_day {
+                        day_col = day_col.child(render_rain_timeline_row(
+                            format!("{key_prefix}-d{d_idx}-rain"),
+                            &rain.time,
+                            connect_top,
+                            connect_bottom,
+                            theme,
+                            locale,
+                        ));
+                    }
+                    prev_was_event = false;
+                }
+                Slot::Event(e_idx) => {
+                    let ev = &day.events[e_idx];
+                    let (start_lbl, end_lbl, is_word) = if ev.all_day {
+                        (tr(locale, "All day"), String::new(), true)
+                    } else if ev.unknown_time {
+                        (tr(locale, "TBC"), String::new(), true)
+                    } else if !ev.start.trim().is_empty() {
+                        (ev.start.trim().to_string(), ev.end.trim().to_string(), false)
+                    } else {
+                        (ev.time.trim().to_string(), String::new(), true)
+                    };
+
+                    let canceled_title = strip_canceled_prefix(&ev.title);
+                    let is_canceled = canceled_title.is_some();
+                    let display_title = canceled_title.unwrap_or(ev.title.as_str());
+                    let title_color = if is_canceled { theme.muted } else { theme.ink };
+                    let mut title_row = row().w_full().min_w(0.0).flex_wrap().items_center().gap(6.0);
+                    title_row = title_row.child(
+                        text(display_title)
+                            .shrink()
+                            .min_w(0.0)
+                            .max_w_full()
+                            .font(TextStyle::new(15.5, 620.0).family(FAMILY_SANS))
+                            .color(title_color)
+                            .wrap(),
+                    );
+                    let has_replacement =
+                        is_canceled && gm_core::format::has_replacement_invite(&ev.preparation);
+                    if is_canceled {
+                        title_row = title_row.child(
+                            Badge::new(
+                                &tr_or(locale, "Canceled", "已取消"),
+                                theme,
+                                ui_locale,
+                            )
+                            .tone(BadgeTone::Neutral)
+                            .build(),
+                        );
+                    }
+                    if has_replacement {
+                        title_row = title_row.child(
+                            Badge::new(
+                                &tr_or(locale, "New invite sent", "已发新邀请"),
+                                theme,
+                                ui_locale,
+                            )
+                            .tone(BadgeTone::Warning)
+                            .build(),
+                        );
+                    }
+                    let mut body = col().w_full().min_w(0.0).gap(4.0).child(title_row);
+
+                    let fresh_overlaps: Vec<&str> = if is_canceled {
+                        Vec::new()
+                    } else {
+                        ev.overlaps
+                            .iter()
+                            .filter_map(|other| {
+                                let a = ev.title.trim().to_ascii_lowercase();
+                                let b = other.trim().to_ascii_lowercase();
+                                let pair = if a <= b { (a, b) } else { (b, a) };
+                                if shown_pairs.insert(pair) {
+                                    Some(other.as_str())
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect()
+                    };
+                    if !fresh_overlaps.is_empty() {
+                        let prefix = if theme.is_pixel() { "! " } else { "⚠ " };
+                        let overlap_lbl = format!(
+                            "{prefix}{}",
+                            tr_or(locale, "Time overlap", "时间冲突")
+                        );
+                        body = body.child(
+                            row().w_full().min_w(0.0).child(
+                                el().max_w_full()
+                                    .px(8.0)
+                                    .py(2.0)
+                                    .fill(theme.warning.alpha(0.12))
+                                    .border(1.0, theme.warning.alpha(0.45))
+                                    .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
+                                    .child(
+                                        text(overlap_lbl)
+                                            .shrink()
+                                            .min_w(0.0)
+                                            .max_w_full()
+                                            .font(theme.font_caption())
+                                            .color(theme.warning),
+                                    ),
+                            ),
+                        );
+                    }
+
+                    if !ev.place.trim().is_empty() {
+                        body = body.child(
+                            row()
+                                .w_full()
+                                .min_w(0.0)
+                                .items_center()
+                                .gap(5.0)
+                                .child(render_map_pin_icon(theme.accent))
+                                .child(
+                                    text(ev.place.trim())
+                                        .shrink()
+                                        .min_w(0.0)
+                                        .font(place_font)
+                                        .color(theme.muted)
+                                        .wrap(),
+                                ),
+                        );
+                    }
+
+                    if !ev.preparation.trim().is_empty() {
+                        let mut note_box = col()
+                            .w_full()
+                            .min_w(0.0)
+                            .px(10.0)
+                            .py(6.0)
+                            .fill(theme.wash)
+                            .radius(note_radius);
+                        if theme.is_pixel() {
+                            note_box = note_box.border(1.0, theme.line);
+                        }
+                        let mut prep_el = text(ev.preparation.trim())
+                            .w_full()
+                            .min_w(0.0)
+                            .font(note_font)
+                            .color(theme.muted)
+                            .wrap();
+                        if !has_replacement {
+                            prep_el = prep_el.max_lines(4);
+                        }
+                        body = body.child(note_box.child(prep_el));
+                    }
+
+                    let node_color = if is_canceled {
+                        theme.line_strong()
+                    } else if !ev.overlaps.is_empty() {
                         theme.warning
                     } else {
                         theme.accent
-                    },
-                ));
-            }
-            head_line = head_line.child(
-                text(&ev.title)
-                    .font(theme.font_card_title())
-                    .color(theme.ink)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap(),
-            );
-
-            let mut detail_col = col().w_full().min_w(0.0).gap(6.0).child(head_line);
-
-            let mut meta_parts = Vec::new();
-            if !ev.place.trim().is_empty() {
-                meta_parts.push(ev.place.trim().to_string());
-            }
-            if !ev.preparation.trim().is_empty() {
-                meta_parts.push(ev.preparation.trim().to_string());
-            }
-            if !meta_parts.is_empty() {
-                detail_col = detail_col.child(
-                    text(meta_parts.join(" · "))
-                        .font(detail_font)
-                        .color(theme.muted)
-                        .wrap(),
-                );
-            }
-
-            let fresh_overlaps: Vec<&str> = ev
-                .overlaps
-                .iter()
-                .filter_map(|other| {
-                    let a = ev.title.trim().to_ascii_lowercase();
-                    let b = other.trim().to_ascii_lowercase();
-                    let pair = if a <= b { (a, b) } else { (b, a) };
-                    if shown_pairs.insert(pair) {
-                        Some(other.as_str())
+                    };
+                    let time_color = if is_canceled {
+                        theme.muted
+                    } else if ev.unknown_time {
+                        theme.warning
                     } else {
-                        None
-                    }
-                })
-                .collect();
-            if !fresh_overlaps.is_empty() {
-                let prefix = if theme.is_pixel() { "! " } else { "⚠ " };
-                let overlap_lbl = format!(
-                    "{prefix}{} {}",
-                    tr_or(locale, "Overlaps", "时间冲突"),
-                    fresh_overlaps.join(", ")
-                );
-                detail_col = detail_col.child(
-                    text(overlap_lbl)
-                        .font(theme.font_caption())
-                        .color(theme.warning)
-                        .wrap(),
-                );
+                        theme.tint_ink(theme.accent)
+                    };
+                    day_col = day_col.child(render_timeline_row(
+                        format!("{key_prefix}-d{d_idx}-e{e_idx}"),
+                        &start_lbl,
+                        &end_lbl,
+                        time_color,
+                        is_word,
+                        node_color,
+                        connect_top,
+                        connect_bottom,
+                        prev_was_event,
+                        !ev.timed,
+                        body,
+                        theme,
+                    ));
+                    prev_was_event = true;
+                }
             }
-
-            let rail_color = if !ev.overlaps.is_empty() {
-                theme.warning
-            } else {
-                theme.accent
-            };
-
-            let ev_card = accent_rail_card(
-                format!("{key_prefix}-d{d_idx}-e{e_idx}"),
-                detail_col,
-                theme.surface_elevated,
-                theme.line,
-                rail_color,
-                theme,
-                pad_x,
-                pad_y,
-                0.0,
-                reduced_motion,
-            );
-            day_col = day_col.child(ev_card);
         }
         stack = stack.child(day_col);
     }
@@ -322,69 +757,99 @@ pub(crate) fn render_agenda_block(
     theme: &Theme,
     locale: Locale,
     ui_locale: UiLocale,
-    is_desktop: bool,
-    reduced_motion: bool,
+    _is_desktop: bool,
+    _reduced_motion: bool,
 ) -> El {
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(12.0);
-    let detail_font = TextStyle::new(14.5, 400.0).family(FAMILY_SANS);
-    let pad_x = if is_desktop { 16.0 } else { 14.0 };
-    let pad_y = if is_desktop { 14.0 } else { 12.0 };
+    let note_font = TextStyle::new(13.0, 400.0).family(FAMILY_SANS);
+    let place_font = TextStyle::new(13.0, 400.0).family(FAMILY_SANS);
+    let note_radius = if theme.is_pixel() { 0.0 } else { 10.0 };
 
     for (d_idx, day) in block.days.iter().enumerate() {
-        let mut day_col = col().w_full().min_w(0.0).gap(10.0);
+        let mut day_col = col().w_full().min_w(0.0).gap(4.0);
         if !day.label.trim().is_empty() {
-            day_col = day_col.child(render_day_banner(
+            day_col = day_col.child(render_timeline_day_pill(
                 &localize_day_label(locale, &day.label),
                 theme,
                 ui_locale,
             ));
         }
+        let total = day.items.len();
         for (i_idx, item) in day.items.iter().enumerate() {
-            let mut head = row().w_full().flex_wrap().items_center().gap(8.0);
-            if !item.time.trim().is_empty() {
-                head = head.child(
-                    text(&item.time)
-                        .font(theme.font_caption())
-                        .color(theme.accent),
-                );
-            }
-            head = head.child(
+            let trimmed_time = item.time.trim();
+            let (start_lbl, end_lbl, is_word) = if let Some((s, e)) = trimmed_time
+                .split_once('–')
+                .or_else(|| trimmed_time.split_once('-'))
+            {
+                (s.trim().to_string(), e.trim().to_string(), false)
+            } else {
+                (trimmed_time.to_string(), String::new(), true)
+            };
+
+            let mut body = col().w_full().min_w(0.0).gap(4.0).child(
                 text(&item.event)
-                    .font(theme.font_body_strong())
-                    .color(theme.ink)
-                    .grow(1.0)
+                    .w_full()
                     .min_w(0.0)
+                    .font(TextStyle::new(15.0, 620.0).family(FAMILY_SANS))
+                    .color(theme.ink)
                     .wrap(),
             );
-            let mut body = col().w_full().min_w(0.0).gap(4.0).child(head);
-            let mut sub = Vec::new();
             if !item.place.trim().is_empty() {
-                sub.push(item.place.trim());
-            }
-            if !item.preparation.trim().is_empty() {
-                sub.push(item.preparation.trim());
-            }
-            if !sub.is_empty() {
                 body = body.child(
-                    text(sub.join(" · "))
-                        .font(detail_font)
-                        .color(theme.muted)
-                        .wrap(),
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(5.0)
+                        .child(render_map_pin_icon(theme.accent))
+                        .child(
+                            text(item.place.trim())
+                                .shrink()
+                                .min_w(0.0)
+                                .font(place_font)
+                                .color(theme.muted)
+                                .wrap(),
+                        ),
                 );
             }
-            let agenda_card = accent_rail_card(
+            if !item.preparation.trim().is_empty() {
+                let mut note_box = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .fill(theme.wash)
+                    .radius(note_radius);
+                if theme.is_pixel() {
+                    note_box = note_box.border(1.0, theme.line);
+                }
+                body = body.child(
+                    note_box.child(
+                        text(item.preparation.trim())
+                            .w_full()
+                            .min_w(0.0)
+                            .font(note_font)
+                            .color(theme.muted)
+                            .wrap()
+                            .max_lines(4),
+                    ),
+                );
+            }
+            let _ = locale;
+            day_col = day_col.child(render_timeline_row(
                 format!("{key_prefix}-d{d_idx}-i{i_idx}"),
-                body,
-                theme.surface_elevated,
-                theme.line,
+                &start_lbl,
+                &end_lbl,
+                theme.tint_ink(theme.accent),
+                is_word,
                 theme.accent,
+                i_idx > 0,
+                i_idx + 1 < total,
+                i_idx > 0,
+                is_word,
+                body,
                 theme,
-                pad_x,
-                pad_y,
-                0.0,
-                reduced_motion,
-            );
-            day_col = day_col.child(agenda_card);
+            ));
         }
         stack = stack.child(day_col);
     }
@@ -422,18 +887,57 @@ pub(crate) fn render_decisions_block<S: 'static>(
 
         let mut inner = col().w_full().min_w(0.0).gap(6.0);
 
-        let mut head = row().w_full().flex_wrap().items_center().gap(6.0);
-        head = head.child(
-            text(&item.title)
-                .font(theme.font_body_strong())
-                .color(if is_closed { theme.muted } else { theme.ink })
-                .grow(1.0)
+        // Full-width title first so narrow phones never squeeze titles beside date/location pills.
+        let (title_display, reminder_canceled) = if let Some(rest) = item
+            .title
+            .strip_prefix("New: ")
+            .or_else(|| item.title.strip_prefix("新增："))
+            .or_else(|| item.title.strip_prefix("新增:"))
+            .and_then(strip_canceled_prefix)
+        {
+            (rest.to_string(), true)
+        } else if let Some(rest) = strip_canceled_prefix(&item.title) {
+            (rest.to_string(), true)
+        } else {
+            (item.title.clone(), false)
+        };
+        inner = inner.child(
+            text(&title_display)
+                .w_full()
                 .min_w(0.0)
+                .font(theme.font_body_strong())
+                .color(if is_closed || reminder_canceled {
+                    theme.muted
+                } else {
+                    theme.ink
+                })
                 .wrap(),
         );
+        let mut meta_row = row().w_full().min_w(0.0).flex_wrap().items_center().gap(6.0);
+        let mut has_meta = false;
+        if reminder_canceled {
+            has_meta = true;
+            meta_row = meta_row.child(
+                Badge::new(&tr_or(locale, "Canceled", "已取消"), theme, ui_locale)
+                    .tone(BadgeTone::Neutral)
+                    .build(),
+            );
+            if gm_core::format::has_replacement_invite(&item.detail) {
+                meta_row = meta_row.child(
+                    Badge::new(
+                        &tr_or(locale, "New invite sent", "已发新邀请"),
+                        theme,
+                        ui_locale,
+                    )
+                    .tone(BadgeTone::Warning)
+                    .build(),
+                );
+            }
+        }
         for tag in &item.meta {
             if !tag.trim().is_empty() {
-                head = head.child(
+                has_meta = true;
+                meta_row = meta_row.child(
                     Badge::new(&tr(locale, tag), theme, ui_locale)
                         .tone(if is_closed {
                             BadgeTone::Neutral
@@ -444,19 +948,29 @@ pub(crate) fn render_decisions_block<S: 'static>(
                 );
             }
         }
-        inner = inner.child(head);
+        if has_meta {
+            inner = inner.child(meta_row);
+        }
 
         if !item.notes.is_empty() {
             for note in &item.notes {
                 inner = inner.child(text(note).font(theme.font_body()).color(theme.muted).wrap());
             }
         } else if !item.detail.trim().is_empty() {
-            inner = inner.child(
-                text(&item.detail)
-                    .font(theme.font_body())
-                    .color(theme.muted)
-                    .wrap(),
-            );
+            let extra_only: Vec<&str> = item
+                .detail
+                .split(" · ")
+                .map(str::trim)
+                .filter(|seg| !seg.is_empty() && !item.meta.iter().any(|m| m.trim() == *seg))
+                .collect();
+            if !extra_only.is_empty() {
+                inner = inner.child(
+                    text(extra_only.join(" · "))
+                        .font(theme.font_body())
+                        .color(theme.muted)
+                        .wrap(),
+                );
+            }
         }
 
         if let Some(entry_id) = &item.idea_entry_id {
@@ -770,8 +1284,17 @@ pub(crate) fn render_deals_block(
                 .wrap(),
         );
         if !ends.is_empty() {
+            let trimmed_ends = ends.trim();
+            let already_prefixed = trimmed_ends.starts_with("Ends")
+                || trimmed_ends.starts_with("ends")
+                || trimmed_ends.starts_with("截止");
+            let ends_text = if already_prefixed {
+                trimmed_ends.to_string()
+            } else {
+                format!("{}: {trimmed_ends}", tr_or(locale, "Ends", "截止"))
+            };
             copy = copy.child(
-                text(format!("{}: {ends}", tr_or(locale, "Ends", "截止")))
+                text(ends_text)
                     .font(theme.font_caption())
                     .color(theme.muted)
                     .wrap(),

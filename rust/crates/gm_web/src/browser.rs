@@ -79,6 +79,8 @@ pub struct TabWorkspaceState {
     pub schedule_mode: Option<ScheduleMode>,
     #[serde(default)]
     pub schedule_offset: i32,
+    #[serde(default)]
+    pub chat_away_since_secs: Option<f64>,
 }
 
 /// Reads the persisted temperature unit (`°C` / `°F`) from `window.localStorage`.

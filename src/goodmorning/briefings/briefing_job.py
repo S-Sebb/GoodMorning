@@ -1255,9 +1255,9 @@ def writing_rule(context, next_action):
         )
     if tag == "letter":
         return (
-            "开头和结尾只能提到读取结果里有的事：完成的事项、习惯和灵感；下周的安排只能写在开头。不要提到没完成的事、中断的习惯或空着的部分；不要编造进展、感受、空闲时间或精力，也不要承诺之后的事，包括你或你们之后会做什么；下周的安排是用户自己的安排。"
+            "开头和结尾只能提到读取结果里有的事：完成的事项、习惯和灵感；下周的安排只能写在开头，并用自然的日期说法（如“12 月 31 日周四”），绝不写裸 ISO 日期（如“2026-12-31”）或数据库腔（如“出现在……”“记录在本周列表中”）。不要提到没完成的事、中断的习惯或空着的部分；不要编造进展、感受、空闲时间或精力，也不要承诺之后的事，包括你或你们之后会做什么；下周的安排是用户自己的安排。"
             if chinese
-            else "The opening and sign-off may mention only what the read returned: finished items, habits and ideas; next week's plans only in the opening. Never mention unfinished work, broken or missing streaks or empty parts; never invent progress, feelings, free time or energy, or promise anything later, including what you, or you and the user together, will do; next week's plans stay the user's own."
+            else "The opening and sign-off may mention only what the read returned: finished items, habits and ideas; next week's plans only in the opening, written with warm human dates (e.g. 'Thursday, Dec 31', NEVER raw '2026-12-31' or database wording like 'appears on' / 'recorded in this week's lists'). Never mention unfinished work, broken or missing streaks or empty parts; never invent progress, feelings, free time or energy, or promise anything later, including what you, or you and the user together, will do; next week's plans stay the user's own."
         )
     if tag == "celebration":
         return (
