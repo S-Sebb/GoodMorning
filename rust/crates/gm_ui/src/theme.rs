@@ -2109,14 +2109,14 @@ impl Theme {
     /// readable body font.
     pub const fn font_commentary(&self, locale: Locale) -> TextStyle {
         match (self.style, locale) {
-            (StyleKind::Soft, Locale::En) => TextStyle::new(19.5, 400.0)
+            (StyleKind::Soft, Locale::En) => TextStyle::new(16.5, 400.0)
                 .italic()
                 .family(FAMILY_LORA)
-                .lh(31.2),
+                .lh(25.0),
             (StyleKind::Soft, Locale::Zh) => {
-                TextStyle::new(16.5, 400.0).family(FAMILY_SANS).lh(26.4)
+                TextStyle::new(15.5, 400.0).family(FAMILY_SANS).lh(24.0)
             }
-            (StyleKind::Pixel, _) => TextStyle::new(16.0, 400.0).family(FAMILY_SANS).lh(25.5),
+            (StyleKind::Pixel, _) => TextStyle::new(15.0, 400.0).family(FAMILY_SANS).lh(23.0),
         }
     }
 

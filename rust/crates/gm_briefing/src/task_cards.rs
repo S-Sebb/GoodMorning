@@ -237,16 +237,21 @@ fn detail_mentions_flag(detail: &str, en_token: &str, zh_token: &str) -> bool {
 
 /// Renders a quiet rounded pill tag (used for project count, `Optional`, `Flexible`, `Heads-up`).
 fn render_quiet_pill(label: &str, theme: &Theme) -> El {
+    let ink = if theme.is_night {
+        theme.ink.alpha(0.78)
+    } else {
+        theme.muted
+    };
     let pill = el()
         .px(8.0)
         .py(2.0)
         .fill(theme.wash)
         .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
-        .child(text(label).font(theme.font_caption()).color(theme.muted));
+        .child(text(label).font(theme.font_caption()).color(ink));
     if theme.is_pixel() {
         pill.border(1.0, theme.line)
     } else {
-        pill
+        pill.border(1.0, theme.line_strong())
     }
 }
 
@@ -277,6 +282,8 @@ fn render_day_banner(label: &str, theme: &Theme) -> El {
     };
     container.child(
         text(label)
+            .w_full()
+            .min_w(0.0)
             .font(theme.font_body_strong())
             .color(theme.ink)
             .wrap(),
@@ -531,7 +538,7 @@ fn render_action_day<S: 'static>(
             .min_w(0.0)
             .gap(12.0)
             .child(build_projects_col())
-    } else if multi_day {
+    } else if multi_day || (is_night && priority == 2) {
         let (rail_color, header_bg, body_bg, border_color, pill_ink, semantic_pill) = match priority
         {
             0 => {
@@ -612,6 +619,9 @@ fn render_action_day<S: 'static>(
             .border_sides([0.0, 0.0, 1.0, 0.0], border_color)
             .child(
                 text(day_title)
+                    .shrink()
+                    .min_w(0.0)
+                    .max_w_full()
                     .font(theme.font_body_strong())
                     .color(theme.ink)
                     .wrap(),
@@ -744,6 +754,8 @@ fn render_action_project<S: 'static>(
         )
         .child(
             text(heading)
+                .shrink()
+                .min_w(0.0)
                 .font(theme.font_body_strong())
                 .color(theme.ink)
                 .wrap(),
@@ -752,6 +764,8 @@ fn render_action_project<S: 'static>(
     if !shared_due_loc.trim().is_empty() {
         header_row = header_row.child(
             text(shared_due_loc)
+                .shrink()
+                .min_w(0.0)
                 .font(theme.font_caption())
                 .color(theme.muted)
                 .wrap(),
@@ -824,7 +838,8 @@ fn render_action_item_row(
     reduced_motion: bool,
 ) -> El {
     let show_due = item.due_date.as_deref().filter(|d| {
-        !text_already_mentions_date(group_shared_due, d)
+        d.trim() != item.date.trim()
+            && !text_already_mentions_date(group_shared_due, d)
             && !text_already_mentions_date(&item.detail, d)
     });
     render_task_like_card(
@@ -871,10 +886,26 @@ fn render_task_like_card(
     let (marker_status, is_done) = task_marker_status(status, done);
     let detail_font = TextStyle::new(14.0, 400.0).family(FAMILY_SANS);
 
-    // Strip any duplicate `· Optional` / `· Flexible` / `· Heads-up` segment from the detail text
-    // so each flag appears AT MOST ONCE (as a quiet pill beside the title, never duplicated below).
-    let cleaned_detail =
-        strip_duplicate_flag_segments(&tr(locale, detail), optional, flexible, heads_up);
+    // Extract "Priority: high" into a clean pill and pluralize "1 day(s) before".
+    let raw_cleaned =
+        strip_duplicate_flag_segments(&tr(locale, detail), optional, flexible, heads_up)
+            .replace("1 day(s) before", "1 day before")
+            .replace("day(s) before", "days before");
+    let mut high_priority = false;
+    let cleaned_parts: Vec<&str> = raw_cleaned
+        .split(" · ")
+        .map(str::trim)
+        .filter(|seg| {
+            let low = seg.to_ascii_lowercase();
+            if low == "priority: high" || low == "优先级：高" || low == "优先级: 高" {
+                high_priority = true;
+                false
+            } else {
+                !seg.is_empty()
+            }
+        })
+        .collect();
+    let cleaned_detail = cleaned_parts.join("\n");
 
     // Build title row with optional quiet flag pills beside the title.
     let mut title_row = row()
@@ -885,10 +916,20 @@ fn render_task_like_card(
         .gap(8.0)
         .child(
             text(title)
+                .shrink()
+                .min_w(0.0)
+                .max_w_full()
                 .font(theme.font_body_strong())
                 .color(if is_done { theme.muted } else { theme.ink })
                 .wrap(),
         );
+
+    if high_priority {
+        title_row = title_row.child(render_quiet_pill(
+            &tr_or(locale, "High priority", "高优先"),
+            theme,
+        ));
+    }
 
     if optional && !detail_mentions_flag(&cleaned_detail, "optional", "可选") {
         title_row = title_row.child(render_quiet_pill(&tr_or(locale, "Optional", "可选"), theme));
@@ -903,7 +944,7 @@ fn render_task_like_card(
         ));
     }
 
-    let mut text_col = col().grow(1.0).min_w(0.0).gap(4.0).child(title_row);
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(6.0).child(title_row);
 
     // Secondary muted metadata line for project / due date only (flags already shown once above).
     let mut meta_parts: Vec<String> = Vec::new();
@@ -922,6 +963,8 @@ fn render_task_like_card(
     if !meta_parts.is_empty() {
         text_col = text_col.child(
             text(meta_parts.join(" · "))
+                .w_full()
+                .min_w(0.0)
                 .font(theme.font_caption())
                 .color(theme.muted)
                 .wrap(),
@@ -931,6 +974,8 @@ fn render_task_like_card(
     if !cleaned_detail.is_empty() {
         text_col = text_col.child(
             text(cleaned_detail)
+                .w_full()
+                .min_w(0.0)
                 .font(detail_font)
                 .color(theme.muted)
                 .wrap(),

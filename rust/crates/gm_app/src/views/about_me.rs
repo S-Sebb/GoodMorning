@@ -105,7 +105,7 @@ pub fn about_me_view(
             ui_locale,
             assets,
             is_desktop,
-            two_col,
+            false,
             reduced_motion,
         );
         let memory_card = render_memory_card(
@@ -116,7 +116,7 @@ pub fn about_me_view(
             ui_locale,
             assets,
             is_desktop,
-            two_col,
+            false,
             reduced_motion,
         );
         let extras_card = render_news_and_extras_card(
@@ -127,7 +127,7 @@ pub fn about_me_view(
             ui_locale,
             assets,
             is_desktop,
-            two_col,
+            false,
             reduced_motion,
         );
         let calendar_card = render_calendar_card(
@@ -138,30 +138,40 @@ pub fn about_me_view(
             ui_locale,
             assets,
             is_desktop,
-            two_col,
+            false,
             reduced_motion,
         );
 
         if two_col {
-            page = page
-                .child(
-                    row()
-                        .key("about-me-pair-row-1")
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(20.0)
-                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(profile_card))
-                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(memory_card)),
-                )
-                .child(
-                    row()
-                        .key("about-me-pair-row-2")
-                        .w_full()
-                        .min_w(0.0)
-                        .gap(20.0)
-                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(extras_card))
-                        .child(col().w(0.0).grow(1.0).min_w(0.0).child(calendar_card)),
-                );
+            // Two independent stacked columns prevent a tall Memory card from leaving a gap below Profile.
+            page = page.child(
+                row()
+                    .key("about-me-desktop-cols")
+                    .w_full()
+                    .min_w(0.0)
+                    .items_start()
+                    .gap(20.0)
+                    .child(
+                        col()
+                            .key("about-me-left-col")
+                            .w(0.0)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(20.0)
+                            .child(profile_card)
+                            .child(extras_card),
+                    )
+                    .child(
+                        col()
+                            .key("about-me-right-col")
+                            .w(0.0)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(20.0)
+                            .child(memory_card)
+                            .child(calendar_card),
+                    ),
+            );
         } else {
             page = page
                 .child(profile_card)
@@ -248,7 +258,15 @@ fn render_greeting_hero(
         )
     };
     let greeting = if !data.secretary.greeting.trim().is_empty() {
-        tr(locale, &data.secretary.greeting)
+        let normalized = data
+            .secretary
+            .greeting
+            .replace(
+                "Change anything here, or just tell me.",
+                "You can edit these details here, or just tell me what’s changed.",
+            )
+            .replace("what's changed", "what’s changed");
+        tr(locale, &normalized)
     } else {
         tr_or(
             locale,
@@ -566,7 +584,18 @@ fn render_profile_card(
                 (
                     "secretary_name",
                     tr_or(locale, "Secretary name", "秘书名字"),
-                    p.secretary_name.clone(),
+                    if p.secretary_name.trim().is_empty() {
+                        let active = state
+                            .secretary_name()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Mina");
+                        match locale {
+                            Locale::En => format!("{active} · default"),
+                            Locale::ZhCn => format!("{active} · 默认"),
+                        }
+                    } else {
+                        p.secretary_name.clone()
+                    },
                     false,
                 ),
                 (
@@ -621,6 +650,7 @@ fn render_profile_card(
             let raw_val = match field_id {
                 "birthday" => p.birthday.value.clone(),
                 "gender" => p.gender.value.clone(),
+                "secretary_name" => p.secretary_name.clone(),
                 _ => value.clone(),
             };
             group_col = group_col.child(render_editable_field_row(
@@ -650,6 +680,63 @@ fn render_profile_card(
         .stretch(stretch)
         .build_with(content)
         .w_full()
+}
+
+fn render_bulleted_or_plain_text(
+    raw: &str,
+    font: rune::tok::TextStyle,
+    text_color: Color,
+    bullet_color: Color,
+) -> El {
+    let has_bullets = raw
+        .lines()
+        .any(|l| l.trim_start().starts_with("- ") || l.trim_start().starts_with("• "));
+    if !has_bullets {
+        return text(raw).w_full().min_w(0.0).font(font).color(text_color).wrap();
+    }
+    let mut lines_col = col().w_full().min_w(0.0).gap(4.0);
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let bullet_rest = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("• "));
+        if let Some(rest) = bullet_rest {
+            lines_col = lines_col.child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_start()
+                    .gap(7.0)
+                    .child(
+                        text("•")
+                            .font(font)
+                            .color(bullet_color)
+                            .shrink_by(0.0),
+                    )
+                    .child(
+                        text(rest)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .font(font)
+                            .color(text_color)
+                            .wrap(),
+                    ),
+            );
+        } else {
+            lines_col = lines_col.child(
+                text(trimmed)
+                    .w_full()
+                    .min_w(0.0)
+                    .font(font)
+                    .color(text_color)
+                    .wrap(),
+            );
+        }
+    }
+    lines_col
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -838,7 +925,11 @@ fn render_editable_field_row(
         } else if !interactive {
             tr_or(locale, "Not set", "未设置")
         } else if is_location || secretary.is_empty() {
-            tr_or(locale, "Tap to add", "点这里添加")
+            if is_desktop {
+                tr_or(locale, "Add", "添加")
+            } else {
+                tr_or(locale, "Tap to add", "点这里添加")
+            }
         } else {
             match locale {
                 Locale::En => format!("Tell {secretary}…"),
@@ -847,7 +938,7 @@ fn render_editable_field_row(
         };
         let val_color = match (is_empty, interactive) {
             (false, _) => theme.ink,
-            (true, true) => theme.accent_badge_ink,
+            (true, true) => theme.placeholder,
             (true, false) => theme.muted,
         };
         // Phones put the time zone under the city so a long one stays readable.
@@ -883,12 +974,13 @@ fn render_editable_field_row(
             if let Some(cue) = trailing_cue {
                 top = top.child(cue);
             }
-            col().w_full().min_w(0.0).gap(4.0).child(top).child(
-                text(display_str)
-                    .font(theme.font_body())
-                    .color(val_color)
-                    .wrap(),
-            )
+            let body_el = render_bulleted_or_plain_text(
+                &display_str,
+                theme.font_body(),
+                val_color,
+                theme.accent,
+            );
+            col().w_full().min_w(0.0).gap(4.0).child(top).child(body_el)
         } else {
             // Compact label-left / value-right row (`Location   London, GB ›`)
             let mut value_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
@@ -1156,26 +1248,60 @@ fn render_memory_card(
             } else {
                 todo_lbl
             };
-            let p_head = row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(8.0)
-                .child(
-                    text(&proj.name)
-                        .font(theme.font_body_strong())
-                        .color(theme.ink)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap(),
-                )
-                .child(text(meta).font(theme.font_caption()).color(theme.muted));
+            // Always stack metadata cleanly under long titles on narrow phones so they never collide.
+            let p_head = if is_desktop {
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(6.0)
+                    .child(
+                        text(&proj.name)
+                            .shrink()
+                            .min_w(0.0)
+                            .max_w_full()
+                            .font(theme.font_body_strong())
+                            .color(theme.ink)
+                            .wrap(),
+                    )
+                    .child(
+                        text(meta)
+                            .shrink()
+                            .min_w(0.0)
+                            .font(theme.font_caption())
+                            .color(theme.muted)
+                            .wrap(),
+                    )
+            } else {
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(&proj.name)
+                            .w_full()
+                            .min_w(0.0)
+                            .font(theme.font_body_strong())
+                            .color(theme.ink)
+                            .wrap(),
+                    )
+                    .child(
+                        text(meta)
+                            .w_full()
+                            .min_w(0.0)
+                            .font(theme.font_caption())
+                            .color(theme.muted)
+                            .wrap(),
+                    )
+            };
             let mut p_row = apply_hover_lift(
                 col()
                     .w_full()
                     .min_w(0.0)
-                    .padding(16.0)
-                    .gap(4.0)
+                    .padding(14.0)
+                    .gap(6.0)
                     .fill(theme.field)
                     .border(
                         if theme.is_pixel() {
@@ -1190,12 +1316,12 @@ fn render_memory_card(
             )
             .child(p_head);
             if !proj.note.trim().is_empty() {
-                p_row = p_row.child(
-                    text(&proj.note)
-                        .font(theme.font_caption())
-                        .color(theme.muted)
-                        .wrap(),
-                );
+                p_row = p_row.child(render_bulleted_or_plain_text(
+                    proj.note.trim(),
+                    theme.font_caption(),
+                    theme.muted,
+                    theme.accent,
+                ));
             }
             proj_col = proj_col.child(p_row);
         }
@@ -1205,7 +1331,7 @@ fn render_memory_card(
     SurfaceCard::new(theme)
         .key("about-memory-card")
         .padding(if is_desktop { 24.0 } else { 16.0 })
-        .stretch(stretch)
+        .stretch(false)
         .build_with(content)
         .w_full()
 }
@@ -1222,7 +1348,32 @@ fn render_news_and_extras_card(
     stretch: bool,
     reduced_motion: bool,
 ) -> El {
-    let icon = assets.map(|r| SectionHeaderIcon::Desk(r.desk_icon(DeskIcon::Tag)));
+    let icon = {
+        let ink = theme.tint_ink(theme.section_tints.news);
+        let is_pixel = theme.is_pixel();
+        let art = canvas_with(move |_, _| {
+            let rect_path = if is_pixel {
+                "M3 4 H18 V20 H3 Z"
+            } else {
+                "M5.5 4 H15.5 A2.5 2.5 0 0 1 18 6.5 V17.5 A2.5 2.5 0 0 1 15.5 20 H5.5 A2.5 2.5 0 0 1 3 17.5 V6.5 A2.5 2.5 0 0 1 5.5 4 Z"
+            };
+            Shape::with_capacity(8)
+                .view_box(24.0, 24.0)
+                .stroke_svg(rect_path, 1.8, rune::LineCap::Round, ink)
+                .stroke_svg(
+                    "M18 8 H20.5 V18 A2 2 0 0 1 18.5 20 H16",
+                    1.8,
+                    rune::LineCap::Round,
+                    ink,
+                )
+                .rect([6.5, 7.5, 8.0, 3.0], ink)
+                .segment([6.5, 13.5], [14.5, 13.5], 1.6, rune::LineCap::Round, ink)
+                .segment([6.5, 16.5], [12.0, 16.5], 1.6, rune::LineCap::Round, ink)
+        })
+        .a11y_hidden()
+        .size(22.0, 22.0);
+        Some(SectionHeaderIcon::Custom(art))
+    };
 
     let mut content = col()
         .w_full()
@@ -1244,18 +1395,66 @@ fn render_news_and_extras_card(
         content = content.grow(1.0);
     }
 
-    // News countries as clean bordered card
+    // News countries as clean bordered card with friendly full country names.
     let news_summary = if data.news.countries.is_empty() {
         tr_or(locale, "None selected", "未选择")
     } else {
-        data.news.countries.join(" · ")
+        data.news
+            .countries
+            .iter()
+            .map(|c| {
+                let up = c.trim().to_ascii_uppercase();
+                match (up.as_str(), locale) {
+                    ("CN", Locale::En) => "China".to_string(),
+                    ("CN", Locale::ZhCn) => "中国".to_string(),
+                    ("GB" | "UK", Locale::En) => "UK".to_string(),
+                    ("GB" | "UK", Locale::ZhCn) => "英国".to_string(),
+                    ("US", Locale::En) => "US".to_string(),
+                    ("US", Locale::ZhCn) => "美国".to_string(),
+                    ("JP", Locale::En) => "Japan".to_string(),
+                    ("JP", Locale::ZhCn) => "日本".to_string(),
+                    ("DE", Locale::En) => "Germany".to_string(),
+                    ("DE", Locale::ZhCn) => "德国".to_string(),
+                    ("FR", Locale::En) => "France".to_string(),
+                    ("FR", Locale::ZhCn) => "法国".to_string(),
+                    ("CA", Locale::En) => "Canada".to_string(),
+                    ("CA", Locale::ZhCn) => "加拿大".to_string(),
+                    ("AU", Locale::En) => "Australia".to_string(),
+                    ("AU", Locale::ZhCn) => "澳大利亚".to_string(),
+                    ("KR", Locale::En) => "South Korea".to_string(),
+                    ("KR", Locale::ZhCn) => "韩国".to_string(),
+                    _ => c.trim().to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
-    content = content.child(
+    let news_hint = {
+        let profile_sec = data.profile.secretary_name.trim();
+        let secretary = if !profile_sec.is_empty() {
+            profile_sec
+        } else {
+            state.secretary_name().unwrap_or("")
+        };
+        if secretary.is_empty() {
+            tr_or(
+                locale,
+                "Ask your secretary to change",
+                "可在对话中让秘书调整",
+            )
+        } else {
+            match locale {
+                Locale::En => format!("Ask {secretary} to change"),
+                Locale::ZhCn => format!("让{secretary}帮你调整"),
+            }
+        }
+    };
+    let news_regions_row = if is_desktop {
         row()
             .w_full()
             .min_w(0.0)
             .items_center()
-            .gap(12.0)
+            .gap(10.0)
             .padding(16.0)
             .fill(theme.field)
             .border(
@@ -1271,21 +1470,84 @@ fn render_news_and_extras_card(
                 text(tr_or(locale, "News regions", "新闻国家/地区"))
                     .font(theme.font_body())
                     .color(theme.muted)
-                    .min_w(if is_desktop { 140.0 } else { 96.0 }),
+                    .w(140.0)
+                    .shrink_by(0.0)
+                    .wrap(),
             )
             .child(
-                text(news_summary)
-                    .font(theme.font_body())
-                    .color(if data.news.countries.is_empty() {
-                        theme.muted
-                    } else {
-                        theme.ink
-                    })
+                col()
                     .grow(1.0)
                     .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(news_summary)
+                            .font(theme.font_body())
+                            .color(if data.news.countries.is_empty() {
+                                theme.muted
+                            } else {
+                                theme.ink
+                            })
+                            .wrap(),
+                    )
+                    .child(
+                        text(news_hint)
+                            .font(theme.font_caption())
+                            .color(theme.muted)
+                            .wrap(),
+                    ),
+            )
+    } else {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .padding(14.0)
+            .fill(theme.field)
+            .border(
+                if theme.is_pixel() {
+                    theme.pixel_unit
+                } else {
+                    1.0
+                },
+                theme.line,
+            )
+            .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(10.0)
+                    .child(
+                        text(tr_or(locale, "News regions", "新闻国家/地区"))
+                            .font(theme.font_body())
+                            .color(theme.muted)
+                            .shrink_by(0.0),
+                    )
+                    .child(
+                        text(news_summary)
+                            .font(theme.font_body())
+                            .color(if data.news.countries.is_empty() {
+                                theme.muted
+                            } else {
+                                theme.ink
+                            })
+                            .shrink()
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            )
+            .child(
+                text(news_hint)
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .w_full()
+                    .min_w(0.0)
                     .wrap(),
-            ),
-    );
+            )
+    };
+    content = content.child(news_regions_row);
 
     // 4 Extras toggles (`anime_updates`, `game_sales`, `stock_report`, `weekly_letter`)
     let extras = &data.extras;
@@ -1330,14 +1592,24 @@ fn render_news_and_extras_card(
             "stock_report",
             tr_or(locale, "Stock report", "自选行情"),
             if !extras.stock_report.holdings.is_empty() {
-                let symbols: Vec<&str> = extras
+                let names: Vec<&str> = extras
                     .stock_report
                     .holdings
                     .iter()
+                    .map(|h| h.name.trim())
+                    .filter(|n| !n.is_empty())
                     .take(4)
-                    .map(|h| h.symbol.as_str())
                     .collect();
-                symbols.join(" · ")
+                if !names.is_empty() {
+                    names.join(" · ")
+                } else {
+                    let count = extras.stock_report.holdings.len();
+                    match locale {
+                        Locale::En if count == 1 => "1 stock followed".to_string(),
+                        Locale::En => format!("{count} stocks followed"),
+                        Locale::ZhCn => format!("已关注 {count} 只股票"),
+                    }
+                }
             } else {
                 tr_or(
                     locale,

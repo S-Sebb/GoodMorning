@@ -1023,6 +1023,10 @@ pub struct BriefingViewState {
     pub(crate) progress_bar_opacity: Live<f32>,
     /// Live focus-aware reveal for the phone Sections FAB (`> 0.08` or focused).
     pub(crate) mobile_fab_reveal: ScrollRevealLive,
+    /// Last recorded vertical scroll offset for distinguishing downward reading from upward peeks.
+    pub(crate) last_scroll_y: f32,
+    /// Whether the floating phone Sections pill is tucked away while scrolling downward.
+    pub(crate) mobile_fab_hidden_down: bool,
     /// Live focus-aware reveal for the desktop Back-to-top button (`> 0.15` or focused).
     pub(crate) back_to_top_reveal: ScrollRevealLive,
     /// Last measured height of `briefing-root` so `SectionScrollRail` centers accurately whether
@@ -1108,6 +1112,8 @@ impl BriefingViewState {
             reading_progress_pct_live: Live::new(0.0),
             progress_bar_opacity: Live::new(0.0),
             mobile_fab_reveal: ScrollRevealLive::new(),
+            last_scroll_y: 0.0,
+            mobile_fab_hidden_down: false,
             back_to_top_reveal: ScrollRevealLive::new(),
             viewport_height: 0.0,
             current_section: 0,
@@ -1240,6 +1246,8 @@ impl BriefingViewState {
             self.reading_progress_pct_live.set(0.0);
             self.progress_bar_opacity.set(0.0);
             self.mobile_fab_reveal.reset();
+            self.last_scroll_y = 0.0;
+            self.mobile_fab_hidden_down = false;
             self.back_to_top_reveal.reset();
             self.current_section = 0;
             self.section_picker_open = false;
@@ -1711,6 +1719,10 @@ impl BriefingViewState {
         self.progress_bar_opacity
             .set(f32::from(u8::from(clamped > 0.005)));
         self.mobile_fab_reveal.set_past_threshold(clamped > 0.08);
+        if clamped <= 0.08 {
+            self.last_scroll_y = 0.0;
+            self.mobile_fab_hidden_down = false;
+        }
         self.back_to_top_reveal.set_past_threshold(clamped > 0.15);
     }
 

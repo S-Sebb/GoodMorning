@@ -348,10 +348,15 @@ fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
         "own-origin /chat?id=... must emit OpenChat and NEVER OpenExternalUrl"
     );
 
-    // On desktop Chat route, floating Activity sits cleanly clear of sidebar, header, and composer.
+    // On desktop Chat route, floating Activity defaults to the compact pill (never covers the
+    // conversation) and omits the currently open chat (`0123...`) from its visible rows.
+    assert!(harness.presented("floating-activity-window").is_none());
+    assert!(harness.presented("floating-activity-restore").is_some());
+    harness.click_by_key("floating-activity-restore");
+    harness.step_frames(2);
     let (chat_win, _) = harness
         .presented("floating-activity-window")
-        .expect("floating-activity-window visible on Chat route");
+        .expect("floating-activity-window visible on Chat route after expand");
     let (sidebar_r, _) = harness
         .presented("chat-sidebar")
         .expect("chat-sidebar visible at 1280x900");
@@ -367,8 +372,8 @@ fn activity_in_app_links_queue_jumps_and_patch_notes_work_end_to_end() {
         "floating Activity {chat_win:?} must not overlap chat-composer {composer_r:?}"
     );
 
-    // Click `/d/2026-10-12/gn` -> Evening edition fetch
-    harness.click_by_key("activity-open-1");
+    // Since item 0 (`0123...`) is currently open, `/d/2026-10-12/gn` is filtered to index 0.
+    harness.click_by_key("activity-open-0");
     assert_eq!(harness.state().route, AppRoute::Evening);
     assert_eq!(
         harness.state_mut().drain_commands(),
@@ -2011,12 +2016,15 @@ fn wave_2c_masthead_height_nav_alignment_and_zero_phantom_scrollbars() {
         .presented("about-calendar-card")
         .expect("about-calendar-card");
     assert!(
-        ((profile_r[1] + profile_r[3]) - (memory_r[1] + memory_r[3])).abs() < 1.0,
-        "Profile & Memory paired cards must end level"
+        (profile_r[1] - memory_r[1]).abs() < 1.0,
+        "Profile & Memory paired cards must align at the top"
     );
     assert!(
-        ((extras_r[1] + extras_r[3]) - (calendar_r[1] + calendar_r[3])).abs() < 1.0,
-        "Extras & Calendar paired cards must end level"
+        (extras_r[0] - profile_r[0]).abs() < 1.0
+            && (calendar_r[0] - memory_r[0]).abs() < 1.0
+            && extras_r[1] >= profile_r[1] + profile_r[3]
+            && calendar_r[1] >= memory_r[1] + memory_r[3],
+        "About Me desktop columns must stack independently without leaving hollow gaps"
     );
 
     // 4. Settings desktop tabs are 40pt high and short tabs show zero phantom scrollbar at 1280x720.
@@ -2309,10 +2317,14 @@ fn floating_activity_window_responsive_behavior_visibility_and_commands() {
     assert!(phone.presented("floating-activity-restore").is_none());
 
     // 4. Chat route non-overlap across all 4 layouts + mobile_sidebar_open suppression!
-    // 4a. Chat 1280x900 sidebar OPEN & COLLAPSED
+    // 4a. Chat 1280x900 sidebar OPEN & COLLAPSED (defaults collapsed; expands on click!)
     let mut chat_1280 = make_harness((1280.0, 900.0));
     chat_1280.update(|s, _| s.navigate(AppRoute::Chat));
     chat_1280.step_frames(3);
+    assert!(chat_1280.presented("floating-activity-window").is_none());
+    assert!(chat_1280.presented("floating-activity-restore").is_some());
+    chat_1280.click_by_key("floating-activity-restore");
+    chat_1280.step_frames(2);
     for collapsed in [false, true] {
         chat_1280.update(|s, _| s.chat.desktop_sidebar_collapsed = collapsed);
         chat_1280.step_frames(2);
@@ -2342,10 +2354,13 @@ fn floating_activity_window_responsive_behavior_visibility_and_commands() {
         );
     }
 
-    // 4b. Chat mid-width 800x900 (< 840pt sidebar breakpoint)
+    // 4b. Chat mid-width 800x900 (< 840pt sidebar breakpoint; defaults collapsed; expands on click!)
     let mut chat_800 = make_harness((800.0, 900.0));
     chat_800.update(|s, _| s.navigate(AppRoute::Chat));
     chat_800.step_frames(3);
+    assert!(chat_800.presented("floating-activity-window").is_none());
+    chat_800.click_by_key("floating-activity-restore");
+    chat_800.step_frames(2);
     let (act_800, _) = chat_800
         .presented("floating-activity-window")
         .expect("chat 800 floating-activity-window");

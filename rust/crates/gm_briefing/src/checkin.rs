@@ -535,9 +535,11 @@ impl<L, A> CheckinPages<'_, L, A> {
 
     fn footer(&self, back: El, middle: Option<String>, forward: El) -> El {
         let middle = middle.map(|words| {
-            el().center().child(
+            el().center().min_w(0.0).child(
                 text(words)
                     .key("checkin-count")
+                    .shrink()
+                    .min_w(0.0)
                     .font(self.theme.font_caption())
                     .color(self.theme.muted)
                     .wrap(),
@@ -609,15 +611,18 @@ impl<L, A> CheckinPages<'_, L, A> {
             ),
         };
 
-        let mut card = col().w_full().min_w(0.0).gap(4.0).child(
-            text(tr_args(
-                locale,
-                "{index} of {total}",
-                &[("index", &(index + 1).to_string()), ("total", &total)],
-            ))
-            .font(theme.font_eyebrow(ui_locale))
-            .color(theme.muted),
-        );
+        let mut card = col().w_full().min_w(0.0).gap(4.0);
+        if items.len() > 1 {
+            card = card.child(
+                text(tr_args(
+                    locale,
+                    "{index} of {total}",
+                    &[("index", &(index + 1).to_string()), ("total", &total)],
+                ))
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.muted),
+            );
+        }
         card = card.child(
             text(&item.label)
                 .key("checkin-due-title")
@@ -661,6 +666,8 @@ impl<L, A> CheckinPages<'_, L, A> {
                         "{count} already done today",
                         &[("count", &count_str)],
                     ))
+                    .shrink()
+                    .min_w(0.0)
                     .font(theme.font_caption())
                     .color(theme.ink)
                     .wrap(),
@@ -1748,6 +1755,8 @@ pub fn render_permission_card<S: 'static>(
                 .radius(if theme.is_pixel() { 0.0 } else { 8.0 })
                 .child(
                     text(res)
+                        .w_full()
+                        .min_w(0.0)
                         .font(theme.font_mono(12.5))
                         .color(theme.inline_code_ink)
                         .wrap(),

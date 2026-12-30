@@ -13,7 +13,7 @@ use rune::{Color, El, col, el, row, text};
 use rune_kit::Markdown;
 
 use crate::state::{
-    BriefingAction, BriefingViewState, is_safe_external_url, section_scope_key, tr, tr_or,
+    BriefingAction, BriefingViewState, is_safe_external_url, section_scope_key, tr_or,
 };
 use crate::weather_chart::{render_outlook_block, render_weather_block};
 
@@ -31,12 +31,13 @@ pub(crate) fn section_commentary_note(section: &BriefingSection) -> Option<&str>
     }
 }
 
-/// Renders a warm `--wash` tinted editorial commentary note with a left vertical accent bar and
-/// italic `Lora` commentary text that wraps cleanly at all viewport widths (including 390pt).
-pub(crate) fn render_commentary_note(
+/// Renders a warm `--wash` tinted editorial commentary note with a left vertical accent bar,
+/// optional `24pt` secretary avatar, and cozy serif/sans text.
+pub(crate) fn render_commentary_note_with_avatar(
     key: Option<&str>,
     note: &str,
     accent: Option<Color>,
+    avatar: Option<El>,
     theme: &Theme,
     ui_locale: UiLocale,
 ) -> El {
@@ -46,6 +47,9 @@ pub(crate) fn render_commentary_note(
     }
     if let Some(c) = accent {
         builder = builder.accent(c);
+    }
+    if let Some(av) = avatar {
+        builder = builder.avatar(av);
     }
     builder.build()
 }
@@ -207,6 +211,8 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
                     &block_key,
                     events,
                     section,
+                    state.date(),
+                    state.edition_kind(),
                     theme,
                     locale,
                     ui_locale,
@@ -270,7 +276,9 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
                 ));
             }
             BriefingBlock::Celebration(cel) => {
-                stack = stack.child(render_celebration_block(&block_key, cel, theme, ui_locale));
+                stack = stack.child(render_celebration_block(
+                    &block_key, cel, state, assets, theme, ui_locale,
+                ));
             }
             BriefingBlock::Letter(letter) => {
                 stack = stack.child(render_letter_block(
@@ -311,10 +319,18 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
     // (`view.rs` mounts it separately at the bottom of stretched cards so it pins cleanly).
     if include_note && let Some(trimmed_note) = section_commentary_note(section) {
         let note_key = format!("sec-{scope}-note");
-        stack = stack.child(render_commentary_note(
+        let av = assets.map(|reg| {
+            gm_ui::widgets::PortraitAvatar::new(reg, state.secretary_avatar, 24.0, theme)
+                .custom_image(state.custom_avatar_profile.as_ref())
+                .ring(theme.line)
+                .build()
+                .a11y_hidden()
+        });
+        stack = stack.child(render_commentary_note_with_avatar(
             Some(&note_key),
             trimmed_note,
             None,
+            av,
             theme,
             ui_locale,
         ));
@@ -778,18 +794,29 @@ fn render_stock_market_summary(
     summary = summary.child(day_change_row).child(value_line);
 
     if let Some(closed) = &market.closed {
-        let mut parts = vec![format!(
-            "{} ({})",
-            tr_or(locale, "Market closed", "休市"),
-            closed.closed_date
-        )];
+        let closed_lbl = if closed.closed_today {
+            tr_or(locale, "Closed today", "今日休市")
+        } else {
+            format!(
+                "{} {}",
+                tr_or(locale, "Closed", "休市"),
+                gm_core::format::format_human_date(&closed.closed_date, locale == Locale::ZhCn)
+                    .unwrap_or_else(|| closed.closed_date.clone())
+            )
+        };
+        let mut parts = vec![closed_lbl];
         if let Some(next) = closed.next_trading_day.as_deref().filter(|s| !s.is_empty()) {
-            parts.push(format!("{}: {next}", tr(locale, "Next trading day")));
+            let pretty = gm_core::format::format_human_date(next, locale == Locale::ZhCn)
+                .unwrap_or_else(|| next.to_string());
+            parts.push(match locale {
+                Locale::En => format!("Reopens {pretty}"),
+                Locale::ZhCn => format!("{pretty} 恢复交易"),
+            });
         }
         summary = summary.child(
             text(parts.join(" · "))
                 .font(theme.font_caption())
-                .color(theme.warning)
+                .color(theme.muted)
                 .wrap(),
         );
     }
@@ -871,29 +898,30 @@ fn render_stock_holding(
         h.code.trim()
     };
 
-    let mut sub_parts: Vec<String> = Vec::new();
+    let mut primary_parts: Vec<String> = Vec::new();
     if !h.code.trim().is_empty() && h.code.trim() != display_name {
-        sub_parts.push(h.code.trim().to_string());
+        primary_parts.push(h.code.trim().to_string());
     }
     let shares_unit = tr_or(locale, "shares", "股");
-    sub_parts.push(format!("{} {shares_unit}", format_shares(h.shares)));
-    sub_parts.push(format!(
+    primary_parts.push(format!("{} {shares_unit}", format_shares(h.shares)));
+    primary_parts.push(format!(
         "{}{}",
         h.currency_symbol,
         format_thousands(h.close, 2)
     ));
+    let mut secondary_parts: Vec<String> = Vec::new();
     if let Some(gain_pct) = h.total_gain_pct {
-        sub_parts.push(format!(
+        secondary_parts.push(format!(
             "{} {}",
             tr_or(locale, "Total", "累计"),
             format_pct(gain_pct)
         ));
     }
     if h.no_trading {
-        sub_parts.push(tr_or(locale, "No trading", "停牌"));
+        secondary_parts.push(tr_or(locale, "No trading", "停牌"));
     }
     if h.dividend_today > 0.0 {
-        sub_parts.push(format!(
+        secondary_parts.push(format!(
             "{} {}{}",
             tr_or(locale, "Div", "派息"),
             h.currency_symbol,
@@ -901,10 +929,10 @@ fn render_stock_holding(
         ));
     }
     if h.shares_may_have_changed {
-        sub_parts.push(tr_or(locale, "Check shares", "请核对持股"));
+        secondary_parts.push(tr_or(locale, "Check shares", "请核对持股"));
     }
 
-    let left_col = col()
+    let mut left_col = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
@@ -913,13 +941,30 @@ fn render_stock_holding(
                 .font(theme.font_body_strong())
                 .color(theme.ink)
                 .wrap(),
-        )
-        .child(
-            text(sub_parts.join(" · "))
+        );
+    if is_desktop || secondary_parts.is_empty() {
+        primary_parts.extend(secondary_parts);
+        left_col = left_col.child(
+            text(primary_parts.join(" · "))
                 .font(theme.font_caption())
                 .color(theme.muted)
                 .wrap(),
         );
+    } else {
+        left_col = left_col
+            .child(
+                text(primary_parts.join(" · "))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+            )
+            .child(
+                text(secondary_parts.join(" · "))
+                    .font(theme.font_caption())
+                    .color(theme.muted)
+                    .wrap(),
+            );
+    }
 
     // Right-aligned column never shrinks; left name truncates/wraps first.
     let right_col = col()
@@ -951,29 +996,59 @@ fn render_stock_holding(
 fn render_celebration_block(
     key_prefix: &str,
     block: &CelebrationBlock,
+    state: &BriefingViewState,
+    assets: Option<&AssetRegistry>,
     theme: &Theme,
     ui_locale: UiLocale,
 ) -> El {
-    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
+    let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(10.0);
     for (idx, item) in block.items.iter().enumerate() {
-        let mut entry = col()
-            .key(format!("{key_prefix}-{idx}"))
-            .w_full()
-            .gap(3.0)
-            .child(
-                text(&item.headline)
-                    .font(theme.font_heading(ui_locale, 16.0))
-                    .color(theme.ink)
-                    .wrap(),
-            );
+        let milestone_num = item
+            .headline
+            .split_whitespace()
+            .find(|w| w.chars().all(|c| c.is_ascii_digit()) && w.len() >= 2);
+        let mut text_col = col().w(0.0).grow(1.0).min_w(0.0).gap(3.0).child(
+            text(&item.headline)
+                .font(theme.font_heading(ui_locale, 17.5))
+                .color(theme.ink)
+                .wrap(),
+        );
         if !item.line.trim().is_empty() {
-            entry = entry.child(
+            text_col = text_col.child(
                 text(&item.line)
                     .font(theme.font_body())
                     .color(theme.muted)
                     .wrap(),
             );
         }
+        let mut entry = row()
+            .key(format!("{key_prefix}-{idx}"))
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .gap(14.0)
+            .px(14.0)
+            .py(12.0)
+            .fill(theme.tint_wash(theme.surface_elevated, theme.warm))
+            .border(1.0, theme.warm.alpha(0.35))
+            .radius(if theme.is_pixel() { 0.0 } else { 14.0 });
+        if let Some(num) = milestone_num {
+            entry = entry.child(
+                el().shrink_by(0.0)
+                    .px(12.0)
+                    .py(6.0)
+                    .fill(theme.warm.alpha(0.18))
+                    .border(1.0, theme.warm.alpha(0.5))
+                    .radius(if theme.is_pixel() { 0.0 } else { 12.0 })
+                    .center()
+                    .child(
+                        text(num)
+                            .font(theme.font_display(ui_locale, 28.0))
+                            .color(theme.tint_ink(theme.warm)),
+                    ),
+            );
+        }
+        entry = entry.child(text_col);
         stack = stack.child(entry);
     }
 
@@ -983,10 +1058,18 @@ fn render_celebration_block(
         } else {
             block.wish.clone()
         };
-        stack = stack.child(render_commentary_note(
+        let av = assets.map(|reg| {
+            gm_ui::widgets::PortraitAvatar::new(reg, state.secretary_avatar, 24.0, theme)
+                .custom_image(state.custom_avatar_profile.as_ref())
+                .ring(theme.line)
+                .build()
+                .a11y_hidden()
+        });
+        stack = stack.child(render_commentary_note_with_avatar(
             None,
             &wish_line,
             Some(theme.warm),
+            av,
             theme,
             ui_locale,
         ));
@@ -1003,21 +1086,15 @@ fn render_letter_block<S: 'static>(
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let mut inner = col().key(key_prefix).w_full().min_w(0.0).gap(8.0);
-    let heading = if block.is_previous_week {
-        format!(
-            "{} · {}",
-            tr_or(locale, "Last week's letter", "上周来信"),
-            block.week
-        )
-    } else {
-        format!(
-            "{} · {}",
-            tr_or(locale, "Weekly letter", "每周来信"),
-            block.week
-        )
+    let week_lbl = gm_core::format::format_human_date(&block.week, locale == Locale::ZhCn)
+        .unwrap_or_else(|| block.week.clone());
+    let heading = match (block.is_previous_week, locale) {
+        (true, Locale::En) => format!("Last week's letter · Week of {week_lbl}"),
+        (false, Locale::En) => format!("Weekly letter · Week of {week_lbl}"),
+        (true, Locale::ZhCn) => format!("上周来信 · {week_lbl}当周"),
+        (false, Locale::ZhCn) => format!("每周来信 · {week_lbl}当周"),
     };
-    inner = inner.child(
+    let mut left = col().w(0.0).grow(1.0).min_w(0.0).gap(8.0).child(
         text(&heading)
             .font(theme.font_body_strong())
             .color(theme.ink)
@@ -1025,70 +1102,78 @@ fn render_letter_block<S: 'static>(
     );
 
     if let Some(counts) = &block.counts {
-        let mut counts_row = row().w_full().flex_wrap().items_center().gap(6.0);
-        counts_row = counts_row
-            .child(
-                Badge::new(
-                    &format!(
-                        "{} {}",
-                        counts.finished,
-                        tr_or(locale, "finished", "项完成")
-                    ),
-                    theme,
-                    ui_locale,
-                )
-                .tone(BadgeTone::Success)
-                .build(),
-            )
-            .child(
-                Badge::new(
-                    &format!("{} {}", counts.habits, tr_or(locale, "habits", "个习惯")),
-                    theme,
-                    ui_locale,
-                )
-                .tone(BadgeTone::Accent)
-                .build(),
-            )
-            .child(
-                Badge::new(
-                    &format!("{} {}", counts.ideas, tr_or(locale, "ideas", "条想法")),
-                    theme,
-                    ui_locale,
-                )
-                .tone(BadgeTone::Neutral)
-                .build(),
+        let mut pills: Vec<(String, BadgeTone)> = Vec::new();
+        if counts.finished > 0 {
+            pills.push((
+                format!("{} {}", counts.finished, tr_or(locale, "finished", "项完成")),
+                BadgeTone::Success,
+            ));
+        }
+        if counts.habits > 0 {
+            let h_lbl = match locale {
+                Locale::En => format!("{} {}", counts.habits, if counts.habits == 1 { "habit" } else { "habits" }),
+                Locale::ZhCn => format!("{} 个习惯", counts.habits),
+            };
+            pills.push((h_lbl, BadgeTone::Accent));
+        }
+        if counts.ideas > 0 {
+            let i_lbl = match locale {
+                Locale::En => format!("{} {}", counts.ideas, if counts.ideas == 1 { "idea" } else { "ideas" }),
+                Locale::ZhCn => format!("{} 条想法", counts.ideas),
+            };
+            pills.push((i_lbl, BadgeTone::Neutral));
+        }
+        if pills.len() > 1 {
+            let mut counts_row = row().w_full().flex_wrap().items_center().gap(6.0);
+            for (lbl, tone) in pills {
+                counts_row = counts_row.child(
+                    Badge::new(&lbl, theme, ui_locale).tone(tone).build(),
+                );
+            }
+            left = left.child(counts_row);
+        } else if pills.len() == 1 {
+            left = left.child(
+                text(tr_or(
+                    locale,
+                    "A warm note on your week from your secretary.",
+                    "秘书写给你的一封本周小信。",
+                ))
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
             );
-        inner = inner.child(counts_row);
+        }
     }
 
-    if block.available {
+    let action_el = if block.available {
         let cb = on_action;
-        inner = inner.child(
-            row().w_full().child(
-                ActionChip::new(
-                    &format!("{key_prefix}-open"),
-                    &tr_or(locale, "Read letter", "阅读周报"),
-                    theme,
-                    ui_locale,
-                )
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| cb(s, BriefingAction::Navigate(AppRoute::Letters))),
-            ),
-        );
+        ActionChip::new(
+            &format!("{key_prefix}-open"),
+            &tr_or(locale, "Read letter", "阅读周报"),
+            theme,
+            ui_locale,
+        )
+        .reduced_motion(reduced_motion)
+        .build(move |s: &mut S| cb(s, BriefingAction::Navigate(AppRoute::Letters)))
     } else {
-        inner = inner.child(
-            row().w_full().child(
-                Badge::new(
-                    &tr_or(locale, "Not ready yet", "尚未生成"),
-                    theme,
-                    ui_locale,
-                )
-                .build(),
-            ),
-        );
-    }
+        Badge::new(
+            &tr_or(locale, "Not ready yet", "尚未生成"),
+            theme,
+            ui_locale,
+        )
+        .build()
+    };
 
-    inner
+    row()
+        .key(key_prefix)
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(left)
+        .child(action_el.shrink_by(0.0))
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,8 +1196,20 @@ fn render_paragraph_block<S: 'static>(
     {
         return el().key(key_prefix);
     }
+    let trimmed = block.text.trim();
+    let display_text = if trimmed == "Tomorrow's weather could not be obtained." {
+        "I couldn't fetch tomorrow's weather this time.".to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("No saved appointments for ") {
+        let clean = match rest.rfind(" (") {
+            Some(idx) if rest.ends_with(").") => format!("{}.", &rest[..idx]),
+            _ => rest.to_string(),
+        };
+        format!("Nothing on the calendar for {clean}")
+    } else {
+        block.text.clone()
+    };
     let mut stack = col().key(key_prefix).w_full().min_w(0.0).gap(6.0).child(
-        Markdown::new(&block.text)
+        Markdown::new(&display_text)
             .key(format!("{key_prefix}-md"))
             .render(&theme.markdown_style()),
     );

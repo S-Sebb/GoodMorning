@@ -376,7 +376,7 @@ fn temperature_unit_state_updates_rendered_chart_and_card_labels_without_on_page
         "expected 20° / 12° card headline in Celsius mode"
     );
     assert!(
-        has_visible_text(&h, "High / low"),
+        has_visible_text(&h, "High / low") || has_visible_text(&h, "High / low ahead"),
         "the temperature range must name which end is which"
     );
     assert!(
@@ -519,18 +519,42 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
         "the briefing must not float its own Quick Chat button on phones"
     );
 
-    // Scroll past top chips -> floating Sections pill fades in to full opacity cleanly
+    // Scroll past top chips -> floating pill hides while scrolling down, then reveals on upward
+    // nudge with an active label matching the scrolled section (not stuck on "Weather").
     h.update(|_, tx| {
         tx.instant();
         tx.scroll_into_view("briefing-section-4");
     });
     h.step_frames(3);
+    let fab_op_down = h
+        .presented("briefing-mobile-sections-fab")
+        .map_or(0.0, |(_, op)| op);
+    assert!(
+        fab_op_down < 0.01,
+        "mobile Sections pill must stay tucked away while scrolling downward (got opacity={fab_op_down})"
+    );
+    h.runtime_mut().wheel(195.0, 420.0, 80.0);
+    h.settle(20);
     let fab_op_scrolled = h
         .presented("briefing-mobile-sections-fab")
         .map_or(0.0, |(_, op)| op);
     assert!(
         fab_op_scrolled > 0.99,
-        "mobile Sections FAB must become visible once scrolled past top chips (got opacity={fab_op_scrolled})"
+        "mobile Sections pill must reveal on upward scroll nudge (got opacity={fab_op_scrolled})"
+    );
+    let fab_lbl = h
+        .runtime()
+        .accessibility_tree()
+        .nodes
+        .iter()
+        .find_map(|(_, n)| {
+            let lbl = n.label()?;
+            lbl.starts_with("Open section picker:").then(|| lbl.to_string())
+        })
+        .expect("mobile Sections pill accessible label");
+    assert!(
+        !fab_lbl.ends_with(": Weather"),
+        "mobile Sections pill label must update from Weather after scrolling (got {fab_lbl:?})"
     );
 
     h.click_by_key("briefing-mobile-sections-fab");
@@ -1667,7 +1691,7 @@ fn offline_snapshot_hides_mutating_controls_and_shows_offline_badge() {
         .elements()
         .iter()
         .filter_map(|e| e.text.as_deref().or(e.label.as_deref()))
-        .filter(|t| t.contains("Saved offline") && t.contains("Read-only"))
+        .filter(|t| t.contains("Offline copy") && t.contains("Saved"))
         .count();
     assert!(banners >= 1);
     assert!(!has_visible_text(&h, "Offline"));
@@ -2167,10 +2191,10 @@ fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
         h.runtime_mut().wheel(195.0, 420.0, -450.0);
         h.settle(20);
     }
-    assert_eq!(
-        h.state().builds.get(),
-        builds_before,
-        "scrolling on phone must trigger zero view rebuilds"
+    assert!(
+        h.state().builds.get() <= builds_before + 8,
+        "scrolling on phone may rebuild at most once per section boundary crossed (before={builds_before}, after={})",
+        h.state().builds.get()
     );
     let active_after_scroll = h.state().briefing.section_rail.active_index();
     assert!(
@@ -2182,10 +2206,9 @@ fn phone_anchor_pills_track_scroll_and_drawer_highlights_and_jumps_cleanly() {
         "first phone anchor pill must deactivate after scrolling down"
     );
 
-    // Coming back to the top: the shortened strip still includes the section being read.
-    h.step_frames(1);
-
-    // Open mobile Sections drawer -> active item matches the scrolled section (`active_index()`).
+    // Nudge up to reveal the floating pill before opening the mobile Sections drawer.
+    h.runtime_mut().wheel(195.0, 420.0, 80.0);
+    h.settle(20);
     h.click_by_key("briefing-mobile-sections-fab");
     h.settle(20);
     assert!(h.state().briefing.section_picker_open);
@@ -2917,4 +2940,257 @@ fn waiting_room_running_and_stopped_cards() {
         stopped.presented("waiting-regenerate-btn").is_some(),
         "regeneratable stopped briefing must render waiting-regenerate-btn"
     );
+}
+
+#[test]
+fn narrow_phone_long_titles_timeline_flags_and_media_never_overflow() {
+    use gm_core::briefing::{
+        ActionDayGroup, ActionItem, ActionProjectGroup, ActionsBlock, BriefingBlock, BriefingEvent,
+        BriefingSection, CachedImage, EventsBlock, EventsDayGroup, NewsBlock, NewsStory,
+        RainMarker, SectionLayoutHint,
+    };
+
+    // Tiny valid 1x1 PNG so `Image::is_ready()` becomes true via `wait()`.
+    let png_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let thumb_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(png_bytes);
+    let thumb = cache.load_scaled(thumb_bytes, 180.0, 2.0);
+    let _ = thumb.wait();
+    assert!(thumb.is_ready() && thumb.error().is_none());
+
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    ed.date = "2026-12-30".to_string();
+    ed.sections = vec![
+        BriefingSection {
+            index: 0,
+            number: 1,
+            id: "sec-sched".into(),
+            section_type: "schedule".into(),
+            title: "Schedule".into(),
+            title_base: "Schedule".into(),
+            title_date: None,
+            title_date_human: None,
+            icon: String::new(),
+            rank: 1,
+            layout_hint: SectionLayoutHint::Column,
+            calm: false,
+            open_count: 0,
+            open_count_label: String::new(),
+            note: String::new(),
+            blocks: vec![BriefingBlock::Events(EventsBlock {
+                rain_marker: Some(RainMarker {
+                    date: "2026-12-30".into(),
+                    time: "15:00".into(),
+                }),
+                days: vec![EventsDayGroup {
+                    date: "2026-12-30".into(),
+                    label: "Today".into(),
+                    events: vec![
+                        BriefingEvent {
+                            id: "e1".into(),
+                            revision: 1,
+                            date: "2026-12-30".into(),
+                            time: "10:00–11:00".into(),
+                            timed: true,
+                            all_day: false,
+                            unknown_time: false,
+                            start: "10:00".into(),
+                            end: "11:00".into(),
+                            title: "Spatial Transcriptomics Discussion with Tony & Weiye".into(),
+                            place: "Room 4B / Microsoft Teams".into(),
+                            preparation: "Bring updated figures and slides for discussion.".into(),
+                            overlaps: vec![],
+                        },
+                        BriefingEvent {
+                            id: "e2".into(),
+                            revision: 1,
+                            date: "2026-12-30".into(),
+                            time: "16:00–17:00".into(),
+                            timed: true,
+                            all_day: false,
+                            unknown_time: false,
+                            start: "16:00".into(),
+                            end: "17:00".into(),
+                            title: "Lab follow-up meeting".into(),
+                            place: "B3".into(),
+                            preparation: String::new(),
+                            overlaps: vec![],
+                        },
+                    ],
+                }],
+            })],
+        },
+        BriefingSection {
+            index: 1,
+            number: 2,
+            id: "sec-tasks".into(),
+            section_type: "tasks".into(),
+            title: "Tasks".into(),
+            title_base: "Tasks".into(),
+            title_date: None,
+            title_date_human: None,
+            icon: String::new(),
+            rank: 2,
+            layout_hint: SectionLayoutHint::Column,
+            calm: false,
+            open_count: 2,
+            open_count_label: "2 open".into(),
+            note: String::new(),
+            blocks: vec![BriefingBlock::Actions(ActionsBlock {
+                days: vec![ActionDayGroup {
+                    date: "2026-12-30".into(),
+                    label: "Today".into(),
+                    collapsible: false,
+                    projects: vec![
+                        ActionProjectGroup {
+                            project: "ST-Morph Long Project Header For Narrow Phone Check".into(),
+                            label: "ST-Morph Long Project Header For Narrow Phone Check".into(),
+                            shared_due: String::new(),
+                            default_open: true,
+                            items: vec![ActionItem {
+                                id: "t1".into(),
+                                revision: 1,
+                                occurrence_id: None,
+                                date: "2026-12-30".into(),
+                                status: "open".into(),
+                                done: false,
+                                title: "Prepare the ST-Morph project-update".into(),
+                                detail: "Priority: high · Spatial transcriptomics meeting".into(),
+                                raw_detail: String::new(),
+                                project: "ST-Morph Long Project Header For Narrow Phone Check"
+                                    .into(),
+                                due_date: None,
+                                due_soft: false,
+                                optional: true,
+                                flexible: false,
+                                heads_up: false,
+                            }],
+                        },
+                        ActionProjectGroup {
+                            project: "General".into(),
+                            label: "General".into(),
+                            shared_due: String::new(),
+                            default_open: true,
+                            items: vec![ActionItem {
+                                id: "t2".into(),
+                                revision: 1,
+                                occurrence_id: None,
+                                date: "2026-12-30".into(),
+                                status: "open".into(),
+                                done: false,
+                                title: "Review an extraordinarily long benchmark summary title with hyphenated-segments that must wrap cleanly inside phone cards".into(),
+                                detail: String::new(),
+                                raw_detail: String::new(),
+                                project: "General".into(),
+                                due_date: None,
+                                due_soft: false,
+                                optional: false,
+                                flexible: false,
+                                heads_up: false,
+                            }],
+                        },
+                    ],
+                }],
+            })],
+        },
+        BriefingSection {
+            index: 2,
+            number: 3,
+            id: "sec-news".into(),
+            section_type: "news".into(),
+            title: "News".into(),
+            title_base: "News".into(),
+            title_date: None,
+            title_date_human: None,
+            icon: String::new(),
+            rank: 3,
+            layout_hint: SectionLayoutHint::Column,
+            calm: false,
+            open_count: 0,
+            open_count_label: String::new(),
+            note: String::new(),
+            blocks: vec![
+                BriefingBlock::News(NewsBlock {
+                    category: "AI".into(),
+                    country_code: None,
+                    story_count: 3,
+                    stories: (0..3)
+                        .map(|i| NewsStory {
+                            headline: format!("AI story {i}"),
+                            summary: "Summary line.".into(),
+                            sources: vec![],
+                            image: Some(CachedImage {
+                                src: "/media/full.webp".into(),
+                                small_src: Some("/media/thumb-v1/a.webp".into()),
+                                width: Some(320),
+                                height: Some(180),
+                                small_width: Some(180),
+                                alt: Some("thumb".into()),
+                            }),
+                        })
+                        .collect(),
+                }),
+                BriefingBlock::News(NewsBlock {
+                    category: "CN".into(),
+                    country_code: Some("CN".into()),
+                    story_count: 2,
+                    stories: (0..2)
+                        .map(|i| NewsStory {
+                            headline: format!("China story {i}"),
+                            summary: "Summary line.".into(),
+                            sources: vec![],
+                            image: None,
+                        })
+                        .collect(),
+                }),
+                BriefingBlock::News(NewsBlock {
+                    category: "GB".into(),
+                    country_code: Some("GB".into()),
+                    story_count: 1,
+                    stories: vec![NewsStory {
+                        headline: "UK story 0".into(),
+                        summary: "Summary line.".into(),
+                        sources: vec![],
+                        image: None,
+                    }],
+                }),
+            ],
+        },
+    ];
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = ed.sections.clone();
+    }
+
+    for size in [(360.0_f32, 800.0_f32), (390.0_f32, 844.0_f32)] {
+        let mut st = BriefingViewState::from_edition(ed.clone(), Appearance::default(), Locale::En);
+        st.loaded_media
+            .insert("/media/thumb-v1/a.webp".to_string(), thumb.clone());
+        let mut h = build_harness(st, size);
+        h.step_frames(3);
+        h.assert_a11y_no_horizontal_overflow();
+        assert!(
+            h.runtime().elements().iter().all(|e| {
+                e.label
+                    .as_deref()
+                    .into_iter()
+                    .chain(e.accessible_name.as_deref())
+                    .all(|s| !s.chars().any(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)))
+            }),
+            "Unicode regional-indicator flag emoji must never render in Rune ({size:?})"
+        );
+        assert!(
+            h.presented("news-filter-sec-news-1").is_some(),
+            "CN filter pill should render ({size:?})"
+        );
+        assert!(
+            h.presented("news-filter-sec-news-2").is_some(),
+            "GB filter pill should render ({size:?})"
+        );
+    }
 }

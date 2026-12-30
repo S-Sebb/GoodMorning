@@ -13,42 +13,303 @@ use gm_ui::theme::{FAMILY_SANS, Locale as UiLocale, StyleKind, Theme};
 use gm_ui::widgets::{FilterPill, attach_flat_notched_frame};
 use rune::a11y::Action as A11yAction;
 use rune::tok::TextStyle;
-use rune::{Cursor, El, SurfaceFit, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, Shape, SurfaceFit, canvas_with, col, el, row, spacer, text};
 
 use crate::state::{BriefingAction, BriefingViewState, is_safe_external_url, tr_or};
 
-fn country_flag(code: &str) -> String {
+fn star_points(cx: f32, cy: f32, outer_r: f32, inner_r: f32, rot_deg: f32) -> Vec<[f32; 2]> {
+    let mut pts = Vec::with_capacity(10);
+    let base = (rot_deg - 90.0).to_radians();
+    for i in 0..10 {
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        let ang = base + (i as f32) * (std::f32::consts::PI / 5.0);
+        pts.push([cx + r * ang.cos(), cy + r * ang.sin()]);
+    }
+    pts
+}
+
+fn draw_union_jack(mut shape: Shape, ox: f32, oy: f32, w: f32, h: f32) -> Shape {
+    let sx = w / 30.0;
+    let sy = h / 20.0;
+    let navy = Color::srgb_u8(0x21, 0x43, 0x7a);
+    let red = Color::srgb_u8(0xca, 0x30, 0x47);
+    let white = Color::srgb_u8(0xff, 0xff, 0xff);
+    let avg = (sx + sy) * 0.5;
+    shape = shape
+        .rect([ox, oy, w, h], navy)
+        .segment([ox, oy], [ox + w, oy + h], 5.0 * avg, rune::LineCap::Butt, white)
+        .segment([ox + w, oy], [ox, oy + h], 5.0 * avg, rune::LineCap::Butt, white)
+        .segment([ox, oy], [ox + w, oy + h], 2.0 * avg, rune::LineCap::Butt, red)
+        .segment([ox + w, oy], [ox, oy + h], 2.0 * avg, rune::LineCap::Butt, red)
+        .rect([ox + 11.5 * sx, oy, 7.0 * sx, h], white)
+        .rect([ox, oy + 6.5 * sy, w, 7.0 * sy], white)
+        .rect([ox + 13.0 * sx, oy, 4.0 * sx, h], red)
+        .rect([ox, oy + 8.0 * sy, w, 4.0 * sy], red);
+    shape
+}
+
+fn normalized_country_code(code: &str) -> String {
     let upper = code.trim().to_ascii_uppercase();
-    if upper.len() != 2 || !upper.bytes().all(|b| b.is_ascii_uppercase()) {
-        return upper;
-    }
-    let b = upper.as_bytes();
-    let c1 = char::from_u32(0x1F1E6 + u32::from(b[0] - b'A')).unwrap_or(' ');
-    let c2 = char::from_u32(0x1F1E6 + u32::from(b[1] - b'A')).unwrap_or(' ');
-    format!("{c1}{c2}")
-}
-
-fn format_category_label(block: &NewsBlock) -> String {
-    let cat = block.category.trim().to_uppercase();
-    match &block.country_code {
-        Some(code) if !code.trim().is_empty() => {
-            if cat.is_empty() {
-                country_flag(code)
-            } else {
-                format!("{} {cat}", country_flag(code))
-            }
-        }
-        _ => cat,
+    if upper == "UK" {
+        "GB".to_string()
+    } else {
+        upper
     }
 }
 
-fn render_category_header(label: &str, theme: &Theme, ui_locale: UiLocale) -> El {
-    row().w_full().min_w(0.0).items_center().gap(8.0).child(
-        text(label)
-            .font(theme.font_eyebrow(ui_locale))
-            .color(theme.tint_ink(theme.accent))
-            .wrap(),
+fn is_supported_flag_code(code: &str) -> bool {
+    matches!(
+        code,
+        "CN" | "GB" | "US" | "CA" | "AU" | "JP" | "DE" | "FR" | "KR" | "EU"
     )
+}
+
+/// Renders a crisp vector country flag (`18×12pt`) — never regional-indicator Unicode emoji,
+/// which render as dotted tofu boxes under Rune's bundled fonts.
+fn render_country_flag(code: &str, theme: &Theme) -> El {
+    let norm = normalized_country_code(code);
+    let radius = if theme.is_pixel() { 0.0 } else { 2.5 };
+    if !is_supported_flag_code(&norm) {
+        let fallback = if norm.is_empty() {
+            "??".to_string()
+        } else {
+            norm.chars().take(2).collect()
+        };
+        return el()
+            .a11y_hidden()
+            .shrink_by(0.0)
+            .px(4.0)
+            .py(1.0)
+            .fill(theme.wash)
+            .border(1.0, theme.line)
+            .radius(radius)
+            .child(
+                text(fallback)
+                    .font(TextStyle::new(9.5, 600.0).family(FAMILY_SANS))
+                    .color(theme.muted),
+            );
+    }
+
+    let canvas = canvas_with(move |[w, h], _| {
+        if w <= 1.0 || h <= 1.0 {
+            return Shape::new();
+        }
+        let sx = w / 30.0;
+        let sy = h / 20.0;
+        let white = Color::srgb_u8(0xff, 0xff, 0xff);
+        let mut shape = Shape::with_capacity(24);
+        match norm.as_str() {
+            "CN" => {
+                let red = Color::srgb_u8(0xde, 0x35, 0x44);
+                let gold = Color::srgb_u8(0xff, 0xe2, 0x8b);
+                shape = shape.rect([0.0, 0.0, w, h], red);
+                shape = shape.fill(star_points(5.0 * sx, 5.0 * sy, 3.0 * sx, 1.18 * sx, 0.0), gold);
+                for (x, y, rot) in [
+                    (10.0, 2.0, -32.0),
+                    (12.0, 4.0, -68.0),
+                    (12.0, 7.0, -104.0),
+                    (10.0, 9.0, -142.0),
+                ] {
+                    shape = shape.fill(
+                        star_points(x * sx, y * sy, 1.05 * sx, 0.42 * sx, rot),
+                        gold,
+                    );
+                }
+            }
+            "GB" => {
+                shape = draw_union_jack(shape, 0.0, 0.0, w, h);
+            }
+            "US" => {
+                let red = Color::srgb_u8(0xc8, 0x44, 0x50);
+                let navy = Color::srgb_u8(0x29, 0x4a, 0x7c);
+                shape = shape.rect([0.0, 0.0, w, h], white);
+                let sh = h / 13.0;
+                for row_idx in (0..13).step_by(2) {
+                    shape = shape.rect([0.0, row_idx as f32 * sh, w, sh], red);
+                }
+                shape = shape.rect([0.0, 0.0, 12.0 * sx, 10.77 * sy], navy);
+                for r in 0..4 {
+                    for c in 0..5 {
+                        let cx = (1.6 + c as f32 * 2.2) * sx;
+                        let cy = (1.5 + r as f32 * 2.4) * sy;
+                        shape = shape.rounded_rect(
+                            [cx - 0.35 * sx, cy - 0.35 * sy, 0.7 * sx, 0.7 * sy],
+                            0.35 * sx,
+                            white,
+                        );
+                    }
+                }
+            }
+            "CA" => {
+                let red = Color::srgb_u8(0xd7, 0x3b, 0x4d);
+                shape = shape
+                    .rect([0.0, 0.0, w, h], white)
+                    .rect([0.0, 0.0, 7.0 * sx, h], red)
+                    .rect([23.0 * sx, 0.0, 7.0 * sx, h], red);
+                let leaf = [
+                    [15.0, 3.0],
+                    [16.3, 7.0],
+                    [18.3, 6.0],
+                    [17.6, 10.0],
+                    [20.6, 9.0],
+                    [19.6, 11.0],
+                    [21.6, 12.0],
+                    [15.9, 15.0],
+                    [16.3, 17.0],
+                    [15.0, 17.0],
+                    [15.0, 19.0],
+                    [14.0, 19.0],
+                    [14.0, 17.0],
+                    [12.7, 17.0],
+                    [13.1, 15.0],
+                    [7.5, 12.0],
+                    [9.5, 11.0],
+                    [8.5, 9.0],
+                    [11.5, 10.0],
+                    [10.8, 6.0],
+                    [12.8, 7.0],
+                ]
+                .into_iter()
+                .map(|[px, py]| [px * sx, py * sy])
+                .collect::<Vec<_>>();
+                shape = shape.fill(leaf, red);
+            }
+            "AU" => {
+                let navy = Color::srgb_u8(0x21, 0x43, 0x7a);
+                shape = shape.rect([0.0, 0.0, w, h], navy);
+                shape = draw_union_jack(shape, 0.0, 0.0, w * 0.5, h * 0.5);
+                for (x, y, size) in [
+                    (7.0, 15.0, 2.0),
+                    (23.0, 4.0, 1.5),
+                    (26.0, 10.0, 1.5),
+                    (22.0, 16.0, 1.5),
+                    (18.0, 9.0, 1.5),
+                    (24.0, 12.0, 0.85),
+                ] {
+                    shape = shape.fill(
+                        star_points(x * sx, y * sy, size * sx, size * 0.42 * sx, 0.0),
+                        white,
+                    );
+                }
+            }
+            "JP" => {
+                let red = Color::srgb_u8(0xbc, 0x00, 0x2d);
+                shape = shape
+                    .rect([0.0, 0.0, w, h], white)
+                    .rounded_rect([9.0 * sx, 4.0 * sy, 12.0 * sx, 12.0 * sy], 6.0 * sy, red);
+            }
+            "DE" => {
+                shape = shape
+                    .rect([0.0, 0.0, w, h / 3.0], Color::srgb_u8(0x1f, 0x1f, 0x1f))
+                    .rect([0.0, h / 3.0, w, h / 3.0], Color::srgb_u8(0xdd, 0x00, 0x00))
+                    .rect([0.0, h * 2.0 / 3.0, w, h / 3.0], Color::srgb_u8(0xff, 0xce, 0x00));
+            }
+            "FR" => {
+                shape = shape
+                    .rect([0.0, 0.0, w / 3.0, h], Color::srgb_u8(0x00, 0x55, 0xa4))
+                    .rect([w / 3.0, 0.0, w / 3.0, h], white)
+                    .rect([w * 2.0 / 3.0, 0.0, w / 3.0, h], Color::srgb_u8(0xef, 0x41, 0x35));
+            }
+            "KR" => {
+                let red = Color::srgb_u8(0xcd, 0x2e, 0x3a);
+                let blue = Color::srgb_u8(0x00, 0x47, 0xa0);
+                let ink = Color::srgb_u8(0x1f, 0x1f, 0x1f);
+                shape = shape
+                    .rect([0.0, 0.0, w, h], white)
+                    .rounded_rect([10.5 * sx, 5.5 * sy, 9.0 * sx, 9.0 * sy], 4.5 * sy, blue)
+                    .rounded_rect([10.5 * sx, 5.5 * sy, 9.0 * sx, 4.5 * sy], 4.5 * sy, red)
+                    .rect([5.0 * sx, 4.0 * sy, 3.0 * sx, 1.0 * sy], ink)
+                    .rect([22.0 * sx, 4.0 * sy, 3.0 * sx, 1.0 * sy], ink)
+                    .rect([5.0 * sx, 15.0 * sy, 3.0 * sx, 1.0 * sy], ink)
+                    .rect([22.0 * sx, 15.0 * sy, 3.0 * sx, 1.0 * sy], ink);
+            }
+            "EU" => {
+                let blue = Color::srgb_u8(0x00, 0x33, 0x99);
+                let gold = Color::srgb_u8(0xff, 0xcc, 0x00);
+                shape = shape.rect([0.0, 0.0, w, h], blue);
+                for i in 0..12 {
+                    let ang = (i as f32) * std::f32::consts::TAU / 12.0;
+                    let cx = (15.0 + 6.0 * ang.cos()) * sx;
+                    let cy = (10.0 + 6.0 * ang.sin()) * sy;
+                    shape = shape.fill(star_points(cx, cy, 1.05 * sx, 0.45 * sx, 0.0), gold);
+                }
+            }
+            _ => {}
+        }
+        shape
+    })
+    .size(18.0, 12.0);
+
+    el().a11y_hidden()
+        .shrink_by(0.0)
+        .size(18.0, 12.0)
+        .radius(radius)
+        .clip_rounded(radius)
+        .border(1.0, theme.line)
+        .child(canvas)
+}
+
+fn country_display_name(code: &str, raw_cat: &str, ui_locale: UiLocale) -> String {
+    let trimmed = raw_cat.trim();
+    if ui_locale == UiLocale::Zh {
+        return trimmed.to_string();
+    }
+    let up = code.trim().to_ascii_uppercase();
+    let label = match up.as_str() {
+        "CN" => "China",
+        "GB" | "UK" => "UK",
+        "US" => "US",
+        "CA" => "Canada",
+        "AU" => "Australia",
+        "JP" => "Japan",
+        "DE" => "Germany",
+        "FR" => "France",
+        "KR" => "South Korea",
+        "EU" => "Europe",
+        _ => "",
+    };
+    if !label.is_empty() && (trimmed.is_empty() || trimmed.eq_ignore_ascii_case(code.trim()) || trimmed.eq_ignore_ascii_case("uk")) {
+        label.to_string()
+    } else if trimmed.starts_with("National — ") || trimmed.starts_with("National - ") {
+        if !label.is_empty() {
+            label.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn render_category_header(block: &NewsBlock, theme: &Theme, ui_locale: UiLocale) -> El {
+    let code = block
+        .country_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cat = if let Some(cc) = code {
+        country_display_name(cc, &block.category, ui_locale)
+    } else {
+        block.category.trim().to_string()
+    };
+    if cat.is_empty() && code.is_none() {
+        return el();
+    }
+    let mut header = row().w_full().min_w(0.0).items_center().gap(6.0);
+    if let Some(cc) = code {
+        header = header.child(render_country_flag(cc, theme));
+    }
+    if !cat.is_empty() {
+        header = header.child(
+            text(cat)
+                .shrink()
+                .min_w(0.0)
+                .font(theme.font_eyebrow(ui_locale))
+                .color(theme.tint_ink(theme.accent))
+                .wrap(),
+        );
+    }
+    header
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,34 +366,45 @@ pub(crate) fn render_news_blocks<S: 'static>(
         for (c_idx, block) in news_blocks.iter().enumerate() {
             let cat = block.category.clone();
             let is_sel = active_cat == Some(cat.as_str());
-            let pill_label = match &block.country_code {
-                Some(code) if !code.is_empty() => {
-                    format!("{} {}", country_flag(code), block.category)
-                }
-                _ => block.category.clone(),
-            };
             let l_cat = lens.clone();
             let cat_clone = cat.clone();
             let scope_cat = section_scope.to_string();
-            pills = pills.child(
-                FilterPill::new(
-                    &format!("news-filter-{section_scope}-{c_idx}"),
-                    &pill_label,
-                    is_sel,
-                    theme,
-                    ui_locale,
-                )
-                .count(block.stories.len())
-                .reduced_motion(reduced_motion)
-                .build(move |s: &mut S| {
-                    let st = l_cat(s);
-                    if st.active_news_category(&scope_cat) == Some(cat_clone.as_str()) {
-                        st.set_news_category(scope_cat.clone(), None);
-                    } else {
-                        st.set_news_category(scope_cat.clone(), Some(cat_clone.clone()));
-                    }
-                }),
-            );
+            let filter_key = format!("news-filter-{section_scope}-{c_idx}");
+            let pill_label = if let Some(cc) = block
+                .country_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                country_display_name(cc, &block.category, ui_locale)
+            } else {
+                block.category.clone()
+            };
+            let mut pill = FilterPill::new(
+                &filter_key,
+                &pill_label,
+                is_sel,
+                theme,
+                ui_locale,
+            )
+            .count(block.stories.len())
+            .reduced_motion(reduced_motion);
+            if let Some(code) = block
+                .country_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                pill = pill.leading(render_country_flag(code, theme));
+            }
+            pills = pills.child(pill.build(move |s: &mut S| {
+                let st = l_cat(s);
+                if st.active_news_category(&scope_cat) == Some(cat_clone.as_str()) {
+                    st.set_news_category(scope_cat.clone(), None);
+                } else {
+                    st.set_news_category(scope_cat.clone(), Some(cat_clone.clone()));
+                }
+            }));
         }
         stack = stack.child(pills);
     }
@@ -149,16 +421,19 @@ pub(crate) fn render_news_blocks<S: 'static>(
             continue;
         }
 
-        let cat_header_label = format_category_label(block);
+        let has_header = !block.category.trim().is_empty()
+            || block
+                .country_code
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
         let mut group_col = col()
             .key(format!("news-group-{section_scope}-{c_idx}"))
             .w_full()
             .min_w(0.0)
             .gap(12.0);
 
-        if !cat_header_label.is_empty() {
-            group_col =
-                group_col.child(render_category_header(&cat_header_label, theme, ui_locale));
+        if has_header {
+            group_col = group_col.child(render_category_header(block, theme, ui_locale));
         }
 
         let use_two_col = is_desktop && !paired && block.stories.len() >= 2;
@@ -256,12 +531,16 @@ fn render_news_story<S: 'static>(
     let l_a11y = lens;
     let key_a11y = key_owned.clone();
 
-    let loaded_img = story.image.as_ref().and_then(|img| {
-        img.small_src
-            .as_deref()
-            .and_then(|s| state.loaded_media.get(s))
-            .or_else(|| state.loaded_media.get(&img.src))
-    });
+    let loaded_img = story
+        .image
+        .as_ref()
+        .and_then(|img| {
+            img.small_src
+                .as_deref()
+                .and_then(|s| state.loaded_media.get(s))
+                .or_else(|| state.loaded_media.get(&img.src))
+        })
+        .filter(|img| img.error().is_none() && img.is_ready());
 
     let has_image = loaded_img.is_some();
 
@@ -333,12 +612,14 @@ fn render_news_story<S: 'static>(
         if reduced_motion {
             story_body = story_body.mount_whole().instant_changes();
         }
-        story_body = story_body.child(
-            text(story.summary.trim())
-                .font(detail_font)
-                .color(theme.muted)
-                .wrap(),
-        );
+        let mut summary_el = text(story.summary.trim())
+            .font(detail_font)
+            .color(theme.muted)
+            .wrap();
+        if is_desktop && !has_image {
+            summary_el = summary_el.max_w(680.0);
+        }
+        story_body = story_body.child(summary_el);
         copy_col = copy_col.child(story_body);
     }
 
@@ -424,23 +705,39 @@ fn render_news_story<S: 'static>(
     // failed to load never shows an empty box.
     let mut inner = if let (Some(img), Some(loaded)) = (story.image.as_ref(), loaded_img) {
         let thumb = render_news_thumbnail(img, loaded, is_desktop, theme);
+        let copy_keyed = copy_col.key(format!("{story_key}-copy"));
         if is_desktop {
             row()
+                .key(format!("{story_key}-row-with-thumb"))
                 .w_full()
                 .min_w(0.0)
                 .gap(16.0)
-                .child(col().items_start().child(thumb))
-                .child(copy_col)
+                .child(
+                    col()
+                        .key(format!("{story_key}-thumb-wrap"))
+                        .items_start()
+                        .child(thumb),
+                )
+                .child(copy_keyed)
         } else {
             col()
+                .key(format!("{story_key}-col-with-thumb"))
                 .w_full()
                 .min_w(0.0)
                 .gap(12.0)
-                .child(thumb)
-                .child(copy_col)
+                .child(
+                    el().key(format!("{story_key}-thumb-wrap"))
+                        .w_full()
+                        .child(thumb),
+                )
+                .child(copy_keyed)
         }
     } else {
-        col().w_full().min_w(0.0).child(copy_col)
+        col()
+            .key(format!("{story_key}-col-no-thumb"))
+            .w_full()
+            .min_w(0.0)
+            .child(copy_col.key(format!("{story_key}-copy")))
     };
     if stretch {
         inner = inner.grow(1.0);

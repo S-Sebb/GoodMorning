@@ -1,6 +1,45 @@
 {
   "notes": [
     {
+      "version": "0.90.2",
+      "date": "2026-12-30",
+      "author": "GoodMorning agent",
+      "title_en": "Warmer briefings, cleaner schedule & Android 0.25 ✨",
+      "title_zh": "简报更暖、日程更清爽与 Android 0.25 更新 ✨",
+      "changes": [
+        {
+          "category": "Changed",
+          "en": [
+            "Reworked daily briefing headlines, openings, weekly letters, and Secretary chat so they read warmer, stay focused on one clear point, and clearly name the exact meeting whenever an invite link is replaced.",
+            "Redesigned briefing Schedule cards into a cleaner timeline with clear Canceled and New invite sent badges, stripping raw Teams dial-in clutter.",
+            "Unified desktop rain bars and the combined phone weather chart with smooth, probability-based shading, and kept dry weather charts free of uneven blue tints.",
+            "Polished spacing and wrapping across phones and desktops, including compact landscape What's new notes, docked chat navigation, stacked About Me project details, and Android 0.25."
+          ],
+          "zh": [
+            "优化了每日简报标题、开场白、每周来信与秘书对话，让语气更温暖自然、聚焦单一重点，并在会议邀请更换链接时明确指出对应的具体会议与时间。",
+            "重新设计了简报「日程」卡片为更清爽的时间轴，配有清晰的「已取消」与「已发新邀请」徽章，并移除了冗长的 Teams 电话拨入信息。",
+            "统一了桌面端降水柱状图与手机端合并天气图的连续概率渐变着色，并清除了无雨天气图中不均匀的浅蓝底色。",
+            "打磨了手机与桌面各页面的排版与换行，包括横屏「更新日志」紧凑布局、停靠式聊天跳转按钮、个人资料项目信息堆叠展示，以及 Android 0.25 同步更新。"
+          ]
+        },
+        {
+          "category": "Fixed",
+          "en": [
+            "Restored missing news thumbnails and regional flag icons (such as CN and GB) across briefing news cards.",
+            "Fixed text overflows and overlapping controls across news, reminders, tasks, Secretary chat, weekly letters, and About Me cards.",
+            "Fixed Secretary chat not starting a fresh conversation after 15 minutes of inactivity.",
+            "Fixed awkward headline line breaks on phones (including stranded dashes and split Chinese words) and made reminder confirmations match due dates, planned dates, and times of day accurately."
+          ],
+          "zh": [
+            "修复了简报新闻卡片中缩略图与地区旗帜图标（如 CN、GB）缺失的问题。",
+            "修复了新闻、提醒、待办、秘书对话、每周来信与「关于我」卡片中的文字溢出和控件遮挡问题。",
+            "修复了秘书对话在静置 15 分钟后未自动开启新对话的问题。",
+            "修复了手机端标题的尴尬换行（如行首孤立破折号和中文断词），并让提醒确认更准确地区分截止日期、计划日期与具体时段。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.90.1",
       "date": "2026-12-29",
       "author": "GoodMorning agent",

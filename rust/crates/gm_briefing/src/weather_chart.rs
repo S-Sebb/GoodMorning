@@ -269,7 +269,17 @@ pub fn render_weather_block<S: 'static>(
     let wear_duplicated = !wear_trimmed.is_empty()
         && visible_cards.iter().any(|c| {
             let det = c.detail.trim();
-            !det.is_empty() && (det.contains(wear_trimmed) || wear_trimmed.contains(det))
+            if det.is_empty() {
+                return false;
+            }
+            if det.contains(wear_trimmed) || wear_trimmed.contains(det) {
+                return true;
+            }
+            let d_low = det.to_ascii_lowercase();
+            let w_low = wear_trimmed.to_ascii_lowercase();
+            ["layers", "jacket", "coat", "sweater", "umbrella", "外套", "夹克", "叠穿", "带伞", "雨伞"]
+                .iter()
+                .any(|kw| d_low.contains(kw) && w_low.contains(kw))
         });
     if !wear_trimmed.is_empty() && !wear_duplicated {
         let wear_row = row()
@@ -709,6 +719,14 @@ fn weather_card_icon(kind: &str, color: Color) -> El {
 fn format_weather_sub(kind: &str, raw: &str, unit: TemperatureUnit, locale: Locale) -> String {
     let base = if kind == "temperature" {
         convert_degree_copy(raw, unit)
+    } else if kind == "precipitation" {
+        let localized = localize_weather_ui_token(raw, locale);
+        localized
+            .replace("Up to 0% chance of rain", "0% chance of rain")
+            .replace("up to 0% chance of rain", "0% chance of rain")
+            .replace("Up to 0% chance of snow", "0% chance of snow")
+            .replace("up to 0% chance of snow", "0% chance of snow")
+            .replace("最高降水概率 0%", "降水概率 0%")
     } else {
         localize_weather_ui_token(raw, locale)
     };
@@ -911,13 +929,19 @@ fn render_pastel_weather_card<S: 'static>(
                 .wrap(),
         );
     }
+    let has_past_temps = hourly
+        .is_some_and(|h| h.points.iter().any(|p| p.past));
     let display_sub = card
         .sub
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|sub| {
             if temp_range.is_some() {
-                tr_or(locale, "High / low", "最高 / 最低")
+                if has_past_temps {
+                    tr_or(locale, "High / low ahead", "接下来最高 / 最低")
+                } else {
+                    tr_or(locale, "High / low", "最高 / 最低")
+                }
             } else {
                 format_weather_sub(&card.kind, sub, unit, locale)
             }
@@ -1123,7 +1147,7 @@ fn render_daypart_periods_row(
         .pt(4.0)
         .equal_columns(count);
     for (idx, raw) in hourly.periods.iter().take(count).enumerate() {
-        let label = daypart_label(raw, is_tomorrow, locale);
+        let label = daypart_label(raw, is_tomorrow || !wide_grid, locale);
         let mut cell = el()
             .key(format!("{key_prefix}-per-{idx}"))
             .w_full()
@@ -1133,7 +1157,14 @@ fn render_daypart_periods_row(
         if idx > 0 {
             cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.line.alpha(0.8));
         }
-        cell = cell.child(text(&label).font(label_font).color(theme.muted).wrap());
+        cell = cell.child(
+            text(&label)
+                .shrink()
+                .min_w(0.0)
+                .font(label_font)
+                .color(theme.muted)
+                .wrap(),
+        );
         strip = strip.child(cell);
     }
     Some(strip)
@@ -1259,14 +1290,8 @@ fn render_temp_mini_chart(
         .zip(hourly.points.iter())
         .map(|(&t, p)| (t, p.past))
         .collect();
-    let night_spans: Vec<(f32, f32)> = hourly
-        .night
-        .iter()
-        .map(|ns| (ns.start as f32, ns.end as f32))
-        .collect();
     let dot_indices = label_indices.clone();
     let is_pixel = theme.is_pixel();
-    let is_night = theme.is_night;
     let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
@@ -1285,15 +1310,6 @@ fn render_temp_mini_chart(
 
         let mut shape = Shape::with_capacity(n_pts * 4 + 16);
 
-        let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
-        for &(start, end) in &night_spans {
-            let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            if x1 > x0 + 0.5 {
-                shape = shape.rect([x0, pad_t - 4.0, x1 - x0, plot_h + 6.0], night_fill);
-            }
-        }
-
         let pts: Vec<Option<[f32; 2]>> = points_data
             .iter()
             .enumerate()
@@ -1306,30 +1322,6 @@ fn render_temp_mini_chart(
                 })
             })
             .collect();
-
-        let first_future = points_data.iter().position(|p| !p.1).unwrap_or(0);
-        let mut run: Vec<[f32; 2]> = Vec::new();
-        for opt_pt in pts.iter().skip(first_future) {
-            if let Some(p) = *opt_pt {
-                run.push(p);
-            } else {
-                if run.len() >= 2 {
-                    let mut poly = Vec::with_capacity(run.len() + 2);
-                    poly.push([run[0][0], plot_bottom]);
-                    poly.extend_from_slice(&run);
-                    poly.push([run[run.len() - 1][0], plot_bottom]);
-                    shape = shape.fill(poly, accent.alpha(0.08));
-                }
-                run.clear();
-            }
-        }
-        if run.len() >= 2 {
-            let mut poly = Vec::with_capacity(run.len() + 2);
-            poly.push([run[0][0], plot_bottom]);
-            poly.extend_from_slice(&run);
-            poly.push([run[run.len() - 1][0], plot_bottom]);
-            shape = shape.fill(poly, accent.alpha(0.08));
-        }
 
         let cap = if is_pixel {
             LineCap::Square
@@ -1397,6 +1389,13 @@ fn render_temp_mini_chart(
 // Dedicated Mini-Chart 2: Pastel Lavender Precipitation Bars
 // ---------------------------------------------------------------------------
 
+/// Continuous, strictly monotonic precipitation-bar opacity mapped solely from rain probability
+/// (`0%..=100%`), shared across both desktop rain bars and the combined phone weather chart.
+fn precip_bar_alpha(prob_pct: f64) -> f32 {
+    let frac = (prob_pct / 100.0).clamp(0.0, 1.0) as f32;
+    0.16 + 0.84 * frac.powf(0.85)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_precip_mini_chart(
     key_prefix: &str,
@@ -1416,30 +1415,20 @@ fn render_precip_mini_chart(
         .max_by(|a, b| a.1.precip_prob_pct.total_cmp(&b.1.precip_prob_pct))
         .map(|(i, _)| i);
 
-    let bars_data: Vec<(f64, bool, bool)> = hourly
+    let bars_data: Vec<f64> = hourly
         .points
         .iter()
         .map(|p| {
-            let prob = if p.precip_prob_pct.is_finite() {
+            if p.precip_prob_pct.is_finite() {
                 p.precip_prob_pct
             } else {
                 0.0
-            };
-            (prob, p.wet, p.past)
+            }
         })
         .collect();
-    let night_spans: Vec<(f32, f32)> = hourly
-        .night
-        .iter()
-        .map(|ns| (ns.start as f32, ns.end as f32))
-        .collect();
-    let wet_thresh = hourly.wet_threshold_pct;
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
     let tile_bg = theme.weather_tiles.precip_bg;
-    let mod_bar = theme.precip_bar_muted(accent, true);
-    let low_outline = theme.precip_bar_muted(accent, false);
-    let low_fill = tile_bg.mix(accent, if is_night { 0.18 } else { 0.14 });
     let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
@@ -1459,38 +1448,15 @@ fn render_precip_mini_chart(
 
         let mut shape = Shape::with_capacity(n_pts * 2 + 12);
 
-        let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
-        for &(start, end) in &night_spans {
-            let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            if x1 > x0 + 0.5 {
-                shape = shape.rect([x0, pad_t, x1 - x0, plot_h], night_fill);
-            }
-        }
-
         let bar_w = (step_x * 0.62).clamp(3.5, 14.0);
         let bar_r = if is_pixel { 0.0 } else { 2.5 };
-        for (i, &(precip, wet, past)) in bars_data.iter().enumerate() {
+        for (i, &precip) in bars_data.iter().enumerate() {
             let frac = (precip as f32 / 100.0).clamp(0.0, 1.0);
             let bh = (frac * plot_h * 0.92).max(2.5);
             let cx = pad_l + (i as f32 + 0.5) * step_x;
             let rect = [cx - bar_w * 0.5, plot_bottom - bh, bar_w, bh];
             let corners = [bar_r, bar_r, 0.0, 0.0];
-            if !past && (wet || precip >= wet_thresh) {
-                shape = shape.rounded_rect_corners(rect, corners, accent);
-            } else if !past && precip >= 15.0 {
-                shape = shape.rounded_rect_corners(rect, corners, mod_bar);
-            } else {
-                shape = shape.rounded_rect_corners(rect, corners, low_outline);
-                if bh >= 4.5 && bar_w >= 4.5 {
-                    let inner_r = (bar_r - 1.0).max(0.0);
-                    shape = shape.rounded_rect_corners(
-                        [rect[0] + 1.0, rect[1] + 1.0, bar_w - 2.0, bh - 1.0],
-                        [inner_r, inner_r, 0.0, 0.0],
-                        low_fill,
-                    );
-                }
-            }
+            shape = shape.rounded_rect_corners(rect, corners, accent.alpha(precip_bar_alpha(precip)));
         }
 
         shape = shape.segment(
@@ -1506,6 +1472,62 @@ fn render_precip_mini_chart(
     .key(format!("{key_prefix}-canvas"))
     .w_full()
     .h(chart_h);
+
+    let is_all_dry = hourly
+        .points
+        .iter()
+        .all(|p| !p.precip_prob_pct.is_finite() || p.precip_prob_pct < 5.0);
+    if is_all_dry {
+        let spans_overnight = !is_tomorrow
+            && hourly.start.split('T').nth(1).and_then(|t| t.get(..2)).and_then(|h| h.parse::<u32>().ok()).is_some_and(|h| h >= 14);
+        let dry_lbl = if spans_overnight {
+            tr_or(locale, "No rain expected", "预计无雨")
+        } else {
+            tr_or(locale, "Dry all day", "全天无雨")
+        };
+        let dry_fill = if is_night {
+            theme.wash
+        } else {
+            tile_bg.mix(accent, 0.06)
+        };
+        let dry_border = if is_night {
+            theme.line
+        } else {
+            accent.alpha(0.22)
+        };
+        let dry_text_col = if is_night {
+            theme.ink.alpha(0.92)
+        } else {
+            theme.muted
+        };
+        let mut dry_col = col()
+            .key(key_prefix)
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                el().w_full()
+                    .h(chart_h.min(44.0))
+                    .fill(dry_fill)
+                    .border(1.0, dry_border)
+                    .radius(if is_pixel { 0.0 } else { 10.0 })
+                    .center()
+                    .child(
+                        text(dry_lbl)
+                            .font(theme.font_caption())
+                            .color(dry_text_col),
+                    ),
+            )
+            .child(render_sun_hour_axis(
+                key_prefix, hourly, accent, theme, wide_grid,
+            ));
+        if let Some(periods) =
+            render_daypart_periods_row(key_prefix, hourly, is_tomorrow, theme, locale, wide_grid)
+        {
+            dry_col = dry_col.child(periods);
+        }
+        return dry_col;
+    }
 
     let mut pct_row = el().w_full().h(18.0);
     let label_indices = pick_hourly_label_indices(n, peak_idx.as_slice(), wide_grid);
@@ -1594,13 +1616,18 @@ fn render_combined_temp_precip_card<S: 'static>(
             convert_degree_copy(v, unit)
         }
     });
+    let has_past_temps = hourly.points.iter().any(|p| p.past);
     let temp_sub = temp_card
         .sub
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|s| {
             if temp_range.is_some() {
-                tr_or(locale, "High / low", "最高 / 最低")
+                if has_past_temps {
+                    tr_or(locale, "High / low ahead", "接下来最高 / 最低")
+                } else {
+                    tr_or(locale, "High / low", "最高 / 最低")
+                }
             } else {
                 format_weather_sub("temperature", s, unit, locale)
             }
@@ -1618,14 +1645,16 @@ fn render_combined_temp_precip_card<S: 'static>(
     let mut top_row = row().w_full().min_w(0.0).gap(12.0).items_start();
     let mut temp_col = col().w(0.0).grow(1.0).min_w(0.0).gap(3.0).child(
         row()
+            .min_h(18.0)
             .items_center()
             .gap(6.0)
             .child(weather_card_icon("temperature", temp_accent))
             .child(
                 text(&temp_label)
+                    .shrink()
+                    .min_w(0.0)
                     .font(theme.font_eyebrow(ui_locale))
                     .color(temp_accent)
-                    .min_w(0.0)
                     .wrap(),
             ),
     );
@@ -1652,6 +1681,7 @@ fn render_combined_temp_precip_card<S: 'static>(
         let mut precip_col = col().w(0.0).grow(1.0).min_w(0.0).gap(3.0).child(
             row()
                 .w_full()
+                .min_h(18.0)
                 .items_center()
                 .gap(6.0)
                 .child(weather_card_icon("precipitation", precip_accent))
@@ -1662,14 +1692,7 @@ fn render_combined_temp_precip_card<S: 'static>(
                         .grow(1.0)
                         .min_w(0.0)
                         .wrap(),
-                )
-                .children(safe_source.map(|_| {
-                    text("↗")
-                        .key(format!("{key}-ext"))
-                        .font(theme.font_caption())
-                        .color(temp_accent.alpha(0.75))
-                        .a11y_hidden()
-                })),
+                ),
         );
         if let Some(v) = &precip_val {
             precip_col = precip_col.child(
@@ -1689,6 +1712,16 @@ fn render_combined_temp_precip_card<S: 'static>(
             );
         }
         top_row = top_row.child(precip_col);
+        if safe_source.is_some() {
+            top_row = top_row.child(
+                text("↗")
+                    .key(format!("{key}-ext"))
+                    .pin(None, Some(0.0), Some(0.0), None)
+                    .font(theme.font_caption())
+                    .color(temp_accent.alpha(0.75))
+                    .a11y_hidden(),
+            );
+        }
     } else if safe_source.is_some() {
         top_row = top_row.child(
             text("↗")
@@ -1714,8 +1747,18 @@ fn render_combined_temp_precip_card<S: 'static>(
         }
     }
     if !advice_parts.is_empty() {
+        let mut joined = String::new();
+        for (idx, part) in advice_parts.iter().enumerate() {
+            if idx > 0 {
+                let prev_ends_cjk_punct = advice_parts[idx - 1].ends_with(['。', '！', '？', '；']);
+                if locale != Locale::ZhCn && !prev_ends_cjk_punct {
+                    joined.push(' ');
+                }
+            }
+            joined.push_str(part);
+        }
         body = body.child(
-            text(advice_parts.join(" "))
+            text(joined)
                 .font(TextStyle::new(13.5, 400.0).family(FAMILY_SANS))
                 .color(theme.ink)
                 .wrap(),
@@ -1881,12 +1924,6 @@ fn render_combined_temp_precip_chart(
             (t, prob, p.wet, p.past)
         })
         .collect();
-    let night_spans: Vec<(f32, f32)> = hourly
-        .night
-        .iter()
-        .map(|ns| (ns.start as f32, ns.end as f32))
-        .collect();
-    let wet_thresh = hourly.wet_threshold_pct;
     let is_pixel = theme.is_pixel();
     let is_night = theme.is_night;
     let surface_ring = theme.surface_elevated;
@@ -1914,16 +1951,6 @@ fn render_combined_temp_precip_chart(
 
         let mut shape = Shape::with_capacity(n_pts * 5 + 24);
 
-        // Night shading across the plot height.
-        let night_fill = temp_accent.alpha(if is_night { 0.11 } else { 0.08 });
-        for &(start, end) in &night_spans {
-            let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            if x1 > x0 + 0.5 {
-                shape = shape.rect([x0, b_top - 4.0, x1 - x0, plot_bottom - (b_top - 4.0)], night_fill);
-            }
-        }
-
         // Subtle horizontal temperature gridlines (max / mid / min).
         for gy in [b_top, b_mid, b_bot] {
             shape = shape.segment([pad_l, gy], [pad_l + plot_w, gy], 1.0, LineCap::Butt, grid_line);
@@ -1934,19 +1961,13 @@ fn render_combined_temp_precip_chart(
             let bar_band_h = (h * 0.30).max(16.0);
             let bar_w = (step_x * 0.58).clamp(3.0, 11.0);
             let bar_r = if is_pixel { 0.0 } else { 2.0 };
-            for (i, &(_, prob, wet, past)) in points_data.iter().enumerate() {
+            for (i, &(_, prob, _wet, _past)) in points_data.iter().enumerate() {
                 if prob < COMBINED_RAIN_SHOWN_PCT {
                     continue;
                 }
                 let bh = ((prob as f32 / 100.0).clamp(0.0, 1.0) * bar_band_h).max(3.0);
                 let cx = pad_l + (i as f32 + 0.5) * step_x;
-                let bar_col = if !past && (wet || prob >= wet_thresh) {
-                    precip_accent
-                } else if !past {
-                    precip_accent.alpha(0.62)
-                } else {
-                    precip_accent.alpha(0.32)
-                };
+                let bar_col = precip_accent.alpha(precip_bar_alpha(prob));
                 shape = shape.rounded_rect_corners(
                     [cx - bar_w * 0.5, plot_bottom - bh, bar_w, bh],
                     [bar_r, bar_r, 0.0, 0.0],
@@ -1968,31 +1989,6 @@ fn render_combined_temp_precip_chart(
                 })
             })
             .collect();
-
-        // Soft vertical area fill under future curve.
-        let first_future = points_data.iter().position(|p| !p.3).unwrap_or(0);
-        let mut run: Vec<[f32; 2]> = Vec::new();
-        for opt_pt in pts.iter().skip(first_future) {
-            if let Some(p) = *opt_pt {
-                run.push(p);
-            } else {
-                if run.len() >= 2 {
-                    let mut poly = Vec::with_capacity(run.len() + 2);
-                    poly.push([run[0][0], b_bot]);
-                    poly.extend_from_slice(&run);
-                    poly.push([run[run.len() - 1][0], b_bot]);
-                    shape = shape.fill(poly, temp_accent.alpha(0.10));
-                }
-                run.clear();
-            }
-        }
-        if run.len() >= 2 {
-            let mut poly = Vec::with_capacity(run.len() + 2);
-            poly.push([run[0][0], b_bot]);
-            poly.extend_from_slice(&run);
-            poly.push([run[run.len() - 1][0], b_bot]);
-            shape = shape.fill(poly, temp_accent.alpha(0.10));
-        }
 
         let cap = if is_pixel {
             LineCap::Square
@@ -2079,13 +2075,15 @@ fn render_combined_temp_precip_chart(
         let pct = hourly.points[p_idx].precip_prob_pct.round() as i32;
         let cx_frac = (p_idx as f32 + 0.5) / n as f32;
         chart_col = chart_col.child(
-            el().w_full().h(16.0).pl(34.0).child(positioned_tick_label(
-                &format!("{key_prefix}-rain-peak"),
-                &format!("{pct}%"),
-                cx_frac,
-                theme.font_meta(),
-                precip_accent,
-            )),
+            el().w_full().pl(38.0).pr(4.0).child(
+                el().w_full().h(16.0).child(positioned_tick_label(
+                    &format!("{key_prefix}-rain-peak"),
+                    &format!("{pct}%"),
+                    cx_frac,
+                    theme.font_meta(),
+                    precip_accent,
+                )),
+            ),
         );
     }
 
@@ -2183,12 +2181,18 @@ fn render_aqi_live_gauge(
     let ring_col = theme.surface_elevated;
     let aqi_int = live_aqi.round() as i32;
 
+    let marker_text_col = if theme.is_night {
+        marker_col
+    } else {
+        marker_col.mix(theme.ink, 0.72)
+    };
+
     let marker_label = positioned_tick_label(
         &format!("{key_prefix}-live-val"),
         &format!("{aqi_int}"),
         frac,
         theme.font_meta(),
-        marker_col,
+        marker_text_col,
     );
 
     let bar_h = if wide_grid { 30.0_f32 } else { 28.0_f32 };
@@ -2267,8 +2271,10 @@ fn render_aqi_live_gauge(
         .child(bar_canvas)
         .child(scale_row)
         .child(
-            el().pt(4.0).child(
+            el().w_full().min_w(0.0).pt(4.0).child(
                 text(station_note)
+                    .w_full()
+                    .min_w(0.0)
                     .font(theme.font_caption())
                     .color(theme.muted)
                     .wrap(),
@@ -2353,7 +2359,13 @@ fn render_aqi_mini_chart(
             let cx_frac = (i as f32 + 0.5) / n as f32;
             let is_past = hourly.points[i].past;
             let lbl = format!("{}", v.round() as i32);
-            let fg = if is_past { theme.muted } else { accent };
+            let fg = if is_past {
+                theme.muted
+            } else if theme.is_night {
+                accent
+            } else {
+                accent.mix(theme.ink, 0.52)
+            };
             top_labels = top_labels.child(positioned_tick_label(
                 &format!("{key_prefix}-a-{i}"),
                 &lbl,
@@ -2369,15 +2381,9 @@ fn render_aqi_mini_chart(
         .zip(hourly.points.iter())
         .map(|(&v, p)| (v, p.past))
         .collect();
-    let night_spans: Vec<(f32, f32)> = hourly
-        .night
-        .iter()
-        .map(|ns| (ns.start as f32, ns.end as f32))
-        .collect();
     let dot_indices = label_indices.clone();
     let aqi_bands = theme.weather_tiles.aqi_bands;
     let is_pixel = theme.is_pixel();
-    let is_night = theme.is_night;
     let chart_h = if wide_grid { 84.0_f32 } else { 68.0_f32 };
 
     let canvas = canvas_with(move |[w, h], _| {
@@ -2395,15 +2401,6 @@ fn render_aqi_mini_chart(
         let step_x = plot_w / n_pts as f32;
 
         let mut shape = Shape::with_capacity(n_pts * 4 + 16);
-
-        let night_fill = accent.alpha(if is_night { 0.11 } else { 0.09 });
-        for &(start, end) in &night_spans {
-            let x0 = pad_l + (start / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            let x1 = pad_l + (end / n_pts as f32).clamp(0.0, 1.0) * plot_w;
-            if x1 > x0 + 0.5 {
-                shape = shape.rect([x0, pad_t - 4.0, x1 - x0, plot_h + 6.0], night_fill);
-            }
-        }
 
         let coords: Vec<Option<[f32; 2]>> = points_data
             .iter()
@@ -2528,17 +2525,24 @@ fn positioned_tick_label(
 ) -> El {
     let box_w = 44.0_f32;
     let half = box_w * 0.5;
-    let (left_frac, dx) = if cx_frac < 0.09 {
+    let mut lbl_el = el().key(key).w(box_w).pin(None, Some(0.0), None, None);
+    let (left_frac, dx) = if cx_frac < 0.05 {
+        lbl_el = lbl_el.items_start();
+        (0.0, 0.0)
+    } else if cx_frac > 0.95 {
+        lbl_el = lbl_el.items_end();
+        (1.0, -box_w)
+    } else if cx_frac < 0.09 {
+        lbl_el = lbl_el.center();
         (0.0, 0.0)
     } else if cx_frac > 0.91 {
+        lbl_el = lbl_el.center();
         (1.0, -box_w)
     } else {
+        lbl_el = lbl_el.center();
         (cx_frac, -half)
     };
-    el().key(key)
-        .w(box_w)
-        .center()
-        .pin(None, Some(0.0), None, None)
+    lbl_el
         .left_frac(left_frac)
         .offset(dx, 0.0)
         .child(text(label).font(font).color(color))
@@ -2582,9 +2586,17 @@ fn localize_weather_ui_token(raw: &str, locale: Locale) -> String {
         ("明天傍晚", Locale::En) | ("Tomorrow evening", Locale::En) => {
             "Tomorrow evening".to_string()
         }
+        ("上午", Locale::En) | ("Morning", Locale::En) => "Morning".to_string(),
+        ("上午", Locale::ZhCn) | ("Morning", Locale::ZhCn) => "上午".to_string(),
+        ("下午", Locale::En) | ("Afternoon", Locale::En) => "Afternoon".to_string(),
+        ("下午", Locale::ZhCn) | ("Afternoon", Locale::ZhCn) => "下午".to_string(),
+        ("晚上", Locale::En) | ("Evening", Locale::En) => "Evening".to_string(),
+        ("晚上", Locale::ZhCn) | ("Evening", Locale::ZhCn) => "晚上".to_string(),
         ("明天傍晚", Locale::ZhCn) | ("Tomorrow evening", Locale::ZhCn) => {
             "明天傍晚".to_string()
         }
+        ("明天晚上", Locale::En) => "Tomorrow evening".to_string(),
+        ("明天晚上", Locale::ZhCn) => "明天晚上".to_string(),
         _ => tr(locale, trimmed),
     }
 }
@@ -2975,6 +2987,28 @@ mod tests {
                 gap >= 0.22 - 1e-4,
                 "wide_grid labels too close: indices {wide:?}, gap={gap}"
             );
+        }
+    }
+
+    #[test]
+    fn precip_bar_alpha_is_continuous_and_strictly_monotonic() {
+        let a0 = super::precip_bar_alpha(0.0);
+        let a100 = super::precip_bar_alpha(100.0);
+        assert!((a0 - 0.16).abs() < 1e-6, "expected 0.16 at 0%, got {a0}");
+        assert!((a100 - 1.0).abs() < 1e-6, "expected 1.0 at 100%, got {a100}");
+        let mut prev = a0;
+        for pct in 1..=100 {
+            let cur = super::precip_bar_alpha(pct as f64);
+            assert!(
+                cur > prev,
+                "alpha must strictly increase: pct={pct}, prev={prev}, cur={cur}"
+            );
+            assert!(
+                cur - prev <= 0.025,
+                "alpha jumped too far at pct={pct}: delta={}",
+                cur - prev
+            );
+            prev = cur;
         }
     }
 }

@@ -212,9 +212,35 @@ pub fn android_on_visibility(state: &mut GoodMorningAppState, visible: bool, tx:
     let was_visible = state.host_visible;
     state.host_visible = visible;
     state.sync_desk_animation(state.effective_reduced_motion());
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    if was_visible && !visible {
+        if state.route == AppRoute::Chat || state.is_quick_chat_open() {
+            state.mark_chat_away(now_secs);
+            let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(worker) = slot.worker.as_ref() {
+                worker.mark_chat_away(now_secs);
+            }
+        }
+        return;
+    }
     if !was_visible && visible {
+        let reset_chat = if state.route == AppRoute::Chat || state.is_quick_chat_open() {
+            state.maybe_reset_idle_chat_on_enter(now_secs)
+        } else {
+            false
+        };
         let (has_briefing_poll, offline_retry_in) = {
             let slot = runtime_slot().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(worker) = slot.worker.as_ref() {
+                if reset_chat {
+                    worker.clear_active_chat_after_idle_reset();
+                } else if state.route == AppRoute::Chat || state.is_quick_chat_open() {
+                    worker.clear_chat_away();
+                }
+            }
             if !state.is_offline_route()
                 && !state.is_unauthorized()
                 && state.bootstrap.is_some()

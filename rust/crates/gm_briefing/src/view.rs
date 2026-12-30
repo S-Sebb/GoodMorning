@@ -257,15 +257,179 @@ fn waiting_room_gen_icon(
     }
 }
 
+/// Returns true when a single weather section forecasts notable rain (`>= 60%` or wet label).
+fn section_is_rainy(section: &BriefingSection) -> bool {
+    let is_wet_label = |v: &str| {
+        let lc = v.to_ascii_lowercase();
+        if lc.contains("no rain") || lc.contains("dry") || v.contains("无雨") || v.contains("不雨")
+        {
+            return false;
+        }
+        lc.contains("shower")
+            || lc.contains("rain")
+            || v.contains("阵雨")
+            || v.contains("小雨")
+            || v.contains("中雨")
+            || v.contains("大雨")
+            || v.contains("暴雨")
+            || v.contains("雷雨")
+    };
+    section.blocks.iter().any(|b| match b {
+        BriefingBlock::Weather(wb) => {
+            wb.hourly
+                .as_ref()
+                .is_some_and(|h| h.points.iter().any(|p| p.precip_prob_pct >= 60.0))
+                || wb.cards.iter().any(|c| {
+                    c.kind == "precipitation"
+                        && c.value.as_deref().is_some_and(is_wet_label)
+                })
+        }
+        BriefingBlock::Outlook(ob) => {
+            ob.hourly
+                .as_ref()
+                .is_some_and(|h| h.points.iter().any(|p| p.precip_prob_pct >= 60.0))
+                || ob
+                    .rain_summary
+                    .as_ref()
+                    .is_some_and(|r| is_wet_label(&r.value))
+        }
+        _ => false,
+    })
+}
+
+fn rainy_weather_icon(theme: &Theme, size: f32, show_face: bool) -> El {
+    let (_, precip_accent) = theme
+        .weather_tiles
+        .pair(gm_ui::theme::WeatherTileKind::Precipitation);
+    let outline = if theme.is_night {
+        precip_accent
+    } else {
+        precip_accent.mix(rgb_hex(0x4E86C6), 0.55)
+    };
+    let cloud_light = if theme.is_night {
+        rgb_hex(0xDCEBFF)
+    } else {
+        rgb_hex(0xF6FAFF)
+    };
+    let cloud_shade = if theme.is_night {
+        rgb_hex(0xBFD8F7)
+    } else {
+        rgb_hex(0xD8ECFF)
+    };
+    let drop_col = if theme.is_night {
+        rgb_hex(0x7AB8FF)
+    } else {
+        rgb_hex(0x4E90DC)
+    };
+    let face_ink = rgb_hex(0x3B4A62);
+    let cheek = rgb_hex(0xF29CAE);
+    let is_pixel = theme.is_pixel();
+    canvas_with(move |_, _| {
+        let mut s = Shape::with_capacity(20).view_box(24.0, 24.0);
+        let drop_r = if is_pixel { 0.0 } else { 1.1 };
+        // Three bright raindrops tucked cleanly beneath the enlarged cloud.
+        for [dx, dy] in [[7.0, 17.3], [12.0, 18.8], [17.0, 17.3]] {
+            s = s.rounded_rect([dx - 1.0, dy, 2.0, 3.6], drop_r, drop_col);
+        }
+        // Full, plump blue-white cloud spanning nearly edge-to-edge (~1.2..22.8) to match the sun.
+        let r_big = if is_pixel { 0.0 } else { 5.4 };
+        let r_mid = if is_pixel { 0.0 } else { 4.2 };
+        let r_base = if is_pixel { 0.0 } else { 4.0 };
+        s = s
+            // Outer sky-blue silhouette
+            .rounded_rect([1.2, 7.6, 21.6, 9.2], r_base, outline)
+            .rounded_rect([3.0, 4.6, 9.0, 9.0], r_mid, outline)
+            .rounded_rect([7.4, 1.8, 11.4, 11.2], r_big, outline)
+            .rounded_rect([14.4, 5.6, 8.2, 8.2], r_mid, outline)
+            // Soft blue lower belly shade
+            .rounded_rect([2.5, 8.7, 19.0, 6.8], r_base * 0.75, cloud_shade)
+            // Bright cloud-white upper puffs
+            .rounded_rect([2.6, 8.5, 18.8, 5.4], r_base * 0.7, cloud_light)
+            .rounded_rect([4.1, 5.8, 7.0, 7.0], r_mid * 0.85, cloud_light)
+            .rounded_rect([8.6, 3.1, 9.0, 8.8], r_big * 0.85, cloud_light)
+            .rounded_rect([15.3, 6.7, 6.2, 6.2], r_mid * 0.8, cloud_light);
+        if show_face {
+            let eye_r = if is_pixel { 0.0 } else { 0.9 };
+            let cheek_r = if is_pixel { 0.0 } else { 0.8 };
+            s = s
+                .rounded_rect([8.2, 9.6, 1.8, 1.8], eye_r, face_ink)
+                .rounded_rect([14.0, 9.6, 1.8, 1.8], eye_r, face_ink)
+                .rounded_rect([6.7, 11.2, 1.7, 1.2], cheek_r, cheek.alpha(0.75))
+                .rounded_rect([15.6, 11.2, 1.7, 1.2], cheek_r, cheek.alpha(0.75))
+                .stroke_svg(
+                    "M10.3 11.7 Q12.0 13.1 13.7 11.7",
+                    1.05,
+                    rune::LineCap::Round,
+                    face_ink,
+                );
+        }
+        s
+    })
+    .a11y_hidden()
+    .size(size, size)
+}
+
 /// Resolves the [`SectionHeaderIcon`] for a section identically in Soft and Pixel modes.
 fn resolve_section_header_icon<'a>(
     section: &BriefingSection,
     assets: Option<&'a AssetRegistry>,
     theme: &Theme,
-) -> (Option<SectionHeaderIcon<'a>>, Color) {
+    compact: bool,
+) -> (Option<SectionHeaderIcon<'a>>, Color, Option<Color>, Option<Color>) {
     let (desk, tint) = section_icon_spec(section, theme);
+    if section.section_type == "weather" && section_is_rainy(section) {
+        let (_, precip_accent) = theme
+            .weather_tiles
+            .pair(gm_ui::theme::WeatherTileKind::Precipitation);
+        let fill = if theme.is_night {
+            rgb_hex(0x213148)
+        } else {
+            rgb_hex(0xE6F1FB)
+        };
+        let border = if theme.is_night {
+            precip_accent.alpha(0.35)
+        } else {
+            rgb_hex(0xBDD9F4)
+        };
+        return (
+            Some(SectionHeaderIcon::Custom(rainy_weather_icon(
+                theme,
+                if compact { 26.0 } else { 34.0 },
+                true,
+            ))),
+            precip_accent,
+            Some(fill),
+            Some(border),
+        );
+    }
+    if section.section_type == "news" {
+        let ink = theme.tint_ink(tint);
+        let is_pixel = theme.is_pixel();
+        let art = canvas_with(move |_, _| {
+            let rect_path = if is_pixel {
+                "M3 4 H18 V20 H3 Z"
+            } else {
+                "M5.5 4 H15.5 A2.5 2.5 0 0 1 18 6.5 V17.5 A2.5 2.5 0 0 1 15.5 20 H5.5 A2.5 2.5 0 0 1 3 17.5 V6.5 A2.5 2.5 0 0 1 5.5 4 Z"
+            };
+            Shape::with_capacity(8)
+                .view_box(24.0, 24.0)
+                .stroke_svg(rect_path, 1.8, rune::LineCap::Round, ink)
+                .stroke_svg(
+                    "M18 8 H20.5 V18 A2 2 0 0 1 18.5 20 H16",
+                    1.8,
+                    rune::LineCap::Round,
+                    ink,
+                )
+                .rect([6.5, 7.5, 8.0, 3.0], ink)
+                .segment([6.5, 13.5], [14.5, 13.5], 1.6, rune::LineCap::Round, ink)
+                .segment([6.5, 16.5], [12.0, 16.5], 1.6, rune::LineCap::Round, ink)
+        })
+        .a11y_hidden()
+        .size(22.0, 22.0);
+        return (Some(SectionHeaderIcon::Custom(art)), tint, None, None);
+    }
     let icon = assets.map(|reg| SectionHeaderIcon::Desk(reg.desk_icon(desk)));
-    (icon, tint)
+    (icon, tint, None, None)
 }
 
 /// Renders the `16pt` section icon on a small accent-washed dot for the hero anchor pills, which
@@ -275,7 +439,37 @@ fn render_anchor_pill_icon(
     assets: Option<&AssetRegistry>,
     theme: &Theme,
 ) -> El {
-    let (desk, _) = section_icon_spec(section, theme);
+    let (desk, tint) = section_icon_spec(section, theme);
+    let dot = el().a11y_hidden().size(24.0, 24.0).center();
+    let (fill, line) = (theme.accent_wash, theme.line);
+    let framed = if theme.is_pixel() {
+        attach_flat_notched_frame(dot, fill, line, theme.pixel_unit)
+    } else {
+        dot.fill(fill).border(1.0, line).radius(999.0)
+    };
+    if section.section_type == "weather" && section_is_rainy(section) {
+        return framed.child(rainy_weather_icon(theme, 16.0, false));
+    }
+    if section.section_type == "news" {
+        let ink = theme.tint_ink(tint);
+        let is_pixel = theme.is_pixel();
+        let art = canvas_with(move |_, _| {
+            let rect_path = if is_pixel {
+                "M3.5 4.5 H17.5 V19.5 H3.5 Z"
+            } else {
+                "M5.2 4.5 H15.8 A1.7 1.7 0 0 1 17.5 6.2 V17.8 A1.7 1.7 0 0 1 15.8 19.5 H5.2 A1.7 1.7 0 0 1 3.5 17.8 V6.2 A1.7 1.7 0 0 1 5.2 4.5 Z"
+            };
+            Shape::with_capacity(5)
+                .view_box(24.0, 24.0)
+                .stroke_svg(rect_path, 1.35, rune::LineCap::Round, ink)
+                .segment([7.0, 9.0], [14.0, 9.0], 1.35, rune::LineCap::Round, ink)
+                .segment([7.0, 13.0], [14.0, 13.0], 1.25, rune::LineCap::Round, ink)
+                .segment([7.0, 16.5], [11.5, 16.5], 1.25, rune::LineCap::Round, ink)
+        })
+        .a11y_hidden()
+        .size(15.0, 15.0);
+        return framed.child(art);
+    }
     let Some(reg) = assets else {
         return el()
             .a11y_hidden()
@@ -283,14 +477,7 @@ fn render_anchor_pill_icon(
             .radius(if theme.is_pixel() { 0.0 } else { 999.0 })
             .fill(theme.accent);
     };
-    let dot = el().a11y_hidden().size(24.0, 24.0).center();
-    let (fill, line) = (theme.accent_wash, theme.line);
-    if theme.is_pixel() {
-        attach_flat_notched_frame(dot, fill, line, theme.pixel_unit)
-    } else {
-        dot.fill(fill).border(1.0, line).radius(999.0)
-    }
-    .child(assets::desk_icon_el(reg, desk, 16.0))
+    framed.child(assets::desk_icon_el(reg, desk, 16.0))
 }
 
 /// Localizes standard briefing section headings and anchor chip labels to the active `Locale`
@@ -412,8 +599,9 @@ fn localize_section_title(
     base_localized
 }
 
-/// Binds clock times to the word before them and a short last word to its neighbor, so a wrapped
-/// headline never leaves `15:00` or one stray word alone on a line.
+/// Binds clock times and standalone dashes to the word before them and a short last word to its
+/// neighbor, so a wrapped headline never leaves `15:00`, `—`, or one stray word starting or ending
+/// a line alone.
 fn bind_headline_tail(raw: &str) -> String {
     let words: Vec<&str> = raw.split(' ').collect();
     let last = words.len() - 1;
@@ -423,14 +611,31 @@ fn bind_headline_tail(raw: &str) -> String {
     for (i, word) in words.iter().enumerate() {
         if i > 0 {
             let is_time = word.contains(':') && word.starts_with(|c: char| c.is_ascii_digit());
-            let short_tail = i == last && last >= 3 && word.chars().count() <= 8;
-            out.push(if is_time || short_tail || is_single(words[i - 1]) {
-                '\u{a0}'
-            } else {
-                ' '
-            });
+            let is_dash = matches!(*word, "—" | "–" | "-");
+            let pair_len = words[i - 1].chars().count() + 1 + word.chars().count();
+            let short_tail = i == last && last >= 3 && word.chars().count() <= 8 && pair_len <= 14;
+            out.push(
+                if is_time || is_dash || short_tail || is_single(words[i - 1]) {
+                    '\u{a0}'
+                } else {
+                    ' '
+                },
+            );
         }
-        out.push_str(word);
+        // Keep intra-word hyphens (e.g. `ST-Morph`, `project-update`) together when wrapping.
+        let chars: Vec<char> = word.chars().collect();
+        for (ci, &ch) in chars.iter().enumerate() {
+            if ch == '-'
+                && ci > 0
+                && ci + 1 < chars.len()
+                && chars[ci - 1].is_alphanumeric()
+                && chars[ci + 1].is_alphanumeric()
+            {
+                out.push('\u{2011}');
+            } else {
+                out.push(ch);
+            }
+        }
     }
     out
 }
@@ -439,9 +644,154 @@ const PHONE_EMBLEM_W: f32 = 62.0;
 const PHONE_EMBLEM_SMALL_W: f32 = 54.0;
 const PHONE_EMBLEM_H: f32 = 58.0;
 const PHONE_EMBLEM_SMALL_H: f32 = 52.0;
-const PHONE_HERO_GAP: f32 = 6.0;
+const PHONE_HERO_GAP: f32 = 10.0;
+const PHONE_HERO_SMALL_GAP: f32 = 8.0;
 
-/// Shrinks a phone headline by up to 6pt when that saves its third line.
+fn has_cjk(raw: &str) -> bool {
+    raw.chars()
+        .any(|c| matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}'))
+}
+
+/// Formats a phone hero headline and chooses its font size so every visual line stays strictly
+/// inside `width` (clearing the adjacent sky emblem), breaking CJK headlines cleanly at spaces
+/// (e.g. `"14:00\n组会进展汇报"`) and avoiding 1–2 char CJK orphans.
+fn format_phone_headline(
+    raw: &str,
+    ideal: f32,
+    width: f32,
+    theme: &Theme,
+    ui_locale: gm_ui::theme::Locale,
+) -> (String, f32) {
+    let bound = bind_headline_tail(raw);
+    let backing = if theme.needs_scenic_text_backing() {
+        2.0 * (8.0 + theme.pixel_unit)
+    } else {
+        0.0
+    };
+    let avail_w = (width - backing).max(80.0);
+    let pixel_en_locked = theme.is_pixel() && ui_locale == gm_ui::theme::Locale::En;
+    let measure_lines = |s: &str, size: f32| -> (usize, bool, usize) {
+        let style = theme.font_display(ui_locale, size);
+        let lines = rune::text::measure_line_metrics(s, style, Some(avail_w));
+        let fits = lines.iter().all(|m| {
+            s.get(m.range.clone())
+                .is_none_or(|slice| rune::text::measure(slice, &[], style, None).0 <= avail_w + 0.5)
+        });
+        let last_chars = lines
+            .last()
+            .and_then(|m| s.get(m.range.clone()))
+            .map(|sl| sl.trim().chars().count())
+            .unwrap_or(0);
+        (lines.len(), fits, last_chars)
+    };
+
+    if has_cjk(raw) {
+        let (ideal_lines, ideal_fits, _) = measure_lines(&bound, ideal);
+        if ideal_lines <= 1 && ideal_fits {
+            return (bound, ideal);
+        }
+        // Prefer breaking at an existing space (especially time/prefix before CJK).
+        let trimmed = raw.trim();
+        let mut best_split: Option<(bool, isize, String)> = None;
+        for (byte_idx, ch) in trimmed.char_indices() {
+            if ch != ' ' {
+                continue;
+            }
+            let left = trimmed[..byte_idx].trim();
+            let right = trimmed[byte_idx + 1..].trim();
+            if left.chars().count() < 2 || right.chars().count() < 2 {
+                continue;
+            }
+            let time_before_cjk = left.chars().next_back().is_some_and(|c| c.is_ascii_digit())
+                && right.chars().next().is_some_and(|c| has_cjk(&c.to_string()));
+            let diff = (left.chars().count() as isize - right.chars().count() as isize).abs();
+            let candidate = format!("{left}\n{right}");
+            let replace = match &best_split {
+                None => true,
+                Some((prev_time, prev_diff, _)) => {
+                    (time_before_cjk && !prev_time)
+                        || (time_before_cjk == *prev_time && diff < *prev_diff)
+                }
+            };
+            if replace {
+                best_split = Some((time_before_cjk, diff, candidate));
+            }
+        }
+        if let Some((_, _, candidate)) = best_split {
+            let start = ideal.floor() as i32;
+            for s in (18..=start).rev() {
+                let sz = s as f32;
+                let (cnt, fits, last_chars) = measure_lines(&candidate, sz);
+                if cnt <= 2 && fits && last_chars >= 2 {
+                    return (candidate, sz);
+                }
+            }
+            // If the forced space-split still overflows into 3+ lines or strands a 1-char orphan,
+            // fall through to the un-split / balanced CJK split search below.
+        }
+        if !pixel_en_locked && trimmed.chars().count() >= 5 {
+            let start = ideal.floor() as i32;
+            let mut best_fit: Option<f32> = None;
+            for s in (18..=start).rev() {
+                let sz = s as f32;
+                let (cnt, fits, last_chars) = measure_lines(&bound, sz);
+                if fits && best_fit.is_none() {
+                    best_fit = Some(sz);
+                }
+                if cnt <= 2 && fits && (cnt == 1 || last_chars >= 3) {
+                    return (bound, sz);
+                }
+            }
+            let fallback_sz = best_fit.unwrap_or(18.0);
+            let (base_cnt, _, base_last) = measure_lines(&bound, fallback_sz);
+            if base_cnt >= 2 && base_last < 2 {
+                let chars: Vec<char> = trimmed.chars().collect();
+                let n_chars = chars.len();
+                let mid = n_chars / 2;
+                let mut best_balanced: Option<(usize, usize, String)> = None;
+                for split_at in 2..n_chars.saturating_sub(1) {
+                    let prev_ch = chars[split_at - 1];
+                    let next_ch = chars[split_at];
+                    let is_ascii_tok = |c: char| c.is_ascii_alphanumeric() || c == ':';
+                    if is_ascii_tok(prev_ch) && is_ascii_tok(next_ch) {
+                        continue;
+                    }
+                    let left: String = chars[..split_at].iter().collect();
+                    let right: String = chars[split_at..].iter().collect();
+                    let left = left.trim();
+                    let right = right.trim();
+                    if left.chars().count() < 2 || right.chars().count() < 2 {
+                        continue;
+                    }
+                    let candidate = format!("{left}\n{right}");
+                    let (cnt, fits, last_chars) = measure_lines(&candidate, fallback_sz);
+                    if fits && last_chars >= 2 {
+                        let dist = split_at.abs_diff(mid);
+                        let better = match &best_balanced {
+                            None => true,
+                            Some((prev_cnt, prev_dist, _)) => {
+                                cnt < *prev_cnt || (cnt == *prev_cnt && dist < *prev_dist)
+                            }
+                        };
+                        if better {
+                            best_balanced = Some((cnt, dist, candidate));
+                        }
+                    }
+                }
+                if let Some((_, _, candidate)) = best_balanced {
+                    return (candidate, fallback_sz);
+                }
+            }
+            return (bound, fallback_sz);
+        }
+    }
+
+    let size = phone_headline_size(&bound, ideal, width, theme, ui_locale);
+    (bound, size)
+}
+
+/// Shrinks a phone headline so every visual line stays strictly inside `width` (clearing the
+/// adjacent sky emblem), preferring `<= 2` lines when possible.
 fn phone_headline_size(
     headline: &str,
     ideal: f32,
@@ -458,21 +808,35 @@ fn phone_headline_size(
     } else {
         0.0
     };
-    let lines = |size: f32| {
-        rune::text::measure_line_metrics(
-            headline,
-            theme.font_display(ui_locale, size),
-            Some((width - backing).max(80.0)),
-        )
-        .len()
+    let avail_w = (width - backing).max(80.0);
+    let check = |size: f32| -> (usize, bool) {
+        let style = theme.font_display(ui_locale, size);
+        let lines = rune::text::measure_line_metrics(headline, style, Some(avail_w));
+        let fits = lines.iter().all(|m| {
+            headline
+                .get(m.range.clone())
+                .is_none_or(|slice| rune::text::measure(slice, &[], style, None).0 <= avail_w + 0.5)
+        });
+        (lines.len(), fits)
     };
-    if lines(ideal) <= 2 {
+    let (ideal_lines, ideal_fits) = check(ideal);
+    if ideal_lines <= 2 && ideal_fits {
         return ideal;
     }
-    (1..=6)
-        .map(|step| ideal - step as f32)
-        .find(|&size| size >= 21.0 && lines(size) <= 2)
-        .unwrap_or(ideal)
+    // First prefer a step-down that fits cleanly in <= 2 lines without overflowing horizontally.
+    let mut best_fitting: Option<f32> = ideal_fits.then_some(ideal);
+    let start = ideal.floor() as i32 - 1;
+    for s in (18..=start).rev() {
+        let size = s as f32;
+        let (line_count, fits) = check(size);
+        if fits && best_fitting.is_none() {
+            best_fitting = Some(size);
+        }
+        if line_count <= 2 && fits {
+            return size;
+        }
+    }
+    best_fitting.unwrap_or(18.0)
 }
 
 /// Renders the complete Morning, Evening, Live Preview, Waiting Room, or Offline Briefing view.
@@ -544,6 +908,9 @@ pub fn briefing_view_with_chrome<S: 'static>(
                 .section_rail
                 .sync_items("briefing-scroll", "briefing-doc", &items);
         }
+        state
+            .section_rail
+            .set_notify_active_rebuild(!is_desktop && show_section_picker);
         items
     } else {
         Vec::new()
@@ -579,7 +946,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .min_w(0.0)
         .px(page_pad)
         .pt(if is_desktop { 16.0 } else { 6.0 })
-        .pb(if is_desktop { 24.0 } else { 14.0 })
+        .pb(if is_desktop { 24.0 } else { 20.0 })
         .gap(if is_desktop { 10.0 } else { 8.0 });
 
     // 1. Offline Snapshot Read-Only Banner (zero mutating controls anywhere when offline!)
@@ -863,7 +1230,7 @@ pub fn briefing_view_with_chrome<S: 'static>(
     // desktop card can scroll well clear of the window edge.
     if is_desktop || show_section_picker {
         doc = doc.child(
-            el().h(if is_desktop { 72.0 } else { 64.0 })
+            el().h(if is_desktop { 72.0 } else { 88.0 })
                 .w_full()
                 .a11y_hidden(),
         );
@@ -896,14 +1263,26 @@ pub fn briefing_view_with_chrome<S: 'static>(
             let fill_w = (viewport_w * frac).clamp(0.0, viewport_w);
             let st = l_scroll(s);
             let update = st.section_rail.update_scroll(pos, tx);
+            let prev_y = st.last_scroll_y;
+            st.last_scroll_y = offset_y;
+            let near_bottom = max_y > 1.0 && (max_y - offset_y) <= 10.0;
+            if frac <= 0.08 || near_bottom {
+                st.mobile_fab_hidden_down = false;
+            } else if offset_y > prev_y + 4.0 {
+                st.mobile_fab_hidden_down = true;
+            } else if offset_y < prev_y - 2.0 {
+                st.mobile_fab_hidden_down = false;
+            }
             st.reading_progress = frac;
             st.reading_progress_rect_live.set([0.0, 0.0, fill_w, 3.0]);
             st.reading_progress_pct_live.set((frac * 100.0).round());
             st.progress_bar_opacity
                 .set(f32::from(u8::from(frac > 0.005)));
-            st.mobile_fab_reveal.set_past_threshold(frac > 0.08);
+            st.mobile_fab_reveal
+                .set_past_threshold(frac > 0.08 && !st.mobile_fab_hidden_down);
             st.back_to_top_reveal.set_past_threshold(frac > 0.15);
-            if !(show_rail && update.needs_rebuild()) {
+            let phone_active_changed = !is_desktop && show_section_picker && update.active_changed;
+            if !(show_rail && update.needs_rebuild()) && !phone_active_changed {
                 tx.live_only();
             }
         })
@@ -1008,9 +1387,8 @@ pub fn briefing_view_with_chrome<S: 'static>(
         root = root.child(rail);
     }
 
-    // Floating Mobile Section Picker trigger — always mounted on phones when >= 2 sections exist
-    // (hidden via `live_opacity` while top chips are visible; reveals on scroll `> 0.08` OR focus
-    // so it never holds focus while invisible).
+    // Floating phone section picker pill (honors #453: no opaque full-width bottom strip).
+    // Hides while scrolling down, reveals on scroll-up, near the bottom, or keyboard focus.
     if show_floating_controls && show_section_picker && !picker_open && !is_desktop {
         let l_open = lens.clone();
         let fab_reveal = state.mobile_fab_reveal.clone();
@@ -1036,42 +1414,56 @@ pub fn briefing_view_with_chrome<S: 'static>(
             }
         })
         .a11y_hidden()
-        .size(18.0, 18.0);
+        .size(16.0, 16.0);
 
-        let a11y_lbl = tr_or(locale, "Open section picker", "打开章节目录");
+        let active_pos = state.section_rail.active_index();
+        let cur_title = rail_items
+            .get(active_pos)
+            .map(|it| it.title.clone())
+            .unwrap_or_else(|| tr_or(locale, "Sections", "章节"));
+        let a11y_lbl = format!(
+            "{}: {cur_title}",
+            tr_or(locale, "Open section picker", "打开章节目录")
+        );
+
         let mut fab_base = el()
             .key("briefing-mobile-sections-fab")
             .role("button")
             .label(a11y_lbl)
             .focusable(true)
-            .size(44.0, 44.0)
+            .h(38.0)
+            .px(13.0)
             .center()
             .hit()
             .cursor(Cursor::Pointer)
             .hover_brightness(1.05)
-            .press_brightness(0.94)
+            .press_brightness(0.95)
             .focus_ring(2.0, 2.0, theme.focus_ring);
         if reduced_motion {
             fab_base = fab_base
                 .instant_changes()
+                .hover_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
+                .press_motion(motion::INSTANT_TWEEN, motion::INSTANT_TWEEN)
                 .live_opacity(&state.mobile_fab_reveal.opacity);
         } else {
             fab_base = fab_base
+                .hover_motion(motion::SNAP, motion::SNAP)
                 .press_offset(0.0, 1.5)
                 .press_motion(motion::PRESS_DOWN, motion::SNAP)
                 .live_opacity(state.mobile_fab_reveal.opacity.smooth(motion::RAIL_WIDEN));
         }
-        let fab = match theme.style {
+
+        let fab_btn = match theme.style {
             StyleKind::Soft => fab_base
                 .fill(theme.surface_elevated)
-                .border(1.25, theme.line_strong())
+                .border(1.0, theme.line_strong())
                 .radius(999.0)
-                .box_shadow(theme.card_shadow()),
+                .box_shadow(theme.popover_shadow()),
             StyleKind::Pixel => attach_notched_frame(
                 fab_base,
-                theme.button_fill,
-                theme.button_high,
-                theme.button_low,
+                theme.surface_elevated,
+                theme.bevel_high,
+                theme.bevel_low,
                 theme.outline,
                 theme.drop_shadow,
                 theme.pixel_unit,
@@ -1085,13 +1477,24 @@ pub fn briefing_view_with_chrome<S: 'static>(
         .on_press(move |s: &mut S| {
             l_open(s).section_picker_open = true;
         })
-        .child(list_icon);
+        .child(
+            row()
+                .items_center()
+                .gap(7.0)
+                .child(list_icon)
+                .child(
+                    text(cur_title)
+                        .font(theme.font_label(ui_locale))
+                        .color(theme.ink),
+                )
+                .child(disclosure_chevron(true, &theme)),
+        );
 
         root = root.child(
-            el().key("briefing-mobile-jump-wrap")
+            el().key("briefing-mobile-sections-wrap")
                 .pin(Some(14.0), None, None, Some(14.0))
                 .transition(rune::Transition::none())
-                .child(fab),
+                .child(fab_btn),
         );
     }
 
@@ -1107,11 +1510,12 @@ pub fn briefing_view_with_chrome<S: 'static>(
             if is_pixel {
                 Shape::with_capacity(8)
                     .view_box(16.0, 16.0)
-                    .rect([7.0, 3.0, 2.0, 10.0], arrow_col)
+                    .rect([7.0, 3.0, 2.0, 2.0], arrow_col)
                     .rect([5.0, 5.0, 2.0, 2.0], arrow_col)
                     .rect([9.0, 5.0, 2.0, 2.0], arrow_col)
                     .rect([3.0, 7.0, 2.0, 2.0], arrow_col)
                     .rect([11.0, 7.0, 2.0, 2.0], arrow_col)
+                    .rect([7.0, 6.0, 2.0, 7.0], arrow_col)
             } else {
                 Shape::with_capacity(4)
                     .view_box(18.0, 18.0)
@@ -1276,11 +1680,15 @@ fn render_offline_banner(
     ui_locale: gm_ui::theme::Locale,
 ) -> El {
     let saved_info = [
-        tr_or(locale, "Saved offline", "离线副本"),
-        format!("{} {}", snap.saved_day_label, snap.saved_time)
-            .trim()
-            .to_string(),
-        tr_or(locale, "Read-only", "只读"),
+        tr_or(locale, "Offline copy", "离线副本"),
+        match locale {
+            Locale::En => format!("Saved {} {}", snap.saved_day_label, snap.saved_time)
+                .trim()
+                .to_string(),
+            Locale::ZhCn => format!("保存于 {} {}", snap.saved_day_label, snap.saved_time)
+                .trim()
+                .to_string(),
+        },
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -1340,6 +1748,11 @@ fn render_floating_day_tiles<S: 'static>(
         .pb(if is_desktop { 6.0 } else { 2.0 })
         .equal_columns(cols)
         .gap(if is_desktop { 10.0 } else { 3.0 });
+    if days.len() < 7 {
+        let gap = if is_desktop { 10.0 } else { 3.0 };
+        let cap_each = if is_desktop { 156.0 } else { 66.0 };
+        strip = strip.max_w(cols as f32 * cap_each + (cols.saturating_sub(1)) as f32 * gap);
+    }
 
     for (idx, chip) in days.iter().enumerate() {
         let date_press = chip.date.clone();
@@ -1406,7 +1819,13 @@ fn render_floating_day_tiles<S: 'static>(
                 .color(num_color),
         );
 
-        let py = if is_desktop { 7.0 } else { 3.0 };
+        let py = if is_desktop {
+            7.0
+        } else if theme.is_pixel() {
+            5.0
+        } else {
+            3.5
+        };
         let px = if is_desktop { 6.0 } else { 3.0 };
         let tile_base = el()
             .key(format!("week-day-{idx}"))
@@ -1747,12 +2166,16 @@ fn render_open_air_hero<S: 'static>(
     } else {
         PHONE_EMBLEM_H
     };
-    let headline = bind_headline_tail(&greeting_text);
-    let greeting_size = if is_desktop {
-        greeting_size
+    let hero_gap = if small_phone {
+        PHONE_HERO_SMALL_GAP
     } else {
-        let headline_w = viewport_w - 32.0 - desk_size - phone_emblem_w - 2.0 * PHONE_HERO_GAP;
-        phone_headline_size(&headline, greeting_size, headline_w, theme, ui_locale)
+        PHONE_HERO_GAP
+    };
+    let (headline, greeting_size) = if is_desktop {
+        (bind_headline_tail(&greeting_text), greeting_size)
+    } else {
+        let headline_w = viewport_w - 32.0 - desk_size - phone_emblem_w - 2.0 * hero_gap;
+        format_phone_headline(&greeting_text, greeting_size, headline_w, theme, ui_locale)
     };
     let greeting_el = text(headline)
         .key("briefing-greeting")
@@ -1823,7 +2246,9 @@ fn render_open_air_hero<S: 'static>(
         } else {
             (148.0, 124.0)
         };
+        let is_rainy = briefing_is_rainy(state.sections());
         let emblem = HeroSkyEmblem::new(theme, is_night)
+            .rainy(is_rainy)
             .size(emblem_w, emblem_h)
             .build();
 
@@ -1854,7 +2279,9 @@ fn render_open_air_hero<S: 'static>(
             reduced_motion,
             lens.clone(),
         );
+        let is_rainy = briefing_is_rainy(state.sections());
         let emblem = HeroSkyEmblem::new(theme, is_night)
+            .rainy(is_rainy)
             .size(phone_emblem_w, phone_emblem_h)
             .build()
             .shrink_by(0.0);
@@ -1870,7 +2297,7 @@ fn render_open_air_hero<S: 'static>(
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(PHONE_HERO_GAP)
+                .gap(hero_gap)
                 .child(desk_el)
                 .child(headline)
                 .child(emblem),
@@ -2061,7 +2488,7 @@ fn phone_shortcut_positions(
     row_w: f32,
     theme: &Theme,
 ) -> Vec<usize> {
-    const MAX_FULL: usize = 5;
+    const MAX_FULL: usize = 6;
     const GAP: f32 = 7.0;
     const ALL_W: f32 = 82.0;
     let total = labels.len();
@@ -2520,7 +2947,7 @@ fn render_waiting_room<S: 'static>(
             _ => format!("{} · #{pos}", tr(locale, "In queue")),
         }
     } else {
-        tr_or(locale, "Preparing briefing", "正在准备简报")
+        String::new()
     };
 
     let icon_badge = {
@@ -2566,11 +2993,11 @@ fn render_waiting_room<S: 'static>(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
+                .children((!eyebrow_lbl.is_empty()).then(|| {
                     text(eyebrow_lbl)
                         .font(theme.font_eyebrow(ui_locale))
-                        .color(theme.muted),
-                )
+                        .color(theme.muted)
+                }))
                 .child(
                     text(&status_text)
                         .font(theme.font_body_strong())
@@ -2688,9 +3115,14 @@ fn render_waiting_room<S: 'static>(
             } else if theme.is_pixel() {
                 chip = chip.border(1.0, theme.line);
             }
+            let plan_title = if item.title == "Today review" {
+                tr_or(locale, "Today’s recap", "今日回顾")
+            } else {
+                item.title.clone()
+            };
             plan_row = plan_row.child(
                 chip.child(indicator).child(
-                    text(&item.title)
+                    text(plan_title)
                         .font(theme.font_caption())
                         .color(fg),
                 ),
@@ -2840,17 +3272,19 @@ fn render_empty_day_card<S: 'static>(
     reduced_motion: bool,
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
-    let copy = match locale {
-        Locale::En => format!(
-            "No briefing prepared for this day yet — {secretary_name} can put it together whenever you're ready."
-        ),
-        Locale::ZhCn => {
-            format!("这一天还没有简报。准备好了就说一声，{secretary_name}随时帮你整理。")
+    let copy = match (kind, locale) {
+        (EditionKind::Gm, Locale::En) => {
+            "Your morning page is still blank — shall I put it together?".to_string()
         }
+        (EditionKind::Gn, Locale::En) => {
+            "Your evening page is still blank — shall I put it together?".to_string()
+        }
+        (EditionKind::Gm, Locale::ZhCn) => "早间这一页还是空白的，要不要我帮你整理好？".to_string(),
+        (EditionKind::Gn, Locale::ZhCn) => "晚间这一页还是空白的，要不要我帮你整理好？".to_string(),
     };
+    let _ = (secretary_name, portrait);
     let content = col()
         .gap(14.0)
-        .children(portrait)
         .child(centered_line(
             &copy,
             theme.font_commentary(ui_locale),
@@ -2900,15 +3334,25 @@ fn render_error_state<S: 'static>(
     on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
 ) -> El {
     let cb = on_action;
+    let _ = portrait;
+    let friendly_msg = if message.trim().is_empty() || message.contains("reach GoodMorning") {
+        tr_or(
+            locale,
+            "I can't reach your briefing just now. Check your connection and we'll try again.",
+            "我暂时连不上你的简报啦，检查一下网络我们再试一次。",
+        )
+    } else {
+        message.to_string()
+    };
     EmptyState::new(
         "briefing-error-state",
-        &tr_or(locale, "Could not load briefing", "无法加载简报"),
-        message,
+        &tr_or(locale, "Hmm, something hiccuped", "呀，暂时没连上"),
+        &friendly_msg,
         theme,
         ui_locale,
     )
     .build(
-        portrait,
+        None,
         Some(
             TactileButton::new(
                 "briefing-retry-btn",
@@ -3408,7 +3852,8 @@ fn render_single_section_card<S: 'static>(
     let sec_key = format!("briefing-section-{}", section.index);
     let scope = section_scope_key(section);
 
-    let (header_icon, tint) = resolve_section_header_icon(section, assets, theme);
+    let (header_icon, tint, icon_fill, icon_border) =
+        resolve_section_header_icon(section, assets, theme, !is_desktop);
 
     let mut sub_parts: Vec<String> = Vec::new();
     if let Some(date_human) = section
@@ -3418,7 +3863,49 @@ fn render_single_section_card<S: 'static>(
     {
         sub_parts.push(date_human.to_string());
     }
-    let badge_lbl = localize_open_count(locale, section.open_count, &section.open_count_label);
+    let effective_open_count = if section.section_type == "tasks" && state.edition_kind().is_night()
+    {
+        let visible_open: usize = section
+            .blocks
+            .iter()
+            .map(|b| match b {
+                BriefingBlock::Actions(ab) => ab
+                    .days
+                    .iter()
+                    .filter(|d| !d.collapsible)
+                    .flat_map(|d| &d.projects)
+                    .flat_map(|p| &p.items)
+                    .filter(|i| {
+                        !i.done
+                            && !i.heads_up
+                            && matches!(i.status.as_str(), "open" | "partial")
+                    })
+                    .count(),
+                BriefingBlock::Tasks(tb) => tb
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        !i.done
+                            && !i.heads_up
+                            && matches!(i.status.as_str(), "open" | "partial")
+                    })
+                    .count(),
+                _ => 0,
+            })
+            .sum();
+        visible_open.max(section.open_count)
+    } else {
+        section.open_count
+    };
+    let effective_open_label = if effective_open_count > section.open_count {
+        match locale {
+            Locale::En => format!("{effective_open_count} open"),
+            Locale::ZhCn => format!("{effective_open_count} 项待办"),
+        }
+    } else {
+        section.open_count_label.clone()
+    };
+    let badge_lbl = localize_open_count(locale, effective_open_count, &effective_open_label);
     // The evening recap reports what got done; every other section how much is still open.
     let recap = (section.section_type == "today" && state.edition_kind().is_night())
         .then(|| TaskTally::of(section))
@@ -3433,6 +3920,12 @@ fn render_single_section_card<S: 'static>(
         EditorialSectionHeader::new("", &display_title, header_icon, theme, ui_locale)
             .tint(tint)
             .compact(!is_desktop);
+    if let Some(fill) = icon_fill {
+        header_builder = header_builder.icon_fill(fill);
+    }
+    if let Some(border) = icon_border {
+        header_builder = header_builder.icon_border(border);
+    }
     if !sub_joined.is_empty() {
         header_builder = header_builder.subtitle(&sub_joined);
     }
@@ -3480,11 +3973,18 @@ fn render_single_section_card<S: 'static>(
         .child(body_wrap);
     if let Some(note) = section_commentary_note(section) {
         let note_key = format!("sec-{scope}-note");
-        content = content.child(
-            CommentaryNote::new(note, theme, ui_locale)
-                .key(&note_key)
-                .build(),
-        );
+        let av = assets.map(|reg| {
+            PortraitAvatar::new(reg, state.secretary_avatar, 24.0, theme)
+                .custom_image(state.custom_avatar_profile.as_ref())
+                .ring(theme.line)
+                .build()
+                .a11y_hidden()
+        });
+        let mut builder = CommentaryNote::new(note, theme, ui_locale).key(&note_key);
+        if let Some(portrait) = av {
+            builder = builder.avatar(portrait);
+        }
+        content = content.child(builder.build());
     }
 
     let mut card = SurfaceCard::new(theme)
@@ -3681,6 +4181,20 @@ fn render_section_picker_drawer<S: 'static>(
     )
 }
 
+fn briefing_is_rainy(sections: &[BriefingSection]) -> bool {
+    sections.iter().any(|sec| {
+        sec.blocks.iter().any(|b| match b {
+            BriefingBlock::Weather(wb) => wb.hourly.as_ref().is_some_and(|h| {
+                h.points.iter().any(|p| p.precip_prob_pct >= 60.0)
+            }),
+            BriefingBlock::Outlook(ob) => ob.hourly.as_ref().is_some_and(|h| {
+                h.points.iter().any(|p| p.precip_prob_pct >= 60.0)
+            }),
+            _ => false,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3737,6 +4251,139 @@ mod tests {
             order,
             [0, 2, 1],
             "Reminders should move under the short Tasks card"
+        );
+    }
+
+    #[test]
+    fn phone_headline_fits_column_width_with_long_word() {
+        let theme = Theme::resolve(
+            StyleKind::Soft,
+            gm_ui::theme::DayScheme::Warm,
+            gm_ui::theme::NightScheme::Starry,
+            true,
+        );
+        let headline = bind_headline_tail("Tomorrow’s 09:30 transcriptomics sync");
+        assert!(
+            !headline.contains("transcriptomics\u{a0}sync"),
+            "long final pair should remain breakable: {headline:?}"
+        );
+        let headline_w = 390.0 - 32.0 - 92.0 - PHONE_EMBLEM_W - 2.0 * PHONE_HERO_GAP;
+        let sz = phone_headline_size(
+            &headline,
+            27.0,
+            headline_w,
+            &theme,
+            gm_ui::theme::Locale::En,
+        );
+        let avail_w = headline_w - 2.0 * (8.0 + theme.pixel_unit);
+        let style = theme.font_display(gm_ui::theme::Locale::En, sz);
+        let lines = rune::text::measure_line_metrics(&headline, style, Some(avail_w));
+        for line in &lines {
+            let slice = &headline[line.range.clone()];
+            let w = rune::text::measure(slice, &[], style, None).0;
+            assert!(
+                w <= avail_w + 0.5,
+                "line {slice:?} width {w} exceeded {avail_w} at {sz}pt"
+            );
+        }
+    }
+
+    #[test]
+    fn chinese_phone_headlines_break_at_spaces_without_orphans() {
+        for (raw, expected, is_night) in [
+            ("14:00 组会进展汇报", "14:00\n组会进展汇报", false),
+            ("明早 09:30 细胞实验复盘", "明早 09:30\n细胞实验复盘", true),
+        ] {
+            let theme = Theme::resolve(
+                StyleKind::Pixel,
+                gm_ui::theme::DayScheme::Picnic,
+                gm_ui::theme::NightScheme::Starry,
+                is_night,
+            );
+            let headline_w = 390.0 - 32.0 - 92.0 - PHONE_EMBLEM_W - 2.0 * PHONE_HERO_GAP;
+            let (formatted, sz) = format_phone_headline(
+                raw,
+                27.0,
+                headline_w,
+                &theme,
+                gm_ui::theme::Locale::Zh,
+            );
+            assert_eq!(formatted, expected, "unexpected break for {raw:?}");
+            let avail_w = headline_w - 2.0 * (8.0 + theme.pixel_unit);
+            let style = theme.font_display(gm_ui::theme::Locale::Zh, sz);
+            let lines = rune::text::measure_line_metrics(&formatted, style, Some(avail_w));
+            assert!(lines.len() <= 2, "{raw:?} wrapped to {} lines at {sz}pt", lines.len());
+            for line in &lines {
+                let slice = &formatted[line.range.clone()];
+                let w = rune::text::measure(slice, &[], style, None).0;
+                assert!(
+                    w <= avail_w + 0.5,
+                    "line {slice:?} width {w} exceeded {avail_w} at {sz}pt"
+                );
+                assert!(
+                    slice.trim().chars().count() >= 2,
+                    "orphan line {slice:?} for {raw:?}"
+                );
+            }
+        }
+        for (raw, is_night) in [
+            ("下午 14:00 要开组会汇报进展", false),
+            ("明早 9:30 要开细胞实验复盘会", true),
+            ("14:00 开组会进展汇报", false),
+            ("明早 9:30 开细胞实验复盘会", false),
+        ] {
+            let theme = Theme::resolve(
+                StyleKind::Pixel,
+                gm_ui::theme::DayScheme::Picnic,
+                gm_ui::theme::NightScheme::Starry,
+                is_night,
+            );
+            let headline_w = 390.0 - 32.0 - 92.0 - PHONE_EMBLEM_W - 2.0 * PHONE_HERO_GAP;
+            let (formatted, sz) = format_phone_headline(
+                raw,
+                27.0,
+                headline_w,
+                &theme,
+                gm_ui::theme::Locale::Zh,
+            );
+            let backing = if theme.needs_scenic_text_backing() {
+                2.0 * (8.0 + theme.pixel_unit)
+            } else {
+                0.0
+            };
+            let avail_w = headline_w - backing;
+            let style = theme.font_display(gm_ui::theme::Locale::Zh, sz);
+            let lines = rune::text::measure_line_metrics(&formatted, style, Some(avail_w));
+            assert!(
+                lines.len() <= 2,
+                "{raw:?} wrapped to {} lines ({formatted:?}) at {sz}pt",
+                lines.len()
+            );
+            for line in &lines {
+                let slice = &formatted[line.range.clone()];
+                let w = rune::text::measure(slice, &[], style, None).0;
+                assert!(
+                    w <= avail_w + 0.5,
+                    "line {slice:?} width {w} exceeded {avail_w} at {sz}pt"
+                );
+                assert!(
+                    slice.trim().chars().count() >= 2,
+                    "orphan line {slice:?} for {raw:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bind_headline_tail_binds_dash_to_preceding_word() {
+        let out = bind_headline_tail("Unhealthy air today — go easy outdoors");
+        assert!(
+            out.contains("today\u{a0}— "),
+            "expected NBSP before em-dash, got {out:?}"
+        );
+        assert!(
+            !out.contains(" —"),
+            "unexpected breaking space before em-dash in {out:?}"
         );
     }
 }

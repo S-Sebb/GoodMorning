@@ -22,8 +22,8 @@ android {
         targetSdk 36
         // Each release is tagged android-v<versionCode>; the app updates to higher codes. Codes 1 and 2
         // were the withdrawn 1.0 and 1.1, so phones that installed them still update to 0.1.
-        versionCode 26
-        versionName '0.24'
+        versionCode 27
+        versionName '0.25'
     }
 
     androidResources {

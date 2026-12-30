@@ -601,21 +601,25 @@ fn render_letter_sheet(
         body = body.child(opening_row);
     }
 
-    // Three equal chips: what got finished, the habits kept, the ideas noted.
+    // Chips only for non-zero categories so quiet weeks stay warm and celebratory.
     let mut counts_line = row()
         .key("letter-counts-row")
         .w_full()
         .min_w(0.0)
+        .flex_wrap()
         .gap(if is_desktop { 10.0 } else { 6.0 });
-    let count_items: [(DeskIcon, String); 3] = [
-        (
+    let mut count_items: Vec<(DeskIcon, String)> = Vec::new();
+    if letter.counts.finished > 0 {
+        count_items.push((
             DeskIcon::Done,
             match locale {
                 Locale::En => format!("{} finished", letter.counts.finished),
                 Locale::ZhCn => format!("完成 {} 项", letter.counts.finished),
             },
-        ),
-        (
+        ));
+    }
+    if letter.counts.habits > 0 {
+        count_items.push((
             DeskIcon::Habit,
             match locale {
                 Locale::En => {
@@ -624,8 +628,10 @@ fn render_letter_sheet(
                 }
                 Locale::ZhCn => format!("{} 个习惯", letter.counts.habits),
             },
-        ),
-        (
+        ));
+    }
+    if letter.counts.ideas > 0 {
+        count_items.push((
             DeskIcon::Idea,
             match locale {
                 Locale::En => {
@@ -634,42 +640,44 @@ fn render_letter_sheet(
                 }
                 Locale::ZhCn => format!("{} 条灵感", letter.counts.ideas),
             },
-        ),
-    ];
-    for (icon_kind, label) in count_items {
-        let chip = row()
-            .w(0.0)
-            .grow(1.0)
-            .min_w(0.0)
-            .items_center()
-            .justify_center()
-            .gap(5.0)
-            .px(4.0 + theme.pixel_unit)
-            .py(8.0 + theme.pixel_unit);
-        let mut chip = match theme.style {
-            StyleKind::Soft => chip.fill(theme.wash).border(1.0, theme.line).radius(12.0),
-            StyleKind::Pixel => {
-                attach_flat_notched_frame(chip, theme.wash, theme.line, theme.pixel_unit)
-            }
-        };
-        if let Some(reg) = assets {
-            chip = chip.child(assets::desk_icon_el(reg, icon_kind, 15.0).shrink_by(0.0));
-        }
-        counts_line = counts_line.child(
-            chip.child(
-                text(label)
-                    .font(if is_desktop {
-                        theme.font_body_strong()
-                    } else {
-                        theme.font_meta()
-                    })
-                    .color(theme.ink)
-                    .min_w(0.0)
-                    .wrap(),
-            ),
-        );
+        ));
     }
-    body = body.child(counts_line);
+    if count_items.len() > 1 {
+        for (icon_kind, label) in count_items {
+            let chip = row()
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .justify_center()
+                .gap(5.0)
+                .px(4.0 + theme.pixel_unit)
+                .py(8.0 + theme.pixel_unit);
+            let mut chip = match theme.style {
+                StyleKind::Soft => chip.fill(theme.wash).border(1.0, theme.line).radius(12.0),
+                StyleKind::Pixel => {
+                    attach_flat_notched_frame(chip, theme.wash, theme.line, theme.pixel_unit)
+                }
+            };
+            if let Some(reg) = assets {
+                chip = chip.child(assets::desk_icon_el(reg, icon_kind, 15.0).shrink_by(0.0));
+            }
+            counts_line = counts_line.child(
+                chip.child(
+                    text(label)
+                        .font(if is_desktop {
+                            theme.font_body_strong()
+                        } else {
+                            theme.font_meta()
+                        })
+                        .color(theme.ink)
+                        .min_w(0.0)
+                        .wrap(),
+                ),
+            );
+        }
+        body = body.child(counts_line);
+    }
 
     // Finished tasks grouped by project (rounded bordered item cards)
     if !letter.finished.is_empty() {
@@ -806,8 +814,20 @@ fn render_letter_sheet(
         body = body.child(ideas_col);
     }
 
-    // Looking ahead (`letter.next`, rounded bordered item cards)
-    if !letter.next.items.is_empty() {
+    // Looking ahead (`letter.next`, rounded bordered item cards; exclude canceled events)
+    let upcoming_items: Vec<_> = letter
+        .next
+        .items
+        .iter()
+        .filter(|it| {
+            let low = it.title.trim().to_ascii_lowercase();
+            !(low.starts_with("canceled:")
+                || low.starts_with("cancelled:")
+                || it.title.trim().starts_with("已取消:")
+                || it.title.trim().starts_with("已取消："))
+        })
+        .collect();
+    if !upcoming_items.is_empty() {
         let mut next_col =
             col()
                 .key("letter-next-section")
@@ -819,27 +839,50 @@ fn render_letter_sheet(
                     theme,
                     ui_locale,
                 ));
-        for item in &letter.next.items {
+        for item in upcoming_items {
             let time_lbl = tr(locale, &item.time_label);
             let when = if time_lbl.trim().is_empty() {
                 item.day_text.clone()
             } else {
                 format!("{} · {time_lbl}", item.day_text)
             };
-            let row_el = row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(12.0)
-                .child(
-                    text(&item.title)
-                        .font(theme.font_body())
-                        .color(theme.ink)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap(),
-                )
-                .child(text(when).font(theme.font_caption()).color(theme.muted));
+            let row_el = if is_desktop {
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .gap(12.0)
+                    .child(
+                        text(&item.title)
+                            .font(theme.font_body())
+                            .color(theme.ink)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    )
+                    .child(text(when).font(theme.font_caption()).color(theme.muted))
+            } else {
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(
+                        text(&item.title)
+                            .font(theme.font_body())
+                            .color(theme.ink)
+                            .w_full()
+                            .min_w(0.0)
+                            .wrap(),
+                    )
+                    .child(
+                        text(when)
+                            .font(theme.font_caption())
+                            .color(theme.muted)
+                            .w_full()
+                            .min_w(0.0)
+                            .wrap(),
+                    )
+            };
             next_col = next_col.child(letter_item_card(theme, reduced_motion, row_el));
         }
         body = body.child(next_col);

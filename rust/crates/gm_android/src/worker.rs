@@ -15,17 +15,17 @@
 //! - Deep-link routing that preserves unrelated queued commands (including `StartInitializeChat`),
 //! - Java `Sync` widget refresh + `Sync.departed(chatId)` notifications over JNI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gm_app::{AppCommand, GoodMorningAppState, MaintenanceOverlay};
 use gm_briefing::{BriefingAction, BriefingSource};
-use gm_chat::ChatAction;
+use gm_chat::{ChatAction, should_auto_resume_chat};
 use gm_core::appearance::{AppRoute, EditionKind};
-use gm_core::briefing::{BriefingRegenerateRequest, PreviewResponse};
+use gm_core::briefing::{BriefingBlock, BriefingRegenerateRequest, BriefingSection, PreviewResponse};
 use gm_core::chat::{
     ChatMode, ChatSendRequest, ChatSettingClaimRequest, ChatStartRequest, FormReplyRequest,
 };
@@ -46,6 +46,274 @@ use crate::widgets::{notify_chat_departed, refresh_widgets_via_sync};
 const OFFLINE_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 const BRIEFING_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
 const ACTIVITY_POLL_BACKOFF_SECS: &[u64] = &[3, 6, 12, 30];
+const MAX_CACHED_MEDIA_ENTRIES: usize = 64;
+const MAX_BRIEFING_MEDIA_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+enum MediaTask {
+    Fetch {
+        session_gen: u64,
+        kind: EditionKind,
+        offline: bool,
+        url: String,
+    },
+    Shutdown,
+}
+
+fn now_epoch_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn collect_briefing_media_urls(sections: &[BriefingSection]) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_url = |raw: &str| {
+        if raw.starts_with('/') && !raw.starts_with("//") && seen.insert(raw.to_string()) {
+            urls.push(raw.to_string());
+        }
+    };
+    for section in sections {
+        for block in &section.blocks {
+            match block {
+                BriefingBlock::News(news) => {
+                    for item in &news.stories {
+                        if let Some(img) = item.image.as_ref() {
+                            push_url(img.small_src.as_deref().unwrap_or(&img.src));
+                        }
+                    }
+                }
+                BriefingBlock::Episodes(episodes) => {
+                    for item in &episodes.items {
+                        if let Some(img) = item.image.as_ref() {
+                            push_url(img.small_src.as_deref().unwrap_or(&img.src));
+                        }
+                    }
+                }
+                BriefingBlock::Deals(deals) => {
+                    for item in &deals.items {
+                        if let Some(img) = item.image.as_ref() {
+                            push_url(img.small_src.as_deref().unwrap_or(&img.src));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    urls
+}
+
+fn briefing_view_mut(
+    state: &mut GoodMorningAppState,
+    kind: EditionKind,
+    offline: bool,
+) -> &mut gm_briefing::BriefingViewState {
+    match (offline, kind) {
+        (false, EditionKind::Gm) => &mut state.morning,
+        (false, EditionKind::Gn) => &mut state.evening,
+        (true, EditionKind::Gm) => &mut state.offline_morning,
+        (true, EditionKind::Gn) => &mut state.offline_evening,
+    }
+}
+
+fn briefing_view_ref(
+    state: &GoodMorningAppState,
+    kind: EditionKind,
+    offline: bool,
+) -> &gm_briefing::BriefingViewState {
+    match (offline, kind) {
+        (false, EditionKind::Gm) => &state.morning,
+        (false, EditionKind::Gn) => &state.evening,
+        (true, EditionKind::Gm) => &state.offline_morning,
+        (true, EditionKind::Gn) => &state.offline_evening,
+    }
+}
+
+/// Runs on the UI thread immediately after `apply_edition`, `apply_offline`, or `apply_preview`:
+/// attaches any already-cached thumbnail bytes immediately and queues missing URLs on the
+/// dedicated background media thread so interactive worker requests are never blocked.
+fn queue_briefing_media_after_apply(
+    state: &mut GoodMorningAppState,
+    shared: &Arc<Mutex<WorkerShared>>,
+    kind: EditionKind,
+    offline: bool,
+) {
+    let urls = {
+        let view = briefing_view_ref(state, kind, offline);
+        collect_briefing_media_urls(view.sections())
+    };
+    if urls.is_empty() {
+        return;
+    }
+    let mut ready_bytes: Vec<(String, Arc<[u8]>)> = Vec::new();
+    let mut to_fetch: Vec<(Sender<MediaTask>, MediaTask)> = Vec::new();
+    {
+        let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let session_gen = sh.session_gen;
+        let view = briefing_view_ref(state, kind, offline);
+        for url in urls {
+            if view.loaded_media.contains_key(&url) {
+                continue;
+            }
+            if let Some(bytes) = sh.media_bytes.get(&url).cloned() {
+                ready_bytes.push((url, bytes));
+                continue;
+            }
+            let key = (session_gen, kind, offline, url.clone());
+            if sh.media_failed.contains(&key) || !sh.media_in_flight.insert(key) {
+                continue;
+            }
+            if let Some(tx) = sh.media_tx.as_ref().cloned() {
+                to_fetch.push((
+                    tx,
+                    MediaTask::Fetch {
+                        session_gen,
+                        kind,
+                        offline,
+                        url,
+                    },
+                ));
+            }
+        }
+    }
+    if !ready_bytes.is_empty()
+        && let Some(reg) = state.assets.as_ref()
+    {
+        let decoded: Vec<(String, rune::Image)> = ready_bytes
+            .into_iter()
+            .map(|(url, bytes)| (url, reg.cache.load_scaled(bytes, 180.0, 2.0)))
+            .collect();
+        let target = briefing_view_mut(state, kind, offline);
+        for (url, img) in decoded {
+            target.loaded_media.entry(url).or_insert(img);
+        }
+    }
+    for (tx, task) in to_fetch {
+        if let MediaTask::Fetch {
+            session_gen,
+            kind,
+            offline,
+            ref url,
+        } = task
+            && tx.send(task.clone_for_retry()).is_err()
+        {
+            let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+            sh.media_in_flight
+                .remove(&(session_gen, kind, offline, url.clone()));
+        }
+    }
+}
+
+impl MediaTask {
+    fn clone_for_retry(&self) -> Self {
+        match self {
+            MediaTask::Fetch {
+                session_gen,
+                kind,
+                offline,
+                url,
+            } => MediaTask::Fetch {
+                session_gen: *session_gen,
+                kind: *kind,
+                offline: *offline,
+                url: url.clone(),
+            },
+            MediaTask::Shutdown => MediaTask::Shutdown,
+        }
+    }
+}
+
+fn run_media_loop(
+    rx: Receiver<MediaTask>,
+    transport: AndroidHttpTransport,
+    handle: AppHandle<GoodMorningAppState>,
+    shared: Arc<Mutex<WorkerShared>>,
+    shutdown: Arc<AtomicBool>,
+) {
+    while !shutdown.load(Ordering::Acquire)
+        && let Ok(task) = rx.recv()
+    {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let MediaTask::Fetch {
+            session_gen,
+            kind,
+            offline,
+            url,
+        } = task
+        else {
+            break;
+        };
+        if current_session_gen(&shared) != session_gen {
+            let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+            sh.media_in_flight
+                .remove(&(session_gen, kind, offline, url));
+            continue;
+        }
+        let res = transport.fetch_bytes(&url);
+        let accepted = match res {
+            Ok(bytes) if !bytes.is_empty() && bytes.len() <= MAX_BRIEFING_MEDIA_BYTES => {
+                let arc: Arc<[u8]> = Arc::from(bytes);
+                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let key = (session_gen, kind, offline, url.clone());
+                sh.media_in_flight.remove(&key);
+                if sh.session_gen != session_gen {
+                    None
+                } else {
+                    if sh.media_bytes.len() >= MAX_CACHED_MEDIA_ENTRIES {
+                        sh.media_bytes.clear();
+                    }
+                    sh.media_bytes.insert(url.clone(), arc.clone());
+                    Some(arc)
+                }
+            }
+            Ok(_) | Err(_) => {
+                let mut sh = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let key = (session_gen, kind, offline, url.clone());
+                sh.media_in_flight.remove(&key);
+                if sh.session_gen == session_gen {
+                    sh.media_failed.insert(key);
+                }
+                None
+            }
+        };
+        if let Some(bytes) = accepted {
+            let shared_ui = Arc::clone(&shared);
+            handle.update_if(move |s, _| {
+                if current_session_gen(&shared_ui) != session_gen {
+                    return false;
+                }
+                let still_referenced = collect_briefing_media_urls(
+                    briefing_view_ref(s, kind, offline).sections(),
+                )
+                .iter()
+                .any(|u| u == &url);
+                if !still_referenced {
+                    return false;
+                }
+                let img = {
+                    let Some(reg) = s.assets.as_ref() else {
+                        return false;
+                    };
+                    reg.cache.load_scaled(bytes, 180.0, 2.0)
+                };
+                let target = briefing_view_mut(s, kind, offline);
+                target.loaded_media.insert(url, img);
+                true
+            });
+        }
+    }
+}
+
+fn is_url_active_in_activity(urls: &[String], chat_id: &str) -> bool {
+    urls.iter().any(|u| {
+        u.contains(&format!("id={chat_id}")) || u.ends_with(&format!("/{chat_id}"))
+    })
+}
 
 /// Messages sent from Rune's UI thread / JNI hooks to the background HTTP worker thread.
 #[derive(Debug)]
@@ -149,12 +417,20 @@ pub struct WorkerShared {
     /// URL-only cache for `[day, night, profile]` slots; raw encoded bytes are dropped once
     /// handed to the UI thread for decoding into `rune::Image`.
     custom_avatar_cache: [Option<String>; 3],
+    setup_incomplete: bool,
+    active_activity_urls: Vec<String>,
+    chat_away_since_secs: Option<f64>,
+    media_tx: Option<Sender<MediaTask>>,
+    media_bytes: HashMap<String, Arc<[u8]>>,
+    media_in_flight: HashSet<(u64, EditionKind, bool, String)>,
+    media_failed: HashSet<(u64, EditionKind, bool, String)>,
 }
 
 /// Handle to the background HTTP and upload workers owned by the Android runtime.
 pub struct AndroidWorker {
     tx: Sender<WorkerMsg>,
     upload_tx: Sender<WorkerMsg>,
+    media_tx: Sender<MediaTask>,
     shutdown: Arc<AtomicBool>,
     transport: AndroidHttpTransport,
     shared: Arc<Mutex<WorkerShared>>,
@@ -168,6 +444,7 @@ impl Drop for AndroidWorker {
         self.shutdown.store(true, Ordering::Release);
         let _ = self.tx.send(WorkerMsg::Shutdown);
         let _ = self.upload_tx.send(WorkerMsg::Shutdown);
+        let _ = self.media_tx.send(MediaTask::Shutdown);
     }
 }
 
@@ -184,19 +461,27 @@ impl AndroidWorker {
             AndroidHttpTransport::new(&base_url, ua, auth.app_token, auth.cookie, auth.signed_out);
         let worker_transport = transport.clone();
         let upload_transport = transport.clone();
+        let media_transport = transport.clone();
 
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
         let (upload_tx, upload_rx) = mpsc::channel::<WorkerMsg>();
+        let (media_tx, media_rx) = mpsc::channel::<MediaTask>();
         let worker_tx = tx.clone();
         let worker_tx_upload = tx.clone();
         let worker_upload_tx = upload_tx.clone();
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_worker = shutdown.clone();
         let shutdown_upload = shutdown.clone();
-        let shared = Arc::new(Mutex::new(WorkerShared::default()));
+        let shutdown_media = shutdown.clone();
+        let shared = Arc::new(Mutex::new(WorkerShared {
+            media_tx: Some(media_tx.clone()),
+            ..WorkerShared::default()
+        }));
         let shared_worker = shared.clone();
         let shared_upload = shared.clone();
+        let shared_media = shared.clone();
         let handle_upload = handle.clone();
+        let handle_media = handle.clone();
         let chat_poll_in_flight = Arc::new(AtomicBool::new(false));
         let briefing_poll_in_flight = Arc::new(AtomicBool::new(false));
         let activity_poll_in_flight = Arc::new(AtomicBool::new(false));
@@ -236,9 +521,22 @@ impl AndroidWorker {
                 );
             });
 
+        let _ = std::thread::Builder::new()
+            .name("gm-android-media".to_string())
+            .spawn(move || {
+                run_media_loop(
+                    media_rx,
+                    media_transport,
+                    handle_media,
+                    shared_media,
+                    shutdown_media,
+                );
+            });
+
         Self {
             tx,
             upload_tx,
+            media_tx,
             shutdown,
             transport,
             shared,
@@ -262,6 +560,27 @@ impl AndroidWorker {
 
     pub fn base_url(&self) -> String {
         self.transport.base_url()
+    }
+
+    /// Records when the app backgrounded or left Secretary Chat so 15-minute idle resets match.
+    pub fn mark_chat_away(&self, now_secs: f64) {
+        let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        if now_secs > 0.0 && s.chat_away_since_secs.is_none() {
+            s.chat_away_since_secs = Some(now_secs);
+        }
+    }
+
+    /// Clears the worker's tracked active chat ID after a UI-side 15-minute idle reset.
+    pub fn clear_active_chat_after_idle_reset(&self) {
+        let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.chat_away_since_secs = None;
+        s.active_chat_id = None;
+    }
+
+    /// Clears the recorded departure timestamp when returning to chat before 15 minutes elapsed.
+    pub fn clear_chat_away(&self) {
+        let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.chat_away_since_secs = None;
     }
 
     /// Attempts to schedule ONE in-flight chat refresh; returns `false` if one is already running.
@@ -723,6 +1042,7 @@ fn run_worker_loop(
                                 && let Ok(resp) =
                                     block_on_immediate(client.edition(day, EditionKind::Gm))
                             {
+                                let shared_ui = Arc::clone(&shared);
                                 handle.update_if(move |s, _| {
                                     if force
                                         || matches!(
@@ -731,6 +1051,12 @@ fn run_worker_loop(
                                         )
                                     {
                                         s.apply_edition(resp);
+                                        queue_briefing_media_after_apply(
+                                            s,
+                                            &shared_ui,
+                                            EditionKind::Gm,
+                                            false,
+                                        );
                                         true
                                     } else {
                                         false
@@ -744,6 +1070,7 @@ fn run_worker_loop(
                                 && let Ok(resp) =
                                     block_on_immediate(client.edition(day, EditionKind::Gn))
                             {
+                                let shared_ui = Arc::clone(&shared);
                                 handle.update_if(move |s, _| {
                                     if force
                                         || matches!(
@@ -752,6 +1079,12 @@ fn run_worker_loop(
                                         )
                                     {
                                         s.apply_edition(resp);
+                                        queue_briefing_media_after_apply(
+                                            s,
+                                            &shared_ui,
+                                            EditionKind::Gn,
+                                            false,
+                                        );
                                         true
                                     } else {
                                         false
@@ -775,14 +1108,24 @@ fn run_worker_loop(
                         }
                         3 => {
                             if !matches!(last_route, Some(AppRoute::Chat)) {
-                                let (already, existing_active) = {
+                                let (already, existing_active, activity_urls, setup_incomplete) = {
                                     let s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                                    (s.loaded_chats, s.active_chat_id.clone())
+                                    (
+                                        s.loaded_chats,
+                                        s.active_chat_id.clone(),
+                                        s.active_activity_urls.clone(),
+                                        s.setup_incomplete,
+                                    )
                                 };
                                 if !already
                                     && let Ok(list) = block_on_immediate(client.list_chats())
                                 {
-                                    let first_id = list.chats.first().map(|c| c.id.clone());
+                                    let now = now_epoch_secs();
+                                    let auto_first = list.chats.iter().max_by(|a, b| a.active.total_cmp(&b.active)).and_then(|top| {
+                                        let is_act = is_url_active_in_activity(&activity_urls, &top.id);
+                                        should_auto_resume_chat(top, now, is_act, setup_incomplete)
+                                            .then(|| top.id.clone())
+                                    });
                                     shared.lock().unwrap_or_else(|p| p.into_inner()).loaded_chats =
                                         true;
                                     // List-only + read-only detail prefetch: never call mark_chat_seen.
@@ -790,7 +1133,7 @@ fn run_worker_loop(
                                         s.apply_chat_list(list);
                                         true
                                     });
-                                    let target = existing_active.or(first_id);
+                                    let target = existing_active.or(auto_first);
                                     if !force
                                         && let Some(cid) = target
                                         && let Ok(detail) =
@@ -1033,6 +1376,12 @@ fn invalidate_worker_session(shared: &Arc<Mutex<WorkerShared>>) {
     s.post_link_poll_remaining = 0;
     s.next_link_poll_at = None;
     s.custom_avatar_cache = Default::default();
+    s.setup_incomplete = false;
+    s.active_activity_urls.clear();
+    s.chat_away_since_secs = None;
+    s.media_bytes.clear();
+    s.media_in_flight.clear();
+    s.media_failed.clear();
 }
 
 fn report_global_error(
@@ -1129,6 +1478,7 @@ fn handle_bootstrap(
                 s.next_offline_retry_at = None;
                 s.bootstrap_succeeded = true;
                 s.hosted = resp.gateway.hosted;
+                s.setup_incomplete = !resp.initialized;
                 for (kind, date, job_id) in active_jobs {
                     s.briefing_polls
                         .entry(kind)
@@ -1411,8 +1761,10 @@ fn fetch_edition(
                 let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                 s.briefing_polls.remove(&kind);
             }
+            let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_edition(ed);
+                queue_briefing_media_after_apply(s, &shared_ui, kind, false);
                 true
             });
         }
@@ -1556,8 +1908,10 @@ fn poll_active_briefings(
                             snapshot_merged
                         };
                         if let Some(prev) = merged {
+                            let shared_ui = Arc::clone(shared);
                             handle.update_if(move |s, _| {
                                 s.apply_preview(prev);
+                                queue_briefing_media_after_apply(s, &shared_ui, kind, false);
                                 true
                             });
                         }
@@ -1710,8 +2064,10 @@ fn fetch_offline(
 ) {
     match block_on_immediate(client.offline_snapshot(kind)) {
         Ok(resp) => {
+            let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_offline(resp);
+                queue_briefing_media_after_apply(s, &shared_ui, kind, true);
                 true
             });
         }
@@ -1804,16 +2160,28 @@ fn fetch_chat_list(
 ) {
     match block_on_immediate(client.list_chats()) {
         Ok(list) => {
+            let (existing_active, activity_urls, setup_incomplete) = {
+                let s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                (
+                    s.active_chat_id.clone(),
+                    s.active_activity_urls.clone(),
+                    s.setup_incomplete,
+                )
+            };
+            let now = now_epoch_secs();
             let preferred_id = select_chat_id
                 .map(str::to_string)
+                .or(existing_active)
                 .or_else(|| {
-                    shared
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .active_chat_id
-                        .clone()
-                })
-                .or_else(|| list.chats.first().map(|c| c.id.clone()));
+                    list.chats
+                        .iter()
+                        .max_by(|a, b| a.active.total_cmp(&b.active))
+                        .and_then(|top| {
+                            let is_act = is_url_active_in_activity(&activity_urls, &top.id);
+                            should_auto_resume_chat(top, now, is_act, setup_incomplete)
+                                .then(|| top.id.clone())
+                        })
+                });
 
             {
                 let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
@@ -1821,6 +2189,8 @@ fn fetch_chat_list(
             }
             if let Some(cid) = preferred_id.as_ref() {
                 update_active_chat_with_departure(shared, Some(cid.clone()));
+            } else {
+                update_active_chat_with_departure(shared, None);
             }
 
             handle.update_if(move |s, _| {
@@ -1927,6 +2297,7 @@ fn fetch_activity(
                 let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
                 s.activity_poll_failures = 0;
                 s.next_activity_poll_at = None;
+                s.active_activity_urls = resp.activity.iter().map(|a| a.url.clone()).collect();
             }
             let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
@@ -2047,6 +2418,9 @@ fn dispatch_command(
                 let prev_route = s.last_route;
                 s.last_route = Some(route);
                 if prev_route == Some(AppRoute::Chat) && route != AppRoute::Chat {
+                    if s.chat_away_since_secs.is_none() {
+                        s.chat_away_since_secs = Some(now_epoch_secs());
+                    }
                     s.active_chat_id.clone()
                 } else {
                     None
@@ -2056,16 +2430,45 @@ fn dispatch_command(
                 notify_chat_departed(&chat_id);
             }
             if route == AppRoute::Chat {
-                let (already_loaded, active_chat_id) = {
-                    let s = shared.lock().unwrap_or_else(|p| p.into_inner());
-                    (s.loaded_chats, s.active_chat_id.clone())
+                let now = now_epoch_secs();
+                let (already_loaded, active_chat_id, away_since) = {
+                    let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    (s.loaded_chats, s.active_chat_id.clone(), s.chat_away_since_secs.take())
                 };
                 if !already_loaded {
                     fetch_chat_list(client, handle, shared, worker_tx, None);
                 } else if let Some(cid) = active_chat_id {
-                    // Refresh silently without clearing any prefetched detail so unread gets
-                    // marked seen and active turns resume polling.
-                    fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
+                    let reset_slot = Arc::new(AtomicBool::new(false));
+                    let reset_cb = Arc::clone(&reset_slot);
+                    let shared_ui = Arc::clone(shared);
+                    let cid_ui = cid.clone();
+                    handle.update_if(move |s, _| {
+                        let active_in_act = s.is_chat_active_in_activity(&cid_ui);
+                        let setup_incomplete = s.is_setup_incomplete();
+                        if s.chat.should_reset_to_fresh_after_idle(
+                            now,
+                            away_since,
+                            active_in_act,
+                            setup_incomplete,
+                        ) {
+                            s.chat.start_new_chat();
+                            s.chat_away_since_secs = None;
+                            reset_cb.store(true, Ordering::Release);
+                            let mut sh = shared_ui.lock().unwrap_or_else(|p| p.into_inner());
+                            sh.active_chat_id = None;
+                            true
+                        } else {
+                            s.chat_away_since_secs = None;
+                            false
+                        }
+                    });
+                    if reset_slot.load(Ordering::Acquire) {
+                        notify_chat_departed(&cid);
+                    } else {
+                        // Refresh silently without clearing any prefetched detail so unread gets
+                        // marked seen and active turns resume polling.
+                        fetch_chat_detail(client, handle, shared, worker_tx, &cid, None, false);
+                    }
                 } else {
                     fetch_chat_list(client, handle, shared, worker_tx, None);
                 }
@@ -2134,8 +2537,10 @@ fn dispatch_command(
                             );
                         }
                     }
+                    let shared_ui = Arc::clone(shared);
                     handle.update_if(move |s, _| {
                         s.apply_preview(resp);
+                        queue_briefing_media_after_apply(s, &shared_ui, kind, false);
                         true
                     });
                     if finished {
@@ -2664,8 +3069,10 @@ fn start_briefing_tracking(
                     *held = Some(Box::new(prev.clone()));
                 }
             }
+            let shared_ui = Arc::clone(shared);
             handle.update_if(move |s, _| {
                 s.apply_preview(prev);
+                queue_briefing_media_after_apply(s, &shared_ui, kind, false);
                 true
             });
             if finished {
@@ -3525,9 +3932,11 @@ mod tests {
             exited_flag.store(true, Ordering::Release);
         });
 
+        let (media_tx, _media_rx) = mpsc::channel();
         let worker = AndroidWorker {
             tx,
             upload_tx,
+            media_tx,
             shutdown,
             transport: AndroidHttpTransport::with_persist_hook(
                 "http://127.0.0.1:1",
@@ -3552,10 +3961,12 @@ mod tests {
     fn activity_poll_respects_single_in_flight_gate_and_backoff_force_override() {
         let (tx, rx) = mpsc::channel();
         let (upload_tx, _upload_rx) = mpsc::channel();
+        let (media_tx, _media_rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(WorkerShared::default()));
         let worker = AndroidWorker {
             tx,
             upload_tx,
+            media_tx,
             shutdown: Arc::new(AtomicBool::new(false)),
             transport: AndroidHttpTransport::with_persist_hook(
                 "http://127.0.0.1:1",
@@ -3592,5 +4003,136 @@ mod tests {
         assert!(worker.try_request_activity_poll(true));
         assert!(matches!(rx.try_recv(), Ok(WorkerMsg::PollActivity)));
         assert!(worker.is_activity_poll_due());
+    }
+
+    #[test]
+    fn collect_briefing_media_urls_deduplicates_and_prefers_small_src() {
+        let json = serde_json::json!([
+            {
+                "index": 0,
+                "number": 1,
+                "id": "sec-news",
+                "type": "news",
+                "title": "News",
+                "title_base": "News",
+                "layout_hint": "column",
+                "blocks": [
+                    {
+                        "type": "news",
+                        "category": "AI",
+                        "stories": [
+                            {
+                                "headline": "One",
+                                "summary": "Summary",
+                                "image": {
+                                    "src": "/media/full1.webp",
+                                    "small_src": "/media/thumb-v1/a.webp",
+                                    "alt": "a"
+                                }
+                            },
+                            {
+                                "headline": "Dup",
+                                "summary": "Summary",
+                                "image": {
+                                    "src": "/media/full1.webp",
+                                    "small_src": "/media/thumb-v1/a.webp"
+                                }
+                            },
+                            {
+                                "headline": "Remote ignored",
+                                "summary": "Summary",
+                                "image": {
+                                    "src": "https://evil.example/x.png"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]);
+        let sections: Vec<BriefingSection> = serde_json::from_value(json).expect("sections");
+        assert_eq!(
+            collect_briefing_media_urls(&sections),
+            vec!["/media/thumb-v1/a.webp".to_string()]
+        );
+    }
+
+    #[test]
+    fn media_loop_fetches_authenticated_thumbnail_and_drops_stale_session() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        // Minimal valid 1x1 PNG bytes.
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let body = png_bytes.to_vec();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).expect("read");
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            assert!(req.contains("GET /media/thumb-v1/abc.webp "));
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(hdr.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        });
+
+        let transport = AndroidHttpTransport::with_persist_hook(
+            &format!("http://127.0.0.1:{port}"),
+            "UA".to_string(),
+            None,
+            Some("goodmorning_session=test".to_string()),
+            false,
+            Arc::new(|_, _| {}),
+        );
+        let shared = Arc::new(Mutex::new(WorkerShared {
+            session_gen: 7,
+            ..WorkerShared::default()
+        }));
+        let (media_tx, media_rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let app = rune::App::new(crate::build_android_spec());
+        let app_handle = app.handle();
+        let shared_bg = shared.clone();
+        let shutdown_bg = shutdown.clone();
+        let t = std::thread::spawn(move || {
+            run_media_loop(media_rx, transport, app_handle, shared_bg, shutdown_bg);
+        });
+
+        // Stale session task is skipped without hitting the server.
+        media_tx
+            .send(MediaTask::Fetch {
+                session_gen: 6,
+                kind: EditionKind::Gm,
+                offline: false,
+                url: "/media/thumb-v1/stale.webp".to_string(),
+            })
+            .unwrap();
+        // Current session task fetches and caches bytes.
+        media_tx
+            .send(MediaTask::Fetch {
+                session_gen: 7,
+                kind: EditionKind::Gm,
+                offline: false,
+                url: "/media/thumb-v1/abc.webp".to_string(),
+            })
+            .unwrap();
+        media_tx.send(MediaTask::Shutdown).unwrap();
+        t.join().unwrap();
+        server.join().unwrap();
+
+        let sh = shared.lock().unwrap();
+        assert!(sh.media_bytes.contains_key("/media/thumb-v1/abc.webp"));
+        assert!(!sh.media_bytes.contains_key("/media/thumb-v1/stale.webp"));
     }
 }

@@ -177,6 +177,7 @@ struct Inner {
     viewport: f32,
     active: usize,
     overflow: bool,
+    notify_active_rebuild: bool,
     /// Holds the chosen segment active until the reader scrolls away from it.
     jump: Option<Jump>,
     hovered: Option<usize>,
@@ -308,9 +309,9 @@ impl Inner {
         was_open
     }
 
-    fn try_commit_spans(&mut self) {
+    fn try_commit_spans(&mut self) -> bool {
         let Some(content_top) = self.content_top else {
-            return;
+            return false;
         };
         if self.measuring.len() == self.targets.len()
             && self.measuring.iter().all(Option::is_some)
@@ -327,8 +328,9 @@ impl Inner {
                     }
                 })
                 .collect();
-            self.sync_scroll();
+            return self.sync_scroll();
         }
+        false
     }
 }
 
@@ -390,6 +392,12 @@ impl SectionRailState {
     /// does this; call it only when sections change height without a view rebuild.
     pub fn invalidate_measurements(&self) {
         self.0.borrow_mut().needs_measure = true;
+    }
+
+    /// Requests a view rebuild after [`Self::measure`] commits section spans and the active
+    /// section index changes (used by mobile pickers that display the current section title).
+    pub fn set_notify_active_rebuild(&self, enabled: bool) {
+        self.0.borrow_mut().notify_active_rebuild = enabled;
     }
 
     /// Position of the section being read in the rail's item list.
@@ -507,29 +515,37 @@ impl SectionRailState {
         let state = self.clone();
         let expected_content = content.clone();
         tx.read_layout_erased(content, move |_, rect, tx| {
-            tx.live_only();
             let mut s = state.0.borrow_mut();
+            let mut rebuild = false;
             if s.measure_gen == measure_gen && s.content_key == expected_content {
                 s.content_top = rect.map(|[_, y, ..]| y);
-                s.try_commit_spans();
+                let changed = s.try_commit_spans();
+                rebuild = changed && s.notify_active_rebuild;
+            }
+            if !rebuild {
+                tx.live_only();
             }
         });
         for (idx, target) in targets.into_iter().enumerate() {
             let state = self.clone();
             let expected_target = target.clone();
             tx.read_layout_erased(target, move |_, rect, tx| {
-                tx.live_only();
                 let mut s = state.0.borrow_mut();
                 if s.measure_gen != measure_gen
                     || s.targets.get(idx).map(String::as_str) != Some(expected_target.as_str())
                     || idx >= s.measuring.len()
                 {
+                    tx.live_only();
                     return;
                 }
                 // A section that is not mounted never becomes active.
                 let raw = rect.map_or((f32::INFINITY, 0.0), |[_, y, _, h]| (y, h));
                 s.measuring[idx] = Some(raw);
-                s.try_commit_spans();
+                let changed = s.try_commit_spans();
+                let rebuild = changed && s.notify_active_rebuild;
+                if !rebuild {
+                    tx.live_only();
+                }
             });
         }
     }

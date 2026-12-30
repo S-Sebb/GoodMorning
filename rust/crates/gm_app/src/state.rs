@@ -1161,6 +1161,9 @@ pub struct GoodMorningAppState {
     pub desktop_more_open: bool,
     /// Monotonic host timestamp (`ms`) updated by `gm_web::host::poll_app`.
     pub host_now_ms: f64,
+    /// Epoch seconds when the user last left Secretary Chat / Quick Chat (or backgrounded while
+    /// viewing it), used for the 15-minute idle fresh-chat reset.
+    pub chat_away_since_secs: Option<f64>,
     /// Deadline (`ms`) during which an overlay/drawer is smoothly animating closed so browser-native
     /// APNG `<img>` stays suppressed underneath the closing sheet (`~220ms`).
     pub overlay_closing_until_ms: f64,
@@ -1292,6 +1295,7 @@ impl GoodMorningAppState {
             phone_more_open: false,
             desktop_more_open: false,
             host_now_ms: 0.0,
+            chat_away_since_secs: None,
             overlay_closing_until_ms: 0.0,
             maintenance: None,
             auth_required: None,
@@ -1299,6 +1303,49 @@ impl GoodMorningAppState {
             assets: None,
             pending_commands: Vec::new(),
         }
+    }
+
+    /// Returns `true` when `/api/activity` currently lists `chat_id` as working/waiting/queued.
+    pub fn is_chat_active_in_activity(&self, chat_id: &str) -> bool {
+        self.activity.items.iter().any(|item| {
+            item.url.contains(&format!("id={chat_id}"))
+                || item.url.ends_with(&format!("/{chat_id}"))
+        })
+    }
+
+    /// Returns `true` when account setup has not yet completed.
+    pub fn is_setup_incomplete(&self) -> bool {
+        self.bootstrap.as_ref().is_some_and(|b| !b.initialized)
+    }
+
+    /// Records the start of an absence from Secretary Chat / Quick Chat without overwriting an
+    /// earlier departure timestamp.
+    pub fn mark_chat_away(&mut self, now_epoch_secs: f64) {
+        if now_epoch_secs > 0.0 && self.chat_away_since_secs.is_none() {
+            self.chat_away_since_secs = Some(now_epoch_secs);
+        }
+    }
+
+    /// Resets a settled, read active chat to a fresh empty conversation when returning after at
+    /// least `RESUME_INACTIVITY_SECONDS` away. Always clears `chat_away_since_secs`.
+    pub fn maybe_reset_idle_chat_on_enter(&mut self, now_epoch_secs: f64) -> bool {
+        let away = self.chat_away_since_secs.take();
+        let active_in_activity = self
+            .chat
+            .active_chat_id
+            .as_deref()
+            .is_some_and(|cid| self.is_chat_active_in_activity(cid));
+        let setup_incomplete = self.is_setup_incomplete();
+        if self.chat.should_reset_to_fresh_after_idle(
+            now_epoch_secs,
+            away,
+            active_in_activity,
+            setup_incomplete,
+        ) {
+            self.chat.start_new_chat();
+            return true;
+        }
+        false
     }
 
     /// Returns a reference to GoodMorning's embedded [`Translator`].
@@ -2497,6 +2544,7 @@ impl GoodMorningAppState {
         self.session_gen = self.session_gen.wrapping_add(1);
         self.bootstrap = None;
         self.initialize_chat_active = false;
+        self.chat_away_since_secs = None;
         let rm_override = self.prefers_reduced_motion.then_some(true);
 
         let mut morning = BriefingViewState::waiting_room(
@@ -4191,5 +4239,51 @@ mod tests {
             enabled: true,
         });
         assert_eq!(app.patch_notes.release_status.seen, None);
+    }
+
+    #[test]
+    fn chat_away_tracks_first_departure_and_resets_idle_chat_on_enter() {
+        let now = 1_800_000_000.0;
+        let mut app =
+            GoodMorningAppState::new(AppRoute::Chat, Appearance::default(), Locale::En);
+        app.chat.apply_list(gm_core::chat::ChatListResponse {
+            default_mode: "secretary".into(),
+            connected: true,
+            timezone: Some("UTC".into()),
+            theme: EditionKind::Gm,
+            secretary_name: None,
+            avatar: "f1".into(),
+            avatars: Vec::new(),
+            chats: vec![gm_core::chat::ChatSummary {
+                id: "c1".into(),
+                mode: gm_core::chat::ChatMode::Secretary,
+                title: "Days old".into(),
+                title_pending: false,
+                unread: false,
+                created: Some(now - 3.0 * 86_400.0),
+                active: now - 2.0 * 86_400.0,
+            }],
+        });
+        app.chat.select_chat("c1");
+        // Repeated mark_chat_away keeps the earliest departure timestamp.
+        app.mark_chat_away(now - 1000.0);
+        app.mark_chat_away(now - 10.0);
+        assert_eq!(app.chat_away_since_secs, Some(now - 1000.0));
+        // Entering after >= 15 min clears active_chat_id and chat_away_since_secs.
+        assert!(app.maybe_reset_idle_chat_on_enter(now));
+        assert_eq!(app.chat.active_chat_id, None);
+        assert_eq!(app.chat_away_since_secs, None);
+
+        // Activity item matching URL keeps chat active across idle return.
+        app.chat.select_chat("c1");
+        app.activity.items = vec![gm_core::secondary::ActivityItem {
+            mode: "secretary".into(),
+            state: "running".into(),
+            url: "/chat?id=c1".into(),
+        }];
+        app.mark_chat_away(now - 2000.0);
+        assert!(!app.maybe_reset_idle_chat_on_enter(now));
+        assert_eq!(app.chat.active_chat_id.as_deref(), Some("c1"));
+        assert_eq!(app.chat_away_since_secs, None);
     }
 }

@@ -1926,6 +1926,40 @@ def serve_fixture(directory):
     serve_live(BrowserApp(root, now=lambda: current), 0)
 
 
+class ScheduleNoteSafetyTests(unittest.TestCase):
+    def test_schedule_note_rejects_free_claim_and_zero_rain_drops_up_to(self):
+        with self.assertRaises(ValueError):
+            native.section_note(
+                "Both evening meetings are marked canceled, so tonight looks unexpectedly free.",
+                "en",
+                "schedule",
+            )
+        with self.assertRaises(ValueError):
+            native.section_note("今晚彻底空出来了。", "zh-CN", "schedule")
+        with self.assertRaises(ValueError):
+            native.section_note("No meetings tonight, so relax!", "en", "schedule")
+        native.section_note(
+            "The 19:00 pathology invite was replaced — same time, new Teams link.",
+            "en",
+            "schedule",
+        )
+        native.section_note(
+            "Both pathology meetings are canceled — the first mentions a new Teams invite, so keep an eye out for it!",
+            "en",
+            "schedule",
+        )
+        frame = {
+            "past": 0,
+            "snow": False,
+            "hours": [[12.0, 0.0, None] for _ in range(native.FRAME_HOURS)],
+        }
+        title, sub = native.weather_summary(
+            "precipitation", frame, lambda s, **kw: s.format(**kw)
+        )
+        self.assertEqual(title, "Dry")
+        self.assertEqual(sub, "0% chance of rain")
+
+
 if __name__ == "__main__":
     if "--serve-fixture" in sys.argv:
         serve_fixture(sys.argv[-1])

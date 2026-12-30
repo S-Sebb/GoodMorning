@@ -32,6 +32,7 @@ from goodmorning.briefings.briefing_web import (
 )
 from goodmorning.briefings.briefing_web import rows as section_rows
 from goodmorning.calendar import public_holidays
+from goodmorning.calendar.calendar_safety import clean_preparation
 from goodmorning.calendar.calendar_store import endpoints
 from goodmorning.records import celebrations
 from goodmorning.records import letters as letter_records
@@ -642,7 +643,7 @@ def _events_block(rows, briefing_date, kind, rain=None):
                 "end": end,
                 "title": visible_text(title),
                 "place": visible_text(place),
-                "preparation": visible_text(prep),
+                "preparation": visible_text(clean_preparation(prep)),
                 "overlaps": [],
             }
         )
@@ -695,7 +696,7 @@ def _agenda_block(block, briefing_date):
                 "time": visible_text(time_text),
                 "event": visible_text(event),
                 "place": visible_text(place),
-                "preparation": visible_text(prep),
+                "preparation": visible_text(clean_preparation(prep)),
             }
         )
     return {
@@ -967,15 +968,21 @@ def _letter_block(block, briefing_date):
     }
 
 
-def _section_open_count(section, date):
+def _section_open_count(section, date, kind="gm"):
     if section[0] != "tasks":
         return 0
+    cutoff = date
+    if kind == "gn" and date:
+        try:
+            cutoff = (Date.fromisoformat(date) + timedelta(days=1)).isoformat()
+        except ValueError:
+            cutoff = date
     return sum(
         1
         for row in section_rows(section, "actions")
         if row[4] in ("open", "partial")
         and row[3]
-        and row[3] <= date
+        and row[3] <= cutoff
         and not any(
             row[6].startswith(ui.text(note, lang=lang))
             for note in native.HEADS_UP
@@ -1071,7 +1078,7 @@ def serialize_section(section, document, images, date, kind, index):
                 }
             )
 
-    open_cnt = _section_open_count(section, date)
+    open_cnt = _section_open_count(section, date, kind)
     return {
         "index": index,
         "number": index + 1,
@@ -1549,7 +1556,7 @@ def _schedule_event_json(
             "state": state,
             "overlaps": overlaps,
             "place": event.get("location") or event.get("online") or "",
-            "notes": event.get("notes") or "",
+            "notes": clean_preparation(event.get("notes") or ""),
             "source": event.get("source") or "custom",
             "timezone": zone,
         },
@@ -1812,6 +1819,8 @@ def _serialize_letter(letter, number, today, signature):
     upcoming = letter["next"]
     next_items = []
     for day, clock, title in upcoming["events"]:
+        if re.match(r"^\s*(?:cancel(?:l)?ed\s*:|已取消\s*[:：])", title, re.IGNORECASE):
+            continue
         d = Date.fromisoformat(day)
         next_items.append(
             {
@@ -2074,10 +2083,13 @@ def about_me_json(app):
         )
     elif user_name:
         greeting = ui.text(
-            "Hi {user}! Change anything here, or just tell me.", user=user_name
+            "Hi {user}! You can edit these details here, or just tell me what’s changed.",
+            user=user_name,
         )
     else:
-        greeting = ui.text("Hi! Change anything here, or just tell me.")
+        greeting = ui.text(
+            "Hi! You can edit these details here, or just tell me what’s changed."
+        )
 
     # Birthday
     raw_bday = fields.get("birthday", "")

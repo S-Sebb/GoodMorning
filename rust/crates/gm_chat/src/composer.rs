@@ -228,6 +228,8 @@ where
                         "Uploading attachment… Send will unlock once ready.",
                         "附件上传中，上传完成后即可发送。",
                     ))
+                    .w_full()
+                    .min_w(0.0)
                     .font(t.font_caption())
                     .color(t.muted)
                     .wrap(),
@@ -247,6 +249,8 @@ where
                 .px(8.0)
                 .child(
                     text(err.as_str())
+                        .w_full()
+                        .min_w(0.0)
                         .font(t.font_caption())
                         .color(t.danger)
                         .wrap(),

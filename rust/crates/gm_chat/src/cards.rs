@@ -259,6 +259,8 @@ where
                 .radius(if t.is_pixel() { 0.0 } else { 8.0 })
                 .child(
                     text(err.as_str())
+                        .w_full()
+                        .min_w(0.0)
                         .font(t.font_caption())
                         .color(t.danger)
                         .wrap(),
@@ -382,6 +384,9 @@ where
             } else {
                 field_title.clone()
             })
+            .shrink()
+            .min_w(0.0)
+            .max_w_full()
             .font(t.font_body_strong())
             .color(t.ink)
             .wrap(),
@@ -459,6 +464,8 @@ where
                 .radius(if t.is_pixel() { 0.0 } else { 8.0 })
                 .child(
                     text(unsupported_msg)
+                        .w_full()
+                        .min_w(0.0)
                         .font(t.font_caption())
                         .color(t.muted)
                         .wrap(),
@@ -728,6 +735,9 @@ where
             .gap(6.0)
             .child(
                 text(opt.label.as_str())
+                    .shrink()
+                    .min_w(0.0)
+                    .max_w_full()
                     .font(t.font_body_strong())
                     .color(t.ink)
                     .wrap(),
@@ -953,6 +963,8 @@ where
                     .radius(if t.is_pixel() { 0.0 } else { 8.0 })
                     .child(
                         text(label)
+                            .w_full()
+                            .min_w(0.0)
                             .font(if is_mono {
                                 t.font_mono(12.5)
                             } else {
@@ -974,6 +986,8 @@ where
                 .min_w(0.0)
                 .child(
                     text(err.as_str())
+                        .w_full()
+                        .min_w(0.0)
                         .font(t.font_caption())
                         .color(t.danger)
                         .wrap(),

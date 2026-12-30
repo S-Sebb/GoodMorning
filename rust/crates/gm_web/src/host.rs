@@ -554,6 +554,10 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
     state.desktop_more_open = false;
     state.chat.quick_chat_open = false;
     let prev_route = state.route;
+    let now_secs = js_sys::Date::now() / 1000.0;
+    if prev_route == AppRoute::Chat && parsed.route != AppRoute::Chat {
+        state.mark_chat_away(now_secs);
+    }
     if prev_route != parsed.route {
         state.navigate(parsed.route);
         // Drop `Navigate` so popstate never pushes back onto browser history, while running data fetches.
@@ -586,19 +590,30 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
         }
         AppRoute::Chat => {
             with_host(|h| h.chat_selection_gen = h.chat_selection_gen.wrapping_add(1));
+            let now_secs = js_sys::Date::now() / 1000.0;
             if let Some(cid) = parsed.chat_id {
+                state.chat_away_since_secs = None;
                 cancel_chat_polling();
                 state.chat.select_chat(&cid);
                 spawn_fetch_chat_detail(cid, state.chat.history_limit);
             } else if !with_host(|h| h.chats_loaded) {
+                state.maybe_reset_idle_chat_on_enter(now_secs);
                 cancel_chat_polling();
                 spawn_fetch_chats(state.chat.active_chat_id.clone());
             } else {
-                let target = state
-                    .chat
-                    .active_chat_id
-                    .clone()
-                    .or_else(|| state.chat.list.chats.first().map(|c| c.id.clone()));
+                let reset = state.maybe_reset_idle_chat_on_enter(now_secs);
+                let target = if reset {
+                    None
+                } else {
+                    state.chat.active_chat_id.clone().or_else(|| {
+                        state.chat.list.chats.first().and_then(|top| {
+                            let is_act = state.is_chat_active_in_activity(&top.id);
+                            let setup_inc = state.is_setup_incomplete();
+                            gm_chat::should_auto_resume_chat(top, now_secs, is_act, setup_inc)
+                                .then(|| top.id.clone())
+                        })
+                    })
+                };
                 if let Some(cid) = target {
                     if state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
                         state.chat.select_chat(&cid);
@@ -666,6 +681,11 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
     });
 
     state.host_visible = visible;
+    let now_secs = js_sys::Date::now() / 1000.0;
+    if !visible && (state.route == AppRoute::Chat || state.is_quick_chat_open()) {
+        state.mark_chat_away(now_secs);
+        flush_workspace_to_session_storage(state);
+    }
     let reduced = browser::prefers_reduced_motion();
     if state.prefers_reduced_motion != reduced {
         state.set_reduced_motion(reduced);
@@ -673,6 +693,12 @@ pub fn on_visibility_change(state: &mut GoodMorningAppState, visible: bool, _tx:
     state.sync_desk_animation(state.effective_reduced_motion());
 
     if became_visible {
+        if (state.route == AppRoute::Chat || state.is_quick_chat_open())
+            && state.maybe_reset_idle_chat_on_enter(now_secs)
+        {
+            cancel_chat_polling();
+            flush_workspace_to_session_storage(state);
+        }
         // Reset backoff counters and cancel any long backoff timers so returning to a tab retries
         // promptly instead of waiting up to 30 seconds.
         with_host(|h| {
@@ -752,8 +778,19 @@ pub fn poll_app(state: &mut GoodMorningAppState, now: f64, tx: &mut Tx) -> bool 
         h.section_picker_was_open = sp_open;
         (opened, closed_q, closed_s)
     });
-    if opened_qc && !with_host(|h| h.chats_loaded) {
-        spawn_fetch_chats(None);
+    let now_secs = js_sys::Date::now() / 1000.0;
+    if opened_qc {
+        if state.maybe_reset_idle_chat_on_enter(now_secs) {
+            cancel_chat_polling();
+            flush_workspace_to_session_storage(state);
+        }
+        if !with_host(|h| h.chats_loaded) {
+            spawn_fetch_chats(None);
+        }
+    }
+    if closed_qc {
+        state.mark_chat_away(now_secs);
+        flush_workspace_to_session_storage(state);
     }
     if closed_qc || (closed_sp && !state.is_overlay_closing()) {
         state.note_overlay_closed();
@@ -1289,14 +1326,26 @@ fn execute_command_inner(
                     }
                 }
                 AppRoute::Chat => {
+                    let now_secs = js_sys::Date::now() / 1000.0;
                     if !with_host(|h| h.chats_loaded) {
+                        state.maybe_reset_idle_chat_on_enter(now_secs);
                         spawn_fetch_chats(state.chat.active_chat_id.clone());
                     } else {
-                        let target = state
-                            .chat
-                            .active_chat_id
-                            .clone()
-                            .or_else(|| state.chat.list.chats.first().map(|c| c.id.clone()));
+                        let reset = state.maybe_reset_idle_chat_on_enter(now_secs);
+                        let target = if reset {
+                            None
+                        } else {
+                            state.chat.active_chat_id.clone().or_else(|| {
+                                state.chat.list.chats.first().and_then(|top| {
+                                    let is_act = state.is_chat_active_in_activity(&top.id);
+                                    let setup_inc = state.is_setup_incomplete();
+                                    gm_chat::should_auto_resume_chat(
+                                        top, now_secs, is_act, setup_inc,
+                                    )
+                                    .then(|| top.id.clone())
+                                })
+                            })
+                        };
                         if let Some(cid) = target {
                             if state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
                                 state.chat.select_chat(&cid);
@@ -2259,7 +2308,19 @@ fn spawn_fetch_bootstrap(page: Option<String>, load_active_route: bool) {
                         if state.chat.composer.text.is_empty() && !ws.composer_draft.is_empty() {
                             state.chat.composer = rune::TextEdit::new(ws.composer_draft);
                         }
-                        if state.chat.active_chat_id.is_none() && live_loc.chat_id.is_none() {
+                        state.chat_away_since_secs = ws.chat_away_since_secs;
+                        let now_secs = js_sys::Date::now() / 1000.0;
+                        let has_draft = !state.chat.composer.text.trim().is_empty();
+                        let away_expired = ws.chat_away_since_secs.is_some_and(|t| {
+                            t > 0.0
+                                && now_secs >= t
+                                && (now_secs - t)
+                                    >= gm_core::chat::RESUME_INACTIVITY_SECONDS as f64
+                        });
+                        if state.chat.active_chat_id.is_none()
+                            && live_loc.chat_id.is_none()
+                            && (has_draft || !away_expired)
+                        {
                             state.chat.active_chat_id = ws.active_chat_id;
                         }
                     }
@@ -2537,10 +2598,10 @@ fn spawn_prefetch_all_routes(
             })
             && let Ok(list) = client.list_chats().await
         {
-            let first_id = list.chats.first().map(|c| c.id.clone());
             let target_slot: std::sync::Arc<std::sync::Mutex<Option<String>>> =
                 std::sync::Arc::new(std::sync::Mutex::new(None));
             let target_slot_cb = std::sync::Arc::clone(&target_slot);
+            let now_secs = js_sys::Date::now() / 1000.0;
             handle.update_if(move |state, _tx| {
                 let ok = with_host(|h| {
                     if h.session_gen != session_gen || h.chats_loaded || h.chat_list_seq != init_chat_seq
@@ -2554,10 +2615,16 @@ fn spawn_prefetch_all_routes(
                     return false;
                 }
                 state.apply_chat_list(list);
+                let auto_first = state.chat.list.chats.first().and_then(|top| {
+                    let is_act = state.is_chat_active_in_activity(&top.id);
+                    let setup_inc = state.is_setup_incomplete();
+                    gm_chat::should_auto_resume_chat(top, now_secs, is_act, setup_inc)
+                        .then(|| top.id.clone())
+                });
                 *target_slot_cb
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()) =
-                    state.chat.active_chat_id.clone().or(first_id);
+                    state.chat.active_chat_id.clone().or(auto_first);
                 true
             });
             let target_chat_id = target_slot
@@ -3662,6 +3729,7 @@ fn spawn_fetch_offline(kind: EditionKind) {
                             return false;
                         }
                         state.apply_offline(snapshot);
+                        sync_briefing_media_target(state, kind, true);
                         ensure_active_style_fonts(state);
                         tx.instant();
                         true
@@ -3684,6 +3752,7 @@ fn spawn_fetch_offline(kind: EditionKind) {
                         return false;
                     }
                     state.apply_offline(snapshot);
+                    sync_briefing_media_target(state, kind, true);
                     ensure_active_style_fonts(state);
                     browser::record_metric_mark("route_data_ready");
                     tx.instant();
@@ -3822,7 +3891,7 @@ fn spawn_fetch_chats_inner(preferred_chat_id: Option<String>, auto_select: bool)
     spawn_local(async move {
         match client.list_chats().await {
             Ok(list) => {
-                let first_id = list.chats.first().map(|c| c.id.clone());
+                let now_secs = js_sys::Date::now() / 1000.0;
                 handle.update_if(move |state, tx| {
                     let (still_current, selection_unchanged) = with_host(|h| {
                         let ok = h.session_gen == session_gen && h.chat_list_seq == seq;
@@ -3836,10 +3905,43 @@ fn spawn_fetch_chats_inner(preferred_chat_id: Option<String>, auto_select: bool)
                     }
                     state.apply_chat_list(list);
                     if auto_select && selection_unchanged {
-                        let target = preferred_chat_id
-                            .or_else(|| state.chat.active_chat_id.clone())
-                            .or(first_id);
-                        if let Some(cid) = target {
+                        let auto_first = state.chat.list.chats.first().and_then(|top| {
+                            let is_act = state.is_chat_active_in_activity(&top.id);
+                            let setup_inc = state.is_setup_incomplete();
+                            gm_chat::should_auto_resume_chat(top, now_secs, is_act, setup_inc)
+                                .then(|| top.id.clone())
+                        });
+                        let candidate = {
+                            let restored = preferred_chat_id
+                                .or_else(|| state.chat.active_chat_id.clone());
+                            if let Some(cid) = restored {
+                                let has_draft = state.chat.has_unsent_or_active_work();
+                                let keep = has_draft
+                                    || state
+                                        .chat
+                                        .list
+                                        .chats
+                                        .iter()
+                                        .find(|c| c.id == cid)
+                                        .is_none_or(|top| {
+                                            let is_act =
+                                                state.is_chat_active_in_activity(&top.id);
+                                            let setup_inc = state.is_setup_incomplete();
+                                            gm_chat::should_auto_resume_chat(
+                                                top, now_secs, is_act, setup_inc,
+                                            )
+                                        });
+                                if keep {
+                                    Some(cid)
+                                } else {
+                                    state.chat.start_new_chat();
+                                    None
+                                }
+                            } else {
+                                auto_first
+                            }
+                        };
+                        if let Some(cid) = candidate {
                             if state.chat.active_chat_id.as_deref() != Some(cid.as_str()) {
                                 state.chat.select_chat(&cid);
                             }
@@ -5006,12 +5108,18 @@ fn spawn_mark_release_seen(version: String) {
 // ---------------------------------------------------------------------------
 
 fn sync_briefing_media(state: &mut GoodMorningAppState, kind: EditionKind) {
+    sync_briefing_media_target(state, kind, false);
+}
+
+fn sync_briefing_media_target(state: &mut GoodMorningAppState, kind: EditionKind, offline: bool) {
     let Some(reg) = state.assets.as_ref() else {
         return;
     };
-    let target = match kind {
-        EditionKind::Gm => &mut state.morning,
-        EditionKind::Gn => &mut state.evening,
+    let target = match (offline, kind) {
+        (false, EditionKind::Gm) => &mut state.morning,
+        (false, EditionKind::Gn) => &mut state.evening,
+        (true, EditionKind::Gm) => &mut state.offline_morning,
+        (true, EditionKind::Gn) => &mut state.offline_evening,
     };
     // Fetch ONLY the preferred single image URL (`small_src` when present, else `src`) so we
     // never download both a thumbnail and a full-size copy for the same story or cover.
@@ -5120,6 +5228,7 @@ fn flush_workspace_to_session_storage(state: &GoodMorningAppState) {
         composer_draft: state.chat.composer.text.clone(),
         schedule_mode: Some(state.schedule.requested_mode()),
         schedule_offset: state.schedule.schedule.as_ref().map_or(0, |s| s.offset),
+        chat_away_since_secs: state.chat_away_since_secs,
     };
     browser::save_workspace_state(&scope, &ws);
 }

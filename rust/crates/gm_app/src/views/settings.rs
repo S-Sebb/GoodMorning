@@ -909,8 +909,10 @@ fn render_widget_theme_section(
             } else {
                 TextStyle::new(13.5, if selected { 600.0 } else { 500.0 }).family(FAMILY_SANS)
             };
-            let mut chip_content = row().items_center().gap(6.0).child(
+            let mut chip_content = row().min_w(0.0).items_center().gap(6.0).child(
                 text(lbl)
+                    .shrink()
+                    .min_w(0.0)
                     .font(chip_font)
                     .color(if selected {
                         theme.accent_badge_ink
@@ -1043,12 +1045,25 @@ fn render_notifications_tab(
             ),
             (
                 "waiting",
-                tr_or(locale, "Secretary needs answer", "秘书等我的回答"),
+                {
+                    let sec_name = state
+                        .bootstrap
+                        .as_ref()
+                        .and_then(|b| b.secretary.name.as_deref())
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty());
+                    match (sec_name, locale) {
+                        (Some(n), Locale::En) => format!("{n} has a question"),
+                        (Some(n), Locale::ZhCn) => format!("{n} 有个问题等你回复"),
+                        (None, Locale::En) => "Your secretary needs an answer".to_string(),
+                        (None, Locale::ZhCn) => "秘书等我的回答".to_string(),
+                    }
+                },
                 prefs.waiting,
             ),
             (
                 "chat",
-                tr_or(locale, "Chat reply finished", "对话回复写好了"),
+                tr_or(locale, "A chat reply is ready", "对话回复写好了"),
                 prefs.chat,
             ),
             (
@@ -1246,8 +1261,8 @@ fn render_notifications_tab(
 
         let reminder_note = text(tr_or(
             locale,
-            "Sent only if not prepared yet.",
-            "仅在尚未生成简报时提醒。",
+            "I'll only nudge you if your briefing isn't ready.",
+            "只有简报还没准备好时我才会提醒你。",
         ))
         .font(theme.font_caption())
         .color(theme.muted)
@@ -1303,17 +1318,26 @@ fn render_notifications_tab(
             .child(lead_section)
             .child(reminders_group);
     } else if state.is_hosted() {
-        content = content.child(
-            text(tr_or(
+        let hint = if state.settings.push_enabled {
+            tr_or(
                 locale,
-                "Turn on notifications above (or link this phone in Phones) to choose what you hear about.",
-                "在上方开启通知（或在“手机”页关联此手机）后，即可自定义提醒项与时间。",
-            ))
-            .w_full()
-            .min_w(0.0)
-            .font(theme.font_caption())
-            .color(theme.muted)
-            .wrap(),
+                "Notifications are on! Link this device in Phones or enable browser permission to pick what you hear about.",
+                "通知已开启！在“手机”页关联此设备或允许浏览器通知后，即可选择提醒项与时间。",
+            )
+        } else {
+            tr_or(
+                locale,
+                "Turn on notifications above (or link this device in Phones) to choose what you hear about.",
+                "在上方开启通知（或在“手机”页关联此设备）后，即可自定义提醒项与时间。",
+            )
+        };
+        content = content.child(
+            text(hint)
+                .w_full()
+                .min_w(0.0)
+                .font(theme.font_caption())
+                .color(theme.muted)
+                .wrap(),
         );
     }
 
@@ -2118,17 +2142,17 @@ fn render_avatar_section(
         (
             AvatarUploadVariant::Day,
             "settings-avatar-upload-day",
-            tr_or(locale, "Day scene", "白天场景"),
+            tr_or(locale, "↑ Day scene", "↑ 白天场景"),
         ),
         (
             AvatarUploadVariant::Night,
             "settings-avatar-upload-night",
-            tr_or(locale, "Night scene", "夜晚场景"),
+            tr_or(locale, "↑ Night scene", "↑ 夜晚场景"),
         ),
         (
             AvatarUploadVariant::Profile,
             "settings-avatar-upload-profile",
-            tr_or(locale, "Profile", "头像"),
+            tr_or(locale, "↑ Profile picture", "↑ 个人头像"),
         ),
     ];
     let mut upload_btns = Vec::with_capacity(3);
