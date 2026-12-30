@@ -226,7 +226,7 @@ TEXT = {
         "finish": (
             'Submit {"greeting":"…","opening":"…","notes":{}}: plain text built only from the published sections (including any code-published sections in `published_sections`). '
             "Divide the three slots so they complement each other with NO repetition across them: "
-            "(1) greeting is the page's crisp, human 1-line headline (target ~35–42 chars, max 60, one crisp idea per headline so phones stay on 2–3 lines) naming the single most important thing for tomorrow in order: "
+            "(1) greeting is the page's crisp, human 1-line headline (target ~35–42 chars, at most 60 characters, one crisp idea per headline so phones stay on 2–3 lines) naming the single most important thing for tomorrow in order: "
             "a clash between tomorrow's appointments, tomorrow's earliest timed appointment or deadline, notable weather/air (warning, rain/snow, extreme cold/heat, unhealthy air), "
             "then today's wins or an evening highlight (new episode, game deal, market move). "
             "NEVER smash two unrelated subjects together or invent awkward shorthand for dates/projects. Keep evening headlines compact with a clear 'tomorrow' marker. "
@@ -273,7 +273,7 @@ TEXT = {
         "finish_gm": (
             'Submit {"greeting":"…","opening":"…","notes":{}}: plain text built only from the published sections (including any code-published sections in `published_sections`). '
             "Divide the three slots so they complement each other with NO repetition across them: "
-            "(1) greeting is the page's crisp, human 1-line headline (target ~35–42 chars, max 60, ONE crisp idea per headline) naming today's single most important thing in order: "
+            "(1) greeting is the page's crisp, human 1-line headline (target ~35–42 chars, at most 60 characters, ONE crisp idea per headline) naming today's single most important thing in order: "
             "a deadline due today or earliest timed appointment, notable weather/air (warning, rain/snow, extreme cold/heat, unhealthy air), "
             "then key open tasks or highlights. "
             "NEVER smash two unrelated subjects together or invent awkward shorthand; when air quality is unhealthy, keep the headline focused on the air-quality warning alone. "
