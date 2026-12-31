@@ -563,7 +563,6 @@ class CalendarStore:
         start: datetime,
         end: datetime,
         source: str = "auto",
-        no_custom: bool = False,
         limit: int = 100,
         offset: int = 0,
         details: bool = False,
@@ -572,12 +571,12 @@ class CalendarStore:
         if owned:
             self.con.execute("BEGIN")
         try:
-            return self._query(start, end, source, no_custom, limit, offset, details)
+            return self._query(start, end, source, limit, offset, details)
         finally:
             if owned:
                 self.con.rollback()
 
-    def _query(self, start, end, source, no_custom, limit, offset, details):
+    def _query(self, start, end, source, limit, offset, details):
         tz = start.tzinfo or datetime.now().astimezone().tzinfo
         try:
             start_local = start.astimezone(tz)
@@ -611,8 +610,6 @@ class CalendarStore:
         if source != "auto":
             clauses.append("source=?")
             params.append(source)
-        if no_custom:
-            clauses.append("source!='custom'")
         series_clauses = [
             "starts IS NOT NULL",
             "json_type(approved_json,'$.repeat')='object'",
@@ -621,8 +618,6 @@ class CalendarStore:
         if source != "auto":
             series_clauses.append("source=?")
             series_params.append(source)
-        if no_custom:
-            series_clauses.append("source!='custom'")
         series = self.con.execute(
             "SELECT id,source,revision,review,approved_json FROM events WHERE "
             + " AND ".join(series_clauses),

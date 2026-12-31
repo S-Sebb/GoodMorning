@@ -25,7 +25,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 from benchmarks import trial_engine
 from benchmarks.trial_engine import TrialBridge
 from goodmorning.calendar.calendar_store import CalendarStore
-from goodmorning.records.custom_store import CustomStore
 from goodmorning.records.inbox_store import InboxStore, initialize
 from goodmorning.records.task_store import TaskStore, planned_on
 from goodmorning.web import language, models
@@ -191,9 +190,11 @@ def scenarios(today):
 
     def nudge_habit(runtime, setup):
         rows, _ = tasks(runtime)
-        row = only([r for r in rows if r["status"] != "cancelled"])
+        row = only(
+            [r for r in rows if r["status"] != "cancelled" and r["id"] != setup["rule"]]
+        )
         assert row["category"] == "nudge", row
-        assert (row.get("when") or {}).get("custom_rule_id") == setup["rule"], row.get(
+        assert (row.get("when") or {}).get("planned_task_id") == setup["rule"], row.get(
             "when"
         )
 
@@ -425,18 +426,17 @@ def scenarios(today):
         assert not row.get("time_of_day"), "no time was said, so none is saved"
 
     def habits(runtime):
-        store = CustomStore(runtime)
-        try:
-            return list(store.all())
-        finally:
-            store.close()
+        return [
+            r
+            for r in tasks(runtime)[0]
+            if r["status"] != "cancelled" and r.get("repeat")
+        ]
 
     def timed_stretch(runtime, setup):
         rows = [r for r in tasks(runtime)[0] if r["status"] != "cancelled"]
-        saved = rows + (habits(runtime) if (runtime / "custom.sqlite").exists() else [])
-        row = only(saved)
+        row = only(rows)
         assert row.get("time_of_day") == "08:00", row
-        assert row.get("repeat") or row.get("policy"), "a daily stretch repeats"
+        assert row.get("repeat"), "a daily stretch repeats"
         assert not (row.get("when") or {}).get("morning_before"), row
         assert not calendar_events(runtime), "stretching alone is not an appointment"
         assert no_alert(
@@ -457,10 +457,12 @@ def scenarios(today):
         assert rule["id"] == setup["rule"] and rule.get("time_of_day") == "evening", (
             rule
         )
-        assert rule["policy"]["interval_days"] == 1, rule["policy"]
-        assert not [r for r in tasks(runtime)[0] if r["status"] != "cancelled"], (
-            "moving a habit adds no to-do"
-        )
+        assert rule["repeat"]["interval_days"] == 1, rule["repeat"]
+        assert not [
+            r
+            for r in tasks(runtime)[0]
+            if r["status"] != "cancelled" and r["id"] != setup["rule"]
+        ], "moving a habit adds no to-do"
 
     def said(setup, *words):
         text = " ".join(" ".join(turn["assistant"]) for turn in setup["turns"]).lower()
@@ -489,19 +491,23 @@ def scenarios(today):
         )
 
     def with_habit(runtime):
-        store = CustomStore(runtime, write=True)
+        inbox = InboxStore(runtime, write=True)
         try:
-            rule = store.add(
+            receipt = inbox.mutate(
+                "add",
                 {
-                    "title": "Strength training",
-                    "timezone": ZONE,
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 2,
-                        "start": today.isoformat(),
-                        "anchor": "fixed",
-                        "miss_policy": "chase",
-                        "nightly": "due_only",
+                    "kind": "todo",
+                    "raw": "Strength training",
+                    "task": {
+                        "title": "Strength training",
+                        "timezone": ZONE,
+                        "repeat": {
+                            "interval_days": 2,
+                            "start": today.isoformat(),
+                            "anchor": "fixed",
+                            "miss_policy": "chase",
+                            "nightly": "due_only",
+                        },
                     },
                 },
                 "trial-setup",
@@ -509,8 +515,8 @@ def scenarios(today):
                 datetime.now(UTC).isoformat(),
             )
         finally:
-            store.close()
-        return {"rule": rule["id"]}
+            inbox.close()
+        return {"rule": receipt["task_id"]}
 
     def with_meetings(runtime):
         calendar = CalendarStore(str(runtime / "calendar.sqlite"))
@@ -651,20 +657,24 @@ def scenarios(today):
         ), "schedule label changed"
 
     def with_walk(runtime):
-        store = CustomStore(runtime, write=True)
+        inbox = InboxStore(runtime, write=True)
         try:
-            rule = store.add(
+            receipt = inbox.mutate(
+                "add",
                 {
-                    "title": "Go for a walk",
-                    "timezone": ZONE,
-                    "time_of_day": "morning",
-                    "policy": {
-                        "base": "interval_days",
-                        "interval_days": 1,
-                        "start": today.isoformat(),
-                        "anchor": "fixed",
-                        "miss_policy": "fixed",
-                        "nightly": "due_only",
+                    "kind": "todo",
+                    "raw": "Go for a walk",
+                    "task": {
+                        "title": "Go for a walk",
+                        "timezone": ZONE,
+                        "time_of_day": "morning",
+                        "repeat": {
+                            "interval_days": 1,
+                            "start": today.isoformat(),
+                            "anchor": "fixed",
+                            "miss_policy": "fixed",
+                            "nightly": "due_only",
+                        },
                     },
                 },
                 "trial-setup",
@@ -672,8 +682,8 @@ def scenarios(today):
                 datetime.now(UTC).isoformat(),
             )
         finally:
-            store.close()
-        return {"rule": rule["id"]}
+            inbox.close()
+        return {"rule": receipt["task_id"]}
 
     def with_first_step(runtime):
         inbox = InboxStore(runtime, write=True)

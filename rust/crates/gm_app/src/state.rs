@@ -590,10 +590,6 @@ impl ActivityDrawerState {
         }
         changed
     }
-
-    pub fn apply_error(&mut self, error: impl Into<String>) {
-        self.apply_activity_error(error);
-    }
 }
 
 /// Location search & picker modal state (`/api/location/search`, `/api/location`).
@@ -1348,11 +1344,6 @@ impl GoodMorningAppState {
         false
     }
 
-    /// Returns a reference to GoodMorning's embedded [`Translator`].
-    pub fn translator(&self) -> &'static Translator {
-        Translator::embedded()
-    }
-
     /// Returns the active UI [`UiLocale`] (`Locale::En` / `Locale::Zh`).
     pub const fn ui_locale(&self) -> UiLocale {
         to_ui_locale(self.locale)
@@ -1530,11 +1521,6 @@ impl GoodMorningAppState {
     /// Pushes a typed [`AppCommand`] onto the outbound host queue.
     pub fn push_command(&mut self, cmd: AppCommand) {
         self.pending_commands.push(cmd);
-    }
-
-    /// Returns a slice of pending commands without draining them (useful for read-only inspection).
-    pub fn peek_commands(&self) -> &[AppCommand] {
-        &self.pending_commands
     }
 
     /// Maps a single [`ScheduleAction`] to its ONE authoritative [`AppCommand`] (never emitting
@@ -3321,11 +3307,6 @@ impl GoodMorningAppState {
         self.session_gen
     }
 
-    /// Returns `true` when `expected_gen` still matches the active session generation.
-    pub fn is_session_current(&self, expected_gen: u64) -> bool {
-        self.session_gen == expected_gen
-    }
-
     /// Returns `true` when an unauthenticated HTTP 401 lock is active.
     pub fn is_unauthorized(&self) -> bool {
         self.auth_required == Some(AuthPromptKind::Unauthorized)
@@ -3501,14 +3482,6 @@ impl GoodMorningAppState {
         self.set_clock_is_night(theme_is_night);
     }
 
-    /// Applies a confirmed schedule tick response.
-    pub fn apply_schedule_tick_confirmed(&mut self, resp: &ScheduleTickResponse) {
-        if self.is_unauthorized() {
-            return;
-        }
-        self.schedule.apply_tick_confirmed(resp);
-    }
-
     /// Applies a confirmed schedule tick response correlated to `retry_key`.
     pub fn apply_schedule_tick_confirmed_for_key(
         &mut self,
@@ -3521,14 +3494,6 @@ impl GoodMorningAppState {
         self.schedule.apply_tick_confirmed_for_key(retry_key, resp);
     }
 
-    /// Applies a schedule tick HTTP 409 conflict rollback.
-    pub fn apply_schedule_tick_conflict(&mut self, date: &str, id: &str) {
-        if self.is_unauthorized() {
-            return;
-        }
-        self.schedule.apply_tick_conflict(date, id);
-    }
-
     /// Applies a schedule tick HTTP 409 conflict rollback correlated to `retry_key`.
     pub fn apply_schedule_tick_conflict_for_key(&mut self, retry_key: &str, date: &str, id: &str) {
         if self.is_unauthorized() {
@@ -3536,14 +3501,6 @@ impl GoodMorningAppState {
         }
         self.schedule
             .apply_tick_conflict_for_key(retry_key, date, id);
-    }
-
-    /// Applies a schedule tick failure rollback.
-    pub fn apply_schedule_tick_failed(&mut self, date: &str, id: &str, message: Option<String>) {
-        if self.is_unauthorized() {
-            return;
-        }
-        self.schedule.apply_tick_failed(date, id, message);
     }
 
     /// Applies a schedule tick failure rollback correlated to `retry_key`.

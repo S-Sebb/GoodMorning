@@ -10,12 +10,11 @@
 //! - All 17 `desk-*.svg` kawaii icons (`DeskIcon`),
 //! - All 13 `gen-*.png` kawaii pixel-art icons (`GenIcon`, sampled with `ImageFilter::Nearest`),
 //! - All 5 `todo-*.svg` task type icons (`TodoIcon`),
-//! - All 13 atmospheric scenery SVGs & WebPs (`SceneArt`),
+//! - All 10 atmospheric scenery SVGs & WebPs (`SceneArt`),
 //! - Explicit `ImageFilter::Nearest` (pixel art, portraits & icons) vs `ImageFilter::Linear`
 //!   (smooth cloud backdrops & user photographic avatars).
 
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use rune::{
@@ -24,12 +23,6 @@ use rune::{
 };
 
 use crate::theme::FONT_FAMILIES;
-
-/// Unicode ranges triggering on-demand `fusion-pixel-zh.woff2` loading on `wasm32`
-/// (CJK symbols, ideographs, and fullwidth punctuation only, leaving Latin curly quotes/dashes
-/// to proportional sans/serif fonts).
-pub const CJK_FONT_RANGES: &[RangeInclusive<u32>] =
-    &[0x3000..=0x303F, 0x4E00..=0x9FFF, 0xFF00..=0xFFEF];
 
 /// Relative web asset paths for GoodMorning's WOFF2 fonts (under `/fonts/`).
 pub mod font_paths {
@@ -149,14 +142,9 @@ pub mod bundled {
     pub const SVG_TODO_ROUTINE: &[u8] =
         include_bytes!("../../../../assets/web/icons/todo-routine.svg");
 
-    // All 13 atmospheric scenery SVGs & WebPs
-    pub const SVG_MORNING_SKY: &[u8] = include_bytes!("../../../../assets/web/morning-sky.svg");
-    pub const SVG_MORNING_SKY_BRIEFING: &[u8] =
-        include_bytes!("../../../../assets/web/morning-sky-briefing.svg");
+    // All 10 atmospheric scenery SVGs & WebPs
     pub const WEBP_MORNING_CLOUDS: &[u8] =
         include_bytes!("../../../../assets/web/morning-clouds.webp");
-    pub const WEBP_MORNING_CLOUDS_CONT: &[u8] =
-        include_bytes!("../../../../assets/web/morning-clouds-continuation.webp");
     pub const SVG_FIRST_LIGHT: &[u8] = include_bytes!("../../../../assets/web/first-light.svg");
     pub const SVG_STARRY_SKY: &[u8] = include_bytes!("../../../../assets/web/starry-sky.svg");
     pub const SVG_CITY_LIGHTS: &[u8] = include_bytes!("../../../../assets/web/city-lights.svg");
@@ -559,13 +547,10 @@ impl TodoIcon {
     }
 }
 
-/// All 13 atmospheric scene & backdrop assets (WebP + SVG) across GoodMorning's 12 color schemes.
+/// All 10 atmospheric scene & backdrop assets (WebP + SVG) across GoodMorning's 12 color schemes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SceneArt {
-    MorningSkySvg,
-    MorningSkyBriefingSvg,
     MorningCloudsWebp,
-    MorningCloudsContinuationWebp,
     FirstLightSvg,
     StarrySkySvg,
     CityLightsSvg,
@@ -578,11 +563,8 @@ pub enum SceneArt {
 }
 
 impl SceneArt {
-    pub const ALL: [Self; 13] = [
-        Self::MorningSkySvg,
-        Self::MorningSkyBriefingSvg,
+    pub const ALL: [Self; 10] = [
         Self::MorningCloudsWebp,
-        Self::MorningCloudsContinuationWebp,
         Self::FirstLightSvg,
         Self::StarrySkySvg,
         Self::CityLightsSvg,
@@ -596,10 +578,7 @@ impl SceneArt {
 
     pub const fn path(self) -> &'static str {
         match self {
-            Self::MorningSkySvg => "morning-sky.svg",
-            Self::MorningSkyBriefingSvg => "morning-sky-briefing.svg",
             Self::MorningCloudsWebp => "morning-clouds.webp",
-            Self::MorningCloudsContinuationWebp => "morning-clouds-continuation.webp",
             Self::FirstLightSvg => "first-light.svg",
             Self::StarrySkySvg => "starry-sky.svg",
             Self::CityLightsSvg => "city-lights.svg",
@@ -610,19 +589,6 @@ impl SceneArt {
             Self::PicnicDaySvg => "picnic-day.svg",
             Self::PicnicNightSvg => "picnic-night.svg",
         }
-    }
-
-    /// Whether this scene artwork is pixel art that should use `ImageFilter::Nearest`.
-    pub const fn is_pixel_art(self) -> bool {
-        matches!(
-            self,
-            Self::GrassBlockDaySvg
-                | Self::GrassBlockNightSvg
-                | Self::GrassBlockStoneDaySvg
-                | Self::GrassBlockStoneNightSvg
-                | Self::PicnicDaySvg
-                | Self::PicnicNightSvg
-        )
     }
 }
 
@@ -725,11 +691,8 @@ pub struct AssetRegistry {
     todo_project: LazyAssetSlot,
     todo_routine: LazyAssetSlot,
 
-    // All 13 scenery assets
-    scene_morning_sky: LazyAssetSlot,
-    scene_morning_sky_briefing: LazyAssetSlot,
+    // All 10 scenery assets
     morning_clouds: LazyAssetSlot,
-    morning_clouds_continuation: LazyAssetSlot,
     scene_first_light: LazyAssetSlot,
     scene_starry: LazyAssetSlot,
     scene_city_lights: LazyAssetSlot,
@@ -816,11 +779,8 @@ pub struct AssetRegistry {
     todo_project: LazyAssetSlot,
     todo_routine: LazyAssetSlot,
 
-    // All 13 scenery assets
-    scene_morning_sky: LazyAssetSlot,
-    scene_morning_sky_briefing: LazyAssetSlot,
+    // All 10 scenery assets
     morning_clouds: LazyAssetSlot,
-    morning_clouds_continuation: LazyAssetSlot,
     scene_first_light: LazyAssetSlot,
     scene_starry: LazyAssetSlot,
     scene_city_lights: LazyAssetSlot,
@@ -901,10 +861,7 @@ pub struct AssetRegistry {
     todo_project: LazyAssetSlot,
     todo_routine: LazyAssetSlot,
 
-    scene_morning_sky: LazyAssetSlot,
-    scene_morning_sky_briefing: LazyAssetSlot,
     morning_clouds: LazyAssetSlot,
-    morning_clouds_continuation: LazyAssetSlot,
     scene_first_light: LazyAssetSlot,
     scene_starry: LazyAssetSlot,
     scene_city_lights: LazyAssetSlot,
@@ -977,10 +934,7 @@ impl AssetRegistry {
                 todo_prep: LazyAssetSlot::new(),
                 todo_project: LazyAssetSlot::new(),
                 todo_routine: LazyAssetSlot::new(),
-                scene_morning_sky: LazyAssetSlot::new(),
-                scene_morning_sky_briefing: LazyAssetSlot::new(),
                 morning_clouds: LazyAssetSlot::new(),
-                morning_clouds_continuation: LazyAssetSlot::new(),
                 scene_first_light: LazyAssetSlot::new(),
                 scene_starry: LazyAssetSlot::new(),
                 scene_city_lights: LazyAssetSlot::new(),
@@ -1055,10 +1009,7 @@ impl AssetRegistry {
                 todo_prep: LazyAssetSlot::new(),
                 todo_project: LazyAssetSlot::new(),
                 todo_routine: LazyAssetSlot::new(),
-                scene_morning_sky: LazyAssetSlot::new(),
-                scene_morning_sky_briefing: LazyAssetSlot::new(),
                 morning_clouds: LazyAssetSlot::new(),
-                morning_clouds_continuation: LazyAssetSlot::new(),
                 scene_first_light: LazyAssetSlot::new(),
                 scene_starry: LazyAssetSlot::new(),
                 scene_city_lights: LazyAssetSlot::new(),
@@ -1133,10 +1084,7 @@ impl AssetRegistry {
                 todo_prep: LazyAssetSlot::new(),
                 todo_project: LazyAssetSlot::new(),
                 todo_routine: LazyAssetSlot::new(),
-                scene_morning_sky: LazyAssetSlot::new(),
-                scene_morning_sky_briefing: LazyAssetSlot::new(),
                 morning_clouds: LazyAssetSlot::new(),
-                morning_clouds_continuation: LazyAssetSlot::new(),
                 scene_first_light: LazyAssetSlot::new(),
                 scene_starry: LazyAssetSlot::new(),
                 scene_city_lights: LazyAssetSlot::new(),
@@ -1148,11 +1096,6 @@ impl AssetRegistry {
                 scene_picnic_night: LazyAssetSlot::new(),
             }
         }
-    }
-
-    /// Loads an arbitrary user avatar (PNG/WebP/etc.) from memory; render via [`smooth_image_el`].
-    pub fn load_avatar_bytes(&self, bytes: impl Into<Arc<[u8]>>) -> Image {
-        self.cache.load(bytes.into())
     }
 
     /// Returns the active Day or Night desk APNG image, decoding lazily on native and under
@@ -1312,10 +1255,7 @@ impl AssetRegistry {
     #[cfg(feature = "embedded-assets")]
     fn scene_slot(&self, art: SceneArt) -> &LazyAssetSlot {
         match art {
-            SceneArt::MorningSkySvg => &self.scene_morning_sky,
-            SceneArt::MorningSkyBriefingSvg => &self.scene_morning_sky_briefing,
             SceneArt::MorningCloudsWebp => &self.morning_clouds,
-            SceneArt::MorningCloudsContinuationWebp => &self.morning_clouds_continuation,
             SceneArt::FirstLightSvg => &self.scene_first_light,
             SceneArt::StarrySkySvg => &self.scene_starry,
             SceneArt::CityLightsSvg => &self.scene_city_lights,
@@ -1521,21 +1461,13 @@ impl AssetRegistry {
         }
     }
 
-    /// Returns any of the 13 atmospheric scenery SVGs & WebPs.
+    /// Returns any of the 10 atmospheric scenery SVGs & WebPs.
     pub fn scene_art(&self, art: SceneArt) -> &Image {
         #[cfg(feature = "embedded-assets")]
         {
             let slot = self.scene_slot(art);
             slot.get_or_init(|| match art {
-                SceneArt::MorningSkySvg => self.cache.svg(bundled::SVG_MORNING_SKY, 640.0, 2.0),
-                SceneArt::MorningSkyBriefingSvg => {
-                    self.cache
-                        .svg(bundled::SVG_MORNING_SKY_BRIEFING, 640.0, 2.0)
-                }
                 SceneArt::MorningCloudsWebp => self.cache.load(bundled::WEBP_MORNING_CLOUDS),
-                SceneArt::MorningCloudsContinuationWebp => {
-                    self.cache.load(bundled::WEBP_MORNING_CLOUDS_CONT)
-                }
                 SceneArt::FirstLightSvg => self.cache.svg(bundled::SVG_FIRST_LIGHT, 800.0, 2.0),
                 SceneArt::StarrySkySvg => self.cache.svg(bundled::SVG_STARRY_SKY, 640.0, 2.0),
                 SceneArt::CityLightsSvg => self.cache.svg(bundled::SVG_CITY_LIGHTS, 640.0, 2.0),
@@ -1560,12 +1492,7 @@ impl AssetRegistry {
         #[cfg(not(feature = "embedded-assets"))]
         {
             let (slot, size_pt) = match art {
-                SceneArt::MorningSkySvg => (&self.scene_morning_sky, 640.0),
-                SceneArt::MorningSkyBriefingSvg => (&self.scene_morning_sky_briefing, 640.0),
                 SceneArt::MorningCloudsWebp => (&self.morning_clouds, 480.0),
-                SceneArt::MorningCloudsContinuationWebp => {
-                    (&self.morning_clouds_continuation, 480.0)
-                }
                 SceneArt::FirstLightSvg => (&self.scene_first_light, 800.0),
                 SceneArt::StarrySkySvg => (&self.scene_starry, 640.0),
                 SceneArt::CityLightsSvg => (&self.scene_city_lights, 640.0),
@@ -1706,7 +1633,7 @@ mod tests {
             assert!(w > 0 && h > 0, "SecretaryAvatar::{avatar:?} decoded empty");
         }
 
-        assert_eq!(SceneArt::ALL.len(), 13);
+        assert_eq!(SceneArt::ALL.len(), 10);
         for art in SceneArt::ALL {
             let [w, h] = reg
                 .scene_art(art)

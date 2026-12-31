@@ -32,7 +32,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.function.Function;
 
 import dev.rune.RuneActivity;
 import dev.rune.RuneView;
@@ -613,43 +612,6 @@ public class WebActivity extends RuneActivity {
         if (unique.isEmpty()) return Collections.emptyList();
         List<T> result = new ArrayList<>(unique);
         return multiple || result.size() == 1 ? result : result.subList(0, 1);
-    }
-
-    /**
-     * Normalizes acceptTypes into MIME types for Intent.setType / EXTRA_MIME_TYPES.
-     * Returns an empty array when unrestricted (wildcard) or when any token cannot be mapped safely.
-     */
-    static String[] normalizeAcceptTypes(String[] acceptTypes, Function<String, String> extensionToMime) {
-        if (acceptTypes == null || acceptTypes.length == 0) return new String[0];
-        Set<String> mimes = new LinkedHashSet<>();
-        for (String raw : acceptTypes) {
-            if (raw == null) continue;
-            for (String part : raw.split(",")) {
-                String token = part.trim().toLowerCase(Locale.ROOT);
-                if (token.isEmpty()) continue;
-                if ("*/*".equals(token)) return new String[0];
-                if (token.startsWith(".")) {
-                    String mapped = token.length() > 1 && extensionToMime != null
-                            ? extensionToMime.apply(token.substring(1)) : null;
-                    if (mapped == null || mapped.isEmpty() || "*/*".equals(mapped)) return new String[0];
-                    token = mapped.toLowerCase(Locale.ROOT);
-                }
-                if (!token.matches("[a-z0-9.+-]+/(?:\\*|[a-z0-9.+-]+)")) return new String[0];
-                mimes.add(token);
-            }
-        }
-        return mimes.toArray(new String[0]);
-    }
-
-    /** Chooses the primary Intent MIME type: single type, shared major wildcard (e.g. image), or wildcard. */
-    static String primaryMimeType(String[] mimes) {
-        if (mimes == null || mimes.length == 0) return "*/*";
-        if (mimes.length == 1) return mimes[0];
-        String major = mimes[0].substring(0, mimes[0].indexOf('/'));
-        for (int i = 1; i < mimes.length; i++) {
-            if (!mimes[i].startsWith(major + "/")) return "*/*";
-        }
-        return major + "/*";
     }
 
     /** The conversation a /chat?id= address shows, or null. */

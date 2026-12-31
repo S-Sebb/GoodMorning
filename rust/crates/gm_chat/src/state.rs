@@ -101,10 +101,6 @@ impl ChatTurnStatus {
         }
     }
 
-    pub const fn is_running(&self) -> bool {
-        matches!(self, Self::Running { .. })
-    }
-
     pub const fn is_queued(&self) -> bool {
         matches!(self, Self::Queued { .. })
     }
@@ -1250,11 +1246,6 @@ impl ChatViewState {
         }
     }
 
-    /// Alias kept for callers ingesting a send receipt directly.
-    pub fn apply_send_receipt(&mut self, receipt: &ChatRefResponse) {
-        self.on_send_succeeded(receipt);
-    }
-
     /// Handles a failed send request for the active in-flight origin: re-enables composer,
     /// preserves the user's draft text and attachments intact, and displays the error message
     /// only if still viewing the originating chat.
@@ -1279,14 +1270,6 @@ impl ChatViewState {
         if self.active_chat_id == origin_key {
             self.sending = false;
             self.error_banner = Some(err.into());
-        }
-    }
-
-    /// Clears any active queued override (for example, when `GET /api/queue` confirms dequeue).
-    pub fn clear_queued(&mut self) {
-        self.active_queued = None;
-        if self.turn_status.is_queued() {
-            self.turn_status = ChatTurnStatus::Running { label: None };
         }
     }
 
@@ -1740,12 +1723,6 @@ impl ChatViewState {
                 }
             }
         }
-    }
-
-    /// Registers a variant-specific secretary desk image (for `f1`/`f2`/`m1`/`m2` Day/Night).
-    pub fn register_avatar_variant_image(&mut self, avatar_id: &str, is_night: bool, img: Image) {
-        let variant = desk_variant_from_avatar_id(avatar_id);
-        self.avatar_variant_images.insert((variant, is_night), img);
     }
 
     /// Helper to attach an optional thumbnail preview image for a transcript [`ChatAttachment`].

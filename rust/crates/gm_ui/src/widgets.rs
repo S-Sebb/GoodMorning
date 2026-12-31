@@ -2973,8 +2973,8 @@ impl<'a> SceneBackdrop<'a> {
         }
     }
 
-    /// Selects whether `MorningSky` uses the higher-flying `morning-sky-briefing.svg` bird flock
-    /// (default `true`) or `morning-sky.svg`.
+    /// Selects whether `MorningSky` uses the higher-flying briefing bird flock (default `true`)
+    /// or the standard cloud flock.
     pub fn briefing_sky(mut self, briefing: bool) -> Self {
         self.briefing_sky = briefing;
         self

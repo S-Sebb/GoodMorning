@@ -5,10 +5,6 @@
     <color name="sun">#D88B38</color>
     <color name="ink">#2B2620</color>
     <color name="error">#B3261E</color>
-    <!-- The can't-connect screen, after the website's maintenance card. -->
-    <color name="card">#FFFDF7</color>
-    <color name="line">#E3D6C3</color>
-    <color name="muted">#6B5F51</color>
     <!-- Widget picker previews: Palette's default Morning Sky (day) and Starry (night) schemes,
          and the weather tiles of Widgets.tileColors. -->
     <color name="preview_surface">#FFFDF7</color>
@@ -17,7 +13,6 @@
     <color name="preview_accent">#27465E</color>
     <color name="preview_line">#CFDAE0</color>
     <color name="preview_wash">#E5EEF3</color>
-    <color name="preview_paper">#F3F8F9</color>
     <!-- Cards over the scenery, see-through as Palette.glass draws them. -->
     <color name="preview_glass">#C7FFFDF7</color>
     <item name="preview_art" type="drawable">@drawable/art_day_morning_sky</item>

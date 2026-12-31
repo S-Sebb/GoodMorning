@@ -7,7 +7,7 @@ import android.content.pm.ShortcutManager;
 import android.net.Uri;
 import android.os.Bundle;
 
-/** Opens the chosen server in the app's own WebView, after the server picker or a waiting update prompt. */
+/** Opens the chosen server in the native Rune {@link WebActivity}, after the server picker or a waiting update prompt. */
 public class Launcher extends Activity {
     @Override
     protected void onCreate(Bundle state) {

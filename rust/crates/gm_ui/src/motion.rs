@@ -18,8 +18,6 @@ pub const SWITCH: Spring = Spring::new(0.26, 0.08);
 pub const NAV_GLIDE: Spring = Spring::new(0.36, 0.08);
 /// Calm surface settle spring without overshoot (0.32s, zero bounce).
 pub const SETTLE: Spring = Spring::new(0.32, 0.0);
-/// Calm, smooth Day ↔ Night sky/palette transition spring (0.38s, zero bounce).
-pub const COLOR_CROSSFADE: Spring = Spring::new(0.38, 0.0);
 /// Smooth card/pill hover lift & color transition spring (0.22s, zero bounce).
 pub const HOVER_SPRING: Spring = Spring::new(0.22, 0.0);
 

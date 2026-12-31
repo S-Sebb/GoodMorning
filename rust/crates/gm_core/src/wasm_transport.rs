@@ -70,21 +70,6 @@ impl BrowserTransport {
         None
     }
 
-    /// Uploads a browser `Blob` / `File` directly to GoodMorning's binary upload endpoint without
-    /// copying bytes into WASM linear memory.
-    pub async fn upload_blob_same_origin(
-        &self,
-        upload_id: &str,
-        filename: &str,
-        blob: &web_sys::Blob,
-        csrf_token: &str,
-    ) -> Result<ChatUploadResponse, ApiError> {
-        let (parsed, _raw) = self
-            .upload_blob_same_origin_with_raw(upload_id, filename, blob, csrf_token)
-            .await?;
-        Ok(parsed)
-    }
-
     /// Uploads a browser `Blob` / `File` and returns both the parsed [`ChatUploadResponse`] and
     /// the original validated JSON body so callers can forward JSON to JS without re-serializing.
     pub async fn upload_blob_same_origin_with_raw(
@@ -114,21 +99,6 @@ impl BrowserTransport {
 
         let resp = perform_fetch(&path, &init, Some(UPLOAD_TIMEOUT_MS)).await?;
         parse_upload_with_raw(resp)
-    }
-
-    /// Uploads a custom secretary avatar `Blob` / `File` directly to
-    /// `POST /api/avatar/upload/{day|night|profile}` with `Content-Type: application/octet-stream`
-    /// and `X-Briefing-CSRF`.
-    pub async fn upload_avatar_blob_same_origin(
-        &self,
-        variant: AvatarUploadVariant,
-        blob: &web_sys::Blob,
-        csrf_token: &str,
-    ) -> Result<AvatarSettingsResponse, ApiError> {
-        let (parsed, _raw) = self
-            .upload_avatar_blob_same_origin_with_raw(variant, blob, csrf_token)
-            .await?;
-        Ok(parsed)
     }
 
     /// Uploads a custom secretary avatar `Blob` / `File` and returns both the parsed
