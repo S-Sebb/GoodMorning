@@ -933,12 +933,16 @@ fn render_stock_holding(
         secondary_parts.push(tr_or(locale, "Check shares", "请核对持股"));
     }
 
-    let mut left_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
-        text(display_name)
-            .font(theme.font_body_strong())
-            .color(theme.ink)
-            .wrap(),
-    );
+    let mut left_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(display_name)
+                .font(theme.font_body_strong())
+                .color(theme.ink)
+                .wrap(),
+        );
     if is_desktop || secondary_parts.is_empty() {
         primary_parts.extend(secondary_parts);
         left_col = left_col.child(
@@ -1102,36 +1106,20 @@ fn render_letter_block<S: 'static>(
         let mut pills: Vec<(String, BadgeTone)> = Vec::new();
         if counts.finished > 0 {
             pills.push((
-                format!(
-                    "{} {}",
-                    counts.finished,
-                    tr_or(locale, "finished", "项完成")
-                ),
+                format!("{} {}", counts.finished, tr_or(locale, "finished", "项完成")),
                 BadgeTone::Success,
             ));
         }
         if counts.habits > 0 {
             let h_lbl = match locale {
-                Locale::En => format!(
-                    "{} {}",
-                    counts.habits,
-                    if counts.habits == 1 {
-                        "habit"
-                    } else {
-                        "habits"
-                    }
-                ),
+                Locale::En => format!("{} {}", counts.habits, if counts.habits == 1 { "habit" } else { "habits" }),
                 Locale::ZhCn => format!("{} 个习惯", counts.habits),
             };
             pills.push((h_lbl, BadgeTone::Accent));
         }
         if counts.ideas > 0 {
             let i_lbl = match locale {
-                Locale::En => format!(
-                    "{} {}",
-                    counts.ideas,
-                    if counts.ideas == 1 { "idea" } else { "ideas" }
-                ),
+                Locale::En => format!("{} {}", counts.ideas, if counts.ideas == 1 { "idea" } else { "ideas" }),
                 Locale::ZhCn => format!("{} 条想法", counts.ideas),
             };
             pills.push((i_lbl, BadgeTone::Neutral));
@@ -1139,8 +1127,9 @@ fn render_letter_block<S: 'static>(
         if pills.len() > 1 {
             let mut counts_row = row().w_full().flex_wrap().items_center().gap(6.0);
             for (lbl, tone) in pills {
-                counts_row =
-                    counts_row.child(Badge::new(&lbl, theme, ui_locale).tone(tone).build());
+                counts_row = counts_row.child(
+                    Badge::new(&lbl, theme, ui_locale).tone(tone).build(),
+                );
             }
             left = left.child(counts_row);
         } else if pills.len() == 1 {

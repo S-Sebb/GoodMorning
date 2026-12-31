@@ -582,8 +582,7 @@ fn mobile_section_picker_hidden_with_single_section_and_works_with_multiple_sect
         .iter()
         .find_map(|(_, n)| {
             let lbl = n.label()?;
-            lbl.starts_with("Open section picker:")
-                .then(|| lbl.to_string())
+            lbl.starts_with("Open section picker:").then(|| lbl.to_string())
         })
         .expect("mobile Sections pill accessible label");
     assert!(
@@ -1326,10 +1325,7 @@ fn evening_checkin_counts_and_celebrates_pre_ticked_items_even_on_details_only_f
     tap(&mut h, "checkin-next");
     tap(&mut h, "checkin-next");
     assert!(has_visible_text(&h, "2 done today"));
-    assert!(!has_visible_text(
-        &h,
-        "A quiet day. Thanks for checking in."
-    ));
+    assert!(!has_visible_text(&h, "A quiet day. Thanks for checking in."));
     assert!(has_visible_text(&h, "Morning run · ticked earlier"));
     assert!(has_visible_text(&h, "Review PR #548 · ticked earlier"));
     tap(&mut h, "checkin-submit");
@@ -1873,16 +1869,8 @@ fn desktop_bento_paired_cards_hug_content_with_commentary_padding() {
 
         // No hollow gap above CommentaryNote, and clean bottom padding inside each card.
         for (card_key, body_key, note_key) in [
-            (
-                "briefing-section-10",
-                "sec-section-11-blocks",
-                "sec-section-11-note",
-            ),
-            (
-                "briefing-section-4",
-                "sec-section-5-blocks",
-                "sec-section-5-note",
-            ),
+            ("briefing-section-10", "sec-section-11-blocks", "sec-section-11-note"),
+            ("briefing-section-4", "sec-section-5-blocks", "sec-section-5-note"),
         ] {
             let card_r = rect_of(&h, card_key);
             let body_r = rect_of(&h, body_key);
@@ -2606,18 +2594,9 @@ fn evening_tasks_orders_today_before_tomorrow_and_labels_both() {
         );
         assert!(has_visible_text(&h, expected_today_pill));
         assert!(has_visible_text(&h, expected_tomorrow_pill));
-        assert!(
-            h.presented("sec-section-tasks-blk-0-day-4-header")
-                .is_some()
-        );
-        assert!(
-            h.presented("sec-section-tasks-blk-0-day-3-header")
-                .is_some()
-        );
-        assert!(
-            h.presented("sec-section-tasks-blk-0-day-2-header")
-                .is_some()
-        );
+        assert!(h.presented("sec-section-tasks-blk-0-day-4-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-3-header").is_some());
+        assert!(h.presented("sec-section-tasks-blk-0-day-2-header").is_some());
         assert!(h.presented("sec-section-tasks-blk-0-day-4-count").is_some());
         assert!(h.presented("sec-section-tasks-blk-0-day-2-count").is_some());
     }
@@ -2735,12 +2714,8 @@ fn phone_combined_weather_chart_and_desktop_three_cards() {
         "phone weather must render combined Temp+Precip chart ({combined_chart_key})"
     );
     assert!(
-        phone
-            .presented(&format!("sec-{wx_id}-blk-0-card-0"))
-            .is_none()
-            && phone
-                .presented(&format!("sec-{wx_id}-blk-0-card-1"))
-                .is_none(),
+        phone.presented(&format!("sec-{wx_id}-blk-0-card-0")).is_none()
+            && phone.presented(&format!("sec-{wx_id}-blk-0-card-1")).is_none(),
         "phone weather must not render separate temperature/precipitation cards alongside combined chart"
     );
     let a11y_name = phone
