@@ -790,6 +790,45 @@ class CLITests(unittest.TestCase):
             urls = {s["links"][0]["url"] for s in json.loads(output)["stories"]}
             self.assertEqual(urls, {"https://outlet-b.com/housing"})
 
+    def test_exclude_urls_drops_cluster_when_same_domain_duplicate_was_shown(self):
+        # URL1 (later) and URL2 (earlier) belong to the same domain and event.
+        # Per-domain dedup keeps URL2, so filtering must check URL1 BEFORE dedup.
+        url_shown = "https://bbc.co.uk/news/world-shown"
+        url_kept = "https://bbc.co.uk/news/world-kept"
+        url_other = "https://reuters.com/world/housing"
+        items = [
+            {
+                **article(
+                    "Russia-Ukraine brief ceasefire takes effect after prisoner swap",
+                    url_kept,
+                    "major",
+                ),
+                "published": "2026-10-08T10:00:00+00:00",
+            },
+            {
+                **article(
+                    "Second 48-hour ceasefire between Ukraine and Russia takes effect",
+                    url_shown,
+                    "major",
+                ),
+                "published": "2026-10-08T12:00:00+00:00",
+            },
+            article(
+                "Parliament passes national housing reform legislation",
+                url_other,
+                "major",
+            ),
+        ]
+        # Without exclusion, per-domain dedup keeps the earlier URL and drops url_shown.
+        without = news.group_stories(items)
+        self.assertEqual(len(without), 2)
+        self.assertTrue(
+            any([s["url"] for s in g["sources"]] == [url_kept] for g in without)
+        )
+        # With url_shown excluded, the entire same-domain cluster must be dropped.
+        with_excl = news.group_stories(items, exclude_urls={url_shown})
+        self.assertEqual([g["sources"][0]["url"] for g in with_excl], [url_other])
+
     def test_load_exclude_urls_rejects_symlink_fifo_and_oversized(self):
         import os
 

@@ -929,7 +929,7 @@ def _matches_meta(a, b):
     return jaccard >= 0.35 or overlap >= 0.5
 
 
-def group_stories(items):
+def group_stories(items, exclude_urls=None):
     """Conservative headline matching; no transitive chains or neutrality claims."""
     groups = {}
     partitions_meta = {}
@@ -983,6 +983,10 @@ def group_stories(items):
             p_meta[matched_gid].append(meta)
     stories = []
     for members in (g for partition in groups.values() for g in partition):
+        if exclude_urls and any(
+            canonical_url(m["url"]) in exclude_urls for m in members
+        ):
+            continue
         members.sort(
             key=lambda m: (
                 m.get("via", "rss") != "rss",
@@ -1512,17 +1516,7 @@ def collect(args, since, until, timezone, cfg, country, today):
         uniq = {}
         for item in sorted(archived, key=lambda i: i.get("via", "rss") != "rss"):
             uniq.setdefault((item["section"], item["url"]), item)
-        groups = group_stories(list(uniq.values()))
-        # Filter excluded URLs AFTER clustering so a matching outlet B cannot
-        # survive when yesterday showed outlet A from the same cluster.
-        if excluded_urls:
-            groups = [
-                group
-                for group in groups
-                if not any(
-                    canonical_url(s["url"]) in excluded_urls for s in group["sources"]
-                )
-            ]
+        groups = group_stories(list(uniq.values()), exclude_urls=excluded_urls)
         stories = select_stories(groups, args.max_items)
         failures.extend(sorted(set(fetcher.warnings)))
         if args.offline:
