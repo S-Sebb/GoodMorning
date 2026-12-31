@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import io
 import json
-import re
 import sys
 import tempfile
 import unittest
@@ -16,10 +15,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from support import TEMP_ROOT, HTTPFixture
+from support import GM, TEMP_ROOT, HTTPFixture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from test_briefing_web import GM
 
 from goodmorning.briefings import briefing_images as images
 from goodmorning.briefings import briefing_web as web
@@ -28,11 +26,7 @@ from goodmorning.web.briefing_server import BrowserApp
 
 
 class ResourceTests(unittest.TestCase):
-    def test_saved_page_cache_reuses_html_and_invalidates_records_dates_and_language(
-        self,
-    ):
-        from goodmorning.web import language as ui
-
+    def test_saved_files_cache_reuses_json_and_invalidates_on_source_change(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
             root = Path(directory)
             (root / "daily").mkdir()
@@ -40,27 +34,10 @@ class ResourceTests(unittest.TestCase):
             source = root / "daily/2034-03-17.gm.json"
             source.write_text(GM)
             app = BrowserApp(root, now=lambda: datetime(2034, 3, 17, 12, tzinfo=UTC))
-            with patch.object(ui, "page", wraps=ui.page) as render:
-                first = app.page("2034-03-17", "gm", False)
-                self.assertIs(app.page("2034-03-17", "gm", False), first)
-                self.assertEqual(render.call_count, 1)
-                app.page("2034-03-17", "gm", True)
-                self.assertEqual(render.call_count, 2)
-                token = ui.CURRENT.set("zh-CN")
-                try:
-                    app.page("2034-03-17", "gm", False)
-                finally:
-                    ui.CURRENT.reset(token)
-                self.assertEqual(render.call_count, 3)
-                source.write_text(GM.replace("Good morning", "Different greeting"))
-                self.assertNotEqual(app.page("2034-03-17", "gm", False), first)
-                self.assertEqual(render.call_count, 4)
-                (root / "daily/2034-03-16.gm.json").write_text(GM)
-                app.page("2034-03-17", "gm", False)
-                self.assertEqual(render.call_count, 5)
-                app.now = lambda: datetime(2034, 3, 18, 12, tzinfo=UTC)
-                app.page("2034-03-17", "gm", False)
-                self.assertEqual(render.call_count, 6)
+            first = app.files("2034-03-17", "gm")
+            self.assertIs(app.files("2034-03-17", "gm"), first)
+            source.write_text(GM.replace("Good morning", "Different greeting"))
+            self.assertNotEqual(app.files("2034-03-17", "gm"), first)
 
     def test_changed_profile_timezone_is_reloaded(self):
         with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as directory:
@@ -95,8 +72,8 @@ class ResourceTests(unittest.TestCase):
         one = Resources(web.ASSETS)
         two = Resources(web.ASSETS)
         self.assertEqual(one.urls, two.urls)
-        css = one.paths[one.urls["briefing.css"]]
-        self.assertIn(one.urls["fonts/lora-italic.woff2"].encode(), css.data)
+        self.assertIn("fonts/lora-italic.woff2", one.urls)
+        css = one.paths[one.urls["color-schemes.css"]]
         self.assertEqual(gzip.decompress(css.compressed), css.data)
 
     def test_desk_icons_are_embedded_in_the_stylesheets(self):
@@ -112,15 +89,13 @@ class ResourceTests(unittest.TestCase):
                 ),
                 name,
             )
-        for name in ("briefing.css", "schedule.css"):
-            css = resources.alias("/" + name).data
-            # Inline, so a navigation paints its icons with the stylesheet instead of fetching each one after it.
-            self.assertNotIn(b"icons/desk-", css)
-            schedule = resources.alias("/icons/desk-schedule.svg").data
-            self.assertIn(
-                b'url("data:image/svg+xml;base64,' + base64.b64encode(schedule) + b'")',
-                css,
-            )
+        css = resources.alias("/color-schemes.css").data
+        self.assertNotIn(b"icons/desk-", css)
+        lang_icon = resources.alias("/icons/desk-language.svg").data
+        self.assertIn(
+            b'url("data:image/svg+xml;base64,' + base64.b64encode(lang_icon) + b'")',
+            css,
+        )
 
     def test_generation_icons_are_hashed_and_served(self):
         from goodmorning.briefings.briefing_web import loader_scene
@@ -159,9 +134,9 @@ class TransportTests(HTTPFixture):
         with urlopen(self.address + "/gm") as response:
             page = response.read().decode()
             self.assertEqual(response.headers["Cache-Control"], "no-store")
-        # The update pill is in the first HTML, so the top row doesn't shift once update.js has checked.
-        self.assertIn('id="site-update-toggle"', page)
-        path = re.search(r'href="([^\"]+/briefing.css)"', page)[1]
+        self.assertIn('data-gm-rune-shell="1"', page)
+        resources = Resources(web.ASSETS)
+        path = resources.urls["pixel.css"]
         with urlopen(
             Request(self.address + path, headers={"Accept-Encoding": "gzip"})
         ) as response:
@@ -374,8 +349,14 @@ class ImageReuseTests(unittest.TestCase):
             (root / "daily/2034-03-17.gm.json").write_text(GM)
             app = BrowserApp(root, now=lambda: datetime(2034, 3, 17, 12, tzinfo=UTC))
             before = {p for p in root.rglob("*") if p.is_file()}
-            page = app.page("2034-03-17", "gm", False).decode()
-            self.assertIn('srcset="/media/thumb-v1/' + name, page)
+            from goodmorning.web import ui_json
+
+            edition = ui_json.edition_json(app, "2034-03-17", "gm")
+            news_sec = next(s for s in edition["sections"] if s["type"] == "news")
+            self.assertEqual(
+                news_sec["blocks"][0]["stories"][0]["image"]["small_src"],
+                "/media/thumb-v1/" + name,
+            )
             with Image.open(io.BytesIO(app.thumbnail(name))) as small:
                 self.assertEqual(small.size, (320, 180))
             self.assertEqual(app.image(name), data)

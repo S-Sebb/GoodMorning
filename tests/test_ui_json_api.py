@@ -587,12 +587,14 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
         self.assertEqual((outlook["low_c"], outlook["high_c"]), (9, 18))
         self.assertEqual(len(outlook["hourly"]["points"]), 18)
 
-        # Offline HTML default remains untouched, including when wildcard text/* outranks JSON
+        # Offline page serves Rune SPA shell (no CSRF) by default, including when wildcard text/* outranks JSON
         for hdrs in ({}, {"Accept": "text/*;q=1, application/json;q=0.2"}):
             status, headers, body = self.request("/offline/gm", headers=hdrs)
             self.assertEqual(status, 200)
             self.assertTrue(headers["Content-Type"].startswith("text/html"))
-            self.assertIn(b"Rain after noon", body)
+            self.assertIn(b'data-gm-rune-shell="1"', body)
+            self.assertIn(b'name="briefing-csrf" content=""', body)
+            self.assertNotIn(self.app.csrf.encode(), body)
 
         # Offline JSON via /offline/gm?format=json, Accept: application/json, and /api/offline/gm
         for path, hdrs in (
@@ -742,29 +744,22 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
             json.dumps(checkpoint), encoding="utf-8"
         )
 
-        # Legacy preview keeps HTML fragments
-        status, _, raw = self.request(f"/api/jobs/{job_id}/preview?after=-1")
-        self.assertEqual(status, 200)
-        legacy = json.loads(raw)
-        self.assertIn("html", legacy["changes"][0])
-        self.assertIn("sections", legacy)
-        self.assertIsInstance(legacy["sections"], str)
-
-        # Structured JSON preview returns zero HTML and full structured blocks + incremental after=
-        status, _, raw = self.request(
-            f"/api/jobs/{job_id}/preview?after=-1",
-            headers={"Accept": "application/json"},
-        )
-        self.assertEqual(status, 200)
-        structured = json.loads(raw)
-        self.assertEqual(structured["resolved"], 2)
-        self.assertEqual(structured["planned"], 2)
-        self.assertEqual(len(structured["sections"]), 1)
-        self.assertNotIn("html", structured["changes"][0])
-        self.assertEqual(structured["changes"][0]["section"]["type"], "weather")
-        self.assertEqual(structured["changes"][1], {"index": 1, "state": "skipped"})
-        self.assertEqual(structured["plan"][0]["state"], "ready")
-        self.assertEqual(structured["plan"][1]["state"], "skipped")
+        # Preview endpoint always returns structured JSON with zero HTML fragments
+        for hdrs in ({}, {"Accept": "application/json"}):
+            status, _, raw = self.request(
+                f"/api/jobs/{job_id}/preview?after=-1",
+                headers=hdrs,
+            )
+            self.assertEqual(status, 200)
+            structured = json.loads(raw)
+            self.assertEqual(structured["resolved"], 2)
+            self.assertEqual(structured["planned"], 2)
+            self.assertEqual(len(structured["sections"]), 1)
+            self.assertNotIn("html", structured["changes"][0])
+            self.assertEqual(structured["changes"][0]["section"]["type"], "weather")
+            self.assertEqual(structured["changes"][1], {"index": 1, "state": "skipped"})
+            self.assertEqual(structured["plan"][0]["state"], "ready")
+            self.assertEqual(structured["plan"][1]["state"], "skipped")
 
         # Incremental after=1 omits full `sections` and only returns index 1 in changes
         status, _, raw = self.request(f"/api/jobs/{job_id}/preview?after=1&format=json")
@@ -916,22 +911,17 @@ class StandaloneUIJsonAPITests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Legacy default still returns HTML `view`
-        status, _, raw = self.request("/api/schedule?week=0")
-        self.assertEqual(status, 200)
-        legacy = json.loads(raw)
-        self.assertIn('<div class="schedule-toolbar"', legacy["view"])
-
-        # Structured Week JSON via ?format=json
-        status, _, raw = self.request("/api/schedule?week=0&format=json")
-        self.assertEqual(status, 200)
-        week = json.loads(raw)
-        self.assertNotIn("view", week)
-        self.assertTrue(week["ready"])
-        self.assertEqual(week["mode"], "week")
-        self.assertEqual(len(week["days"]), 7)
-        self.assertEqual(week["start"], week["days"][0]["date"])
-        self.assertEqual(week["end"], week["days"][-1]["date"])
+        # /api/schedule always returns structured Week JSON (with or without ?format=json)
+        for path in ("/api/schedule?week=0", "/api/schedule?week=0&format=json"):
+            status, _, raw = self.request(path)
+            self.assertEqual(status, 200)
+            week = json.loads(raw)
+            self.assertNotIn("view", week)
+            self.assertTrue(week["ready"])
+            self.assertEqual(week["mode"], "week")
+            self.assertEqual(len(week["days"]), 7)
+            self.assertEqual(week["start"], week["days"][0]["date"])
+            self.assertEqual(week["end"], week["days"][-1]["date"])
         today_entry = next(d for d in week["days"] if d["is_today"])
         self.assertEqual(today_entry["date"], self.date)
         standup = next(e for e in today_entry["events"] if e["title"] == "Standup")

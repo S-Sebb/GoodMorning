@@ -339,9 +339,9 @@ class LocationGatewayAndMarkupTests(unittest.TestCase):
         self.assertTrue(GET_ROUTES.fullmatch("/api/location"))
         self.assertTrue(GET_ROUTES.fullmatch("/api/location/search"))
         self.assertTrue(POST_ROUTES.fullmatch("/api/location"))
-        self.assertTrue(GET_ROUTES.fullmatch("/location.js"))
+        self.assertFalse(GET_ROUTES.fullmatch("/location.js"))
         resources = Resources(WEB_ASSETS)
-        self.assertIn("location.js", resources.urls)
+        self.assertNotIn("location.js", resources.urls)
         self.assertIn("icons/desk-location.svg", resources.urls)
         css = resources.paths[resources.urls["color-schemes.css"]].data.decode("utf-8")
         self.assertNotIn("icons/desk-location.svg", css)
@@ -407,22 +407,8 @@ class LocationGatewayAndMarkupTests(unittest.TestCase):
         status, _, _ = fixture.request("/api/location")
         self.assertEqual(status, 401)
 
-    def test_account_and_local_viewer_include_location_form_but_signin_does_not(self):
+    def test_auth_pages_do_not_inject_legacy_location_form_or_script(self):
         html = "<!doctype html><html><head></head><body><main></main></body></html>"
-        signed_in = ui.page(
-            html.replace("<main>", '<nav class="account-tools"></nav><main>'),
-            "tok",
-            avatars=True,
-        )
-        account = signed_in.split('id="account-menu"', 1)[1]
-        self.assertIn('id="location-form"', account)
-        self.assertIn('id="account-location"', account)
-        self.assertIn('src="/location.js"', signed_in)
-
-        local_viewer = ui.page(html, "tok", avatars=True)
-        self.assertIn('id="location-form"', local_viewer.split('id="prefs-menu"', 1)[1])
-        self.assertIn('src="/location.js"', local_viewer)
-
         sign_in = ui.page(html, "tok")
         self.assertNotIn('id="location-form"', sign_in)
         self.assertNotIn("/location.js", sign_in)

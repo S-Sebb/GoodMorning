@@ -1,7 +1,6 @@
 """Synthetic, account-local website conversations. No real model or integrations."""
 
 import json
-import re
 import sys
 import tempfile
 import time
@@ -320,13 +319,13 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(self.chats.status(self.id)["language"], "zh-CN")
 
     def test_new_profile_opens_setup_without_inventing_timezone(self):
+        from goodmorning.web import ui_json
+
         app = BrowserApp(self.root, self.chamber)
         self.assertEqual(app.chat_settings()["defaultMode"], "initialize")
-        page = app.chat_page()
-        self.assertNotIn(b'role="radiogroup"', page)
-        self.assertNotIn(b"data-mode=", page)
-        self.assertIn(b'data-guide="initialize">', page)
-        self.assertIn(b'id="chat-starters" hidden', page)
+        boot = ui_json.bootstrap_json(app, "chat")
+        self.assertFalse(boot["initialized"])
+        self.assertEqual(boot["default_mode"], "initialize")
         self.assertFalse((self.root / "profile.md").exists())
         with self.assertRaises(ValueError):
             app.today()
@@ -527,16 +526,16 @@ class ChatTests(unittest.TestCase):
         )
 
     def test_secretary_name_is_remembered_in_settings_page_and_status(self):
+        from goodmorning.web import ui_json
+
         app = BrowserApp(self.root, self.chamber)
         (self.root / "profile.md").write_text(
             "secretary_name: Aria\nsecretary_language: English\ncity: London\ntimezone: Europe/London\nnews_country: GB\n"
         )
         self.assertEqual(app.chat_settings()["secretary_name"], "Aria")
-        page = app.chat_page().decode()
         self.assertEqual(
-            re.search(r'id="secretary-heading"[^>]*>([^<]*)<', page)[1], "Aria"
+            ui_json.bootstrap_json(app, "chat")["secretary"]["name"], "Aria"
         )
-        self.assertNotIn("Aria.", page)
         self.start("secretary", "Hello")
         self.assertEqual(self.chats.status(self.id)["secretary_name"], "Aria")
 
@@ -617,21 +616,22 @@ class ChatTests(unittest.TestCase):
     def test_saved_profile_changes_default_without_restart_or_provider_verification(
         self,
     ):
+        from goodmorning.web import ui_json
+
         app = BrowserApp(self.root, self.chamber)
         (self.root / "profile.md").write_text(
             "secretary_language: English\ncity: London\ntimezone: Europe/London\nnews_country: GB\n"
         )
         self.assertEqual(app.chat_settings()["defaultMode"], "secretary")
-        page = app.chat_page()
-        self.assertNotIn(b"data-mode=", page)
-        self.assertIn(b'data-guide="initialize" hidden', page)
-        self.assertIn(b'data-guide="secretary">', page)
-        self.assertNotIn(b'id="chat-starters" hidden', page)
-        self.assertEqual(page.count(b"data-starter"), 3)
+        boot = ui_json.bootstrap_json(app, "chat")
+        self.assertTrue(boot["initialized"])
+        self.assertEqual(boot["default_mode"], "secretary")
         self.assertRegex(app.today(), r"\d{4}-\d{2}-\d{2}")
-        self.assertIn(b'href="/chat"', app.page(app.today(), "gm", False))
+        self.assertTrue(ui_json.bootstrap_json(app, "gm")["initialized"])
 
     def test_incomplete_or_invalid_profile_keeps_only_initialization(self):
+        from goodmorning.web import ui_json
+
         app = BrowserApp(self.root, self.chamber)
         for fields in (
             "city: London\n",
@@ -639,7 +639,7 @@ class ChatTests(unittest.TestCase):
         ):
             (self.root / "profile.md").write_text(fields)
             self.assertEqual(app.chat_settings()["defaultMode"], "initialize")
-            self.assertIn(b'data-guide="secretary" hidden', app.chat_page())
+            self.assertFalse(ui_json.bootstrap_json(app, "chat")["initialized"])
             self.assertEqual((self.root / "profile.md").read_text(), fields)
 
     def test_duplicate_creation_and_turn_do_not_dispatch_twice(self):

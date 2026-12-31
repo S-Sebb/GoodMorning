@@ -212,15 +212,9 @@ class Supervisor:
             self.process.kill()
 
 
-ALLOWED_UI_MODES = frozenset({"rune", "legacy", "html"})
-
-
 def forwarded_ui_env(base_env):
     """Returns validated UI override environment variables forwarded to the account viewer."""
     forwarded = {}
-    mode = base_env.get("GM_UI", "").strip().lower()
-    if mode in ALLOWED_UI_MODES:
-        forwarded["GM_UI"] = mode
     app_dir = base_env.get("GM_RUNE_APP_DIR", "").strip()
     if app_dir:
         forwarded["GM_RUNE_APP_DIR"] = app_dir

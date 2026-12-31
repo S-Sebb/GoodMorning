@@ -1,14 +1,12 @@
 """Serving helpers for GoodMorning's Rune Web WASM shell (`gm_web`).
 
-Whenever staged `gm_web` artifacts exist on disk (`dist_available()`), Rune WASM is the
-default web UI for all page routes (`/`, `/gm`, `/gn`, `/d/...`, `/schedule`, `/chat`,
-`/letters`, `/about-me`, `/initialize`) unless `GM_UI=legacy` (or `html`) or `?ui=legacy`
-(or `?ui=html`) is explicitly requested. `/offline/gm` and `/offline/gn` remain self-contained
-offline HTML by default unless `?ui=rune` is explicitly requested, and bare checkouts without
-staged WASM fall back gracefully to legacy HTML. Static bundle files under `/rune-app/` are
-validated strictly against traversal, served directly from disk (including in the hosted
-gateway so large `.wasm` modules bypass the 4 MB backend proxy cap), and prefer build-time
-precompressed `.br` / `.gz` sidecars for zero on-the-fly compression latency.
+Rune WASM is the sole web UI for all page routes (`/`, `/gm`, `/gn`, `/d/...`, `/schedule`,
+`/chat`, `/letters`, `/about-me`, `/initialize`, `/offline/gm`, `/offline/gn`). When staged
+`gm_web` artifacts are absent (`dist_available()` is False), callers return HTTP 503.
+Static bundle files under `/rune-app/` are validated strictly against traversal, served
+directly from disk (including in the hosted gateway so large `.wasm` modules bypass the
+4 MB backend proxy cap), and prefer build-time precompressed `.br` / `.gz` sidecars for
+zero on-the-fly compression latency.
 """
 
 from __future__ import annotations
@@ -22,11 +20,9 @@ import stat as stat_mod
 import threading
 from collections import OrderedDict
 from datetime import datetime
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs
 
-from goodmorning.briefings.briefing_web import ASSETS
+from goodmorning.paths import WEB_ASSETS as ASSETS
 from goodmorning.web.briefing_resources import ByteCache
 from goodmorning.web.chat_theme import clock_theme
 
@@ -58,9 +54,6 @@ RUNE_PAGE_ROUTES = re.compile(
 # Internal backend->gateway marker header identifying a Rune WASM shell response so the gateway
 # never sniffs HTML response bodies; always stripped before writing client headers.
 RUNE_SHELL_HEADER = "X-GoodMorning-Rune-Shell"
-# Sticky UI preference cookie and internal gateway->backend forwarded header.
-UI_COOKIE_NAME = "GoodMorningUI"
-UI_PREF_HEADER = "X-GoodMorning-UI"
 
 # Strict CSP for the Rune WASM shell: zero `'unsafe-inline'` scripts, permits `'wasm-unsafe-eval'`
 # for WebAssembly instantiation and `style-src 'self' 'unsafe-inline'` for Rune's accessibility
@@ -153,91 +146,6 @@ def dist_available() -> bool:
         and manifest.is_file()
         and not manifest.is_symlink()
     )
-
-
-def normalize_ui_mode(value: str | None) -> str | None:
-    """Normalizes a UI preference token to `'legacy'`, `'rune'`, or `None`."""
-    if not value:
-        return None
-    token = value.strip().lower()
-    if token in ("legacy", "html"):
-        return "legacy"
-    if token == "rune":
-        return "rune"
-    return None
-
-
-def parse_ui_query(query_string: str) -> str | None:
-    """Extracts an explicit `?ui=legacy|html|rune` preference from a query string."""
-    if not query_string:
-        return None
-    explicit = parse_qs(query_string, keep_blank_values=True).get("ui")
-    if not explicit:
-        return None
-    return normalize_ui_mode(explicit[0])
-
-
-def parse_ui_cookie(cookie_header: str) -> str | None:
-    """Reads and validates the sticky `GoodMorningUI` preference cookie."""
-    if not cookie_header or UI_COOKIE_NAME not in cookie_header:
-        return None
-    jar = SimpleCookie()
-    try:
-        jar.load(cookie_header[:4096])
-    except (ValueError, CookieError):
-        return None
-    morsel = jar.get(UI_COOKIE_NAME)
-    return normalize_ui_mode(morsel.value) if morsel is not None else None
-
-
-def ui_cookie_header(choice: str, *, secure: bool = False) -> str:
-    """Builds a `Set-Cookie` header value persisting `legacy` or clearing on `rune`."""
-    secure_attr = "; Secure" if secure else ""
-    if normalize_ui_mode(choice) == "legacy":
-        return (
-            f"{UI_COOKIE_NAME}=legacy; Path=/{secure_attr}; "
-            "HttpOnly; SameSite=Lax; Max-Age=31536000"
-        )
-    return f"{UI_COOKIE_NAME}=; Path=/{secure_attr}; HttpOnly; SameSite=Lax; Max-Age=0"
-
-
-def wants_rune_ui(
-    path: str,
-    query_string: str = "",
-    *,
-    is_offline: bool = False,
-    cookie_value: str | None = None,
-) -> bool:
-    """True when the request should render the Rune Web WASM shell instead of legacy HTML.
-
-    Strict precedence order:
-    1. Explicit query `?ui=legacy|html|rune`
-    2. Offline safety invariant (`/offline/gm`, `/offline/gn` stay HTML unless `?ui=rune`)
-    3. `GM_UI` environment override (`legacy`/`html`/`rune`)
-    4. Sticky `GoodMorningUI` cookie (`legacy`/`rune`)
-    5. Default (`True` whenever `dist_available()` is `True`)
-    """
-    if not RUNE_PAGE_ROUTES.fullmatch(path):
-        return False
-    offline = is_offline or path.startswith("/offline/")
-    explicit = parse_ui_query(query_string)
-    if explicit == "legacy":
-        return False
-    if explicit == "rune":
-        return dist_available()
-    if offline:
-        return False
-    env_mode = normalize_ui_mode(os.environ.get("GM_UI", ""))
-    if env_mode == "legacy":
-        return False
-    if env_mode == "rune":
-        return dist_available()
-    cookie_mode = normalize_ui_mode(cookie_value)
-    if cookie_mode == "legacy":
-        return False
-    if cookie_mode == "rune":
-        return dist_available()
-    return dist_available()
 
 
 def _parse_accept_encoding(header: str) -> dict[str, float]:
@@ -522,10 +430,9 @@ def _build_precache_urls(
     manifest_data = _read_manifest_data(root)
     for url in manifest_data["precache_bundle"]:
         _add(url)
-    # Include only startup WOFF2 fonts actually staged in `manifest.json`/`shared/`
-    # (never dead/unstaged legacy fonts like `fonts/lora-italic.woff2`) and the app icon;
-    # optional pixel/CJK fonts and non-active desk APNG variants stay lazy so Visit #1
-    # never downloads unused assets.
+    # Include only startup WOFF2 fonts staged in `manifest.json`/`shared/` plus the app icon;
+    # lazy fonts (such as `fonts/lora-italic.woff2`, pixel/CJK fonts) and non-active desk APNG
+    # variants stay lazy so Visit #1 never downloads unused assets.
     staged_fonts = manifest_data["fonts"]
     staged_shared = manifest_data["shared"]
     for key in ("fonts/ebgaramond-regular.woff2",):
@@ -650,7 +557,7 @@ def render_shell(
         else "First visit caches the app so every page opens instantly next time."
     )
     recovery_prefix = "加载时间较长？" if is_zh else "Still loading?"
-    recovery_link = "打开经典 HTML 视图" if is_zh else "Open classic HTML view"
+    recovery_link = "重新加载" if is_zh else "Reload page"
     text = text.replace("__GM_BOOT_SUBTITLE__", boot_subtitle)
     text = text.replace("__GM_BOOT_STATUS__", boot_status)
     text = text.replace("__GM_BOOT_HINT__", boot_hint)

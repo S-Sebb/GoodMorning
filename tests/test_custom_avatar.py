@@ -55,7 +55,7 @@ class CustomAvatarTests(unittest.TestCase):
         self.app.upload_avatar(portrait())
         restarted = BrowserApp(self.root, FakeChamber())
         self.assertEqual(restarted.avatar(), "custom")
-        self.assertIn('data-avatar="custom"', restarted.chat_page().decode())
+        self.assertEqual(restarted.chat_settings()["avatar"], "custom")
         other = self.root / "other"
         other.mkdir()
         self.assertNotIn("custom", BrowserApp(other, FakeChamber()).avatar_sources())
@@ -92,13 +92,24 @@ class CustomAvatarTests(unittest.TestCase):
         )
         for kind in ("gm", "gn"):
             (daily / f"{day}.{kind}.json").write_text(document)
+        from goodmorning.web import ui_json
+
         first = self.app.upload_avatar(portrait())["avatars"][-1]["night"]
         for kind in ("gm", "gn"):
-            self.assertIn(first, self.app.page(day, kind, True).decode())
+            boot = ui_json.bootstrap_json(self.app, kind)
+            self.assertEqual(boot["secretary"]["avatar"], "custom")
+            custom_entry = next(
+                a for a in boot["secretary"]["avatars"] if a["id"] == "custom"
+            )
+            self.assertEqual(custom_entry["night"], first)
         second = self.app.upload_avatar(portrait("blue"))["avatars"][-1]["night"]
         self.assertNotEqual(first, second)
         for kind in ("gm", "gn"):
-            self.assertIn(second, self.app.page(day, kind, True).decode())
+            boot = ui_json.bootstrap_json(self.app, kind)
+            custom_entry = next(
+                a for a in boot["secretary"]["avatars"] if a["id"] == "custom"
+            )
+            self.assertEqual(custom_entry["night"], second)
             self.assertEqual((daily / f"{day}.{kind}.json").read_text(), document)
         self.assertEqual(self.app.chamber.calls, [])
 
@@ -123,7 +134,7 @@ class CustomAvatarTests(unittest.TestCase):
     ):
         day = self.app.upload_avatar(portrait("yellow"), "day")["avatars"][-1]
         self.assertEqual((day["night"], day["profile"]), (day["day"], None))
-        self.assertIn('data-profile=""', self.app.chat_page().decode())
+        self.assertIsNone(self.app.avatar_sources()["custom"]["profile"])
         night = self.app.upload_avatar(portrait("navy"), "night")["avatars"][-1]
         self.assertEqual(night["day"], day["day"])
         self.assertNotEqual(night["night"], day["day"])
@@ -135,10 +146,15 @@ class CustomAvatarTests(unittest.TestCase):
         )
         with Image.open(io.BytesIO(read_image(self.root, "profile")[1])) as image:
             self.assertEqual(image.size, (512, 512))
+        from goodmorning.web import ui_json
+
         for kind, variant in (("gm", "day"), ("gn", "night")):
-            rendered = self.app.page(self.app.today(), kind, False).decode()
-            self.assertIn(f'class="avatar-image" src="{custom[variant]}"', rendered)
-            self.assertIn(f'data-profile="{custom["profile"]}"', rendered)
+            boot = ui_json.bootstrap_json(self.app, kind)
+            custom_entry = next(
+                a for a in boot["secretary"]["avatars"] if a["id"] == "custom"
+            )
+            self.assertEqual(custom_entry[variant], custom[variant])
+            self.assertEqual(custom_entry["profile"], custom["profile"])
         for url in (custom["day"], custom["night"], custom["profile"]):
             self.assertTrue(find_image(self.root, url.rsplit("/", 1)[1][:-4]))
         with self.assertRaises(KeyError):

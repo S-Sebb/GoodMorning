@@ -106,21 +106,19 @@ class ColorSchemeTests(unittest.TestCase):
         resources = Resources(Path(__file__).resolve().parents[1] / "assets/web")
         css = resources.paths[resources.urls["color-schemes.css"]].data
         for scheme in ("morning-sky", "first-light"):
-            scene = resources.paths[resources.urls[scheme + ".svg"]]
-            self.assertEqual(scene.mime, "image/svg+xml")
-            root = ET.fromstring(scene.data)
-            self.assertEqual(root.findall(SVG + "filter"), [])
-            if scheme == "first-light":
-                self.assertEqual(root.findall(SVG + "circle"), [])
-                self.assertEqual(root.findall(SVG + "ellipse"), [])
-            self.assertIn(resources.urls[scheme + ".svg"].encode(), css)
             self.assertIn(colors.OPTIONS["day"][scheme], ui.CATALOG)
+        scene = resources.paths[resources.urls["first-light.svg"]]
+        self.assertEqual(scene.mime, "image/svg+xml")
+        root = ET.fromstring(scene.data)
+        self.assertEqual(root.findall(SVG + "filter"), [])
+        self.assertEqual(root.findall(SVG + "circle"), [])
+        self.assertEqual(root.findall(SVG + "ellipse"), [])
+        self.assertIn(resources.urls["first-light.svg"].encode(), css)
         self.assertNotIn(b"#drift", css)
         self.assertEqual(
             resources.paths[resources.urls["morning-clouds.webp"]].mime, "image/webp"
         )
         self.assertIn(resources.urls["morning-clouds.webp"].encode(), css)
-        self.assertIn(resources.urls["morning-clouds-continuation.webp"].encode(), css)
         # First Light no longer repeats its scene down long pages.
         self.assertIn(
             b'--day-scene: url("'
@@ -403,9 +401,10 @@ class ColorSchemeTests(unittest.TestCase):
         self.assertEqual(headers["x-goodmorning-day-scheme"], "warm")
         self.assertEqual(headers["x-goodmorning-night-scheme"], "starry")
         self.assertEqual(headers["x-goodmorning-style"], "pixel")
-        self.assertIn(b"&quot;day&quot;: &quot;morning-sky&quot;", classic)
-        self.assertIn(b"&quot;day&quot;: &quot;warm&quot;", warm)
-        self.assertIn(b"&quot;night&quot;: &quot;starry&quot;", warm)
+        self.assertIn(b'data-day-scheme="morning-sky"', classic)
+        self.assertIn(b'data-day-scheme="warm"', warm)
+        self.assertIn(b'data-night-scheme="starry"', warm)
+        self.assertIn(b'data-style="pixel"', warm)
         self.assertIsNone(fixture.store.website_color_schemes(fixture.id))
 
     def test_runtime_restart_and_briefing_cache_do_not_rewrite_saved_content(self):
@@ -435,16 +434,27 @@ class ColorSchemeTests(unittest.TestCase):
             app = BrowserApp(
                 runtime, now=lambda: datetime(2026, 10, 11, 12, tzinfo=UTC)
             )
+            from goodmorning.web import rune_app, ui_json
+
             for value in (
                 colors.DEFAULT,
                 colors.read(runtime),
                 {**colors.read(runtime), "style": "pixel"},
             ):
                 with palette(value):
-                    page = app.page("2026-10-11", "gm", True).decode()
-                    self.assertIn('data-day-scheme="' + value["day"] + '"', page)
-                    self.assertIn('data-night-scheme="' + value["night"] + '"', page)
-            self.assertEqual(len(app.pages.items), 3)
+                    shell = rune_app.render_shell(
+                        app.csrf,
+                        "en",
+                        appearance=value,
+                        default_route="/gm",
+                        asset_urls=app.resources.urls,
+                    ).decode()
+                    self.assertIn('data-day-scheme="' + value["day"] + '"', shell)
+                    self.assertIn('data-night-scheme="' + value["night"] + '"', shell)
+                    self.assertEqual(
+                        ui_json.edition_json(app, "2026-10-11", "gm")["greeting"],
+                        "Original title",
+                    )
             self.assertEqual(
                 (path.read_bytes(), (runtime / "profile.md").read_bytes()), before
             )

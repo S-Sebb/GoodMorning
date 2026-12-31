@@ -905,27 +905,17 @@ class UploadHTTPTests(unittest.TestCase):
         self.fixture.cookie = None
         self.assertEqual(self.fixture.request(path)[0], 401)
         self.fixture.cookie = cookie
-        self.assertIn(
-            "img-src 'self' blob:",
-            self.fixture.request("/chat")[1]["Content-Security-Policy"],
-        )
-        self.assertNotIn(
-            "blob:", self.fixture.request("/gm")[1]["Content-Security-Policy"]
-        )  # Setup page: no quick chat.
-        for page in ("/chat", "/gm"):
-            # Desk icons are data: URIs inside the stylesheets on every page; scripts and styles stay same-origin.
+        for page in ("/chat", "/gm", "/schedule"):
             policy = self.fixture.request(page)[1]["Content-Security-Policy"]
-            self.assertRegex(policy, r"img-src 'self'( blob:)? data:;")
-            self.assertIn("script-src 'self';", policy)
-            self.assertIn("style-src 'self';", policy)
+            self.assertIn("img-src 'self' blob: data:;", policy)
+            self.assertIn("script-src 'self' 'wasm-unsafe-eval';", policy)
+            self.assertIn("style-src 'self'", policy)
+            self.assertNotIn("script-src 'self' 'unsafe-inline'", policy)
         (self.runtime / "profile.md").write_text(
             "secretary_language: English\ncity: London\ntimezone: Europe/London\nnews_country: GB\n"
         )
-        status, headers, page = self.fixture.request("/schedule")
+        status, headers, _ = self.fixture.request("/schedule")
         self.assertEqual(status, 200)
-        self.assertIn(
-            b'id="quick-chat"', page
-        )  # Its unsent image previews are local blob: images too.
         self.assertIn("img-src 'self' blob:", headers["Content-Security-Policy"])
 
     def test_fifty_megabytes_cross_gateway_and_backend_without_whole_file_buffer(self):

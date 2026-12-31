@@ -829,10 +829,9 @@ class GatewayTests(GatewayFixture):
         _, headers, page = self.request("/chat")
         self.assertIn("manifest-src 'self'", headers["Content-Security-Policy"])
         manifest = re.search(
-            rb'<link rel="manifest" href="(/assets/[a-f0-9]{64}/manifest\.webmanifest)">',
+            rb'<link rel="manifest" href="(/manifest\.webmanifest)"',
             page,
         )[1].decode()
-        self.assertRegex(page, rb'<script src="/assets/[a-f0-9]{64}/app\.js" defer>')
         status, headers, body = self.request(manifest)
         self.assertEqual(
             (status, headers["Content-Type"]), (200, "application/manifest+json")
@@ -886,27 +885,6 @@ class GatewayTests(GatewayFixture):
             (200, "no-store", [], []),
         )
         self.assertEqual(len(web_push.unb64(value["publicKey"])), 65)
-        # Signed in, each job has its own pop-up: Appearance and Notifications for this device, Phones and Account for the owner.
-        _, page = self.request("/chat")[1:]
-        menus = {
-            key: re.search(
-                rb'<details class="menu" id="' + key + rb'-menu">.*?</details>',
-                page,
-                re.DOTALL,
-            )[0]
-            for key in (b"prefs", b"notify", b"phones", b"account")
-        }
-        self.assertIn(b'id="color-scheme-form"', menus[b"prefs"])
-        self.assertRegex(menus[b"notify"], rb'<form id="notification-form"[^>]*hidden')
-        self.assertIn(b'id="notification-devices"', menus[b"notify"])
-        self.assertIn(b'id="app-link-form"', menus[b"phones"])
-        self.assertNotIn(
-            b"/app/download", menus[b"phones"]
-        )  # On the briefing pages' app card (#422).
-        for part in (b'id="language-form"', b'id="avatar-settings"', b'id="sign-out"'):
-            self.assertIn(part, menus[b"account"])
-        self.assertEqual(page.count(b'id="language-form"'), 1)
-        self.assertEqual(page.count(b'id="color-scheme-form"'), 1)
         keys = {"p256dh": value["publicKey"], "auth": web_push.b64(b"0123456789abcdef")}
         endpoint = "https://fcm.googleapis.com/fcm/send/device"
         self.assertEqual(
@@ -3456,76 +3434,67 @@ class GatewayTests(GatewayFixture):
                 [tuple(row) for row in db.execute("SELECT * FROM sessions")], before
             )
 
-    def test_private_html_cache_is_bound_to_account_session_path_and_language(self):
-        from goodmorning.web import language as ui
-
+    def test_rune_shell_is_bound_to_account_session_and_rejects_legacy_html(self):
         self.permanent()
-        html = "<html><head></head><body><p>Alice preserved content</p></body></html>"
+        # Non-Rune legacy HTML from a backend is never served; gateway returns 503 unavailable.
+        orig_proxy = self.gateway.proxy
         self.gateway.proxy = lambda user, *args: (
             200,
             {"Content-Type": "text/html"},
-            html.encode(),
+            b"<html><head></head><body><p>Legacy HTML</p></body></html>",
         )
-        with patch.object(ui, "page", wraps=ui.page) as render:
-            first = self.request("/chat")[2]
-            second = self.request("/chat")[2]
-            self.assertEqual(first, second)
-            self.assertEqual(render.call_count, 1)
-            self.assertIn(self.csrf.encode(), first)
-            self.request("/gm")
-            self.assertEqual(render.call_count, 2)
-            self.store.website_language(self.id, "zh-CN")
-            self.request("/chat")
-            self.assertEqual(render.call_count, 3)
-            anonymous, _ = self.store.anonymous("gm.example.test")
-            session = self.store.session(anonymous, "gm.example.test")
-            token, csrf, _ = self.store.login(
-                "alice",
-                "permanent-alice-secret1",
-                "gm.example.test",
-                "192.0.2.2",
-                session,
-            )
-            previous = self.csrf
-            self.cookie = COOKIE + "=" + token
-            self.csrf = csrf
-            content = self.request("/chat")[2]
-            self.assertEqual(render.call_count, 4)
-            self.assertIn(csrf.encode(), content)
-            self.assertNotIn(previous.encode(), content)
-            html = html.replace("preserved", "changed")
-            self.request("/chat")
-            self.assertEqual(render.call_count, 5)
-        status, headers, _ = self.request("/chat", headers={"Accept-Encoding": "gzip"})  # noqa: RUF059
+        self.assertEqual(self.request("/chat")[0], 503)
+        self.gateway.proxy = orig_proxy
+
+        status, headers, first = self.request("/chat")
+        self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
-        self.assertNotIn("Content-Encoding", headers)
+        self.assertIn(self.csrf.encode(), first)
+        self.assertIn(b'lang="en"', first)
+        self.store.website_language(self.id, "zh-CN")
+        self.assertIn(b'lang="zh-CN"', self.request("/chat")[2])
+        anonymous, _ = self.store.anonymous("gm.example.test")
+        session = self.store.session(anonymous, "gm.example.test")
+        token, csrf, _ = self.store.login(
+            "alice",
+            "permanent-alice-secret1",
+            "gm.example.test",
+            "192.0.2.2",
+            session,
+        )
+        previous = self.csrf
+        self.cookie = COOKIE + "=" + token
+        self.csrf = csrf
+        content = self.request("/chat")[2]
+        self.assertIn(csrf.encode(), content)
+        self.assertNotIn(previous.encode(), content)
+        status, headers, _ = self.request("/chat", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(headers["Cache-Control"], "no-store")
         self.request("/api/auth/logout", {})
         self.assertEqual(self.request("/chat")[0], 302)
-        self.assertLessEqual(self.gateway.html_cache.size, 8 * 1024 * 1024)
 
     def test_chat_workspace_namespace_is_public_and_changes_between_logins(self):
         import hashlib
 
         self.permanent()
         backend_scope = "a" * 64
-        source = (
-            '<body><div data-config="{&quot;workspaceScope&quot;: &quot;'
-            + backend_scope
-            + '&quot;}"></div></body>'
-        )
         self.gateway.proxy = lambda user, *args: (
             200,
-            {"Content-Type": "text/html"},
-            source.encode(),
+            {"Content-Type": "application/json"},
+            json.dumps(
+                {
+                    "csrf": "backend-csrf",
+                    "workspace_scope": backend_scope,
+                    "language": "en",
+                }
+            ).encode(),
         )
 
         def namespace():
-            status, headers, content = self.request("/chat")
+            status, headers, content = self.request("/api/ui/bootstrap?page=chat")
             self.assertEqual(status, 200)
-            self.assertEqual(headers["Cache-Control"], "no-store")
-            return re.search(rb"workspaceScope&quot;:\s*&quot;([a-f0-9]{64})", content)[
-                1
-            ].decode()
+            self.assertIn(headers["Cache-Control"], ("no-store", "private, no-cache"))
+            return json.loads(content)["workspace_scope"]
 
         first = namespace()
         self.assertEqual(

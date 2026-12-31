@@ -18,11 +18,12 @@ from pathlib import Path
 
 from goodmorning.records import celebrations, letters
 from goodmorning.runtime_files import atomic_text, runtime_lock, secretary_path
+from goodmorning.weather import outlook_text
 from goodmorning.web import language as ui
 
 from . import briefing_document as native
 from . import briefing_guides
-from .briefing_layout import is_life_category
+from .briefing_document import is_life_category
 from .briefing_replacement import ReplacementConflictError
 from .briefing_stream import (
     DEFAULT_PLANS,
@@ -789,7 +790,7 @@ def compact_block(block, lang):
     kind = block[0]
     if kind == "outlook" and len(block) >= 8:
         say = lambda words, **values: ui.text(words, lang=lang, **values)
-        words = native.outlook_text(block, say)
+        words = outlook_text(block, say)
         parts = [f"{block[1]}–{block[2]}°C"]
         if isinstance(block[3], str) and block[3]:
             parts.append(f"sky: {block[3]}")

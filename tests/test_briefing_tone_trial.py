@@ -643,8 +643,11 @@ class BriefingTrialTests(unittest.TestCase):
             now=lambda: datetime(2026, 10, 14, 12, tzinfo=UTC),
             preflight=True,
         )
+        from goodmorning.web import ui_json
+
         self.assertEqual(
-            app.preview(job["id"])["greeting"], "Preparing tonight’s briefing…"
+            ui_json.preview_json(app, job["id"])["greeting"],
+            "Preparing tonight’s briefing…",
         )
         self.assertEqual(
             app.activity(job["id"], checkpoint, "gn")["label"], "Writing your greeting"

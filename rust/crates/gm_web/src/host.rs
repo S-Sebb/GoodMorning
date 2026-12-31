@@ -109,7 +109,6 @@ struct WebHost {
     csrf: Option<String>,
     workspace_scope: String,
     default_route_hint: Option<String>,
-    preserve_ui_rune: bool,
     preserve_cpu: bool,
     preserve_webgl2: bool,
     visible: bool,
@@ -173,7 +172,6 @@ impl Default for WebHost {
             csrf: BrowserTransport::read_page_csrf_token(),
             workspace_scope: String::new(),
             default_route_hint: browser::read_default_route_hint(),
-            preserve_ui_rune: false,
             preserve_cpu: false,
             preserve_webgl2: false,
             visible: !browser::is_document_hidden(),
@@ -429,7 +427,6 @@ pub fn configure_host(
     let route = initial_loc.route;
     let install_mql = with_host(|h| {
         h.handle = Some(handle);
-        h.preserve_ui_rune = initial_loc.preserve_ui_rune;
         h.preserve_cpu = initial_loc.preserve_cpu;
         h.preserve_webgl2 = initial_loc.preserve_webgl2;
         h.visible = !browser::is_document_hidden();
@@ -529,9 +526,6 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
     let hint = with_host(|h| h.default_route_hint.clone());
     let parsed = parse_web_location_with_default(pathname, search, hint.as_deref());
     with_host(|h| {
-        if parsed.preserve_ui_rune {
-            h.preserve_ui_rune = true;
-        }
         if parsed.preserve_cpu {
             h.preserve_cpu = true;
         }
@@ -543,7 +537,6 @@ pub fn on_browser_url_change(state: &mut GoodMorningAppState, raw_url: &str, tx:
             parsed.edition_date.as_deref(),
             parsed.chat_id.as_deref(),
             parsed.letter_week.as_deref(),
-            h.preserve_ui_rune,
             h.preserve_cpu,
             h.preserve_webgl2,
         );
@@ -1010,21 +1003,6 @@ pub async fn handle_browser_file_upload(file: web_sys::File) -> Result<String, S
             Err(msg)
         }
     }
-}
-
-/// Applies an external push notification toggle result from JS back into `GoodMorningAppState`.
-pub fn apply_external_push_result(enabled: bool, error: Option<String>) {
-    let Some(handle) = current_handle() else {
-        return;
-    };
-    handle.update_if(move |state, _tx| {
-        if let Some(err) = error {
-            state.apply_push_failed(err);
-        } else {
-            state.apply_push_saved(enabled);
-        }
-        true
-    });
 }
 
 /// Uploads a custom secretary avatar `File` picked from Settings → Account to
@@ -5322,14 +5300,13 @@ fn push_route_url(
     chat_id: Option<&str>,
     letter_week: Option<&str>,
 ) {
-    let (preserve_ui, preserve_cpu, preserve_webgl2) =
-        with_host(|h| (h.preserve_ui_rune, h.preserve_cpu, h.preserve_webgl2));
+    let (preserve_cpu, preserve_webgl2) =
+        with_host(|h| (h.preserve_cpu, h.preserve_webgl2));
     let url = format_web_url(
         route,
         edition_date,
         chat_id,
         letter_week,
-        preserve_ui,
         preserve_cpu,
         preserve_webgl2,
     );

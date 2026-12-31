@@ -479,20 +479,31 @@ class StockTests(unittest.TestCase):
                 "sections": [["stocks", [block]]],
             }
         )
-        html = native.render_block(block, {}, "2026-10-24")
-        self.assertIn("Closed today", html)
-        self.assertEqual(html.count("is-closed"), 1)
-        self.assertIn("Next trading day", html)
-        self.assertIn("Top loser", html)
-        self.assertNotIn("Top gainer", html)
-        self.assertEqual(html.count("<details"), 1)
-        unknown = native.render_block(
+        from goodmorning.web import ui_json
+
+        rendered = ui_json._holdings_block(block, "2026-10-24")
+        markets = {m["currency"]: m for m in rendered["markets"]}
+        self.assertEqual(
+            markets["CNY"]["closed"],
+            {
+                "closed_date": "2026-10-24",
+                "closed_today": True,
+                "next_trading_day": "2026-10-26",
+            },
+        )
+        self.assertIsNone(markets["USD"]["closed"])
+        unknown = ui_json._holdings_block(
             ["holdings", [us], {"USD": {"closed": "2026-10-25", "next": None}}],
-            {},
             "2026-10-26",
         )
-        self.assertIn('data-ui-date="2026-10-25"', unknown)
-        self.assertNotIn("Next trading day", unknown)
+        self.assertEqual(
+            unknown["markets"][0]["closed"],
+            {
+                "closed_date": "2026-10-25",
+                "closed_today": False,
+                "next_trading_day": None,
+            },
+        )
         for bad in (
             {},
             {"HKD": {"closed": "2026-10-24", "next": None}},
@@ -516,7 +527,12 @@ class StockTests(unittest.TestCase):
         held = {row[0]: row for row in result["block"][1]}
         self.assertEqual(held["sz000002"][2:6], ["2026-10-16", 1000, 7.0, 7.0])
         self.assertEqual(result["not_found"], ["999999"])
-        self.assertIn("No trading", native.render_block(result["block"], {}, DAY))
+        from goodmorning.web import ui_json
+
+        rendered = ui_json._holdings_block(result["block"], DAY)
+        by_sym = {h["symbol"]: h for h in rendered["markets"][0]["holdings"]}
+        self.assertTrue(by_sym["sz000002"]["no_trading"])
+        self.assertFalse(by_sym["sh600519"]["no_trading"])
 
     def test_holdings_must_be_symbol_shares_and_optional_cost(self):
         self.assertEqual(
@@ -548,17 +564,25 @@ class StockTests(unittest.TestCase):
         self.assertEqual(rows["sh601628"][1], "中国人寿")
         self.assertEqual(rows["sh601628"][8:], [0.358, 0.358, True])
         self.assertEqual(rows["usMSFT"][8:], [0.83, 0.0, False])
-        html = native.render_block(["holdings", [rows["sh601628"]]], {}, DAY)
-        self.assertIn("−¥417.60", html)  # (34.40 − 36.15 + 0.358) × 300
-        self.assertIn("Ex-dividend ¥0.358/share, counted in Total", html)
-        self.assertIn("tell your secretary your current shares", html)
+        from goodmorning.web import ui_json
+
+        rendered = ui_json._holdings_block(["holdings", [rows["sh601628"]]], DAY)
+        h = rendered["markets"][0]["holdings"][0]
+        self.assertAlmostEqual(
+            h["total_gain"], -417.60, places=2
+        )  # (34.40 − 36.15 + 0.358) × 300
+        self.assertEqual(h["dividends_counted"], 0.358)
+        self.assertEqual(h["dividend_today"], 0.358)
+        self.assertTrue(h["shares_may_have_changed"])
         # Undated holdings count nothing, flag only tonight's action, and still name it.
         undated = self.read("sh601628:300:36.15")["block"][1][0]
         self.assertEqual(undated[8:], [0.0, 0.358, False])
-        self.assertIn(
-            "Ex-dividend ¥0.358/share<",
-            native.render_block(["holdings", [undated]], {}, DAY),
-        )
+        undated_h = ui_json._holdings_block(["holdings", [undated]], DAY)["markets"][0][
+            "holdings"
+        ][0]
+        self.assertEqual(undated_h["dividends_counted"], 0.0)
+        self.assertEqual(undated_h["dividend_today"], 0.358)
+        self.assertFalse(undated_h["shares_may_have_changed"])
 
     def test_check_dates_undated_entries_in_the_users_timezone(self):
         (self.root / "profile.md").write_text("timezone: Asia/Shanghai\n")
@@ -597,7 +621,12 @@ class StockTests(unittest.TestCase):
                 "sections": [["stocks", [["holdings", [row]]]]],
             }
         )
-        self.assertIn("−¥12,503.00", native.render_block(["holdings", [row]], {}, DAY))
+        from goodmorning.web import ui_json
+
+        rendered = ui_json._holdings_block(["holdings", [row]], DAY)
+        self.assertAlmostEqual(
+            rendered["markets"][0]["total_gain"], -12503.00, places=2
+        )
         for bad in (row + [0.1], row + [0.1, 0.0, "yes"], row + [-1, 0.0, False]):
             with self.assertRaises(ValueError):
                 native.validate(
@@ -618,19 +647,23 @@ class StockTests(unittest.TestCase):
             "sections": [["stocks", [["holdings", rows, None, OVERVIEW]]]],
         }
         native.validate(document)
-        html = native.render_block(["holdings", rows, None, OVERVIEW], {}, DAY)
-        self.assertLess(html.index("A-shares"), html.index("SSE Composite"))
-        self.assertLess(html.index("ChiNext"), html.index("贵州茅台"))
-        self.assertLess(html.index("贵州茅台"), html.index("US stocks"))
-        self.assertLess(html.index("US stocks"), html.index("S&amp;P 500"))
-        self.assertIn('3,618.00</span> <span class="is-up">+0.50%', html)
-        self.assertIn("−1.00%", html)
-        self.assertEqual(html.count("holding-index-name"), 6)
+        from goodmorning.web import ui_json
+
+        rendered = ui_json._holdings_block(["holdings", rows, None, OVERVIEW], DAY)
+        self.assertEqual([m["currency"] for m in rendered["markets"]], ["CNY", "USD"])
+        cn, us = rendered["markets"]
+        self.assertEqual(len(cn["indices"]) + len(us["indices"]), 6)
+        self.assertEqual(cn["indices"][0]["name"], "SSE Composite")
+        self.assertAlmostEqual(cn["indices"][0]["close"], 3618.00, places=2)
+        self.assertAlmostEqual(cn["indices"][0]["change_pct"], 0.50, places=2)
+        self.assertEqual(us["indices"][0]["name"], "S&P 500")
         # Apple's Friday session matches the US indices; an index from another session is left out rather than compared.
         stale = [OVERVIEW[0][:1] + ["2026-10-16"] + OVERVIEW[0][2:]] + OVERVIEW[1:3]
         self.assertEqual(
-            native.render_block(["holdings", rows[:1], None, stale], {}, DAY).count(
-                "holding-index-name"
+            len(
+                ui_json._holdings_block(["holdings", rows[:1], None, stale], DAY)[
+                    "markets"
+                ][0]["indices"]
             ),
             2,
         )
@@ -676,14 +709,17 @@ class StockTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 native.validate({**document, "sections": bad})
-        html = native.render_block(["holdings", rows], {}, DAY)
-        self.assertIn(
-            "−¥103.00", html
+        from goodmorning.web import ui_json
+
+        rendered = ui_json._holdings_block(["holdings", rows], DAY)
+        self.assertEqual([m["currency"] for m in rendered["markets"]], ["CNY", "USD"])
+        cn, us = rendered["markets"]
+        self.assertAlmostEqual(
+            cn["day_change"], -103.00, places=2
         )  # A-share day total: +300 on Ping An, −403 on Moutai.
-        self.assertIn("−¥12,503.00", html)
-        self.assertIn("+$43.80", html)
-        self.assertIn("Total gain/loss (1 with a cost)", html)
-        self.assertLess(html.index("A-shares"), html.index("US stocks"))
+        self.assertAlmostEqual(cn["total_gain"], -12503.00, places=2)
+        self.assertEqual(cn["costed_count"], 1)
+        self.assertAlmostEqual(us["day_change"], 43.80, places=2)
         self.assertEqual(ui.text("Stocks", lang="zh-CN"), "持仓盈亏")
 
 

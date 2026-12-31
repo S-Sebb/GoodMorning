@@ -17,7 +17,6 @@ sys.path.insert(0, str(ROOT / "src"))
 from goodmorning.briefings import briefing_document as native
 from goodmorning.briefings import briefing_guides
 from goodmorning.briefings import briefing_job as job_mod
-from goodmorning.briefings import briefing_layout as layout
 from goodmorning.news import news, news_life
 from goodmorning.news.news_rank import POLICY, importance
 from goodmorning.news.news_views import report_view
@@ -728,9 +727,7 @@ class NewsLifeRankingAndQuietDayTests(unittest.TestCase):
 
 
 class BriefingJobAndUiLifeTests(unittest.TestCase):
-    def test_briefing_layout_category_icon_and_ui_json_kind(self):
-        pin = layout.icon("pin")
-        globe = layout.icon("globe")
+    def test_is_life_category_and_ui_json_kind(self):
         for label in (
             "Life",
             "Life · London",
@@ -741,13 +738,11 @@ class BriefingJobAndUiLifeTests(unittest.TestCase):
             "本地生活：上海",
         ):
             with self.subTest(label=label):
-                self.assertEqual(layout.category_icon(label), pin)
-                self.assertTrue(layout.is_life_category(label))
+                self.assertTrue(native.is_life_category(label))
         # Lifestyle, Life Sciences, and 本地生活指南 must NOT false-match Life.
         for non_life in ("Lifestyle", "Life Sciences", "本地生活指南"):
             with self.subTest(non_life=non_life):
-                self.assertFalse(layout.is_life_category(non_life))
-                self.assertEqual(layout.category_icon(non_life), globe)
+                self.assertFalse(native.is_life_category(non_life))
 
         story = [["Headline", "Summary.", [["BBC", "https://example.org/s"]]]]
         self.assertEqual(

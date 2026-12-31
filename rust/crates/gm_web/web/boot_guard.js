@@ -1,7 +1,7 @@
 // Stable unversioned bootstrap recovery guard served at `/rune-app/boot-guard.js`
 // (`Cache-Control: no-cache`). Loaded before the versioned `gm_web_bridge.js` module so
 // if a mid-deploy rollout removes `gm_web_bridge.js` itself (404), the browser reloads at
-// most once per bundle hash via `sessionStorage` and otherwise reveals the classic HTML
+// most once per bundle hash via `sessionStorage` and otherwise reveals the reload
 // recovery banner instead of looping or hanging on the boot skeleton.
 (function () {
   const BUNDLE_HASH_RE = /^[0-9a-f]{16}$/;
@@ -47,10 +47,9 @@
     const text = document.createElement('span');
     text.textContent = `${message} `;
     const link = document.createElement('a');
-    const fallbackUrl = new URL(window.location.href);
-    fallbackUrl.searchParams.set('ui', 'legacy');
-    link.href = `${fallbackUrl.pathname}${fallbackUrl.search}${fallbackUrl.hash}`;
-    link.textContent = 'Open classic HTML view';
+    const reloadUrl = new URL(window.location.href);
+    link.href = `${reloadUrl.pathname}${reloadUrl.search}${reloadUrl.hash}`;
+    link.textContent = 'Reload page';
     banner.appendChild(text);
     banner.appendChild(link);
     banner.hidden = false;

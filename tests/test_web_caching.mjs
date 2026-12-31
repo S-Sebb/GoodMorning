@@ -1078,7 +1078,7 @@ test('gm_web_bridge.js one-shot sessionStorage reload guard reloads once on mid-
   });
   assert.equal(second.getReloadCount(), 0, 'Second failure for same bundleHash must NOT loop');
   assert.equal(second.getFatalBanner().hidden, false);
-  assert.ok(second.getFatalBanner().text.includes('Open classic HTML view'));
+  assert.ok(second.getFatalBanner().text.includes('Reload page'));
 
   // Broken sessionStorage (throws SecurityError): refuses to reload (guaranteed loop-free).
   const blockedStorage = await runBridgeInSandbox({
@@ -1227,7 +1227,7 @@ test('boot-guard.js recovers when gm_web_bridge.js itself 404s, reloads at most 
   assert.equal(second.getReloadCount(), 0, 'Repeat gm_web_bridge.js 404 must NOT loop');
   assert.equal(second.bootShell.hidden, true, 'Boot shell hidden on unrecoverable failure');
   assert.equal(second.banner.hidden, false, 'Fatal recovery banner shown');
-  assert.ok(second.banner.text.includes('Open classic HTML view'));
+  assert.ok(second.banner.text.includes('Reload page'));
 
   // 3. Cross-guard deduplication: if boot-guard.js already reloaded once for bundleHash,
   //    a later WASM 404 in gm_web_bridge.js sees the same key and does NOT trigger a 2nd reload.
@@ -1505,7 +1505,7 @@ test('SW offline refresh aborts and deletes offline-<owner> cache on forget-offl
   const afterOpen = await runRace('after-open');
   assert.equal(afterOpen.raceHookCount, 1, 'after-open race hook must have executed');
   assert.equal(afterOpen.forgetAck?.ok, true, 'forget-offline must acknowledge on MessagePort');
-  assert.ok(afterOpen.fetchedUrls.includes('/offline/gm'), 'Real refresh() fetched /offline/gm');
+  assert.ok(afterOpen.fetchedUrls.includes('/api/offline/gm'), 'Real refresh() fetched /api/offline/gm');
   assert.ok(
     !afterOpen.stores.has('offline-owner1'),
     'Signed-out offline-owner1 cache must be deleted when stale() trips after caches.open()',
@@ -1543,8 +1543,8 @@ test('SW refresh() omits If-None-Match when cached offline copy has no ETag', as
 
   // Pre-seed an offline copy without an ETag header.
   stores.set('offline-owner1', new Map([
-    ['/offline/gm', { headers: { get: () => null }, text: async () => '<html>gm</html>' }],
-    ['/offline/gn', { headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"gn-tag"' : null) }, text: async () => '<html>gn</html>' }],
+    ['/api/offline/gm', { headers: { get: () => null }, text: async () => '{"timezone":"UTC"}', json: async () => ({ timezone: 'UTC' }) }],
+    ['/api/offline/gn', { headers: { get: (k) => (k.toLowerCase() === 'etag' ? '"gn-tag"' : null) }, text: async () => '{"timezone":"UTC"}', json: async () => ({ timezone: 'UTC' }) }],
   ]));
 
   const sandbox = {
@@ -1572,9 +1572,9 @@ test('SW refresh() omits If-None-Match when cached offline copy has no ETag', as
   vm.runInNewContext(swCode, sandbox);
 
   await sandbox.update();
-  const gmCall = seenHeaders.find((c) => c.path === '/offline/gm');
-  const gnCall = seenHeaders.find((c) => c.path === '/offline/gn');
-  assert.ok(gmCall, 'refresh() fetched /offline/gm');
+  const gmCall = seenHeaders.find((c) => c.path === '/api/offline/gm');
+  const gnCall = seenHeaders.find((c) => c.path === '/api/offline/gn');
+  assert.ok(gmCall, 'refresh() fetched /api/offline/gm');
   assert.equal('If-None-Match' in gmCall.headers, false, 'Must not send If-None-Match: null');
   assert.equal(gnCall.headers['If-None-Match'], '"gn-tag"', 'Valid ETag is still sent');
 });
@@ -1656,108 +1656,156 @@ test('SW syncRuneCache warms with bounded concurrency (<= 4) and caps shared ent
   assert.equal(sharedCount, 64, 'STATIC_MAX_SHARED safety cap bounds unpruned shared entries to 64');
 });
 
-test('quick-chat.js guards error.uncertain with dispatching so pre-send upload failure never locks composer', async () => {
-  const quickChatCode = fs.readFileSync(path.join(ROOT, 'assets', 'web', 'quick-chat.js'), 'utf8');
-  assert.match(quickChatCode, /let dispatching = false;/);
-  assert.match(quickChatCode, /dispatching = true;\s*result = await api\(first \? '\/api\/chats' : `\/api\/chats\/\$\{current\}\/messages`, body\);/);
-  assert.match(quickChatCode, /if \(dispatching && error\.uncertain\)/);
-  // Ensure dispatching = true appears strictly AFTER the upload loop and BEFORE the chat POST.
-  const loopIdx = quickChatCode.indexOf('/api/chat-uploads/${entry.id}');
-  const dispatchIdx = quickChatCode.indexOf('dispatching = true;');
-  const postIdx = quickChatCode.indexOf("first ? '/api/chats'");
-  assert.ok(loopIdx > 0 && dispatchIdx > loopIdx && postIdx > dispatchIdx);
-});
+test('SW Rune offline refresh caches /api/offline JSON, Rune offline shells, sanitized bootstrap (no CSRF), and referenced /media/* images, with 503 maintenance fallback', async () => {
+  const mediaHash = 'a'.repeat(64);
+  const mediaPath = `/media/${mediaHash}.webp`;
+  let offline = false;
 
-test('browser.js nightCheckin guards answer() against double Y/click during 260ms transition', async () => {
-  const browserCode = fs.readFileSync(path.join(ROOT, 'assets', 'web', 'browser.js'), 'utf8');
-  const start = browserCode.indexOf('function nightCheckin(info)');
-  const end = browserCode.indexOf('\nfunction ', start + 1);
-  assert.ok(start > 0 && end > start);
-  const fnSrc = browserCode.slice(start, end);
+  const sw = createSwHarness({
+    clientsList: [{ id: 'tab-1' }],
+    customFetch: async (url, makeResp) => {
+      const pathname = new URL(url, 'https://gm.example.test').pathname;
+      if (offline) throw new Error('Network offline');
+      if (pathname === '/api/offline/gm') {
+        return makeResp(
+          url,
+          JSON.stringify({
+            kind: 'gm',
+            timezone: 'UTC',
+            sections: [{ blocks: [{ stories: [{ image: { src: mediaPath } }] }] }],
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-goodmorning-owner': 'owner-abc',
+              etag: '"gm-v1"',
+            },
+          },
+        );
+      }
+      if (pathname === '/api/offline/gn') {
+        return makeResp(url, JSON.stringify({ error: 'Not found' }), {
+          status: 404,
+          headers: {
+            'content-type': 'application/json',
+            'x-goodmorning-owner': 'owner-abc',
+          },
+        });
+      }
+      if (pathname === '/offline/gm') {
+        return makeResp(url, '<!doctype html><html data-gm-rune-shell="1"><meta name="briefing-csrf" content=""></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (pathname === '/api/ui/bootstrap') {
+        return makeResp(
+          url,
+          JSON.stringify({ csrf: 'SECRET-SESSION-TOKEN', language: 'en', timezone: 'UTC' }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-goodmorning-owner': 'owner-abc',
+              etag: '"boot-v1"',
+            },
+          },
+        );
+      }
+      if (pathname === mediaPath) {
+        return makeResp(url, 'WEBP-BYTES', {
+          status: 200,
+          headers: { 'content-type': 'image/webp' },
+        });
+      }
+      return makeResp(url, '<html>maintenance</html>', { status: 503, headers: { 'content-type': 'text/html' } });
+    },
+  });
 
-  const timers = [];
-  const makeNode = (tag, text = '', cls = '') => {
-    const attrs = new Map();
-    const classes = new Set(cls ? cls.split(/\s+/).filter(Boolean) : []);
-    const listeners = {};
-    const node = {
-      tagName: tag.toUpperCase(),
-      textContent: text,
-      innerHTML: '',
-      children: [],
-      disabled: false,
-      className: cls,
-      classList: {
-        add: (...c) => c.forEach((x) => classes.add(x)),
-        toggle: (x, on) => (on ? classes.add(x) : classes.delete(x)),
-        contains: (x) => classes.has(x),
-      },
-      append(...items) { this.children.push(...items.filter((x) => typeof x === 'object')); },
-      prepend(...items) { this.children.unshift(...items.filter((x) => typeof x === 'object')); },
-      replaceChildren(...items) { this.children = items.filter((x) => typeof x === 'object'); },
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.get(k) ?? null; },
-      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
-      focus() {},
-      showModal() {},
-      close() {},
-      remove() {},
-      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-      querySelectorAll(sel) {
-        const res = [];
-        const walk = (n) => {
-          for (const ch of n.children || []) {
-            if (sel === '.checkin-card' && ch.classList.contains('checkin-card')) res.push(ch);
-            else if (sel === '.checkin-verdict button' && ch.tagName === 'BUTTON') res.push(ch);
-            walk(ch);
-          }
-        };
-        walk(this);
-        return res;
-      },
-    };
-    return node;
-  };
+  // Trigger refresh via refresh-offline -> wait? Let's invoke directly via /password navigate (calls update() immediately).
+  const pwResp = await sw.dispatchFetch('/password', { mode: 'navigate' });
+  assert.equal(pwResp.status, 503); // uncached before refresh
 
-  const checkinStates = new Map();
-  const checkinDialogs = new Map();
-  const sandbox = {
-    Map, Set, Array, Object, String, Number, Boolean,
-    checkinStates,
-    checkinDialogs,
-    checkinOpened: new Set(),
-    checkinScope: 'scope:',
-    savedCheckin: () => null,
-    carriedCheckinText: () => '',
-    storeCheckin: () => {},
-    element: makeNode,
-    browserT: (s) => s,
-    document: { body: makeNode('body'), querySelector: () => null },
-    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
-    clearTimeout: () => {},
-  };
-  vm.runInNewContext(`${fnSrc}\nthis.nightCheckin = nightCheckin;`, sandbox);
+  // Now simulate a 200 /password response to trigger immediate update().
+  const sw2 = createSwHarness({
+    clientsList: [{ id: 'tab-1' }],
+    customFetch: async (url, makeResp) => {
+      const pathname = new URL(url, 'https://gm.example.test').pathname;
+      if (offline) throw new Error('Network offline');
+      if (pathname === '/password') {
+        return makeResp(url, '<html>password</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (pathname === '/api/offline/gm') {
+        return makeResp(
+          url,
+          JSON.stringify({
+            kind: 'gm',
+            timezone: 'UTC',
+            sections: [{ blocks: [{ stories: [{ image: { src: mediaPath } }] }] }],
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'x-goodmorning-owner': 'owner-abc',
+              etag: '"gm-v1"',
+            },
+          },
+        );
+      }
+      if (pathname === '/api/offline/gn') {
+        return makeResp(url, JSON.stringify({ error: 'Not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-abc' },
+        });
+      }
+      if (pathname === '/offline/gm') {
+        return makeResp(url, '<!doctype html><html data-gm-rune-shell="1"><meta name="briefing-csrf" content=""></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (pathname === '/api/ui/bootstrap') {
+        return makeResp(
+          url,
+          JSON.stringify({ csrf: 'SECRET-SESSION-TOKEN', language: 'en', timezone: 'UTC' }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'x-goodmorning-owner': 'owner-abc', etag: '"boot-v1"' },
+          },
+        );
+      }
+      if (pathname === mediaPath) {
+        return makeResp(url, 'WEBP-BYTES', { status: 200, headers: { 'content-type': 'image/webp' } });
+      }
+      return makeResp(url, 'ok', { status: 200 });
+    },
+  });
+  await sw2.dispatchFetch('/password', { mode: 'navigate' });
 
-  const info = {
-    id: 'frm_ci',
-    title: 'Evening check-in',
-    fields: [
-      { key: 'completed', options: [{ value: 't1', label: 'Task 1' }] },
-      { key: 'completed_longterm', options: [{ value: 'e1', label: 'Early 1' }] },
-      { key: 'details', type: 'text' },
-    ],
-  };
-  sandbox.nightCheckin(info);
-  const dialog = checkinDialogs.get('frm_ci');
-  const state = checkinStates.get('frm_ci');
-  assert.equal(state.step, 0);
+  const ownerStore = sw2.stores.get('offline-owner-abc');
+  assert.ok(ownerStore, 'Owner cache must be created');
+  assert.ok(ownerStore.has('/api/offline/gm'), 'Caches /api/offline/gm JSON');
+  assert.ok(ownerStore.has('/offline/gm'), 'Caches /offline/gm Rune shell');
+  assert.ok(ownerStore.has('/api/ui/bootstrap'), 'Caches /api/ui/bootstrap');
+  assert.ok(ownerStore.has(mediaPath), 'Caches referenced /media/* image');
+  const cachedBoot = await ownerStore.get('/api/ui/bootstrap').json();
+  assert.equal(cachedBoot.csrf, null, 'CSRF token must be stripped from cached bootstrap');
 
-  // Rapid double 'y' keypress during the 260ms animation window.
-  dialog.onkeydown({ key: 'y', ctrlKey: false, metaKey: false, altKey: false });
-  dialog.onkeydown({ key: 'y', ctrlKey: false, metaKey: false, altKey: false });
-
-  const transitionTimers = timers.filter((t) => t.ms === 260);
-  assert.equal(transitionTimers.length, 1, 'Second keypress during 260ms window must be ignored');
-  transitionTimers[0].fn();
-  assert.equal(state.step, 1, 'Must land on Step 1 (early), never skipping to details');
+  // Offline navigation to /offline/gm serves cached Rune shell; /gm redirects to /offline/gm;
+  // /api/offline/gm and /media/* serve straight from owner cache.
+  offline = true;
+  const shellHit = await sw2.dispatchFetch('/offline/gm', { mode: 'navigate' });
+  assert.equal(shellHit.status, 200);
+  assert.ok((await shellHit.text()).includes('data-gm-rune-shell="1"'));
+  const navRedirect = await sw2.dispatchFetch('/gm', { mode: 'navigate' });
+  assert.equal(navRedirect.status, 302);
+  assert.equal(navRedirect.headers.get('location'), '/offline/gm');
+  const apiHit = await sw2.dispatchFetch('/api/offline/gm');
+  assert.equal(apiHit.status, 200);
+  assert.equal((await apiHit.json()).kind, 'gm');
+  const mediaHit = await sw2.dispatchFetch(mediaPath, { destination: 'image' });
+  assert.equal(mediaHit.status, 200);
+  assert.equal(await mediaHit.text(), 'WEBP-BYTES');
 });

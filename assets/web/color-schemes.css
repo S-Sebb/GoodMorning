@@ -42,7 +42,7 @@ html[data-edition="gn"][data-night-scheme="midnight-violet"] .weather-tile.air {
 html[data-edition="gn"][data-night-scheme="midnight-violet"] .chat-page { --special-question: #f1fa8c; --special-answer: #8be9fd; --special-added: #50fa7b; --special-updated: #bd93f9; --special-cancelled: #ff5555; }
 html:not([data-edition="gn"])[data-day-scheme="warm"] { color-scheme: light; --bg: #f6eee3; --surface: #fffbf5; --ink: #554032; --muted: #7d6858; --accent: #987052; --accent-fill: #8a6247; --line: #e0cbb8; --wash: #f1e4d4; --warm: #d8b471; --chat-paper: #fbf4e9; --chat-border: #ceb29a; --bubble: #fffdf9; --your-bubble: #f3d7c1; --bubble-line: #ead8c5; --your-line: #e1bc9f; color: var(--ink); background: var(--bg); }
 html:not([data-edition="gn"])[data-day-scheme="warm"] body { color: var(--ink); background: var(--bg); }
-html:not([data-edition="gn"])[data-day-scheme="morning-sky"] { --bg: #f3f8f9; --surface: #fffdf7; --ink: #293e50; --muted: #304758; --accent: #27465e; --line: #cfdae0; --wash: #e5eef3; --warm: #d3af64; --chat-border: #9eb8c8; --your-bubble: #e2edf4; --day-scene: url("/morning-sky.svg"), url("/morning-clouds.webp"), url("/morning-clouds-continuation.webp"); --day-repeat: no-repeat, no-repeat, repeat-y; }
+html:not([data-edition="gn"])[data-day-scheme="morning-sky"] { --bg: #f3f8f9; --surface: #fffdf7; --ink: #293e50; --muted: #304758; --accent: #27465e; --line: #cfdae0; --wash: #e5eef3; --warm: #d3af64; --chat-border: #9eb8c8; --your-bubble: #e2edf4; --day-scene: url("/morning-clouds.webp"); --day-repeat: no-repeat; }
 html:not([data-edition="gn"])[data-day-scheme="first-light"] { --bg: #f3ede2; --surface: #fffaf5; --ink: #48443c; --muted: #594f43; --accent: #784a30; --line: #e3d8c7; --wash: #f4ebdc; --warm: #c69c55; --chat-border: #c6b798; --your-bubble: #f5e5ce; --day-scene: url("/first-light.svg"); --day-repeat: no-repeat; }
 html:not([data-edition="gn"]):is([data-day-scheme="morning-sky"], [data-day-scheme="first-light"]) { color-scheme: light; color: var(--ink); background: var(--bg); }
 @media screen {
@@ -52,24 +52,16 @@ html:not([data-edition="gn"]):is([data-day-scheme="morning-sky"], [data-day-sche
     background-color: var(--bg);
     background-image: var(--day-scene);
     background-position: center top;
-    /* Fixed artwork scale, independent of document length; only the Morning Sky clouds repeat. */
+    /* Fixed artwork scale, independent of document length. */
     background-attachment: scroll;
     background-size: max(100%, 160svh) auto;
     background-repeat: var(--day-repeat);
   }
-  html:not([data-edition="gn"])[data-day-scheme="morning-sky"] body {
-    background-position: center top, center top, center max(62.5vw, 100svh);
-  }
 }
-/* On briefing pages the flock flies higher, in the open sky beside the headline, so no bird sits between cards;
-   on phones (scene anchored right) beside the wordmark. tests/browser/day_scenes.py checks this. */
-html:not([data-edition="gn"])[data-day-scheme="morning-sky"]:has(body.briefing-letter) { --day-scene: url("/morning-sky-briefing.svg"), url("/morning-clouds.webp"), url("/morning-clouds-continuation.webp"); }
-@media (max-width: 700px) { html:not([data-edition="gn"])[data-day-scheme="morning-sky"]:has(body.briefing-letter) { --day-scene: url("/morning-sky-briefing-phone.svg"), url("/morning-clouds.webp"), url("/morning-clouds-continuation.webp"); } }
 /* Keep atmospheric details in view when a portrait screen crops the wide scene. */
 @media screen and (max-width: 700px) {
   html:not([data-edition="gn"]):is([data-day-scheme="morning-sky"], [data-day-scheme="first-light"]) body { background-position: right top; }
   :is(html:not([data-edition="gn"])[data-day-scheme="grass-block"], html[data-edition="gn"][data-night-scheme="grass-block"]) body { background-position: right top, right top; }
-  html:not([data-edition="gn"])[data-day-scheme="morning-sky"] body { background-position: right top, right top, right max(62.5vw, 100svh); }
 }
 /* Grass Block: plains of grass blocks under a square sun; further down the page the ground
    turns to dirt and then stone, as if digging down. Pixel components come from pixel.css. */
@@ -283,7 +275,7 @@ html[data-style="pixel"] :is(#language-form, #widget-theme-form) > select { widt
 [data-swatch="style-pixel"] i:nth-child(3) { filter: drop-shadow(2px 2px 0 color-mix(in srgb, var(--ink) 22%, transparent)); }
 [data-swatch="day-classic"] { --sw-bg: #f4f2ec; --sw-surface: #fffefa; --sw-ink: #233c36; --sw-accent: #35765b; --sw-line: #d8dfd4; }
 [data-swatch="day-warm"] { --sw-bg: #f6eee3; --sw-surface: #fffbf5; --sw-ink: #554032; --sw-accent: #987052; --sw-line: #e0cbb8; }
-[data-swatch="day-morning-sky"] { --sw-bg: #f3f8f9; --sw-img: url("/morning-sky.svg"), url("/morning-clouds.webp"); --sw-size: 165% auto; --sw-at: 88% 34%; --sw-surface: #fffdf7; --sw-ink: #293e50; --sw-accent: #27465e; --sw-line: #cfdae0; }
+[data-swatch="day-morning-sky"] { --sw-bg: #f3f8f9; --sw-img: url("/morning-clouds.webp"); --sw-size: 165% auto; --sw-at: 88% 34%; --sw-surface: #fffdf7; --sw-ink: #293e50; --sw-accent: #27465e; --sw-line: #cfdae0; }
 [data-swatch="day-first-light"] { --sw-bg: #f3ede2; --sw-img: url("/first-light.svg"); --sw-size: 130% auto; --sw-at: 60% 28%; --sw-surface: #fffaf5; --sw-ink: #48443c; --sw-accent: #784a30; --sw-line: #e3d8c7; }
 [data-swatch="day-grass-block"] { --sw-bg: #9ccbf3; --sw-img: url("/grass-block-day.svg"); --sw-size: 100% auto; --sw-at: center 22%; --sw-surface: #fbf6e9; --sw-ink: #2d2620; --sw-accent: #3a7d22; --sw-line: #c9b997; image-rendering: pixelated; }
 [data-swatch="day-picnic"] { --sw-bg: #fbe9d6; --sw-img: url("/picnic-day.svg"); --sw-size: 24px; --sw-surface: #fff7e8; --sw-ink: #4a2f22; --sw-accent: #c2506a; --sw-line: #ecd0ae; background-repeat: repeat; image-rendering: pixelated; }

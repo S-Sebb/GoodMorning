@@ -54,38 +54,6 @@ pub(crate) fn render_commentary_note_with_avatar(
     builder.build()
 }
 
-/// Renders all blocks of a [`BriefingSection`], grouping consecutive [`BriefingBlock::News`]
-/// blocks together so section-scoped category filter pills operate across every news topic.
-#[allow(clippy::too_many_arguments)]
-pub fn render_section_blocks<S: 'static>(
-    section: &BriefingSection,
-    state: &BriefingViewState,
-    assets: Option<&AssetRegistry>,
-    theme: &Theme,
-    is_desktop: bool,
-    paired: bool,
-    wide_weather: bool,
-    reduced_motion: bool,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut BriefingViewState + Clone + 'static,
-    on_action: impl Fn(&mut S, BriefingAction) + Clone + 'static,
-) -> El {
-    let fallback_w = if is_desktop && !paired { 960.0 } else { 400.0 };
-    render_section_blocks_inner(
-        section,
-        state,
-        assets,
-        theme,
-        is_desktop,
-        paired,
-        wide_weather,
-        fallback_w,
-        true,
-        reduced_motion,
-        lens,
-        on_action,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_section_blocks_inner<S: 'static>(
     section: &BriefingSection,

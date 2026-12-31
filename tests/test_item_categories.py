@@ -19,8 +19,9 @@ from goodmorning.records import routing
 from goodmorning.records.inbox_store import InboxStore, initialize
 from goodmorning.records.task_store import TaskStore, category, occurrence_id
 from goodmorning.web import language as ui
+from goodmorning.web import ui_json
 from goodmorning.web.briefing_server import BrowserApp
-from goodmorning.web.schedule import saved_week, snapshot
+from goodmorning.web.schedule import saved_week
 
 DAY = "2026-10-13"  # Tuesday
 NOW = DAY + "T12:00:00+01:00"
@@ -189,7 +190,7 @@ class CategoryTests(unittest.TestCase):
             row(f"Step {n}", DAY, project)
             for n, project in enumerate(("A", "B", "C", "", "", ""))
         ]
-        html = native.render_block(
+        block = ui_json._actions_block(
             [
                 "actions",
                 today
@@ -198,18 +199,16 @@ class CategoryTests(unittest.TestCase):
                     *[row(f"Later {n}", "", p) for n, p in enumerate("DEFGH")],
                 ],
             ],
-            {},
             DAY,
+            "tasks",
         )
-        before_backlog = html.split("To be scheduled")[0]
-        self.assertNotIn(
-            "<details", before_backlog
+        by_date = {d["date"]: d for d in block["days"]}
+        self.assertFalse(
+            by_date[DAY]["collapsible"]
         )  # Nothing due today is folded away.
-        self.assertIn('data-ui-text="Still open"', before_backlog)
-        self.assertIn(
-            "<details", html.split("To be scheduled")[-1]
-        )  # The undated backlog may fold.
-        note = native.render_block(
+        self.assertIn("Still open", by_date["2026-10-12"]["label"])
+        self.assertTrue(by_date[""]["collapsible"])  # The undated backlog may fold.
+        note = ui_json._tasks_block(
             [
                 "tasks",
                 [
@@ -220,10 +219,11 @@ class CategoryTests(unittest.TestCase):
                     ]
                 ],
             ],
-            {},
+            DAY,
+            "tasks",
         )
-        self.assertIn(
-            "check is-note", note
+        self.assertTrue(
+            note["items"][0]["heads_up"]
         )  # A heads-up announces no completion status.
 
     def test_notice_is_only_for_dated_actions_and_well_formed(self):
@@ -381,14 +381,11 @@ class CategoryTests(unittest.TestCase):
             )
         )
         routing.validate_sources(self.root, doc, "2026-10-15", "gm")
-        self.assertIn(
-            'data-ui-text="Coming up"',
-            native.render_block(
-                ["agenda", [r[2:] for r in view["blocks"]["schedule"][1]]],
-                {},
-                "2026-10-15",
-            ),
+        agenda = ui_json._agenda_block(
+            ["agenda", [r[2:] for r in view["blocks"]["schedule"][1]]],
+            "2026-10-15",
         )
+        self.assertTrue(any("Coming up" in d["label"] for d in agenda["days"]))
 
     def test_habits_appear_in_briefings_on_their_days(self):
         self.habit()  # Every two days from Tuesday 13th.
@@ -575,7 +572,7 @@ class CategoryTests(unittest.TestCase):
             ],
         ]
         self.assertEqual(
-            native.render_block(quiet, {}), ""
+            ui_json._errands_block(quiet)["items"], []
         )  # Checked, nothing to tell: hidden, yet remembered.
         (self.root / "daily").mkdir(exist_ok=True)
         (self.root / "daily" / (DAY + ".gm.json")).write_text(
@@ -605,10 +602,12 @@ class CategoryTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "wrong section owner"):
             document(finding, "attention")
-        html = native.render_block(finding, {})
-        self.assertIn('data-ui-text="Checked for you this morning"', html)
-        self.assertIn("check is-note", html)
-        self.assertIn('href="https://www.amazon.co.uk/dp/B0EXAMPLE"', html)
+        rendered = ui_json._errands_block(finding)
+        self.assertEqual(len(rendered["items"]), 1)
+        self.assertEqual(
+            rendered["items"][0]["sources"][0]["url"],
+            "https://www.amazon.co.uk/dp/B0EXAMPLE",
+        )
         self.tasks.mutate(daily, 1, {"status": "cancelled"}, "ses_test", "retire", NOW)
         self.assertEqual(routing.prepare(self.root, DAY, "gm")["tasks"]["errands"], [])
         with self.assertRaisesRegex(ValueError, "source_conflict"):
@@ -968,28 +967,17 @@ class CategoryTests(unittest.TestCase):
             timezone=ZONE,
             repeat={"weekdays": [1], "start": DAY},
         )
-        markup = snapshot(
+        view = ui_json.schedule_json(
             BrowserApp(self.root, now=lambda: datetime(2026, 10, 13, 9, tzinfo=UTC)), 0
-        )["view"]
-        self.assertIn(
-            ui.text("Flexible habit · moves with what you actually do"), markup
         )
+        tasks_by_title = {t["title"]: t for d in view["days"] for t in d["tasks"]}
+        self.assertEqual(tasks_by_title["Strength training"]["category"], "habit")
         self.assertIn(
-            'class="task-icon is-habit" role="img" title="'
-            + ui.text("Flexible habit · moves with what you actually do")
-            + '"',
-            markup,
+            "Flexible habit",
+            tasks_by_title["Strength training"]["icon_hint"] or "",
         )
-        self.assertIn(
-            'class="task-icon is-habit" role="img" title="' + ui.text("Habit") + '"',
-            markup,
-        )
-        self.assertIn(
-            'class="task-icon is-routine" role="img" title="'
-            + ui.text("Repeats")
-            + '"',
-            markup,
-        )
+        self.assertEqual(tasks_by_title["Take supplements"]["category"], "habit")
+        self.assertEqual(tasks_by_title["Water the plants"]["category"], "routine")
         # Fixed habit flips cleanly to routine and back; flexible repeats allow explicit habit=False.
         self.tasks.mutate(supp, 1, {"habit": False}, "ses_test", "flip-off", NOW)
         self.assertEqual(self.tasks.show(supp)["category"], "routine")

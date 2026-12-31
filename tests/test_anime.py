@@ -356,15 +356,20 @@ class AnimeTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 native.validate({**document, "sections": bad})
-        html = native.render_block(["episodes", [row]], {}, DAY)
-        self.assertLess(html.index("名探偵コナン"), html.index("Detective Conan"))
-        self.assertIn('class="episode-show-local"', html)
-        self.assertIn("Episode 1217", html)
-        self.assertNotIn("<img", html)  # Uncached covers are never hotlinked.
-        cached = native.render_block(
-            ["episodes", [row]], {row[7]: {"src": "/media/" + "a" * 64 + ".webp"}}, DAY
+        from goodmorning.web import ui_json
+
+        block = ui_json._episodes_block(["episodes", [row]], DAY, {})
+        item = block["items"][0]
+        self.assertEqual(item["title"], "名探偵コナン")
+        self.assertEqual(item["local_title"], "Detective Conan")
+        self.assertEqual(item["episode"], "1217")
+        self.assertIsNone(item["image"])  # Uncached covers are never hotlinked.
+        cached = ui_json._episodes_block(
+            ["episodes", [row]], DAY, {row[7]: {"src": "/media/" + "a" * 64 + ".webp"}}
         )
-        self.assertIn('src="/media/' + "a" * 64 + '.webp"', cached)
+        self.assertEqual(
+            cached["items"][0]["image"]["src"], "/media/" + "a" * 64 + ".webp"
+        )
         self.assertEqual(native.image_urls(document), [row[7]])
         self.assertEqual(
             ui.text("Episode {number}", lang="zh-CN", number="3"), "第 3 集"

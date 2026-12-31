@@ -474,10 +474,9 @@ function showFatalBanner(message) {
   const text = document.createElement('span');
   text.textContent = `${message} `;
   const link = document.createElement('a');
-  const fallbackUrl = new URL(window.location.href);
-  fallbackUrl.searchParams.set('ui', 'legacy');
-  link.href = `${fallbackUrl.pathname}${fallbackUrl.search}${fallbackUrl.hash}`;
-  link.textContent = 'Open classic HTML view';
+  const reloadUrl = new URL(window.location.href);
+  link.href = `${reloadUrl.pathname}${reloadUrl.search}${reloadUrl.hash}`;
+  link.textContent = isBootZh() ? '重新加载' : 'Reload page';
   banner.appendChild(text);
   banner.appendChild(link);
   banner.hidden = false;

@@ -17,7 +17,6 @@ pub struct ParsedWebLocation {
     pub chat_id: Option<String>,
     pub letter_week: Option<String>,
     pub link_code: Option<String>,
-    pub preserve_ui_rune: bool,
     pub preserve_cpu: bool,
     pub preserve_webgl2: bool,
 }
@@ -32,7 +31,6 @@ impl Default for ParsedWebLocation {
             chat_id: None,
             letter_week: None,
             link_code: None,
-            preserve_ui_rune: false,
             preserve_cpu: false,
             preserve_webgl2: false,
         }
@@ -94,7 +92,6 @@ pub fn parse_web_location_with_default(
     default_route_hint: Option<&str>,
 ) -> ParsedWebLocation {
     let query = search.strip_prefix('?').unwrap_or(search);
-    let preserve_ui_rune = find_query_param(query, "ui") == Some("rune");
     let preserve_cpu = find_query_param(query, "cpu") == Some("1");
     let preserve_webgl2 = find_query_param(query, "webgl2") == Some("1");
     let link_code = find_query_param(query, "link")
@@ -111,7 +108,6 @@ pub fn parse_web_location_with_default(
 
     let mut parsed = ParsedWebLocation {
         link_code,
-        preserve_ui_rune,
         preserve_cpu,
         preserve_webgl2,
         ..ParsedWebLocation::default()
@@ -203,14 +199,13 @@ pub fn parse_web_location_with_default(
     parsed
 }
 
-/// Formats a canonical root-relative browser URL for `history.pushState`, preserving `?ui=rune`,
-/// `?cpu=1`, and `?webgl2=1` flags when the session was launched with them.
+/// Formats a canonical root-relative browser URL for `history.pushState`, preserving
+/// `?cpu=1` and `?webgl2=1` flags when the session was launched with them.
 pub fn format_web_url(
     route: AppRoute,
     edition_date: Option<&str>,
     chat_id: Option<&str>,
     letter_week: Option<&str>,
-    preserve_ui_rune: bool,
     preserve_cpu: bool,
     preserve_webgl2: bool,
 ) -> String {
@@ -254,9 +249,6 @@ pub fn format_web_url(
         AppRoute::Offline(EditionKind::Gn) => "/offline/gn".to_string(),
     };
 
-    if preserve_ui_rune {
-        query_parts.push("ui=rune".to_string());
-    }
     if preserve_cpu {
         query_parts.push("cpu=1".to_string());
     }
@@ -290,18 +282,17 @@ mod tests {
     fn parses_all_goodmorning_routes_and_deep_links() {
         assert_eq!(parse_web_location("/", "").route, AppRoute::Morning);
         assert_eq!(
-            parse_web_location_with_default("/", "?ui=rune", Some("/gn")).route,
+            parse_web_location_with_default("/", "", Some("/gn")).route,
             AppRoute::Evening
         );
         assert_eq!(
-            parse_web_location_with_default("/index.html", "?ui=rune", Some("/chat")).route,
+            parse_web_location_with_default("/index.html", "", Some("/chat")).route,
             AppRoute::Chat
         );
         assert_eq!(
-            parse_web_location("/gm", "?ui=rune&cpu=1&webgl2=1"),
+            parse_web_location("/gm", "?cpu=1&webgl2=1"),
             ParsedWebLocation {
                 route: AppRoute::Morning,
-                preserve_ui_rune: true,
                 preserve_cpu: true,
                 preserve_webgl2: true,
                 ..Default::default()
@@ -326,18 +317,17 @@ mod tests {
         );
         assert_eq!(parse_web_location("/about-me", "").route, AppRoute::AboutMe);
 
-        let pinned = parse_web_location("/d/2026-10-12/gn", "?ui=rune");
+        let pinned = parse_web_location("/d/2026-10-12/gn", "");
         assert_eq!(pinned.route, AppRoute::Evening);
         assert_eq!(pinned.edition_date.as_deref(), Some("2026-10-12"));
-        assert!(pinned.preserve_ui_rune);
 
-        let sched = parse_web_location("/schedule", "?view=day&day=-2&ui=rune");
+        let sched = parse_web_location("/schedule", "?view=day&day=-2");
         assert_eq!(sched.route, AppRoute::Schedule);
         assert_eq!(sched.schedule_mode, Some(ScheduleMode::Day));
         assert_eq!(sched.schedule_offset, Some(-2));
 
         let cid = "a".repeat(32);
-        let chat = parse_web_location("/chat", &format!("?id={cid}&ui=rune"));
+        let chat = parse_web_location("/chat", &format!("?id={cid}"));
         assert_eq!(chat.route, AppRoute::Chat);
         assert_eq!(chat.chat_id.as_deref(), Some(cid.as_str()));
 
@@ -345,17 +335,16 @@ mod tests {
         assert_eq!(letter.route, AppRoute::Letters);
         assert_eq!(letter.letter_week.as_deref(), Some("2026-10-12"));
 
-        let linked = parse_web_location("/chat", "?link=abcd2345&ui=rune");
+        let linked = parse_web_location("/chat", "?link=abcd2345");
         assert_eq!(linked.route, AppRoute::Chat);
         assert_eq!(linked.link_code.as_deref(), Some("ABCD-2345"));
-        assert!(linked.preserve_ui_rune);
     }
 
     #[test]
-    fn formats_urls_preserving_ui_cpu_and_webgl2_flags() {
+    fn formats_urls_preserving_cpu_and_webgl2_flags() {
         assert_eq!(
-            format_web_url(AppRoute::Schedule, None, None, None, true, false, false),
-            "/schedule?ui=rune"
+            format_web_url(AppRoute::Schedule, None, None, None, false, false),
+            "/schedule"
         );
         assert_eq!(
             format_web_url(
@@ -364,23 +353,22 @@ mod tests {
                 None,
                 None,
                 true,
-                true,
                 false
             ),
-            "/d/2026-10-12/gm?ui=rune&cpu=1"
+            "/d/2026-10-12/gm?cpu=1"
         );
         assert_eq!(
-            format_web_url(AppRoute::Evening, None, None, None, false, false, true),
+            format_web_url(AppRoute::Evening, None, None, None, false, true),
             "/gn?webgl2=1"
         );
         let cid = "b".repeat(32);
         assert_eq!(
-            format_web_url(AppRoute::Chat, None, Some(&cid), None, true, false, true),
-            format!("/chat?id={cid}&ui=rune&webgl2=1")
+            format_web_url(AppRoute::Chat, None, Some(&cid), None, false, true),
+            format!("/chat?id={cid}&webgl2=1")
         );
         assert_eq!(
-            format_web_url(AppRoute::Initialize, None, None, None, true, false, false),
-            "/chat?mode=initialize&ui=rune"
+            format_web_url(AppRoute::Initialize, None, None, None, false, false),
+            "/chat?mode=initialize"
         );
         assert_eq!(
             format_web_url(
@@ -388,7 +376,6 @@ mod tests {
                 None,
                 None,
                 Some("2026-10-12"),
-                false,
                 false,
                 false
             ),
@@ -399,12 +386,12 @@ mod tests {
     #[test]
     fn splits_absolute_and_relative_urls() {
         assert_eq!(
-            split_url_path_and_query("http://127.0.0.1:8765/schedule?view=day&ui=rune#top"),
-            ("/schedule", "view=day&ui=rune")
+            split_url_path_and_query("http://127.0.0.1:8765/schedule?view=day&cpu=1#top"),
+            ("/schedule", "view=day&cpu=1")
         );
         assert_eq!(
-            split_url_path_and_query("/d/2026-10-13/gm?ui=rune"),
-            ("/d/2026-10-13/gm", "ui=rune")
+            split_url_path_and_query("/d/2026-10-13/gm?webgl2=1"),
+            ("/d/2026-10-13/gm", "webgl2=1")
         );
     }
 

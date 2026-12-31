@@ -223,11 +223,6 @@ def main():
         default=None,
         help="path to a pre-built Rune web bundle directory (default: build via rust/scripts/build_web_app.py)",
     )
-    parser.add_argument(
-        "--skip-rune-web",
-        action="store_true",
-        help="omit the Rune Web WASM bundle from the release archive (serves legacy HTML)",
-    )
     args = parser.parse_args()
     started = time.monotonic()
     commit, version = preflight(args.already_paused)
@@ -237,27 +232,26 @@ def main():
 
     with tempfile.TemporaryDirectory() as directory:
         rune_dist = None
-        if not args.skip_rune_web:
-            if args.rune_app_dir is not None:
-                rune_dist = args.rune_app_dir
-            elif (ROOT / "rust/web-dist/app/manifest.json").is_file():
-                rune_dist = ROOT / "rust/web-dist/app"
-            elif (ROOT / "rust/scripts/build_web_app.py").is_file():
-                rune_dist = Path(directory) / "rune-app"
-                print("Building Rune Web WASM bundle for release...", flush=True)
-                run(
-                    "uv",
-                    "run",
-                    "--no-project",
-                    "--with",
-                    "brotli",
-                    "--with",
-                    "Pillow>=10,<13",
-                    "python",
-                    str(ROOT / "rust/scripts/build_web_app.py"),
-                    "--out",
-                    str(rune_dist),
-                )
+        if args.rune_app_dir is not None:
+            rune_dist = args.rune_app_dir
+        elif (ROOT / "rust/web-dist/app/manifest.json").is_file():
+            rune_dist = ROOT / "rust/web-dist/app"
+        elif (ROOT / "rust/scripts/build_web_app.py").is_file():
+            rune_dist = Path(directory) / "rune-app"
+            print("Building Rune Web WASM bundle for release...", flush=True)
+            run(
+                "uv",
+                "run",
+                "--no-project",
+                "--with",
+                "brotli",
+                "--with",
+                "Pillow>=10,<13",
+                "python",
+                str(ROOT / "rust/scripts/build_web_app.py"),
+                "--out",
+                str(rune_dist),
+            )
         archive = Path(directory) / f"{name}.tar.gz"
         files = build_archive(commit, archive, rune_app_dir=rune_dist)
         server(f"install -d -m 700 {stage_dir}")

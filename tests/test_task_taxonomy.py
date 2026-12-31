@@ -1256,8 +1256,11 @@ class TaxonomyTests(unittest.TestCase):
             now=lambda: datetime(2026, 10, 13, 12, tzinfo=UTC),
             preflight=True,
         )
+        from goodmorning.web import ui_json
+
         self.assertEqual(
-            app.preview(job["id"])["greeting"], "Preparing today’s briefing…"
+            ui_json.preview_json(app, job["id"])["greeting"],
+            "Preparing today’s briefing…",
         )
         checkpoint = json.loads(
             (self.root / "browser-jobs" / (job["id"] + ".preview.json")).read_text()

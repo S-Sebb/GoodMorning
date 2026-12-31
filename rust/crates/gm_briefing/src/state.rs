@@ -11,7 +11,7 @@ use gm_core::appearance::{
 };
 use gm_core::briefing::{
     BriefingJob, BriefingSection, CheckinState, EditionResponse, OfflineSnapshotResponse,
-    PreviewPlanItem, PreviewResponse, WeekDayChip,
+    PreviewResponse, WeekDayChip,
 };
 use gm_core::chat::{PermissionDecision, QuestionField, QuestionForm, QuestionOption};
 use gm_core::format::TemperatureUnit;
@@ -1581,13 +1581,6 @@ impl BriefingViewState {
         }
     }
 
-    pub fn plan_items(&self) -> &[PreviewPlanItem] {
-        match &self.source {
-            BriefingSource::LivePreview(p) => &p.plan,
-            _ => &[],
-        }
-    }
-
     pub fn active_job(&self) -> Option<&BriefingJob> {
         if self.is_offline() {
             return None;
@@ -1621,13 +1614,6 @@ impl BriefingViewState {
             .iter()
             .filter(|f| Some(f.id.as_str()) != active_checkin_id)
             .collect()
-    }
-
-    pub fn toggle_temperature_unit(&mut self) {
-        self.temperature_unit = match self.temperature_unit {
-            TemperatureUnit::Celsius => TemperatureUnit::Fahrenheit,
-            TemperatureUnit::Fahrenheit => TemperatureUnit::Celsius,
-        };
     }
 
     pub fn set_temperature_unit(&mut self, unit: TemperatureUnit) {
