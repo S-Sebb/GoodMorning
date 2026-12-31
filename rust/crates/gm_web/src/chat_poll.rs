@@ -1,6 +1,7 @@
 //! Pure, host-testable chat queue polling and HTTP 404 recovery decisions shared by
 //! `gm_web::host` (`wasm32`) and unit tests on the host target.
 
+use gm_core::chat::ChatRunState;
 use gm_core::client::ApiError;
 use gm_core::secondary::QueueStatusResponse;
 
@@ -80,6 +81,88 @@ pub fn classify_queue_poll(chat_id: &str, queue_resp: &QueueStatusResponse) -> Q
     }
 }
 
+/// Outcome of inspecting `GET /api/queue` after `GET /api/chats/<id>` succeeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailQueueOutcome {
+    /// No queued turn or reply found (or non-terminal queue error ignored).
+    None,
+    /// A queued form/permission reply (`work == "reply"`) is awaiting dispatch.
+    QueuedReply { position: u32, depth: u32 },
+    /// A queued chat follow-up (`work == "chat" | "reply"`) is awaiting dispatch on an `Idle` chat.
+    QueuedChat { position: u32, depth: u32 },
+    /// Queue was empty while `active == Some(true)` on an `Idle` reselection: re-fetch chat detail
+    /// once in case `GET /api/queue`'s `pump_queue()` just dispatched it.
+    RecheckDetailForPumpRace,
+    /// Auth or maintenance error returned by `GET /api/queue`; must stop polling and propagate.
+    TerminalError,
+}
+
+/// Returns `true` when a successful `GET /api/chats/<id>` should be followed by `GET /api/queue`.
+pub fn should_check_queue_after_detail(
+    reservation_required: Option<bool>,
+    state: &ChatRunState,
+    check_queue_on_idle: bool,
+) -> bool {
+    reservation_required == Some(false)
+        || (check_queue_on_idle && *state == ChatRunState::Idle)
+}
+
+/// Classifies a follow-up `GET /api/queue` response after a successful `GET /api/chats/<id>`.
+pub fn classify_detail_queue_check(
+    chat_id: &str,
+    reservation_required: Option<bool>,
+    state: &ChatRunState,
+    check_queue_on_idle: bool,
+    queue_res: &Result<QueueStatusResponse, ApiError>,
+) -> DetailQueueOutcome {
+    match queue_res {
+        Ok(q) => {
+            if let Some((position, depth)) =
+                queued_reply_for_detail(reservation_required, chat_id, Some(q))
+            {
+                DetailQueueOutcome::QueuedReply { position, depth }
+            } else if check_queue_on_idle && *state == ChatRunState::Idle {
+                if let Some(entry) = q.find_chat_entry(chat_id) {
+                    DetailQueueOutcome::QueuedChat {
+                        position: entry.position,
+                        depth: q.normalized_depth(entry.position),
+                    }
+                } else if q.active == Some(true) {
+                    DetailQueueOutcome::RecheckDetailForPumpRace
+                } else {
+                    DetailQueueOutcome::None
+                }
+            } else {
+                DetailQueueOutcome::None
+            }
+        }
+        Err(q_err) if is_auth_or_maintenance_error(q_err) => DetailQueueOutcome::TerminalError,
+        Err(_) => DetailQueueOutcome::None,
+    }
+}
+
+/// Action to take when `GET /api/queue` fails while polling a queued conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuePollErrorOutcome {
+    /// Auth or maintenance error: stop polling immediately.
+    TerminalError,
+    /// Queue endpoint returned HTTP 404: fall back to polling `GET /api/chats/<id>`.
+    FallbackToDetail,
+    /// Transient error: retry `GET /api/queue` with backoff.
+    RetryBackoff,
+}
+
+/// Decides how to handle a `GET /api/queue` error during queued chat polling.
+pub fn decide_queue_poll_error(err: &ApiError) -> QueuePollErrorOutcome {
+    if is_auth_or_maintenance_error(err) {
+        QueuePollErrorOutcome::TerminalError
+    } else if err.is_not_found() {
+        QueuePollErrorOutcome::FallbackToDetail
+    } else {
+        QueuePollErrorOutcome::RetryBackoff
+    }
+}
+
 /// Action to take after `GET /api/chats/<id>` returns HTTP 404 and `/api/queue` is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatDetail404Outcome {
@@ -87,6 +170,7 @@ pub enum ChatDetail404Outcome {
     RetryDispatchGrace,
     TerminalError,
     RetryQueueBackoff,
+    RetryDetailBackoff,
     Unavailable,
 }
 
@@ -112,10 +196,9 @@ pub fn decide_chat_detail_404(
             }
         }
         Err(q_err) if is_auth_or_maintenance_error(q_err) => ChatDetail404Outcome::TerminalError,
-        Err(q_err) if !is_terminal_poll_error(q_err) && is_queued => {
-            ChatDetail404Outcome::RetryQueueBackoff
-        }
-        Err(_) => ChatDetail404Outcome::Unavailable,
+        Err(q_err) if q_err.is_not_found() => ChatDetail404Outcome::Unavailable,
+        Err(_) if is_queued => ChatDetail404Outcome::RetryQueueBackoff,
+        Err(_) => ChatDetail404Outcome::RetryDetailBackoff,
     }
 }
 
@@ -239,7 +322,20 @@ mod tests {
         );
         assert_eq!(
             decide_chat_detail_404("c_new", &transient, 0, false),
-            ChatDetail404Outcome::Unavailable
+            ChatDetail404Outcome::RetryDetailBackoff
+        );
+
+        let server_500 = Err(ApiError::HttpStatus {
+            status: 500,
+            message: "internal".into(),
+        });
+        assert_eq!(
+            decide_chat_detail_404("c_new", &server_500, 0, false),
+            ChatDetail404Outcome::RetryDetailBackoff
+        );
+        assert_eq!(
+            decide_chat_detail_404("c_new", &server_500, 0, true),
+            ChatDetail404Outcome::RetryQueueBackoff
         );
 
         let unauth = Err(ApiError::Unauthorized);
@@ -314,5 +410,147 @@ mod tests {
             Some(ChatPollMode::Detail)
         );
         assert_eq!(next_chat_poll_after_detail(None, false, false), None);
+    }
+
+    #[test]
+    fn detail_queue_check_detects_queued_followup_pump_race_and_terminal_errors() {
+        assert!(should_check_queue_after_detail(
+            None,
+            &ChatRunState::Idle,
+            true
+        ));
+        assert!(!should_check_queue_after_detail(
+            None,
+            &ChatRunState::Idle,
+            false
+        ));
+        assert!(should_check_queue_after_detail(
+            Some(false),
+            &ChatRunState::Waiting,
+            false
+        ));
+        assert!(!should_check_queue_after_detail(
+            None,
+            &ChatRunState::Running,
+            true
+        ));
+
+        let q_chat = queue_with(vec![item("chat", 2, Some("c1"))], 4, Some(true));
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
+                None,
+                &ChatRunState::Idle,
+                true,
+                &Ok(q_chat.clone())
+            ),
+            DetailQueueOutcome::QueuedChat {
+                position: 2,
+                depth: 4,
+            }
+        );
+        assert_eq!(
+            classify_detail_queue_check("c1", None, &ChatRunState::Idle, false, &Ok(q_chat)),
+            DetailQueueOutcome::None
+        );
+
+        let q_reply = queue_with(vec![item("reply", 1, Some("c1"))], 2, Some(true));
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
+                Some(false),
+                &ChatRunState::Waiting,
+                false,
+                &Ok(q_reply)
+            ),
+            DetailQueueOutcome::QueuedReply {
+                position: 1,
+                depth: 2,
+            }
+        );
+
+        let q_empty_active = queue_with(vec![], 0, Some(true));
+        assert_eq!(
+            classify_detail_queue_check("c1", None, &ChatRunState::Idle, true, &Ok(q_empty_active)),
+            DetailQueueOutcome::RecheckDetailForPumpRace
+        );
+
+        let q_empty_idle = queue_with(vec![], 0, Some(false));
+        assert_eq!(
+            classify_detail_queue_check("c1", None, &ChatRunState::Idle, true, &Ok(q_empty_idle)),
+            DetailQueueOutcome::None
+        );
+
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
+                None,
+                &ChatRunState::Idle,
+                true,
+                &Err(ApiError::Unauthorized)
+            ),
+            DetailQueueOutcome::TerminalError
+        );
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
+                Some(false),
+                &ChatRunState::Waiting,
+                false,
+                &Err(ApiError::Maintenance {
+                    retry_after: Some(10),
+                    message: Some("updating".into()),
+                })
+            ),
+            DetailQueueOutcome::TerminalError
+        );
+        assert_eq!(
+            classify_detail_queue_check(
+                "c1",
+                None,
+                &ChatRunState::Idle,
+                true,
+                &Err(ApiError::Network("timeout".into()))
+            ),
+            DetailQueueOutcome::None
+        );
+    }
+
+    #[test]
+    fn queue_poll_error_falls_back_to_detail_on_404_and_stops_on_auth() {
+        let queue_404 = ApiError::HttpStatus {
+            status: 404,
+            message: "not found".into(),
+        };
+        assert_eq!(
+            decide_queue_poll_error(&queue_404),
+            QueuePollErrorOutcome::FallbackToDetail
+        );
+        assert_eq!(
+            decide_queue_poll_error(&ApiError::Unauthorized),
+            QueuePollErrorOutcome::TerminalError
+        );
+        assert_eq!(
+            decide_queue_poll_error(&ApiError::PasswordChangeRequired),
+            QueuePollErrorOutcome::TerminalError
+        );
+        assert_eq!(
+            decide_queue_poll_error(&ApiError::Maintenance {
+                retry_after: Some(3),
+                message: None,
+            }),
+            QueuePollErrorOutcome::TerminalError
+        );
+        assert_eq!(
+            decide_queue_poll_error(&ApiError::Network("offline".into())),
+            QueuePollErrorOutcome::RetryBackoff
+        );
+        assert_eq!(
+            decide_queue_poll_error(&ApiError::HttpStatus {
+                status: 500,
+                message: "boom".into(),
+            }),
+            QueuePollErrorOutcome::RetryBackoff
+        );
     }
 }
