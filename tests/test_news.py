@@ -191,10 +191,15 @@ class ParsingTests(unittest.TestCase):
                 }
             ]
         }
-        items = news.fetch_hn(
-            DAY, DAY, 1, fetch=lambda *args: json.dumps(payload).encode()
-        )
+        seen_urls = []
+
+        def fake_fetch(url, *args):
+            seen_urls.append(url)
+            return json.dumps(payload).encode()
+
+        items = news.fetch_hn(DAY, DAY, 1, fetch=fake_fetch)
         self.assertEqual(items[0]["date_basis"], "submitted")
+        self.assertIn("points%3E%3D50", seen_urls[0])
 
     def test_gdelt_date_is_first_seen(self):
         payload = {
@@ -256,10 +261,59 @@ class StoryTests(unittest.TestCase):
         self.assertEqual(len(news.group_stories(different)), 2)
 
     def test_no_transitive_merge(self):
-        a = article("alpha beta gamma delta epsilon zeta", "https://a.com/a")
-        b = article("alpha beta gamma delta epsilon eta", "https://b.com/a")
-        c = article("alpha beta gamma delta eta theta", "https://c.com/a")
+        # a matches b (5/7 overlap, 5/9 jaccard) and b matches c (5/7 overlap, 5/10 jaccard),
+        # while a does not match c directly (3/7 overlap < 0.5, 3/12 jaccard < 0.35).
+        a = article("alpha beta gamma delta epsilon zeta omega", "https://a.com/a")
+        b = article("alpha beta gamma delta epsilon eta theta", "https://b.com/a")
+        c = article("alpha beta gamma eta theta iota kappa lambda", "https://c.com/a")
         self.assertEqual(len(news.group_stories([a, b, c])), 2)
+
+    def test_cross_outlet_breaking_event_clustering(self):
+        items = [
+            article(
+                "Russia-Ukraine brief ceasefire takes effect after prisoner swap",
+                "https://aljazeera.com/1",
+                "major",
+            ),
+            article(
+                "Second 48-hour ceasefire between Ukraine and Russia takes effect",
+                "https://bbc.co.uk/2",
+                "major",
+            ),
+            article(
+                "Ukraine hit by huge missile and drone attack shortly before start of ceasefire",
+                "https://theguardian.com/3",
+                "major",
+            ),
+        ]
+        grouped = news.group_stories(items)
+        self.assertEqual(len(grouped), 2)
+        self.assertEqual(sorted(g["outlets"] for g in grouped), [1, 2])
+
+    def test_news_views_more_per_section_and_requested_sections(self):
+        from goodmorning.news.news_views import MORE_PER_SECTION, by_section
+
+        self.assertEqual(MORE_PER_SECTION, 10)
+        stories = [
+            {
+                "section": "national",
+                "title": f"Story {i}",
+                "links": [{"source": "NPR", "url": f"https://npr.org/{i}"}],
+                "outlets": 1,
+                "ranking": {"score": 8, "eligible": True, "genre": "news"},
+            }
+            for i in range(15)
+        ]
+        payload = {
+            "stories": stories[:4],
+            "candidates": stories,
+            "sections_requested": ["national"],
+        }
+        sections = by_section(payload)
+        self.assertEqual(list(sections.keys()), ["national"])
+        self.assertEqual(len(sections["national"]["selected"]), 4)
+        self.assertEqual(len(sections["national"]["more"]), 10)
+        self.assertEqual(sections["national"]["candidates_total"], 15)
 
     def test_dates_and_sections_separate(self):
         a, b, c = article(), article(section="major"), article()
@@ -548,6 +602,101 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn("SECRET", output)
         self.assertEqual(json.loads(output)["coverage"][DAY.isoformat()]["ai"], 0)
+
+    def test_sections_flag_restricts_feeds_and_output(self):
+        called = []
+
+        def rss(url, *args):
+            called.append(url)
+            return [
+                {
+                    "title": "Government approves national budget legislation",
+                    "url": url.replace("feed", "article"),
+                    "published": dt.datetime(2026, 10, 8, 12, tzinfo=UTC),
+                }
+            ]
+
+        feeds = [
+            {"name": "World", "url": "https://world.com/feed", "section": "major"},
+            {"name": "AI Feed", "url": "https://ai.com/feed", "section": "ai"},
+        ]
+        with (
+            patch.object(news, "fetch_rss", side_effect=rss),
+            patch.object(
+                news, "fetch_hn", side_effect=AssertionError("should skip hn")
+            ),
+        ):
+            code, output, _ = self.invoke(
+                [
+                    "--country",
+                    "US",
+                    "--sections",
+                    "national",
+                    "--format",
+                    "json",
+                ],
+                feeds,
+            )
+        self.assertEqual(code, 0)
+        data = json.loads(output)
+        self.assertEqual(called, ["https://us.com/feed"])
+        self.assertEqual(data["sections_requested"], ["national"])
+        self.assertEqual(list(data["coverage"][DAY.isoformat()].keys()), ["national"])
+        self.assertEqual({s["section"] for s in data["stories"]}, {"national"})
+
+    def test_exclude_urls_file_filters_before_selection(self):
+        def rss(url, *args):
+            return [
+                {
+                    "title": f"Government approves national budget legislation {i}",
+                    "url": f"https://world.com/story-{i}",
+                    "published": dt.datetime(2026, 10, 8, 12 + i, tzinfo=UTC),
+                }
+                for i in range(5)
+            ]
+
+        feeds = [{"name": "World", "url": "https://world.com/feed", "section": "major"}]
+        with tempfile.TemporaryDirectory(dir=TEMP_ROOT) as extra_dir:
+            exclude = Path(extra_dir) / "shown.txt"
+            exclude.write_text(
+                "https://world.com/story-4?utm_source=rss\n\n# comment\n",
+                encoding="utf-8",
+            )
+            with patch.object(news, "fetch_rss", side_effect=rss):
+                code, output, _ = self.invoke(
+                    [
+                        "--provider",
+                        "rss",
+                        "--sections",
+                        "major",
+                        "--exclude-urls-file",
+                        str(exclude),
+                        "--format",
+                        "json",
+                    ],
+                    feeds,
+                )
+            self.assertEqual(code, 0)
+            urls = {s["links"][0]["url"] for s in json.loads(output)["stories"]}
+            self.assertEqual(len(urls), 4)
+            self.assertNotIn("https://world.com/story-4", urls)
+            self.assertIn("https://world.com/story-0", urls)
+            # Missing exclude file is handled safely.
+            with patch.object(news, "fetch_rss", side_effect=rss):
+                code, _, _ = self.invoke(
+                    [
+                        "--provider",
+                        "rss",
+                        "--sections",
+                        "major",
+                        "--exclude-urls-file",
+                        str(Path(extra_dir) / "missing.txt"),
+                        "--format",
+                        "json",
+                    ],
+                    feeds,
+                )
+            self.assertEqual(code, 0)
 
     def test_national_and_world_are_separate(self):
         def rss(url, *args):

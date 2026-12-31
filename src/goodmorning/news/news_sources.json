@@ -13,15 +13,18 @@
     {"name": "Guardian World", "url": "https://www.theguardian.com/world/rss", "section": "major", "lean": "lean-left", "role": "journalism", "priority": 1},
     {"name": "TechCrunch AI", "url": "https://techcrunch.com/category/artificial-intelligence/feed/", "section": "ai", "lean": "unrated", "role": "journalism", "ai_topic": true, "priority": 2},
     {"name": "The Verge AI", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", "section": "ai", "lean": "unrated", "role": "journalism", "ai_topic": true, "priority": 2},
+    {"name": "Wired AI", "url": "https://www.wired.com/feed/tag/ai/latest/rss", "section": "ai", "lean": "unrated", "role": "journalism", "ai_topic": true, "priority": 2},
+    {"name": "BBC Technology", "url": "https://feeds.bbci.co.uk/news/technology/rss.xml", "section": "ai", "lean": "center", "role": "journalism", "priority": 1},
     {"name": "MIT Tech Review", "url": "https://www.technologyreview.com/feed/", "section": "ai", "lean": "unrated", "role": "journalism", "priority": 1},
     {"name": "Ars Technica", "url": "https://feeds.arstechnica.com/arstechnica/technology-lab", "section": "ai", "lean": "unrated", "role": "journalism", "priority": 1},
     {"name": "OpenAI Blog", "url": "https://openai.com/news/rss.xml", "section": "ai", "lean": "unrated", "role": "primary", "ai_topic": true},
+    {"name": "Google AI Blog", "url": "https://blog.google/technology/ai/rss/", "section": "ai", "lean": "unrated", "role": "primary", "ai_topic": true},
     {"name": "Hugging Face Blog", "url": "https://huggingface.co/blog/feed.xml", "section": "ai", "lean": "unrated", "role": "primary", "ai_topic": true}
   ],
   "countries": {
     "US": [
-      {"name": "NPR US", "url": "https://feeds.npr.org/1003/rss.xml", "section": "national", "lean": "lean-left"},
-      {"name": "Fox US", "url": "https://moxie.foxnews.com/google-publisher/us.xml", "section": "national", "lean": "lean-right"}
+      {"name": "NPR US", "url": "https://feeds.npr.org/1003/rss.xml", "section": "national", "lean": "lean-left", "role": "journalism", "priority": 1},
+      {"name": "Fox US", "url": "https://moxie.foxnews.com/google-publisher/us.xml", "section": "national", "lean": "lean-right", "role": "journalism", "priority": 1}
     ],
     "GB": [
       {"name": "BBC UK", "url": "https://feeds.bbci.co.uk/news/uk/rss.xml", "section": "national", "lean": "center", "role": "journalism", "priority": 1},
@@ -33,10 +36,10 @@
       {"name": "Guardian China", "url": "https://www.theguardian.com/world/china/rss", "section": "national", "lean": "lean-left", "role": "journalism", "priority": 1}
     ],
     "CA": [
-      {"name": "CBC Canada", "url": "https://www.cbc.ca/webfeed/rss/rss-canada", "section": "national", "lean": "unrated"}
+      {"name": "CBC Canada", "url": "https://www.cbc.ca/webfeed/rss/rss-canada", "section": "national", "lean": "unrated", "role": "journalism", "priority": 1}
     ],
     "AU": [
-      {"name": "ABC Australia", "url": "https://www.abc.net.au/news/feed/51120/rss.xml", "section": "national", "lean": "unrated"}
+      {"name": "ABC Australia", "url": "https://www.abc.net.au/news/feed/51120/rss.xml", "section": "national", "lean": "unrated", "role": "journalism", "priority": 1}
     ]
   },
   "outlet_lean": {
