@@ -6,7 +6,7 @@
 //!
 //! Usage:
 //!   WGPU_ADAPTER_NAME=llvmpipe cargo run --manifest-path rust/Cargo.toml -p gm_briefing \
-//!     --features tooling --example briefing_preview -- ./previews/briefing
+//!     --features tooling --example briefing_preview -- ./previews/briefing [--news-only]
 
 use std::path::{Path, PathBuf};
 
@@ -453,7 +453,13 @@ fn render_preview(
         reg.desk_anim.seek_frame(12);
     }
     harness.settle(20);
-    if scroll_y > 0.0 {
+    if harness.presented("news-preview").is_some() {
+        let (rect, _) = harness.presented("briefing-section-0").unwrap();
+        harness
+            .runtime_mut()
+            .wheel(size.0 * 0.5, size.1 * 0.5, 12.0 - rect[1]);
+        harness.settle(20);
+    } else if scroll_y > 0.0 {
         harness
             .runtime_mut()
             .wheel(size.0 * 0.5, size.1 * 0.5, -scroll_y);
@@ -478,10 +484,16 @@ fn render_preview(
 
 fn main() {
     let out_dir = std::env::args()
-        .nth(1)
+        .skip(1)
+        .find(|arg| !arg.starts_with("--"))
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("gm-briefing-previews"));
     std::fs::create_dir_all(&out_dir).expect("create output directory");
+
+    if std::env::args().any(|arg| arg == "--news-only") {
+        render_news_previews(&out_dir);
+        return;
+    }
 
     let morning_en = build_cute_morning_en();
     let pixel_zh = build_cute_pixel_picnic_zh();
@@ -602,4 +614,166 @@ fn main() {
         920.0,
         None,
     );
+}
+
+// A round sun makes stretching obvious. Vary the ridges for each decoded landscape.
+fn landscape(seed: i32) -> rune::Image {
+    let mut pixels = Vec::new();
+    for y in 0..360_i32 {
+        for x in 0..640_i32 {
+            let t = x as f32 / 65.0 + seed as f32;
+            let rgb = if y > 275 {
+                [56, 113 + (y % 8) as u8, 139]
+            } else if y > 225 + (t.sin() * 36.0) as i32 {
+                [46, 86, 98]
+            } else if y > 170 + ((t * 1.6).cos() * 30.0) as i32 {
+                [103, 136, 146]
+            } else if (x - 445 + seed * 40).pow(2) + (y - 90).pow(2) < 46 * 46 {
+                [255, 246, 195]
+            } else {
+                [135 + (y / 2) as u8, 187, 214 - (y / 4) as u8]
+            };
+            pixels.extend_from_slice(&rgb);
+            pixels.push(255);
+        }
+    }
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let png = rune::encode_png_rgba8(640, 360, &pixels).unwrap();
+    let image = cache.load_scaled(png, 320.0, 2.0);
+    let _ = image.wait();
+    assert!(image.is_ready() && image.error().is_none());
+    image
+}
+
+fn render_news_previews(out: &Path) {
+    use gm_core::briefing::{CachedImage, NewsBlock, NewsStory, SourceLink};
+    let mut ed: EditionResponse = serde_json::from_str(MORNING_EN_JSON).unwrap();
+    ed.sections.retain(|s| s.section_type == "news");
+    let section = &mut ed.sections[0];
+    section.id = "preview".into();
+    section.index = 0;
+    section.number = 1;
+    let story = |headline: &str, summary: &str, label: &str, photo: Option<i32>| NewsStory {
+        headline: headline.into(),
+        summary: summary.into(),
+        sources: vec![SourceLink {
+            label: label.into(),
+            url: "https://example.org".into(),
+        }],
+        image: photo.map(|id| CachedImage {
+            src: id.to_string(),
+            small_src: None,
+            width: Some(640),
+            height: Some(360),
+            small_width: None,
+            alt: None,
+        }),
+    };
+    let group = |category: &str, code: Option<&str>, stories: Vec<NewsStory>| {
+        BriefingBlock::News(NewsBlock {
+            category: category.into(),
+            country_code: code.map(str::to_owned),
+            kind: None,
+            story_count: stories.len(),
+            stories,
+        })
+    };
+    section.blocks = vec![
+        group(
+            "World",
+            None,
+            vec![
+                story(
+                    "Coastal nations agree on new marine reserves",
+                    "The deal links island habitats and funds a decade of monitoring by local research teams.",
+                    "Reuters",
+                    Some(0),
+                ),
+                story(
+                    "Spring ferries return",
+                    "Three islands regain a daily link to the mainland.",
+                    "AP",
+                    Some(1),
+                ),
+                story(
+                    "Cities share plans for cooler streets",
+                    "New grants will fund trees near schools and bus stops.",
+                    "BBC",
+                    None,
+                ),
+            ],
+        ),
+        group(
+            "AI",
+            None,
+            vec![
+                story(
+                    "Open models take on weather forecasting",
+                    "Researchers published the first regional comparison.",
+                    "Nature",
+                    None,
+                ),
+                story(
+                    "A field guide to birdsong",
+                    "The recorder identifies calls without a data connection.",
+                    "Science",
+                    Some(5),
+                ),
+            ],
+        ),
+        group(
+            "China",
+            Some("CN"),
+            vec![story(
+                "Wetland trail opens",
+                "The route links two lakes.",
+                "Xinhua",
+                Some(3),
+            )],
+        ),
+        group(
+            "UK",
+            Some("GB"),
+            vec![story(
+                "Rail fares frozen until June",
+                "Season tickets are included.",
+                "BBC",
+                None,
+            )],
+        ),
+        group(
+            "Life",
+            None,
+            vec![story(
+                "Market moves to the quay",
+                "Stalls open at nine.",
+                "Local Post",
+                Some(7),
+            )],
+        ),
+    ];
+    if let Some(doc) = ed.document.as_mut() {
+        doc.sections = ed.sections.clone();
+    }
+    let desktop = (1280.0, 900.0);
+    let phone = (390.0, 844.0);
+    for (file, size, style, photos) in [
+        ("desktop-soft.png", desktop, StyleKind::Soft, true),
+        ("desktop-pixel.png", desktop, StyleKind::Pixel, true),
+        ("phone-soft.png", phone, StyleKind::Soft, true),
+        ("phone-pixel.png", phone, StyleKind::Pixel, true),
+        ("desktop-no-thumbs.png", desktop, StyleKind::Soft, false),
+    ] {
+        let mut state = BriefingViewState::from_edition(
+            ed.clone(),
+            Appearance::new(style, DayScheme::Warm, NightScheme::Starry),
+            Locale::En,
+        );
+        if photos {
+            for id in [0, 1, 3, 5, 7] {
+                state.loaded_media.insert(id.to_string(), landscape(id));
+            }
+        }
+        render_preview(out, file, state, size, 1.0, false, 0.0, None);
+    }
 }

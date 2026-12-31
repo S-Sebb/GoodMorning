@@ -136,6 +136,7 @@ pub(crate) fn render_section_blocks_inner<S: 'static>(
                         theme,
                         is_desktop,
                         paired,
+                        available_w,
                         reduced_motion,
                         lens.clone(),
                         on_action.clone(),
